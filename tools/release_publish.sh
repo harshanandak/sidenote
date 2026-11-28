@@ -182,12 +182,48 @@ finish_latest_release() {
         --notes-file "$notes_file" --draft=false --prerelease --latest=false
 }
 
+obsolete_latest_packages() {
+    local package_pattern=$1 name version previous= count=0
+    shift
+    # The Latest version grammar has fixed labels, so version-sort orders its numeric components.
+    while IFS=$'\t' read -r version name; do
+        if [[ -z $version ]]; then continue; fi
+        if [[ $version != "$previous" ]]; then
+            count=$((count + 1))
+            previous=$version
+        fi
+        if (( count > 3 )); then
+            [[ v$version != "$tag" ]] || { echo 'The candidate is older than the retained Latest builds.' >&2; return 1; }
+            printf '%s\n' "$name"
+        fi
+    done < <(
+        for name; do
+            if [[ $name =~ $package_pattern ]]; then
+                printf '%s\t%s\n' "${BASH_REMATCH[1]}" "$name"
+            fi
+        done | sort -t $'\t' -k1,1Vr
+    )
+}
+
+cleanup_latest_assets() {
+    local obsolete=$1 name
+    shift
+    while IFS= read -r name; do
+        if [[ -n $name ]]; then run_write gh release delete-asset latest-main "$name" --repo "$repo" --yes; fi
+    done <<< "$obsolete"
+    for name; do
+        if [[ $name == *.pending || $name == *.previous-* ]]; then
+            run_write gh release delete-asset latest-main "$name" --repo "$repo" --yes
+        fi
+    done
+}
+
 refresh_latest_release() {
-    local asset name digest inventory version previous= count=0 published_version published_cmp= published_notes
+    local asset name digest inventory obsolete published_version published_cmp= published_notes
     local feed_missing=false repair_feed=false feed="$asset_dir/releases.latest.json"
     local full="$asset_dir/sidenote-${tag#v}-latest-full.nupkg"
     local -A existing=()
-    local -a obsolete=() packages=() deferred_full=()
+    local -a packages=() deferred_full=()
     local -a shared_upload=(gh release upload latest-main "$asset_dir/sidenote-latest-Setup.exe" "$asset_dir/SHA256SUMS" --repo "$repo" --clobber)
     local package_pattern="^sidenote-(${latest:2:-1})-latest-(full|delta)\.nupkg$"
     if [[ $rolling_state == exists ]]; then
@@ -228,6 +264,7 @@ refresh_latest_release() {
                 exit 1
             fi
         done
+        obsolete=$(obsolete_latest_packages "$package_pattern" "${!existing[@]}") || exit 1
         if [[ $repair_feed == true ]]; then
             run_write gh release upload latest-main "$feed" --repo "$repo"
         elif [[ $latest_status == identical && $rolling_draft == false && $rolling_name == "Sidenote latest $tag" ]]; then
@@ -235,10 +272,12 @@ refresh_latest_release() {
                 --repo "$repo" --json isPrerelease,body --jq 'select(.isPrerelease == true) | .body') || exit 1
             if [[ $published_notes == "$(<"$notes_file")" ]]; then
                 echo "Latest already publishes the proved package $tag; skipping Latest publish."
-                return 0
+                cleanup_latest_assets "$obsolete" "${!existing[@]}"
+                return
             fi
         fi
         finish_latest_release
+        cleanup_latest_assets "$obsolete" "${!existing[@]}"
         return
     fi
     for asset in "$asset_dir/"*.nupkg; do
@@ -263,36 +302,13 @@ refresh_latest_release() {
         existing[${asset##*/}]=''
     done
 
-    # The Latest version grammar has fixed labels, so version-sort orders its numeric components.
-    while IFS=$'\t' read -r version name; do
-        if [[ -z $version ]]; then continue; fi
-        if [[ $version != "$previous" ]]; then
-            count=$((count + 1))
-            previous=$version
-        fi
-        if (( count > 3 )); then
-            [[ v$version != "$tag" ]] || { echo 'The candidate is older than the retained Latest builds.' >&2; exit 1; }
-            obsolete+=("$name")
-        fi
-    done < <(
-        for name in "${!existing[@]}"; do
-            if [[ $name =~ $package_pattern ]]; then
-                printf '%s\t%s\n' "${BASH_REMATCH[1]}" "$name"
-            fi
-        done | sort -t $'\t' -k1,1Vr
-    )
-
+    obsolete=$(obsolete_latest_packages "$package_pattern" "${!existing[@]}") || exit 1
     if [[ $feed_missing == false ]]; then
         run_write "${shared_upload[@]}"
     fi
     run_write gh release upload latest-main "$feed" --repo "$repo" --clobber
-    for name in "${!existing[@]}"; do
-        if [[ $name == *.pending || $name == *.previous-* ]]; then obsolete+=("$name"); fi
-    done
-    for name in "${obsolete[@]}"; do
-        run_write gh release delete-asset latest-main "$name" --repo "$repo" --yes
-    done
     finish_latest_release
+    cleanup_latest_assets "$obsolete" "${!existing[@]}"
 }
 
 stable_latest=true

@@ -63,7 +63,13 @@ gh() {
                 *) respond "$TAG_RESPONSE" ;;
             esac
             ;;
-        "api repos/fixture/sidenote/compare/tags/latest-main...$RELEASE_SHA?per_page=1") respond "$LATEST_STATUS" ;;
+        "api repos/fixture/sidenote/compare/tags/latest-main...$RELEASE_SHA?per_page=1")
+            if [[ -n ${REMOTE_STATE:-} && $(<"$REMOTE_STATE/tag-sha") == "$RELEASE_SHA" ]]; then
+                echo identical
+            else
+                respond "$LATEST_STATUS"
+            fi
+            ;;
         'release download')
             if [[ -n ${REMOTE_ASSETS:-} ]]; then cat "$REMOTE_ASSETS/releases.latest.json"; return; fi
             local version=$PUBLISHED_VERSION
@@ -83,13 +89,23 @@ gh() {
             fi
             case "$*" in
                 *'--json isDraft,name'*)
-                    case $RELEASE_STATE in
-                        draft|bad-digest) echo "true Sidenote latest $RELEASE_TAG" ;;
-                        complete) echo "false Sidenote latest $RELEASE_TAG" ;;
-                        *) echo 'false Sidenote latest v0.1.1-dev.2.main.136' ;;
-                    esac
+                    if [[ -n ${REMOTE_STATE:-} ]]; then
+                        printf 'false %s\n' "$(<"$REMOTE_STATE/title")"
+                    else
+                        case $RELEASE_STATE in
+                            draft|bad-digest) echo "true Sidenote latest $RELEASE_TAG" ;;
+                            complete) echo "false Sidenote latest $RELEASE_TAG" ;;
+                            *) echo 'false Sidenote latest v0.1.1-dev.2.main.136' ;;
+                        esac
+                    fi
                     ;;
-                *'--json isPrerelease,body'*) cat "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" ;;
+                *'--json isPrerelease,body'*)
+                    if [[ -n ${REMOTE_STATE:-} ]]; then
+                        cat "$REMOTE_STATE/notes"
+                    else
+                        cat "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md"
+                    fi
+                    ;;
                 *'--json assets'*)
                     if [[ -n ${REMOTE_ASSETS:-} ]]; then
                         asset_inventory "$REMOTE_ASSETS"/*
@@ -116,6 +132,16 @@ gh() {
             esac
             ;;
         'release upload') [[ -n ${REMOTE_ASSETS:-} ]] && mock_upload "${@:4}" ;;
+        'release delete-asset')
+            [[ -n ${REMOTE_ASSETS:-} && $# == 7 && $3 == latest-main &&
+                $5 == --repo && $6 == "$GITHUB_REPOSITORY" && $7 == --yes && -f $REMOTE_ASSETS/$4 ]] || return 1
+            printf 'delete-asset %s\n' "$4" >> "$WRITE_LOG"
+            if [[ ${FAIL_ASSET_DELETE:-0} == 1 ]]; then
+                echo 'Simulated failed asset deletion' >&2
+                return 1
+            fi
+            rm -- "$REMOTE_ASSETS/$4"
+            ;;
         'api -X')
             [[ -n ${REMOTE_ASSETS:-} ]] || return 1
             cmp -s -- <(printf '%s\0' "$@") <(printf '%s\0' api -X PATCH \
@@ -124,6 +150,7 @@ gh() {
                 return 1
             }
             echo PATCH >> "$WRITE_LOG"
+            if [[ -n ${REMOTE_STATE:-} ]]; then printf '%s\n' "$RELEASE_SHA" > "$REMOTE_STATE/tag-sha"; fi
             ;;
         'release edit')
             [[ -n ${REMOTE_ASSETS:-} ]] || return 1
@@ -138,6 +165,14 @@ gh() {
                 'Download `SHA256SUMS` from the same release, then run `Get-FileHash <file> -Algorithm SHA256` in PowerShell and compare the result with the matching line in `SHA256SUMS`.' |
                 cmp -- - "$notes" || return 1
             echo edit >> "$WRITE_LOG"
+            if [[ ${FAIL_METADATA_EDIT:-0} == 1 ]]; then
+                echo 'Simulated failed metadata edit' >&2
+                return 1
+            fi
+            if [[ -n ${REMOTE_STATE:-} ]]; then
+                printf 'Sidenote latest %s\n' "$RELEASE_TAG" > "$REMOTE_STATE/title" || return 1
+                cp -- "$notes" "$REMOTE_STATE/notes"
+            fi
             ;;
         *) echo "Unexpected GitHub call: $*" >&2; return 1 ;;
     esac
@@ -297,3 +332,83 @@ run_recovery_case 'mismatched retained full package cannot repair the feed' "$tm
     1 'differs from the proved package' ''
 run_recovery_case 'mismatched retained installer cannot repair the feed' "$tmp/proved" "$RELEASE_TAG" installer \
     1 'differs from the proved package' ''
+
+run_retention_attempt() {
+    local expected_exit=$1 expected_output=$2 expected_writes=$3 output status=0
+    shift 3
+    : > "$log"
+    output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
+        ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" \
+        env "$@" bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
+    if [[ $status != "$expected_exit" || $output != *"$expected_output"* || $(<"$log") != "$expected_writes" ]]; then
+        printf '%s failed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+}
+
+run_retention_case() {
+    local name=$1 failure=$2
+    local remote="$tmp/assets-$failure" state="$tmp/state-$failure" log="$tmp/write-log-$failure"
+    local old_sha=abcdef0123456789abcdef0123456789abcdef01
+    local old_title='Sidenote latest v0.1.1-dev.2.main.134' old_notes='previous release notes'
+    local oldest=sidenote-0.1.1-dev.2.main.132-latest-full.nupkg pending=releases.latest.json.pending
+    local full="sidenote-${RELEASE_TAG#v}-latest-full.nupkg"
+    local feed_upload='upload releases.latest.json' finish=$'PATCH\nedit'
+    local uploads="upload $full"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\n'"$feed_upload"
+    local delete_oldest="delete-asset $oldest" cleanup
+    local -a retained
+    cleanup="$delete_oldest"$'\n'"delete-asset $pending"
+
+    mkdir "$remote" "$state"
+    cp -- "$tmp/retained-134"/* "$tmp/retained-133"/*.nupkg "$tmp/retained-132"/*.nupkg "$remote/"
+    touch "$remote/$pending"
+    printf '%s\n' "$old_sha" > "$state/tag-sha"
+    printf '%s\n' "$old_title" > "$state/title"
+    printf '%s\n' "$old_notes" > "$state/notes"
+    retained=("$remote"/*.nupkg)
+    [[ ${#retained[@]} == 3 && -f $remote/$oldest ]]
+
+    case $failure in
+        feed)
+            run_retention_attempt 1 'Simulated failed feed upload after deletion' "$uploads" FAIL_FEED_UPLOAD=1
+            [[ ! -e $remote/releases.latest.json && $(<"$state/tag-sha") == "$old_sha" &&
+                $(<"$state/title") == "$old_title" && $(<"$state/notes") == "$old_notes" ]]
+            ;;
+        delete)
+            run_retention_attempt 1 'Simulated failed asset deletion' "$uploads"$'\n'"$finish"$'\n'"$delete_oldest" FAIL_ASSET_DELETE=1
+            cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
+            [[ $(<"$state/tag-sha") == "$RELEASE_SHA" && $(<"$state/title") == "Sidenote latest $RELEASE_TAG" ]]
+            cmp -- "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" "$state/notes"
+            ;;
+        edit)
+            run_retention_attempt 1 'Simulated failed metadata edit' "$uploads"$'\n'"$finish" FAIL_METADATA_EDIT=1
+            cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
+            [[ $(<"$state/tag-sha") == "$RELEASE_SHA" &&
+                $(<"$state/title") == "$old_title" && $(<"$state/notes") == "$old_notes" ]]
+            ;;
+    esac
+    retained=("$remote"/*.nupkg)
+    [[ ${#retained[@]} == 4 && -f $remote/$full && -f $remote/$oldest && -f $remote/$pending ]]
+
+    case $failure in
+        feed) run_retention_attempt 0 'Rolling latest-main release branch: exists' "$feed_upload"$'\n'"$finish"$'\n'"$cleanup" ;;
+        delete) run_retention_attempt 0 'Latest already publishes the proved package' "$cleanup" ;;
+        edit) run_retention_attempt 0 'Rolling latest-main release branch: exists' $'edit\n'"$cleanup" ;;
+    esac
+    retained=("$remote"/*.nupkg)
+    [[ ${#retained[@]} == 3 && -f $remote/$full && ! -e $remote/$oldest && ! -e $remote/$pending &&
+        -f $remote/sidenote-0.1.1-dev.2.main.133-latest-full.nupkg &&
+        -f $remote/sidenote-0.1.1-dev.2.main.134-latest-full.nupkg ]]
+    [[ $(<"$state/tag-sha") == "$RELEASE_SHA" && $(<"$state/title") == "Sidenote latest $RELEASE_TAG" ]]
+    cmp -- "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" "$state/notes"
+    cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
+    echo "Passed: $name"
+}
+
+for build in 132 133 134; do
+    prepare_artifact "$tmp/retained-$build" "v0.1.1-dev.2.main.$build"
+done
+run_retention_case 'same-version feed repair restores three retained builds' feed
+run_retention_case 'completed release retries failed asset deletion' delete
+run_retention_case 'release retries metadata edit after moving the tag' edit
