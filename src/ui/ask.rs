@@ -1045,7 +1045,7 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
             .opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(fade)
             .motion(motion.paint).transition(Transition::none())
             .hover(p.button_hover).preserve_focus_on_press(true);
-        if shown { e } else { e.w(0.0).inert() }
+        if shown { e } else { e.w(0.0).px(0.0).inert() }
     };
     let more = chip(row().items_center().gap(2.0).child(roles::MEETING_CONTROL.line("More", p.soft)).child(icons::draw(&icons::CHEVRON_DOWN, 12.0, p.soft)))
         .key(OPTIONS_KEY).label("Ask options").description("Choose the question scope or a suggested prompt.");
@@ -1056,7 +1056,7 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
             .fill(p.chip).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
     });
     let label = open && !compact;
-    row().key("ask-quick-row").w_full()
+    row().key("ask-chip-row").w_full()
         .h(if shown { QUICK_ROW } else if label { LABEL_ROW } else { 0.0 })
         .px(6.0).pb(if shown { 8.0 } else if label { 6.0 } else { 0.0 })
         .items_center().gap(if shown { 6.0 } else { 0.0 })
