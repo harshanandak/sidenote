@@ -275,6 +275,7 @@ jobs:
           # Child-process fixtures reserve a bare --skip token for their protocol.
           cargo test --locked --features dev,asr-runtime -p sidenote --lib -- \
             platform::windows::tests:: updates::implementation:: hex_install:: meeting_icon:: \
+            updates::implementation::log_writer::tests:: \
             platform::windows::close_tests:: core::annotations::notebook_tests:: \
             core::annotations::tests::hexannotation_ \
             platform::windows::window_icon::tests:: \
