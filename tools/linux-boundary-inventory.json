@@ -395,11 +395,11 @@
 
   "src/ui/ai_notes.rs": "c726bdde5e7d473845de9bea27710e2796b947b81d6386c4e9dfaf9cfdcf030c",
 
-  "src/ui/annotations.rs": "6d1c577d85b810b62327cae4db335943b98a303ceb4a2aa53db69ed88aa0b414",
+  "src/ui/annotations.rs": "ea4cc9e643cfe64d5126b90e83cb11e22e198d9c64ac4026e74e78b175a41784",
 
-  "src/ui/annotations/notebooks.rs": "b01a26b59d7c308ea9b6b071ff7c93afab8271d55ddfb4fe616c76411616645d",
+  "src/ui/annotations/notebooks.rs": "ce4cea3f0a86bb909f6706701a0a76aafd1a0c7ca573ea734637dc8375fc1698",
 
-  "src/ui/annotations/workflow.rs": "5009d591fc36df7aa19dd5d1f35ebf16fa46ebecc7f528a73d790c6083f76eb6",
+  "src/ui/annotations/workflow.rs": "af57b130f2ec66c4ca28fc08cd4a478905f15957f131db1dd3d319842bb84088",
 
   "src/ui/area.rs": "3832f3d191273ae4d78ae0df36b19f047ef179f37eddeccf6fffc5262fe9a7af",
 
@@ -415,11 +415,11 @@
 
   "src/ui/cloud_ask.rs": "0b3cd72ff4fabf3bfdf64e0017c44851bef8113df24feede14e991364312e0ae",
 
-  "src/ui/edit_worker.rs": "87c4fe72d8b55837ba984b994de1a424ad247a1c98e5179defc32ce400f62c6c",
+  "src/ui/edit_worker.rs": "0d5916963ecae2a66d28e8d7a6e7b950c2db378f1b1a3c5cb37bcea7b0e5dcc9",
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "22c7aa384971bad978cd218c3d12e316ea1843874fb104e22ffb2cae86ac836b",
+  "src/ui/hex.rs": "e88be34675f2f9add7f8c73a0be9e402799780bb7849a0f749d91a57b75c5855",
 
   "src/ui/hex/connection/stop.rs": "cc70264ddd0c7abb781911b10b6467dc81c39833ec00cdbd792a9e21edd1090e",
 
@@ -441,7 +441,7 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "815db56c8901e7f0aaeb7ff9d656d48213303dc9488d9dc438b6a0727ae544bc",
+  "src/ui/live.rs": "0978c4ea4ea6132396dc9dc691f3c1e3b5f1b7050ffa7e30e0cada911cc0278a",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
@@ -469,7 +469,7 @@
 
   "src/ui/theme.rs": "24cd11cce35bc26b730b949e1b424b57f48ec3e7cc6fd55f4c02595025279fb6",
 
-  "src/ui/updates.rs": "0a3f5e0a4c5f75cd02c0895a9b089bf733a7bf3dd9b6323cad6be99899f35ee7",
+  "src/ui/updates.rs": "fd4e6b2127e359999150f9d2b42f8cfca4dc5e4c445beac3718cdf877237ffb7",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
