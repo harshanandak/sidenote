@@ -283,27 +283,38 @@ impl Completion {
         }
     }
 }
-struct Guard {
-    target: Option<Target>,
+pub(super) struct CompletionGuard<M> {
+    fallback: Option<M>,
+    wrap: fn(M) -> Event,
     events: Sender<Event>,
     waker: Option<super::Waker>,
 }
-impl Guard {
-    fn finish(&mut self, result: Completion) {
-        self.target.take();
-        let _ = self.events.send(Event::Edited(result));
+impl<M> CompletionGuard<M> {
+    pub(super) fn new(state: &State, wrap: fn(M) -> Event, fallback: M) -> Self {
+        Self {
+            fallback: Some(fallback),
+            wrap,
+            events: state.events_tx.clone(),
+            waker: state.waker.clone(),
+        }
+    }
+
+    pub(super) fn send(&self, message: M) {
+        let _ = self.events.send((self.wrap)(message));
         if let Some(w) = &self.waker {
             w();
         }
     }
+
+    pub(super) fn finish(&mut self, result: M) {
+        self.fallback.take();
+        self.send(result);
+    }
 }
-impl Drop for Guard {
+impl<M> Drop for CompletionGuard<M> {
     fn drop(&mut self) {
-        if let Some(target) = self.target.take() {
-            let _ = self.events.send(Event::Edited(Completion::Failed(target)));
-            if let Some(w) = &self.waker {
-                w();
-            }
+        if let Some(fallback) = self.fallback.take() {
+            self.send(fallback);
         }
     }
 }
@@ -381,11 +392,7 @@ impl State {
 
     fn start_edit(&mut self, job: Job) {
         self.tasks.checkbox_running = job.checkbox().is_some();
-        let mut guard = Guard {
-            target: Some(job.target()),
-            events: self.events_tx.clone(),
-            waker: self.waker.clone(),
-        };
+        let mut guard = CompletionGuard::new(self, Event::Edited, Completion::Failed(job.target()));
         let _ = std::thread::Builder::new()
             .name("save-edit".into())
             .spawn(move || {

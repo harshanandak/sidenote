@@ -11,7 +11,8 @@ use sidenote::updates::{self, Phase, Status};
 
 const RESTARTING: &str = "Restarting to install the update…";
 const CONFIRMATION_NOTICE: &str = "update-confirmation";
-const READY: &str = "Ready to install. Restart now, or Sidenote will retry when it reopens.";
+pub(super) const READY: &str =
+    "Ready to install. Restart now, or Sidenote will retry when it reopens.";
 
 pub struct Updates {
     pub status: Status,
@@ -1195,7 +1196,7 @@ mod listener_tests {
 }
 
 #[cfg(all(test, windows))]
-mod install_tests {
+pub(super) mod install_tests {
     use super::*;
     use crate::ui::{
         AskRun,
@@ -1209,7 +1210,7 @@ mod install_tests {
         hex_engine::HexError,
     };
 
-    fn ready_card() -> rune::Runtime<State> {
+    pub(in crate::ui) fn ready_card() -> rune::Runtime<State> {
         crate::test_paths::isolate();
         let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
@@ -1223,7 +1224,7 @@ mod install_tests {
         )
     }
 
-    fn assert_install(rt: &mut rune::Runtime<State>, copy: &str) {
+    pub(in crate::ui) fn assert_install(rt: &mut rune::Runtime<State>, copy: &str) {
         let ready = copy == READY;
         rt.update(|_, _| {});
         rt.frame(0.0);
