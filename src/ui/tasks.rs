@@ -3829,7 +3829,7 @@ fn list_column(
         .max_w(if wide_board { list_w } else { 920.0 })
         .px(side)
         .pt(if narrow { 8.0 } else { 30.0 })
-        .pb(56.0)
+        .pb(super::ask::FADE_CLEAR)
         .children(if let super::nav::Filter::Project(name) = &s.filter {
             Some(
                 super::widgets::breadcrumb("Tasks", name, "tasks-project-breadcrumb", p, |s| {

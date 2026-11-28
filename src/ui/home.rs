@@ -221,6 +221,7 @@ fn document(s: &State, p: Palette, narrow: bool, today: NaiveDate, hour: u32) ->
         .max_w(860.0)
         .px(if narrow { 16.0 } else { 40.0 })
         .py(24.0)
+        .pb(ask::FADE_CLEAR)
         .gap(16.0)
         .child(col().gap(4.0).child(hello).child(date))
         .child(tiles.gap(12.0).children(tasks).child(meetings))

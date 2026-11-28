@@ -2615,7 +2615,7 @@ fn list_column(
         .max_w(920.0)
         .px(side)
         .pt(if narrow { 8.0 } else { 18.0 })
-        .pb(56.0);
+        .pb(super::ask::FADE_CLEAR);
     if let Some(r) = &s.check.report {
         let lay = Lay {
             compact: narrow || list_w < 700.0,

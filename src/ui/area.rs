@@ -1021,7 +1021,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .max_w(860.0)
         .px(if narrow { 20.0 } else { 40.0 })
         .pt(20.0)
-        .pb(40.0)
+        .pb(super::ask::FADE_CLEAR)
         .gap(12.0)
         .child(super::list::text_title(
             title,
