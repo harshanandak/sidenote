@@ -339,12 +339,27 @@ pub(super) fn status_chip(
     if !english && engine.is_none() {
         return None;
     }
-    let close_on_escape = |s: &mut State, e: &KeyEvent, tx: &mut Tx| {
-        if e.key != Key::Escape || !s.meeting_ui.status_open {
+    fn toggle_status(s: &mut State, tx: &mut Tx) {
+        s.meeting_ui.status_open = !s.meeting_ui.status_open;
+        if s.meeting_ui.status_open && tx.by_keys() {
+            tx.focus_when_shown("meeting-status-settings", true);
+        }
+    }
+    let status_key = |s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+        if e.key == Key::Escape {
+            if !s.meeting_ui.status_open {
+                return false;
+            }
+            s.meeting_ui.status_open = false;
+            tx.focus("meeting-status", true);
+            return true;
+        }
+        if e.key != Key::Enter || e.mods != rune::Mods::default() {
             return false;
         }
-        s.meeting_ui.status_open = false;
-        tx.focus("meeting-status", true);
+        if !tx.key_repeat() {
+            toggle_status(s, tx);
+        }
         true
     };
     let name = if english {
@@ -372,13 +387,16 @@ pub(super) fn status_chip(
     .help(name)
     .hover(p.chip)
     .focus_ring(2.0, 1.0, p.accent)
-    .on_key(close_on_escape)
-    .on_press_tx(|s: &mut State, tx| {
-        s.meeting_ui.status_open = !s.meeting_ui.status_open;
-        if s.meeting_ui.status_open && tx.by_keys() {
-            tx.focus_when_shown("meeting-status-settings", true);
+    .on_key(status_key)
+    .on_press_tx(toggle_status);
+    let close_on_escape = |s: &mut State, e: &KeyEvent, tx: &mut Tx| {
+        if e.key != Key::Escape || !s.meeting_ui.status_open {
+            return false;
         }
-    });
+        s.meeting_ui.status_open = false;
+        tx.focus("meeting-status", true);
+        true
+    };
     let body = col()
         .w(274.0)
         .px(2.0)
@@ -1587,8 +1605,24 @@ mod tests {
                         section_absent(&rt, "meeting-english-only");
                         element(&rt, "meeting-engine-status");
                         section_focus(&mut rt, "meeting-status");
-                        section_key(&mut rt, Key::Text(" ".into()));
+                        for key in [Key::Enter, Key::Text(" ".into())] {
+                            section_key(&mut rt, key);
+                            assert!(element(&rt, "meeting-status-settings").focused);
+                            section_key(&mut rt, Key::Escape);
+                            assert!(element(&rt, "meeting-status").focused);
+                            section_absent(&rt, "meeting-status-settings");
+                        }
+                        section_key(&mut rt, Key::Enter);
                         assert!(element(&rt, "meeting-status-settings").focused);
+                        section_focus(&mut rt, "meeting-status");
+                        rt.repeat_key(KeyEvent {
+                            key: Key::Enter,
+                            mods: rune::Mods::default(),
+                        });
+                        rt.settle_all();
+                        rt.frame(0.0);
+                        assert!(element(&rt, "meeting-status").focused);
+                        element(&rt, "meeting-status-settings");
                         section_key(&mut rt, Key::Escape);
                         assert!(element(&rt, "meeting-status").focused);
                         section_absent(&rt, "meeting-status-settings");
