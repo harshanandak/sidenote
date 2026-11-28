@@ -221,6 +221,18 @@ fn type_in_question(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if typing { s.ask_settings.scope_open = false; s.question.key(e, None); keep_question_focus(s, tx); } typing }
 
 pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
+    if !s.has_agent()
+        && !s.asks.contains_key(&s.ask_key())
+        && s.runner_error.is_none()
+        && (s.runner_open || s.ask_settings.scope_open)
+    {
+        // The card renders its no-agent branch, which builds neither menu's anchor:
+        // close both menus here so their dismissal never returns focus to a control
+        // that is not built.
+        s.runner_open = false;
+        s.ask_settings.scope_open = false;
+        tx.focus(no_agent_focus_key(s), true);
+    }
     let open = s.question.focused
         || tx.focused().is_some_and(|key| {
             // The meeting page also uses this key for a tab outside the pill.
@@ -715,7 +727,10 @@ fn mount_ask_menu(
 }
 
 fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: usize) {
-    if s.runner_open && !s.ask_settings.connection.settings.enabled {
+    // The no-agent branch builds neither the model chip nor the More chip, so neither
+    // menu has an anchor there.
+    let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
+    if s.runner_open && !s.ask_settings.connection.settings.enabled && !no_agent {
         mount_ask_menu(
             s,
             k,
@@ -753,6 +768,9 @@ fn quick_chip_count(s: &State, reading: bool) -> usize {
 }
 fn shown_quick_chips(s: &State, pending: bool, reading: bool) -> usize {
     let empty = s.question.text.trim().is_empty();
+    if !s.has_agent() && !pending && s.runner_error.is_none() {
+        return 0;
+    }
     if !card_open(s) || !empty || pending {
         return 0;
     }
@@ -806,6 +824,13 @@ fn open_model_picker(s: &mut State, tx: &mut Tx) {
     s.ask_settings.scope_open = false;
     s.runner_open = true;
     s.reload_runners();
+    if !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none() {
+        // The reload left no agent: the card renders its no-agent branch, which has
+        // no model chip for the picker to return focus to.
+        s.runner_open = false;
+        tx.focus(no_agent_focus_key(s), tx.by_keys());
+        return;
+    }
     tx.focus_when_shown(PICKER_DEFAULT_KEY, tx.by_keys());
 }
 
@@ -1035,6 +1060,18 @@ fn scope_text(s: &State) -> &'static str {
 fn card_open(s: &State) -> bool {
     s.ask_open || !s.question.text.trim().is_empty()
 }
+
+/// Where focus goes when the menus close because the card renders its no-agent branch:
+/// whichever control that branch builds (`ask-open` when the setup prompt shows, else
+/// the recheck button).
+fn no_agent_focus_key(s: &State) -> &'static str {
+    if super::ai_notes::setup_visible(s) && !s.ai_notes.ask_setup_open {
+        "ask-open"
+    } else {
+        "ask-recheck"
+    }
+}
+
 #[rustfmt::skip]
 fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskMotion, open: bool, pending: bool) -> El {
     let shown = open && s.question.text.trim().is_empty() && !pending;
