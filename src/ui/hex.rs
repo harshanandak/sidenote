@@ -1219,23 +1219,18 @@ impl State {
             }
             live.recording_id
         });
-        let events = self.events_tx.clone();
-        let wake = self.waker.clone();
         self.hex_begin_stop(recording, pressed);
         let command = RecordCommand::Stop(recording);
+        let failure = Msg::RecordDispatchFailed(command);
+        let mut guard = super::edit_worker::CompletionGuard::new(self, Event::Hex, failure);
         if self.live_work(move || {
             let completion = command.run(|| {
                 let (status, result) = stop(&engine, &expected_id, &cached);
                 Msg::Done(Action::Stop(recording, status.map(Box::new)), result)
             });
-            let _ = events.send(Event::Hex(completion));
-            if let Some(wake) = wake {
-                wake();
-            }
+            guard.finish(completion);
         }) {
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
-        } else {
-            self.hex_record_dispatch_failed(command);
         }
     }
 
@@ -2451,8 +2446,7 @@ pub(super) mod notes_stop_tests {
         assert!(!state.hex_record_busy() && !state.hex_recording());
     }
 
-    #[test]
-    fn panicking_record_commands_release_start_and_stop_controls() {
+    fn recording_command_state(recording: bool) -> State {
         crate::test_paths::isolate();
         let detect = SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
@@ -2466,7 +2460,13 @@ pub(super) mod notes_stop_tests {
                 .collect(),
         );
         state.hex.caps_version = Some("test".into());
-        state.hex.status = Some(Ok(status(false)));
+        state.hex.status = Some(Ok(status(recording)));
+        state
+    }
+
+    #[test]
+    fn panicking_record_commands_release_start_and_stop_controls() {
+        let mut state = recording_command_state(false);
         for command in [
             RecordCommand::Start,
             RecordCommand::RecheckStart,
@@ -2488,6 +2488,24 @@ pub(super) mod notes_stop_tests {
         work.recv_timeout(Duration::from_secs(5)).unwrap()();
         apply_hex_worker_event(&mut state);
         assert!(!state.hex_record_busy());
+        assert!(state.hex.notes_stop_recording.is_none());
+        assert!(stop_blocked(&state).is_none());
+    }
+
+    #[test]
+    fn earlier_writer_panic_releases_queued_stop() {
+        let mut state = recording_command_state(true);
+        let (release, wait) = mpsc::channel();
+        assert!(state.live_work(move || {
+            wait.recv().unwrap();
+            panic!("synthetic notes writer panic");
+        }));
+        state.hex_submit_stop_with(Some(PART.into()), true, |_, _, _| (None, Ok(())));
+        assert!(state.hex_record_busy() && state.hex_stop_pending());
+        assert!(stop_blocked(&state).is_some());
+        release.send(()).unwrap();
+        apply_hex_worker_event(&mut state);
+        assert!(!state.hex_record_busy() && !state.hex_stop_pending());
         assert!(state.hex.notes_stop_recording.is_none());
         assert!(stop_blocked(&state).is_none());
     }
@@ -2657,8 +2675,12 @@ pub(super) mod notes_stop_tests {
         else {
             return;
         };
+        (state.events_tx, state.events_rx) = mpsc::channel();
         drop(state.capture_live_work());
         state.meeting_generate();
+        apply_hex_worker_event(&mut state);
+        let next_event = state.events_rx.try_recv();
+        assert_eq!(next_event.err(), Some(TryRecvError::Empty));
         assert_eq!(
             state.hex.error,
             Some("Could not stop recording. Try Stop again or stop it in Hex.")

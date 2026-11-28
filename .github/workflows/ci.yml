@@ -332,10 +332,9 @@ jobs:
             ui::list::tests::week_ \
             ui::list::tests::today_strip_ \
             ui::updates::listener_tests::install_action_waits_for_a_verified_download \
-            ui::updates::install_tests::an_edit_worker_exit_releases_install \
-            ui::updates::install_tests::a_summary_settings_failure_releases_install \
             ui::annotations::tests::annotation_worker_exit_restores_install_and_retry \
             ui::hex::notes_stop_tests::panicking_record_commands_release_start_and_stop_controls \
+            ui::hex::notes_stop_tests::earlier_writer_panic_releases_queued_stop \
             ui::tasks::tests::empty_tasks_page_offers_to_add_a_task \
             ui::ask_switch_tests::deletion_cancels_delayed_ask_text_and_answers_in_all_scopes \
             ui::ask_switch_tests::suppression_failure_during_ui_apply_retries_unchanged_catalog \

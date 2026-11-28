@@ -395,7 +395,7 @@
 
   "src/ui/ai_notes.rs": "c726bdde5e7d473845de9bea27710e2796b947b81d6386c4e9dfaf9cfdcf030c",
 
-  "src/ui/annotations.rs": "c7e45948afbdc977cb2341b5e082de6db23800f91f8c084aaa6dcc42e40781f9",
+  "src/ui/annotations.rs": "ea4cc9e643cfe64d5126b90e83cb11e22e198d9c64ac4026e74e78b175a41784",
 
   "src/ui/annotations/notebooks.rs": "ce4cea3f0a86bb909f6706701a0a76aafd1a0c7ca573ea734637dc8375fc1698",
 
@@ -419,7 +419,7 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "95690d7c2a742ddfd8efe92ab3dfa204059c7d7526d35848665afae2a0049cfc",
+  "src/ui/hex.rs": "e88be34675f2f9add7f8c73a0be9e402799780bb7849a0f749d91a57b75c5855",
 
   "src/ui/hex/connection/stop.rs": "cc70264ddd0c7abb781911b10b6467dc81c39833ec00cdbd792a9e21edd1090e",
 
@@ -469,7 +469,7 @@
 
   "src/ui/theme.rs": "24cd11cce35bc26b730b949e1b424b57f48ec3e7cc6fd55f4c02595025279fb6",
 
-  "src/ui/updates.rs": "ea46c91014515d249ee961b0e7c827441463619ec057bf1ecc42bf858bd374a7",
+  "src/ui/updates.rs": "fd4e6b2127e359999150f9d2b42f8cfca4dc5e4c445beac3718cdf877237ffb7",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 

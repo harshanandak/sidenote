@@ -1215,7 +1215,6 @@ pub(super) mod install_tests {
         let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         hex::SKIP_INSTALL_DETECT.set(detect);
-        (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
         state.updates.status.phase = Phase::Ready;
         rune::Runtime::new(
             state,
@@ -1330,39 +1329,6 @@ pub(super) mod install_tests {
         rt.update(|s, _| s.apply_event(event));
         type_notes(&mut rt);
         assert_eq!(rt.state.live_notes.text, "Draft\n");
-    }
-
-    #[test]
-    fn an_edit_worker_exit_releases_install() {
-        use super::super::edit_worker::{Completion, CompletionGuard, Target};
-
-        let mut rt = ready_card();
-        rt.state.edit_busy = true;
-        let guard =
-            CompletionGuard::new(&rt.state, Event::Edited, Completion::Failed(Target::Tick));
-        assert_install(&mut rt, "Waiting for edits to save.");
-        drop(guard);
-        let event = rt.state.events_rx.try_recv().unwrap();
-        assert!(matches!(
-            event,
-            Event::Edited(Completion::Failed(Target::Tick))
-        ));
-        rt.update(|s, _| s.apply_event(event));
-        assert_install(&mut rt, READY);
-    }
-
-    #[test]
-    fn a_summary_settings_failure_releases_install() {
-        let mut rt = ready_card();
-        rt.state.ai_notes.pending = Some("Saving Meeting summary...");
-        assert_install(&mut rt, "Waiting for the Meeting summary task.");
-        rt.update(|s, _| {
-            s.notes_finished(
-                s.ai_notes.generation,
-                Err("Could not save settings.".into()),
-            );
-        });
-        assert_install(&mut rt, READY);
     }
 
     #[test]

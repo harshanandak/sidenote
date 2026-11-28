@@ -1244,6 +1244,7 @@ mod tests {
         use crate::ui::updates::{self, install_tests};
 
         let mut s = install_tests::ready_card().state;
+        (s.events_tx, s.events_rx) = std::sync::mpsc::channel();
         s.annotations.last_review = Some(Vec::new());
         let mut rt = rune::Runtime::new(
             s,
