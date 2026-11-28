@@ -124,6 +124,9 @@ mod tests {
     #[test]
     fn logger_writes_handoff_record_before_exit() {
         if std::env::var_os(ROOT).is_some() {
+            log_writer::HANDOFF_TEST_TIMINGS
+                .set((Duration::from_millis(500), Duration::from_millis(750)))
+                .unwrap();
             super::super::init_logging();
             let version = "2.3.4-dev.1".parse().unwrap();
             std::io::stderr().write_all(b"R").unwrap();
@@ -144,7 +147,7 @@ mod tests {
         assert_eq!(ready, *b"R");
 
         // Hold through the old 25 ms wait while leaving time for the writer's retries.
-        let release_at = Instant::now() + Duration::from_millis(35);
+        let release_at = Instant::now() + Duration::from_millis(350);
         loop {
             assert!(
                 child.try_wait().unwrap().is_none(),
