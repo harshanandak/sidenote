@@ -1470,6 +1470,14 @@ fn overlay_at(
     place(s, stack.child(dock.child(pill)), bottom_inset, p)
 }
 
+fn fade_eligible(s: &State) -> bool {
+    use super::nav::Page::*;
+    let page = s.page();
+    !s.on_live()
+        && (matches!(page, Home | Tasks | Check | Annotations)
+            || page == Meetings && s.selected.is_none())
+}
+
 fn fade_anchor(s: &State, p: Palette) -> El {
     let dock_h = rune::memo::layout_with("ask-overlay", |r| r[3]).unwrap_or(0.0);
     let total = if card_open(s) { FADE_CLEAR } else { FADE_REST };
@@ -1480,12 +1488,17 @@ fn fade_anchor(s: &State, p: Palette) -> El {
         .linear_gradient(std::f32::consts::PI, [(0.0, p.bg.alpha(0.0)), (0.92, p.bg)])
         .motion(motion_policy(s).card)
         .inert();
-    col().key("ask-fade-anchor").w_full().h(0.0).child(fade)
+    col()
+        .key("ask-fade-anchor")
+        .w_full()
+        .h(0.0)
+        .a11y_hidden()
+        .child(fade)
 }
 
 fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
     let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
-    let fade = || (!no_agent).then(|| fade_anchor(s, p));
+    let fade = || (!no_agent && fade_eligible(s)).then(|| fade_anchor(s, p));
     if s.on_live() {
         let space = super::live::limits(s).space;
         col()

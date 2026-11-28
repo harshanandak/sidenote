@@ -1365,7 +1365,10 @@ fn rail(s: &State, followups: &[core::diary::Attention], p: Palette) -> El {
 pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) -> El {
     let all = days(s);
     let followups = attention(s);
-    let mut timeline = col().w_full().pb(56.0).key("diary-timeline");
+    let mut timeline = col()
+        .w_full()
+        .pb(super::ask::FADE_CLEAR)
+        .key("diary-timeline");
     if s.check.diary_review_open {
         timeline = timeline
             .child(roles::SECTION.wrap(format!("Follow-ups ({})", followups.len()), p.ink))

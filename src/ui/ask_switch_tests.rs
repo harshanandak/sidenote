@@ -2819,28 +2819,33 @@ fn fade_check_report() -> DailyCheck {
     }
 }
 
-fn open_fade_page(rt: &mut Runtime<State>, open: fn(&mut State)) {
+fn open_fade_page(rt: &mut Runtime<State>, open: fn(&mut State), report_open: bool) {
     rt.update(|s, _| {
         fill_fade_tasks(s);
         open(s);
         if s.on_check() {
-            s.check.report = Some(fade_check_report());
-            s.check.report_open = true;
+            let report = fade_check_report();
+            if !report_open {
+                s.check.dates = (0..24)
+                    .map(|n| report.date - chrono::Duration::days(n))
+                    .collect();
+                s.check.shown = 24;
+            }
+            s.check.report = Some(report);
+            s.check.report_open = report_open;
         }
     });
     settle_ask_bar(rt);
 }
 
 fn fade_page_cases(mut check: impl FnMut(Runtime<State>, theme::Palette, &'static str)) {
-    for size in [(1334.0, 900.0), (390.0, 844.0)] {
-        for dark in [false, true] {
-            for (open, scroll) in FADE_PAGES {
-                let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
-                open_fade_page(&mut rt, open);
-                check(rt, theme::palette(dark), scroll);
-            }
+    size_theme(|size, dark| {
+        for (open, scroll) in FADE_PAGES {
+            let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
+            open_fade_page(&mut rt, open, true);
+            check(rt, theme::palette(dark), scroll);
         }
-    }
+    });
 }
 
 fn fade_paint(rt: &Runtime<State>, rect: [f32; 4]) -> &rune::render::Instance {
@@ -2855,6 +2860,19 @@ fn fade_paint(rt: &Runtime<State>, rect: [f32; 4]) -> &rune::render::Instance {
                     .all(|(a, b)| (a - b).abs() < 1.0)
         })
         .unwrap_or_else(|| panic!("missing fade paint at {rect:?}"))
+}
+
+fn assert_fade_hidden_from_accessibility(rt: &Runtime<State>) {
+    let tree = rt.accessibility_tree();
+    for key in ["ask-fade", "ask-fade-anchor"] {
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, node)| node.author_id() == Some(key)),
+            "{key} reached the accessibility tree"
+        );
+    }
 }
 
 fn assert_fade_above_dock(rt: &Runtime<State>, p: theme::Palette, scroll_key: &str, total: f32) {
@@ -2879,6 +2897,7 @@ fn assert_fade_above_dock(rt: &Runtime<State>, p: theme::Palette, scroll_key: &s
     assert!(paint.params[0].abs() <= 0.001);
     assert!((paint.params[3] - 0.92).abs() <= 0.001);
     assert_eq!(paint.border, p.bg.premul(1.0));
+    assert_fade_hidden_from_accessibility(rt);
 }
 
 fn last_scroll_text_bottom(rt: &Runtime<State>, scroll_key: &str) -> f32 {
@@ -3491,25 +3510,32 @@ fn ask_fade_sits_above_the_dock_on_every_page() {
     });
 }
 
+fn assert_last_row_clear(rt: &mut Runtime<State>, scroll: &'static str) {
+    for open in [false, true] {
+        if open {
+            focus_ask_card(rt);
+        }
+        rt.update(|_, tx| tx.scroll_to_y(scroll, 10_000.0));
+        settle_ask_bar(rt);
+        let fade = rect_of(rt, "ask-fade");
+        let last = last_scroll_text_bottom(rt, scroll);
+        assert!(
+            last <= fade[1] + 1.0,
+            "last row bottom {last} crosses the fade {fade:?} on {scroll}"
+        );
+    }
+}
+
 #[test]
 fn ask_fade_leaves_the_last_row_clear_at_the_end_of_scroll() {
     if in_parent("ask_fade_leaves_the_last_row_clear_at_the_end_of_scroll") {
         return;
     }
-    fade_page_cases(|mut rt, _, scroll| {
-        for open in [false, true] {
-            if open {
-                focus_ask_card(&mut rt);
-            }
-            rt.update(|_, tx| tx.scroll_to_y(scroll, 10_000.0));
-            settle_ask_bar(&mut rt);
-            let fade = rect_of(&rt, "ask-fade");
-            let last = last_scroll_text_bottom(&rt, scroll);
-            assert!(
-                last <= fade[1] + 1.0,
-                "last row bottom {last} crosses the fade {fade:?} on {scroll}"
-            );
-        }
+    fade_page_cases(|mut rt, _, scroll| assert_last_row_clear(&mut rt, scroll));
+    size_theme(|size, dark| {
+        let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
+        open_fade_page(&mut rt, State::open_check, false);
+        assert_last_row_clear(&mut rt, "check-scroll");
     });
 }
 
@@ -3518,39 +3544,37 @@ fn ask_fade_lets_presses_through() {
     if in_parent("ask_fade_lets_presses_through") {
         return;
     }
-    for size in [(1334.0, 900.0), (390.0, 844.0)] {
-        for dark in [false, true] {
-            let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
-            open_fade_page(&mut rt, |s| s.set_view(tasks::View::Tasks));
-            focus_ask_card(&mut rt);
+    size_theme(|size, dark| {
+        let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
+        open_fade_page(&mut rt, |s| s.set_view(tasks::View::Tasks), true);
+        focus_ask_card(&mut rt);
+        settle_ask_bar(&mut rt);
+        let mut pressed = None;
+        for step in 0..16 {
+            rt.update(|_, tx| tx.scroll_to_y("tasks-scroll", step as f32 * 200.0));
             settle_ask_bar(&mut rt);
-            let mut pressed = None;
-            for step in 0..16 {
-                rt.update(|_, tx| tx.scroll_to_y("tasks-scroll", step as f32 * 200.0));
-                settle_ask_bar(&mut rt);
-                let fade = rect_of(&rt, "ask-fade");
-                pressed = rt.elements().into_iter().find_map(|e| {
-                    let key = e.key.as_deref()?;
-                    let center = e.rect[1] + e.rect[3] / 2.0;
-                    (key.starts_with("ttask-")
-                        && e.visible[2] > 0.0
-                        && e.visible[3] > 0.0
-                        && center >= fade[1]
-                        && center <= bottom(fade))
-                    .then(|| key.to_owned())
-                });
-                if pressed.is_some() {
-                    break;
-                }
+            let fade = rect_of(&rt, "ask-fade");
+            pressed = rt.elements().into_iter().find_map(|e| {
+                let key = e.key.as_deref()?;
+                let center = e.rect[1] + e.rect[3] / 2.0;
+                (key.starts_with("ttask-")
+                    && e.visible[2] > 0.0
+                    && e.visible[3] > 0.0
+                    && center >= fade[1]
+                    && center <= bottom(fade))
+                .then(|| key.to_owned())
+            });
+            if pressed.is_some() {
+                break;
             }
-            let key = pressed.expect("a task row center inside the fade");
-            tap(&mut rt, &key);
-            assert!(
-                rt.state.tasks.panel.is_some(),
-                "pressing {key} through the fade opens the task"
-            );
         }
-    }
+        let key = pressed.expect("a task row center inside the fade");
+        tap(&mut rt, &key);
+        assert!(
+            rt.state.tasks.panel.is_some(),
+            "pressing {key} through the fade opens the task"
+        );
+    });
 }
 
 fn assert_fade_overhang_painted(rt: &Runtime<State>) {
@@ -3579,22 +3603,39 @@ fn ask_fade_overhangs_without_clipping() {
     if in_parent("ask_fade_overhangs_without_clipping") {
         return;
     }
-    for size in [(1334.0, 900.0), (390.0, 844.0)] {
-        for dark in [false, true] {
-            for pinned in [false, true] {
-                let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
-                settle_ask_bar(&mut rt);
-                if !pinned {
-                    rt.update(|s, _| s.go_home());
-                    settle_ask_bar(&mut rt);
-                }
-                assert_fade_overhang_painted(&rt);
-                focus_ask_card(&mut rt);
-                settle_ask_bar(&mut rt);
-                assert_fade_overhang_painted(&rt);
-            }
-        }
+    size_theme(|size, dark| {
+        let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
+        rt.update(|s, _| s.go_home());
+        settle_ask_bar(&mut rt);
+        assert_fade_overhang_painted(&rt);
+        focus_ask_card(&mut rt);
+        settle_ask_bar(&mut rt);
+        assert_fade_overhang_painted(&rt);
+    });
+}
+
+#[test]
+fn ask_fade_stays_off_unpadded_pages() {
+    if in_parent("ask_fade_stays_off_unpadded_pages") {
+        return;
     }
+    let pages: [FadePage; 4] = [
+        (stay_on_meeting, "Meeting"),
+        (State::open_hex, "Settings"),
+        (State::open_people, "People"),
+        (State::open_memory, "Memory"),
+    ];
+    size_theme(|size, dark| {
+        for (open, name) in pages {
+            let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
+            rt.update(|s, _| open(s));
+            settle_ask_bar(&mut rt);
+            assert!(rt.find("ask-fade").is_none(), "{name} rest");
+            focus_ask_card(&mut rt);
+            settle_ask_bar(&mut rt);
+            assert!(rt.find("ask-fade").is_none(), "{name} open");
+        }
+    });
 }
 
 #[rustfmt::skip]
