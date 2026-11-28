@@ -35,6 +35,10 @@ mock_upload() {
         asset=$1
         name=${asset##*/}
         printf 'upload %s\n' "$name" >> "$WRITE_LOG"
+        if [[ $name == "${FAIL_UPLOAD_NAME:-}" ]]; then
+            echo "Simulated failed upload of $name" >&2
+            return 1
+        fi
         if [[ -e $REMOTE_ASSETS/$name ]]; then
             [[ $replace == --clobber ]] || return 1
             rm -- "$REMOTE_ASSETS/$name" || return 1
@@ -178,6 +182,15 @@ gh() {
     esac
 }
 export -f gh respond asset_inventory mock_upload
+
+sort() {
+    if [[ ${FAIL_RETENTION_SORT:-0} == 1 ]]; then
+        echo 'Simulated failed retention sort' >&2
+        return 1
+    fi
+    command sort "$@"
+}
+export -f sort
 
 run_case() {
     local name=$1 expected_exit=$2 expected_output=$3 expected_writes=$4
@@ -412,3 +425,67 @@ done
 run_retention_case 'same-version feed repair restores three retained builds' feed
 run_retention_case 'completed release retries failed asset deletion' delete
 run_retention_case 'release retries metadata edit after moving the tag' edit
+
+run_completed_retention_case() {
+    local name=$1 failure=$2
+    local remote="$tmp/assets-$failure" state="$tmp/state-$failure" log="$tmp/write-log-$failure"
+    local prefix=sidenote-0.1.1-dev.2.main full="sidenote-${RELEASE_TAG#v}-latest-full.nupkg"
+    local build candidate_tag candidate_dir later_full delta
+    local -a expected_assets=(SHA256SUMS releases.latest.json sidenote-latest-Setup.exe "$full")
+    mkdir "$remote" "$state"
+    cp -- "$tmp/retained-134"/* "$tmp/retained-133"/*.nupkg "$remote/"
+    echo abcdef0123456789abcdef0123456789abcdef01 > "$state/tag-sha"
+    echo 'Sidenote latest v0.1.1-dev.2.main.134' > "$state/title"
+    run_retention_attempt 0 'Rolling latest-main release branch: exists' \
+        "upload $full"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json\nPATCH\nedit'
+
+    case $failure in
+        later-fulls)
+            for build in 136 137 138; do
+                candidate_tag="v0.1.1-dev.2.main.$build"
+                candidate_dir="$tmp/interrupted-$build"
+                later_full="$prefix.$build-latest-full.nupkg"
+                delta=
+                if [[ $build == 137 ]]; then
+                    prepare_artifact "$candidate_dir" "$candidate_tag" delta
+                    delta="upload $prefix.$build-latest-delta.nupkg"$'\n'
+                else
+                    prepare_artifact "$candidate_dir" "$candidate_tag"
+                fi
+                run_retention_attempt 1 'Simulated failed upload of sidenote-latest-Setup.exe' \
+                    "${delta}upload $later_full"$'\nupload sidenote-latest-Setup.exe' \
+                    ASSET_DIR="$candidate_dir" RELEASE_TAG="$candidate_tag" \
+                    RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98 FAIL_UPLOAD_NAME=sidenote-latest-Setup.exe
+            done
+            run_retention_attempt 0 'Latest already publishes the proved package' \
+                "$(printf 'delete-asset %s\n' "$prefix."{136,134,133}-latest-full.nupkg)"
+            expected_assets+=("$prefix."{137,138}-latest-full.nupkg "$prefix.137-latest-delta.nupkg")
+            ;;
+        orphan-delta)
+            later_full="$prefix.136-latest-full.nupkg"
+            delta="$prefix.136-latest-delta.nupkg"
+            run_retention_attempt 1 "Simulated failed upload of $later_full" "upload $delta"$'\n'"upload $later_full" \
+                ASSET_DIR="$tmp/newer" RELEASE_TAG="$newer_tag" \
+                RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98 FAIL_UPLOAD_NAME="$later_full"
+            run_retention_attempt 0 'Latest already publishes the proved package' "delete-asset $delta"
+            expected_assets+=("$prefix."{133,134}-latest-full.nupkg)
+            ;;
+        sort)
+            cp -- "$tmp/retained-132"/*.nupkg "$remote/"
+            touch "$remote/releases.latest.json.pending"
+            run_retention_attempt 1 'Simulated failed retention sort' '' FAIL_RETENTION_SORT=1
+            expected_assets+=("$prefix."{132,133,134}-latest-full.nupkg releases.latest.json.pending)
+            ;;
+    esac
+
+    diff -u <(printf '%s\n' "${expected_assets[@]}" | LC_ALL=C sort) \
+        <(cd "$remote" && printf '%s\n' * | LC_ALL=C sort)
+    [[ $(<"$state/tag-sha") == "$RELEASE_SHA" && $(<"$state/title") == "Sidenote latest $RELEASE_TAG" ]]
+    cmp -- "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" "$state/notes"
+    cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
+    echo "Passed: $name"
+}
+
+run_completed_retention_case 'completed release keeps its full package after later publishes fail' later-fulls
+run_completed_retention_case 'orphan delta does not evict a retained full package' orphan-delta
+run_completed_retention_case 'retention sort failure stops before release writes' sort

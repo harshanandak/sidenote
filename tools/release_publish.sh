@@ -183,26 +183,25 @@ finish_latest_release() {
 }
 
 obsolete_latest_packages() {
-    local package_pattern=$1 name version previous= count=0
+    local package_pattern=$1 name version rows
+    local -A retained=(["${tag#v}"]=1)
     shift
-    # The Latest version grammar has fixed labels, so version-sort orders its numeric components.
-    while IFS=$'\t' read -r version name; do
-        if [[ -z $version ]]; then continue; fi
-        if [[ $version != "$previous" ]]; then
-            count=$((count + 1))
-            previous=$version
-        fi
-        if (( count > 3 )); then
-            [[ v$version != "$tag" ]] || { echo 'The candidate is older than the retained Latest builds.' >&2; return 1; }
-            printf '%s\n' "$name"
-        fi
-    done < <(
+    # Visit higher versions first, with each full package ahead of its delta.
+    rows=$(
         for name; do
             if [[ $name =~ $package_pattern ]]; then
                 printf '%s\t%s\n' "${BASH_REMATCH[1]}" "$name"
             fi
-        done | sort -t $'\t' -k1,1Vr
-    )
+        done | LC_ALL=C sort -t $'\t' -k1,1Vr -k2,2r
+    ) || return 1
+    while IFS=$'\t' read -r version name; do
+        if [[ -z $version || -n ${retained[$version]+x} ]]; then continue; fi
+        if [[ $name == *-full.nupkg && ${#retained[@]} -lt 3 ]]; then
+            retained[$version]=1
+        else
+            printf '%s\n' "$name"
+        fi
+    done <<< "$rows"
 }
 
 cleanup_latest_assets() {
