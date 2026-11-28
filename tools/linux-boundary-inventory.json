@@ -481,7 +481,7 @@
 
   "src/updates_windows/log_writer.rs": "a415edc8a75c56cc743c2396d259a73bb1db4e683ef30fb1bc1a3b86a7e7f740",
 
-  "src/updates_windows/logging.rs": "196cb2a4eb2d58f5b16a2613c5f45e0c6183389865ab28fbca23d1fac6789e7a",
+  "src/updates_windows/logging.rs": "adba90e44b8e7ec5f78dff5f6a475d0b7e86189e8ccf84d23e4a0dbff8998f60",
 
   "src/updates_windows/reconcile_tests.rs": "56500b20ab8297a761416c0eb0d197d4c80f4b2e08337ccccb3b5a7bfdae01de"
 }

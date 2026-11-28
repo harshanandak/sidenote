@@ -277,6 +277,7 @@ jobs:
             platform::windows::tests:: updates::implementation:: hex_install:: meeting_icon:: \
             updates::implementation::log_writer::tests:: \
             updates::implementation::logging::tests:: \
+            logger_writes_handoff_record_before_exit \
             platform::windows::close_tests:: core::annotations::notebook_tests:: \
             core::annotations::tests::hexannotation_ \
             platform::windows::window_icon::tests:: \

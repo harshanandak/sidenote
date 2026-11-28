@@ -59,8 +59,9 @@ mod tests {
     use super::*;
     use std::{
         fs,
+        io::{Read, Write},
         path::{Path, PathBuf},
-        process::Command,
+        process::{Command, Stdio},
         thread,
         time::{Duration, Instant},
     };
@@ -118,6 +119,52 @@ mod tests {
             assert!(!stream.contains(SDK_MESSAGE));
             assert!(!stream.contains("phase=test_handoff"));
         }
+    }
+
+    #[test]
+    fn logger_writes_handoff_record_before_exit() {
+        if std::env::var_os(ROOT).is_some() {
+            super::super::init_logging();
+            let version = "2.3.4-dev.1".parse().unwrap();
+            std::io::stderr().write_all(b"R").unwrap();
+            let started = Instant::now();
+            event("handoff_started", Some(&version), None, true);
+            process::exit(i32::from(started.elapsed() <= Duration::from_millis(25)));
+        }
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().join("Sidenote/updates/logs");
+        let lock = super::super::exclusive_at(&directory.join("velopack.log.lock")).unwrap();
+        let mut child = child("logger_writes_handoff_record_before_exit", root.path())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0];
+        child.stderr.take().unwrap().read_exact(&mut ready).unwrap();
+        assert_eq!(ready, *b"R");
+
+        // Hold through the old 25 ms wait while leaving time for the writer's retries.
+        let release_at = Instant::now() + Duration::from_millis(35);
+        loop {
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "child exited while the log lock was held"
+            );
+            let remaining = release_at.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1).min(remaining));
+        }
+        drop(lock);
+        assert!(child.wait().unwrap().success());
+        assert_eq!(
+            fs::read_to_string(directory.join(ACTIVE)).unwrap(),
+            format!(
+                "phase=handoff_started pid={} current={VERSION} target=2.3.4-dev.1 os_error=-\n",
+                child.id()
+            ),
+        );
     }
 
     #[test]
