@@ -1040,12 +1040,12 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
     fade.delay = if shown { motion.chip_delay } else { 0.0 };
     let chip = |e: El| {
         let e = pressable(e)
-            .h(24.0).px(10.0).max_w(if shown { COLUMN } else { 0.0 }).min_w(0.0).shrink()
+            .h(24.0).px(10.0).min_w(0.0).shrink()
             .radius(12.0).clip_rounded(12.0)
             .opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(fade)
             .motion(motion.paint).transition(Transition::none())
             .hover(p.button_hover).preserve_focus_on_press(true);
-        if shown { e } else { e.inert() }
+        if shown { e } else { e.w(0.0).inert() }
     };
     let more = chip(row().items_center().gap(2.0).child(roles::MEETING_CONTROL.line("More", p.soft)).child(icons::draw(&icons::CHEVRON_DOWN, 12.0, p.soft)))
         .key(OPTIONS_KEY).label("Ask options").description("Choose the question scope or a suggested prompt.");

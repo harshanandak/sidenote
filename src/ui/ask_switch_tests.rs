@@ -4364,7 +4364,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
             key: Key::Text("Recentre check 336".into()),
             mods: rune::Mods::default(),
         });
-        rt.frame(0.2);
+        settle_ask_bar(&mut rt);
         assert!(rt.state.question.focused);
         assert_eq!(rt.state.question.text, "Recentre check 336");
         let pill_centre = |rt: &Runtime<State>| {
