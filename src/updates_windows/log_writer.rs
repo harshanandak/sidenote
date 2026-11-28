@@ -1,0 +1,304 @@
+use super::{VERSION, exclusive_at};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process,
+    sync::{OnceLock, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+
+const MAX_FILE: u64 = 1024 * 1024;
+const MAX_RECORD: usize = 8 * 1024;
+const ACTIVE: &str = "velopack.log";
+const ARCHIVE: &str = "velopack.log.old";
+const QUEUE_CAPACITY: usize = 64;
+// Reserve part of the caller's budget for scheduling and bookkeeping.
+const CALLER_BUDGET: Duration = Duration::from_millis(100);
+const ACK_WAIT: Duration = Duration::from_millis(CALLER_BUDGET.as_millis() as u64 * 3 / 4);
+
+static WRITER: OnceLock<Option<Writer<bool>>> = OnceLock::new();
+
+struct Record<T> {
+    line: String,
+    ack: Option<mpsc::Sender<T>>,
+}
+
+struct Writer<T>(mpsc::SyncSender<Record<T>>);
+
+impl<T: Send + 'static> Writer<T> {
+    fn start(mut append: impl FnMut(&[u8]) -> T + Send + 'static) -> io::Result<Self> {
+        let (queue, records) = mpsc::sync_channel::<Record<T>>(QUEUE_CAPACITY);
+        thread::Builder::new()
+            .name("update-log".into())
+            .spawn(move || {
+                for Record { line, ack } in records {
+                    let result = append(line.as_bytes());
+                    if let Some(ack) = ack {
+                        let _ = ack.send(result);
+                    }
+                }
+            })?;
+        Ok(Self(queue))
+    }
+
+    fn record(&self, line: String, wait_for_write: bool) {
+        if line.len() > MAX_RECORD {
+            return;
+        }
+        let (ack, receipt) = if wait_for_write {
+            let (ack, receipt) = mpsc::channel();
+            (Some(ack), Some(receipt))
+        } else {
+            (None, None)
+        };
+        if self.0.try_send(Record { line, ack }).is_ok()
+            && let Some(receipt) = receipt
+        {
+            let _ = receipt.recv_timeout(ACK_WAIT);
+        }
+    }
+}
+
+pub(super) fn init(root: PathBuf) {
+    WRITER.get_or_init(|| {
+        let directory = root.join("logs");
+        Writer::start(move |record| append_record(&directory, record).is_ok()).ok()
+    });
+}
+
+pub(super) fn record(line: String, wait_for_write: bool) {
+    if let Some(Some(writer)) = WRITER.get() {
+        writer.record(line, wait_for_write);
+    }
+}
+
+pub(super) fn event(
+    phase: &'static str,
+    target: Option<&semver::Version>,
+    os_error: Option<i32>,
+    wait_for_write: bool,
+) {
+    let target = target.map(ToString::to_string);
+    let os_error = os_error.map(|code| code.to_string());
+    let line = format!(
+        "phase={phase} pid={} current={VERSION} target={} os_error={}\n",
+        process::id(),
+        target.as_deref().unwrap_or("-"),
+        os_error.as_deref().unwrap_or("-"),
+    );
+    record(line, wait_for_write);
+}
+
+fn write_lock(directory: &Path) -> io::Result<File> {
+    let path = directory.join("velopack.log.lock");
+    // Allow time to append and acknowledge after transient contention clears.
+    let deadline = Instant::now() + Duration::from_millis(50);
+    loop {
+        match exclusive_at(&path) {
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                thread::sleep(Duration::from_millis(5).min(remaining));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn append_record(directory: &Path, record: &[u8]) -> io::Result<()> {
+    if record.len() > MAX_RECORD {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let _lock = write_lock(directory)?;
+    let active = directory.join(ACTIVE);
+    match fs::metadata(&active) {
+        Ok(metadata) if metadata.len() > MAX_FILE => fs::remove_file(&active)?,
+        Ok(metadata) if metadata.len() + record.len() as u64 > MAX_FILE => {
+            fs::rename(&active, directory.join(ARCHIVE))?;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&active)?
+        .write_all(record)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    const ROOT: &str = "SIDENOTE_TEST_UPDATE_LOG_ROOT";
+    const WRITER: &str = "SIDENOTE_TEST_UPDATE_LOG_WRITER";
+    fn child(test: &str, root: &Path) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .arg("--exact")
+            .arg(format!(
+                "updates::implementation::log_writer::tests::{test}"
+            ))
+            .arg("--nocapture")
+            .env(ROOT, root)
+            .env("LOCALAPPDATA", root);
+        command
+    }
+
+    #[test]
+    fn logger_returns_while_writer_is_stalled() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path().to_path_buf();
+        let (entered, blocked) = mpsc::channel();
+        let (release, resume) = mpsc::channel();
+        let (written, completed) = mpsc::channel();
+        let writer = Writer::start(move |record| {
+            entered.send(()).unwrap();
+            if resume.recv().is_ok() {
+                written.send(append_record(&directory, record)).unwrap();
+            }
+        })
+        .unwrap();
+        let (returned, caller) = mpsc::channel();
+        thread::spawn(move || {
+            let start = std::time::Instant::now();
+            writer.record("held\n".into(), true);
+            let _ = returned.send(start.elapsed());
+        });
+        blocked.recv_timeout(Duration::from_secs(5)).unwrap();
+        let elapsed = caller.recv_timeout(CALLER_BUDGET);
+        release.send(()).unwrap();
+        completed
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        assert!(elapsed.unwrap() <= CALLER_BUDGET);
+    }
+
+    #[test]
+    fn logger_refuses_append_while_another_process_holds_lock() {
+        let record = b"probe\n";
+        if let Some(root) = std::env::var_os(ROOT) {
+            match append_record(Path::new(&root), record) {
+                Ok(()) => println!("append accepted"),
+                Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                    println!("append refused");
+                }
+                Err(error) => panic!("unexpected append error: {error}"),
+            }
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let active = root.path().join(ACTIVE);
+        let archive = root.path().join(ARCHIVE);
+        fs::write(&active, b"active\n").unwrap();
+        fs::write(&archive, b"archive\n").unwrap();
+        let probe = || {
+            let output = child(
+                "logger_refuses_append_while_another_process_holds_lock",
+                root.path(),
+            )
+            .output()
+            .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let lock = write_lock(root.path()).unwrap();
+        assert!(probe().contains("append refused"));
+        assert_eq!(fs::read(&active).unwrap(), b"active\n");
+        assert_eq!(fs::read(&archive).unwrap(), b"archive\n");
+        drop(lock);
+        assert!(probe().contains("append accepted"));
+        assert_eq!(fs::read(&active).unwrap(), b"active\nprobe\n");
+        assert_eq!(fs::read(&archive).unwrap(), b"archive\n");
+    }
+
+    #[test]
+    fn logger_bounds_files_and_drops_unwritable_records() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = root.path();
+        let active = directory.join(ACTIVE);
+        let archive = directory.join(ARCHIVE);
+        let full = vec![b'a'; MAX_FILE as usize];
+        fs::write(&active, &full).unwrap();
+        assert!(append_record(directory, &vec![b'x'; MAX_RECORD + 1]).is_err());
+        assert_eq!(fs::read(&active).unwrap(), full);
+        assert!(!archive.exists());
+
+        fs::create_dir(&archive).unwrap();
+        assert!(append_record(directory, b"blocked rotation\n").is_err());
+        assert_eq!(fs::read(&active).unwrap(), full);
+        fs::remove_dir(&archive).unwrap();
+        append_record(directory, b"rotated\n").unwrap();
+        assert_eq!(fs::read(&archive).unwrap(), full);
+        assert_eq!(fs::read(&active).unwrap(), b"rotated\n");
+
+        fs::remove_file(&active).unwrap();
+        fs::create_dir(&active).unwrap();
+        assert!(append_record(directory, b"blocked open\n").is_err());
+        assert!(active.is_dir());
+        assert_eq!(fs::read(&archive).unwrap(), full);
+        fs::remove_dir(&active).unwrap();
+
+        let next = vec![b'b'; MAX_FILE as usize];
+        fs::write(&active, &next).unwrap();
+        append_record(directory, b"rotated again\n").unwrap();
+        assert_eq!(fs::read(&archive).unwrap(), next);
+        assert_eq!(fs::read(&active).unwrap(), b"rotated again\n");
+    }
+
+    #[test]
+    fn logger_serializes_rotation_between_processes() {
+        if let Some(root) = std::env::var_os(ROOT) {
+            let root = Path::new(&root);
+            let writer = std::env::var(WRITER).unwrap().as_bytes()[0];
+            fs::write(root.join(char::from(writer).to_string()), []).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            while !(root.join("a").exists() && root.join("b").exists()) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "other writer did not start"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let mut record = vec![writer; MAX_RECORD];
+            record[MAX_RECORD - 1] = b'\n';
+            for _ in 0..96 {
+                append_record(root, &record).unwrap();
+            }
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut writers = ["a", "b"].map(|writer| {
+            child("logger_serializes_rotation_between_processes", root.path())
+                .env(WRITER, writer)
+                .spawn()
+                .unwrap()
+        });
+        for writer in &mut writers {
+            assert!(writer.wait().unwrap().success());
+        }
+        let mut counts = [0, 0];
+        for (file, expected) in [(ARCHIVE, MAX_FILE), (ACTIVE, MAX_FILE / 2)] {
+            let data = fs::read(root.path().join(file)).unwrap();
+            assert_eq!(data.len() as u64, expected);
+            let (records, remainder) = data.as_chunks::<MAX_RECORD>();
+            assert!(remainder.is_empty());
+            for record in records {
+                assert_eq!(record[MAX_RECORD - 1], b'\n');
+                let writer = record[0];
+                assert!(matches!(writer, b'a' | b'b'));
+                assert!(record[..MAX_RECORD - 1].iter().all(|&byte| byte == writer));
+                counts[usize::from(writer - b'a')] += 1;
+            }
+        }
+        assert_eq!(counts, [96, 96]);
+    }
+}

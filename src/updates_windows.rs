@@ -22,6 +22,8 @@ use velopack::{
 mod install_record;
 #[path = "updates_windows/install_state.rs"]
 mod install_state;
+#[path = "updates_windows/log_writer.rs"]
+mod log_writer;
 use install_state::{PipelineCompletion, install_pending_pipeline};
 
 // Velopack's HttpSource constructs an unbounded default agent internally.
@@ -357,6 +359,18 @@ fn recorder_ready_root() -> Option<PathBuf> {
     );
     Some(root)
 }
+pub fn init_logging() {
+    #[cfg(feature = "recorder-ready-proof")]
+    if crate::env_var("SIDENOTE_RECORDER_READY_TEST").is_some() {
+        // The fixture validates its state paths after the Velopack startup block.
+        return;
+    }
+    let root = directory();
+    if root.is_absolute() {
+        log_writer::init(root);
+    }
+}
+
 fn local(name: &str) -> PathBuf {
     directory().join(name)
 }
@@ -1549,7 +1563,9 @@ enum ReconciliationBudget {
 }
 
 pub fn after_install() -> Result<(), String> {
-    run_install_hook(ReconciliationBudget::InstallOrRecovery)
+    run_install_hook(ReconciliationBudget::InstallOrRecovery).inspect_err(|_| {
+        log_writer::event("after_install_failed", None, None, true);
+    })
 }
 
 pub fn after_update() -> Result<(), String> {
