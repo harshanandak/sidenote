@@ -22,6 +22,8 @@ use velopack::{
 mod install_record;
 #[path = "updates_windows/install_state.rs"]
 mod install_state;
+#[path = "updates_windows/logging.rs"]
+mod logging;
 use install_state::{PipelineCompletion, install_pending_pipeline};
 
 // Velopack's HttpSource constructs an unbounded default agent internally.
@@ -357,6 +359,18 @@ fn recorder_ready_root() -> Option<PathBuf> {
     );
     Some(root)
 }
+pub fn init_logging() {
+    #[cfg(feature = "recorder-ready-proof")]
+    if crate::env_var("SIDENOTE_RECORDER_READY_TEST").is_some() {
+        // The fixture validates its state paths after the Velopack startup block.
+        return;
+    }
+    let root = directory();
+    if root.is_absolute() {
+        logging::init(root);
+    }
+}
+
 fn local(name: &str) -> PathBuf {
     directory().join(name)
 }
@@ -1550,6 +1564,7 @@ enum ReconciliationBudget {
 
 pub fn after_install() -> Result<(), String> {
     run_install_hook(ReconciliationBudget::InstallOrRecovery)
+        .inspect_err(|_| logging::event("after_install_failed", None, None))
 }
 
 pub fn after_update() -> Result<(), String> {
@@ -1558,6 +1573,7 @@ pub fn after_update() -> Result<(), String> {
 
 pub fn after_update_fast() -> Result<(), String> {
     run_install_hook(ReconciliationBudget::FastUpdate)
+        .inspect_err(|_| logging::event("after_update_fast_failed", None, None))
 }
 
 fn run_install_hook(budget: ReconciliationBudget) -> Result<(), String> {
@@ -1885,33 +1901,61 @@ fn handoff_update(
     publish: &mut dyn FnMut(Phase),
 ) -> Result<(), String> {
     let channel = channel();
-    let mgr = manager(channel)?;
-    let asset = pending_asset(&mgr, channel).ok_or("Check for updates before installing.")?;
-    verify(&asset)?;
-    recording_idle()?;
-    task_command(false)?;
-    guard
-        .mark_listener_pending()
-        .map_err(|_| "Could not save listener restart state.")?;
+    let mgr =
+        manager(channel).inspect_err(|_| logging::event("handoff_manager_failed", None, None))?;
+    let asset = pending_asset(&mgr, channel)
+        .ok_or("Check for updates before installing.")
+        .inspect_err(|_| logging::event("handoff_asset_missing", None, None))?;
+    let version = asset.Version.parse().ok();
+    let event = |phase, code| logging::event(phase, version.as_ref(), code);
+    verify(&asset).inspect_err(|_| event("handoff_verification_failed", None))?;
+    recording_idle().inspect_err(|_| event("handoff_recording_busy", None))?;
+    task_command(false).inspect_err(|_| event("handoff_listener_task_failed", None))?;
+    guard.mark_listener_pending().map_err(|error| {
+        event("handoff_listener_state_failed", error.raw_os_error());
+        "Could not save listener restart state."
+    })?;
     publish(Phase::StoppingListener);
-    write_stop(std::process::id()).map_err(|_| "Could not stop the listener.")?;
-    let stopped = wait_for_listener_stop();
+    write_stop(std::process::id()).map_err(|error| {
+        event("handoff_listener_stop_failed", error.raw_os_error());
+        "Could not stop the listener."
+    })?;
+    let stopped = wait_for_listener_stop().inspect_err(|_| event("handoff_listener_busy", None));
     let result = stopped.and_then(|_listener| {
-        recording_idle().map_err(|_| "Recording started. Try again when it is finished.")?;
+        recording_idle().map_err(|_| {
+            event("handoff_recording_busy", None);
+            "Recording started. Try again when it is finished."
+        })?;
         write_json(
             &guard.directory.join(crate::updates::CONFIRMATION_TARGET),
             &asset.Version,
         )
-        .map_err(|_| "Could not save the update confirmation target.")?;
+        .map_err(|error| {
+            event("handoff_confirmation_failed", error.raw_os_error());
+            "Could not save the update confirmation target."
+        })?;
         mgr.wait_exit_then_apply_updates(&asset, true, true, restart_args)
-            .map_err(|_| "Could not start the update. Try again.")?;
+            .map_err(|error| {
+                let code = match error {
+                    velopack::Error::Io(error) => error.raw_os_error(),
+                    _ => None,
+                };
+                event("handoff_spawn_failed", code);
+                "Could not start the update. Try again."
+            })?;
         // Update.exe now waits for this process to exit, and nothing here can cancel it.
         // Never roll back past this point: a restarted listener could be mid-job when the
         // updater replaces files. If the handoff below fails, the stop marker keeps this
         // process's PID, which is dead after exit, so the next start restarts the listener.
-        if let Some(pid) = crate::platform::updater_child().ok().flatten() {
-            let _ = write_stop(pid);
+        let updater = crate::platform::updater_child().inspect_err(|error| {
+            event("handoff_updater_lookup_failed", error.raw_os_error());
+        });
+        if let Ok(Some(pid)) = updater {
+            let _ = write_stop(pid).inspect_err(|error| {
+                event("handoff_listener_marker_failed", error.raw_os_error());
+            });
         }
+        event("handoff_started", None);
         Ok(())
     });
     result.map_err(|error| {
