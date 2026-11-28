@@ -361,9 +361,7 @@ impl State {
             self.live_open = true;
         }
         // Keep the page and its notes; the next status supplies the new Hex part id.
-        if !self.hex_record_start() {
-            self.parts_start_failed();
-        }
+        self.hex_record_start();
     }
     pub(in crate::ui) fn meeting_generate(&mut self) {
         if self.hex_stop_pending() {

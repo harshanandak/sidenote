@@ -360,20 +360,15 @@ impl State {
         let expected = self.annotations.review_source.clone();
         self.annotations.last_review = review.clone();
         let preparing = previous.is_none();
-        self.cancel_annotation_note();
-        let ticket = self.annotations.epoch.begin();
+        let ticket = self.begin_annotation_note();
         let id = ticket.id;
-        self.annotations.ticket = Some(ticket.clone());
-        self.annotations.busy = true;
         self.annotations.note_open = true;
         self.annotations.review = None;
         self.annotations.note = None;
         self.annotations.drafts.clear();
         self.annotations.stream.clear();
         self.annotations.status = "Preparing the approved images...".into();
-        let sender = self.events_tx.clone();
-        let wake = self.waker.clone();
-        std::thread::spawn(move || {
+        let _ = self.spawn_annotation_note(id, move |guard| {
             let result = (|| {
                 ticket.check()?;
                 if preparing
@@ -399,25 +394,16 @@ impl State {
                     .map_err(|e| e.to_string())?
                 };
                 ticket.check()?;
-                let _ = sender.send(Event::Annotations(Msg::Approved {
+                guard.send(Msg::Approved {
                     id,
                     approved: approved.clone(),
-                }));
-                if let Some(w) = &wake {
-                    w();
-                }
+                });
                 generation::run(&capture, &approved, &options, &ticket, |progress| {
-                    let _ = sender.send(Event::Annotations(Msg::Progress { id, progress }));
-                    if let Some(w) = &wake {
-                        w();
-                    }
+                    guard.send(Msg::Progress { id, progress });
                 })?;
                 Ok(())
             })();
-            let _ = sender.send(Event::Annotations(Msg::Finished { id, result }));
-            if let Some(w) = wake {
-                w();
-            }
+            guard.finish(Msg::Finished { id, result });
         });
     }
     pub(super) fn load_annotation_note_images(&mut self) {
@@ -745,7 +731,7 @@ fn note_image(s: &State, index: u64, width: f32, p: Palette) -> El {
     }
     roles::SMALL.wrap("Loading approved frame...", p.soft)
 }
-pub(super) fn note_page(s: &State, _c: &Capture, width: f32, p: Palette, mut page: El) -> El {
+pub(super) fn note_page(s: &State, width: f32, p: Palette, mut page: El) -> El {
     let mut actions = row().gap(12.0).items_center().child(
         link("Back to capture", p)
             .key("annotation-note-back")

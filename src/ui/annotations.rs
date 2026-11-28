@@ -3,7 +3,9 @@ mod filmstrip;
 pub(super) mod notebooks;
 mod workflow;
 use super::{
-    Event, State, hex, nav, roles,
+    Event, State,
+    edit_worker::CompletionGuard,
+    hex, nav, roles,
     theme::{self, Palette},
     widgets::{link, pressable, scroll},
 };
@@ -192,6 +194,30 @@ fn thumbnail(s: &State, folder: &std::path::Path, key: String, p: Palette) -> El
     view
 }
 impl State {
+    fn begin_annotation_note(&mut self) -> Ticket {
+        self.cancel_annotation_note();
+        let ticket = self.annotations.epoch.begin();
+        self.annotations.ticket = Some(ticket.clone());
+        self.annotations.busy = true;
+        ticket
+    }
+
+    fn spawn_annotation_note(
+        &self,
+        id: u64,
+        work: impl FnOnce(&mut CompletionGuard<Msg>) + Send + 'static,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
+        let mut guard = CompletionGuard::new(
+            self,
+            Event::Annotations,
+            Msg::Finished {
+                id,
+                result: Err("The annotation worker stopped. Try writing the note again.".into()),
+            },
+        );
+        std::thread::Builder::new().spawn(move || work(&mut guard))
+    }
+
     fn refresh_annotation_thumbnails(&mut self) {
         if !self.config.features.annotations {
             return;
@@ -765,7 +791,7 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
             }),
     );
     if s.annotations.busy || s.annotations.note_open {
-        return note_page(s, c, width, p, page);
+        return note_page(s, width, p, page);
     }
     if s.annotations.review.is_some() {
         return review_page(
@@ -1211,6 +1237,47 @@ pub fn scene(s: &mut State, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn annotation_worker_exit_restores_install_and_retry() {
+        use crate::ui::updates::{self, install_tests};
+
+        let mut s = install_tests::ready_card().state;
+        s.annotations.last_review = Some(Vec::new());
+        let mut rt = rune::Runtime::new(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                col()
+                    .child(updates::section(s, p))
+                    .child(note_page(s, 690.0, p, col()))
+            },
+            (690.0, 1000.0),
+            rune::Env::default(),
+        );
+        for panics in [true, false] {
+            let ticket = rt.state.begin_annotation_note();
+            install_tests::assert_install(&mut rt, "Waiting for the annotation note to finish.");
+            assert!(rt.find("annotation-note-retry").is_none());
+            let worker = rt
+                .state
+                .spawn_annotation_note(ticket.id, move |_| {
+                    assert!(!panics, "synthetic annotation worker panic");
+                })
+                .unwrap();
+            assert_eq!(worker.join().is_err(), panics);
+            let event = rt.state.events_rx.try_recv().unwrap();
+            rt.update(|s, _| s.apply_event(event));
+            assert!(rt.state.annotations.status.contains("worker stopped"));
+            install_tests::assert_install(&mut rt, updates::READY);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| { e.key.as_deref() == Some("annotation-note-retry") && e.focusable })
+            );
+        }
+    }
 
     #[test]
     fn step_text_needs_a_heading_and_words_and_keeps_at_most_two_sentences() {

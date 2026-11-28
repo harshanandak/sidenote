@@ -24,10 +24,11 @@ pub use settings::{
 };
 use sidenote::hex_engine::{
     AudioRetention, Capabilities, EngineState, Feature, HexEngine, HexError, ModelInfo, ModelState,
-    Recording, Setting, StatusSample, Support, VocabularyEntry, sample_status,
+    RecordStopResult, Recording, Setting, StatusSample, Support, VocabularyEntry, sample_status,
 };
 use std::{
     collections::{HashMap, HashSet},
+    panic::{AssertUnwindSafe, catch_unwind},
     sync::mpsc::{self, RecvTimeoutError, Sender, TryRecvError},
     thread,
     time::{Duration, Instant, SystemTime},
@@ -82,7 +83,22 @@ pub enum Action {
     Model,
 }
 
+#[derive(Clone, Copy)]
+pub enum RecordCommand {
+    Start,
+    RecheckStart,
+    RecheckResume,
+    Stop(u64),
+}
+
+impl RecordCommand {
+    fn run(self, work: impl FnOnce() -> Msg) -> Msg {
+        catch_unwind(AssertUnwindSafe(work)).unwrap_or(Msg::RecordDispatchFailed(self))
+    }
+}
+
 pub enum Msg {
+    RecordDispatchFailed(RecordCommand),
     NotesRequested(Result<(), HexError>),
     Meetings(Result<(Instant, EngineState), HexError>),
     Install(sidenote::hex_install::State),
@@ -530,6 +546,7 @@ impl State {
 
     pub fn hex_apply(&mut self, msg: Msg) {
         match msg {
+            Msg::RecordDispatchFailed(command) => self.hex_record_dispatch_failed(command),
             Msg::Meetings(result) => {
                 self.hex.busy_keys.remove("meetings.enabled");
                 match result {
@@ -1040,16 +1057,14 @@ impl State {
         if self.hex.record_busy {
             return;
         }
-        self.hex_queue_record_command(|s| {
-            s.hex_spawn(|engine| Msg::RecheckResume(sample_status(|| engine.status_for_command())))
+        self.hex_spawn_record_command(RecordCommand::RecheckResume, |engine| {
+            Msg::RecheckResume(sample_status(|| engine.status_for_command()))
         });
     }
     pub(super) fn hex_recheck_start(&mut self) {
-        if !self.hex_queue_record_command(|s| {
-            s.hex_spawn(|engine| Msg::RecheckStart(sample_status(|| engine.status_for_command())))
-        }) {
-            self.hex.connection.finish_action();
-        }
+        self.hex_spawn_record_command(RecordCommand::RecheckStart, |engine| {
+            Msg::RecheckStart(sample_status(|| engine.status_for_command()))
+        });
     }
 
     pub fn hex_recording(&self) -> bool {
@@ -1082,18 +1097,51 @@ impl State {
         self.hex.record_busy || self.hex_stop_pending()
     }
 
-    fn hex_queue_record_command(&mut self, submit: impl FnOnce(&Self) -> bool) -> bool {
+    fn hex_queue_record_command(
+        &mut self,
+        command: RecordCommand,
+        submit: impl FnOnce(&Self) -> bool,
+    ) -> bool {
         self.hex.record_busy = true;
         self.hex.error = None;
         if submit(self) {
             return true;
         }
-        self.hex.record_busy = false;
-        self.hex.error = Some("Could not start the Hex recording command. Try again.");
+        self.hex_record_dispatch_failed(command);
         false
     }
 
-    pub fn hex_record_start(&mut self) -> bool {
+    fn hex_spawn_record_command(
+        &mut self,
+        command: RecordCommand,
+        work: impl FnOnce(HexEngine) -> Msg + Send + 'static,
+    ) {
+        self.hex_queue_record_command(command, |s| {
+            s.hex_spawn(move |engine| command.run(|| work(engine)))
+        });
+    }
+
+    fn hex_record_dispatch_failed(&mut self, command: RecordCommand) {
+        self.hex.record_busy = false;
+        if let RecordCommand::Stop(recording) = command {
+            self.hex.stop = None;
+            self.hex.notes_stop_recording = None;
+            self.hex.error = Some("Could not stop recording. Try Stop again or stop it in Hex.");
+            if let Some(live) = &mut self.live {
+                super::response_time::failed(live.take_notes_timing(recording));
+            }
+        } else {
+            self.hex.error = Some("Could not start the Hex recording command. Try again.");
+            if matches!(command, RecordCommand::Start) && !self.hex_recording() {
+                self.parts_start_failed();
+            }
+            if matches!(command, RecordCommand::Start | RecordCommand::RecheckStart) {
+                self.hex.connection.finish_action();
+            }
+        }
+    }
+
+    pub fn hex_record_start(&mut self) {
         if !super::updates::listener_ready(self)
             || self.hex_record_busy()
             || self.hex.connection.slow(&self.hex.status)
@@ -1104,13 +1152,15 @@ impl State {
                 .state()
                 .is_some_and(|state| state.labs.state("meetings") == Some(false))
         {
-            return false;
+            self.parts_start_failed();
+            self.hex.connection.finish_action();
+            return;
         }
         let cached = self.hex.caps.clone().unwrap_or_default();
         self.hex.connection.action_stage("request_sent");
-        self.hex_queue_record_command(move |s| {
-            s.hex_spawn(move |e| Msg::Done(Action::Start, e.record_start(None, &cached)))
-        })
+        self.hex_spawn_record_command(RecordCommand::Start, move |engine| {
+            Msg::Done(Action::Start, engine.record_start(None, &cached))
+        });
     }
 
     pub fn hex_record_stop(&mut self, displayed_id: Option<String>) {
@@ -1118,6 +1168,15 @@ impl State {
     }
 
     pub(super) fn hex_submit_stop(&mut self, displayed_id: Option<String>, generate_notes: bool) {
+        self.hex_submit_stop_with(displayed_id, generate_notes, HexEngine::record_stop);
+    }
+
+    fn hex_submit_stop_with(
+        &mut self,
+        displayed_id: Option<String>,
+        generate_notes: bool,
+        stop: impl FnOnce(&HexEngine, &str, &Capabilities) -> RecordStopResult + Send + 'static,
+    ) {
         if self.hex_stop_pending() {
             return;
         }
@@ -1163,24 +1222,20 @@ impl State {
         let events = self.events_tx.clone();
         let wake = self.waker.clone();
         self.hex_begin_stop(recording, pressed);
+        let command = RecordCommand::Stop(recording);
         if self.live_work(move || {
-            let (status, result) = engine.record_stop(&expected_id, &cached);
-            let _ = events.send(Event::Hex(Msg::Done(
-                Action::Stop(recording, status.map(Box::new)),
-                result,
-            )));
+            let completion = command.run(|| {
+                let (status, result) = stop(&engine, &expected_id, &cached);
+                Msg::Done(Action::Stop(recording, status.map(Box::new)), result)
+            });
+            let _ = events.send(Event::Hex(completion));
             if let Some(wake) = wake {
                 wake();
             }
         }) {
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
         } else {
-            self.hex.record_busy = false;
-            self.hex.stop = None;
-            self.hex.error = Some("Could not stop recording. Try Stop again or stop it in Hex.");
-            if let Some(live) = &mut self.live {
-                super::response_time::failed(live.take_notes_timing(recording));
-            }
+            self.hex_record_dispatch_failed(command);
         }
     }
 
@@ -2375,10 +2430,12 @@ pub(super) mod notes_stop_tests {
     fn recording_command_failures_and_late_idle_clear_recording_busy() {
         crate::test_paths::isolate();
         let mut state = State::new();
-        assert!(!state.hex_queue_record_command(|s| {
-            assert!(s.hex_record_busy());
-            false
-        }));
+        assert!(
+            !state.hex_queue_record_command(RecordCommand::RecheckStart, |s| {
+                assert!(s.hex_record_busy());
+                false
+            })
+        );
         assert!(!state.hex_record_busy());
         assert!(!state.hex_record_busy() && !state.hex_recording());
         state.hex.caps_version = Some("test".into());
@@ -2392,6 +2449,54 @@ pub(super) mod notes_stop_tests {
         state.hex_observed_event(sample_status(|| Ok(status(false))));
         assert!(!state.hex_stop_pending());
         assert!(!state.hex_record_busy() && !state.hex_recording());
+    }
+
+    #[test]
+    fn panicking_record_commands_release_start_and_stop_controls() {
+        crate::test_paths::isolate();
+        let detect = SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        SKIP_INSTALL_DETECT.set(detect);
+        state.hex.caps = Some(
+            [Feature::RecordStart, Feature::RecordStop]
+                .into_iter()
+                .map(|feature| (feature, Support::Supported))
+                .collect(),
+        );
+        state.hex.caps_version = Some("test".into());
+        state.hex.status = Some(Ok(status(false)));
+        for command in [
+            RecordCommand::Start,
+            RecordCommand::RecheckStart,
+            RecordCommand::RecheckResume,
+        ] {
+            state.hex_spawn_record_command(command, |_| panic!("synthetic Hex command panic"));
+            assert!(recorder_start_block_reason(&state).is_some());
+            apply_hex_worker_event(&mut state);
+            assert!(!state.hex_record_busy());
+            assert!(recorder_start_block_reason(&state).is_none());
+        }
+
+        state.hex.status = Some(Ok(status(true)));
+        let work = state.capture_live_work();
+        state.hex_submit_stop_with(Some(PART.into()), true, |_, _, _| {
+            panic!("synthetic Hex stop panic");
+        });
+        assert!(stop_blocked(&state).is_some());
+        work.recv_timeout(Duration::from_secs(5)).unwrap()();
+        apply_hex_worker_event(&mut state);
+        assert!(!state.hex_record_busy());
+        assert!(state.hex.notes_stop_recording.is_none());
+        assert!(stop_blocked(&state).is_none());
+    }
+
+    fn apply_hex_worker_event(state: &mut State) {
+        let event = state
+            .events_rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        assert!(matches!(event, Event::Hex(Msg::RecordDispatchFailed(_))));
+        state.apply_event(event);
     }
 
     fn fixture(name: &str) -> Option<State> {

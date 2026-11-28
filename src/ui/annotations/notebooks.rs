@@ -234,11 +234,8 @@ impl State {
         if rune::tooling::headless_run().is_some() {
             return;
         }
-        self.cancel_annotation_note();
-        let ticket = self.annotations.epoch.begin();
+        let ticket = self.begin_annotation_note();
         let id = ticket.id;
-        self.annotations.ticket = Some(ticket.clone());
-        self.annotations.busy = true;
         self.annotations.stream.clear();
         self.annotations.notebooks.note_open = true;
         self.annotations.status =
@@ -248,25 +245,17 @@ impl State {
             .root
             .join("annotations/notebooks/jobs")
             .join(format!("{}-{id}", book.id));
-        let sender = self.events_tx.clone();
-        let wake = self.waker.clone();
-        std::thread::spawn(move || {
+        let _ = self.spawn_annotation_note(id, move |guard| {
             let result =
                 generation::run_notebook(&book, &inputs, &options, &folder, &ticket, |text| {
-                    let _ = sender.send(Event::Annotations(Msg::NotebookDelta { id, text }));
-                    if let Some(w) = &wake {
-                        w();
-                    }
+                    guard.send(Msg::NotebookDelta { id, text });
                 });
-            let _ = sender.send(Event::Annotations(Msg::NotebookReady {
+            guard.finish(Msg::NotebookReady {
                 id,
                 book_id: book.id,
                 revision: book.revision,
                 result,
-            }));
-            if let Some(w) = wake {
-                w();
-            }
+            });
         });
     }
     pub(super) fn apply_notebook_ready(
