@@ -4,6 +4,29 @@ use sidenote::core::{
     self,
     meeting_parts::{self, Draft, Meeting, Phase as SavedPhase},
 };
+
+fn restore_candidates(root: &Path) -> std::io::Result<Vec<Meeting>> {
+    let mut candidates = Vec::new();
+    for m in meeting_parts::list(root)?
+        .into_iter()
+        .filter(|m| m.phase != SavedPhase::Ended)
+    {
+        if m.is_empty() {
+            if meeting_parts::discard_empty(root, &m.id, Draft::Empty)? {
+                continue;
+            }
+            if let Some(fresh) = meeting_parts::read(root, &m.id)?
+                && !fresh.is_empty()
+            {
+                candidates.push(fresh);
+            }
+            continue;
+        }
+        candidates.push(m);
+    }
+    Ok(candidates)
+}
+
 impl State {
     pub(in crate::ui) fn parts_sync(&mut self) {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
@@ -13,13 +36,9 @@ impl State {
         let hex = core::meetings_dir();
         if self.live.is_none() && !self.hex.parts_restore_checked {
             self.hex.parts_restore_checked = true;
-            match meeting_parts::list(&root) {
+            match restore_candidates(&root) {
                 Ok(all) => {
-                    if let Some(m) = all
-                        .into_iter()
-                        .filter(|m| m.phase != SavedPhase::Ended)
-                        .max_by_key(|m| m.parts.first().map(|p| p.started_ms))
-                    {
+                    if let Some(m) = all.into_iter().max_by_key(|m| m.start_ms()) {
                         match m.restore(&root, &hex) {
                             Ok(m) => {
                                 let mut live = Live::new(Phase::Paused, self.known_ids());
@@ -27,10 +46,8 @@ impl State {
                                 self.live_notes = TextEdit::new(feed_io::read_notes(
                                     live.folder.as_ref().unwrap(),
                                 ));
-                                if let Some(at) = m
-                                    .parts
-                                    .first()
-                                    .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
+                                if let Some(at) =
+                                    m.start_ms().and_then(DateTime::from_timestamp_millis)
                                 {
                                     live.wall_start = at.with_timezone(&Local);
                                     live.exact = true;
@@ -176,7 +193,11 @@ impl State {
             return false;
         };
         let text = self.live_notes.text.as_str();
-        if !live.start_failed || !live.can_close(text) || (!closing && live.saved != text) {
+        let empty = live.session.as_ref().is_some_and(|m| m.is_empty());
+        if !(live.start_failed || empty)
+            || !live.can_close(text)
+            || (!closing && live.saved != text)
+        {
             return false;
         }
         let Some(m) = &live.session else {
@@ -233,6 +254,10 @@ impl State {
         let Some(m) = &mut live.session else {
             return;
         };
+        if m.parts.is_empty() {
+            m.pending_start_ms = None;
+        }
+        let empty = m.is_empty();
         let _ = m.refresh(&core::meetings_dir());
         live.pause_save_pending = m.pause(&core::state_dir()).is_err();
         if live.pause_save_pending {
@@ -241,6 +266,9 @@ impl State {
         }
         live.phase = Phase::Paused;
         live.stopped = Some(Instant::now());
+        if empty {
+            self.parts_drop_unstarted(false);
+        }
         self.request_refresh();
     }
     pub(super) fn retry_paused_notes(&mut self) {
@@ -296,11 +324,7 @@ impl State {
             return false;
         };
         let mut live = Live::new(Phase::Paused, self.known_ids());
-        if let Some(at) = m
-            .parts
-            .first()
-            .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
-        {
+        if let Some(at) = m.start_ms().and_then(DateTime::from_timestamp_millis) {
             live.wall_start = at.with_timezone(&Local);
             live.exact = true;
         }

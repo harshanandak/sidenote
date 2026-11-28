@@ -85,8 +85,31 @@ pub enum Draft {
     Recovery,
 }
 
+fn remove_record(root: &Path, id: &str) -> io::Result<()> {
+    let record = path(root, id)?;
+    let lock = record.with_extension("lock");
+    {
+        let _lock = store_io::lock(&lock)?;
+        std::fs::remove_file(&record)?;
+    }
+    match std::fs::remove_file(&lock) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Returns true when the pending record was removed or finished.
 pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> {
+    discard(root, id, draft, true)
+}
+
+/// Returns true when an empty record was removed or finished. A pending start is not resolved here.
+pub fn discard_empty(root: &Path, id: &str, draft: Draft) -> io::Result<bool> {
+    discard(root, id, draft, false)
+}
+
+fn discard(root: &Path, id: &str, draft: Draft, resolve_pending: bool) -> io::Result<bool> {
     // A save to this folder must either finish before the notes check or retry via recovery.
     let _write = super::live::NOTES_WRITE_LOCK
         .lock()
@@ -94,7 +117,12 @@ pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> 
     let Some(mut m) = read(root, id)? else {
         return Ok(false);
     };
-    if !m.parts.is_empty() {
+    let pending_start = if resolve_pending {
+        m.pending_start_ms.take().is_some()
+    } else {
+        m.pending_start_ms.is_some()
+    };
+    if !m.is_empty() {
         return Ok(false);
     }
     let _claim = m.claim(root)?;
@@ -104,7 +132,7 @@ pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> 
         std::fs::metadata(folder.join(super::live::NOTES_FILE)),
     ) {
         (_, Ok(meta)) if meta.is_file() => {
-            if m.pending_start_ms.take().is_some() || m.phase != Phase::Ended {
+            if pending_start || m.phase != Phase::Ended {
                 m.phase = Phase::Ended;
                 m.save_claimed(root)?;
             }
@@ -118,7 +146,7 @@ pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> 
             ));
         }
         // Remove the record first so a blocked inputs directory cannot restore this draft.
-        (Draft::Recovery, _) => std::fs::remove_file(path(root, id)?)?,
+        (Draft::Recovery, _) => remove_record(root, id)?,
         _ => {}
     }
     if let Err(error) = std::fs::remove_dir_all(folder)
@@ -127,7 +155,7 @@ pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> 
         return Err(error);
     }
     if !matches!(draft, Draft::Recovery) {
-        std::fs::remove_file(path(root, id)?)?;
+        remove_record(root, id)?;
     }
     Ok(true)
 }
@@ -142,6 +170,26 @@ pub fn source(root: &Path, hex: &Path, id: &str) -> PathBuf {
     }
 }
 impl Meeting {
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+            && self.notes_parts == 0
+            && self.requested_parts == 0
+            && self.pending_start_ms.is_none()
+    }
+
+    pub fn start_ms(&self) -> Option<i64> {
+        self.parts
+            .first()
+            .map(|part| part.started_ms)
+            .or(self.pending_start_ms)
+            .or_else(|| {
+                self.id
+                    .split('-')
+                    .next()
+                    .and_then(|started| started.parse().ok())
+            })
+    }
+
     fn claim(&self, root: &Path) -> io::Result<Vec<super::meeting_delete::MeetingClaim>> {
         let ids: std::collections::BTreeSet<_> = std::iter::once(self.id.as_str())
             .chain(self.parts.iter().map(|part| part.id.as_str()))
@@ -326,7 +374,6 @@ impl Meeting {
             }
         }
         self.refresh(hex)?;
-        self.pending_start_ms = None;
         if self.phase == Phase::Recording {
             self.phase = Phase::Paused;
         }

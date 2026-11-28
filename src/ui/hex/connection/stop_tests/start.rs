@@ -483,6 +483,101 @@ fn restore_paused(rt: &mut Runtime<State>) -> String {
     saved.id
 }
 
+#[test]
+fn restoring_an_empty_paused_session_removes_it() {
+    if isolated_api_test("start::restoring_an_empty_paused_session_removes_it") {
+        return;
+    }
+    let (_api, mut rt) = fixture_runtime();
+    let root = sidenote::core::state_dir();
+    let mut saved =
+        meeting_parts::Meeting::pending(&root, chrono::Utc::now().timestamp_millis() - 60_000)
+            .unwrap();
+    saved.pending_start_ms = None;
+    saved.pause(&root).unwrap();
+    let id = saved.id.clone();
+    let lock = root.join("local/meeting-parts").join(format!("{id}.lock"));
+    assert!(lock.is_file());
+
+    rt.update(|s, _| {
+        s.hex.parts_restore_checked = false;
+        s.live_sync();
+    });
+    rt.frame(0.2);
+
+    assert!(rt.state.live.is_none());
+    assert!(!rt.state.on_live());
+    assert!(rt.find("live-title").is_none());
+    assert!(rt.find("recording-open").is_none());
+    assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+    assert!(!lock.exists());
+}
+
+#[test]
+fn restoring_a_paused_session_uses_its_own_start_time() {
+    if isolated_api_test("start::restoring_a_paused_session_uses_its_own_start_time") {
+        return;
+    }
+    let (_api, mut rt) = fixture_runtime();
+    let root = sidenote::core::state_dir();
+    let started = chrono::Utc::now().timestamp_millis() - 2 * 86_400_000 - 5 * 3_600_000;
+    let mut saved = meeting_parts::Meeting::pending(&root, started - 120_000).unwrap();
+    saved.resume(&root, "100-1", started).unwrap();
+    saved.pause(&root).unwrap();
+    let hex_part = sidenote::core::meetings_dir().join("100-1");
+    std::fs::create_dir_all(&hex_part).unwrap();
+    std::fs::write(
+        hex_part.join("manifest.json"),
+        r#"{"status":"complete","duration_ms":1000}"#,
+    )
+    .unwrap();
+    let id = saved.id.clone();
+
+    rt.update(|s, _| {
+        s.hex.parts_restore_checked = false;
+        s.live_sync();
+    });
+    rt.frame(0.2);
+
+    assert_eq!(session(&rt).id, id);
+    let expected = format!(
+        "Meeting at {}",
+        chrono::DateTime::from_timestamp_millis(started)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%H:%M")
+    );
+    assert_eq!(
+        element(&rt, "live-title").text.as_deref(),
+        Some(expected.as_str())
+    );
+    assert!(meeting_parts::read(&root, &id).unwrap().is_some());
+}
+
+#[test]
+fn restoring_a_pending_start_without_parts_keeps_it() {
+    if isolated_api_test("start::restoring_a_pending_start_without_parts_keeps_it") {
+        return;
+    }
+    let (_api, mut rt) = fixture_runtime();
+    let root = sidenote::core::state_dir();
+    let saved =
+        meeting_parts::Meeting::pending(&root, chrono::Utc::now().timestamp_millis()).unwrap();
+    let id = saved.id.clone();
+
+    rt.update(|s, _| {
+        s.hex.parts_restore_checked = false;
+        s.live_sync();
+    });
+    rt.frame(0.2);
+
+    let restored = session(&rt);
+    assert_eq!(restored.id, id);
+    assert!(restored.parts.is_empty());
+    assert!(restored.pending_start_ms.is_some());
+    assert!(meeting_parts::read(&root, &id).unwrap().is_some());
+}
+
 fn resume_matrix(api: &Fixture, rt: &mut Runtime<State>) {
     let meeting_id = restore_paused(rt);
     let release = hold_start(api, false, false, "idle");
