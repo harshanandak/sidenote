@@ -1062,7 +1062,7 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
         .items_center().gap(if shown { 6.0 } else { 0.0 })
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips).child(more).child(rune::el().grow(1.0))
-        .children((!compact).then(|| roles::MEETING_META.line(scope_text(s), p.faint).key("ask-scope").transition(Transition::none())))
+        .children(label.then(|| roles::MEETING_META.line(scope_text(s), p.faint).key("ask-scope").transition(Transition::none())))
 }
 /// The round button at the pill's right end: a send arrow once there is text, a Stop square
 /// while a question runs.

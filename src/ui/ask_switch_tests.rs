@@ -3365,8 +3365,8 @@ fn ask_motion_chips_fade_after_60ms() {
         for opacity in fades[..3].iter().flatten() {
             assert!(*opacity <= 0.001, "still in the 60 ms delay: {opacity}");
         }
-        for opacity in fades[3..5].iter().flatten() {
-            assert!(*opacity > 0.0 && *opacity < 1.0, "fading after the delay: {opacity}");
+        for opacity in &fades[3..5] {
+            assert!(opacity.is_some_and(|opacity| opacity > 0.0 && opacity < 1.0), "fading after the delay: {fades:?}");
         }
         assert!(fades[5].is_some_and(|opacity| opacity >= 0.999), "landed by 180 ms: {fades:?}");
         assert_eq!(fades[6], Some(1.0), "resting at 200 ms");
