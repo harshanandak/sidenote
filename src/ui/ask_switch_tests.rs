@@ -1796,7 +1796,7 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
         assert_eq!(chip(&rt), "Ask: What's on my plate this week?");
         rt.update(|s, _| s.question = TextEdit::new("A draft"));
         rt.frame(0.0);
-        assert!(rt.find("ask-quick-0").is_none());
+        assert!(element(&rt, "ask-quick-0").inert);
         rt.update(|s, _| {
             s.question = TextEdit::default();
             scene_live(s, "", &[], false);
@@ -1823,7 +1823,7 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
                 .insert(s.ask_key(), AskRun::stand_in("Codex", &[], 0));
         });
         rt.frame(0.0);
-        assert!(rt.find("ask-quick-0").is_none());
+        assert!(element(&rt, "ask-quick-0").inert);
         rt.update(|s, _| s.go_home());
         rt.frame(0.0);
         assert_eq!(rt.state.ask_key(), core::ALL_KEY);
@@ -2708,7 +2708,10 @@ fn quick_fixture(size: (f32, f32), dark: bool, open: fn(&mut State)) -> Runtime<
 }
 fn quick_count(rt: &Runtime<State>) -> usize {
     (0..3)
-        .filter(|i| rt.find(&format!("ask-quick-{i}")).is_some())
+        .filter(|i| {
+            let key = format!("ask-quick-{i}");
+            rt.find(&key).is_some() && !element(rt, &key).inert
+        })
         .count()
 }
 fn quick_want(rt: &Runtime<State>) -> usize {
@@ -2762,14 +2765,25 @@ fn blur_ask_input_for_motion(rt: &mut Runtime<State>) {
     assert!(!rt.state.ask_open, "the poll owns the close commit");
 }
 
-fn motion_frames<T>(rt: &mut Runtime<State>, mut read: impl FnMut(&Runtime<State>) -> T) -> Vec<T> {
-    let mut out = Vec::new();
+fn motion_frames_at<T>(
+    rt: &mut Runtime<State>,
+    times: &[f64],
+    mut read: impl FnMut(&Runtime<State>) -> T,
+) -> Vec<T> {
+    let mut at = 0.0;
+    times
+        .iter()
+        .map(|&time| {
+            rt.frame(time - at);
+            at = time;
+            read(rt)
+        })
+        .collect()
+}
+
+fn motion_frames<T>(rt: &mut Runtime<State>, read: impl FnMut(&Runtime<State>) -> T) -> Vec<T> {
     // 0, 16, 64, 128 and 200 ms, without settling between frames.
-    for dt in [0.0, 0.016, 0.048, 0.064, 0.072] {
-        rt.frame(dt);
-        out.push(read(rt));
-    }
-    out
+    motion_frames_at(rt, &[0.0, 0.016, 0.064, 0.128, 0.2], read)
 }
 
 fn inside(a: [f32; 4], b: [f32; 4]) -> bool {
@@ -3307,11 +3321,10 @@ fn ask_card_empty_focus_adds_no_second_prompt_chip() {
         assert!(key_count(&rt, "ask-prompt") == 0 && key_count(&rt, "ask-quick-0") == 1);
     });
 }
+#[rustfmt::skip]
 #[test]
 fn ask_motion_card_grows_from_the_bottom_edge() {
-    if in_parent("ask_motion_card_grows_from_the_bottom_edge") {
-        return;
-    }
+    if in_parent("ask_motion_card_grows_from_the_bottom_edge") { return; }
     for (mut rt, p) in ask_card_pages() {
         let rest = presented_rect(&rt, "ask-pill");
         press_ask_input_for_motion(&mut rt);
@@ -3322,10 +3335,7 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
         });
         assert_eq!(frames[0].0[3], MOTION_PILL_H, "the first frame is the pill");
         for frame in &frames {
-            assert!(
-                (bottom(frame.0) - bottom(rest)).abs() <= 1.0,
-                "bottom edge {frame:?}"
-            );
+            assert!((bottom(frame.0) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
         }
         for (before, after) in frames.iter().zip(&frames[1..]) {
             assert!(after.0[3] + 0.01 >= before.0[3], "height only grows");
@@ -3333,18 +3343,9 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
             assert!(after.2 + 0.01 >= before.2, "shadow only deepens");
         }
         for frame in [&frames[2], &frames[3]] {
-            assert!(
-                frame.0[3] > MOTION_PILL_H && frame.0[3] < MOTION_CARD_H,
-                "height mid-flight {frame:?}"
-            );
-            assert!(
-                frame.1 > MOTION_CARD_RADIUS && frame.1 < MOTION_PILL_H / 2.0,
-                "radius mid-flight {frame:?}"
-            );
-            assert!(
-                frame.2 > 4.0 && frame.2 < 12.0,
-                "shadow mid-flight {frame:?}"
-            );
+            assert!(frame.0[3] > MOTION_PILL_H && frame.0[3] < MOTION_CARD_H, "height mid-flight {frame:?}");
+            assert!(frame.1 > MOTION_CARD_RADIUS && frame.1 < MOTION_PILL_H / 2.0, "radius mid-flight {frame:?}");
+            assert!(frame.2 > 4.0 && frame.2 < 12.0, "shadow mid-flight {frame:?}");
         }
         settle_ask_bar(&mut rt);
         assert_ask_bar_edge(&rt, p.line, (12.0, 32.0), p);
@@ -3352,33 +3353,32 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
     }
 }
 
+#[rustfmt::skip]
 #[test]
 fn ask_motion_chips_fade_after_60ms() {
-    if in_parent("ask_motion_chips_fade_after_60ms") {
-        return;
-    }
+    if in_parent("ask_motion_chips_fade_after_60ms") { return; }
     for (mut rt, _) in ask_card_pages() {
         press_ask_input_for_motion(&mut rt);
-        let fades = motion_frames(&mut rt, |rt| {
+        let fades = motion_frames_at(&mut rt, &[0.0, 0.016, 0.06, 0.064, 0.128, 0.18, 0.2], |rt| {
             rt.presented("ask-quick-0").map(|(_, opacity)| opacity)
         });
-        for opacity in fades[..2].iter().flatten() {
+        for opacity in fades[..3].iter().flatten() {
             assert!(*opacity <= 0.001, "still in the 60 ms delay: {opacity}");
         }
-        assert!(
-            fades[3].is_some_and(|opacity| opacity > 0.0 && opacity < 1.0),
-            "fading by 128 ms: {fades:?}"
-        );
+        for opacity in fades[3..5].iter().flatten() {
+            assert!(*opacity > 0.0 && *opacity < 1.0, "fading after the delay: {opacity}");
+        }
+        assert!(fades[5].is_some_and(|opacity| opacity >= 0.999), "landed by 180 ms: {fades:?}");
+        assert_eq!(fades[6], Some(1.0), "resting at 200 ms");
         settle_ask_bar(&mut rt);
         assert_eq!(rt.presented("ask-quick-0").unwrap().1, 1.0);
     }
 }
 
+#[rustfmt::skip]
 #[test]
 fn ask_motion_blur_reverses_in_140ms() {
-    if in_parent("ask_motion_blur_reverses_in_140ms") {
-        return;
-    }
+    if in_parent("ask_motion_blur_reverses_in_140ms") { return; }
     for (mut rt, _) in ask_card_pages() {
         let rest = presented_rect(&rt, "ask-pill");
         focus_ask_card(&mut rt);
@@ -3387,83 +3387,59 @@ fn ask_motion_blur_reverses_in_140ms() {
         let frames = motion_frames(&mut rt, |rt| presented_rect(rt, "ask-pill"));
         assert_eq!(frames[0][3], open[3], "the close starts from the open card");
         for frame in &frames {
-            assert!(
-                (bottom(*frame) - bottom(rest)).abs() <= 1.0,
-                "bottom edge {frame:?}"
-            );
+            assert!((bottom(*frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
         }
         for (before, after) in frames.iter().zip(&frames[1..]) {
             assert!(after[3] <= before[3] + 0.01, "height only shrinks");
         }
         for frame in [&frames[2], &frames[3]] {
-            assert!(
-                frame[3] > MOTION_PILL_H && frame[3] < open[3],
-                "height mid-flight {frame:?}"
-            );
+            assert!(frame[3] > MOTION_PILL_H && frame[3] < open[3], "height mid-flight {frame:?}");
         }
-        assert!(
-            (frames[4][3] - rest[3]).abs() <= 1.0,
-            "back by 200 ms: {frames:?}"
-        );
+        assert!((frames[4][3] - rest[3]).abs() <= 1.0, "back by 200 ms: {frames:?}");
         settle_ask_bar(&mut rt);
         assert_eq!(presented_rect(&rt, "ask-pill"), rest);
     }
 }
 
+#[rustfmt::skip]
 #[test]
 fn ask_motion_typing_collapses_chips_and_enables_send_at_once() {
-    if in_parent("ask_motion_typing_collapses_chips_and_enables_send_at_once") {
-        return;
-    }
+    if in_parent("ask_motion_typing_collapses_chips_and_enables_send_at_once") { return; }
     for (mut rt, p) in ask_card_pages() {
         focus_ask_card(&mut rt);
         let wide = rt.state.app_w.get() >= 600.0;
+        let chip_width = element(&rt, "ask-quick-0").rect[2];
         rt.key(Key::Text("A".into()).into());
         rt.frame(0.0);
-        assert!(
-            !element(&rt, "ask-send").inert,
-            "eligibility is synchronous"
-        );
-        assert!(
-            element(&rt, "ask-quick-0").exiting,
-            "the first key starts the collapse"
-        );
-        assert!(
-            element(&rt, "ask-options").exiting,
-            "More collapses with the chips"
-        );
+        let chip = element(&rt, "ask-quick-0");
+        let more = element(&rt, "ask-options");
+        assert!(!element(&rt, "ask-send").inert, "eligibility is synchronous");
+        assert!(chip.inert && !chip.exiting && chip.opacity == 1.0, "chip hides in place");
+        assert!(more.inert && !more.exiting && more.opacity == 1.0, "More hides in place");
         if wide {
             let scope = element(&rt, "ask-scope");
-            assert!(
-                !scope.exiting && scope.opacity == 1.0,
-                "scope stays mounted"
-            );
+            assert!(!scope.exiting && scope.opacity == 1.0, "scope stays mounted");
         }
         rt.frame(0.064);
-        assert!(
-            rt.presented("ask-quick-0")
-                .is_some_and(|(_, opacity)| opacity < 1.0),
-            "the chip fade is underway"
-        );
+        let chip = element(&rt, "ask-quick-0");
+        assert!(chip.opacity < 1.0, "the chip fade is underway");
+        assert!(chip.rect[2] < chip_width, "the chip layout is collapsing");
         let mid = element(&rt, "ask-send").fill;
         assert_ne!(mid, p.chip, "send paint has started: {mid:?}");
         assert_ne!(mid, p.button_fill, "send paint has not landed: {mid:?}");
         rt.frame(0.064);
-        assert_ne!(
-            element(&rt, "ask-send").fill,
-            p.chip,
-            "send paint keeps moving toward active"
-        );
+        assert_ne!(element(&rt, "ask-send").fill, p.chip, "send paint keeps moving toward active");
         settle_ask_bar(&mut rt);
+        assert_eq!(element(&rt, "ask-quick-0").opacity, 0.0, "the chip is hidden");
+        assert_eq!(element(&rt, "ask-quick-0").rect[2], 0.0, "the chip layout is gone");
         assert_ask_button_paint(&rt, "ask-send", p.button_fill, p.button_ink);
     }
 }
 
+#[rustfmt::skip]
 #[test]
 fn ask_motion_hover_preserves_keyboard_focus() {
-    if in_parent("ask_motion_hover_preserves_keyboard_focus") {
-        return;
-    }
+    if in_parent("ask_motion_hover_preserves_keyboard_focus") { return; }
     for (mut rt, _) in ask_card_pages() {
         press_ask_input_for_motion(&mut rt);
         rt.frame(0.064);
@@ -3479,77 +3455,62 @@ fn ask_motion_hover_preserves_keyboard_focus() {
     }
 }
 
+#[rustfmt::skip]
 #[test]
 fn ask_motion_focus_reversal_is_continuous() {
-    if in_parent("ask_motion_focus_reversal_is_continuous") {
-        return;
-    }
+    if in_parent("ask_motion_focus_reversal_is_continuous") { return; }
     for (mut rt, _) in ask_card_pages() {
         let rest = presented_rect(&rt, "ask-pill");
         press_ask_input_for_motion(&mut rt);
         rt.frame(0.064);
         let last = presented_rect(&rt, "ask-pill");
-        assert!(
-            last[3] > MOTION_PILL_H && last[3] < MOTION_CARD_H,
-            "reversed mid-flight {last:?}"
-        );
+        assert!(last[3] > MOTION_PILL_H && last[3] < MOTION_CARD_H, "reversed mid-flight {last:?}");
         blur_ask_input_for_motion(&mut rt);
         let frames = motion_frames(&mut rt, |rt| presented_rect(rt, "ask-pill"));
-        assert!(
-            (frames[0][3] - last[3]).abs() <= 0.01,
-            "the reversal starts where the open was drawn: {last:?} then {frames:?}"
-        );
+        assert!((frames[0][3] - last[3]).abs() <= 0.01, "the reversal starts where the open was drawn: {last:?} then {frames:?}");
         for frame in frames {
-            assert!(
-                frame[3] + 1.0 >= rest[3] && frame[3] <= MOTION_CARD_H + 1.0,
-                "the reversal stays between the endpoints {frame:?}"
-            );
-            assert!(
-                (bottom(frame) - bottom(rest)).abs() <= 1.0,
-                "bottom edge {frame:?}"
-            );
+            assert!(frame[3] + 1.0 >= rest[3] && frame[3] <= MOTION_CARD_H + 1.0, "the reversal stays between the endpoints {frame:?}");
+            assert!((bottom(frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
         }
         settle_ask_bar(&mut rt);
         assert_eq!(presented_rect(&rt, "ask-pill"), rest);
     }
 }
 
+#[rustfmt::skip]
 #[test]
 fn ask_motion_reduced_card_lands_at_once() {
-    if in_parent("ask_motion_reduced_card_lands_at_once") {
-        return;
-    }
+    if in_parent("ask_motion_reduced_card_lands_at_once") { return; }
     for (mut rt, p) in ask_card_pages() {
         rt.set_system_reduced_motion(true);
         settle_ask_bar(&mut rt);
         let rest = presented_rect(&rt, "ask-pill");
+        let closed_pill = element(&rt, "ask-pill").fill;
+        let closed_field = element(&rt, "ask-field").fill;
         press_ask_input_for_motion(&mut rt);
+        rt.frame(0.0);
+        assert_eq!(element(&rt, "ask-pill").fill, p.raised, "reduced pill paint lands at once");
+        assert_eq!(element(&rt, "ask-field").fill, p.bg, "reduced field paint lands at once");
         let frames = motion_frames(&mut rt, |rt| {
-            (
-                presented_rect(rt, "ask-pill"),
-                rt.presented("ask-quick-0").map(|(_, opacity)| opacity),
-            )
+            (presented_rect(rt, "ask-pill"), rt.presented("ask-quick-0").map(|(_, opacity)| opacity))
         });
         for (frame, opacity) in frames {
             assert_eq!(frame[3], MOTION_CARD_H, "the card lands at once");
             assert_eq!(opacity, Some(1.0), "the chips land at once");
-            assert!(
-                (bottom(frame) - bottom(rest)).abs() <= 1.0,
-                "bottom edge {frame:?}"
-            );
+            assert!((bottom(frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
         }
+        blur_ask_input_for_motion(&mut rt);
+        rt.frame(0.0);
+        assert_eq!(element(&rt, "ask-pill").fill, closed_pill, "reduced blur lands pill paint");
+        assert_eq!(element(&rt, "ask-field").fill, closed_field, "reduced blur lands field paint");
+        press_ask_input_for_motion(&mut rt);
+        rt.frame(0.0);
         rt.key(Key::Text("A".into()).into());
         rt.frame(0.0);
         assert!(!element(&rt, "ask-send").inert);
-        assert_eq!(
-            element(&rt, "ask-send").fill,
-            p.button_fill,
-            "reduced paint lands at once"
-        );
-        assert!(
-            rt.presented("ask-quick-0").is_none(),
-            "reduced chips leave at once"
-        );
+        assert_eq!(element(&rt, "ask-send").fill, p.button_fill, "reduced paint lands at once");
+        assert_eq!(element(&rt, "ask-quick-0").opacity, 0.0, "reduced chips hide at once");
+        assert!(element(&rt, "ask-quick-0").inert, "reduced chips are inert");
     }
 }
 
@@ -3559,10 +3520,12 @@ fn ask_bar_typing_turns_send_active() {
         rt.update(|s, _| s.question = TextEdit::new("x"));
         rt.frame(0.0);
         assert!(!element(rt, "ask-send").inert);
+        settle_ask_bar(rt);
         assert_ask_button_paint(rt, "ask-send", p.button_fill, p.button_ink);
-        rt.update(|s, _| s.question = TextEdit::new(" \t "));
+        rt.update(|s, _| s.question = TextEdit::new(" 	 "));
         rt.frame(0.0);
         assert!(element(rt, "ask-send").inert);
+        settle_ask_bar(rt);
         assert_ask_button_paint(rt, "ask-send", p.chip, p.faint);
     });
 }
@@ -3705,7 +3668,10 @@ fn ask_on_every_page_shows_one_chip_per_page() {
         assert!(rt.state.finder.is_none());
         assert!(rt.state.tasks.panel.is_none());
         assert!(rt.find("ask-prompt").is_none(), "{prompt}");
-        assert!(rt.find("ask-quick-0").is_none(), "{prompt}");
+        assert!(
+            element(&rt, "ask-quick-0").inert && element(&rt, "ask-quick-0").opacity == 0.0,
+            "{prompt}"
+        );
     }
 }
 
