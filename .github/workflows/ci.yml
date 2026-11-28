@@ -348,6 +348,11 @@ jobs:
             ui::ask_switch_tests::the_ask_bar_is_centered_at_ \
             ui::ask_switch_tests::the_dock_leaves_the_last_notes_row_clear \
             ui::ask_switch_tests::ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor \
+            ui::ask_switch_tests::ask_fade_leaves_the_last_row_clear_at_the_end_of_scroll \
+            ui::ask_switch_tests::ask_fade_lets_presses_through \
+            ui::ask_switch_tests::ask_fade_overhangs_without_clipping \
+            ui::ask_switch_tests::ask_fade_stays_off_unpadded_pages \
+            ui::ask_switch_tests::ask_fade_sits_above_the_dock_on_every_page \
             ui::ask_switch_tests::ask_motion_blur_reverses_in_140ms \
             ui::ask_switch_tests::ask_motion_card_grows_from_the_bottom_edge \
             ui::ask_switch_tests::ask_motion_chips_fade_after_60ms \
