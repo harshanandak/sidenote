@@ -6,7 +6,7 @@ use std::{
     process,
     sync::{OnceLock, mpsc},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
 
@@ -17,27 +17,27 @@ const ARCHIVE: &str = "velopack.log.old";
 const QUEUE_CAPACITY: usize = 64;
 // Reserve part of the caller's budget for scheduling and bookkeeping.
 const CALLER_BUDGET: Duration = Duration::from_millis(100);
-const ACK_WAIT: Duration = Duration::from_millis(CALLER_BUDGET.as_millis() as u64 / 4);
+const ACK_WAIT: Duration = Duration::from_millis(CALLER_BUDGET.as_millis() as u64 * 3 / 4);
 
-static WRITER: OnceLock<Option<Writer>> = OnceLock::new();
+static WRITER: OnceLock<Option<Writer<bool>>> = OnceLock::new();
 
-struct Record {
+struct Record<T> {
     line: String,
-    ack: Option<mpsc::Sender<()>>,
+    ack: Option<mpsc::Sender<T>>,
 }
 
-struct Writer(mpsc::SyncSender<Record>);
+struct Writer<T>(mpsc::SyncSender<Record<T>>);
 
-impl Writer {
-    fn start(mut append: impl FnMut(&[u8]) + Send + 'static) -> io::Result<Self> {
-        let (queue, records) = mpsc::sync_channel::<Record>(QUEUE_CAPACITY);
+impl<T: Send + 'static> Writer<T> {
+    fn start(mut append: impl FnMut(&[u8]) -> T + Send + 'static) -> io::Result<Self> {
+        let (queue, records) = mpsc::sync_channel::<Record<T>>(QUEUE_CAPACITY);
         thread::Builder::new()
             .name("update-log".into())
             .spawn(move || {
                 for Record { line, ack } in records {
-                    append(line.as_bytes());
+                    let result = append(line.as_bytes());
                     if let Some(ack) = ack {
-                        let _ = ack.send(());
+                        let _ = ack.send(result);
                     }
                 }
             })?;
@@ -65,10 +65,7 @@ impl Writer {
 pub(super) fn init(root: PathBuf) {
     WRITER.get_or_init(|| {
         let directory = root.join("logs");
-        Writer::start(move |record| {
-            let _ = append_record(&directory, record);
-        })
-        .ok()
+        Writer::start(move |record| append_record(&directory, record).is_ok()).ok()
     });
 }
 
@@ -97,15 +94,20 @@ pub(super) fn event(
 
 fn write_lock(directory: &Path) -> io::Result<File> {
     let path = directory.join("velopack.log.lock");
-    for _ in 0..20 {
+    // Allow time to append and acknowledge after transient contention clears.
+    let deadline = Instant::now() + Duration::from_millis(50);
+    loop {
         match exclusive_at(&path) {
             Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
-                std::thread::sleep(Duration::from_millis(5));
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(error);
+                }
+                thread::sleep(Duration::from_millis(5).min(remaining));
             }
             result => return result,
         }
     }
-    exclusive_at(&path)
 }
 
 fn append_record(directory: &Path, record: &[u8]) -> io::Result<()> {
