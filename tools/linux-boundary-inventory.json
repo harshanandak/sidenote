@@ -473,11 +473,13 @@
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "b71632ffa5fee13c9b5d490525713fa9e5ae1c1f43a86f2ac9e17ff12008425e",
+  "src/updates_windows.rs": "68c27a7ea2abc2fb8ce820828e793c609befe2bdf28d0eae2ad0060efe6313c3",
 
   "src/updates_windows/install_record.rs": "1c5ad14ef7d329f177938904d663d9af57f48ce00f708211dc4e00c8aa060538",
 
   "src/updates_windows/install_state.rs": "55e26da0f807b0d58f766b16e6b055a40fef67e4b0c81147ac2b63bb6a6fc912",
+
+  "src/updates_windows/log_writer.rs": "a415edc8a75c56cc743c2396d259a73bb1db4e683ef30fb1bc1a3b86a7e7f740",
 
   "src/updates_windows/reconcile_tests.rs": "56500b20ab8297a761416c0eb0d197d4c80f4b2e08337ccccb3b5a7bfdae01de"
 }
