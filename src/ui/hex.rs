@@ -2457,6 +2457,8 @@ pub(super) mod notes_stop_tests {
         let detect = SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         SKIP_INSTALL_DETECT.set(detect);
+        // Keep startup refresh events out of the command fixture's queue.
+        (state.events_tx, state.events_rx) = mpsc::channel();
         state.hex.caps = Some(
             [Feature::RecordStart, Feature::RecordStop]
                 .into_iter()

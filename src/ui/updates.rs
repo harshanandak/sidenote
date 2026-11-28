@@ -1215,6 +1215,7 @@ pub(super) mod install_tests {
         let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         hex::SKIP_INSTALL_DETECT.set(detect);
+        (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
         state.updates.status.phase = Phase::Ready;
         rune::Runtime::new(
             state,

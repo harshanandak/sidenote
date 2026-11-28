@@ -419,7 +419,7 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "663449476b46740cf1f0b3e530245e2d48e8e0ad7220ea9e5e6703ea0fb8fd7b",
+  "src/ui/hex.rs": "95690d7c2a742ddfd8efe92ab3dfa204059c7d7526d35848665afae2a0049cfc",
 
   "src/ui/hex/connection/stop.rs": "cc70264ddd0c7abb781911b10b6467dc81c39833ec00cdbd792a9e21edd1090e",
 
@@ -469,7 +469,7 @@
 
   "src/ui/theme.rs": "24cd11cce35bc26b730b949e1b424b57f48ec3e7cc6fd55f4c02595025279fb6",
 
-  "src/ui/updates.rs": "7e9b8ed5fc95a6690ee78127bca675064c075f2e43ddef44a50d03a1856aeac8",
+  "src/ui/updates.rs": "ea46c91014515d249ee961b0e7c827441463619ec057bf1ecc42bf858bd374a7",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
