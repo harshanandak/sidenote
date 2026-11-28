@@ -87,6 +87,7 @@ fn main() {
     }
     #[cfg(windows)]
     {
+        sidenote::updates::init_logging();
         velopack::VelopackApp::build()
             .set_auto_apply_on_startup(false)
             .on_after_install_fast_callback(|_| {
