@@ -1474,7 +1474,8 @@ fn fade_eligible(s: &State) -> bool {
     use super::nav::Page::*;
     let page = s.page();
     !s.on_live()
-        && (matches!(page, Home | Tasks | Check | Annotations)
+        && (matches!(page, Home | Check | Annotations)
+            || page == Tasks && s.tasks.panel.is_none()
             || page == Meetings && s.selected.is_none())
 }
 
