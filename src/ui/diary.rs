@@ -1461,11 +1461,14 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
                 .child(super::widgets::scroll(timeline, "check-scroll").h_full())
                 .child(
                     col().w(320.0).h_full().min_h(0.0).pt(24.0).child(
-                        super::widgets::scroll(rail(s, &followups, p), "diary-rail-scroll")
-                            .focusable(true)
-                            .role("region")
-                            .label("This week and follow-ups")
-                            .on_key(rail_key),
+                        super::widgets::scroll(
+                            rail(s, &followups, p).pb(super::ask::FADE_CLEAR),
+                            "diary-rail-scroll",
+                        )
+                        .focusable(true)
+                        .role("region")
+                        .label("This week and follow-ups")
+                        .on_key(rail_key),
                     ),
                 ),
         )
