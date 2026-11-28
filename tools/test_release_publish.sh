@@ -42,6 +42,10 @@ mock_upload() {
                 echo 'Simulated failed feed upload after deletion' >&2
                 return 1
             fi
+            if [[ $name == SHA256SUMS && ${FAIL_CHECKSUM_UPLOAD:-0} == 1 ]]; then
+                echo 'Simulated failed checksum upload after deletion' >&2
+                return 1
+            fi
         fi
         cp -- "$asset" "$REMOTE_ASSETS/" || return 1
         shift
@@ -62,12 +66,15 @@ gh() {
         "api repos/fixture/sidenote/compare/tags/latest-main...$RELEASE_SHA?per_page=1") respond "$LATEST_STATUS" ;;
         'release download')
             if [[ -n ${REMOTE_ASSETS:-} ]]; then cat "$REMOTE_ASSETS/releases.latest.json"; return; fi
+            local version=$PUBLISHED_VERSION
             case $PUBLISHED_VERSION in
                 error) respond error; return ;;
                 malformed) echo '{"Assets":[]}'; return ;;
+                multiple) version=0.1.1-dev.2.main.122 ;;
             esac
             printf '{"Assets":[{"Type":"Full","PackageId":"sidenote","Version":"%s","FileName":"sidenote-%s-latest-full.nupkg"}]}\n' \
-                "$PUBLISHED_VERSION" "$PUBLISHED_VERSION"
+                "$version" "$version"
+            if [[ $PUBLISHED_VERSION == multiple ]]; then echo '{}'; fi
             ;;
         'release view')
             if [[ $RELEASE_STATE == missing ]]; then
@@ -109,8 +116,29 @@ gh() {
             esac
             ;;
         'release upload') [[ -n ${REMOTE_ASSETS:-} ]] && mock_upload "${@:4}" ;;
-        'api -X') [[ -n ${REMOTE_ASSETS:-} ]] && printf '%s\n' "$3" >> "$WRITE_LOG" ;;
-        'release edit') [[ -n ${REMOTE_ASSETS:-} ]] && echo edit >> "$WRITE_LOG" ;;
+        'api -X')
+            [[ -n ${REMOTE_ASSETS:-} ]] || return 1
+            cmp -s -- <(printf '%s\0' "$@") <(printf '%s\0' api -X PATCH \
+                "repos/$GITHUB_REPOSITORY/git/refs/tags/latest-main" -f "sha=$RELEASE_SHA" -F force=true --silent) || {
+                printf 'Unexpected Latest tag write: %s\n' "$*" >&2
+                return 1
+            }
+            echo PATCH >> "$WRITE_LOG"
+            ;;
+        'release edit')
+            [[ -n ${REMOTE_ASSETS:-} ]] || return 1
+            local notes="$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md"
+            cmp -s -- <(printf '%s\0' "$@") <(printf '%s\0' release edit latest-main --repo "$GITHUB_REPOSITORY" \
+                --target "$RELEASE_SHA" --title "Sidenote latest $RELEASE_TAG" --notes-file "$notes" \
+                --draft=false --prerelease --latest=false) || {
+                printf 'Unexpected Latest release edit: %s\n' "$*" >&2
+                return 1
+            }
+            printf 'Latest build %s from main commit %s.\n\n## Verify your download\n\n%s\n' "$RELEASE_TAG" "$RELEASE_SHA" \
+                'Download `SHA256SUMS` from the same release, then run `Get-FileHash <file> -Algorithm SHA256` in PowerShell and compare the result with the matching line in `SHA256SUMS`.' |
+                cmp -- - "$notes" || return 1
+            echo edit >> "$WRITE_LOG"
+            ;;
         *) echo "Unexpected GitHub call: $*" >&2; return 1 ;;
     esac
 }
@@ -160,6 +188,7 @@ run_case 'matching-refs entry has a non-string ref' 1 'Malformed latest-main tag
 run_case 'published feed download failed' 1 'Failed to download the published Latest feed' '' ahead exact ahead exists error
 
 run_case 'published feed cannot be parsed' 1 'Could not identify the published Latest package version' '' ahead exact ahead exists malformed
+run_case 'published feed contains multiple JSON documents' 1 'Could not identify the published Latest package version' '' ahead exact ahead exists multiple
 run_case 'published feed download failed for an identical tag' 1 'Failed to download the published Latest feed' '' ahead exact identical complete error
 run_case 'Latest inventory API failed' 1 'Failed to list Latest assets' '' ahead exact ahead inventory-error
 run_case 'Latest inventory has no response' 1 'Malformed Latest asset inventory' '' ahead exact ahead inventory-no-response
@@ -172,6 +201,9 @@ prepare_artifact() {
     local dir=$1 version=${2#v}
     mkdir "$dir"
     printf 'full package %s\n' "$version" > "$dir/sidenote-$version-latest-full.nupkg"
+    if [[ ${3:-} == delta ]]; then
+        printf 'delta package %s\n' "$version" > "$dir/sidenote-$version-latest-delta.nupkg"
+    fi
     printf 'installer %s\n' "$version" > "$dir/sidenote-latest-Setup.exe"
     printf '{"Assets":[{"Type":"Full","PackageId":"sidenote","Version":"%s","FileName":"sidenote-%s-latest-full.nupkg"}]}\n' \
         "$version" "$version" > "$dir/releases.latest.json"
@@ -184,6 +216,10 @@ run_recovery_case() {
     local output status=0
     local remote="$tmp/remote-$damage" log="$tmp/writes-$damage"
     local full="sidenote-${RELEASE_TAG#v}-latest-full.nupkg"
+    local candidate_sha=$RELEASE_SHA candidate_version=${candidate_tag#v}
+    if [[ $candidate_tag != "$RELEASE_TAG" ]]; then
+        candidate_sha=fedcba9876543210fedcba9876543210fedcba98
+    fi
     local rolling_uploads=$'upload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json'
 
     mkdir "$remote"
@@ -202,11 +238,29 @@ run_recovery_case() {
     case $damage in
         package) echo corrupted > "$remote/$full" ;;
         installer) echo corrupted > "$remote/sidenote-latest-Setup.exe" ;;
+        delta) echo corrupted > "$remote/sidenote-$candidate_version-latest-delta.nupkg" ;;
+        checksum)
+            : > "$log"
+            status=0
+            output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
+                ASSET_DIR="$candidate" RELEASE_TAG="$candidate_tag" RELEASE_SHA="$candidate_sha" \
+                REMOTE_ASSETS="$remote" WRITE_LOG="$log" FAIL_CHECKSUM_UPLOAD=1 \
+                bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
+            if [[ $status != 1 || $output != *'Simulated failed checksum upload after deletion'* ||
+                $(<"$log") != $'upload sidenote-latest-Setup.exe\nupload SHA256SUMS' ||
+                -e $remote/SHA256SUMS || -e $remote/releases.latest.json ||
+                -e $remote/sidenote-$candidate_version-latest-full.nupkg || ! -f $remote/$full ]]; then
+                printf '%s did not preserve the recovery floor (exit %s):\n%s\n' "$name" "$status" "$output" >&2
+                cat "$log" >&2
+                exit 1
+            fi
+            ;;
     esac
     : > "$log"
     status=0
     output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
-        ASSET_DIR="$candidate" RELEASE_TAG="$candidate_tag" REMOTE_ASSETS="$remote" WRITE_LOG="$log" \
+        ASSET_DIR="$candidate" RELEASE_TAG="$candidate_tag" RELEASE_SHA="$candidate_sha" \
+        REMOTE_ASSETS="$remote" WRITE_LOG="$log" \
         bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
     if [[ $status != "$expected_exit" || $output != *"$expected_output"* || $(<"$log") != "$expected_writes" ]]; then
         printf '%s failed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
@@ -225,12 +279,18 @@ older_tag=v0.1.1-dev.1.main.999
 newer_tag=v0.1.1-dev.2.main.136
 prepare_artifact "$tmp/older" "$older_tag"
 prepare_artifact "$tmp/proved" "$RELEASE_TAG"
-prepare_artifact "$tmp/newer" "$newer_tag"
+prepare_artifact "$tmp/newer" "$newer_tag" delta
+newer_writes=$(printf '%s\n' 'upload sidenote-latest-Setup.exe' 'upload SHA256SUMS' \
+    "upload sidenote-${newer_tag#v}-latest-delta.nupkg" "upload sidenote-${newer_tag#v}-latest-full.nupkg" \
+    'upload releases.latest.json' PATCH edit)
 run_recovery_case 'same candidate repairs the deleted feed' "$tmp/proved" "$RELEASE_TAG" equal \
     0 'Rolling latest-main release branch: exists' $'upload releases.latest.json\nPATCH\nedit'
 run_recovery_case 'higher candidate recovers the deleted feed' "$tmp/newer" "$newer_tag" higher \
-    0 'Rolling latest-main release branch: exists' \
-    $'upload sidenote-0.1.1-dev.2.main.136-latest-full.nupkg\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json\nPATCH\nedit'
+    0 'Rolling latest-main release branch: exists' "$newer_writes"
+run_recovery_case 'higher candidate retries after a shared upload fails' "$tmp/newer" "$newer_tag" checksum \
+    0 'Rolling latest-main release branch: exists' "$newer_writes"
+run_recovery_case 'higher candidate checks delta collisions before any upload' "$tmp/newer" "$newer_tag" delta \
+    1 'differs from the proved package' ''
 run_recovery_case 'lower candidate cannot repair the deleted feed' "$tmp/older" "$older_tag" lower \
     0 'older than published Latest v0.1.1-dev.2.main.135' ''
 run_recovery_case 'mismatched retained full package cannot repair the feed' "$tmp/proved" "$RELEASE_TAG" package \

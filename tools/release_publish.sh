@@ -157,7 +157,8 @@ retained_latest_version() {
 published_latest_version() {
     read_or_fail 'Failed to download the published Latest feed.' gh release download latest-main \
         --repo "$repo" --pattern releases.latest.json --output - |
-        jq -er '[.Assets | arrays[] | select(.Type == "Full")] | select(length == 1) | .[0] |
+        jq -ers 'select(length == 1) | .[0] |
+            [.Assets | arrays[] | select(.Type == "Full")] | select(length == 1) | .[0] |
             select(.PackageId == "sidenote" and (.Version | type) == "string") |
             select(.FileName == ("sidenote-" + .Version + "-latest-full.nupkg")) | .Version' || {
         echo 'Could not identify the published Latest package version.' >&2
@@ -184,8 +185,10 @@ finish_latest_release() {
 refresh_latest_release() {
     local asset name digest inventory version previous= count=0 published_version published_cmp= published_notes
     local feed_missing=false repair_feed=false feed="$asset_dir/releases.latest.json"
+    local full="$asset_dir/sidenote-${tag#v}-latest-full.nupkg"
     local -A existing=()
-    local -a obsolete=()
+    local -a obsolete=() packages=() deferred_full=()
+    local -a shared_upload=(gh release upload latest-main "$asset_dir/sidenote-latest-Setup.exe" "$asset_dir/SHA256SUMS" --repo "$repo" --clobber)
     local package_pattern="^sidenote-(${latest:2:-1})-latest-(full|delta)\.nupkg$"
     if [[ $rolling_state == exists ]]; then
         inventory=$(latest_inventory) || exit 1
@@ -208,7 +211,7 @@ refresh_latest_release() {
                 return 0
             fi
             if [[ $feed_missing == true && $published_cmp == 0 ]]; then
-                [[ -f $feed && -f "$asset_dir/sidenote-${tag#v}-latest-full.nupkg" ]] || {
+                [[ -f $feed && -f $full ]] || {
                     echo 'The proved feed or its Latest full package is missing.' >&2
                     exit 1
                 }
@@ -245,10 +248,19 @@ refresh_latest_release() {
                 echo "Existing asset $name differs from the proved package; refusing to replace it." >&2
                 exit 1
             fi
+        elif [[ $feed_missing == true && $asset == "$full" ]]; then
+            deferred_full+=("$asset")
         else
-            run_write gh release upload latest-main "$asset" --repo "$repo"
-            existing[$name]=''
+            packages+=("$asset")
         fi
+    done
+    if [[ $feed_missing == true ]]; then
+        # Keep the old recovery floor until the shared assets and deltas are ready.
+        run_write "${shared_upload[@]}"
+    fi
+    for asset in "${packages[@]}" "${deferred_full[@]}"; do
+        run_write gh release upload latest-main "$asset" --repo "$repo"
+        existing[${asset##*/}]=''
     done
 
     # The Latest version grammar has fixed labels, so version-sort orders its numeric components.
@@ -270,7 +282,9 @@ refresh_latest_release() {
         done | sort -t $'\t' -k1,1Vr
     )
 
-    run_write gh release upload latest-main "$asset_dir/sidenote-latest-Setup.exe" "$asset_dir/SHA256SUMS" --repo "$repo" --clobber
+    if [[ $feed_missing == false ]]; then
+        run_write "${shared_upload[@]}"
+    fi
     run_write gh release upload latest-main "$feed" --repo "$repo" --clobber
     for name in "${!existing[@]}"; do
         if [[ $name == *.pending || $name == *.previous-* ]]; then obsolete+=("$name"); fi
