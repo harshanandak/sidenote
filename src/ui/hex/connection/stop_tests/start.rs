@@ -612,7 +612,7 @@ restore_test!(restoring_an_unmatched_pending_start_uses_main_behavior, {
     deliver_status(&mut rt);
     scan_restore(&mut rt);
     assert_not_live_session(&rt, &saved.id);
-    assert!(!meeting_parts::held_in(&root, &hex, "900-9").unwrap());
+    assert!(meeting_parts::held_in(&root, &hex, "900-9").unwrap());
     api.assert_stops(0);
     let timed_out = meeting_parts::Meeting::pending(&root, started + 1).unwrap();
     rt.update(|s, _| s.hex_status_at(Err(HexError::Timeout), Instant::now()));
