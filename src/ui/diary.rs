@@ -1188,7 +1188,12 @@ fn rail_heading(name: &str, count: usize, action: El, p: Palette) -> El {
 }
 fn rail(s: &State, followups: &[core::diary::Attention], p: Palette) -> El {
     let mut claimed: BTreeSet<_> = followups.iter().map(|a| a.route.key()).collect();
-    let mut out = col().w_full().pb(24.0).child(calendar(s, p));
+    let pad = if s.app_w.get() >= 1100.0 {
+        super::ask::FADE_CLEAR
+    } else {
+        24.0
+    };
+    let mut out = col().w_full().pb(pad).child(calendar(s, p));
     if s.config.features.memory && s.memory.refresh_pending {
         out = out.child(
             roles::META
@@ -1365,7 +1370,10 @@ fn rail(s: &State, followups: &[core::diary::Attention], p: Palette) -> El {
 pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) -> El {
     let all = days(s);
     let followups = attention(s);
-    let mut timeline = col().w_full().pb(56.0).key("diary-timeline");
+    let mut timeline = col()
+        .w_full()
+        .pb(super::ask::FADE_CLEAR)
+        .key("diary-timeline");
     if s.check.diary_review_open {
         timeline = timeline
             .child(roles::SECTION.wrap(format!("Follow-ups ({})", followups.len()), p.ink))
