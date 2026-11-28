@@ -181,6 +181,33 @@ fn ask_option_menu_uses_raised_surface_and_shadow() {
     );
 }
 
+#[test]
+fn ask_options_menu_closes_without_an_agent() {
+    if in_parent("ask_options_menu_closes_without_an_agent") {
+        return;
+    }
+    let mut rt = quick_fixture(DEFAULT_SIZE, false, State::go_home);
+    assert!(rt.state.question.text.trim().is_empty());
+    tap(&mut rt, "ask-options");
+    assert!(rt.state.ask_settings.scope_open);
+    assert!(rt.find("ask-options-menu").is_some());
+    // The last agent goes away with no error: the card renders its no-agent branch,
+    // which builds no More chip for the menu to anchor to.
+    rt.update(|s, _| {
+        scene_agents(s, &[]);
+        s.runner_error = None;
+    });
+    poll_ask_bar(&mut rt);
+    assert!(!rt.state.ask_settings.scope_open);
+    assert!(rt.find("ask-options-menu").is_none());
+    assert!(rt.find("ask-model-picker-menu").is_none());
+    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    let key = focused.key.as_deref().unwrap();
+    assert_ne!(key, "ask-options");
+    assert_eq!(key, "ask-recheck");
+    assert!(rt.find(key).is_some());
+}
+
 fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
     let mut rt = page_with(size, || {
         std::fs::create_dir_all(core::state_dir()).unwrap();
@@ -265,6 +292,29 @@ fn ask_model_picker_exposes_the_full_names_of_long_variants() {
     for label in MODELS {
         assert_eq!(element(&rt, label).help.as_deref(), Some(label));
     }
+}
+
+#[test]
+fn ask_picker_closes_when_the_last_runner_disappears() {
+    if in_parent("ask_picker_closes_when_the_last_runner_disappears") {
+        return;
+    }
+    let mut rt = open_draft_model_picker(DEFAULT_SIZE);
+    assert!(rt.find("ask-model-picker-menu").is_some());
+    // The reload emptied the runner list with no error, as losing the last agent reports.
+    rt.update(|s, _| {
+        s.runners.clear();
+        s.runner_found.clear();
+        s.runner_error = None;
+    });
+    poll_ask_bar(&mut rt);
+    assert!(!rt.state.runner_open);
+    assert!(rt.find("ask-model-picker-menu").is_none());
+    let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+    let key = focused.key.as_deref().unwrap();
+    assert_ne!(key, "ask-model");
+    assert_eq!(key, "ask-recheck");
+    assert!(rt.find(key).is_some());
 }
 
 /// The meeting page over one invented meeting that has a structured summary.
