@@ -13,7 +13,10 @@ use super::{
 };
 use regex::{Captures, Regex};
 use rune::tok::motion::{SNAP, pair};
-use rune::{Align, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, row};
+use rune::{
+    Align, Anim, Curve, Easing, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition,
+    Tx, col, row,
+};
 use rune_kit::{Kit, Markdown, MarkdownStyle, Spinner, TextInput};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all};
 use std::sync::LazyLock;
@@ -164,6 +167,35 @@ pub(super) fn answer_label(s: &State, m: &Message) -> Option<String> {
 /// One ease for the whole bar: 180 ms in, 140 ms out, no bounce.
 pub(super) const EASE_IN: Spring = Spring::new(0.18, 0.0);
 const EASE_OUT: Spring = Spring::new(0.14, 0.0);
+const PAINT: Spring = Spring::new(0.12, 0.0);
+
+#[derive(Clone, Copy)]
+struct AskMotion {
+    card: Spring,
+    chips: Transition,
+    chip_fade: Anim,
+    chip_delay: f32,
+    paint: Spring,
+}
+
+fn motion_policy(s: &State) -> AskMotion {
+    if s.ask_settings.reduced_motion.get() {
+        return AskMotion {
+            card: Spring::NONE,
+            chips: Transition::none(),
+            chip_fade: Anim::INSTANT,
+            chip_delay: 0.0,
+            paint: Spring::NONE,
+        };
+    }
+    AskMotion {
+        card: EASE_IN,
+        chips: Transition::opacity().springs(SpringPair::new(PAINT, PAINT)),
+        chip_fade: Curve::tween(0.12, Easing::ENTER).into(),
+        chip_delay: 0.06,
+        paint: PAINT,
+    }
+}
 
 /// Fades in while sliding up `rise` points, and out the same way.
 pub(super) fn rise(rise: f32) -> Transition {
@@ -213,7 +245,9 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
     if open != s.ask_open {
         // Focus is reported by a later poll, after the input event that caused it.
         tx.animated();
-        tx.motion(SNAP);
+        let spring = if open { EASE_IN } else { EASE_OUT };
+        tx.motion(spring);
+        tx.color_motion(spring);
     }
     open
 }
@@ -997,8 +1031,18 @@ fn card_open(s: &State) -> bool {
     s.ask_open || !s.question.text.trim().is_empty()
 }
 #[rustfmt::skip]
-fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool) -> El {
-    let chip = |e: El| pressable(e).h(24.0).px(10.0).radius(12.0).hover(p.button_hover).preserve_focus_on_press(true);
+fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskMotion) -> El {
+    let chip = |e: El| {
+        pressable(e)
+            .h(24.0)
+            .px(10.0)
+            .radius(12.0)
+            .hover(p.button_hover)
+            .preserve_focus_on_press(true)
+            .transition(motion.chips)
+            .opacity_motion(motion.chip_fade)
+            .enter_delay(motion.chip_delay)
+    };
     let more = chip(row().items_center().gap(2.0).child(roles::MEETING_CONTROL.line("More", p.soft)).child(icons::draw(&icons::CHEVRON_DOWN, 12.0, p.soft)))
         .key(OPTIONS_KEY).label("Ask options").description("Choose the question scope or a suggested prompt.");
     let more = super::widgets::menu_trigger(more, s.ask_settings.scope_open, p, |s| { s.ask_settings.scope_open = !s.ask_settings.scope_open; }).focus_ring(1.0, 1.0, p.faint);
@@ -1012,10 +1056,12 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool) -> El {
 /// The round button at the pill's right end: a send arrow once there is text, a Stop square
 /// while a question runs.
 fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
+    let motion = motion_policy(s);
     let slot = col()
         .key("ask-action")
         .size(DOCK_BUTTON, DOCK_BUTTON)
-        .shrink();
+        .shrink()
+        .motion(motion.card);
     let replace = Transition::blur_replace().springs(pair::SNAP);
     let quiet = Palette {
         button_fill: p.chip,
@@ -1069,8 +1115,8 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
     .focus_ring(1.0, 1.0, p.faint)
     .preserve_focus_on_press(true)
     .transition(replace)
-    // Keep the fill and arrow in sync with availability on the first frame.
-    .motion(Spring::NONE)
+    // Eligibility is synchronous; only the paint catches up.
+    .motion(motion.paint)
     .disabled(empty)
     .on_press_tx(|s: &mut State, tx| {
         let q = s.question.text.clone();
@@ -1223,17 +1269,19 @@ fn overlay_at(
     } else {
         (0.0, 140.0)
     };
+    let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
         .min_h(PILL_HEIGHT)
         .items_center()
         .gap(gap)
         .pl(left)
-        .pr(right);
+        .pr(right)
+        .motion(motion.card);
     let radius = if open { CARD_RADIUS } else { PILL_HEIGHT / 2.0 };
-    let mut top_slot = col().key("ask-top-slot").w_full();
+    let mut top_slot = col().key("ask-top-slot").w_full().motion(motion.card);
     if open && empty && !pending {
-        top_slot = top_slot.child(quick_chips(s, p, compact, reading_dock));
+        top_slot = top_slot.child(quick_chips(s, p, compact, reading_dock, motion));
     } else if open && !compact {
         top_slot = top_slot.child(
             row()
@@ -1254,8 +1302,7 @@ fn overlay_at(
         .w_full()
         .max_w(COLUMN)
         .radius(radius)
-        .instant_changes()
-        .motion(Spring::NONE)
+        .motion(motion.card)
         .child(top_slot);
     let dock = col().key("ask-controls").w_full().gap(PROMPT_GAP);
     let (dock, bottom_inset) = if let Some(placement) = reading {
