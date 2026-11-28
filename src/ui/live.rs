@@ -778,10 +778,7 @@ impl State {
                 return;
             }
         }
-        if !self.hex_record_start() {
-            self.parts_start_failed();
-            self.hex.connection.finish_action();
-        }
+        self.hex_record_start();
         self.nav_done();
     }
 
