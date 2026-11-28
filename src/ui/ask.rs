@@ -13,7 +13,10 @@ use super::{
 };
 use regex::{Captures, Regex};
 use rune::tok::motion::{SNAP, pair};
-use rune::{Align, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition, Tx, col, row};
+use rune::{
+    Align, Anim, Curve, Easing, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition,
+    Tx, col, row,
+};
 use rune_kit::{Kit, Markdown, MarkdownStyle, Spinner, TextInput};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all};
 use std::sync::LazyLock;
@@ -164,6 +167,32 @@ pub(super) fn answer_label(s: &State, m: &Message) -> Option<String> {
 /// One ease for the whole bar: 180 ms in, 140 ms out, no bounce.
 pub(super) const EASE_IN: Spring = Spring::new(0.18, 0.0);
 const EASE_OUT: Spring = Spring::new(0.14, 0.0);
+const PAINT: Spring = Spring::new(0.12, 0.0);
+
+#[derive(Clone, Copy)]
+struct AskMotion {
+    card: Spring,
+    chip_fade: Anim,
+    chip_delay: f32,
+    paint: Spring,
+}
+
+fn motion_policy(s: &State) -> AskMotion {
+    if s.ask_settings.reduced_motion.get() {
+        return AskMotion {
+            card: Spring::NONE,
+            chip_fade: Anim::INSTANT,
+            chip_delay: 0.0,
+            paint: Spring::NONE,
+        };
+    }
+    AskMotion {
+        card: EASE_IN,
+        chip_fade: Curve::tween(0.12, Easing::ENTER).into(),
+        chip_delay: 0.06,
+        paint: PAINT,
+    }
+}
 
 /// Fades in while sliding up `rise` points, and out the same way.
 pub(super) fn rise(rise: f32) -> Transition {
@@ -213,7 +242,15 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
     if open != s.ask_open {
         // Focus is reported by a later poll, after the input event that caused it.
         tx.animated();
-        tx.motion(SNAP);
+        let spring = if s.ask_settings.reduced_motion.get() {
+            Spring::NONE
+        } else if open {
+            EASE_IN
+        } else {
+            EASE_OUT
+        };
+        tx.motion(spring);
+        tx.color_motion(spring);
     }
     open
 }
@@ -997,25 +1034,45 @@ fn card_open(s: &State) -> bool {
     s.ask_open || !s.question.text.trim().is_empty()
 }
 #[rustfmt::skip]
-fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool) -> El {
-    let chip = |e: El| pressable(e).h(24.0).px(10.0).radius(12.0).hover(p.button_hover).preserve_focus_on_press(true);
+fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskMotion, open: bool, pending: bool) -> El {
+    let shown = open && s.question.text.trim().is_empty() && !pending;
+    let mut fade = motion.chip_fade;
+    fade.delay = if shown { motion.chip_delay } else { 0.0 };
+    let chip = |e: El| {
+        let e = pressable(e)
+            .h(24.0).px(10.0).min_w(0.0).shrink()
+            .radius(12.0).clip_rounded(12.0)
+            .opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(fade)
+            .motion(motion.paint).transition(Transition::none())
+            .hover(p.button_hover).preserve_focus_on_press(true);
+        if shown { e } else { e.w(0.0).px(0.0).inert() }
+    };
     let more = chip(row().items_center().gap(2.0).child(roles::MEETING_CONTROL.line("More", p.soft)).child(icons::draw(&icons::CHEVRON_DOWN, 12.0, p.soft)))
         .key(OPTIONS_KEY).label("Ask options").description("Choose the question scope or a suggested prompt.");
     let more = super::widgets::menu_trigger(more, s.ask_settings.scope_open, p, |s| { s.ask_settings.scope_open = !s.ask_settings.scope_open; }).focus_ring(1.0, 1.0, p.faint);
     let chips = prompt_list(s).into_iter().take(quick_chip_count(s, reading)).enumerate().map(|(index, prompt)| {
         chip(row().items_center().child(roles::MEETING_CONTROL.line(prompt, p.ink)))
             .key(format!("ask-quick-{index}")).label(format!("Ask: {prompt}"))
-            .min_w(0.0).fill(p.chip).shrink().on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
+            .fill(p.chip).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
     });
-    row().w_full().h(QUICK_ROW).px(6.0).pb(8.0).items_center().gap(6.0).children(chips).child(more).child(rune::el().grow(1.0)).children((!compact).then(|| roles::MEETING_META.line(scope_text(s), p.faint).key("ask-scope")))
+    let label = open && !compact;
+    row().key("ask-chip-row").w_full()
+        .h(if shown { QUICK_ROW } else if label { LABEL_ROW } else { 0.0 })
+        .px(6.0).pb(if shown { 8.0 } else if label { 6.0 } else { 0.0 })
+        .items_center().gap(if shown { 6.0 } else { 0.0 })
+        .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
+        .children(chips).child(more).child(rune::el().grow(1.0))
+        .children(label.then(|| roles::MEETING_META.line(scope_text(s), p.faint).key("ask-scope").transition(Transition::none())))
 }
 /// The round button at the pill's right end: a send arrow once there is text, a Stop square
 /// while a question runs.
 fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
+    let motion = motion_policy(s);
     let slot = col()
         .key("ask-action")
         .size(DOCK_BUTTON, DOCK_BUTTON)
-        .shrink();
+        .shrink()
+        .motion(motion.card);
     let replace = Transition::blur_replace().springs(pair::SNAP);
     let quiet = Palette {
         button_fill: p.chip,
@@ -1069,8 +1126,8 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
     .focus_ring(1.0, 1.0, p.faint)
     .preserve_focus_on_press(true)
     .transition(replace)
-    // Keep the fill and arrow in sync with availability on the first frame.
-    .motion(Spring::NONE)
+    // Eligibility is synchronous; only the paint catches up.
+    .motion(motion.paint)
     .disabled(empty)
     .on_press_tx(|s: &mut State, tx| {
         let q = s.question.text.clone();
@@ -1223,39 +1280,35 @@ fn overlay_at(
     } else {
         (0.0, 140.0)
     };
+    let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
         .min_h(PILL_HEIGHT)
         .items_center()
         .gap(gap)
         .pl(left)
-        .pr(right);
+        .pr(right)
+        .motion(motion.card);
     let radius = if open { CARD_RADIUS } else { PILL_HEIGHT / 2.0 };
-    let mut top_slot = col().key("ask-top-slot").w_full();
-    if open && empty && !pending {
-        top_slot = top_slot.child(quick_chips(s, p, compact, reading_dock));
-    } else if open && !compact {
-        top_slot = top_slot.child(
-            row()
-                .w_full()
-                .h(LABEL_ROW)
-                .px(6.0)
-                .pb(6.0)
-                .justify_end()
-                .child(
-                    roles::MEETING_META
-                        .line(scope_text(s), p.faint)
-                        .key("ask-scope"),
-                ),
-        );
-    }
+    let top_slot = col()
+        .key("ask-top-slot")
+        .w_full()
+        .motion(motion.card)
+        .child(quick_chips(
+            s,
+            p,
+            compact,
+            reading_dock,
+            motion,
+            open,
+            pending,
+        ));
     let pill = col()
         .key("ask-pill")
         .w_full()
         .max_w(COLUMN)
         .radius(radius)
-        .instant_changes()
-        .motion(Spring::NONE)
+        .motion(motion.card)
         .child(top_slot);
     let dock = col().key("ask-controls").w_full().gap(PROMPT_GAP);
     let (dock, bottom_inset) = if let Some(placement) = reading {
@@ -1320,6 +1373,7 @@ fn overlay_at(
             "Ask about your meetings"
         })
         .height(DOCK_BUTTON)
+        .animate_edit_layout()
         .text_style(rune::TextStyle::new(13.5, 400.0).lh(20.0))
         .on_edit(|s: &mut State| &mut s.question)
         .on_submit(|s: &mut State, tx| {

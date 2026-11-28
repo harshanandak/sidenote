@@ -342,6 +342,13 @@ jobs:
             ui::ask_switch_tests::the_ask_bar_is_centered_at_ \
             ui::ask_switch_tests::the_dock_leaves_the_last_notes_row_clear \
             ui::ask_switch_tests::ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor \
+            ui::ask_switch_tests::ask_motion_blur_reverses_in_140ms \
+            ui::ask_switch_tests::ask_motion_card_grows_from_the_bottom_edge \
+            ui::ask_switch_tests::ask_motion_chips_fade_after_60ms \
+            ui::ask_switch_tests::ask_motion_focus_reversal_is_continuous \
+            ui::ask_switch_tests::ask_motion_hover_preserves_keyboard_focus \
+            ui::ask_switch_tests::ask_motion_reduced_card_lands_at_once \
+            ui::ask_switch_tests::ask_motion_typing_collapses_chips_and_enables_send_at_once \
             ui::ask_switch_tests::ask_on_every_page_ \
             ui::ask_switch_tests::citation_back_ \
             ui::ask_switch_tests::live_transcript_stays_above_the_dock_at_short_heights \
