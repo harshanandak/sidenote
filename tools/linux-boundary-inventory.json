@@ -395,23 +395,23 @@
 
   "src/ui/ai_notes.rs": "c726bdde5e7d473845de9bea27710e2796b947b81d6386c4e9dfaf9cfdcf030c",
 
-  "src/ui/annotations.rs": "6d1c577d85b810b62327cae4db335943b98a303ceb4a2aa53db69ed88aa0b414",
+  "src/ui/annotations.rs": "ae55e2cb38945e40c95c688e628ef43b0ee34893c0d44d34de6b8f7308d801f2",
 
   "src/ui/annotations/notebooks.rs": "b01a26b59d7c308ea9b6b071ff7c93afab8271d55ddfb4fe616c76411616645d",
 
   "src/ui/annotations/workflow.rs": "5009d591fc36df7aa19dd5d1f35ebf16fa46ebecc7f528a73d790c6083f76eb6",
 
-  "src/ui/area.rs": "3832f3d191273ae4d78ae0df36b19f047ef179f37eddeccf6fffc5262fe9a7af",
+  "src/ui/area.rs": "0e9f2cecaa419f18554e75258d62c324a021d102f0df83262a2888873f695a72",
 
   "src/ui/area_scene.rs": "6fcec92bb48e84a1c987b20dec14ed1c033e2a3cc066b6ed430b028dcce1cc42",
 
   "src/ui/ask_settings.rs": "1311d9f29750268ddc3234ff27bbab30bd70440b77d76cd6762687cbef082df2",
 
-  "src/ui/ask_switch_tests.rs": "d5a0fe5042e89ed43ea2e074f240060b970d4e1c8f64d454f37ec6b960231ffb",
+  "src/ui/ask_switch_tests.rs": "c5a9084cd489a6f12af46b4358c9c59bef1b74f9976f20414583fd9f3b096239",
 
   "src/ui/benchmark.rs": "3eea004745d87db3e40f407a7d320827a47772f1185355a0c6397be3df15e9ff",
 
-  "src/ui/check.rs": "9ec94bc0a45f26a96f5656258bf9a019b29bb36f6f8ebe06d5065da4c1247fb0",
+  "src/ui/check.rs": "27c91b8a504627872d70547451d7b580adc53293bc0c1b774e5004d179271be7",
 
   "src/ui/cloud_ask.rs": "0b3cd72ff4fabf3bfdf64e0017c44851bef8113df24feede14e991364312e0ae",
 

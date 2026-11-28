@@ -15,7 +15,7 @@ use regex::{Captures, Regex};
 use rune::tok::motion::{SNAP, pair};
 use rune::{
     Align, Anim, Curve, Easing, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition,
-    Tx, col, row,
+    Tx, col, el, row,
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, Spinner, TextInput};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all};
@@ -1010,6 +1010,8 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
 }
 
 pub(super) const DOCK_BUTTON: f32 = 32.0;
+pub(super) const FADE_CLEAR: f32 = 190.0;
+const FADE_REST: f32 = 136.0;
 const PILL_HEIGHT: f32 = 48.0;
 const PROMPT_HEIGHT: f32 = 28.0;
 const PROMPT_GAP: f32 = 4.0;
@@ -1351,7 +1353,7 @@ fn overlay_at(
                 )
         };
         let pill = raised(pill.child(field), p);
-        return place(s, stack.child(dock.child(pill)), bottom_inset);
+        return place(s, stack.child(dock.child(pill)), bottom_inset, p);
     }
     let input = TextInput::new(&s.question)
         .plain()
@@ -1465,10 +1467,25 @@ fn overlay_at(
         .border(1.0, if error { p.warn } else { p.line })
         .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
         .child(field);
-    place(s, stack.child(dock.child(pill)), bottom_inset)
+    place(s, stack.child(dock.child(pill)), bottom_inset, p)
 }
 
-fn place(s: &State, stack: El, bottom_inset: f32) -> El {
+fn fade_anchor(s: &State, p: Palette) -> El {
+    let dock_h = rune::memo::layout_with("ask-overlay", |r| r[3]).unwrap_or(0.0);
+    let total = if card_open(s) { FADE_CLEAR } else { FADE_REST };
+    let fade = el()
+        .key("ask-fade")
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .h((total - dock_h).max(0.0))
+        .linear_gradient(std::f32::consts::PI, [(0.0, p.bg.alpha(0.0)), (0.92, p.bg)])
+        .motion(motion_policy(s).card)
+        .inert();
+    col().key("ask-fade-anchor").w_full().h(0.0).child(fade)
+}
+
+fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
+    let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
+    let fade = || (!no_agent).then(|| fade_anchor(s, p));
     if s.on_live() {
         let space = super::live::limits(s).space;
         col()
@@ -1497,6 +1514,7 @@ fn place(s: &State, stack: El, bottom_inset: f32) -> El {
             .shrink()
             .items_center()
             .pb(bottom_inset)
+            .children(fade())
             .child(stack.min_h(0.0).shrink())
     } else if s.companies.open {
         col().key("company-ask").w_full().min_w(0.0).child(stack)
@@ -1506,6 +1524,7 @@ fn place(s: &State, stack: El, bottom_inset: f32) -> El {
             .pin(Some(0.0), None, Some(0.0), Some(0.0))
             .items_center()
             .pb(8.0)
+            .children(fade())
             .child(stack)
     }
 }

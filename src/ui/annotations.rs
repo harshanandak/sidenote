@@ -1100,7 +1100,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .w_full()
             .items_center()
             .py(20.0)
-            .child(content.w(width).pb(40.0)),
+            .child(content.w(width).pb(super::ask::FADE_CLEAR)),
         "annotations-scroll",
     )
     .key("annotations-pane");
