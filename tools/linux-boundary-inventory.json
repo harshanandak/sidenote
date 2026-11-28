@@ -125,9 +125,11 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "897842550f58e485517b0025361589160f4a1c8c125635532853d3dd9d06a1b7",
 
-  "src/core/meeting_parts.rs": "fc1c36db8355eace38604f0fdb7e53bef3aa0a23b0a62131c9fb4c32922413ab",
+  "src/core/meeting_parts.rs": "b6a3885d7585ffba4d14caebf56ddef2bafd604bfdfe11c76c7959e681590616",
 
   "src/core/meeting_parts_input.rs": "25ab02118db84a893541c3de4ec9a79ae02ef865922b82235c891e2ad789f6b6",
+
+  "src/core/meeting_parts_tests.rs": "4762995cb4ce0741cda279fbcc67815dac857cf23c980073d2a9bcc9b94cf2b7",
 
   "src/core/meeting_router/batches.rs": "5a3dd1bc1ceb86b607122f628f3fd860738142440b85c28e57a482810694aa62",
 
@@ -429,7 +431,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "f602446d98114226eb807ad043fe0fef85b4ec4b532e2c52838f4b9f67e95da6",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "5abdd493e15218d004174ea85780b39a32a89ece311b914d56fa8cb252a24bc1",
+  "src/ui/hex/connection/stop_tests/start.rs": "57ce084de6b3ac1dd39d1c6871b214ff2b39258867ced39db9ec319d1067f231",
 
   "src/ui/hex/settings.rs": "cc0329db64e901ecabffe08d579fa4587b52e2eff9cf0e1ac3bd5873beff26ac",
 

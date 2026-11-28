@@ -483,100 +483,178 @@ fn restore_paused(rt: &mut Runtime<State>) -> String {
     saved.id
 }
 
-#[test]
-fn restoring_an_empty_paused_session_removes_it() {
-    if isolated_api_test("start::restoring_an_empty_paused_session_removes_it") {
-        return;
-    }
-    let (_api, mut rt) = fixture_runtime();
-    let root = sidenote::core::state_dir();
-    let mut saved =
-        meeting_parts::Meeting::pending(&root, chrono::Utc::now().timestamp_millis() - 60_000)
-            .unwrap();
-    saved.pending_start_ms = None;
-    saved.pause(&root).unwrap();
-    let id = saved.id.clone();
-    let lock = root.join("local/meeting-parts").join(format!("{id}.lock"));
-    assert!(lock.is_file());
-
-    rt.update(|s, _| {
-        s.hex.parts_restore_checked = false;
-        s.live_sync();
-    });
+fn scan_restore(rt: &mut Runtime<State>) {
+    rt.state.hex.parts_restore_checked = false;
+    rt.update(|s, _| s.live_sync());
     rt.frame(0.2);
-
+}
+fn no_restored_page(rt: &Runtime<State>) {
     assert!(rt.state.live.is_none());
-    assert!(!rt.state.on_live());
     assert!(rt.find("live-title").is_none());
     assert!(rt.find("recording-open").is_none());
-    assert!(meeting_parts::read(&root, &id).unwrap().is_none());
-    assert!(!lock.exists());
 }
-
-#[test]
-fn restoring_a_paused_session_uses_its_own_start_time() {
-    if isolated_api_test("start::restoring_a_paused_session_uses_its_own_start_time") {
-        return;
-    }
+fn empty_paused(root: &std::path::Path, started: i64) -> meeting_parts::Meeting {
+    let mut saved = meeting_parts::Meeting::pending(root, started).unwrap();
+    saved.pending_start_ms = None;
+    saved.pause(root).unwrap();
+    saved
+}
+fn hex_complete(id: &str, at: i64, ms: u64) {
+    let folder = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let manifest = serde_json::json!({"status":"complete","created_at_ms":at,"duration_ms":ms});
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+}
+fn lock_path(root: &std::path::Path, id: &str) -> std::path::PathBuf {
+    root.join("local/meeting-parts").join(format!("{id}.lock"))
+}
+fn paused_part(root: &std::path::Path, part: &str, started: i64) -> meeting_parts::Meeting {
+    let mut saved = meeting_parts::Meeting::pending(root, started - 1).unwrap();
+    saved.resume(root, part, started).unwrap();
+    saved.pause(root).unwrap();
+    hex_complete(part, started, 1000);
+    saved
+}
+fn assert_not_live_session(rt: &Runtime<State>, id: &str) {
+    let session = rt.state.live.as_ref().and_then(|l| l.session.as_ref());
+    assert!(session.is_none_or(|m| m.id != id));
+}
+macro_rules! restore_test {
+    ($name:ident, $body:block) => {
+        #[test]
+        fn $name() {
+            if isolated_api_test(concat!("start::", stringify!($name))) {
+                return;
+            }
+            $body
+        }
+    };
+}
+restore_test!(restoring_an_empty_paused_session_removes_it, {
     let (_api, mut rt) = fixture_runtime();
     let root = sidenote::core::state_dir();
-    let started = chrono::Utc::now().timestamp_millis() - 2 * 86_400_000 - 5 * 3_600_000;
-    let mut saved = meeting_parts::Meeting::pending(&root, started - 120_000).unwrap();
-    saved.resume(&root, "100-1", started).unwrap();
-    saved.pause(&root).unwrap();
-    let hex_part = sidenote::core::meetings_dir().join("100-1");
-    std::fs::create_dir_all(&hex_part).unwrap();
-    std::fs::write(
-        hex_part.join("manifest.json"),
-        r#"{"status":"complete","duration_ms":1000}"#,
-    )
-    .unwrap();
+    let saved = empty_paused(&root, chrono::Utc::now().timestamp_millis() - 60_000);
     let id = saved.id.clone();
-
-    rt.update(|s, _| {
-        s.hex.parts_restore_checked = false;
-        s.live_sync();
-    });
-    rt.frame(0.2);
-
-    assert_eq!(session(&rt).id, id);
-    let expected = format!(
-        "Meeting at {}",
-        chrono::DateTime::from_timestamp_millis(started)
-            .unwrap()
-            .with_timezone(&chrono::Local)
-            .format("%H:%M")
-    );
-    assert_eq!(
-        element(&rt, "live-title").text.as_deref(),
-        Some(expected.as_str())
-    );
-    assert!(meeting_parts::read(&root, &id).unwrap().is_some());
-}
-
-#[test]
-fn restoring_a_pending_start_without_parts_keeps_it() {
-    if isolated_api_test("start::restoring_a_pending_start_without_parts_keeps_it") {
-        return;
+    let folder = meeting_parts::inputs(&root).join(&id);
+    let lock = lock_path(&root, &id);
+    assert!(folder.join("manifest.json").is_file() && lock.is_file());
+    for _ in 0..2 {
+        scan_restore(&mut rt);
+        no_restored_page(&rt);
+        assert!(meeting_parts::read(&root, &id).unwrap().is_none());
     }
+    assert!(!folder.exists() && lock.is_file());
+});
+restore_test!(
+    restoring_prefers_a_recorded_session_over_a_newer_pending_one,
+    {
+        let (_api, mut rt) = fixture_runtime();
+        let root = sidenote::core::state_dir();
+        let started = chrono::Utc::now().timestamp_millis() - 2 * 86_400_000 - 5 * 3_600_000;
+        let saved = paused_part(&root, "100-1", started);
+        let _newer =
+            meeting_parts::Meeting::pending(&root, chrono::Utc::now().timestamp_millis()).unwrap();
+        scan_restore(&mut rt);
+        assert_eq!(session(&rt).id, saved.id);
+        assert!(meeting_parts::read(&root, &saved.id).unwrap().is_some());
+    }
+);
+restore_test!(restoring_empty_sessions_preserves_folder_content, {
     let (_api, mut rt) = fixture_runtime();
     let root = sidenote::core::state_dir();
-    let saved =
-        meeting_parts::Meeting::pending(&root, chrono::Utc::now().timestamp_millis()).unwrap();
-    let id = saved.id.clone();
-
-    rt.update(|s, _| {
-        s.hex.parts_restore_checked = false;
-        s.live_sync();
-    });
-    rt.frame(0.2);
-
-    let restored = session(&rt);
-    assert_eq!(restored.id, id);
-    assert!(restored.parts.is_empty());
-    assert!(restored.pending_start_ms.is_some());
-    assert!(meeting_parts::read(&root, &id).unwrap().is_some());
+    let now = chrono::Utc::now().timestamp_millis();
+    let cases = [
+        ("manifest.json", r#"{"status":"complete","duration_ms":1}"#),
+        ("notes.md", "personal notes"),
+        ("english-summary.json", r#"{"title":"generated"}"#),
+        ("english-transcript.md", "joined transcript"),
+        ("sidenote-parts.json", "[]"),
+        ("unknown-entry", "unknown bytes"),
+    ];
+    let mut expected = Vec::new();
+    for (index, (name, bytes)) in cases.into_iter().enumerate() {
+        let saved = empty_paused(&root, now - 60_000 - index as i64);
+        let path = meeting_parts::inputs(&root).join(&saved.id).join(name);
+        std::fs::write(&path, bytes).unwrap();
+        if index == 2 {
+            let record = lock_path(&root, &saved.id).with_extension("json");
+            std::fs::write(record, format!(r#"{{"id":"{}"}}"#, saved.id)).unwrap();
+        }
+        expected.push((saved.id.clone(), path, bytes));
+    }
+    scan_restore(&mut rt);
+    no_restored_page(&rt);
+    scan_restore(&mut rt);
+    no_restored_page(&rt);
+    for (id, path, bytes) in expected {
+        let record = meeting_parts::read(&root, &id).unwrap().unwrap();
+        assert_eq!(record.phase, meeting_parts::Phase::Ended);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
+    }
+});
+restore_test!(restoring_an_unmatched_pending_start_uses_main_behavior, {
+    let (api, mut rt) = fixture_runtime();
+    let root = sidenote::core::state_dir();
+    let hex = sidenote::core::meetings_dir();
+    let started = chrono::Utc::now().timestamp_millis() - 60_000;
+    let saved = meeting_parts::Meeting::pending(&root, started).unwrap();
+    hex_complete("900-9", started + 26_000, 1000);
+    let direct = meeting_parts::read(&root, &saved.id)
+        .unwrap()
+        .unwrap()
+        .restore(&root, &hex)
+        .unwrap();
+    assert!(direct.parts.is_empty() && direct.pending_start_ms.is_none());
+    let mut draft = direct;
+    draft.pending_start_ms = Some(started);
+    draft.save(&root).unwrap();
+    start_fixture(&api, "recording", Some("900-9"));
+    deliver_status(&mut rt);
+    scan_restore(&mut rt);
+    assert_not_live_session(&rt, &saved.id);
+    assert!(!meeting_parts::held_in(&root, &hex, "900-9").unwrap());
+    api.assert_stops(0);
+    let timed_out = meeting_parts::Meeting::pending(&root, started + 1).unwrap();
+    rt.update(|s, _| s.hex_status_at(Err(HexError::Timeout), Instant::now()));
+    scan_restore(&mut rt);
+    assert_not_live_session(&rt, &timed_out.id);
+    api.assert_stops(0);
+});
+fn broken_lock_empty(root: &std::path::Path, started: i64) -> meeting_parts::Meeting {
+    let saved = empty_paused(root, started);
+    let lock = lock_path(root, &saved.id);
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    saved
 }
+restore_test!(
+    empty_restore_cleanup_failure_does_not_block_a_recorded_session,
+    {
+        let (_api, mut rt) = fixture_runtime();
+        let root = sidenote::core::state_dir();
+        let now = chrono::Utc::now().timestamp_millis();
+        let first = broken_lock_empty(&root, now - 121_000);
+        scan_restore(&mut rt);
+        no_restored_page(&rt);
+        assert!(rt.state.hex.error.is_some());
+        assert!(meeting_parts::read(&root, &first.id).unwrap().is_some());
+        let valid = paused_part(&root, "100-1", now - 120_000);
+        let second = broken_lock_empty(&root, now - 60_000);
+        scan_restore(&mut rt);
+        assert_eq!(session(&rt).id, valid.id);
+        assert!(rt.state.hex.error.is_some());
+        for saved in [&first, &second] {
+            assert!(meeting_parts::read(&root, &saved.id).unwrap().is_some());
+            std::fs::remove_dir(lock_path(&root, &saved.id)).unwrap();
+        }
+        rt.state.live = None;
+        rt.state.live_open = false;
+        scan_restore(&mut rt);
+        for saved in [&first, &second] {
+            assert!(meeting_parts::read(&root, &saved.id).unwrap().is_none());
+        }
+    }
+);
 
 fn resume_matrix(api: &Fixture, rt: &mut Runtime<State>) {
     let meeting_id = restore_paused(rt);

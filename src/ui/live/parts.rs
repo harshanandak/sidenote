@@ -5,26 +5,24 @@ use sidenote::core::{
     meeting_parts::{self, Draft, Meeting, Phase as SavedPhase},
 };
 
-fn restore_candidates(root: &Path) -> std::io::Result<Vec<Meeting>> {
+fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let mut candidates = Vec::new();
+    let mut cleanup_failed = false;
     for m in meeting_parts::list(root)?
         .into_iter()
         .filter(|m| m.phase != SavedPhase::Ended)
     {
-        if m.is_empty() {
-            if meeting_parts::discard_empty(root, &m.id, Draft::Empty)? {
-                continue;
-            }
-            if let Some(fresh) = meeting_parts::read(root, &m.id)?
-                && !fresh.is_empty()
-            {
-                candidates.push(fresh);
-            }
+        if !m.is_empty() {
+            candidates.push(m);
             continue;
         }
-        candidates.push(m);
+        match meeting_parts::restore_empty(root, &m.id) {
+            Ok(Some(fresh)) => candidates.push(fresh),
+            Ok(None) => {}
+            Err(_) => cleanup_failed = true,
+        }
     }
-    Ok(candidates)
+    Ok((candidates, cleanup_failed))
 }
 
 impl State {
@@ -37,36 +35,54 @@ impl State {
         if self.live.is_none() && !self.hex.parts_restore_checked {
             self.hex.parts_restore_checked = true;
             match restore_candidates(&root) {
-                Ok(all) => {
-                    if let Some(m) = all.into_iter().max_by_key(|m| m.start_ms()) {
-                        match m.restore(&root, &hex) {
-                            Ok(m) => {
-                                let mut live = Live::new(Phase::Paused, self.known_ids());
-                                live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
-                                self.live_notes = TextEdit::new(feed_io::read_notes(
-                                    live.folder.as_ref().unwrap(),
-                                ));
-                                if let Some(at) =
-                                    m.start_ms().and_then(DateTime::from_timestamp_millis)
-                                {
-                                    live.wall_start = at.with_timezone(&Local);
-                                    live.exact = true;
+                Ok((mut all, mut cleanup_failed)) => {
+                    all.sort_by_key(|m| m.parts.first().map(|p| p.started_ms));
+                    all.reverse();
+                    let mut restored = None;
+                    for candidate in all {
+                        let Ok(m) = candidate.restore(&root, &hex) else {
+                            self.hex.parts_restore_checked = false;
+                            self.hex.error = Some("Could not restore the paused meeting.");
+                            return;
+                        };
+                        if m.is_empty() {
+                            match meeting_parts::restore_empty(&root, &m.id) {
+                                Ok(Some(fresh)) => {
+                                    restored = Some(fresh);
+                                    break;
                                 }
-                                live.recovering_part = true;
-                                live.saved = self.live_notes.text.clone();
-                                live.seen = live.saved.clone();
-                                live.notes_loaded = true;
-                                live.session = Some(m);
-                                self.live = Some(live);
-                                self.go_home();
-                                self.live_open = true;
+                                Ok(None) => {}
+                                Err(_) => cleanup_failed = true,
                             }
-                            Err(_) => {
-                                self.hex.parts_restore_checked = false;
-                                self.hex.error = Some("Could not restore the paused meeting.");
-                                return;
-                            }
+                        } else {
+                            restored = Some(m);
+                            break;
                         }
+                    }
+                    if cleanup_failed {
+                        self.hex.error = Some("Could not clean up an empty meeting.");
+                    }
+                    if let Some(m) = restored {
+                        let mut live = Live::new(Phase::Paused, self.known_ids());
+                        live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
+                        self.live_notes =
+                            TextEdit::new(feed_io::read_notes(live.folder.as_ref().unwrap()));
+                        if let Some(at) = m
+                            .parts
+                            .first()
+                            .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
+                        {
+                            live.wall_start = at.with_timezone(&Local);
+                            live.exact = true;
+                        }
+                        live.recovering_part = true;
+                        live.saved = self.live_notes.text.clone();
+                        live.seen = live.saved.clone();
+                        live.notes_loaded = true;
+                        live.session = Some(m);
+                        self.live = Some(live);
+                        self.go_home();
+                        self.live_open = true;
                     }
                 }
                 Err(_) => {
@@ -193,11 +209,7 @@ impl State {
             return false;
         };
         let text = self.live_notes.text.as_str();
-        let empty = live.session.as_ref().is_some_and(|m| m.is_empty());
-        if !(live.start_failed || empty)
-            || !live.can_close(text)
-            || (!closing && live.saved != text)
-        {
+        if !live.start_failed || !live.can_close(text) || (!closing && live.saved != text) {
             return false;
         }
         let Some(m) = &live.session else {
@@ -254,10 +266,6 @@ impl State {
         let Some(m) = &mut live.session else {
             return;
         };
-        if m.parts.is_empty() {
-            m.pending_start_ms = None;
-        }
-        let empty = m.is_empty();
         let _ = m.refresh(&core::meetings_dir());
         live.pause_save_pending = m.pause(&core::state_dir()).is_err();
         if live.pause_save_pending {
@@ -266,9 +274,6 @@ impl State {
         }
         live.phase = Phase::Paused;
         live.stopped = Some(Instant::now());
-        if empty {
-            self.parts_drop_unstarted(false);
-        }
         self.request_refresh();
     }
     pub(super) fn retry_paused_notes(&mut self) {
@@ -324,7 +329,11 @@ impl State {
             return false;
         };
         let mut live = Live::new(Phase::Paused, self.known_ids());
-        if let Some(at) = m.start_ms().and_then(DateTime::from_timestamp_millis) {
+        if let Some(at) = m
+            .parts
+            .first()
+            .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
+        {
             live.wall_start = at.with_timezone(&Local);
             live.exact = true;
         }

@@ -85,31 +85,8 @@ pub enum Draft {
     Recovery,
 }
 
-fn remove_record(root: &Path, id: &str) -> io::Result<()> {
-    let record = path(root, id)?;
-    let lock = record.with_extension("lock");
-    {
-        let _lock = store_io::lock(&lock)?;
-        std::fs::remove_file(&record)?;
-    }
-    match std::fs::remove_file(&lock) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
 /// Returns true when the pending record was removed or finished.
 pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> {
-    discard(root, id, draft, true)
-}
-
-/// Returns true when an empty record was removed or finished. A pending start is not resolved here.
-pub fn discard_empty(root: &Path, id: &str, draft: Draft) -> io::Result<bool> {
-    discard(root, id, draft, false)
-}
-
-fn discard(root: &Path, id: &str, draft: Draft, resolve_pending: bool) -> io::Result<bool> {
     // A save to this folder must either finish before the notes check or retry via recovery.
     let _write = super::live::NOTES_WRITE_LOCK
         .lock()
@@ -117,12 +94,7 @@ fn discard(root: &Path, id: &str, draft: Draft, resolve_pending: bool) -> io::Re
     let Some(mut m) = read(root, id)? else {
         return Ok(false);
     };
-    let pending_start = if resolve_pending {
-        m.pending_start_ms.take().is_some()
-    } else {
-        m.pending_start_ms.is_some()
-    };
-    if !m.is_empty() {
+    if !m.parts.is_empty() {
         return Ok(false);
     }
     let _claim = m.claim(root)?;
@@ -132,7 +104,7 @@ fn discard(root: &Path, id: &str, draft: Draft, resolve_pending: bool) -> io::Re
         std::fs::metadata(folder.join(super::live::NOTES_FILE)),
     ) {
         (_, Ok(meta)) if meta.is_file() => {
-            if pending_start || m.phase != Phase::Ended {
+            if m.pending_start_ms.take().is_some() || m.phase != Phase::Ended {
                 m.phase = Phase::Ended;
                 m.save_claimed(root)?;
             }
@@ -146,7 +118,7 @@ fn discard(root: &Path, id: &str, draft: Draft, resolve_pending: bool) -> io::Re
             ));
         }
         // Remove the record first so a blocked inputs directory cannot restore this draft.
-        (Draft::Recovery, _) => remove_record(root, id)?,
+        (Draft::Recovery, _) => std::fs::remove_file(path(root, id)?)?,
         _ => {}
     }
     if let Err(error) = std::fs::remove_dir_all(folder)
@@ -155,9 +127,86 @@ fn discard(root: &Path, id: &str, draft: Draft, resolve_pending: bool) -> io::Re
         return Err(error);
     }
     if !matches!(draft, Draft::Recovery) {
-        remove_record(root, id)?;
+        std::fs::remove_file(path(root, id)?)?;
     }
     Ok(true)
+}
+
+fn generated_empty_manifest(path: &Path) -> io::Result<bool> {
+    if !file_reads::regular(&std::fs::symlink_metadata(path)?) {
+        return Ok(false);
+    }
+    let raw = file_reads::read(path, file_reads::SUMMARY_MAX)?;
+    Ok(serde_json::from_slice::<serde_json::Value>(raw.as_ref()).is_ok_and(|value| {
+        value == serde_json::json!({"schema_version":1,"status":"complete","created_at_ms":null,"duration_ms":0})
+    }))
+}
+
+#[cfg(test)]
+static RESTORE_EMPTY_LOCK_HOOK: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+    std::sync::Mutex::new(None);
+
+/// Restore-time cleanup for one empty record. The returned meeting is a fresh non-empty record.
+pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
+    let _write = super::live::NOTES_WRITE_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let record = path(root, id)?;
+    let _claim = super::meeting_delete::claim_write(root, id)?.ok_or(io::ErrorKind::NotFound)?;
+    #[cfg(test)]
+    if let Some(hook) = &*RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() {
+        let _ = hook.send(());
+    }
+    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let Some(mut m) = read(root, id)? else {
+        return Ok(None);
+    };
+    if m.phase == Phase::Ended {
+        return Ok(None);
+    }
+    if !m.is_empty() {
+        return Ok(Some(m));
+    }
+    let folder = inputs(root).join(id);
+    let removal = match std::fs::symlink_metadata(&folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Some((None, false)),
+        Err(error) => return Err(error),
+        Ok(meta) if meta.is_dir() && !crate::platform::linked(&meta) => {
+            let entries = std::fs::read_dir(&folder)?
+                .take(2)
+                .collect::<io::Result<Vec<_>>>()?;
+            match entries.as_slice() {
+                [] => Some((None, true)),
+                [entry] => {
+                    let manifest = entry.path();
+                    if manifest
+                        .file_name()
+                        .is_some_and(|name| name == "manifest.json")
+                        && generated_empty_manifest(&manifest)?
+                    {
+                        Some((Some(manifest), true))
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        Ok(_) => None,
+    };
+    if let Some((manifest, folder_exists)) = removal {
+        if let Some(manifest) = manifest {
+            std::fs::remove_file(manifest)?;
+        }
+        if folder_exists {
+            std::fs::remove_dir(&folder)?;
+        }
+        std::fs::remove_file(&record)?;
+    } else {
+        m.phase = Phase::Ended;
+        store_io::write(&record, &m)?;
+    }
+    Ok(None)
 }
 pub fn inputs(root: &Path) -> PathBuf {
     root.join("local/meeting-inputs")
@@ -175,19 +224,6 @@ impl Meeting {
             && self.notes_parts == 0
             && self.requested_parts == 0
             && self.pending_start_ms.is_none()
-    }
-
-    pub fn start_ms(&self) -> Option<i64> {
-        self.parts
-            .first()
-            .map(|part| part.started_ms)
-            .or(self.pending_start_ms)
-            .or_else(|| {
-                self.id
-                    .split('-')
-                    .next()
-                    .and_then(|started| started.parse().ok())
-            })
     }
 
     fn claim(&self, root: &Path) -> io::Result<Vec<super::meeting_delete::MeetingClaim>> {
@@ -374,6 +410,7 @@ impl Meeting {
             }
         }
         self.refresh(hex)?;
+        self.pending_start_ms = None;
         if self.phase == Phase::Recording {
             self.phase = Phase::Paused;
         }
