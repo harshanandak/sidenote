@@ -363,9 +363,11 @@
 
   "src/platform/user_runner.rs": "f5c10133b9d4110ccc88c021306a56c6aeb8b6fc96d50243999d5b553f7b1bf2",
 
-  "src/platform/windows.rs": "81e66106d6385cee02b161a067ae5442f4337623b20a0130163b68869af46ed4",
+  "src/platform/windows.rs": "035d7fff927f9b1b2461d223691b31ad941e2b7d81b367205b83240a3a06e87c",
 
   "src/platform/windows/job_process.rs": "b0f03992270107af88f15010bad4779d55149d8605dc2ed4c6f06efaf5bc945f",
+
+  "src/platform/windows/update_processes.rs": "2f18d7561f4b6aed36b7ae558e412a5bc00e37ba51544b0e75d7bab0a1bcf00b",
 
   "src/response_time.rs": "508cc3d4ae57ac8277982199a998f222b8c1ffc2bccd11b55920ce3152c43540",
 
