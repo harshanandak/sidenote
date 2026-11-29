@@ -2408,6 +2408,10 @@ fn recorder_ready_new_meeting_logs_one_correlated_action_through_recheck() {
             break;
         }
     }
+    assert!(runtime.state.on_live());
+    runtime.frame(0.0);
+    assert!(runtime.find(crate::ui::nav::TITLEBAR_NEW_MEETING).is_none());
+    runtime.update(|state, _| state.go_meetings());
     assert_blocked_record_row(&mut runtime, "Working");
     release.send(()).unwrap();
     Fixture::finish(&mut runtime.state);
@@ -2533,6 +2537,9 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
         assert!(!rt.state.hex_record_busy(), "{reason}");
     }
     rt.update(|s, _| crate::ui::hex::stop::scene(s, false));
+    rt.frame(0.0);
+    assert!(rt.state.on_live() && rt.find(TITLEBAR_NEW_MEETING).is_none());
+    rt.update(|s, _| s.go_meetings());
     assert_blocked_record_row(&mut rt, WAIT_FOR_STOP);
     assert!(rt.state.hex_stop_pending() && !rt.state.hex.record_busy);
     assert_eq!(api.data.lock().unwrap().starts, 0);
@@ -2676,8 +2683,9 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
             Some("Transcript")
         );
         assert!(keyed("live-panel-hide").focusable);
+        ui.update(|s, _| s.go_meetings());
         assert_blocked_record_row(&mut ui, "Finish the paused meeting first");
-        ui.update(|s, _| s.nav_done());
+        ui.update(|s, _| s.open_live());
     }
 }
 

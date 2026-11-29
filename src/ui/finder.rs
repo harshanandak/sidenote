@@ -253,6 +253,7 @@ fn meeting_detail(m: &core::Meeting) -> String {
 impl State {
     pub fn open_finder(&mut self) {
         let timing = super::Operation::new(super::TimedAction::Finder);
+        self.updates.listener_open.set(None);
         self.finder_query = TextEdit::new("");
         self.finder_query.focused = true;
         self.finder = Some(Finder {

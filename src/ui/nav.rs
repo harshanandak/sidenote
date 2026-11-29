@@ -653,7 +653,12 @@ fn recording_status(s: &State) -> super::live::RecordingStatus {
 
 pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Option<El>) {
     if s.annotations.open {
-        return (None, Some(super::annotations::new_button(s, p, narrow)));
+        return (
+            None,
+            s.annotations
+                .on_list()
+                .then(|| super::annotations::new_button(s, p, narrow)),
+        );
     }
     if recording_status(s) == super::live::RecordingStatus::Paused {
         return (Some(recording_pill(s, p, narrow)), None);
@@ -665,9 +670,26 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
     (pill, None)
 }
 
+pub(super) fn shows_titlebar_new(s: &State) -> bool {
+    match s.page() {
+        Page::Meetings => s.selected.is_none() && !s.on_live(),
+        Page::Annotations => s.annotations.on_list(),
+        _ => true,
+    }
+}
+
 pub(super) const TITLEBAR_NEW_MEETING: &str = "titlebar-new-meeting";
 pub(super) const TITLEBAR_LISTENER_POPOVER: &str = "titlebar-listener-error-popover";
-const NEW_MEETING_WIDE: f32 = 112.0;
+const NEW_MEETING_WIDE: f32 = 128.0;
+
+pub(super) fn dismiss_titlebar_start_notice(s: &mut State, tx: &mut rune::Tx) -> bool {
+    if s.updates.listener_open.get() != Some(TITLEBAR_LISTENER_POPOVER) {
+        return false;
+    }
+    s.updates.listener_open.set(None);
+    tx.focus(TITLEBAR_NEW_MEETING, tx.focus_visible());
+    true
+}
 
 pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     use super::widgets::{ButtonRole, icon_button};
@@ -683,7 +705,8 @@ pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &
         .h(28.0)
         .fill(p.chip)
         .radius(7.0)
-        .no_window_drag();
+        .no_window_drag()
+        .focus_return("nav-search");
         if narrow {
             button.w(28.0).px(6.0)
         } else {
@@ -1251,7 +1274,7 @@ mod tests {
             assert!(line.path.starts_with(&notice.path));
             line
         };
-        let label = text("Recording is unavailable");
+        let label = text("Cannot start recording");
         let detail = text(reason);
         assert!(detail.rect[1] >= label.rect[1] + label.rect[3]);
         for axis in 0..2 {
@@ -1311,7 +1334,123 @@ mod tests {
         start_notice(&rt, reason);
         rt.update(|s, _| hex::stop::scene(s, false));
         settle(&mut rt);
+        assert!(rt.state.on_live() && rt.find(TITLEBAR_NEW_MEETING).is_none());
+        rt.update(|s, _| s.go_meetings());
+        settle(&mut rt);
+        tap(&mut rt, TITLEBAR_NEW_MEETING);
         start_notice(&rt, hex::WAIT_FOR_STOP);
+    }
+
+    #[test]
+    fn list_pages_keep_one_creation_action_with_sidebar_open_closed() {
+        let mut rt = new_meeting_runtime(1320.0, false);
+        rt.state.config.features.annotations = true;
+        rt.state.config.features.tasks = true;
+        rt.state.config.features.people = true;
+        rt.state.config.features.memory = true;
+        for page in [
+            Page::Home,
+            Page::Meetings,
+            Page::Tasks,
+            Page::People,
+            Page::Memory,
+        ] {
+            rt.update(|s, _| match page {
+                Page::Home => s.go_home(),
+                Page::Meetings => s.go_meetings(),
+                Page::Tasks => s.set_view(View::Tasks),
+                Page::People => s.open_people(),
+                _ => s.open_memory(),
+            });
+            assert!(rt.state.page() == page);
+            for open in [false, true] {
+                rt.state.sidebar_open.set(open);
+                settle(&mut rt);
+                assert_eq!(count(&rt, TITLEBAR_NEW_MEETING), 1);
+                for key in [
+                    "nav-new-menu",
+                    "new-meeting",
+                    "nav-new-annotation",
+                    "new-annotation",
+                ] {
+                    assert_eq!(count(&rt, key), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn detail_pages_have_no_titlebar_or_sidebar_new_action() {
+        let sources =
+            std::iter::once(TITLEBAR_NEW_MEETING).chain(cfg!(windows).then_some("listener-retry"));
+        for source in sources {
+            for detail in [
+                "saved",
+                "live",
+                "annotation-capture",
+                "notebook",
+                "annotation-note",
+            ] {
+                let mut rt = new_meeting_runtime(1320.0, false);
+                rt.on_key = crate::ui::spec().on_key;
+                rt.set_full_keyboard_access(true);
+                rt.update(|s, _| {
+                    s.sidebar_open.set(true);
+                    s.config.features.annotations = true;
+                    match detail {
+                        "saved" => {
+                            s.meetings = vec![invented_meeting()];
+                            s.rebuild_nav();
+                            s.go_meetings();
+                        }
+                        "live" => {
+                            super::super::live::scene_making(s, "transcribing");
+                            s.go_meetings();
+                        }
+                        _ => super::super::annotations::notebooks::scene(s, "notebooks"),
+                    }
+                    s.listener_finished(Err("Synthetic listener error".into()));
+                });
+                settle(&mut rt);
+                let notebook = rt
+                    .elements()
+                    .into_iter()
+                    .filter_map(|e| e.key)
+                    .find_map(|key| key.strip_prefix("notebook-row-").map(str::to_owned));
+                tap(&mut rt, TITLEBAR_NEW_MEETING);
+                assert!(rt.state.updates.listener_open.get().is_some());
+                rt.update(|_, tx| tx.focus(source, true));
+                settle(&mut rt);
+                assert!(el(&rt, source).focused, "{detail} from {source}");
+                rt.update(|s, tx| match detail {
+                    "saved" => s.select(INVENTED_MEETING_ID, tx),
+                    "live" => s.open_live(),
+                    "annotation-capture" => s.select_annotation(0),
+                    "notebook" => s.open_notebook(notebook.as_deref().unwrap()),
+                    _ => super::super::annotations::scene(s, detail),
+                });
+                settle(&mut rt);
+                assert!(rt.state.updates.listener_open.get().is_none());
+                for key in [
+                    TITLEBAR_NEW_MEETING,
+                    "nav-new-menu",
+                    "new-meeting",
+                    "new-annotation",
+                ] {
+                    assert_eq!(count(&rt, key), 0, "{detail}");
+                }
+                assert!(el(&rt, "nav-search").focused, "{detail} from {source}");
+                rt.key(rune::Key::Text(" ".into()).into());
+                settle(&mut rt);
+                assert!(rt.state.finder.is_some(), "{detail} from {source}");
+                rt.key(rune::Key::Escape.into());
+                rt.update(|s, _| s.go_meetings());
+                settle(&mut rt);
+                assert_eq!(count(&rt, TITLEBAR_NEW_MEETING), 1);
+                assert!(rt.state.updates.listener_open.get().is_none());
+                assert!(rt.find("titlebar-listener-error-popover-content").is_none());
+            }
+        }
     }
 
     #[cfg(windows)]
@@ -1337,6 +1476,59 @@ mod tests {
             assert!(rt.find("listener-retry").is_none());
             assert!(el(&rt, TITLEBAR_NEW_MEETING).focused);
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn titlebar_recovery_escape_leaves_settings_drawer_open() {
+        let mut rt = new_meeting_runtime(390.0, false);
+        rt.on_key = crate::ui::spec().on_key;
+        rt.update(|s, _| {
+            s.open_hex();
+            s.listener_finished(Err("Synthetic listener error".into()));
+        });
+        settle(&mut rt);
+        tap(&mut rt, "sidebar-toggle");
+        tap(&mut rt, TITLEBAR_NEW_MEETING);
+        assert!(rt.find("listener-retry").is_some());
+        rt.update(|_, tx| tx.focus(TITLEBAR_NEW_MEETING, true));
+        rt.key(rune::Key::Escape.into());
+        settle(&mut rt);
+        assert!(rt.find("listener-retry").is_none());
+        assert!(rt.find("settings-drawer").is_some());
+        assert!(el(&rt, TITLEBAR_NEW_MEETING).focused);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn opening_finder_from_titlebar_recovery_allows_first_click() {
+        let mut rt = new_meeting_runtime(1320.0, false);
+        rt.on_key = crate::ui::spec().on_key;
+        rt.update(|s, _| {
+            s.meetings = vec![invented_meeting()];
+            s.listener_finished(Err("Synthetic listener error".into()));
+        });
+        settle(&mut rt);
+        tap(&mut rt, TITLEBAR_NEW_MEETING);
+        assert!(rt.find("listener-retry").is_some());
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Command('k'),
+            mods: rune::Mods {
+                ctrl: true,
+                ..Default::default()
+            },
+        });
+        settle(&mut rt);
+        assert!(rt.state.finder.is_some());
+        assert!(rt.find("listener-retry").is_none());
+        rt.key(rune::Key::Text("Invented identity standup".into()).into());
+        settle(&mut rt);
+        assert_eq!(
+            el(&rt, "finder-row-0").label.as_deref(),
+            Some("Invented identity standup")
+        );
+        tap(&mut rt, "finder-row-0");
+        assert_eq!(rt.state.selected.as_deref(), Some(INVENTED_MEETING_ID));
     }
 
     fn tap(rt: &mut rune::Runtime<State>, key: &str) {
@@ -1454,8 +1646,15 @@ mod tests {
 
     #[test]
     fn titlebar_new_meeting_is_reachable_with_sidebar_open_and_closed() {
-        for dark in [false, true] {
-            let mut rt = new_meeting_runtime(1320.0, false);
+        let mut ts = TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter"));
+        let want = ts
+            .measure("New meeting", roles::CONTROL.bold().style(), 1.0)
+            .0;
+        for (width, dark) in [1320.0, 1100.0, 900.0]
+            .into_iter()
+            .flat_map(|w| [(w, false), (w, true)])
+        {
+            let mut rt = new_meeting_runtime(width, false);
             own_prefs(&mut rt);
             rt.set_system_dark(dark);
             with_insets(&mut rt, 138.0, crate::ui::TITLEBAR_H);
@@ -1467,10 +1666,12 @@ mod tests {
                         .path
                         .starts_with(&format!("{}/", el(&rt, "page-header").path))
                 );
-                assert_eq!(button.rect, [1070.0, 10.0, 112.0, 28.0]);
+                assert_eq!(button.rect, [width - 266.0, 10.0, 128.0, 28.0]);
                 assert_eq!(button.fill, crate::ui::theme::palette(dark).chip);
                 assert!(rt.elements().iter().any(|e| {
-                    e.text.as_deref() == Some("New meeting") && e.path.starts_with(&button.path)
+                    e.text.as_deref() == Some("New meeting")
+                        && e.path.starts_with(&button.path)
+                        && e.rect[2] + 0.5 >= want
                 }));
                 assert_eq!(count(&rt, TITLEBAR_NEW_MEETING), 1);
                 assert_eq!(count(&rt, "nav-new-menu"), 0);

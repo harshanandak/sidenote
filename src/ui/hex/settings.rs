@@ -3249,7 +3249,11 @@ pub fn pane(
                 .label("Settings pages")
                 .pin(Some(0.0), top, None, Some(0.0))
                 .focus_return("sidebar-toggle")
-                .modal(true, close_drawer),
+                .modal_tx(true, |s, tx| {
+                    if !nav::dismiss_titlebar_start_notice(s, tx) {
+                        close_drawer(s);
+                    }
+                }),
         );
     }
     if narrow {
