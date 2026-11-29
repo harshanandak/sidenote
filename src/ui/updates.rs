@@ -11,8 +11,7 @@ use sidenote::updates::{self, Phase, Status};
 
 const RESTARTING: &str = "Restarting to install the update…";
 const CONFIRMATION_NOTICE: &str = "update-confirmation";
-pub(super) const READY: &str =
-    "Ready to install. Restart now, or Sidenote will retry when it reopens.";
+pub(super) const READY: &str = "Sidenote tries each update automatically at most once. Choose Install and restart to install or retry.";
 
 pub struct Updates {
     pub status: Status,
@@ -647,7 +646,7 @@ pub fn section(s: &State, p: Palette) -> El {
     card = card.child(actions(s, p, false));
     if s.updates.dismissed {
         card = card.child(roles::META.wrap(
-            "You can keep working. Sidenote will try again next time you open the app.",
+            "You can keep working and install when you're ready.",
             p.soft,
         ));
     }

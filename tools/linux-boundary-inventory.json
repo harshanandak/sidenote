@@ -473,13 +473,15 @@
 
   "src/ui/theme.rs": "24cd11cce35bc26b730b949e1b424b57f48ec3e7cc6fd55f4c02595025279fb6",
 
-  "src/ui/updates.rs": "9263513a668b943bd5eb4a0adb463607921c7b37db87aba5d5ead89df657084d",
+  "src/ui/updates.rs": "13cbc5fa9f8a3449e4cb79b0038364fc7d5ae20a1ec357c65bb369544037e7ad",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "ce53b1ab212cd12fbd58751941dbac59ae89beae840559451655040a8cab6987",
+  "src/updates_windows.rs": "e24efe06067fa422b6565213d81fe24fb681a9de736d0d730e187794b795e003",
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
+
+  "src/updates_windows/auto_apply_wiring_tests.rs": "2cc1bd8e56db2a5ba93ea0dadf179764d75406f81cd679739ce01946521a0938",
 
   "src/updates_windows/install_record.rs": "1c5ad14ef7d329f177938904d663d9af57f48ce00f708211dc4e00c8aa060538",
 
@@ -493,5 +495,5 @@
 
   "src/updates_windows/pipeline_install_tests.rs": "de85e92739145be7677e214f6528dc0ba34d935b09eff6f136b23a7f7ca63e22",
 
-  "src/updates_windows/reconcile_tests.rs": "f9105aaf0e447d6829689588cdf7befc3d2465d67663b2849f58319fe0c23318"
+  "src/updates_windows/reconcile_tests.rs": "9baa04dd37c47de2ec51ecf740488309674cb1a7bf5741b405d35146c0c83c49"
 }

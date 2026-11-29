@@ -334,7 +334,7 @@ fn startup_apply_busy_preserves_the_hooks_successful_status_and_report() {
     fs::write(path.join("install-hook.complete"), VERSION).unwrap();
     let startup = start_without_recovery(path, true);
     let mut hook_files = None;
-    let result = apply_pending(startup, || {
+    let result = apply_pending(startup, |_| {
         let mut rejected = Ok(());
         hook(
             path,
