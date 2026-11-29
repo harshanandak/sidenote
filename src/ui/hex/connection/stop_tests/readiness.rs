@@ -89,7 +89,7 @@ pub(super) fn run() {
     let control = runtime
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("new-meeting"))
+        .find(|e| e.key.as_deref() == Some(crate::ui::nav::TITLEBAR_NEW_MEETING))
         .unwrap();
     runtime.update(|state, _| state.new_meeting());
     assert!(
@@ -99,9 +99,18 @@ pub(super) fn run() {
     assert_eq!(api.data.lock().unwrap().starts, 0);
     assert_eq!(
         control.label.as_deref(),
-        Some("Record a meeting (Checking the meeting listener)")
+        Some("New meeting (Checking the meeting listener)")
     );
-    assert!(!control.focusable);
+    assert!(control.focusable);
+    let reason = "Checking the meeting listener";
+    assert_eq!(control.help.as_deref(), Some(reason));
+    press_titlebar_new(&mut runtime);
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(reason))
+    );
     std::fs::write(root.join("validation-release"), []).unwrap();
     let event = runtime
         .state
@@ -121,9 +130,9 @@ pub(super) fn run() {
     let control = runtime
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some("new-meeting"))
+        .find(|e| e.key.as_deref() == Some(crate::ui::nav::TITLEBAR_NEW_MEETING))
         .unwrap();
-    assert_eq!(control.label.as_deref(), Some("Record a meeting"));
+    assert_eq!(control.label.as_deref(), Some("New meeting"));
     assert!(control.focusable);
     assert_eq!(api.data.lock().unwrap().starts, 0);
     std::fs::write(root.join("mismatch"), []).unwrap();

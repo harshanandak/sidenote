@@ -429,11 +429,11 @@
 
   "src/ui/hex/connection/stop.rs": "ee94fbf27c29fa984c584048e2a9423c43822a1954beb7a8d93d0a57c79172b4",
 
-  "src/ui/hex/connection/stop_tests.rs": "e929e36bf2560b034bd31218b577cc0f29a49dffe15b7a7d53c1b89d2eadfab4",
+  "src/ui/hex/connection/stop_tests.rs": "df4dd9c7e05c9504f5bec2e740e3df08953381e9e68fc7beb6cbb3c4cdcc9c67",
 
   "src/ui/hex/connection/stop_tests/api.rs": "a5eef30dd59e1ca70f51ef0cb7f920d2f386452fcbc50bcfa8cadaeb59bab38d",
 
-  "src/ui/hex/connection/stop_tests/readiness.rs": "f602446d98114226eb807ad043fe0fef85b4ec4b532e2c52838f4b9f67e95da6",
+  "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
   "src/ui/hex/connection/stop_tests/start.rs": "db60da344df47abaf35a69f61368b5f02abe467937468a4716f51f2b4b618f3c",
 
@@ -457,7 +457,7 @@
 
   "src/ui/memory/settled.rs": "de41d04607b3d7e97544ffffea73837ce69afa18f2fd8d2170e7561b1f859728",
 
-  "src/ui/mod.rs": "29fd83c917089df8101931ca8d70f1fe5d7ecf4569c3a361409ea568b8e9d288",
+  "src/ui/mod.rs": "1f4464131bc6fe166f46e372ed1b32e8f529b8b298ebd06396afa3ba53589bf1",
 
   "src/ui/models.rs": "a06ea22500f03f1a84fa7282322a5a1aa8efba52d679f64e3aa155dab8f231b3",
 
@@ -475,7 +475,7 @@
 
   "src/ui/theme.rs": "b1a5907573d892e311d82d609839bcf298e9f7e5b107daf571118ffffcd1f6b4",
 
-  "src/ui/updates.rs": "69d71ec46ebbef3e45221500b471970f840ce4171c2ebf1932d7390533288b01",
+  "src/ui/updates.rs": "fcd4a7e0169f354b0ef9a1c7372e98dececf203072b917cea26bca534a0195ff",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
