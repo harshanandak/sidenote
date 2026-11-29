@@ -168,6 +168,16 @@ fn name(s: &str) -> String {
 }
 impl Teams {
     pub fn resolve(&self, owner: Option<&str>, suggested: Option<&str>) -> String {
+        self.resolve_team(owner, suggested)
+            .map(|team| team.name.clone())
+            .unwrap_or_else(|| "No team".into())
+    }
+
+    pub(super) fn resolve_team(
+        &self,
+        owner: Option<&str>,
+        suggested: Option<&str>,
+    ) -> Option<&Team> {
         if let Some(owner) = owner.map(name).filter(|n| !n.is_empty()) {
             let matches: Vec<_> = self
                 .teams
@@ -181,13 +191,10 @@ impl Teams {
                 })
                 .collect();
             if matches.len() == 1 {
-                return matches[0].name.clone();
+                return Some(matches[0]);
             }
         }
-        suggested
-            .and_then(|s| self.teams.iter().find(|t| name(&t.name) == name(s)))
-            .map(|t| t.name.clone())
-            .unwrap_or_else(|| "No team".into())
+        suggested.and_then(|s| self.teams.iter().find(|t| name(&t.name) == name(s)))
     }
     pub fn owner_name(&self, owner: &str) -> String {
         let mut matches = self.teams.iter().flat_map(|team| {
@@ -666,6 +673,24 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
     static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn people_resolved_team_distinguishes_no_team_name_from_no_match() {
+        let team = Team {
+            name: "No team".into(),
+            members: vec!["Ellis Vale".into()],
+            ..Team::default()
+        };
+        let teams = Teams { teams: vec![team] };
+        assert_eq!(
+            teams.resolve_team(Some("Ellis Vale"), None),
+            teams.teams.first()
+        );
+        assert_eq!(teams.resolve_team(Some("Unknown Member"), None), None);
+        assert_eq!(teams.resolve(Some("Ellis Vale"), None), "No team");
+        assert_eq!(teams.resolve(Some("Unknown Member"), None), "No team");
+    }
+
     struct Fixture {
         root: std::path::PathBuf,
         meeting: core::Meeting,

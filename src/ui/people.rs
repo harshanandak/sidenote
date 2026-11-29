@@ -13,7 +13,7 @@ use sidenote::core::{
     self,
     people::{Person, Side},
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 pub struct TeamEditor {
     pub original: Option<core::Team>,
@@ -28,6 +28,8 @@ pub struct PeopleUi {
     pub prefs: core::UiPrefs,
     pub team_editor: Option<TeamEditor>,
     pub notice: Option<String>,
+    teams_open: bool,
+    visible_per_team: BTreeMap<String, usize>,
 }
 impl PeopleUi {
     pub fn load(
@@ -57,6 +59,8 @@ impl PeopleUi {
             prefs: prefs.clone(),
             team_editor: None,
             notice,
+            teams_open: false,
+            visible_per_team: BTreeMap::new(),
         }
     }
 }
@@ -191,6 +195,17 @@ fn person_menu(s: &State, person: &Person, k: &Kit, p: Palette, layer: &mut Vec<
             s.more_menu = None;
             s.edit_person_company(&edit_name);
         }));
+    if s.people.tab == 1
+        && !s.companies.open
+        && !(person.manual_side && person.side == Some(Side::External))
+        && let Some(company) = s.companies.data.company_for(&person.name)
+    {
+        let id = company.id.clone();
+        menu = menu.child(item("Open company").on_press(move |s: &mut State| {
+            s.more_menu = None;
+            s.open_company(Some(id.clone()));
+        }));
+    }
     if let Some(email) = email {
         menu = menu.child(item("Copy email").on_press_tx(move |s: &mut State, tx| {
             s.more_menu = None;
@@ -344,7 +359,7 @@ pub fn person_row(
             .on_press(move |s: &mut State| s.edit_person_company(&name)),
         )
     } else {
-        Some(roles::SMALL.line(&person.team, p.soft))
+        None
     };
     let date = person
         .last_seen
@@ -456,7 +471,10 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
                 "{} {} {} {} {}",
                 person.name,
                 person.aliases.join(" "),
-                person.team,
+                person
+                    .team
+                    .as_ref()
+                    .map_or("Unassigned No team", |team| team.name.as_str()),
                 person.company.as_deref().unwrap_or(""),
                 company
             );
@@ -511,26 +529,35 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
     {
         out = out.child(roles::SMALL.wrap(message, p.warn).role("alert"));
     }
-    let mut section_heading = row().w_full().items_center().gap(12.0).mt(6.0).child(
-        roles::GROUP
-            .wrap(
-                if tab == 0 {
-                    "Our team"
-                } else {
-                    "External and unassigned"
-                },
-                p.soft,
+    let teams_open = s.people.teams_open || s.people.team_editor.is_some();
+    let actions = row()
+        .w_full()
+        .items_center()
+        .gap(12.0)
+        .flex_wrap()
+        .child(
+            super::widgets::button(
+                if teams_open { "Close teams" } else { "Teams" },
+                "people-teams",
+                super::widgets::ButtonRole::Ghost,
+                p,
             )
-            .grow(1.0),
-    );
-    if tab == 1 {
-        section_heading = section_heading.child(
+            .button_disabled(s.edit_busy)
+            .on_press(move |s: &mut State| {
+                if teams_open {
+                    teams::cancel(s);
+                }
+                s.people.teams_open = !teams_open;
+            }),
+        )
+        .children((tab == 1).then(|| {
             super::widgets::link("All companies", p)
                 .key("people-companies")
-                .on_press(|s: &mut State| s.open_company(None)),
-        );
-    }
-    out = out.child(section_heading);
+                .on_press(|s: &mut State| s.open_company(None))
+        }));
+    out = out
+        .child(actions)
+        .children(teams_open.then(|| teams::section(s, k, p)));
     if let Some(message) = &s.companies.notice {
         out = out.child(roles::SMALL.wrap(message, p.warn).role("alert"));
     }
@@ -544,71 +571,241 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
         };
         out = out.child(cards::panel(p).child(roles::SMALL.wrap(text, p.soft).padding(14.0)));
     } else {
-        let mut groups = std::collections::BTreeMap::<Option<String>, Vec<&Person>>::new();
-        for person in &filtered {
-            let company =
-                if tab == 1 && !(person.manual_side && person.side == Some(Side::External)) {
-                    s.companies
-                        .data
-                        .company_for(&person.name)
-                        .map(|c| c.id.clone())
-                } else {
-                    None
-                };
-            groups.entry(company).or_default().push(person);
-        }
-        for (company, group) in groups {
-            if tab == 1 {
-                if let Some(c) = company
-                    .as_ref()
-                    .and_then(|id| s.companies.data.catalog.records.get(id))
-                {
-                    let id = c.id.clone();
-                    out = out.child(
-                        super::widgets::pressable(
-                            row()
-                                .w_full()
-                                .items_center()
-                                .gap(8.0)
-                                .py(8.0)
-                                .child(icons::draw(&icons::BUILDING_2, 18.0, p.soft))
-                                .child(
-                                    roles::NAME
-                                        .wrap(
-                                            format!("{} \u{b7} {} people", c.name, group.len()),
-                                            p.ink,
-                                        )
-                                        .max_lines(2),
-                                )
-                                .child(icons::draw(&icons::CHEVRON_RIGHT, 16.0, p.ink)),
-                        )
-                        .key(format!("company-header-{}", c.id))
-                        .label(format!("Open company {}", c.name))
-                        .on_press(move |s: &mut State| s.open_company(Some(id.clone()))),
-                    );
-                } else {
-                    out = out.child(roles::NAME.wrap("No company assigned", p.soft));
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for person in filtered {
+            let (label, key) = match &person.team {
+                Some(team) if !team.id.is_empty() => {
+                    (team.name.as_str(), format!("id-{}", team.id))
                 }
-            }
+                Some(team) => (
+                    team.name.as_str(),
+                    format!("name-{}", core::people::key(&team.name)),
+                ),
+                None => ("Unassigned", "unassigned".into()),
+            };
+            groups
+                .entry((person.team.is_none(), label.to_lowercase(), label, key))
+                .or_default()
+                .push(person);
+        }
+        for ((_, _, label, key), group) in groups {
+            let limit = if query.is_empty() {
+                s.people.visible_per_team.get(&key).copied().unwrap_or(10)
+            } else {
+                group.len()
+            };
             let mut panel = cards::panel(p)
-                .key(format!(
-                    "people-card-{}",
-                    company.as_deref().unwrap_or("none")
-                ))
-                .children((!compact).then(|| heading(false, Some(tab == 1), p)))
+                .key(format!("people-card-{key}"))
+                .children((!compact).then(|| heading(false, (tab == 1).then_some(true), p)))
                 .children((!compact).then(|| hairline(p)));
-            for (i, person) in group.iter().enumerate() {
+            for (i, person) in group.iter().take(limit).enumerate() {
                 if i > 0 {
                     panel = panel.child(hairline(p));
                 }
                 panel = panel.child(person_row(s, person, k, compact, p, layer));
             }
+            out = out.child(
+                roles::GROUP
+                    .wrap(format!("{label} · {}", group.len()), p.soft)
+                    .role("heading")
+                    .key(format!("people-group-{key}")),
+            );
+            if limit < group.len() {
+                let next = if limit == 10 { 25 } else { limit + 25 };
+                panel = panel.child(hairline(p)).child(
+                    super::widgets::button(
+                        format!("Show {} more", next.min(group.len()) - limit),
+                        &format!("people-more-{key}"),
+                        super::widgets::ButtonRole::Ghost,
+                        p,
+                    )
+                    .h(36.0)
+                    .on_press(move |s: &mut State| {
+                        s.people.visible_per_team.insert(key.clone(), next);
+                    }),
+                );
+            }
             out = out.child(panel);
         }
     }
 
-    if tab == 0 {
-        out = out.child(teams::section(s, k, p));
-    }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+
+    fn fixture(width: f32, height: f32) -> rune::Runtime<State> {
+        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new();
+        state.config.features.people = true;
+        state.sidebar_open.set(false);
+        let mut people = vec!["Tamsin Vale".to_string(), "Grove Short".into()];
+        for (i, label) in [
+            "Design", "Delivery", "Field", "Planning", "Studio", "Support",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let members = (0..if i == 0 { 31 } else { 2 })
+                .map(|j| format!("{label} Person {j:02}"))
+                .collect::<Vec<_>>();
+            people.extend(members.iter().cloned());
+            state.tasks.teams.teams.push(core::Team {
+                id: if i == 5 { String::new() } else { i.to_string() },
+                name: label.into(),
+                aliases: if i == 0 {
+                    [("Grove Short".into(), members[0].clone())].into()
+                } else {
+                    Default::default()
+                },
+                members,
+            });
+        }
+        for (i, names) in [vec!["Grove Short".into(), "Earlier Only".into()], people]
+            .into_iter()
+            .enumerate()
+        {
+            let folder = root.path().join(format!("180000000000{i}-1"));
+            fs::create_dir(&folder).unwrap();
+            fs::write(
+                folder.join("english-summary.json"),
+                json!({"title":"Practice meeting", "people":names}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                folder.join("manifest.json"),
+                json!({"created_at_ms":1800000000000_i64 + i as i64}).to_string(),
+            )
+            .unwrap();
+        }
+        state.meetings = core::scan_in(root.path()).0;
+        assert_eq!(state.meetings.len(), 2);
+        state.people.prefs.people_existing_meetings = Some(["local/1800000000000-1".into()].into());
+        state.people.prefs.people_since_ms = Some(1800000000001);
+        state.open_people_tab(0);
+        let mut rt = rune::Runtime::with_text(
+            state,
+            crate::ui::view,
+            (width, height),
+            rune::Env::default(),
+            rune::text::TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter"),
+            ),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn tap(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.2);
+    }
+
+    #[test]
+    fn people_group_by_resolved_team_with_unassigned_and_stable_keys() {
+        for (width, height) in [(1320.0, 900.0), (390.0, 600.0)] {
+            let mut rt = fixture(width, height);
+            let headers: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| {
+                    e.key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("people-group-"))
+                })
+                .collect();
+            assert_eq!(headers.len(), 6);
+            assert_eq!(headers[0].text.as_deref(), Some("Delivery · 2"));
+            assert_eq!(headers[0].role, "heading");
+            assert_eq!(headers[5].key.as_deref(), Some("people-group-name-support"));
+            assert!(
+                headers
+                    .iter()
+                    .all(|e| e.rect[0] >= 0.0 && e.rect[0] + e.rect[2] <= width)
+            );
+            assert!(rt.find("team-add").is_none());
+            tap(&mut rt, "people-teams");
+            assert!(rt.find("team-add").is_some());
+            rt.update(|s, _| {
+                s.tasks.teams.teams[0].name = "Research".into();
+                s.people.search = TextEdit::new("Design Person 30");
+            });
+            rt.frame(0.2);
+            assert!(rt.find("people-group-id-0").is_some());
+            rt.update(|s, _| {
+                s.people.search = TextEdit::default();
+                s.open_people_tab(1);
+            });
+            rt.frame(0.2);
+            assert!(rt.find("people-group-unassigned").is_some());
+            assert!(rt.find("person-tamsin vale").is_some());
+        }
+    }
+
+    #[test]
+    fn people_search_expands_matches_and_show_more_counts_exactly() {
+        let mut rt = fixture(1320.0, 3000.0);
+        let more = "people-more-id-0";
+        let check = |rt: &rune::Runtime<State>, label: &str| {
+            let button = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(more))
+                .unwrap();
+            assert_eq!(button.role, "button");
+            assert_eq!(button.label.as_deref(), Some(label));
+            assert_eq!(button.rect[3], 36.0);
+        };
+        check(&rt, "Show 15 more");
+        assert!(rt.find("person-design person 10").is_none());
+        tap(&mut rt, more);
+        check(&rt, "Show 6 more");
+        assert!(rt.find("person-design person 24").is_some());
+        assert!(rt.find("person-design person 25").is_none());
+        rt.update(|s, _| s.people.search = TextEdit::new("Design Person"));
+        rt.frame(0.2);
+        assert!(rt.find("person-design person 30").is_some());
+        assert!(rt.find(more).is_none());
+        rt.update(|s, _| s.people.search = TextEdit::default());
+        rt.frame(0.2);
+        check(&rt, "Show 6 more");
+        tap(&mut rt, more);
+        assert!(rt.find("person-design person 30").is_some());
+        assert!(rt.find(more).is_none());
+    }
+
+    #[test]
+    fn people_grouping_preserves_manual_side_alias_and_history_rules() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.people
+                .prefs
+                .people_sides
+                .insert("design person 00".into(), Side::External);
+            s.people.search = TextEdit::new("Grove Short");
+        });
+        rt.frame(0.2);
+        assert!(rt.find("person-design person 00").is_none());
+        rt.update(|s, _| s.open_people_tab(1));
+        rt.frame(0.2);
+        assert!(rt.find("people-group-id-0").is_some());
+        assert!(rt.find("person-design person 00").is_some());
+        assert!(rt.find("person-grove short").is_none());
+        assert!(rt.elements().iter().any(|e| e.text.as_deref() == Some("2")));
+        rt.update(|s, _| s.people.search = TextEdit::new("Earlier Only"));
+        rt.frame(0.2);
+        assert!(rt.find("person-earlier only").is_none());
+        assert!(rt.find("people-group-unassigned").is_none());
+    }
 }

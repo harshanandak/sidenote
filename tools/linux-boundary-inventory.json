@@ -253,7 +253,7 @@
 
   "src/core/notes/transcript.rs": "dfe292ce8f09bf77c6d455b28138e43e1bb7e93933541003c058887935bcfa01",
 
-  "src/core/people.rs": "8ac2f1d902ee71a380d1473de1b5d1c91a56415db2d478af0dac8af270cdfc6a",
+  "src/core/people.rs": "d0cdae3c82b23dad8b2e8365d4ef9d5bf883d5efbf93292d4f42c5131fa3feb3",
 
   "src/core/project_merge.rs": "a0ed36a42eda784e254d694ea97184c35d3054a6656a4e06cd828026be09fc93",
 
@@ -319,7 +319,7 @@
 
   "src/core/tasks_board.rs": "cccde82971ca59d1dff190d674b648c9cf80970beda6121092cf2a633fecf58b",
 
-  "src/core/tasks_v2.rs": "cdd96decb3bf9d86db3230061836d1dd17211921c206422794bc6bc2b2521639",
+  "src/core/tasks_v2.rs": "7aabfa827f1c65c59bcb7747221439e7ceba3fca27575ff29f3160781867e59a",
 
   "src/core/ui_prefs.rs": "26870e51eebbc5f4a8a405b1dd81b680140ae8191d9bbf626f4ce708d91c4203",
 
