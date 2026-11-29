@@ -1,5 +1,5 @@
 //! Explicit, per-user Hex setup. Constructing state and detecting files never use the network.
-use serde::Deserialize;
+use crate::hex_dependency::{self, Artifact, Asset, HexDependency};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -9,9 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const DOWNLOAD_PAGE: &str = "https://github.com/anomalyco/hex/releases/latest";
-const RELEASE_API: &str = "https://api.github.com/repos/anomalyco/hex/releases/latest";
-const MAX_INSTALLER: u64 = 512 * 1024 * 1024;
+pub const DOWNLOAD_PAGE: &str = "https://github.com/anomalyco/hex/releases";
 type Result<T> = std::result::Result<T, &'static str>;
 
 pub use crate::hex_install_state::{Installation, State};
@@ -60,65 +58,22 @@ pub fn detect() -> Installation {
         .unwrap_or(Installation::Incomplete)
 }
 
-#[derive(Deserialize)]
-struct Release {
-    tag_name: String,
-    draft: bool,
-    prerelease: bool,
-    assets: Vec<Asset>,
-}
-#[derive(Clone, Deserialize)]
-struct Asset {
-    name: String,
-    browser_download_url: String,
-    size: u64,
-    digest: Option<String>,
-}
-
-fn select_asset(release: Release, arch: &str) -> Result<Asset> {
-    let version = release
-        .tag_name
-        .strip_prefix('v')
-        .unwrap_or(&release.tag_name);
-    if release.draft || release.prerelease || !valid_version(version) {
-        return Err("Could not find a stable Hex release. Use the download page.");
-    }
-    let name = format!("hex-setup-{version}-windows-{arch}.exe");
-    let expected_url = format!(
-        "https://github.com/anomalyco/hex/releases/download/{}/{name}",
-        release.tag_name
-    );
-    let asset = release
-        .assets
-        .into_iter()
-        .find(|a| a.name == name && a.browser_download_url == expected_url)
-        .ok_or("No Hex installer is available for this PC. Use the download page.")?;
-    let digest = asset
-        .digest
-        .as_deref()
-        .and_then(|d| d.strip_prefix("sha256:"));
-    if asset.size == 0
-        || asset.size > MAX_INSTALLER
-        || !digest.is_some_and(|d| d.len() == 64 && d.bytes().all(|c| c.is_ascii_hexdigit()))
-    {
-        return Err(
-            "The Hex release has no valid download size or SHA-256. Use the download page.",
-        );
-    }
-    Ok(asset)
+fn matches_file(file: &mut File, artifact: &Artifact) -> std::io::Result<bool> {
+    Ok(file.metadata()?.len() == artifact.bytes
+        && crate::updates::verify_sha256(file, &artifact.sha256)?)
 }
 
 trait Backend {
     fn detect(&self) -> Installation;
     fn check_allowed(&self) -> Result<()>;
-    fn latest(&mut self) -> Result<Asset>;
+    fn pinned(&mut self) -> Result<HexDependency>;
     fn download(
         &mut self,
         asset: &Asset,
         out: &mut File,
         report: &mut dyn FnMut(State),
     ) -> Result<()>;
-    fn verify_signer(&mut self, path: &Path) -> Result<()>;
+    fn verify_signer(&mut self, path: &Path, signer: &str) -> Result<()>;
     fn install(&mut self, path: &Path) -> Result<()>;
 }
 
@@ -129,7 +84,7 @@ fn try_install(backend: &mut impl Backend, report: &mut dyn FnMut(State)) -> Res
         );
     }
     backend.check_allowed()?;
-    let asset = backend.latest()?;
+    let pin = backend.pinned()?;
     let dir = tempfile::Builder::new()
         .prefix("sidenote-hex-")
         .tempdir()
@@ -142,7 +97,7 @@ fn try_install(backend: &mut impl Backend, report: &mut dyn FnMut(State)) -> Res
             .share_mode(0)
             .open(&path)
             .map_err(|_| "Could not create the Hex download.")?;
-        backend.download(&asset, &mut out, report)?;
+        backend.download(&pin.asset, &mut out, report)?;
         out.sync_all()
             .map_err(|_| "Could not save the Hex download.")?;
     }
@@ -153,24 +108,12 @@ fn try_install(backend: &mut impl Backend, report: &mut dyn FnMut(State)) -> Res
         .open(&path)
         .map_err(|_| "Could not lock the Hex download for verification.")?;
     report(State::Verifying);
-    if pinned
-        .metadata()
-        .map_err(|_| "Could not read the Hex download.")?
-        .len()
-        != asset.size
-        || !crate::updates::verify_sha256(
-            &mut pinned,
-            asset
-                .digest
-                .as_deref()
-                .and_then(|d| d.strip_prefix("sha256:"))
-                .unwrap_or(""),
-        )
+    if !matches_file(&mut pinned, &pin.asset.installer)
         .map_err(|_| "Could not read the Hex download.")?
     {
         return Err("The Hex download failed its SHA-256 check. It was not run. Try again.");
     }
-    backend.verify_signer(&path)?;
+    backend.verify_signer(&path, &pin.signer)?;
     // Re-check after the download in case another installer or Hex started meanwhile.
     if backend.detect() != Installation::Missing {
         return Err("Hex appeared during setup. It was not replaced. Check again.");
@@ -181,8 +124,22 @@ fn try_install(backend: &mut impl Backend, report: &mut dyn FnMut(State)) -> Res
     drop(pinned);
     dir.close()
         .map_err(|_| "Hex setup finished, but its temporary download could not be removed.")?;
-    if !matches!(backend.detect(), Installation::Installed { .. }) {
+    let Installation::Installed { version, exe } = backend.detect() else {
         return Err("Hex setup finished, but Sidenote could not find Hex. Use the download page.");
+    };
+    if version != pin.version {
+        return Err("Hex setup installed a different build than expected.");
+    }
+    for (path, artifact) in [
+        (exe.with_file_name("hex.com"), &pin.asset.console),
+        (exe, &pin.asset.exe),
+    ] {
+        if !File::open(path)
+            .and_then(|mut file| matches_file(&mut file, artifact))
+            .unwrap_or(false)
+        {
+            return Err("An installed Hex file did not match the pinned dependency.");
+        }
     }
     Ok(())
 }
@@ -209,6 +166,7 @@ impl WindowsBackend {
         Self {
             agent: ureq::Agent::config_builder()
                 .https_only(true)
+                .max_redirects(0)
                 .timeout_connect(Some(Duration::from_secs(10)))
                 .timeout_global(Some(Duration::from_secs(300)))
                 .build()
@@ -293,22 +251,8 @@ impl Backend for WindowsBackend {
         }
         Ok(())
     }
-    fn latest(&mut self) -> Result<Asset> {
-        let json = self.agent.get(RELEASE_API)
-            .header("User-Agent", "Sidenote-Hex-Setup")
-            .header("Accept", "application/vnd.github+json")
-            .config().timeout_global(Some(Duration::from_secs(30))).build()
-            .call().map_err(|_| "Could not check the Hex release. Check your connection or use the download page.")?
-            .body_mut().with_config().limit(2 * 1024 * 1024).read_to_string()
-            .map_err(|_| "Could not read the Hex release. Use the download page.")?;
-        let release = serde_json::from_str(&json)
-            .map_err(|_| "Could not read the Hex release. Use the download page.")?;
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "x64",
-            "aarch64" => "arm64",
-            _ => return Err("This PC needs a different Hex installer. Use the download page."),
-        };
-        select_asset(release, arch)
+    fn pinned(&mut self) -> Result<HexDependency> {
+        hex_dependency::select_asset(hex_dependency::PACKAGED, std::env::consts::ARCH)
     }
     fn download(
         &mut self,
@@ -318,7 +262,7 @@ impl Backend for WindowsBackend {
     ) -> Result<()> {
         let mut response = self
             .agent
-            .get(&asset.browser_download_url)
+            .get(&asset.installer_url)
             .call()
             .map_err(|_| "Could not download Hex. Check your connection and try again.")?;
         let mut reader = response.body_mut().as_reader();
@@ -327,7 +271,7 @@ impl Backend for WindowsBackend {
         let mut buffer = [0; 128 * 1024];
         report(State::Downloading {
             bytes,
-            total: asset.size,
+            total: asset.installer.bytes,
         });
         loop {
             let count = reader
@@ -337,31 +281,32 @@ impl Backend for WindowsBackend {
                 break;
             }
             bytes += count as u64;
-            if bytes > asset.size {
+            if bytes > asset.installer.bytes {
                 return Err("The Hex download is larger than expected. It was not run.");
             }
             out.write_all(&buffer[..count])
                 .map_err(|_| "Could not save Hex. Check free disk space and try again.")?;
-            let percent = bytes * 100 / asset.size;
+            let percent = bytes * 100 / asset.installer.bytes;
             if percent != last_percent {
                 report(State::Downloading {
                     bytes,
-                    total: asset.size,
+                    total: asset.installer.bytes,
                 });
                 last_percent = percent;
             }
         }
         Ok(())
     }
-    fn verify_signer(&mut self, path: &Path) -> Result<()> {
+    fn verify_signer(&mut self, path: &Path, signer: &str) -> Result<()> {
         let system = std::env::var_os("SystemRoot")
             .ok_or("Could not find Windows signature verification.")?;
         let mut command = crate::platform::windows_powershell_at(
             PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe"),
         );
         command.args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command",
-            "$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath $env:SIDENOTE_HEX_INSTALLER; if ($s.Status -eq 'Valid' -and $null -ne $s.SignerCertificate -and $s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ceq 'Anomaly Innovations, Inc https://anoma.ly/') { exit 0 }; exit 1"])
-            .env("SIDENOTE_HEX_INSTALLER", path);
+            "$ErrorActionPreference='Stop'; $s=Get-AuthenticodeSignature -LiteralPath $env:SIDENOTE_HEX_INSTALLER; if ($s.Status -eq 'Valid' -and $null -ne $s.SignerCertificate -and $s.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName,$false) -ceq $env:SIDENOTE_HEX_SIGNER) { exit 0 }; exit 1"])
+            .env("SIDENOTE_HEX_INSTALLER", path)
+            .env("SIDENOTE_HEX_SIGNER", signer);
         if wait_hidden(&mut command, Duration::from_secs(60))? != 0 {
             return Err(
                 "Could not verify the Anomaly Innovations signature. The installer was not run. Use the download page.",
@@ -391,6 +336,7 @@ impl Backend for WindowsBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hex_dependency::{fixture, select_asset};
     use std::cell::Cell;
 
     const ABC_HASH: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
@@ -462,46 +408,13 @@ mod tests {
         assert!(!crate::updates::verify_sha256(&mut &b"abd"[..], ABC_HASH).unwrap());
     }
 
-    fn release() -> Release {
-        Release {
-            tag_name: "v3.4.0".into(), draft: false, prerelease: false,
-            assets: vec![Asset {
-                name: "hex-setup-3.4.0-windows-x64.exe".into(),
-                browser_download_url: "https://github.com/anomalyco/hex/releases/download/v3.4.0/hex-setup-3.4.0-windows-x64.exe".into(),
-                size: 3, digest: Some(format!("sha256:{ABC_HASH}")),
-            }],
-        }
-    }
-
-    #[test]
-    fn metadata_requires_stable_official_architecture_size_and_digest() {
-        assert!(select_asset(release(), "x64").is_ok());
-        assert!(select_asset(release(), "arm64").is_err());
-        for change in 0..9 {
-            let mut release = release();
-            match change {
-                0 => release.draft = true,
-                1 => release.prerelease = true,
-                2 => {
-                    release.assets[0].browser_download_url = "https://example.com/setup.exe".into()
-                }
-                3 => release.assets[0].digest = None,
-                4 => release.assets[0].digest = Some("sha256:bad".into()),
-                5 => release.assets[0].size = MAX_INSTALLER + 1,
-                6 => release.assets[0].size = 0,
-                7 => release.assets[0].name = "hex-3.4.0-windows-x64.exe".into(),
-                _ => release.tag_name = "../../other".into(),
-            }
-            assert!(select_asset(release, "x64").is_err(), "case {change}");
-        }
-    }
-
     struct Mock {
         fail: &'static str,
         calls: Vec<&'static str>,
         detects: Cell<u32>,
         installed: bool,
         path: Option<PathBuf>,
+        root: tempfile::TempDir,
     }
     impl Mock {
         fn new(fail: &'static str) -> Self {
@@ -511,6 +424,7 @@ mod tests {
                 detects: Cell::new(0),
                 installed: false,
                 path: None,
+                root: tempfile::tempdir().unwrap(),
             }
         }
     }
@@ -518,10 +432,18 @@ mod tests {
         fn detect(&self) -> Installation {
             let count = self.detects.get();
             self.detects.set(count + 1);
-            if (self.installed && self.fail != "redetect")
-                || self.fail == "existing"
-                || (self.fail == "race" && count > 0)
-            {
+            if self.installed && self.fail != "redetect" {
+                return Installation::Installed {
+                    version: if self.fail == "version" {
+                        "0.0.0-dev-1771"
+                    } else {
+                        "0.0.0-dev-1770"
+                    }
+                    .into(),
+                    exe: self.root.path().join("hex.exe"),
+                };
+            }
+            if self.fail == "existing" || (self.fail == "race" && count > 0) {
                 installed()
             } else {
                 Installation::Missing
@@ -534,12 +456,9 @@ mod tests {
                 Ok(())
             }
         }
-        fn latest(&mut self) -> Result<Asset> {
+        fn pinned(&mut self) -> Result<HexDependency> {
             self.calls.push("metadata");
-            if self.fail == "network" {
-                return Err("mock offline");
-            }
-            select_asset(release(), "x64")
+            select_asset(&fixture().to_string(), "x86_64")
         }
         fn download(
             &mut self,
@@ -548,6 +467,9 @@ mod tests {
             report: &mut dyn FnMut(State),
         ) -> Result<()> {
             self.calls.push("download");
+            if self.fail == "network" {
+                return Err("mock offline");
+            }
             report(State::Downloading { bytes: 0, total: 3 });
             let data: &[u8] = match self.fail {
                 "hash" => b"abd",
@@ -560,8 +482,9 @@ mod tests {
             }
             Ok(())
         }
-        fn verify_signer(&mut self, path: &Path) -> Result<()> {
+        fn verify_signer(&mut self, path: &Path, signer: &str) -> Result<()> {
             self.calls.push("signature");
+            assert_eq!(signer, "Anomaly Innovations, Inc https://anoma.ly/");
             self.path = Some(path.into());
             assert!(
                 OpenOptions::new().write(true).open(path).is_err(),
@@ -582,6 +505,10 @@ mod tests {
             );
             if self.fail == "install" {
                 return Err("mock installer cancellation");
+            }
+            for (name, failure) in [("hex.exe", "exe"), ("hex.com", "console")] {
+                let bytes = if self.fail == failure { b"abd" } else { b"abc" };
+                fs::write(self.root.path().join(name), bytes).unwrap();
             }
             self.installed = true;
             Ok(())
@@ -627,15 +554,18 @@ mod tests {
             "race",
             "install",
             "redetect",
+            "version",
+            "exe",
+            "console",
         ] {
             let mut mock = Mock::new(failure);
             let mut states = vec![];
             let result = run(&mut mock, &mut |state| states.push(state));
             assert!(result.is_err(), "{failure}");
             assert!(matches!(states.last(), Some(State::Failed(_))), "{failure}");
-            if !matches!(failure, "install" | "redetect") {
-                assert!(!mock.calls.contains(&"install"), "{failure}");
-            }
+            let post_install = ["install", "redetect", "version", "exe", "console"];
+            let called = mock.calls.contains(&"install");
+            assert_eq!(called, post_install.contains(&failure), "{failure}");
             if matches!(failure, "hash" | "truncated") {
                 assert!(!mock.calls.contains(&"signature"), "{failure}");
             }
