@@ -14,7 +14,7 @@ import zlib
 
 PE_SUFFIXES = {".dll", ".exe"}
 WINDOWS_DLLS = frozenset("""
-    advapi32.dll bcrypt.dll bcryptprimitives.dll comctl32.dll comdlg32.dll
+    advapi32.dll bcrypt.dll bcryptprimitives.dll combase.dll comctl32.dll comdlg32.dll
     crypt32.dll dbghelp.dll dwmapi.dll dwrite.dll dxgi.dll gdi32.dll imm32.dll
     iphlpapi.dll kernel32.dll msvcrt.dll ntdll.dll ole32.dll oleaut32.dll
     propsys.dll psapi.dll setupapi.dll shell32.dll uiautomationcore.dll user32.dll userenv.dll
@@ -202,6 +202,7 @@ def self_test():
         ("unknown.dll", False, "vcredist143-x64", True),
         ("unknown.dll", True, "", True),
         ("Kernel32.DLL", False, "", False),
+        ("combase.dll", False, "", False),
         ("api-ms-win-crt-runtime-l1-1-0.dll", False, "", False),
         ("ext-ms-win-test-l1-1-0.dll", True, "", False),
     )
