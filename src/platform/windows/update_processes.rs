@@ -1,7 +1,7 @@
-use super::{JobProcess, processes, wide};
+use super::{processes, wide};
 use std::{
     ffi::{OsStr, OsString},
-    fs, io,
+    io,
     os::windows::{
         ffi::OsStringExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
@@ -10,15 +10,17 @@ use std::{
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_PARAMETER, FILETIME},
+    Foundation::{ERROR_INVALID_PARAMETER, FILETIME, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Globalization::{CSTR_EQUAL, CompareStringOrdinal},
     System::Threading::{
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        QueryFullProcessImageNameW,
+        QueryFullProcessImageNameW, WaitForSingleObject,
     },
 };
 
 pub(crate) const BLOCKER_DISPLAY_LIMIT: usize = 6;
+// Application executables staged by tools/pack_release.ps1.
+const SHIPPED_EXECUTABLES: [&str; 2] = ["sidenote.exe", "sidenote-sync-worker.exe"];
 
 type Released = Box<dyn Fn() -> io::Result<bool>>;
 
@@ -43,64 +45,86 @@ fn in_app_directory(image: &Path, root: &Path) -> bool {
             .all(|(a, b)| same_name(a.as_os_str(), b.as_os_str()))
 }
 
-fn package_names(root: &Path, names: &mut Vec<OsString>) -> io::Result<()> {
-    for entry in fs::read_dir(root)? {
-        let entry = entry?;
-        if entry.file_type()?.is_dir() {
-            package_names(&entry.path(), names)?;
-        } else if let Some(ext) = entry.path().extension()
-            && (ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("com"))
-        {
-            names.push(entry.file_name());
-        }
-    }
-    Ok(())
-}
-
-fn image_identity(handle: &OwnedHandle) -> io::Result<(PathBuf, u64)> {
-    let raw = handle.as_raw_handle();
+fn image_path(handle: &OwnedHandle) -> io::Result<PathBuf> {
     let mut buffer = vec![0; 32768];
     let mut len = buffer.len() as u32;
+    if unsafe {
+        QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buffer.as_mut_ptr(), &mut len)
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(OsString::from_wide(&buffer[..len as usize]).into())
+}
+
+fn creation_time(handle: &OwnedHandle) -> io::Result<u64> {
     let [mut created, mut exit, mut kernel, mut user] = [FILETIME {
         dwLowDateTime: 0,
         dwHighDateTime: 0,
     }; 4];
-    if unsafe { QueryFullProcessImageNameW(raw, 0, buffer.as_mut_ptr(), &mut len) } == 0
-        || unsafe { GetProcessTimes(raw, &mut created, &mut exit, &mut kernel, &mut user) } == 0
+    if unsafe {
+        GetProcessTimes(
+            handle.as_raw_handle(),
+            &mut created,
+            &mut exit,
+            &mut kernel,
+            &mut user,
+        )
+    } == 0
     {
         return Err(io::Error::last_os_error());
     }
-    let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
-    Ok((OsString::from_wide(&buffer[..len as usize]).into(), created))
+    Ok((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
 }
 
-fn inspect(pid: u32, root: &Path) -> io::Result<Option<Blocker>> {
-    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+fn open_process(pid: u32, access: u32) -> io::Result<OwnedHandle> {
     let raw = unsafe { OpenProcess(access, 0, pid) };
     if raw.is_null() {
-        let error = io::Error::last_os_error();
-        return if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
-            Ok(None)
-        } else {
-            Err(error)
-        };
+        return Err(io::Error::last_os_error());
     }
-    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let identity = image_identity(&handle);
-    let released = move || Ok(JobProcess::wait_handle(&handle, 0)?.is_some());
-    if released()? {
+    Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
+}
+
+fn inspect(
+    pid: u32,
+    root: &Path,
+    open: impl Fn(u32, u32) -> io::Result<OwnedHandle>,
+) -> io::Result<Option<Blocker>> {
+    let query = match open(pid, PROCESS_QUERY_LIMITED_INFORMATION) {
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            return Ok(None);
+        }
+        opened => opened?,
+    };
+    let image = image_path(&query)?.canonicalize()?;
+    if !in_app_directory(&image, root) {
         return Ok(None);
     }
-    let (image, created) = identity?;
-    let image = image.canonicalize()?;
-    Ok(in_app_directory(&image, root).then(|| Blocker {
+    // Keep the query handle open while acquiring the wait handle for this PID.
+    let process = if let Ok(created) = creation_time(&query)
+        && let Ok(wait) = open(pid, PROCESS_SYNCHRONIZE)
+    {
+        let released = move || match unsafe { WaitForSingleObject(wait.as_raw_handle(), 0) } {
+            WAIT_OBJECT_0 => Ok(true),
+            WAIT_TIMEOUT => Ok(false),
+            _ => Err(io::Error::last_os_error()),
+        };
+        match released() {
+            Ok(true) => return Ok(None),
+            Ok(false) => Some((created, Box::new(released) as Released)),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    Ok(Some(Blocker {
         name: image
             .file_name()
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned(),
         pid,
-        process: Some((created, Box::new(released))),
+        process,
     }))
 }
 
@@ -108,7 +132,6 @@ fn candidate(
     pid: u32,
     caller: u32,
     name: String,
-    names: &[OsString],
     inspect: impl FnOnce() -> io::Result<Option<Blocker>>,
 ) -> Option<Blocker> {
     if pid == caller {
@@ -116,11 +139,17 @@ fn candidate(
     }
     let mut blocker = match inspect() {
         Ok(result) => result?,
-        Err(_) if names.iter().any(|n| same_name(n, OsStr::new(&name))) => Blocker {
-            name,
-            pid,
-            process: None,
-        },
+        Err(_)
+            if SHIPPED_EXECUTABLES
+                .iter()
+                .any(|shipped| same_name(OsStr::new(shipped), OsStr::new(&name))) =>
+        {
+            Blocker {
+                name,
+                pid,
+                process: None,
+            }
+        }
         Err(_) => return None,
     };
     blocker.name = blocker
@@ -137,22 +166,26 @@ pub fn snapshot() -> io::Result<Vec<Blocker>> {
     let root = image
         .parent()
         .ok_or_else(|| io::Error::other("Missing application directory"))?;
-    snapshot_in(root, std::process::id(), processes()?)
+    Ok(snapshot_in(
+        root,
+        std::process::id(),
+        processes()?,
+        open_process,
+    ))
 }
 
 fn snapshot_in(
     root: &Path,
     caller: u32,
     entries: impl IntoIterator<Item = (u32, u32, String)>,
-) -> io::Result<Vec<Blocker>> {
-    let mut names = Vec::new();
-    package_names(root, &mut names)?;
+    open: impl Fn(u32, u32) -> io::Result<OwnedHandle>,
+) -> Vec<Blocker> {
     let mut blockers: Vec<_> = entries
         .into_iter()
-        .filter_map(|(pid, _, name)| candidate(pid, caller, name, &names, || inspect(pid, root)))
+        .filter_map(|(pid, _, name)| candidate(pid, caller, name, || inspect(pid, root, &open)))
         .collect();
     blockers.sort_by_key(|b| (b.pid, b.process.as_ref().map(|(created, _)| *created)));
-    Ok(blockers)
+    blockers
 }
 
 pub fn wait_released(
@@ -256,8 +289,8 @@ mod tests {
                 (caller, 0, "caller.exe".into()),
                 (child.id(), caller, "stale-name.exe".into()),
             ],
-        )
-        .unwrap();
+            open_process,
+        );
         assert_eq!(blockers.len(), 1);
         let blocker = blockers.pop().unwrap();
         assert_eq!(blocker.pid, child.id());
@@ -265,6 +298,30 @@ mod tests {
         let (created, released) = blocker.process.as_ref().unwrap();
         assert_ne!(*created, 0);
         assert!(!released().unwrap());
+
+        let other_install = tempfile::tempdir().unwrap();
+        let other_root = other_install.path().canonicalize().unwrap();
+        let query_only = |pid, access| {
+            assert_eq!(access, PROCESS_QUERY_LIMITED_INFORMATION);
+            open_process(pid, access)
+        };
+        let denied_wait = |pid, access| {
+            if access == PROCESS_SYNCHRONIZE {
+                Err(io::ErrorKind::PermissionDenied.into())
+            } else {
+                query_only(pid, access)
+            }
+        };
+        let row = || [(child.id(), caller, "sidenote.exe".into())];
+        assert!(snapshot_in(&other_root, caller, row(), query_only).is_empty());
+        let blocked = snapshot_in(root, caller, row(), denied_wait);
+        assert_eq!(blocked.len(), 1);
+        assert_eq!(
+            blocked[0].name,
+            image.file_name().unwrap().to_string_lossy()
+        );
+        assert!(blocked[0].process.is_none());
+
         drop(child.stdin.take());
         assert!(child.wait().unwrap().success());
         let now = Instant::now();
@@ -274,10 +331,20 @@ mod tests {
 
     #[test]
     fn inaccessible_candidate_is_named_but_unrelated_protected_process_is_ignored() {
-        let denied = || Err(io::ErrorKind::PermissionDenied.into());
-        let names = ["sidenote.exe".into()];
-        let blocker = candidate(2, 1, "SIDENOTE.exe".into(), &names, denied).unwrap();
-        assert!(candidate(3, 1, "protected.exe".into(), &names, denied).is_none());
-        assert!(format_blockers(&[blocker]).contains("could not inspect SIDENOTE.exe (PID 2)"));
+        let denied = |_, _| Err(io::ErrorKind::PermissionDenied.into());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("protected.exe"), []).unwrap();
+        let rows = || {
+            [
+                (2, 1, "SIDENOTE.exe".into()),
+                (3, 1, "protected.exe".into()),
+                (4, 1, "sidenote-sync-worker.exe".into()),
+            ]
+        };
+        let blockers = snapshot_in(root.path(), 1, rows(), denied);
+        assert_eq!(blockers.iter().map(|b| b.pid).collect::<Vec<_>>(), [2, 4]);
+        assert!(format_blockers(&blockers).contains("could not inspect SIDENOTE.exe (PID 2)"));
+        let unavailable_root = root.path().join("missing");
+        assert_eq!(snapshot_in(&unavailable_root, 1, rows(), denied).len(), 2);
     }
 }
