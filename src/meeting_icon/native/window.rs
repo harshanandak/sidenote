@@ -373,6 +373,14 @@ impl NativeWindow {
         }
     }
     pub(super) fn update(&self, frame: Frame) {
+        if !self.view.replay && !frame.recording {
+            self.view.frame.replace(frame);
+            unsafe {
+                self.view.hide_card();
+                ShowWindow(self.view.icon.get(), SW_HIDE);
+            }
+            return;
+        }
         let prior = self.view.frame.replace(frame.clone());
         let changed =
             icon_changed(&prior, &frame) || unsafe { IsWindowVisible(self.view.icon.get()) == 0 };
@@ -821,6 +829,9 @@ impl View {
         }
     }
     unsafe fn open_card(&self) {
+        if !self.replay && !self.frame.borrow().recording {
+            return;
+        }
         unsafe {
             let hwnd = self.prepare_card();
             if hwnd.is_null() {
@@ -1320,6 +1331,11 @@ unsafe fn icon_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 WM_LBUTTONUP => {
                     if v.drag.take().is_some() {
                         ReleaseCapture();
+                        if v.control.stop.load(Ordering::Acquire)
+                            || (!v.replay && !v.frame.borrow().recording)
+                        {
+                            return 0;
+                        }
                         if v.moved.get() {
                             if store_io::write(
                                 &core::state_dir().join("local/floating-icon-position.json"),
@@ -1879,6 +1895,51 @@ fn fading_icon_schedules_no_ticks_while_hidden_or_retiring() {
     assert_eq!(view.animation_interval(false), 0);
     view.control.stop.store(true, Ordering::Release);
     assert_eq!(view.animation_interval(true), 0);
+}
+
+#[test]
+fn only_replay_can_show_or_open_a_non_recording_frame() {
+    let root = tempfile::tempdir().unwrap();
+    let mut config = serde_json::to_value(core::Config::default()).unwrap();
+    config["meeting_icon_in_captures"] = serde_json::json!(true);
+    store_io::write(&root.path().join("config.json"), &config).unwrap();
+    for replay in [false, true] {
+        let window =
+            NativeWindow::new(replay, root.path().to_owned(), Arc::new(Control::new())).unwrap();
+        let view = &window.view;
+        let notice = Frame {
+            id: "1800000000000-44".into(),
+            notice: Some(Notice::Writing),
+            ..Frame::default()
+        };
+        window.update(notice.clone());
+        unsafe {
+            view.open_card();
+            assert_eq!(IsWindowVisible(view.icon.get()) != 0, replay);
+            assert_eq!(!view.card.get().is_null(), replay);
+            if replay {
+                assert_ne!(IsWindowVisible(view.card.get()), 0);
+                assert_eq!(view.content.borrow().text, Notice::Writing.text());
+            }
+        }
+        window.update(Frame {
+            id: notice.id.clone(),
+            recording: true,
+            raw: Some(r#"{"title":"Synthetic recording"}"#.into()),
+            ..Frame::default()
+        });
+        unsafe {
+            view.open_card();
+            assert_ne!(IsWindowVisible(view.icon.get()), 0);
+            assert_ne!(IsWindowVisible(view.card.get()), 0);
+        }
+        window.update(notice);
+        unsafe {
+            view.open_card();
+            assert_eq!(IsWindowVisible(view.icon.get()) != 0, replay);
+            assert_eq!(IsWindowVisible(view.card.get()) != 0, replay);
+        }
+    }
 }
 
 #[test]
