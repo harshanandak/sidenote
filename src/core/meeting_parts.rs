@@ -313,12 +313,14 @@ impl Meeting {
             // The destination link may have succeeded before a later sync
             // failed, leaving this call's record behind. The pre-write check
             // above proved no record existed under this lock, so a record
-            // present now is this call's: remove it. An AlreadyExists failure
-            // names someone else's record and must never be deleted.
+            // present now is this call's: remove it on a best-effort basis.
+            // An AlreadyExists failure names someone else's record and must
+            // never be deleted. Cleanup failures must not replace the
+            // original publication error.
             if publish_error.kind() != io::ErrorKind::AlreadyExists
-                && matches!(read(root, &m.id)?, Some(saved) if saved.id == m.id && saved.pending_start_ms == Some(started_ms))
+                && matches!(read(root, &m.id).ok().flatten(), Some(saved) if saved.id == m.id && saved.pending_start_ms == Some(started_ms))
             {
-                std::fs::remove_file(&record)?;
+                let _ = std::fs::remove_file(&record);
             }
             return Err(publish_error);
         }
