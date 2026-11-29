@@ -117,7 +117,10 @@ impl InstallGuard<'_> {
         if receipt.exists() {
             fs::remove_file(&receipt).map_err(|_| "Could not retire install hook completion.")?;
         }
-        fs::write(self.directory.join(PIPELINE), VERSION).map_err(|_| PIPELINE_INSTALL_ERROR)?;
+        fs::write(self.directory.join(PIPELINE), VERSION).map_err(|error| {
+            self.pipeline
+                .fail("pending_write", "diagnostic_unavailable", Some(error))
+        })?;
         self.mark_listener_pending()
             .map_err(|_| INSTALL_LISTENER_ERROR)?;
         Ok(current)
@@ -153,11 +156,22 @@ pub(super) fn install_pending_pipeline(
     if !marker.exists() {
         return Ok(false);
     }
-    if fs::read(&marker).map_err(|_| PIPELINE_INSTALL_ERROR)? != VERSION.as_bytes() {
-        return Err(PIPELINE_INSTALL_ERROR.into());
+    if fs::read(&marker).map_err(|error| {
+        guard
+            .pipeline
+            .fail("pending_read", "diagnostic_unavailable", Some(error))
+    })? != VERSION.as_bytes()
+    {
+        return Err(guard
+            .pipeline
+            .fail("pending_read", "version_mismatch", None));
     }
     install()?;
     clear_status()?;
-    fs::remove_file(marker).map_err(|_| PIPELINE_INSTALL_ERROR)?;
+    fs::remove_file(marker).map_err(|error| {
+        guard
+            .pipeline
+            .fail("pending_remove", "diagnostic_unavailable", Some(error))
+    })?;
     Ok(true)
 }
