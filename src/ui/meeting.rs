@@ -59,7 +59,6 @@ pub enum Tab {
 
 /// Shared width for the Ask stack and the live page.
 pub const COLUMN: f32 = 620.0;
-/// Reading grid dimensions. The desktop section marks sit outside the grid.
 const READING_COLUMN: f32 = 640.0;
 const STRIP: f32 = 44.0;
 const GAP: f32 = 48.0;

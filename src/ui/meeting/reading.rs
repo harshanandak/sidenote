@@ -1235,8 +1235,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         dock
     });
     let mut columns = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
-    // Keep the same scroll path when only the action rail changes columns.
-    let frame = row();
+    // The scroll node retains its path when the rail stacks or the section marks disappear.
+    let frame = row().w_full().min_w(0.0).justify_center();
+    let fixed_width = strip.then_some(if wide { GRID } else { READING_COLUMN });
+    let mut body = grid(main, fixed_width, marks);
     if wide {
         let tasks = scroll(
             col().pb(24.0).child(
@@ -1252,14 +1254,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .max_w(TASKS)
         .grow(0.0)
         .ml(GAP);
-        let body = grid(main, GRID, marks).child(tasks);
-        columns = columns.justify_center().child(frame.child(body));
-    } else if strip {
-        let body = grid(main, READING_COLUMN, marks);
-        columns = columns.justify_center().child(frame.child(body));
-    } else {
-        columns = columns.child(main);
+        body = body.child(tasks);
     }
+    columns = columns.child(frame.child(body));
     let mut head = header(
         s,
         k,
@@ -1273,8 +1270,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         },
         chip,
     );
-    if strip {
-        let width = if wide { GRID } else { READING_COLUMN };
+    if let Some(width) = fixed_width {
         let frame = row().w(width).min_w(width).max_w(width);
         head = row().w_full().justify_center().child(frame.child(head));
     }
@@ -1299,20 +1295,18 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     pane.child(head).child(columns)
 }
 
-fn grid(notes: El, width: f32, marks: Option<El>) -> El {
-    row()
-        .key("meeting-grid")
-        .w(width)
-        .min_w(width)
-        .max_w(width)
-        .child(
+fn grid(notes: El, width: Option<f32>, marks: Option<El>) -> El {
+    let mut grid = row().key("meeting-grid").w_full().min_w(0.0);
+    if let Some(width) = width {
+        grid = grid.w(width).min_w(width).max_w(width).child(
             marks
                 .unwrap_or_else(el)
                 .key("meeting-grid-strip")
                 .w(STRIP)
                 .pin(Some(-STRIP), Some(0.0), None, Some(0.0)),
-        )
-        .child(notes)
+        );
+    }
+    grid.child(notes)
 }
 
 /// Publication-arrival scene, confined to the renderer's invented meeting directory.

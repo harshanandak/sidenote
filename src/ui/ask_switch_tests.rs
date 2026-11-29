@@ -4841,6 +4841,13 @@ fn presented_rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
     rt.presented(key).unwrap_or_else(|| panic!("{key}")).0
 }
 
+fn assert_fluid_meeting_grid(rt: &Runtime<State>, width: f32) {
+    let [x, _, w, _] = presented_rect(rt, "meeting-grid");
+    assert_eq!((x, w), (presented_rect(rt, "meeting-pane")[0], width));
+    assert!(rt.find("meeting-grid-strip").is_none());
+    assert!(rt.find("meeting-tasks-column").is_none());
+}
+
 /// Closes or opens the sidebar through real key routing, the way a keyboard person
 /// does. Unlike a pointer tap, which hands focus to the toggle that appears
 /// (`nav::press_toggle`), Ctrl+\ leaves focus alone, so the Ask field keeps it.
@@ -5132,7 +5139,7 @@ fn phone_meeting_layout_is_unchanged_at_390() {
         rt.settle_all();
         rt.frame(0.0);
         assert!(!rt.state.sidebar_is_open());
-        assert!(rt.find("meeting-grid").is_none());
+        assert_fluid_meeting_grid(&rt, 390.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let title = presented_rect(&rt, "meeting-title");
         assert_eq!(title[0], pane[0] + 16.0, "title on the 16 gutter");
@@ -5149,7 +5156,7 @@ fn phone_meeting_layout_is_unchanged_at_390() {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.state.sidebar_is_open(), "drawer opened");
-        assert!(rt.find("meeting-grid").is_none());
+        assert_fluid_meeting_grid(&rt, 390.0);
         assert_eq!(presented_rect(&rt, "meeting-title")[0], title[0]);
         let moved = presented_rect(&rt, "meeting-actions");
         assert_eq!((moved[0], moved[1]), (tasks[0], tasks[1]));
@@ -5509,7 +5516,7 @@ fn the_tasks_sit_28_below_the_notes_on_a_phone() {
     let last = rect_of(&rt, "meeting-point-pt-0-1");
     let tasks = rect_of(&rt, "meeting-actions");
     assert_eq!(tasks[1] - (last[1] + last[3]), 28.0, "tasks {tasks:?}");
-    assert!(rt.find("meeting-grid").is_none());
+    assert_fluid_meeting_grid(&rt, 390.0);
 }
 
 #[test]
@@ -5816,7 +5823,7 @@ fn meeting_page_below_the_strip_width_fills_the_page_and_never_overflows() {
     }
     // 900 leaves 695 beside the sidebar. The 640 column fits, with room for the Sections chip.
     let mut rt = tasks_page((900.0, 800.0), true);
-    assert!(rt.find("meeting-grid").is_none());
+    assert_fluid_meeting_grid(&rt, 695.0);
     let notes = rect_of(&rt, "sec-context")[0];
     let left = nav::width(&rt.state);
     assert_eq!(notes, left + 27.5, "even gutters around 640");
@@ -6945,6 +6952,50 @@ fn meeting_summary_keeps_scroll_across_the_rail_breakpoint() {
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.find("meeting-tasks-column").is_none());
+    assert_eq!(element(&rt, "sec-context").scrolled[1], 96.0);
+}
+
+fn scrolled_meeting_summary(width: f32, sidebar_docked: bool) -> Runtime<State> {
+    let mut rt = page_at((width, 500.0));
+    assert!(rt.state.sidebar_docked());
+    if !sidebar_docked {
+        tap(&mut rt, "nav-collapse");
+    }
+    rt.update(|s, _| s.meetings[0].summary.verify = vec![POINT.into(); 40]);
+    rt.settle_all();
+    rt.frame(0.0);
+    rt.update(|_, tx| tx.scroll_to_instant("meeting-scroll", 0.0, 96.0));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(element(&rt, "sec-context").scrolled[1], 96.0);
+    rt
+}
+
+#[test]
+fn meeting_summary_keeps_scroll_when_resized_across_the_strip_breakpoint() {
+    if in_parent("meeting_summary_keeps_scroll_when_resized_across_the_strip_breakpoint") {
+        return;
+    }
+    let mut rt = scrolled_meeting_summary(933.0, true);
+    for width in [932.0, 933.0] {
+        rt.set_viewport((width, 500.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(element(&rt, "sec-context").scrolled[1], 96.0, "{width}");
+    }
+}
+
+#[test]
+fn meeting_summary_keeps_scroll_when_the_sidebar_reopens() {
+    if in_parent("meeting_summary_keeps_scroll_when_the_sidebar_reopens") {
+        return;
+    }
+    let mut rt = scrolled_meeting_summary(925.0, false);
+    assert!(!rt.state.sidebar_docked());
+    tap(&mut rt, "sidebar-toggle");
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.sidebar_docked());
     assert_eq!(element(&rt, "sec-context").scrolled[1], 96.0);
 }
 
