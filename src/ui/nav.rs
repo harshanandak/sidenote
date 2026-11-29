@@ -579,12 +579,7 @@ pub(crate) fn workspace_row(p: Palette, controls: bool) -> El {
         .radius(9.0)
         .items_center()
         .child(logo().key("nav-logo").a11y_hidden())
-        .child(IDENTITY_NAME.line("Sidenote", p.ink).key("nav-name"))
-        .child(
-            icons::draw(&icons::CHEVRON_DOWN, 12.0, p.faint)
-                .key("nav-caret")
-                .a11y_hidden(),
-        );
+        .child(IDENTITY_NAME.line("Sidenote", p.ink).key("nav-name"));
     let mut out = row()
         .key("nav-workspace")
         .w_full()
@@ -1794,16 +1789,11 @@ mod tests {
         let logo = el(rt, "nav-logo");
         assert_eq!(&logo.rect[2..], &[18.0, 18.0]);
         assert!(logo.path.starts_with(&format!("{}/", workspace.path)));
-        assert_eq!(count(rt, "nav-caret"), 1);
-        let caret = el(rt, "nav-caret");
-        assert_eq!(&caret.rect[2..], &[12.0, 12.0]);
-        assert!(caret.path.starts_with(&format!("{}/", workspace.path)));
         assert_eq!(count(rt, "nav-name"), 1);
         let name = el(rt, "nav-name");
         assert_eq!(name.text.as_deref(), Some("Sidenote"));
         assert!(name.path.starts_with(&format!("{}/", workspace.path)));
         assert!(name.rect[2] + 0.5 >= want);
-        assert!((caret.rect[0] - (name.rect[0] + name.rect[2]) - 8.0).abs() <= 0.5);
         let right = name.rect[0] + name.rect[2];
         assert!(name.rect[0] >= workspace.rect[0] - 0.5);
         assert!(right <= workspace.rect[0] + workspace.rect[2] + 0.5);
@@ -1820,7 +1810,7 @@ mod tests {
         if width >= 600.0 {
             let collapse = el(rt, "nav-collapse");
             let search = el(rt, "nav-search");
-            assert!(right <= caret.rect[0] + 0.5 && right <= collapse.rect[0] + 0.5);
+            assert!(right <= collapse.rect[0] + 0.5);
             assert!(right <= search.rect[0] + 0.5);
         }
     }
@@ -1895,6 +1885,79 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn workspace_has_no_switcher_caret_in_light_dark_and_phone_drawers() {
+        for (width, height) in [(1320.0, 900.0), (390.0, 844.0)] {
+            for dark in [false, true] {
+                let mut rt = identity_rt(width, height, dark);
+                own_prefs(&mut rt);
+                rt.update(|s, _| {
+                    s.config.features.tasks = true;
+                    s.config.features.people = true;
+                    s.config.features.memory = true;
+                    s.config.features.annotations = true;
+                    s.config.features.daily_check = true;
+                    s.rebuild_nav();
+                });
+                let narrow = width < 600.0;
+                let check = |rt: &rune::Runtime<State>, sidebar: &str, page: &str| {
+                    let context = format!("{page}, width {width}, dark {dark}");
+                    assert_eq!(count(rt, "nav-caret"), 0, "{context}");
+                    assert!(
+                        rt.accessibility_tree()
+                            .nodes
+                            .iter()
+                            .all(|(_, node)| node.author_id() != Some("nav-caret")),
+                        "{context}: caret reached the accessibility tree"
+                    );
+                    let sidebar = el(rt, sidebar);
+                    let workspace = el(rt, "nav-workspace");
+                    assert_eq!(sidebar.rect[2], 204.0, "{context}");
+                    assert!(
+                        workspace.path.starts_with(&format!("{}/", sidebar.path)),
+                        "{context}"
+                    );
+                    let (toggle, other_toggle, parent) = if narrow {
+                        ("sidebar-toggle", "nav-collapse", el(rt, "page-header"))
+                    } else {
+                        ("nav-collapse", "sidebar-toggle", workspace)
+                    };
+                    assert_eq!(count(rt, other_toggle), 0, "{context}");
+                    for key in [toggle, "nav-search"] {
+                        assert_eq!(count(rt, key), 1, "{context}: {key}");
+                        assert!(
+                            el(rt, key).path.starts_with(&format!("{}/", parent.path)),
+                            "{context}: {key} left its parent"
+                        );
+                    }
+                };
+                for (key, page) in [
+                    ("nav-home", Page::Home),
+                    ("nav-meetings", Page::Meetings),
+                    ("view-tasks", Page::Tasks),
+                    ("nav-people", Page::People),
+                    ("view-memory", Page::Memory),
+                    ("nav-annotations", Page::Annotations),
+                    ("view-check", Page::Check),
+                ] {
+                    visit(&mut rt, width, key, page);
+                    check(&rt, "nav", key);
+                }
+                tap(&mut rt, "profile-button");
+                tap(&mut rt, "profile-menu-item4");
+                assert!(rt.state.page() == Page::Hex);
+                ensure_open(&mut rt);
+                assert_full_identity(&rt, width);
+                let settings = if narrow {
+                    "settings-drawer"
+                } else {
+                    "settings-sidebar"
+                };
+                check(&rt, settings, "Settings");
+            }
+        }
+    }
+
     #[test]
     fn workspace_identity_compacts_and_restores_through_toggle() {
         for (width, height) in [(1334.0, 900.0), (390.0, 844.0)] {
@@ -1985,7 +2048,6 @@ mod tests {
                 }
                 assert!(rt.state.sidebar_is_open());
                 hover(&mut rt, "nav-logo");
-                hover(&mut rt, "nav-caret");
                 hover(&mut rt, "nav-name");
                 assert!(rt.state.question.focused);
                 assert_eq!(rt.state.question.text, "invented ask probe 7Q");
@@ -2005,7 +2067,6 @@ mod tests {
                 );
                 assert!(rt.state.hex.filter.focused);
                 hover(&mut rt, "nav-logo");
-                hover(&mut rt, "nav-caret");
                 hover(&mut rt, "nav-name");
                 assert!(rt.state.hex.filter.focused);
                 assert!(
