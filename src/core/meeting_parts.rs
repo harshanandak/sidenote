@@ -226,6 +226,19 @@ impl Meeting {
             && self.pending_start_ms.is_none()
     }
 
+    pub fn start_ms(&self) -> Option<i64> {
+        self.parts
+            .first()
+            .map(|part| part.started_ms)
+            .or(self.pending_start_ms)
+            .or_else(|| {
+                self.id
+                    .split('-')
+                    .next()
+                    .and_then(|started| started.parse().ok())
+            })
+    }
+
     fn claim(&self, root: &Path) -> io::Result<Vec<super::meeting_delete::MeetingClaim>> {
         let ids: std::collections::BTreeSet<_> = std::iter::once(self.id.as_str())
             .chain(self.parts.iter().map(|part| part.id.as_str()))

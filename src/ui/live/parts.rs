@@ -25,6 +25,23 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     Ok((candidates, cleanup_failed))
 }
 
+fn set_wall_start(live: &mut Live, m: &Meeting) {
+    if let Some(at) = m.start_ms().and_then(DateTime::from_timestamp_millis) {
+        live.wall_start = at.with_timezone(&Local);
+        live.exact = m
+            .parts
+            .first()
+            .is_some_and(|p| DateTime::from_timestamp_millis(p.started_ms).is_some());
+    }
+}
+
+fn first_part_start(m: &Meeting) -> Option<DateTime<Local>> {
+    m.parts
+        .first()
+        .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
+        .map(|at| at.with_timezone(&Local))
+}
+
 impl State {
     pub(in crate::ui) fn parts_sync(&mut self) {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
@@ -67,14 +84,7 @@ impl State {
                         live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
                         self.live_notes =
                             TextEdit::new(feed_io::read_notes(live.folder.as_ref().unwrap()));
-                        if let Some(at) = m
-                            .parts
-                            .first()
-                            .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
-                        {
-                            live.wall_start = at.with_timezone(&Local);
-                            live.exact = true;
-                        }
+                        set_wall_start(&mut live, &m);
                         live.recovering_part = true;
                         live.saved = self.live_notes.text.clone();
                         live.seen = live.saved.clone();
@@ -161,6 +171,10 @@ impl State {
                 let _ = m.save(&root);
             }
             let _ = m.refresh(&hex);
+            if let Some(at) = first_part_start(m) {
+                live.wall_start = at;
+                live.exact = true;
+            }
             if let Some(part) = m.parts.last_mut()
                 && active_id.as_deref() == Some(&part.id)
                 && let Some(elapsed) = elapsed
@@ -329,14 +343,7 @@ impl State {
             return false;
         };
         let mut live = Live::new(Phase::Paused, self.known_ids());
-        if let Some(at) = m
-            .parts
-            .first()
-            .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
-        {
-            live.wall_start = at.with_timezone(&Local);
-            live.exact = true;
-        }
+        set_wall_start(&mut live, &m);
         if let Some(saved) = self.meetings.iter().find(|saved| saved.id == id) {
             *live.quick_title.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved.title.clone());
         }
