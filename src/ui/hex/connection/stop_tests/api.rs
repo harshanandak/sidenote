@@ -114,6 +114,16 @@ impl Fixture {
                     return;
                 }
                 let request: Value = serde_json::from_slice(&body).unwrap();
+                if request["version"] != 6 {
+                    let reply = r#"{"version":6,"status":"error","code":"version-mismatch"}"#;
+                    let _ = write!(
+                        reader.get_mut(),
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        reply.len(),
+                        reply
+                    );
+                    return;
+                }
                 shared.lock().unwrap().commands.push(request["command"].as_str().unwrap().into());
                 let reply = match request["command"].as_str().unwrap() {
                     "status" => {
@@ -124,7 +134,7 @@ impl Fixture {
                         let delay = shared.lock().unwrap().delay;
                         thread::sleep(delay);
                         let data = shared.lock().unwrap();
-                        let mut reply = serde_json::json!({"version":4,"status":"status","app_version":"test",
+                        let mut reply = serde_json::json!({"version":6,"status":"status","app_version":"test",
                             "model":{},"capture":{"state":"idle"},"capabilities":{"meetings":true},
                             "features":{"meetings":true},
                             "meeting":{"state":data.meeting_state.unwrap_or(if data.id.is_some() {"recording"} else {"idle"}),"id":data.id,"elapsed_seconds":1}});
@@ -143,10 +153,10 @@ impl Fixture {
                         }
                         let mut data = shared.lock().unwrap();
                         if data.start_failure {
-                            serde_json::json!({"version":4,"status":"error","code":"failed"})
+                            serde_json::json!({"version":6,"status":"error","code":"failed"})
                         } else {
                             if data.start_records { data.id = Some("300-3"); }
-                            serde_json::json!({"version":4,"status":"done","changed":true})
+                            serde_json::json!({"version":6,"status":"done","changed":true})
                         }
                     }
                     "meeting-stop" => {
@@ -156,11 +166,11 @@ impl Fixture {
                             assert!(!data.stop_in_flight, "overlapping Hex Stop commands");
                             data.stop_in_flight = true;
                             let reply = if data.stop_busy {
-                                serde_json::json!({"version":4,"status":"error","code":"busy"})
+                                serde_json::json!({"version":6,"status":"error","code":"busy"})
                             } else {
                                 data.id = None;
                                 data.meeting_state = data.stop_state;
-                                serde_json::json!({"version":4,"status":"done","changed":data.stop_changed})
+                                serde_json::json!({"version":6,"status":"done","changed":data.stop_changed})
                             };
                             (data.stop_gate.take(), reply)
                         };

@@ -615,7 +615,7 @@ mod tests {
         let status = |state: &str, explicit: Option<&str>| EngineState {
             running: true,
             version: "synthetic".into(),
-            protocol: 4,
+            protocol: crate::hex_engine::PROTOCOL,
             recording: Some(Recording {
                 id: explicit.map(str::to_owned),
                 title: None,

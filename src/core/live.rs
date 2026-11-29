@@ -262,7 +262,7 @@ mod tests {
 
     fn folder_from_no_id_status(root: &Path) -> Option<PathBuf> {
         let status: serde_json::Value = serde_json::from_str(
-            r#"{"protocol":4,"meeting":{"state":"recording","title":null,"elapsed_seconds":120}}"#,
+            r#"{"protocol":6,"meeting":{"state":"recording","title":null,"elapsed_seconds":120}}"#,
         )
         .unwrap();
         let meeting = &status["meeting"];

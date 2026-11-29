@@ -5573,7 +5573,7 @@ pub(super) fn hex_engine_recording() -> sidenote::hex_engine::EngineState {
     sidenote::hex_engine::EngineState {
         running: true,
         version: "test".into(),
-        protocol: 4,
+        protocol: sidenote::hex_engine::PROTOCOL,
         recording: Some(sidenote::hex_engine::Recording {
             id: Some(MEETING.into()),
             title: None,

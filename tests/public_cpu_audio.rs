@@ -12,7 +12,7 @@ use std::{
 fn hex_status_fixture(root: &Path, meeting_state: &str) -> PathBuf {
     let hex = std::path::absolute(root.join("hex.cmd")).unwrap();
     let status = json!({
-        "version": 4,
+        "version": sidenote::hex_engine::PROTOCOL,
         "model": {"preparing": null},
         "capture": {"state": "idle", "pending_jobs": 0},
         "meeting": {"state": meeting_state},

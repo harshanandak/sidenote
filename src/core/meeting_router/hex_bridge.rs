@@ -195,7 +195,7 @@ impl<C: HexCommand> HexBridge<C> {
     fn status(&mut self) -> Result<Value> {
         let v: Value =
             serde_json::from_str(&self.call(&["status", "--json"])?).map_err(|_| Unsupported)?;
-        if v["version"] != 4
+        if !crate::hex_engine::supports_protocol(&v["version"])
             || v["model"].get("preparing").is_none()
             || !v["meeting"]["state"].is_string()
             || !v["capture"]["state"].is_string()

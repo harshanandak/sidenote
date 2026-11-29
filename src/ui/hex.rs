@@ -2623,7 +2623,7 @@ pub(super) mod notes_stop_tests {
         EngineState {
             running: true,
             version: "test".into(),
-            protocol: 4,
+            protocol: sidenote::hex_engine::PROTOCOL,
             recording: recording.then(|| Recording {
                 id: Some(PART.into()),
                 title: None,
