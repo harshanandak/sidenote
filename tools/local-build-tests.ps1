@@ -14,9 +14,9 @@ function Assert-MeetingStatus([bool]$Expected, [string]$Case, [DateTimeOffset]$N
     function Get-Date { $Now.UtcDateTime }
     if ((& "$PSScriptRoot\local_build.ps1" -MeetingStatus) -cne $Expected) { throw "Wrong meeting status: $Case" }
 }
-function Write-MeetingStatus([string]$State, [DateTimeOffset]$Time = [DateTimeOffset]::UtcNow, $StatusError = $null) {
+function Write-MeetingStatus([string]$State, [DateTimeOffset]$Time = [DateTimeOffset]::UtcNow, $StatusError = $null, [int]$Protocol = 6) {
     @{
-        timestamp = $Time.ToString('o'); app_version = '0.0.0-dev-1109'; protocol = 4
+        timestamp = $Time.ToString('o'); app_version = '0.0.0-dev-1109'; protocol = $Protocol
         meeting_state = $State; capture_state = 'idle'; capture_kind = $null
         has_elapsed = $false; has_id = $false; status_error = $StatusError
         window_visible = $false
@@ -48,6 +48,8 @@ try {
     Assert-MeetingStatus $true 'fresh idle row from a stopped listener'
 
     $listenerRunning = $true
+    Write-MeetingStatus idle -Protocol 4
+    Assert-MeetingStatus $true 'fresh protocol-4 idle row with Hex running'
     $now = [DateTimeOffset]::UtcNow
     Write-MeetingStatus idle -Time ($now.AddSeconds(-15))
     Assert-MeetingStatus $false '15 seconds old is fresh' -Now $now
