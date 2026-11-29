@@ -33,7 +33,7 @@ pub(super) fn focus_question(rt: &mut Runtime<State>) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
-    assert!(element(rt, "ask-input").focused);
+    assert!(rt.state.question.focused);
 }
 
 #[test]
@@ -46,6 +46,8 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     );
 
     focus_question(&mut rt);
+    let field = element(&rt, "ask-field");
+    assert_eq!((field.rect[3], field.radius), (64.0, 30.0));
     let attach = element(&rt, "ask-attach");
     let mic = element(&rt, "ask-send");
     assert_eq!(attach.label.as_deref(), Some("Attach"));

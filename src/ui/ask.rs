@@ -1047,8 +1047,6 @@ const ATTACH_BUTTON: f32 = 30.0;
 const OPEN_ACTION: f32 = 38.0;
 const SHORT_PILL_WIDTH: f32 = 210.0;
 
-const CARD_RADIUS: f32 = 18.0;
-const FIELD_RADIUS: f32 = 14.0;
 const CARD_PAD: (f32, f32, f32) = (10.0, 8.0, 8.0);
 const LABEL_ROW: f32 = 22.0;
 const QUICK_ROW: f32 = 34.0;
@@ -1415,10 +1413,10 @@ fn overlay_at(
     let compact_lead = open && compact && lead.is_some();
     let (left, right, gap) = if compact_lead {
         (8.0, 6.0, 1.0)
-    } else if open {
-        (14.0, 8.0, 2.0)
-    } else if short {
+    } else if (open && compact) || short {
         (18.0, 8.0, 6.0)
+    } else if open {
+        (24.0, 12.0, 10.0)
     } else if compact {
         (8.0, 6.0, 2.0)
     } else {
@@ -1427,21 +1425,31 @@ fn overlay_at(
     let (editor_min, model_max) = if compact_lead {
         let field_overhead = left + right + 4.0 * gap + OPEN_ACTION + ATTACH_BUTTON;
         let room = pane_width - 2.0 * (gutter + CARD_PAD.1) - lead_width - field_overhead;
-        let editor = (room - 30.0).clamp(40.0, 90.0);
+        let editor = if paused_live {
+            (room - 30.0).clamp(40.0, 90.0)
+        } else {
+            90.0
+        };
         (editor, (room - editor).clamp(12.0, 140.0))
     } else {
         (0.0, 140.0)
     };
+    let (field_height, card_radius, field_radius) = if !open {
+        (PILL_HEIGHT, PILL_HEIGHT / 2.0, 0.0)
+    } else if compact {
+        (44.0, 22.0, 22.0)
+    } else {
+        (64.0, 34.0, 30.0)
+    };
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
-        .min_h(PILL_HEIGHT)
+        .min_h(field_height)
         .items_center()
         .gap(gap)
         .pl(left)
         .pr(right)
         .motion(motion.card);
-    let radius = if open { CARD_RADIUS } else { PILL_HEIGHT / 2.0 };
     let top_slot = col()
         .key("ask-top-slot")
         .w_full()
@@ -1464,7 +1472,7 @@ fn overlay_at(
             COLUMN
         })
         .self_center()
-        .radius(radius)
+        .radius(card_radius)
         .motion(motion.card)
         .child(top_slot);
     let dock = col().key("ask-controls").w_full();
@@ -1598,7 +1606,7 @@ fn overlay_at(
             color: p.faint.alpha(if error { 0.0 } else { 0.16 }),
             ..Shadow::default()
         });
-        (card, field.radius(FIELD_RADIUS).fill(p.bg))
+        (card, field.radius(field_radius).fill(p.bg))
     } else {
         (pill, field)
     };
