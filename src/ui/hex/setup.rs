@@ -260,7 +260,7 @@ mod tests {
             status: Some(Ok(EngineState {
                 running: true,
                 version: "3.4.0".into(),
-                protocol: 4,
+                protocol: sidenote::hex_engine::PROTOCOL,
                 recording: None,
                 meeting_state: "idle".into(),
                 dictating: Some(false),

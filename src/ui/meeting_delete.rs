@@ -773,7 +773,7 @@ mod tests {
             }),
         );
         let body =
-            json!({"status": "status", "version": 4, "meeting": {"state": status, "id": id}})
+            json!({"status": "status", "version": sidenote::hex_engine::PROTOCOL, "meeting": {"state": status, "id": id}})
                 .to_string();
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();

@@ -147,7 +147,7 @@ impl HexCommand for RunHex {
                     .ok()
                     .and_then(|s| serde_json::from_str::<Value>(s).ok())
                     .is_some_and(|v| {
-                        v["version"] == 4
+                        crate::hex_engine::supports_protocol(&v["version"])
                             && v["model"].get("preparing").is_some()
                             && v["meeting"]["state"] == "idle"
                             && v["capture"]["state"] == "idle"

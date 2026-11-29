@@ -373,7 +373,7 @@ fn dev40_startup_does_not_download() {
         root.join("local/status.ndjson"),
         serde_json::json!({
             "timestamp": chrono::Utc::now().to_rfc3339(),
-            "protocol": 4, "meeting_state": "idle", "status_error": null,
+            "protocol": sidenote::hex_engine::PROTOCOL, "meeting_state": "idle", "status_error": null,
         })
         .to_string(),
     )

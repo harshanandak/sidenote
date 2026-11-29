@@ -234,7 +234,7 @@ mod tests {
     }
     #[test]
     fn log_allowlist_and_rotation_never_include_content_or_identifiers() {
-        let value = json!({"app_version":"test","protocol":4,"meeting_state":"recording","capture_state":"idle","capture_kind":null,"has_elapsed":true,"has_id":true,
+        let value = json!({"app_version":"test","protocol":crate::hex_engine::PROTOCOL,"meeting_state":"recording","capture_state":"idle","capture_kind":null,"has_elapsed":true,"has_id":true,
             "id":"sensitive-id","elapsed":123456,"title":"sensitive-title","text":"sensitive-text","token":"sensitive-token"});
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("status.ndjson");
