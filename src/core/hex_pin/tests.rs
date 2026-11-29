@@ -25,6 +25,7 @@ fn fail_save<T>(nth: usize, run: impl FnOnce() -> T) -> T {
 #[derive(Default)]
 struct Fake {
     value: Option<RegistryValue>,
+    reads: usize,
     attempts: usize,
     writes: usize,
     edit: Option<RegistryValue>,
@@ -33,6 +34,7 @@ struct Fake {
 
 impl Backend for Fake {
     fn read(&mut self) -> io::Result<Option<RegistryValue>> {
+        self.reads += 1;
         Ok(self.value.clone())
     }
 
@@ -254,6 +256,10 @@ fn intent_alone_never_claims_one() {
             apply_in(root.path(), &mut registry),
             Err(UNCERTAIN)
         ));
+        assert!(matches!(
+            unmanage_in(root.path(), &mut registry),
+            Err(UNCERTAIN)
+        ));
         assert!(registry.value == dword(1));
         assert_eq!(registry.attempts, 1);
         assert_eq!(registry.writes, usize::from(!deny));
@@ -282,4 +288,88 @@ fn forward_refuses_a_saved_reverse_intent() {
         Err(REVERSE_FINALIZE)
     ));
     assert_eq!(registry.attempts, 1);
+}
+
+#[test]
+fn reverse_crash_matrix() {
+    for (deny, fail_at) in [(true, 0), (false, 1), (false, 2), (false, 3), (false, 0)] {
+        let root = tempfile::tempdir().unwrap();
+        let mut registry = Fake::default();
+        apply_in(root.path(), &mut registry).unwrap();
+        registry.deny = deny;
+        let result = fail_save(fail_at, || unmanage_in(root.path(), &mut registry));
+        assert_eq!(result.is_err(), deny || fail_at != 0);
+        if fail_at == 1 {
+            assert_eq!(registry.attempts, 1);
+        }
+        registry.deny = false;
+        let journal = unmanage_in(root.path(), &mut registry).unwrap();
+        assert_eq!(journal.phase, Phase::Unmanaged);
+        assert_eq!(journal.generation, 2);
+        assert!(registry.value.is_none());
+        assert_eq!(registry.attempts, if deny { 3 } else { 2 });
+        assert_eq!(registry.writes, 2);
+        apply_in(root.path(), &mut registry).unwrap();
+        assert_eq!(load_in(root.path()).unwrap().generation, 3);
+    }
+}
+
+#[test]
+fn external_edit_after_reverse_is_preserved() {
+    for (fail_at, forward) in [(2, false), (3, false), (3, true)] {
+        for value in [None, dword(17), binary()] {
+            let root = tempfile::tempdir().unwrap();
+            let mut registry = Fake {
+                value: dword(42),
+                ..Fake::default()
+            };
+            apply_in(root.path(), &mut registry).unwrap();
+            let result = fail_save(fail_at, || unmanage_in(root.path(), &mut registry));
+            assert!(matches!(result, Err(REVERSE_FINALIZE)));
+            registry.value = value.clone();
+            let reads_before = registry.reads;
+            let result = if forward {
+                apply_in(root.path(), &mut registry)
+            } else {
+                unmanage_in(root.path(), &mut registry)
+            };
+            if fail_at == 3 {
+                assert_eq!(result.unwrap().phase, Phase::Unmanaged);
+                assert_eq!(registry.reads, reads_before);
+            } else {
+                assert!(matches!(result, Err(CONFLICT)));
+                assert!(load_in(root.path()).unwrap().ownership.is_some());
+            }
+            assert!(registry.value == value);
+            assert_eq!(registry.attempts, 2);
+        }
+    }
+}
+
+#[test]
+fn reverse_preserves_exact_prior() {
+    for value in [None, binary()] {
+        let root = tempfile::tempdir().unwrap();
+        let mut registry = Fake {
+            value: value.clone(),
+            ..Fake::default()
+        };
+        assert!(matches!(
+            fail_save(3, || apply_in(root.path(), &mut registry)),
+            Err(APPLY_FINALIZE)
+        ));
+        registry.deny = true;
+        assert!(unmanage_in(root.path(), &mut registry).is_err());
+        let journal = load_in(root.path()).unwrap();
+        assert!(journal.ownership.unwrap().previous() == value.as_ref());
+        assert!(journal.operation.unwrap().replacement == value);
+        registry.deny = false;
+        assert!(fail_save(2, || unmanage_in(root.path(), &mut registry)).is_err());
+        assert!(registry.value == value);
+        assert_eq!(
+            unmanage_in(root.path(), &mut registry).unwrap().phase,
+            Phase::Unmanaged
+        );
+        assert_eq!(registry.writes, 2);
+    }
 }

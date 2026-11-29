@@ -185,24 +185,32 @@ impl Session {
         Ok(())
     }
 
-    fn begin_apply(&self, ownership: &Ownership) -> io::Result<()> {
+    fn begin(&self, direction: Direction, ownership: &Ownership) -> io::Result<()> {
         let generation = self
             .journal
             .borrow()
             .generation
             .checked_add(1)
             .ok_or_else(|| io::Error::other("Hex policy generation exhausted"))?;
+        let prior = ownership.previous().cloned();
+        let disabled = Some(disabled_value());
+        let (expected, replacement, phase) = match direction {
+            Direction::Apply => (prior, disabled, UNCERTAIN),
+            Direction::Reverse => (disabled, prior, REVERSE_FINALIZE),
+        };
         self.save(|journal| {
             journal.generation = generation;
-            journal.phase = UNCERTAIN;
+            journal.phase = phase;
             journal.ownership = Some(ownership.clone());
             journal.exit_after_apply = None;
-            journal.manifest_fingerprint = fingerprint();
+            if direction == Direction::Apply {
+                journal.manifest_fingerprint = fingerprint();
+            }
             journal.operation = Some(Operation {
                 generation,
-                direction: Direction::Apply,
-                expected: ownership.previous().cloned(),
-                replacement: Some(disabled_value()),
+                direction,
+                expected,
+                replacement,
                 outcome: Outcome::Intent,
             });
         })
@@ -217,9 +225,17 @@ impl Session {
 
     fn receipt(&self) -> io::Result<()> {
         self.save(|journal| {
-            journal.operation.as_mut().unwrap().outcome = Outcome::Succeeded;
-            journal.phase = APPLY_FINALIZE;
+            let operation = journal.operation.as_mut().unwrap();
+            operation.outcome = Outcome::Succeeded;
+            if operation.direction == Direction::Apply {
+                journal.phase = APPLY_FINALIZE;
+            }
         })
+    }
+
+    fn finish_reverse(&self) -> Result<()> {
+        self.save(Journal::clear_policy)
+            .map_err(|_| REVERSE_FINALIZE)
     }
 }
 
@@ -254,7 +270,11 @@ pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journ
     let saved = session.journal.borrow().clone();
     if let Some(op) = &saved.operation {
         if op.direction == Direction::Reverse {
-            return Err(REVERSE_FINALIZE);
+            if op.outcome == Outcome::Intent {
+                return Err(REVERSE_FINALIZE);
+            }
+            session.finish_reverse()?;
+            return Ok(session.journal.into_inner());
         }
         if op.outcome == Outcome::Intent {
             return Err(UNCERTAIN);
@@ -271,7 +291,7 @@ pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journ
             session: &session,
         };
         let result = hex_policy::apply(&mut backend, &mut None, |record| match record {
-            Some(record) if record.is_pending() => session.begin_apply(record),
+            Some(record) if record.is_pending() => session.begin(Direction::Apply, record),
             Some(_) => session.finish_apply(),
             // The policy replace succeeded, but the receipt save failed. Keep the Intent.
             None if session.replaced.get() => Ok(()),
@@ -288,6 +308,48 @@ pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journ
             });
         }
     }
+    Ok(session.journal.into_inner())
+}
+
+pub(super) fn unmanage_in(root: &Path, registry: &mut impl Backend) -> Result<Journal> {
+    let session = Session::open(root)?;
+    let saved = session.journal.borrow().clone();
+    let Some(operation) = saved.operation.as_ref() else {
+        return Ok(saved);
+    };
+    let mut ownership = saved.ownership.unwrap();
+    let needs_restore = match (operation.direction, operation.outcome) {
+        (Direction::Apply, Outcome::Intent) => return Err(UNCERTAIN),
+        (Direction::Apply, Outcome::Succeeded) => {
+            if ownership.is_pending() {
+                session.finish_apply().map_err(|_| APPLY_FINALIZE)?;
+                ownership.mark_applied();
+            }
+            session
+                .begin(Direction::Reverse, &ownership)
+                .map_err(|_| REVERSE_FINALIZE)?;
+            true
+        }
+        (Direction::Reverse, Outcome::Succeeded) => false,
+        (Direction::Reverse, Outcome::Intent) => {
+            let current = registry.read().map_err(|_| REVERSE_FINALIZE)?;
+            if current != operation.replacement && current != operation.expected {
+                return Err(CONFLICT);
+            }
+            current != operation.replacement
+        }
+    };
+    if needs_restore {
+        let mut backend = Journaled {
+            backend: registry,
+            session: &session,
+        };
+        hex_policy::reverse(&mut backend, &mut Some(ownership)).map_err(|error| match error {
+            Error::Conflict => CONFLICT,
+            _ => REVERSE_FINALIZE,
+        })?;
+    }
+    session.finish_reverse()?;
     Ok(session.journal.into_inner())
 }
 
