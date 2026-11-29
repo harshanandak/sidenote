@@ -1611,27 +1611,50 @@ enum ReconciliationBudget {
     FastUpdate,
 }
 
+impl ReconciliationBudget {
+    fn deadline(&self, started: Instant) -> Instant {
+        started
+            + match self {
+                Self::InstallOrRecovery => INSTALL_HOOK_WORK_LIMIT,
+                Self::FastUpdate => UPDATE_HOOK_WORK_LIMIT,
+            }
+    }
+}
+
 pub fn after_install() -> Result<(), String> {
-    run_install_hook(ReconciliationBudget::InstallOrRecovery, "after_install").inspect_err(|_| {
-        log_writer::event("after_install_failed", None, None, false);
-    })
+    run_install_hook(
+        ReconciliationBudget::InstallOrRecovery,
+        "after_install",
+        Some("after_install_failed"),
+    )
 }
 
 pub fn after_update() -> Result<(), String> {
-    run_install_hook(ReconciliationBudget::InstallOrRecovery, "after_update")
+    run_install_hook(
+        ReconciliationBudget::InstallOrRecovery,
+        "after_update",
+        None,
+    )
 }
 
 pub fn after_update_fast() -> Result<(), String> {
-    run_install_hook(ReconciliationBudget::FastUpdate, "after_update_fast").inspect_err(|_| {
-        log_writer::event("after_update_fast_failed", None, None, false);
-    })
+    run_install_hook(
+        ReconciliationBudget::FastUpdate,
+        "after_update_fast",
+        Some("after_update_fast_failed"),
+    )
 }
 
-fn run_install_hook(budget: ReconciliationBudget, mode: &'static str) -> Result<(), String> {
+fn run_install_hook(
+    budget: ReconciliationBudget,
+    mode: &'static str,
+    failure_phase: Option<&'static str>,
+) -> Result<(), String> {
     let started = Instant::now();
     if !installed() {
         return Ok(());
     }
+    let deadline = budget.deadline(started);
     reconcile_installed(
         &directory(),
         started,
@@ -1642,6 +1665,11 @@ fn run_install_hook(budget: ReconciliationBudget, mode: &'static str) -> Result<
         report,
     )
     .map(|_| ())
+    .inspect_err(|_| {
+        if let Some(phase) = failure_phase {
+            log_writer::event_until(phase, deadline);
+        }
+    })
 }
 
 fn reconcile_installed(
@@ -1653,11 +1681,7 @@ fn reconcile_installed(
     listener: impl FnOnce(Instant) -> Result<(), String>,
     make_report: impl Fn(&Status) -> serde_json::Value,
 ) -> Result<bool, String> {
-    let deadline = started
-        + match budget {
-            ReconciliationBudget::InstallOrRecovery => INSTALL_HOOK_WORK_LIMIT,
-            ReconciliationBudget::FastUpdate => UPDATE_HOOK_WORK_LIMIT,
-        };
+    let deadline = budget.deadline(started);
     let pipeline_deadline = deadline - INSTALL_HOOK_RECOVERY_RESERVE;
     let preflight =
         || task(ListenerTaskMode::Preflight, pipeline_deadline).map_err(ListenerTaskError::message);

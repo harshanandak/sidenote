@@ -99,15 +99,26 @@ pub(super) fn event(
     os_error: Option<i32>,
     wait_for_write: bool,
 ) {
+    record(event_line(phase, target, os_error), wait_for_write);
+}
+
+pub(super) fn event_until(phase: &'static str, deadline: Instant) {
+    record_until(event_line(phase, None, None), deadline);
+}
+
+fn event_line(
+    phase: &'static str,
+    target: Option<&semver::Version>,
+    os_error: Option<i32>,
+) -> String {
     let target = target.map(ToString::to_string);
     let os_error = os_error.map(|code| code.to_string());
-    let line = format!(
+    format!(
         "phase={phase} pid={} current={VERSION} target={} os_error={}\n",
         process::id(),
         target.as_deref().unwrap_or("-"),
         os_error.as_deref().unwrap_or("-"),
-    );
-    record(line, wait_for_write);
+    )
 }
 
 fn write_lock(directory: &Path) -> io::Result<File> {
