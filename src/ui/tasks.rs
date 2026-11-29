@@ -6,7 +6,7 @@ use super::{
     list::text_title,
     roles,
     theme::Palette,
-    widgets::{hairline, label, pressable, scroll, spaced_caps},
+    widgets::{hairline, label, pressable, spaced_caps},
 };
 use chrono::{Duration, Local, NaiveDate};
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, row, text};
@@ -3723,11 +3723,12 @@ fn panel(s: &State, k: &Kit, p: Palette, overlay: bool, layer: &mut Vec<El>) -> 
             .min_h(0.0)
             .fill(p.card)
             .child(panel_top(title, overlay, p))
-            .child(if overlay {
-                super::ask::page_scroll(s, body, "tasks-panel-scroll")
-            } else {
-                scroll(body, "tasks-panel-scroll")
-            })
+            .child(super::ask::detail_scroll(
+                s,
+                body,
+                "tasks-panel-scroll",
+                overlay,
+            ))
             .child(hairline(p))
             .child(foot),
     )

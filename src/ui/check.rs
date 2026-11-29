@@ -2578,7 +2578,8 @@ fn finding_panel(
             .child(hint_keys(&["J", "K"], "next", p))
             .child(hint_keys(&["Esc"], "close", p))
     };
-    panel_frame("check-panel", top, body, foot.child(hint), p)
+    let viewport = super::ask::detail_scroll(s, body, "check-panel-scroll", overlay);
+    panel_frame("check-panel", top, viewport, foot.child(hint), p)
 }
 
 fn hint_keys(keys: &[&str], what: &str, p: Palette) -> El {
@@ -2664,9 +2665,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         pane = pane.child(notice_bar(note, p));
     }
     let panel = open_row.map(|(r, i)| finding_panel(s, k, r, i, overlay, p, layer));
+    let ask_scroll = if overlay && panel.is_some() {
+        "check-panel-scroll"
+    } else {
+        "check-scroll"
+    };
     let list = list_column(s, k, p, narrow, list_w, layer);
     pane.child(list_and_panel(list, panel, panel_w, overlay, p))
-        .child(super::ask::overlay(s, k, p, "check-scroll", layer))
+        .child(super::ask::overlay(s, k, p, ask_scroll, layer))
 }
 
 // ---- the keyboard ----------------------------------------------------------------------------

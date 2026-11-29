@@ -1951,7 +1951,7 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
     panel_frame(
         "memory-panel",
         panel_top("Claim", "Memory", overlay, |s| s.close_record(), p),
-        body,
+        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
         foot,
         p,
     )
@@ -2184,7 +2184,7 @@ fn proposal_panel(s: &State, pp: &PendingProposal, overlay: bool, p: Palette) ->
     panel_frame(
         "memory-panel",
         panel_top("Proposal", "Memory", overlay, |s| s.close_record(), p),
-        body,
+        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
         foot,
         p,
     )
@@ -2261,7 +2261,7 @@ fn candidate_panel(
     panel_frame(
         "memory-panel",
         panel_top("Candidate", "Memory", overlay, |s| s.close_record(), p),
-        body,
+        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
         foot,
         p,
     )
@@ -2305,7 +2305,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let probe = split_geometry(s, narrow, true);
     let shown = panel(s, k, probe.2, p);
     let (list_w, panel_w, overlay) = split_geometry(s, narrow, shown.is_some());
-    let ask_scroll = (!overlay || shown.is_none()).then_some("memory-scroll");
+    let ask_scroll = if overlay && shown.is_some() {
+        "memory-panel-scroll"
+    } else {
+        "memory-scroll"
+    };
     let mut pane = col()
         .key("memory-pane")
         .grow(1.0)

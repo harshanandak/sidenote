@@ -421,7 +421,7 @@
 
   "src/ui/benchmark.rs": "3eea004745d87db3e40f407a7d320827a47772f1185355a0c6397be3df15e9ff",
 
-  "src/ui/check.rs": "b6506531046b71ad14478af7cd90d76c9af7711a49456666b1054b5fda194540",
+  "src/ui/check.rs": "7d111fc4a03d95469abbc08f5cd7253b2f0bafb4e203fedca5bb1fb07a1e7907",
 
   "src/ui/cloud_ask.rs": "0b3cd72ff4fabf3bfdf64e0017c44851bef8113df24feede14e991364312e0ae",
 
@@ -457,7 +457,7 @@
 
   "src/ui/meeting_delete.rs": "9e9e365f2db448e011f7e2aa04ac725f65f2e100dd1cf75cbae5f00f601a6ed9",
 
-  "src/ui/memory.rs": "fe0b126a400bb3403c71a5756333136d52f13ca9b403844ae94f6057beb0ec0d",
+  "src/ui/memory.rs": "3dd3a1b707994788e479a0d344929ca76bc6e69ff6e03913b9486eafa53d805e",
 
   "src/ui/memory/settled.rs": "de41d04607b3d7e97544ffffea73837ce69afa18f2fd8d2170e7561b1f859728",
 
