@@ -311,26 +311,19 @@ impl Recognizer for ReceiptRecovery {
 
 #[test]
 fn shutdown_terminates_child_even_when_controller_is_delayed() {
-    let (release, gate) = mpsc::channel();
-    super::CONTROLLER_GATE.with(|slot| *slot.borrow_mut() = Some(gate));
+    let cleanup = CleanupSync::pause_controller();
     let mut worker = start("hang");
     worker.timeout = Duration::from_millis(50);
-    let started = Instant::now();
     let error = worker
         .recognize(&ranges(Path::new("unused.wav")).remove(1))
         .unwrap_err();
     assert_eq!(error.downcast_ref::<Failure>(), Some(&Failure::Timeout));
     assert_eq!(worker.cleaned, Some(Err(WorkerFailure::CleanupTimeout)));
-    assert!(
-        worker.child.try_wait().unwrap().is_some(),
-        "queued controller left the child live"
-    );
-    assert!(started.elapsed() < Duration::from_secs(1));
-    release.send(()).unwrap();
-    assert_eq!(
-        worker.cleanup.recv_timeout(Duration::from_secs(1)).unwrap(),
-        Ok(())
-    );
+    // Wait for Windows to signal process exit while the controller is still gated.
+    let hang_guard = Instant::now() + FIXTURE_HANG_GUARD;
+    wait_for_fixture_exit(&worker, hang_guard);
+    cleanup.wait_until_reported(&worker, hang_guard);
+    assert_eq!(worker.cleanup.try_recv().unwrap(), Ok(()));
 }
 impl NativeLoader for Loader {
     fn load(&mut self, _: NativeLanguage, _: &Range) -> Result<Box<dyn Recognizer>> {
