@@ -14,17 +14,30 @@ pub struct RegistryValue {
     pub data: Vec<u8>,
 }
 
-fn disabled_value() -> RegistryValue {
+pub(crate) fn disabled_value() -> RegistryValue {
     RegistryValue {
         kind: 4, // REG_DWORD
         data: 1u32.to_le_bytes().to_vec(),
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Ownership {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
     previous: Option<RegistryValue>,
     applied: bool,
+}
+
+#[cfg(test)]
+impl Ownership {
+    pub(crate) fn previous(&self) -> Option<&RegistryValue> {
+        self.previous.as_ref()
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        !self.applied
+    }
 }
 
 #[derive(Debug)]

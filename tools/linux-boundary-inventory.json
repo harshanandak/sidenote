@@ -91,6 +91,10 @@
 
   "src/core/growing_wav.rs": "64dbfe86d85f51b60b7ec8718377da5495f495ed9fa603ce9c40aa02932dc7a2",
 
+  "src/core/hex_pin.rs": "c94be20b194775613dfec5a9eef707f20628f74f6803c3abdc0fac530338a8d0",
+
+  "src/core/hex_pin/tests.rs": "7f89088c86ffa8f6dc60d65a283114f920fdf83290879188ed77fd2389f749de",
+
   "src/core/lid/anuvani.rs": "6cf8e5473868131101b169ae4e08c730343a09418c08fc08b40fb28aa73a2ef1",
 
   "src/core/lid/cli.rs": "ed5484304331faa270a49d732992ef4d09cd3e45dba5e273b231d725f5dbb661",
