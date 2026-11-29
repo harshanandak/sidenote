@@ -670,8 +670,8 @@ fn expected_member(path: &Path, member: &Member) -> io::Result<bool> {
 }
 
 impl Storage {
-    fn lock(&self) -> io::Result<fs::File> {
-        store_io::lock(&self.state.join("local/deleted-meetings.lock"))
+    fn lock(&self) -> io::Result<MeetingClaim> {
+        MeetingClaim::lock(&self.state.join("local/deleted-meetings.lock"))
     }
 
     fn journal_bytes(receipt: &Receipt) -> io::Result<Vec<u8>> {
@@ -712,7 +712,7 @@ impl Storage {
         eligibility: impl FnOnce(&BTreeSet<String>) -> io::Result<Eligibility>,
         mut moved: impl FnMut(MoveEvent) -> io::Result<()>,
     ) -> Result<String, DeleteError> {
-        let _lock = self.lock()?;
+        let _transaction = self.lock()?;
         let initial = self.selection(id)?;
         let _claims = match self.claims(&initial.ids) {
             Err(e) if busy(&e) => return Err(DeleteError::Refused(Eligibility::Processing)),
@@ -884,7 +884,7 @@ impl Storage {
     }
 
     pub fn recover(&self, id: &str) -> io::Result<Phase> {
-        let _lock = self.lock()?;
+        let _transaction = self.lock()?;
         let mut receipt = self.receipt(id)?;
         let _claims = self.claims(&receipt.ids)?;
         if matches!(
@@ -904,7 +904,7 @@ impl Storage {
         id: &str,
         mut checkpoint: impl FnMut(MoveEvent) -> io::Result<()>,
     ) -> io::Result<()> {
-        let _lock = self.lock()?;
+        let _transaction = self.lock()?;
         let mut receipt = self.receipt(id)?;
         let _claims = self.claims(&receipt.ids)?;
         match receipt.phase {
@@ -967,7 +967,7 @@ impl Storage {
         mut checkpoint: impl FnMut(MoveEvent) -> io::Result<()>,
     ) -> io::Result<bool> {
         const RETENTION_MS: i64 = 30 * 24 * 60 * 60 * 1000;
-        let _lock = self.lock()?;
+        let _transaction = self.lock()?;
         let mut receipt = self.receipt(id)?;
         if !matches!(receipt.phase, Phase::Deleted | Phase::Purging)
             || chrono::DateTime::from_timestamp_millis(now_ms).is_none()
@@ -1018,11 +1018,24 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn processing_lock_releases_with_an_inherited_descriptor() {
-        use super::{MeetingClaim, lock_busy};
+        use super::{MeetingClaim, Storage, fs, lock_busy};
 
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("processing.lock");
         let held = MeetingClaim::lock(&path).unwrap();
+        let inherited = held._file.try_clone().unwrap();
+        assert!(lock_busy(&path).unwrap());
+        drop(held);
+        assert!(!lock_busy(&path).unwrap());
+        drop(inherited);
+
+        let state = root.path().join("state");
+        let meetings = root.path().join("meetings");
+        fs::create_dir(&state).unwrap();
+        fs::create_dir(&meetings).unwrap();
+        let storage = Storage::new(&meetings, &state).unwrap();
+        let path = storage.state.join("local/deleted-meetings.lock");
+        let held = storage.lock().unwrap();
         let inherited = held._file.try_clone().unwrap();
         assert!(lock_busy(&path).unwrap());
         drop(held);
