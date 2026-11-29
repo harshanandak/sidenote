@@ -65,17 +65,11 @@ pub(crate) fn verify_for_reconcile(root: &Path, install: &Installation) -> bool 
     let Ok(mut detector) = DETECTOR.lock() else {
         return false;
     };
-    detector.verified = None;
+    let cache = &mut detector.verified;
+    *cache = None;
     let pin = hex_dependency::select_asset(hex_dependency::PACKAGED, std::env::consts::ARCH);
-    let checked = pin.and_then(|pin| {
-        verify_installed(
-            install,
-            &pin,
-            &mut detector.verified,
-            || detect_raw(root),
-            || Ok(()),
-        )
-    });
+    let checked =
+        pin.and_then(|pin| verify_installed(install, &pin, cache, || detect_raw(root), || Ok(())));
     detector.rejected = checked.is_err();
     !detector.rejected
 }
@@ -593,11 +587,19 @@ mod tests {
         let detected = detector.detect_in(&journal, None, raw);
         assert_eq!(detected, Installation::Missing);
         assert!(State::default().begin(&detected));
-        fs::create_dir_all(root.join("versions")).unwrap();
+        let versions = root.join("versions");
+        fs::create_dir_all(&versions).unwrap();
         assert_eq!(
             detector.detect_in(&journal, None, raw),
             Installation::Incomplete
         );
+        fs::remove_dir(versions).unwrap();
+        let phase = reconcile_fixture(&journal, raw()).unwrap();
+        let refused = Detector::default().detect_in(&journal, None, raw);
+        assert_eq!(refused, Installation::Incomplete);
+        assert!(!State::default().begin(&refused));
+        assert_eq!(phase, Phase::Failed(Failed::RejectedInstall));
+
         let (pin, _) = verified_fixture(&root);
         assert!(!State::default().begin(&detector.detect_in(&journal, Some(&pin), raw)));
         let phase = reconcile_fixture(&journal, raw()).unwrap();

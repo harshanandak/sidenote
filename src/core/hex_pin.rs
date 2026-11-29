@@ -199,6 +199,11 @@ impl Session {
     }
 
     #[cfg(windows)]
+    pub(crate) fn phase(&self) -> Phase {
+        self.journal.borrow().phase
+    }
+
+    #[cfg(windows)]
     pub(crate) fn set_phase(&self, phase: Phase) -> io::Result<()> {
         if self.journal.borrow().phase == phase {
             return Ok(());

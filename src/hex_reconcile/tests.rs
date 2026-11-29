@@ -54,7 +54,11 @@ fn idle() -> EngineState {
 
 #[test]
 fn enrollment_waits_for_exit_and_launch() {
-    for case in ["normal", "launch", "save"] {
+    for (case, expected, launch_phase) in [
+        ("normal", Ok(AWAIT_LAUNCH), Phase::Ready),
+        ("launch", Ok(AWAIT_EXIT), AWAIT_EXIT),
+        ("save", Err(INVALID), AWAIT_EXIT),
+    ] {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let mut fake = Fake {
@@ -70,24 +74,10 @@ fn enrollment_waits_for_exit_and_launch() {
         } else {
             reconcile_in(root, &mut fake)
         };
-        assert_eq!(
-            result,
-            match case {
-                "launch" => Ok(AWAIT_EXIT),
-                "save" => Err(INVALID),
-                _ => Ok(AWAIT_LAUNCH),
-            }
-        );
+        assert_eq!(result, expected);
         assert_eq!(fake.registry.writes, 1);
         fake.status = Some(idle());
-        assert_eq!(
-            reconcile_in(root, &mut fake),
-            Ok(if case == "normal" {
-                Phase::Ready
-            } else {
-                AWAIT_EXIT
-            })
-        );
+        assert_eq!(reconcile_in(root, &mut fake), Ok(launch_phase));
         fake.status = None;
         assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_LAUNCH));
         fake.status = Some(idle());

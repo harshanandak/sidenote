@@ -38,7 +38,9 @@ fn reconcile_in(root: &Path, backend: &mut impl Backend) -> Result<Phase> {
 fn qualify(session: &Session, backend: &mut impl Backend) -> Result<Phase> {
     let install = backend.detect();
     let version = match &install {
-        Installation::Missing => return Ok(Phase::Pending(Pending::Missing)),
+        Installation::Missing if session.phase() != REJECTED => {
+            return Ok(Phase::Pending(Pending::Missing));
+        }
         Installation::Installed { version, .. } if backend.verify(&install) => version,
         _ => return Ok(REJECTED),
     };
