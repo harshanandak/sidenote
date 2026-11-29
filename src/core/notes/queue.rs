@@ -87,7 +87,25 @@ fn job_eligible(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
     if let Some(m) = core::meeting_parts::read(root, id)? {
-        let revision = core::recording_source::revision::input(&meetings.join(id))?;
+        let folder = meetings.join(id);
+        let revision = match core::recording_source::revision::input(&folder) {
+            Ok(revision) => revision,
+            // A missing per-meeting child defers this job; a missing or unsafe
+            // shared parent stays an error for the whole drain.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let parent_ok = folder.parent().is_some_and(|parent| {
+                    fs::symlink_metadata(parent)
+                        .is_ok_and(|meta| meta.is_dir() && !crate::platform::linked(&meta))
+                });
+                let child_missing = fs::symlink_metadata(&folder)
+                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+                if parent_ok && child_missing {
+                    return Ok(false);
+                }
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
         if m.requested_parts == 0
             || job.request.is_none()
             || job.input_revision.as_ref() != Some(&revision)
