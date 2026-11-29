@@ -1036,8 +1036,6 @@ const ATTACH_BUTTON: f32 = 30.0;
 const OPEN_ACTION: f32 = 38.0;
 const SHORT_PILL_WIDTH: f32 = 210.0;
 
-const LABEL_ROW: f32 = 22.0;
-
 fn scope_text(s: &State) -> &'static str {
     if s.companies.open {
         "This company"
@@ -1137,9 +1135,14 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
     });
     let label = open && !compact;
     let quick_row = if compact { 34.0 } else { 48.0 };
+    let (left, right, bottom) = if label {
+        (16.0, 18.0, 0.0)
+    } else {
+        (6.0, 6.0, if shown { 8.0 } else { 0.0 })
+    };
     row().key("ask-chip-row").w_full()
-        .h(if shown { quick_row } else if label { LABEL_ROW } else { 0.0 })
-        .px(6.0).pb(if shown { 8.0 } else if label { 6.0 } else { 0.0 })
+        .h(if shown || label { quick_row } else { 0.0 })
+        .pl(left).pr(right).pb(bottom)
         .items_center().gap(if shown { 6.0 } else { 0.0 })
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips).child(more).child(rune::el().grow(1.0))
@@ -1401,7 +1404,7 @@ fn overlay_at(
     let card_pad = if compact {
         (10.0, 10.0, 10.0)
     } else {
-        (10.0, 8.0, 8.0)
+        (0.0, 0.0, 3.0)
     };
     let paused_live = s.on_live()
         && s.live
@@ -1618,6 +1621,7 @@ fn overlay_at(
             color: p.faint.alpha(if error { 0.0 } else { 0.16 }),
             ..Shadow::default()
         });
+        let field = field.mx(if compact { 0.0 } else { 3.0 });
         (card, field.radius(field_radius).fill(p.bg))
     } else {
         (pill, field)

@@ -2970,7 +2970,7 @@ fn focused_card_geometry(rt: &Runtime<State>) -> (f32, f32, f32) {
     if rt.state.app_w.get() - super::nav::width(&rt.state) < 600.0 {
         (98.0, 22.0, 10.0)
     } else {
-        (130.0, 34.0, 8.0)
+        (115.0, 34.0, 3.0)
     }
 }
 
@@ -3311,8 +3311,8 @@ fn ask_card_typing_keeps_the_scope_label_on_top_with_no_hint() {
         settle_ask_bar(&mut rt);
         let card = element(&rt, "ask-pill");
         if wide {
-            assert_eq!(card.rect[3], 104.0);
-            assert_eq!(rect_of(&rt, "ask-top-slot")[3], 22.0);
+            assert_eq!(card.rect[3], 115.0);
+            assert_eq!(rect_of(&rt, "ask-top-slot")[3], 48.0);
             let scope = element(&rt, "ask-scope");
             let field = rect_of(&rt, "ask-field");
             assert_eq!(rt.state.question.text, "A draft");
@@ -3344,7 +3344,7 @@ fn check_ask_scope_label(rt: &mut Runtime<State>, wide: bool, want: &str) {
     let card = element(rt, "ask-pill");
     let field = rect_of(rt, "ask-field");
     if wide {
-        assert_eq!(card.rect[3], 130.0, "{want}");
+        assert_eq!(card.rect[3], 115.0, "{want}");
         let scope = element(rt, "ask-scope");
         assert_eq!(scope.text.as_deref(), Some(want), "scope text");
         assert!(inside(scope.rect, card.rect), "scope inside card");
