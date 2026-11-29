@@ -395,7 +395,7 @@
 
   "src/sync_owner/mcp.rs": "0f59d5b4431ac3b617b0621351e09005116e2d09492693abc47da3fbf614e724",
 
-  "src/ui/ai_notes.rs": "9f3632fe0d454bf76b5da2ff045c2a46853015e6d5b9f27d8910cf2e17a6a73a",
+  "src/ui/ai_notes.rs": "ef785562055a84003f643a4eeca1eae40b2ddd176627ae39771bb3688eea7ca0",
 
   "src/ui/annotations.rs": "9cbbbde31c6e6bf8ef4b4a3c6a7121445dce6f1a8ad22c2e34fdf14d1640013d",
 
@@ -421,11 +421,11 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "d1477164f77c02d4e15597f2e566eee6c22115d4f746026ba6aeca93cb4cfb4c",
+  "src/ui/hex.rs": "b7d54b4ac9a1ed13f4b5d310adc93a013802bea5b03b7d583d97fad93f6d9e30",
 
   "src/ui/hex/connection/stop.rs": "ee94fbf27c29fa984c584048e2a9423c43822a1954beb7a8d93d0a57c79172b4",
 
-  "src/ui/hex/connection/stop_tests.rs": "e3537fc8e67f5380c7f7828e52e7a3f5b2c7aeb264115b2101cfcb3348d9e37f",
+  "src/ui/hex/connection/stop_tests.rs": "c83ce3061541c5bcfb7e5721d0f7c292e452c49b29c8443e5f23b49cc0a32b30",
 
   "src/ui/hex/connection/stop_tests/api.rs": "56c03a0daed427bdce7b8b408556a1d1da66311ba3e351b5777eb7a70275afcd",
 

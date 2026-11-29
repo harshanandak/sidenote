@@ -611,15 +611,15 @@ impl State {
         if !self.pending_notes_submissions.contains_key(id) {
             return false;
         }
-        self.hex.notes_error = Some((id.into(), SUMMARY_STARTING));
+        self.hex.summary_refusal = Some((id.into(), SUMMARY_STARTING));
         true
     }
 
     pub fn use_codex_for_summary(&mut self, id: String) {
-        if self.refuse_while_generate_pending(&id)
-            || self.ai_notes.pending.is_some()
-            || self.ai_notes.scene
-        {
+        if self.refuse_while_generate_pending(&id) {
+            return;
+        }
+        if self.ai_notes.pending.is_some() || self.ai_notes.scene {
             return;
         }
         if let Some(settings) = self.ai_notes.prepare_codex_recovery(id) {

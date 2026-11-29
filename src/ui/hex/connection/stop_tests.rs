@@ -1265,12 +1265,10 @@ fn pending_generate_refuses_summary_writes_until_its_reply() {
     let generation = state.ai_notes.generation;
     let palette = crate::ui::theme::palette(false);
     let assert_refused = |state: &State| {
-        let error = state
-            .hex
-            .notes_error
-            .as_ref()
-            .map(|(id, msg)| (id.as_str(), *msg));
-        assert_eq!(error, Some((id, SUMMARY_STARTING)));
+        assert_eq!(
+            state.hex.summary_refusal,
+            Some((id.into(), SUMMARY_STARTING))
+        );
         assert!(error_bar(state, palette).is_some());
         assert_eq!(state.ai_notes.generation, generation);
         assert!(state.ai_notes.pending.is_none());
@@ -1280,18 +1278,18 @@ fn pending_generate_refuses_summary_writes_until_its_reply() {
     };
 
     for mode in [Request::MakeNotes, Request::TryAgain, retry] {
-        state.hex.notes_error = None;
+        state.hex.summary_refusal = None;
         state.request_notes(id.into(), mode);
         assert_refused(&state);
     }
-    state.hex.notes_error = None;
+    state.hex.summary_refusal = None;
     state.use_codex_for_summary(id.into());
     assert_refused(&state);
 
     fs::write(&config, off).unwrap();
     submit();
     fs::write(&config, SUMMARY_APP_CONFIG).unwrap();
-    state.hex.notes_error = None;
+    state.hex.summary_refusal = None;
     state.request_notes(id.into(), Request::MakeNotes);
     assert_refused(&state);
 
@@ -1354,6 +1352,40 @@ fn pending_generate_allows_other_meetings_and_task_only_requests() {
         assert!(state.pending_notes_submissions.contains_key(alpha));
         assert!(state.hex.notes_error.is_none());
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn refused_summary_preserves_another_meetings_error() {
+    use sidenote::core::{self, notes::Request};
+    if isolated_api_test("refused_summary_preserves_another_meetings_error") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    let (alpha, beta) = ("100-1", "200-2");
+    let submit_alpha = capture_summary(&mut state, alpha);
+    capture_summary(&mut state, beta)();
+    state.apply_event(receive_summary_failure(&state, beta));
+    let failure = "Notes could not start. Check the notes engine and try Generate notes again.";
+    let expected = Some((beta.into(), failure));
+    assert_eq!(state.hex.notes_error, expected);
+
+    state.select(alpha, &mut Tx::default());
+    state.request_notes(alpha.into(), Request::FirstPart);
+    assert!(state.hex.summary_refusal.is_some());
+    assert_eq!(state.hex.notes_error, expected);
+    std::fs::write(core::state_dir().join("config.json"), SUMMARY_APP_CONFIG).unwrap();
+    submit_alpha();
+    let reply = state.events_rx.try_recv().expect("Alpha Generate reply");
+    assert!(
+        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(()), .. }) if id == alpha)
+    );
+    state.apply_event(reply);
+    assert!(state.hex.summary_refusal.is_none());
+    assert_eq!(state.hex.notes_error, expected);
+    state.select(beta, &mut Tx::default());
+    assert_eq!(state.hex.notes_error, expected);
+    assert!(error_bar(&state, crate::ui::theme::palette(false)).is_some());
 }
 
 #[cfg(windows)]

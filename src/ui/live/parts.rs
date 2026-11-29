@@ -221,9 +221,9 @@ impl State {
         }
         let requested_parts = *requested_parts;
         self.pending_notes_submissions.remove(id);
-        self.hex.notes_error.take_if(|(meeting, message)| {
-            meeting == id && *message == crate::ui::ai_notes::SUMMARY_STARTING
-        });
+        self.hex
+            .summary_refusal
+            .take_if(|(meeting, _)| meeting == id);
         if failed {
             self.parts_notes_failed(
                 id,
