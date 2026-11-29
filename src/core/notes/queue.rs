@@ -88,24 +88,23 @@ fn job_eligible(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result
     let meetings = source.as_path();
     if let Some(m) = core::meeting_parts::read(root, id)? {
         let folder = meetings.join(id);
-        let revision = match core::recording_source::revision::input(&folder) {
-            Ok(revision) => revision,
-            // A missing per-meeting child defers this job; a missing or unsafe
-            // shared parent stays an error for the whole drain.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let parent_ok = folder.parent().is_some_and(|parent| {
-                    fs::symlink_metadata(parent)
-                        .is_ok_and(|meta| meta.is_dir() && !crate::platform::linked(&meta))
-                });
-                let child_missing = fs::symlink_metadata(&folder)
-                    .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
-                if parent_ok && child_missing {
-                    return Ok(false);
-                }
-                return Err(error);
-            }
+        // Validate the shared prepared-input parent before classifying the
+        // per-meeting child, so a shared-parent failure can never become a
+        // deferral for one meeting.
+        let parent = folder.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        match fs::symlink_metadata(parent) {
+            Ok(meta) if meta.is_dir() && !crate::platform::linked(&meta) => {}
+            Ok(_) => return Err(io::ErrorKind::InvalidInput.into()),
             Err(error) => return Err(error),
-        };
+        }
+        // A missing per-meeting child defers this job; any other child error
+        // propagates for the whole drain.
+        match fs::symlink_metadata(&folder) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        }
+        let revision = core::recording_source::revision::input(&folder)?;
         if m.requested_parts == 0
             || job.request.is_none()
             || job.input_revision.as_ref() != Some(&revision)
