@@ -1046,7 +1046,6 @@ const PILL_HEIGHT: f32 = 48.0;
 const ATTACH_BUTTON: f32 = 30.0;
 const OPEN_ACTION: f32 = 38.0;
 const SHORT_PILL_WIDTH: f32 = 210.0;
-const SHORT_PILL_SCROLL: f32 = 12.0;
 
 const CARD_RADIUS: f32 = 18.0;
 const FIELD_RADIUS: f32 = 14.0;
@@ -1078,7 +1077,12 @@ pub(super) fn track_page_scroll(s: &State, viewport: El, key: &'static str) -> E
     let observed = s.ask_scroll.observed.clone();
     let waker = s.waker.clone();
     viewport.chain_scroll_offset(move |at| {
-        let short = (at.offset[1] >= SHORT_PILL_SCROLL).then_some(key);
+        let threshold = if observed.get() == Some(key) {
+            6.0
+        } else {
+            12.0
+        };
+        let short = (at.offset[1] >= threshold).then_some(key);
         if observed.replace(short) != short
             && let Some(wake) = &waker
         {
@@ -1475,8 +1479,9 @@ fn overlay_at(
             16.0,
         )
     } else {
-        (dock, 8.0)
+        (dock, if s.companies.open { 0.0 } else { 8.0 })
     };
+    let bottom_inset = if short { 14.0 } else { bottom_inset };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {
         let field = field.children(lead);
@@ -1640,7 +1645,7 @@ fn fade_anchor(s: &State, p: Palette) -> El {
 fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
     let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
     let fade = || (!no_agent && fade_eligible(s)).then(|| fade_anchor(s, p));
-    if s.on_live() {
+    let overlay = if s.on_live() {
         let space = super::live::limits(s).space;
         col()
             .key("ask-overlay")
@@ -1649,11 +1654,10 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .min_h(0.0)
             .shrink()
             .items_center()
-            .pb(8.0)
             .child(
                 stack
                     .key("live-ask-scroll")
-                    .max_h((space - 8.0).max(0.0))
+                    .max_h((space - bottom_inset).max(0.0))
                     .min_h(0.0)
                     .shrink()
                     .scroll(rune::ScrollSpec {
@@ -1667,7 +1671,6 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .min_h(0.0)
             .shrink()
             .items_center()
-            .pb(bottom_inset)
             .children(fade())
             .child(stack.min_h(0.0).shrink())
     } else if s.companies.open {
@@ -1677,9 +1680,9 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .key("ask-overlay")
             .pin(Some(0.0), None, Some(0.0), Some(0.0))
             .items_center()
-            .pb(8.0)
             .child(stack)
-    }
+    };
+    overlay.pb(bottom_inset)
 }
 
 #[cfg(test)]
@@ -1716,7 +1719,7 @@ mod meeting_agent_tests {
             state,
             |s: &State, _| {
                 let p = super::super::theme::palette(true);
-                overlay(s, &super::super::theme::kit(&p), p, true, &mut Vec::new())
+                overlay(s, &super::super::theme::kit(&p), p, None, &mut Vec::new())
             },
             (360.0, 900.0),
             rune::Env::default(),

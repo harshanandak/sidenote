@@ -28,12 +28,20 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &str) {
     assert!(full > SHORT_PILL_WIDTH);
     let [x, y, w, h] = element(rt, viewport).rect;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
-    rt.wheel(x, y, -2.0);
-    settle(rt);
-    assert_eq!(width(rt), full, "{viewport}: small scroll");
-    rt.wheel(x, y, -200.0);
-    settle(rt);
-    assert_eq!(width(rt), SHORT_PILL_WIDTH, "{viewport}");
+    for (dy, wanted) in [
+        (-11.0, full),
+        (-4.0, SHORT_PILL_WIDTH),
+        (4.0, SHORT_PILL_WIDTH),
+        (11.0, full),
+        (-200.0, SHORT_PILL_WIDTH),
+    ] {
+        rt.wheel(x, y, dy);
+        settle(rt);
+        assert_eq!(width(rt), wanted, "{viewport}: scroll {dy}");
+    }
+    let [_, top, _, height] = element(rt, "ask-overlay").rect;
+    let [_, pill_top, _, pill_height] = element(rt, "ask-pill").rect;
+    assert_eq!(top + height - pill_top - pill_height, 14.0);
     assert!(rt.find("ask-attach").is_none());
     assert!(element(rt, "ask-input").visible[2] >= 100.0);
 
@@ -59,7 +67,7 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &str) {
     rt.update(|s, _| s.question = rune::TextEdit::new(""));
     settle(rt);
     assert_eq!(width(rt), SHORT_PILL_WIDTH);
-    rt.wheel(x, y, 202.0);
+    rt.wheel(x, y, 200.0);
     settle(rt);
     assert_eq!(width(rt), full);
     assert!(rt.find("ask-attach").is_none());

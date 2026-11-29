@@ -1572,15 +1572,9 @@ fn list_column(
             );
         }
     }
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(super::ask::page_scroll(
-            s,
-            col().w_full().items_center().child(doc),
-            "memory-scroll",
-        ))
+    let viewport =
+        super::ask::page_scroll(s, col().w_full().items_center().child(doc), "memory-scroll");
+    col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
 fn legacy_text(s: &State, k: &Kit, p: Palette) -> El {

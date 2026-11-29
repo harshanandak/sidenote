@@ -3900,15 +3900,9 @@ fn list_column(
     if !narrow && t.panel.is_none() {
         doc = doc.child(key_hints(board_mode, p));
     }
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(super::ask::page_scroll(
-            s,
-            col().w_full().items_center().child(doc),
-            "tasks-scroll",
-        ))
+    let viewport =
+        super::ask::page_scroll(s, col().w_full().items_center().child(doc), "tasks-scroll");
+    col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
 fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) -> El {
