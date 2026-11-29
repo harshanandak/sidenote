@@ -304,6 +304,7 @@ jobs:
             core::notes::tests::translation::producer:: core::relay_preview:: core::speech_host:: \
             listener::pipeline_tests:: listener::notes_environment::tests:: \
             service::tests::exclusively_locked_device_file_falls_back_once \
+            core::meeting_parts::tests::pending_creation_ \
             core::summary_edits::tests:: \
             core::notes::tests::edited_summary:: \
             core::note_edit_tool::tests:: \
