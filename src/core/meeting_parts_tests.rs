@@ -153,6 +153,72 @@ fn failed_first_start_drops_the_pending_record_but_keeps_a_meeting_with_parts() 
 }
 
 #[test]
+fn pending_creation_view_failure_leaves_no_adoptable_record() {
+    // Obstruction pattern follows
+    // meeting_job::checkpoint::tests::failed_start_write_reaches_the_writer_without_calling_the_adapter:
+    // a directory at the exact file path makes store_io::write fail.
+    let root = tempfile::tempdir().unwrap();
+    let hex = root.path().join("hex");
+    part(&hex, "200-2", 5000, "complete");
+    Meeting::begin(root.path(), "200-2", 200).unwrap();
+    let started = 100;
+    let id = format!("{started}-{}", std::process::id());
+    let view = inputs(root.path()).join(&id).join("manifest.json");
+    std::fs::create_dir_all(&view).unwrap();
+    Meeting::pending(root.path(), started).unwrap_err();
+    assert!(read(root.path(), &id).unwrap().is_none());
+    let ids: Vec<String> = list(root.path())
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect();
+    assert!(!ids.contains(&id));
+    assert!(ids.contains(&"200-2".to_string()));
+    part(&hex, "105-1", 5000, "complete");
+    assert!(owner(root.path(), "105-1").unwrap().is_none());
+    assert!(!held_in(root.path(), &hex, "105-1").unwrap());
+    for m in list(root.path()).unwrap() {
+        let restored = m.restore(root.path(), &hex).unwrap();
+        assert!(restored.parts.iter().all(|p| p.id != "105-1"));
+    }
+    assert!(read(root.path(), "200-2").unwrap().is_some());
+}
+
+#[test]
+fn pending_creation_duplicate_id_does_not_overwrite_existing_record() {
+    let root = tempfile::tempdir().unwrap();
+    let first = Meeting::pending(root.path(), 100).unwrap();
+    let error = Meeting::pending(root.path(), 100).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    let saved = read(root.path(), &first.id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, Some(100));
+    assert!(saved.parts.is_empty());
+    Meeting::begin(root.path(), "200-2", 200).unwrap();
+    assert!(read(root.path(), "200-2").unwrap().is_some());
+    assert!(read(root.path(), &first.id).unwrap().is_some());
+}
+
+#[test]
+fn pending_creation_orphan_view_has_no_pending_authority() {
+    let root = tempfile::tempdir().unwrap();
+    let started = 100;
+    let id = format!("{started}-{}", std::process::id());
+    let folder = inputs(root.path()).join(&id);
+    store_io::write(
+        &folder.join("manifest.json"),
+        &serde_json::json!({"schema_version":1,"status":"complete","created_at_ms":started,"duration_ms":0}),
+    )
+    .unwrap();
+    assert!(read(root.path(), &id).unwrap().is_none());
+    let m = Meeting::pending(root.path(), started).unwrap();
+    assert_eq!(m.id, id);
+    assert_eq!(
+        read(root.path(), &id).unwrap().unwrap().pending_start_ms,
+        Some(started)
+    );
+}
+
+#[test]
 fn empty_restore_cleanup_rereads_and_retains_the_record_lock() {
     let root = tempfile::tempdir().unwrap();
     let mut empty = Meeting::pending(root.path(), 100).unwrap();
