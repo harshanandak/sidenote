@@ -356,7 +356,7 @@ pub(super) fn spawn_job(
     let (sender, receiver) = std::sync::mpsc::channel();
     spawn_cancellable(cancel, move || {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _update_activity = crate::updates::activity()
+            let _update_activity = crate::updates::activity(crate::updates::ActivityKind::Ask)
                 .map_err(|_| "An update is being installed. Try again after restart.".to_owned())?;
             job(&|event| {
                 if !matches!(event, AskProgress::Finished | AskProgress::Failed { .. }) {
