@@ -28,6 +28,7 @@ pub struct Palette {
     pub link: Option<Color>,
     pub ok: Color,
     pub okbg: Color,
+    pub task_status: Color,
     pub warn: Color,
     pub warnbg: Color,
     pub open: Color,
@@ -95,6 +96,7 @@ struct MeaningTokens {
     accent_pressed_overlay: Color,
     positive: Color,
     positive_fill: Color,
+    task_status: Color,
     switch_track: Color,
     switch_knob: Color,
     warning_fill: Color,
@@ -206,6 +208,7 @@ mod classic {
             accent_pressed_overlay: pick(BLACK_29, WHITE_24),
             positive,
             positive_fill: pick(GREEN_50, GREEN_900),
+            task_status: pick("#005b65", "#83d2d8"),
             switch_track: positive,
             switch_knob: pick(GREY_0, GREEN_950),
             warning_fill: pick(AMBER_50, AMBER_950),
@@ -431,6 +434,7 @@ fn component_palette(tokens: &MeaningTokens) -> Palette {
         link: page.link,
         ok: tokens.positive,
         okbg: tokens.positive_fill,
+        task_status: tokens.task_status,
         warn: page.warning,
         warnbg: tokens.warning_fill,
         open: page.open_status,
@@ -890,6 +894,25 @@ mod type_and_contrast_tests {
             a.luminance().min(b.luminance()),
         );
         (hi + 0.05) / (lo + 0.05)
+    }
+
+    #[test]
+    fn task_status_ink_has_contrast_and_is_distinct_from_preset_accents() {
+        let lab = |c: Color| rune_motion::linear_to_oklab(c.r, c.g, c.b);
+        for (preset, constructor) in PRESETS {
+            for dark in [false, true] {
+                let p = component_palette(&constructor(dark));
+                let [_, a, b] = lab(p.task_status);
+                let [_, accent_a, accent_b] = lab(p.accent);
+                assert!(
+                    (a - accent_a).hypot(b - accent_b) >= 0.10,
+                    "{preset}, dark={dark}"
+                );
+                for fill in [p.bg, p.card, p.raised, p.chip, p.sel] {
+                    assert!(ratio(p.task_status, fill) >= 4.5, "{preset}, dark={dark}");
+                }
+            }
+        }
     }
 
     /// `top` painted over `base`.

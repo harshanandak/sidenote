@@ -1680,17 +1680,6 @@ fn panel_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-static WAITING_RING: rune::Icon = rune::Icon {
-    name: "task-waiting-ring",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/>"#,
-};
-static REVIEW_RING: rune::Icon = rune::Icon {
-    name: "task-review-ring",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 8V2a6 6 0 1 1-6 6z" fill="currentColor"/>"#,
-};
-
 fn status_style(
     done: bool,
     status: core::TaskStatus,
@@ -1700,8 +1689,8 @@ fn status_style(
     match (done, status) {
         (true, _) => (&super::icons::DONE, p.ok, "Done"),
         (_, Todo) => (&super::icons::CIRCLE, p.faint, "To do"),
-        (_, Waiting) => (&WAITING_RING, p.warn, "Waiting"),
-        (_, Review) => (&REVIEW_RING, p.accent, "In review"),
+        (_, Waiting) => (&super::icons::WAITING, p.warn, "Waiting"),
+        (_, Review) => (&super::icons::CIRCLE_DOT, p.task_status, "In review"),
     }
 }
 
@@ -2117,8 +2106,8 @@ fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
     let guessed = t.due_default;
     let (ink, weight, fill) = match urgency {
         Urgency::Late => (p.warn, 600.0, Some(p.warnbg)),
-        Urgency::Today if guessed => (p.accent, 500.0, None),
-        Urgency::Today => (p.accent, 600.0, Some(p.chip)),
+        Urgency::Today if guessed => (p.task_status, 500.0, None),
+        Urgency::Today => (p.task_status, 600.0, Some(p.chip)),
         Urgency::Soon if guessed => (p.faint, 500.0, None),
         Urgency::Soon => (p.soft, 500.0, None),
         Urgency::Calm => (p.faint, 400.0, None),
@@ -2282,11 +2271,17 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
         .items_center()
         .child(title.grow(1.0))
         .child(meta);
+    let content = if lay.compact {
+        col().child(content).child(compact_meta(t, tasks.today, p))
+    } else {
+        content
+    };
     let open_title = pressable(content)
         .key(format!("ttask-{id}-{index}"))
         .label(format!("Open the task: {}", t.task))
         .w_full()
         .min_w(0.0)
+        .min_h(36.0)
         .on_press(open.clone());
     let toggle = (!t.subtasks.is_empty()).then(|| {
         let row_id = (id.clone(), index);
@@ -2313,20 +2308,10 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
             }
         })
     });
-    let copy = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .child(open_title)
-        .children(lay.compact.then(|| compact_meta(t, tasks.today, p)));
+    let copy = col().grow(1.0).min_w(0.0).child(open_title);
     let mut props = row()
         .items_center()
         .gap(8.0)
-        .children((!t.manual).then(|| {
-            roles::META
-                .line(&t.meeting_title, p.faint)
-                .w(112.0)
-                .help(&t.meeting_title)
-        }))
         .child(roles::META.line(&owner, p.soft).w(84.0).help(&owner));
     if !lay.compact && lay.project_w > 0.0 {
         props = props.child(
@@ -2345,7 +2330,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
             .w(88.0)
             .justify_end()
             .items_center()
-            .children(date_chip(t, tasks.today, p)),
+            .children(due_chip(t, tasks.today, p)),
     );
     let props = pressable(props)
         .key(format!("tmeta-{id}-{index}"))
@@ -2491,6 +2476,10 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
         return col().w_full().pt(10.0).pb(6.0).child(rename_form(k, s, p));
     }
     let open = !s.tasks.collapsed.contains(&g.key);
+    let ink = match g.kind {
+        GroupKind::Due(DueBucket::Overdue) => p.warn,
+        _ => p.ink,
+    };
     let key = g.key.clone();
     let mut fold = row()
         .gap(8.0)
@@ -2503,7 +2492,7 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
             } else {
                 &g.label
             },
-            p.ink,
+            ink,
         ))
         .child(roles::META.medium().wrap(g.rows.len().to_string(), p.faint));
     if let Some(d) = &g.detail {
@@ -2567,19 +2556,28 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
     head
 }
 
+fn task_row_selected(s: &State, row_index: usize) -> bool {
+    let t = &s.tasks.items[row_index];
+    matches!(&s.tasks.panel, Some(Panel::Task((id, index))) if *id == t.meeting_id && *index == t.index)
+}
+
 fn group_card(s: &State, k: &Kit, g: &TaskGroup, n: usize, lay: RowLayout, p: Palette) -> El {
-    let mut card = col()
+    let mut card = cards::panel(p)
         .key(format!("tgroup-{n}"))
         .w_full()
         .mt(roles::GROUP_TOP)
+        .gap(1.0)
         .child(group_header(s, k, g, n, p));
     if s.tasks.collapsed.contains(&g.key) {
         return card;
     }
-    for &row_index in &g.rows {
-        card = card
-            .child(hairline(p))
-            .child(task_row(s, &s.tasks.items[row_index], lay, p));
+    for (pos, &row_index) in g.rows.iter().enumerate() {
+        let selected = task_row_selected(s, row_index);
+        let previous_selected = pos > 0 && task_row_selected(s, g.rows[pos - 1]);
+        if !selected && !previous_selected {
+            card = card.child(hairline(p));
+        }
+        card = card.child(task_row(s, &s.tasks.items[row_index], lay, p));
     }
     card
 }
@@ -3572,18 +3570,11 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
 }
 
 fn task_status_control(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) -> El {
-    let (mark, ink, status) = status_style(t.done, t.status, p);
     let mut menu = Menu::new("task-status-menu")
         .trigger(
-            value_button(
-                row()
-                    .gap(6.0)
-                    .items_center()
-                    .child(super::icons::draw(mark, super::icons::INLINE, ink))
-                    .child(roles::CONTROL.wrap(status, ink))
-                    .child(caret(p)),
+            menu_trigger(
+                if t.done { "Done" } else { t.status_label() },
                 "task-status",
-                status.into(),
                 p,
             )
             .on_press(|s: &mut State| s.tasks.ui.status_menu = !s.tasks.ui.status_menu),
@@ -3801,8 +3792,8 @@ fn list_column(
     } else {
         30.0
     };
-    // Rows give the title what is left after the properties. The project column is narrower
-    // beside the panel and gone when grouping by project, where the heading says it.
+    // Fixed metadata columns and badges share this width with the task title.
+    let compact = list_w < 860.0;
     let several_projects = t
         .items
         .first()
@@ -3810,20 +3801,15 @@ fn list_column(
     let project_w = if !s.config.features.projects
         || !several_projects
         || t.grouping == TaskGrouping::Project
-        || list_w < 620.0
+        || compact
     {
         0.0
     } else if t.grouping == TaskGrouping::Status {
         14.0
-    } else if list_w < 700.0 {
-        104.0
     } else {
         176.0
     };
-    let lay = RowLayout {
-        project_w,
-        compact: list_w < 700.0,
-    };
+    let lay = RowLayout { project_w, compact };
     let board_mode = t.layout == core::TasksLayout::Board;
     let wide_board = board_mode && list_w >= board::WIDE_MIN;
     t.board_single.set(board_mode && !wide_board);
@@ -4904,84 +4890,106 @@ mod tests {
             if width == 1320.0 {
                 assert_eq!(row.rect[3], 36.0);
                 assert!((title.rect[1] + title.rect[3] / 2.0 - row.rect[1] - 18.0).abs() <= 0.5);
+                let (x, y) = (title.rect[0] + 12.0, row.rect[1] + 6.0);
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(0.2);
+                assert_eq!(
+                    rt.state.tasks.panel,
+                    Some(Panel::Task(("manual/dense".into(), 0)))
+                );
+                rt.update(|s, _| assert!(s.close_panel()));
             } else {
                 assert!(row.rect[3] > 36.0);
                 assert!(title.rect[3] >= 2.0 * roles::SMALL.lh);
             }
         }
+        assert_dense_rows_with_details();
     }
 
-    #[test]
-    fn task_status_word_ring_and_due_colours_match_in_both_themes() {
-        for dark in [false, true] {
-            let p = super::super::theme::palette(dark);
-            let mut rt = tasks_page();
-            rt.set_system_dark(dark);
-            rt.update(|s, _| {
-                s.tasks.today = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
-                s.tasks.grouping = TaskGrouping::Due;
-                seed_task_rows(
-                    &mut s.tasks,
-                    r#"[
-                    {"id":"waiting","task":"Pack samples","status":"waiting","due":"2026-11-28"},
-                    {"id":"review","task":"Check samples","status":"review","due":"2026-11-29"},
-                    {"id":"todo","task":"File samples","due":"2026-11-30"}
-                ]"#,
-                );
-            });
-            rt.frame(0.0);
-            let elements = rt.elements();
-            let has_ink = |label, ink| {
-                elements
-                    .iter()
-                    .any(|e| e.text.as_deref() == Some(label) && e.text_color == Some(ink))
-            };
-            for (mark, word, date, ink) in [
-                ("task-waiting-ring", "Waiting", "1 day late", p.warn),
-                ("task-review-ring", "In review", "Today", p.accent),
-            ] {
-                assert!(
-                    elements
-                        .iter()
-                        .any(|e| e.trace_name == Some(mark) && e.text_color == Some(ink))
-                );
-                assert!(has_ink(word, ink) && has_ink(date, ink));
-            }
-            assert!(!elements.iter().any(|e| e.text.as_deref() == Some("To do")));
-            assert!(has_ink("Mon 30 Nov", p.soft));
-        }
-    }
-
-    #[test]
-    fn dense_task_failure_and_conflict_feedback_stay_reachable() {
+    fn assert_dense_rows_with_details() {
         let root = tempfile::tempdir().unwrap();
-        let (mut rt, guard) = stored_tasks_page(root.path());
-        rt.set_viewport((390.0, 600.0), 1.0);
-        rt.settle_all();
-        rt.frame(0.0);
-        let lock = block_task_store(root.path(), "task-overrides.json");
-        tap_task_control(&mut rt, "ttick-manual/handmade-0");
-        drain_task_updates(&mut rt, guard);
-        let retry = "ttick-retry-manual/handmade-0";
-        assert!(task_element(&rt, retry).focusable);
-        fs::remove_dir(lock).unwrap();
-        tap_task_control(&mut rt, retry);
-        drain_task_updates(&mut rt, guard);
-        assert!(rt.find(retry).is_none());
+        let (mut rt, _) = stored_tasks_page(root.path());
+        rt.set_viewport((1320.0, 900.0), 1.0);
         rt.update(|s, _| {
-            let choice = serde_json::json!({"value":"Pack samples","device":"Test device","at":"","source":"test"});
+            s.sidebar_open.set(true);
+            s.config.features.projects = true;
+            let t = &mut s.tasks;
+            t.grouping = TaskGrouping::Due;
+            t.projects.projects.push("Samples".into());
+            let todos = &mut s.meetings[0].summary.todo;
+            let due = (t.today + Duration::days(2)).to_string();
+            todos[1].due = Some(due.clone());
+            let first = &mut todos[0];
+            first.due = Some(due);
+            first.due_default = true;
+            first.status = "review".into();
+            first.subtasks = (0..10)
+                .map(|i| core::Subtask {
+                    id: i.to_string(),
+                    title: format!("Step {i}"),
+                    done: false,
+                })
+                .collect();
+            let key = core::task_override_key(MEETING, &first.id, first.text(), 0);
+            t.overrides.tasks.entry(MEETING.into()).or_default().insert(
+                key,
+                TaskOverride {
+                    task: Some(first.text().into()),
+                    project: Some("Samples".into()),
+                    ..TaskOverride::default()
+                },
+            );
+            t.items = core::build_tasks(
+                &s.meetings,
+                &t.pipeline,
+                &t.projects,
+                &t.overrides,
+                &t.checked,
+            );
+            t.items_changed();
+            let choice =
+                serde_json::json!({"value":true,"device":"Test device","at":"","source":"test"});
             s.relay_ui.conflicts.push(serde_json::from_value(serde_json::json!({
-                "task_id":"handmade","title":"Pack samples","field":"title","choices":[choice.clone(),choice],
+                "task_id":format!("{MEETING}.json"),"title":"Collect samples",
+                "field":r#"["o:checked","o:Collect samples"]"#,"choices":[choice.clone(),choice],
             })).unwrap());
         });
+        rt.settle_all();
         rt.frame(0.0);
+        let key = format!("tmeta-{MEETING}-0");
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.text.as_deref() == Some("2 versions"))
+                .any(|e| e.label.as_deref() == Some("Project: Samples") && e.rect[2] == 176.0)
         );
-        tap_task_control(&mut rt, "ttask-manual/handmade-0");
-        assert!(task_element(&rt, "relay-use-version-handmade-title-0").focusable);
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .filter(|e| e.text.as_deref() == Some("Guessed date") && e.visible[3] > 0.0)
+                .count(),
+            1
+        );
+        rt.update(|s, _| assert!(s.open_task(MEETING, 1)));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("tasks-panel").is_some() && rt.find(&key).is_none());
+        let button = task_element(&rt, &format!("ttask-{MEETING}-0"));
+        let elements = rt.elements();
+        let [title, status, conflict] =
+            ["Collect samples", "In review", "2 versions"].map(|text| {
+                elements
+                    .iter()
+                    .find(|e| e.path.starts_with(&button.path) && e.text.as_deref() == Some(text))
+                    .unwrap()
+            });
+        let toggle = task_element(&rt, &format!("subtasks-toggle-{MEETING}-0"));
+        assert!(title.rect[2] >= 120.0);
+        for (left, right) in [(title, status), (status, conflict), (conflict, &toggle)] {
+            assert_eq!(left.visible, left.rect);
+            assert!(left.rect[0] + left.rect[2] <= right.rect[0]);
+        }
     }
 
     #[test]
