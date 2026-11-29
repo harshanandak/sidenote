@@ -456,12 +456,25 @@ fn header(
     sections: Option<El>,
 ) -> El {
     let phone = super::phone(s);
+    let strip = super::strip(s);
     let menu = more::menu(s, k, m, "meeting", p, layer);
     let title = row()
         .key("meeting-title-row")
         .w_full()
+        .mt(if strip { 2.0 } else { 0.0 })
         .gap(8.0)
         .items_start()
+        .children(strip.then(|| {
+            widgets::button("", "meeting-back", widgets::ButtonRole::Ghost, p)
+                .size(30.0, 30.0)
+                .px(0.0)
+                .gap(0.0)
+                .label("Back to Notes")
+                .help("Back to Notes")
+                .child(icons::draw(&icons::CHEVRON_LEFT, 18.0, p.soft).a11y_hidden())
+                .on_press(State::go_meetings)
+                .pin(Some(-38.0), Some(1.0), None, None)
+        }))
         .child(
             text(&m.title)
                 .font(title_style())
@@ -1135,6 +1148,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     }
     let mut main = col()
         .key("meeting-main")
+        .w_full()
+        .grow(1.0)
         .on_key(|s: &mut State, e, tx| {
             if e.key == Key::Escape && s.transcript_open {
                 s.close_transcript_sheet();
@@ -1144,14 +1159,15 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 false
             }
         })
-        .min_h(0.0);
-    main = if strip {
-        main.w(READING_COLUMN)
-            .min_w(READING_COLUMN)
-            .max_w(READING_COLUMN)
-    } else {
-        main.grow(1.0).min_w(0.0)
-    };
+        .min_h(0.0)
+        .min_w(0.0)
+        .children(strip.then(|| {
+            marks
+                .unwrap_or_else(el)
+                .key("meeting-grid-strip")
+                .w(STRIP)
+                .pin(Some(-STRIP), Some(0.0), None, Some(0.0))
+        }));
     main = if transcript_only {
         main.justify_between()
     } else {
@@ -1234,11 +1250,40 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     } else {
         dock
     });
-    let mut columns = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
-    // The scroll node retains its path when the rail stacks or the section marks disappear.
-    let frame = row().w_full().min_w(0.0).justify_center();
-    let fixed_width = strip.then_some(if wide { GRID } else { READING_COLUMN });
-    let mut body = grid(main, fixed_width, marks);
+    let mut head = header(
+        s,
+        k,
+        m,
+        side,
+        p,
+        if transcript_only {
+            &mut header_layer
+        } else {
+            layer
+        },
+        chip,
+    );
+    if transcript_only {
+        // Keep the header width and intrinsic height measurable while it is out of flow.
+        head = head
+            .pin(Some(0.0), Some(0.0), Some(0.0), None)
+            .opacity(0.0)
+            .inert();
+    }
+    let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
+    let mut body = row().key("meeting-grid").w_full().min_w(0.0);
+    let notes = if strip {
+        let width = if wide { GRID } else { READING_COLUMN };
+        body = body.w(width).min_w(width).max_w(width);
+        notes
+            .w(READING_COLUMN)
+            .min_w(READING_COLUMN)
+            .max_w(READING_COLUMN)
+    } else {
+        notes.grow(1.0)
+    };
+    // Keep the notes subtree in place when the rail stacks.
+    body = body.child(notes);
     if wide {
         let tasks = scroll(
             col().pb(24.0).child(
@@ -1253,27 +1298,17 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .min_w(TASKS)
         .max_w(TASKS)
         .grow(0.0)
-        .ml(GAP);
+        .ml(GAP)
+        .mt(6.0);
         body = body.child(tasks);
     }
-    columns = columns.child(frame.child(body));
-    let mut head = header(
-        s,
-        k,
-        m,
-        side,
-        p,
-        if transcript_only {
-            &mut header_layer
-        } else {
-            layer
-        },
-        chip,
-    );
-    if let Some(width) = fixed_width {
-        let frame = row().w(width).min_w(width).max_w(width);
-        head = row().w_full().justify_center().child(frame.child(head));
-    }
+    let frame = row().w_full().min_w(0.0).justify_center();
+    let columns = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .child(frame.child(body));
     let mut pane = col()
         .key("meeting-pane")
         .w_full()
@@ -1284,29 +1319,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     if let Some(note) = &s.notice {
         pane = pane.child(notice_bar(note, p).key("meeting-reading-notice"));
     }
-    if transcript_only {
-        // Keep the header width and intrinsic height measurable while it is out of flow.
-        head = head
-            .w_full()
-            .pin(Some(0.0), Some(0.0), Some(0.0), None)
-            .opacity(0.0)
-            .inert();
-    }
-    pane.child(head).child(columns)
-}
-
-fn grid(notes: El, width: Option<f32>, marks: Option<El>) -> El {
-    let mut grid = row().key("meeting-grid").w_full().min_w(0.0);
-    if let Some(width) = width {
-        grid = grid.w(width).min_w(width).max_w(width).child(
-            marks
-                .unwrap_or_else(el)
-                .key("meeting-grid-strip")
-                .w(STRIP)
-                .pin(Some(-STRIP), Some(0.0), None, Some(0.0)),
-        );
-    }
-    grid.child(notes)
+    pane.child(columns)
 }
 
 /// Publication-arrival scene, confined to the renderer's invented meeting directory.
@@ -1625,7 +1638,8 @@ mod tests {
                         let views = rect("meeting-view");
                         let menu = rect(&format!("more-meeting-{id}-button"));
                         let scroll = rect("meeting-scroll");
-                        assert_eq!((bar[1], bar[3], title[1]), (0.0, 48.0, 48.0));
+                        assert_eq!((bar[1], bar[3]), (0.0, 48.0));
+                        assert_eq!(title[1], if wide { 50.0 } else { 48.0 });
                         assert_eq!(facts[1], title[1] + title[3] + 6.0);
                         assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 16.0, 28.0));
                         assert!(title[0] + title[2] <= menu[0]);
@@ -1640,9 +1654,9 @@ mod tests {
                         if wide {
                             let rail = rect("meeting-rail-scroll");
                             assert_eq!(rail[2], 304.0);
-                            assert!((rail[1] - scroll[1]).abs() <= 1.0);
+                            assert_eq!(rail[1], 54.0);
                             if id == &short {
-                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 16.0, 166.0));
+                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 16.0, 168.0));
                             }
                         } else {
                             section_absent(&rt, "meeting-rail-scroll");
@@ -1668,6 +1682,38 @@ mod tests {
                     }
                     press_visible(&mut rt, "nav-meetings");
                     assert!(rt.state.selected.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_meeting_positions_back_and_rail_in_summary_and_transcript() {
+        crate::test_paths::isolate();
+        let id = header_fixture(94, true, true, Some("routed"));
+        for dark in [false, true] {
+            let mut rt = header_list((1320.0, 820.0), dark, &[&id]);
+            for open in [true, false] {
+                assert_eq!(rt.state.sidebar_is_open(), open);
+                press_visible(&mut rt, &format!("meeting-{id}"));
+                for tab in ["segment0", "meeting-transcript"] {
+                    press_visible(&mut rt, tab);
+                    let rect = |key| element(&rt, key).rect;
+                    let pane = rect("meeting-pane");
+                    let [x, y, w, _] = rect("meeting-title-row");
+                    let rail = rect("meeting-actions");
+                    assert_eq!(rail[1] - pane[1], 6.0, "{tab}, sidebar open {open}");
+                    assert_eq!((rail[0] - x - w, rail[2]), (48.0, 304.0));
+                    assert_eq!(y - pane[1], 2.0);
+                    let back = element(&rt, "meeting-back");
+                    assert_eq!(back.rect, [x - 38.0, y + 1.0, 30.0, 30.0]);
+                    assert_eq!(back.visible, back.rect);
+                }
+                press_visible(&mut rt, "meeting-back");
+                assert!(rt.state.page() == crate::ui::nav::Page::Meetings);
+                assert!(rt.state.selected.is_none());
+                if open {
+                    press_visible(&mut rt, "nav-collapse");
                 }
             }
         }

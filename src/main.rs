@@ -135,6 +135,8 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(2);
     }
+    #[cfg(windows)]
+    sidenote::updates::init_activity();
     if let Err(code) = sidenote::service::configure(&args) {
         eprintln!("{code}");
         std::process::exit(2);
@@ -282,7 +284,7 @@ fn main() {
         )
     });
     let _activity = if helper {
-        match sidenote::updates::activity() {
+        match sidenote::updates::activity(sidenote::updates::ActivityKind::HelperCommand) {
             Ok(guard) => Some(guard),
             Err(_) => std::process::exit(2),
         }

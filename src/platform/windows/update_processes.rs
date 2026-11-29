@@ -85,6 +85,23 @@ fn open_process(pid: u32, access: u32) -> io::Result<OwnedHandle> {
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
+pub(crate) fn live_creation_time(pid: u32) -> io::Result<Option<u64>> {
+    if pid == 0 {
+        return Ok(None);
+    }
+    let handle = match open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE) {
+        Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {
+            return Ok(None);
+        }
+        handle => handle?,
+    };
+    match unsafe { WaitForSingleObject(handle.as_raw_handle(), 0) } {
+        WAIT_OBJECT_0 => Ok(None),
+        WAIT_TIMEOUT => creation_time(&handle).map(Some),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 fn inspect(
     pid: u32,
     root: &Path,
