@@ -23,7 +23,7 @@ mod fixture;
 const UNASSIGNED_KEY: &str = "unassigned";
 const UNASSIGNED_LABEL: &str = "Unassigned (no team)";
 
-pub(super) fn team_group_key(id: &str, name: &str) -> String {
+fn team_group_key(id: &str, name: &str) -> String {
     if id.is_empty() {
         format!("name-{}", core::people::key(name))
     } else {
@@ -80,14 +80,19 @@ impl PeopleUi {
         }
     }
 
+    pub(super) fn team_expansion(&self, team: &core::Team) -> Option<usize> {
+        self.visible_per_team
+            .get(&team_group_key(&team.id, &team.name))
+            .copied()
+    }
+
     pub(super) fn reconcile_team_expansion(
         &mut self,
         teams: &core::Teams,
-        rename: Option<(String, String)>,
+        renamed: Option<(String, usize)>,
     ) {
-        if let Some((old_key, new_name)) = rename
+        if let Some((new_name, limit)) = renamed
             && let Some(team) = teams.teams.iter().find(|team| team.name == new_name)
-            && let Some(limit) = self.visible_per_team.remove(&old_key)
         {
             self.visible_per_team
                 .insert(team_group_key(&team.id, &team.name), limit);
@@ -677,6 +682,7 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
 mod tests {
     use super::fixture::{fixture, tap};
     use super::*;
+    use crate::ui::{Event, edit_worker::Job};
     use rune::{Key, Runtime};
     use std::time::{Duration, Instant};
 
@@ -845,13 +851,17 @@ mod tests {
         assert!(rt.find("person-design person 10").is_some());
     }
 
-    fn finish_work(rt: &mut Runtime<State>, action: impl FnOnce(&mut State)) {
+    fn next_event(s: &State, deadline: Instant) -> Event {
+        let time_left = deadline.saturating_duration_since(Instant::now());
+        s.events_rx.recv_timeout(time_left).expect("team work hung")
+    }
+
+    fn finish_work(rt: &mut Runtime<State>, action: impl FnOnce(&mut State, Instant)) {
         rt.update(|s, _| {
-            action(s);
             let deadline = Instant::now() + Duration::from_secs(2);
+            action(s, deadline);
             while s.edit_busy || s.areas.refresh_pending {
-                let time_left = deadline.saturating_duration_since(Instant::now());
-                let event = s.events_rx.recv_timeout(time_left).expect("team work hung");
+                let event = next_event(s, deadline);
                 s.apply_event(event);
             }
         });
@@ -859,7 +869,7 @@ mod tests {
     }
 
     fn refresh_teams(rt: &mut Runtime<State>, teams: &core::Teams) {
-        finish_work(rt, |s| {
+        finish_work(rt, |s, _| {
             s.tasks.store.save_teams(teams).unwrap();
             s.refresh_areas();
         });
@@ -877,12 +887,30 @@ mod tests {
         let mut renamed = original.clone();
         renamed.name = "Research".into();
         let edit = |rt: &mut rune::Runtime<State>, original, replacement| {
-            finish_work(rt, |s| {
-                s.publish_edit(crate::ui::edit_worker::Job::TeamEdit {
+            finish_work(rt, |s, deadline| {
+                let rename = matches!((&original, &replacement), (Some(_), Some(_)));
+                s.publish_edit(Job::TeamEdit {
                     store: s.tasks.store.clone(),
                     original,
                     replacement,
                 });
+                if rename {
+                    // Let refresh observe the saved rename before the editor completion does.
+                    let saved = loop {
+                        let event = next_event(s, deadline);
+                        if matches!(event, Event::Edited(_)) {
+                            break event;
+                        }
+                        s.apply_event(event);
+                    };
+                    s.refresh_areas();
+                    while s.areas.refresh_pending {
+                        let event = next_event(s, deadline);
+                        s.apply_event(event);
+                    }
+                    assert_eq!(s.tasks.teams.teams[0].name, "Research");
+                    s.apply_event(saved);
+                }
             });
             assert_eq!(rt.state.tasks.teams_notice.as_deref(), Some("Teams saved"));
         };

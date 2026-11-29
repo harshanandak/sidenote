@@ -237,7 +237,7 @@ pub enum Completion {
     },
     Preferences {
         teams: Option<core::Teams>,
-        team_rename: Option<(String, String)>,
+        renamed_expansion: Option<(String, usize)>,
         result: Result<(), SaveError>,
     },
     Tick {
@@ -392,6 +392,17 @@ impl State {
     }
 
     fn start_edit(&mut self, job: Job) {
+        let renamed_expansion = match &job {
+            Job::TeamEdit {
+                original: Some(original),
+                replacement: Some(replacement),
+                ..
+            } => self
+                .people
+                .team_expansion(original)
+                .map(|limit| (replacement.name.clone(), limit)),
+            _ => None,
+        };
         self.tasks.checkbox_running = job.checkbox().is_some();
         let mut guard = CompletionGuard::new(self, Event::Edited, Completion::Failed(job.target()));
         let _ = std::thread::Builder::new()
@@ -442,7 +453,7 @@ impl State {
                     }
                     Job::Grouping { store, by } => Completion::Preferences {
                         teams: None,
-                        team_rename: None,
+                        renamed_expansion: None,
                         result: store.save_grouping(by).map_err(|e| SaveError::from(&e)),
                     },
                     Job::TeamEdit {
@@ -452,14 +463,12 @@ impl State {
                     } => match store.edit_team(original.as_ref(), replacement.as_ref()) {
                         Ok(teams) => Completion::Preferences {
                             teams: Some(teams),
-                            team_rename: original.zip(replacement).map(|(old, new)| {
-                                (super::people::team_group_key(&old.id, &old.name), new.name)
-                            }),
+                            renamed_expansion,
                             result: Ok(()),
                         },
                         Err(e) => Completion::Preferences {
                             teams: None,
-                            team_rename: None,
+                            renamed_expansion: None,
                             result: Err(SaveError::from(&e)),
                         },
                     },
@@ -579,14 +588,15 @@ impl State {
             }
             Completion::Preferences {
                 teams,
-                team_rename,
+                renamed_expansion,
                 result,
             } => match result {
                 Ok(()) => {
                     self.hex.shell.saved =
                         Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
                     if let Some(teams) = teams {
-                        self.people.reconcile_team_expansion(&teams, team_rename);
+                        self.people
+                            .reconcile_team_expansion(&teams, renamed_expansion);
                         self.tasks.teams = teams;
                         self.tasks.teams_notice = Some("Teams saved".into());
                         self.people.team_editor = None;
