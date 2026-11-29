@@ -1339,14 +1339,33 @@ fn pending_generate_allows_other_meetings_and_task_only_requests() {
         state.select(id, &mut Tx::default());
         state.request_notes(id.into(), mode);
         assert!(state.ai_notes.pending.is_some());
-        let reply = state
-            .events_rx
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
-        assert!(matches!(
-            &reply,
-            Event::AiNotes { result: Ok(Completion::Requested(meeting)), .. } if meeting == id
-        ));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let reply = loop {
+            let event = state
+                .events_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| panic!("waiting for {mode:?} for {id}: {error}"));
+            match event {
+                // State::new starts these refreshes on the same event channel.
+                Event::Area { refresh: true, .. } | Event::MemoryRefreshed { .. } => {
+                    state.apply_event(event);
+                }
+                _ => break event,
+            }
+        };
+        match &reply {
+            Event::AiNotes {
+                result: Ok(Completion::Requested(meeting)),
+                ..
+            } => assert_eq!(meeting, id, "wrong meeting in {mode:?} reply"),
+            Event::AiNotes {
+                result: Err(error), ..
+            } => panic!("{mode:?} for {id} failed: {error}"),
+            _ => panic!(
+                "expected {mode:?} reply for {id}, got event {:?}",
+                std::mem::discriminant(&reply)
+            ),
+        }
         state.apply_event(reply);
         assert_eq!(notes::status(id), Some(notes::JobState::Queued));
         assert!(state.pending_notes_submissions.contains_key(alpha));

@@ -425,7 +425,7 @@
 
   "src/ui/hex/connection/stop.rs": "ee94fbf27c29fa984c584048e2a9423c43822a1954beb7a8d93d0a57c79172b4",
 
-  "src/ui/hex/connection/stop_tests.rs": "c83ce3061541c5bcfb7e5721d0f7c292e452c49b29c8443e5f23b49cc0a32b30",
+  "src/ui/hex/connection/stop_tests.rs": "ad669e8c4bb60949789fd0d34b092a2e898cba1a1ce362bc4a82af9b51b6464b",
 
   "src/ui/hex/connection/stop_tests/api.rs": "56c03a0daed427bdce7b8b408556a1d1da66311ba3e351b5777eb7a70275afcd",
 
