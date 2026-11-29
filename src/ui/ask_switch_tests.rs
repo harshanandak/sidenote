@@ -3590,6 +3590,70 @@ fn ask_fade_leaves_the_last_row_clear_at_the_end_of_scroll() {
 }
 
 #[test]
+fn ask_fade_clears_the_wide_diary_rail_at_the_end_of_scroll() {
+    if in_parent("ask_fade_clears_the_wide_diary_rail_at_the_end_of_scroll") {
+        return;
+    }
+    for dark in [false, true] {
+        let mut rt = ask_page_fixture_env((1334.0, 900.0), Env::new(dark, 1.0));
+        open_fade_page(&mut rt, State::open_check, false);
+        rt.update(|s, _| {
+            let due = s.check.today.format("%Y-%m-%d").to_string();
+            for n in 0..8 {
+                s.tasks.overrides.manual.push(core::ManualTask {
+                    id: format!("fade-rail-due-{n}"),
+                    task: format!("Follow up on rail item {n}"),
+                    due: Some(due.clone()),
+                    mine: Some(true),
+                    ..core::ManualTask::default()
+                });
+            }
+            for n in 0..4 {
+                s.tasks.overrides.manual.push(core::ManualTask {
+                    id: format!("fade-rail-waiting-{n}"),
+                    task: format!("Wait on rail reply {n}"),
+                    status: Some(core::TaskStatus::Waiting),
+                    waiting_on: Some(core::WaitingOn {
+                        task_id: None,
+                        text: Some("Paper review".into()),
+                    }),
+                    mine: Some(true),
+                    ..core::ManualTask::default()
+                });
+            }
+            for n in 0..3 {
+                s.memory.proposals.push(
+                    serde_json::from_value(serde_json::json!({
+                        "id": format!("fade-rail-proposal-{n}"),
+                        "op": "add",
+                        "text": format!("Synthetic rail proposal {n}"),
+                        "sources": [],
+                        "rationale": "Synthetic evidence for the fade fixture.",
+                        "status": "pending",
+                        "created_at": "2026-11-11T08:00:00Z",
+                    }))
+                    .unwrap(),
+                );
+            }
+            let t = &mut s.tasks;
+            t.all = core::build_tasks(
+                &s.meetings,
+                &t.pipeline,
+                &t.projects,
+                &t.overrides,
+                &t.checked,
+            );
+            t.items_changed();
+        });
+        assert!(
+            rt.find("diary-rail-scroll").is_some(),
+            "wide diary shows the rail"
+        );
+        assert_last_row_clear(&mut rt, "diary-rail-scroll");
+    }
+}
+
+#[test]
 fn ask_fade_lets_presses_through() {
     if in_parent("ask_fade_lets_presses_through") {
         return;
@@ -3686,6 +3750,33 @@ fn ask_fade_stays_off_unpadded_pages() {
             assert!(rt.find("ask-fade").is_none(), "{name} open");
         }
     });
+}
+
+#[test]
+fn ask_fade_stays_off_tasks_while_the_task_panel_is_open() {
+    if in_parent("ask_fade_stays_off_tasks_while_the_task_panel_is_open") {
+        return;
+    }
+    for size in [(1334.0, 900.0), (390.0, 844.0)] {
+        for dark in [false, true] {
+            let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
+            open_fade_page(&mut rt, |s| s.set_view(tasks::View::Tasks), true);
+            assert!(rt.find("ask-fade").is_some(), "tasks rest shows the fade");
+            rt.update(|s, _| s.open_add());
+            settle_ask_bar(&mut rt);
+            assert_eq!(rt.state.tasks.panel, Some(tasks::Panel::Add));
+            assert!(
+                rt.find("ask-fade").is_none(),
+                "new task panel hides the fade"
+            );
+            rt.update(|s, _| assert!(s.close_panel()));
+            settle_ask_bar(&mut rt);
+            assert!(
+                rt.find("ask-fade").is_some(),
+                "closed panel brings the fade back"
+            );
+        }
+    }
 }
 
 #[rustfmt::skip]
