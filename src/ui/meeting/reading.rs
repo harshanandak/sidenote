@@ -1158,7 +1158,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let frame = col().key("meeting-scroll-frame").w_full();
         main.child(
             frame.grow(1.0).min_w(0.0).min_h(0.0).child(
-                scroll(
+                ask::page_scroll(
+                    s,
                     doc.px(side).pt(if wide { 0.0 } else { 6.0 }).pb(bottom_pad),
                     "meeting-scroll",
                 )
@@ -1173,7 +1174,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .w_full()
             .min_h(0.0)
             .grow(1.0)
-            .child(transcript_panel(s, k, m, true, p));
+            .child(transcript_panel(s, k, m, true, transcript_only, p));
         main = main.child(
             col()
                 .key("meeting-transcript-dock")
@@ -1227,6 +1228,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             ask::ReadingPlacement {
                 center_offset,
                 yield_thread,
+                scroll: if transcript_only {
+                    "transcript-scroll"
+                } else {
+                    "meeting-scroll"
+                },
             },
         ));
     main = main.child(if overlay_thread {

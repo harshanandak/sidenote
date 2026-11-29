@@ -19,10 +19,12 @@ use rune::{
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, Spinner, TextInput};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all};
-use std::sync::LazyLock;
+use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
 #[cfg(test)]
 mod dock_tests;
+#[cfg(test)]
+mod scroll_tests;
 
 static STAMP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[((?:\d{1,2}:)?\d{1,2}:\d{2})\]").expect("stamp pattern"));
@@ -1041,6 +1043,7 @@ pub(super) const DOCK_BUTTON: f32 = 32.0;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 const FADE_REST: f32 = 136.0;
 const PILL_HEIGHT: f32 = 48.0;
+const SHORT_PILL_WIDTH: f32 = 210.0;
 
 const CARD_RADIUS: f32 = 18.0;
 const FIELD_RADIUS: f32 = 14.0;
@@ -1060,6 +1063,38 @@ fn scope_text(s: &State) -> &'static str {
 
 fn card_open(s: &State) -> bool {
     s.ask_open || !s.question.text.trim().is_empty()
+}
+
+#[derive(Default)]
+pub(super) struct DockScroll {
+    observed: Rc<Cell<Option<&'static str>>>,
+    shown: Option<&'static str>,
+}
+
+pub(super) fn track_page_scroll(s: &State, viewport: El, key: &'static str) -> El {
+    let observed = s.ask_scroll.observed.clone();
+    let waker = s.waker.clone();
+    viewport.chain_scroll_offset(move |at| {
+        let short = (at.offset[1] > 0.5).then_some(key);
+        if observed.replace(short) != short
+            && let Some(wake) = &waker
+        {
+            wake();
+        }
+    })
+}
+
+pub(super) fn page_scroll(s: &State, content: El, key: &'static str) -> El {
+    track_page_scroll(s, super::widgets::scroll(content, key), key)
+}
+
+pub(super) fn poll_scroll(s: &mut State, tx: &mut Tx) -> bool {
+    let shown = s.ask_scroll.observed.get();
+    let changed = std::mem::replace(&mut s.ask_scroll.shown, shown) != shown;
+    if changed {
+        tx.animated();
+    }
+    changed
 }
 
 /// Where focus goes when the menus close because the card renders its no-agent branch:
@@ -1209,8 +1244,22 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
 }
 
 /// Pinned to the bottom of the meeting pane or the home page, over what is behind it.
-pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    overlay_with(s, k, p, narrow, layer, None, None)
+pub fn overlay(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    scroll: impl Into<Option<&'static str>>,
+    layer: &mut Vec<El>,
+) -> El {
+    overlay_at(
+        s,
+        k,
+        p,
+        layer,
+        None,
+        None,
+        DockPlacement::Page(scroll.into()),
+    )
 }
 
 /// The bar with room for more: `lead` sits beside the pill, and
@@ -1219,17 +1268,30 @@ pub fn overlay_with(
     s: &State,
     k: &Kit,
     p: Palette,
-    _narrow: bool,
     layer: &mut Vec<El>,
     lead: Option<El>,
     above: Option<El>,
 ) -> El {
-    overlay_at(s, k, p, layer, lead, above, None)
+    overlay_at(
+        s,
+        k,
+        p,
+        layer,
+        lead,
+        above,
+        DockPlacement::Page(Some("live-scroll")),
+    )
 }
 
 pub(super) struct ReadingPlacement {
     pub center_offset: f32,
     pub yield_thread: bool,
+    pub scroll: &'static str,
+}
+
+enum DockPlacement {
+    Page(Option<&'static str>),
+    Reading(ReadingPlacement),
 }
 
 pub(super) fn reading_overlay(
@@ -1240,7 +1302,15 @@ pub(super) fn reading_overlay(
     lead: Option<El>,
     placement: ReadingPlacement,
 ) -> El {
-    overlay_at(s, k, p, layer, lead, None, Some(placement))
+    overlay_at(
+        s,
+        k,
+        p,
+        layer,
+        lead,
+        None,
+        DockPlacement::Reading(placement),
+    )
 }
 
 fn overlay_at(
@@ -1250,8 +1320,15 @@ fn overlay_at(
     layer: &mut Vec<El>,
     lead: Option<El>,
     above: Option<El>,
-    reading: Option<ReadingPlacement>,
+    placement: DockPlacement,
 ) -> El {
+    let (reading, scroll) = match placement {
+        DockPlacement::Page(key) => (None, key),
+        DockPlacement::Reading(reading) => {
+            let key = reading.scroll;
+            (Some(reading), Some(key))
+        }
+    };
     let id = s.ask_key();
     let pending = s.asks.contains_key(&id);
     let pane_width = s.app_w.get() - super::nav::width(s);
@@ -1328,23 +1405,29 @@ fn overlay_at(
     let open = !no_agent && card_open(s);
     let empty = s.question.text.trim().is_empty();
     let reading_dock = reading.is_some();
+    let paused_live = s.on_live()
+        && s.live
+            .as_ref()
+            .is_some_and(|l| l.phase == super::live::Phase::Paused);
+    let lead_width = if lead.is_none() {
+        0.0
+    } else if paused_live {
+        120.0
+    } else {
+        80.0
+    };
+    let short = !no_agent && !open && scroll.is_some() && s.ask_scroll.shown == scroll;
     let compact_lead = open && compact && lead.is_some();
     let (left, right, gap) = if compact_lead {
         (8.0, 6.0, 1.0)
     } else if open {
         (14.0, 8.0, 2.0)
-    } else if compact {
+    } else if compact || short {
         (8.0, 6.0, 2.0)
     } else {
         (22.0, 10.0, 4.0)
     };
     let (editor_min, model_max) = if compact_lead {
-        // The paused live dock adds Generate to the two recording controls.
-        let paused_live = s.on_live()
-            && s.live
-                .as_ref()
-                .is_some_and(|l| l.phase == super::live::Phase::Paused);
-        let lead_width = if paused_live { 120.0 } else { 80.0 };
         let field_overhead = left + right + 4.0 * gap + 2.0 * DOCK_BUTTON;
         let room = pane_width - 2.0 * (gutter + CARD_PAD.1) - lead_width - field_overhead;
         let editor = (room - 30.0).clamp(40.0, 90.0);
@@ -1378,7 +1461,12 @@ fn overlay_at(
     let pill = col()
         .key("ask-pill")
         .w_full()
-        .max_w(COLUMN)
+        .max_w(if short {
+            SHORT_PILL_WIDTH + lead_width
+        } else {
+            COLUMN
+        })
+        .self_center()
         .radius(radius)
         .motion(motion.card)
         .child(top_slot);

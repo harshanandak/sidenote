@@ -7,7 +7,7 @@ use super::{
     edit_worker::CompletionGuard,
     hex, nav, roles,
     theme::{self, Palette},
-    widgets::{link, pressable, scroll},
+    widgets::{link, pressable},
 };
 use rune::{Color, El, Image, ImageCache, Key, Span, TextEdit, col, el, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea};
@@ -1133,22 +1133,22 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .role("status"),
         );
     }
-    let viewport = scroll(
+    let viewport = super::ask::page_scroll(
+        s,
         col()
             .w_full()
             .items_center()
             .py(20.0)
             .child(content.w(width).pb(super::ask::FADE_CLEAR)),
-        "annotations-scroll",
-    )
-    .key("annotations-pane");
+        "annotations-pane",
+    );
     let page = col()
         .grow(1.0)
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
         .child(viewport)
-        .child(super::ask::overlay(s, k, p, narrow, layer));
+        .child(super::ask::overlay(s, k, p, "annotations-pane", layer));
     rune_kit::root(page, menus)
         .key("annotation-menu-root")
         .grow(1.0)

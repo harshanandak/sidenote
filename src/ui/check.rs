@@ -15,7 +15,7 @@ use super::{
     theme::Palette,
     widgets::{
         badge, dot, hairline, heading, label, link, list_and_panel, notice_bar, panel_frame,
-        panel_top, pressable, quiet_button, scroll, spaced_caps, split_geometry,
+        panel_top, pressable, quiet_button, spaced_caps, split_geometry,
     },
 };
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate};
@@ -2630,10 +2630,15 @@ fn list_column(
             .child(story_section(s, k, r, slim, p))
             .child(history_section(s, narrow, p));
     }
-    col().grow(1.0).min_w(0.0).min_h(0.0).child(scroll(
-        col().w_full().items_center().child(doc),
-        "check-scroll",
-    ))
+    col()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(super::ask::page_scroll(
+            s,
+            col().w_full().items_center().child(doc),
+            "check-scroll",
+        ))
 }
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
@@ -2661,7 +2666,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let panel = open_row.map(|(r, i)| finding_panel(s, k, r, i, overlay, p, layer));
     let list = list_column(s, k, p, narrow, list_w, layer);
     pane.child(list_and_panel(list, panel, panel_w, overlay, p))
-        .child(super::ask::overlay(s, k, p, narrow, layer))
+        .child(super::ask::overlay(s, k, p, "check-scroll", layer))
 }
 
 // ---- the keyboard ----------------------------------------------------------------------------
