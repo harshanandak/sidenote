@@ -309,7 +309,19 @@ impl Meeting {
         }
         m.write_view_claimed(root)?;
         let bytes = serde_json::to_vec_pretty(&m)?;
-        store_io::publish(&record, &bytes)?;
+        if let Err(publish_error) = store_io::publish(&record, &bytes) {
+            // The destination link may have succeeded before a later sync
+            // failed, leaving this call's record behind. The pre-write check
+            // above proved no record existed under this lock, so a record
+            // present now is this call's: remove it. An AlreadyExists failure
+            // names someone else's record and must never be deleted.
+            if publish_error.kind() != io::ErrorKind::AlreadyExists
+                && matches!(read(root, &m.id)?, Some(saved) if saved.id == m.id && saved.pending_start_ms == Some(started_ms))
+            {
+                std::fs::remove_file(&record)?;
+            }
+            return Err(publish_error);
+        }
         Ok(m)
     }
     pub fn begin(root: &Path, id: &str, started_ms: i64) -> io::Result<Self> {

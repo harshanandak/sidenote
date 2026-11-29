@@ -284,7 +284,35 @@ pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
         ._parent
         .path
         .join(path.file_name().ok_or_else(|| invalid("Missing name"))?);
-    crate::platform::publish_file(&temp.path, &target)
+    crate::platform::publish_file(&temp.path, &target)?;
+    #[cfg(test)]
+    publish_fault::fail_after_link(path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+pub(super) mod publish_fault {
+    use std::{cell::Cell, io, path::Path};
+    thread_local! { static FAULT: Cell<bool> = const { Cell::new(false) }; }
+    /// Arm a one-shot post-link publication failure for the next meeting record.
+    pub(crate) fn arm() {
+        FAULT.set(true);
+    }
+    /// Fail after the destination link succeeds, modelling a parent-directory
+    /// sync failure. The linked record stays; the caller owns cleanup.
+    pub(crate) fn fail_after_link(path: &Path) -> io::Result<()> {
+        let record = path.extension().is_some_and(|name| name == "json")
+            && path.parent().is_some_and(|parent| {
+                parent
+                    .file_name()
+                    .is_some_and(|name| name == "meeting-parts")
+            });
+        if FAULT.get() && record {
+            FAULT.set(false);
+            return Err(io::Error::other("simulated post-link publish failure"));
+        }
+        Ok(())
+    }
 }
 
 /// Windows scanners and sync clients can briefly deny sharing. Other errors fail immediately.
