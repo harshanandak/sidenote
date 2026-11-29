@@ -1440,6 +1440,7 @@ pub fn feed(s: &State, k: &Kit, p: Palette, narrow: bool, _layer: &mut Vec<El>) 
         }
     }
     let mut page = col()
+        .key("diary-feed")
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)

@@ -1071,16 +1071,21 @@ pub(super) struct DockScroll {
     shown: Option<&'static str>,
 }
 
+fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
+    match key {
+        "check-scroll" if !s.check.report_open => "diary-feed",
+        "memory-scroll" if !s.memory.browse => "memory-landing",
+        _ => key,
+    }
+}
+
 pub(super) fn track_page_scroll(s: &State, viewport: El, key: &'static str) -> El {
+    let key = dock_scroll_key(s, key);
     let observed = s.ask_scroll.observed.clone();
     let waker = s.waker.clone();
     viewport.chain_scroll_offset(move |at| {
-        let threshold = if observed.get() == Some(key) {
-            6.0
-        } else {
-            12.0
-        };
-        let short = (at.offset[1] >= threshold).then_some(key);
+        let remained_short = observed.get() == Some(key) && at.offset[1] >= 6.0;
+        let short = (remained_short || at.offset[1] >= 12.0).then_some(key);
         if observed.replace(short) != short
             && let Some(wake) = &waker
         {
@@ -1409,6 +1414,7 @@ fn overlay_at(
     } else {
         80.0
     };
+    let scroll = scroll.map(|key| dock_scroll_key(s, key));
     let short = !no_agent && !open && !pending && scroll.is_some() && s.ask_scroll.shown == scroll;
     let compact_lead = open && compact && lead.is_some();
     let (left, right, gap) = if compact_lead {

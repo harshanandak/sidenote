@@ -840,12 +840,7 @@ fn transcript_panel(
             p,
         ));
     }
-    let viewport = scroll(lines, "transcript-scroll");
-    let viewport = if primary {
-        ask::track_page_scroll(s, viewport, "transcript-scroll")
-    } else {
-        viewport
-    };
+    let viewport = ask::detail_scroll(s, lines, "transcript-scroll", primary);
     frame = frame
         .child(tools)
         .child(hairline(p).key("transcript-top-rule"))

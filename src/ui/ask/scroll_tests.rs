@@ -6,12 +6,12 @@ use rune::{Key, Runtime};
 
 #[test]
 fn page_scroll_shortens_the_pill_and_focus_or_text_expands_it() {
+    let mut rt = home((900.0, 220.0));
     for (open, viewport) in [
         (State::go_home as fn(&mut State), "home-scroll"),
         (State::open_check, "check-scroll"),
         (State::open_memory, "memory-scroll"),
     ] {
-        let mut rt = home((900.0, 220.0));
         rt.update(|s, _| {
             s.config.features.memory = true;
             s.config.features.daily_check = true;
@@ -71,4 +71,7 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &str) {
     settle(rt);
     assert_eq!(width(rt), full);
     assert!(rt.find("ask-attach").is_none());
+    rt.wheel(x, y, -200.0);
+    settle(rt);
+    assert_eq!(width(rt), SHORT_PILL_WIDTH);
 }
