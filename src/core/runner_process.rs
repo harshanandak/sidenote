@@ -481,7 +481,7 @@ pub(super) fn run_classified(
             message: super::notes::LINUX_HELPER_UNAVAILABLE.into(),
         });
     }
-    let _update_activity = crate::updates::activity()
+    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::Runner)
         .map_err(|_| "An update is being installed. Try again after restart.")?;
     let harness = runners::kind(runner)?;
     let program = if fixture {
