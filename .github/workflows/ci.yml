@@ -217,6 +217,8 @@ jobs:
       - name: Run Windows pipeline tests
         if: needs.changes.outputs.tools == 'true'
         run: python -I tools/pipeline-tests.py
+      - name: Test Windows pipeline installer diagnostics
+        run: python -I tools/pipeline-install-dryrun.py
       - name: Build the sync worker and fault-test fixture
         run: cargo build --locked -p sidenote-sync --bin sidenote-sync-worker --example worker_fault
       - name: Test Windows routing CLI recording admission
@@ -302,6 +304,7 @@ jobs:
             core::notes::tests::translation::producer:: core::relay_preview:: core::speech_host:: \
             listener::pipeline_tests:: listener::notes_environment::tests:: \
             service::tests::exclusively_locked_device_file_falls_back_once \
+            core::meeting_parts::tests::pending_creation_ \
             core::summary_edits::tests:: \
             core::notes::tests::edited_summary:: \
             core::note_edit_tool::tests:: \

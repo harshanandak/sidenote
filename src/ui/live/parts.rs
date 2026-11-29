@@ -25,6 +25,23 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     Ok((candidates, cleanup_failed))
 }
 
+fn set_wall_start(live: &mut Live, m: &Meeting) {
+    if let Some(at) = m.start_ms().and_then(DateTime::from_timestamp_millis) {
+        live.wall_start = at.with_timezone(&Local);
+        live.exact = m
+            .parts
+            .first()
+            .is_some_and(|p| DateTime::from_timestamp_millis(p.started_ms).is_some());
+    }
+}
+
+fn first_part_start(m: &Meeting) -> Option<DateTime<Local>> {
+    m.parts
+        .first()
+        .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
+        .map(|at| at.with_timezone(&Local))
+}
+
 impl State {
     pub(in crate::ui) fn parts_sync(&mut self) {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
@@ -67,14 +84,7 @@ impl State {
                         live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
                         self.live_notes =
                             TextEdit::new(feed_io::read_notes(live.folder.as_ref().unwrap()));
-                        if let Some(at) = m
-                            .parts
-                            .first()
-                            .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
-                        {
-                            live.wall_start = at.with_timezone(&Local);
-                            live.exact = true;
-                        }
+                        set_wall_start(&mut live, &m);
                         live.recovering_part = true;
                         live.saved = self.live_notes.text.clone();
                         live.seen = live.saved.clone();
@@ -161,6 +171,10 @@ impl State {
                 let _ = m.save(&root);
             }
             let _ = m.refresh(&hex);
+            if let Some(at) = first_part_start(m) {
+                live.wall_start = at;
+                live.exact = true;
+            }
             if let Some(part) = m.parts.last_mut()
                 && active_id.as_deref() == Some(&part.id)
                 && let Some(elapsed) = elapsed
@@ -193,12 +207,64 @@ impl State {
             }
         }
     }
-    pub(in crate::ui) fn parts_notes_failed(&mut self) {
-        if let Some(live) = &mut self.live {
+    pub(in crate::ui) fn parts_notes_requested(
+        &mut self,
+        id: &str,
+        request: &Arc<()>,
+        failed: bool,
+    ) {
+        let Some((pending, requested_parts)) = self.pending_notes_submissions.get(id) else {
+            return;
+        };
+        if !Arc::ptr_eq(pending, request) {
+            return;
+        }
+        let requested_parts = *requested_parts;
+        self.pending_notes_submissions.remove(id);
+        if failed {
+            self.parts_notes_failed(
+                id,
+                requested_parts,
+                "Notes could not start. Check the notes engine and try Generate notes again.",
+            );
+        }
+    }
+
+    fn parts_notes_failed(&mut self, id: &str, requested_parts: usize, message: &'static str) {
+        let saved = meeting_parts::pause_failed_submission(&core::state_dir(), id, requested_parts);
+        match &saved {
+            Ok(None) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            _ => {}
+        }
+        let live = self.live.as_mut().filter(|live| {
+            matches!(live.phase, Phase::Paused | Phase::Making)
+                && live.session.as_ref().is_some_and(|m| {
+                    m.id == id
+                        && m.phase == SavedPhase::Ended
+                        && m.pending_start_ms.is_none()
+                        && m.requested_parts == requested_parts
+                })
+        });
+        let owns_live = live.is_some();
+        let paused = saved.is_ok();
+        if let Some(live) = live {
             live.phase = Phase::Paused;
-            if let Some(m) = &mut live.session {
-                let _ = m.pause(&core::state_dir());
+            if let Ok(Some(saved)) = saved {
+                live.session = Some(saved);
+            } else if let Some(m) = &mut live.session {
+                m.phase = SavedPhase::Paused;
             }
+        }
+        if paused {
+            self.request_refresh();
+        }
+        if self
+            .selected
+            .as_deref()
+            .map_or(owns_live, |selected| selected == id)
+        {
+            self.hex.notes_error = Some((id.into(), message));
         }
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
@@ -308,7 +374,7 @@ impl State {
         }
         self.hex_submit_stop(hex::recording_id(self), generate_notes);
     }
-    fn parts_select(&mut self) -> bool {
+    pub(in crate::ui) fn parts_select(&mut self) -> bool {
         if let Some(live) = &self.live {
             if self
                 .selected
@@ -329,14 +395,7 @@ impl State {
             return false;
         };
         let mut live = Live::new(Phase::Paused, self.known_ids());
-        if let Some(at) = m
-            .parts
-            .first()
-            .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
-        {
-            live.wall_start = at.with_timezone(&Local);
-            live.exact = true;
-        }
+        set_wall_start(&mut live, &m);
         if let Some(saved) = self.meetings.iter().find(|saved| saved.id == id) {
             *live.quick_title.lock().unwrap_or_else(|e| e.into_inner()) = Some(saved.title.clone());
         }
@@ -444,22 +503,36 @@ impl State {
                 *m = prepared;
                 live.folder = Some(folder);
                 let id = m.id.clone();
+                let requested_parts = m.requested_parts;
                 self.live_flush();
                 let events = self.events_tx.clone();
                 let wake = self.waker.clone();
                 let request = Arc::new(());
-                let pending = Arc::downgrade(&request);
+                self.pending_notes_submissions
+                    .insert(id.clone(), (request.clone(), requested_parts));
+                let meeting = id.clone();
+                // Install can proceed once the work ends, even if its reply is still queued.
+                let submission = Arc::new(());
+                let pending = Arc::downgrade(&submission);
                 if !self.live_work(move || {
-                    let result = sidenote::listener::generate_meeting(&id)
+                    let result = sidenote::listener::generate_meeting(&meeting)
                         .map_err(|_| sidenote::hex_engine::HexError::Unsupported);
-                    drop(request);
-                    let _ = events.send(Event::Hex(hex::Msg::NotesRequested(result)));
+                    drop(submission);
+                    let _ = events.send(Event::Hex(hex::Msg::NotesRequested {
+                        id: meeting,
+                        request,
+                        result,
+                    }));
                     if let Some(wake) = wake {
                         wake();
                     }
                 }) {
-                    self.parts_notes_failed();
-                    self.hex.error = Some("Could not start notes. Try Generate notes again.");
+                    self.pending_notes_submissions.remove(&id);
+                    self.parts_notes_failed(
+                        &id,
+                        requested_parts,
+                        "Could not start notes. Try Generate notes again.",
+                    );
                     return;
                 }
                 self.track_notes_request(&pending);
@@ -469,6 +542,7 @@ impl State {
                     live.generate_after_pause = false;
                 }
                 self.hex.error = None;
+                self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
                 self.request_refresh();
             }
             Err(error) => {

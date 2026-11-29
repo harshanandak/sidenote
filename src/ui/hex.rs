@@ -76,11 +76,27 @@ pub fn window_shown() -> bool {
 
 pub enum Action {
     Start,
-    Stop(u64, Option<Box<StatusSample>>),
+    Stop(u64, Box<StopReply>),
     Set(String),
     Add,
     Remove,
     Model,
+}
+
+pub struct StopReply {
+    started: Instant,
+    finished: Instant,
+    sample: Option<StatusSample>,
+}
+
+impl StopReply {
+    fn boxed(started: Instant, sample: Option<StatusSample>) -> Box<Self> {
+        Box::new(Self {
+            started,
+            finished: Instant::now(),
+            sample,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -99,7 +115,11 @@ impl RecordCommand {
 
 pub enum Msg {
     RecordDispatchFailed(RecordCommand),
-    NotesRequested(Result<(), HexError>),
+    NotesRequested {
+        id: String,
+        request: std::sync::Arc<()>,
+        result: Result<(), HexError>,
+    },
     Meetings(Result<(Instant, EngineState), HexError>),
     Install(sidenote::hex_install::State),
     ObservedStatus(StatusSample),
@@ -182,6 +202,7 @@ pub struct HexState {
     data_loading: bool,
     /// The note under the top bar, on every page: why Record or Stop failed.
     pub error: Option<&'static str>,
+    pub(super) notes_error: Option<(String, &'static str)>,
     row_errors: HashMap<String, String>,
     vocab_error: Option<&'static str>,
     record_busy: bool,
@@ -242,6 +263,7 @@ impl Default for HexState {
             data_dirty: true,
             data_loading: false,
             error: None,
+            notes_error: None,
             row_errors: HashMap::new(),
             vocab_error: None,
             record_busy: false,
@@ -584,14 +606,11 @@ impl State {
                 self.hex.settings_status_at = Some(Instant::now());
                 self.hex_observed_event(result);
             }
-            Msg::NotesRequested(result) => {
-                if result.is_err() {
-                    self.parts_notes_failed();
-                    self.hex.error = Some(
-                        "Notes could not start. Check the notes engine and try Generate notes again.",
-                    );
-                }
-            }
+            Msg::NotesRequested {
+                id,
+                request,
+                result,
+            } => self.parts_notes_requested(&id, &request, result.is_err()),
             Msg::RecheckResume((sent, result)) => {
                 self.hex.record_busy = false;
                 match result {
@@ -717,6 +736,7 @@ impl State {
             return false;
         }
         let (sent, r) = sample;
+        let stopped = self.hex_observed_stop(sent, &r, false);
         let changed = self.hex.status.as_ref() != Some(&r) || self.live.is_some();
         let before = (
             self.hex.installation.clone(),
@@ -727,9 +747,11 @@ impl State {
         );
         // Keep capability retries, install detection and visibility handling on every sample.
         self.hex_status_at(r, sent);
-        let stop_finished = self.hex_finish_observed_stop();
+        if let Some(recording) = stopped {
+            self.hex_complete_stop(recording);
+        }
         changed
-            || stop_finished
+            || stopped.is_some()
             || self.live.is_some()
             || before
                 != (
@@ -883,10 +905,15 @@ impl State {
 
     fn hex_done(&mut self, mut action: Action, r: Result<(), HexError>) {
         let (sample, notes_requested) = match &mut action {
-            Action::Stop(recording, sample) => (
-                sample.take().map(|sample| *sample),
-                self.hex.notes_stop_recording.take() == Some(*recording),
-            ),
+            Action::Stop(recording, reply) => {
+                if !self.hex_stop_command_finished(*recording, reply.started, reply.finished) {
+                    return;
+                }
+                (
+                    reply.sample.take(),
+                    self.hex.notes_stop_recording.take() == Some(*recording),
+                )
+            }
             _ => (None, false),
         };
         let checked = sample.is_some();
@@ -1226,7 +1253,10 @@ impl State {
         if self.live_work(move || {
             let completion = command.run(|| {
                 let (status, result) = stop(&engine, &expected_id, &cached);
-                Msg::Done(Action::Stop(recording, status.map(Box::new)), result)
+                Msg::Done(
+                    Action::Stop(recording, StopReply::boxed(pressed, status)),
+                    result,
+                )
             });
             guard.finish(completion);
         }) {
@@ -1539,8 +1569,16 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     let recheck = s.hex_stop_unconfirmed() && !s.on_live();
     let note = if recheck {
         stop::UNCONFIRMED
+    } else if let Some(error) = s.hex.error {
+        error
     } else {
-        s.hex.error?
+        let (id, error) = s.hex.notes_error.as_ref()?;
+        let meeting = if s.on_live() {
+            s.live.as_ref()?.session.as_ref().map(|m| &m.id)
+        } else {
+            s.selected.as_ref()
+        };
+        (meeting == Some(id)).then_some(*error)?
     };
     Some(
         row()
@@ -1563,8 +1601,8 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
                     .on_press(move |s: &mut State| {
                         if recheck {
                             s.hex_recheck_stop();
-                        } else {
-                            s.hex.error = None;
+                        } else if s.hex.error.take().is_none() {
+                            s.hex.notes_error = None;
                         }
                     }),
             ),
@@ -2600,7 +2638,10 @@ pub(super) mod notes_stop_tests {
         state.hex_apply(Msg::Done(
             Action::Stop(
                 recording,
-                Some(Box::new(sample_status(|| Ok(status(true))))),
+                StopReply::boxed(
+                    state.hex.stop.as_ref().unwrap().started,
+                    Some(sample_status(|| Ok(status(true)))),
+                ),
             ),
             result,
         ));

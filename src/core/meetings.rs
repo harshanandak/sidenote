@@ -672,6 +672,7 @@ pub fn recycle_meeting(
         &meeting.id,
         meeting.title.clone(),
         unsaved_notes,
+        &super::live::NOTES_WRITE_LOCK,
         || crate::hex_engine::listener_status().ok(),
     )
 }
@@ -682,9 +683,10 @@ fn recycle_meeting_in(
     id: &str,
     title: String,
     unsaved_notes: bool,
+    notes_write_lock: &std::sync::Mutex<()>,
     status: impl FnOnce() -> Option<serde_json::Value>,
 ) -> Result<String, super::meeting_delete::DeleteError> {
-    use super::meeting_delete::{DeleteError, Eligibility, Storage};
+    use super::meeting_delete::{DeleteError, Eligibility, MeetingClaim, Storage};
     if unsaved_notes {
         return Err(DeleteError::Refused(Eligibility::UnsavedNotes));
     }
@@ -746,16 +748,15 @@ fn recycle_meeting_in(
                 }
             }
             if let (Some(live), Some(settle)) =
-                (super::live::recycle_claim(), settle.recycle_claim(ids)?)
+                (notes_write_lock.try_lock().ok(), settle.recycle_claim(ids)?)
             {
-                let scripts =
-                    match super::store_io::try_lock(&state.join("local/notes-script.lock")) {
-                        Ok(lock) => lock,
-                        Err(e) if super::meeting_delete::busy(&e) => {
-                            return Ok(Eligibility::Processing);
-                        }
-                        Err(e) => return Err(e),
-                    };
+                let scripts = match MeetingClaim::try_lock(&state.join("local/notes-script.lock")) {
+                    Ok(lock) => lock,
+                    Err(e) if super::meeting_delete::busy(&e) => {
+                        return Ok(Eligibility::Processing);
+                    }
+                    Err(e) => return Err(e),
+                };
                 let _ = claims.0.insert(live);
                 let _ = claims.1.insert(settle);
                 let _ = claims.2.insert(scripts);
@@ -1193,13 +1194,14 @@ mod diary_title_tests {
 #[cfg(test)]
 mod recycle_tests {
     use super::*;
-    use crate::core::meeting_delete::{DeleteError, Eligibility};
+    use crate::core::meeting_delete::{DeleteError, Eligibility, MeetingClaim};
 
     #[test]
     fn busy_and_late_writers_cannot_recreate_recycled_state() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
         let meetings = temp.path().join("meetings");
+        let notes_write_lock = std::sync::Mutex::new(());
         let id = "100-1";
         let source = meetings.join(id);
         fs::create_dir_all(&source).unwrap();
@@ -1207,10 +1209,21 @@ mod recycle_tests {
         fs::write(source.join("manifest.json"), b"{\"status\":\"complete\"}").unwrap();
         fs::write(source.join("transcript.ndjson"), b"synthetic").unwrap();
         fs::write(source.join("notes.md"), b"synthetic sidecar").unwrap();
+        let recycle = |status| {
+            recycle_meeting_in(
+                &state,
+                &meetings,
+                id,
+                "Synthetic".into(),
+                false,
+                &notes_write_lock,
+                || status,
+            )
+        };
         let attempt = || {
-            recycle_meeting_in(&state, &meetings, id, "Synthetic".into(), false, || {
-                Some(serde_json::json!({"protocol":4,"meeting_state":"idle"}))
-            })
+            recycle(Some(
+                serde_json::json!({"protocol":4,"meeting_state":"idle"}),
+            ))
         };
         let shared = crate::core::meeting_delete::claim_write(&state, id)
             .unwrap()
@@ -1225,7 +1238,7 @@ mod recycle_tests {
             "local/router-queue/100-1.lock",
             "local/settle-log.lock",
         ] {
-            let held = super::super::store_io::lock(&state.join(path)).unwrap();
+            let held = MeetingClaim::lock(&state.join(path)).unwrap();
             assert!(matches!(
                 attempt(),
                 Err(DeleteError::Refused(Eligibility::Processing))
@@ -1247,9 +1260,15 @@ mod recycle_tests {
         ));
         fs::remove_file(source.join("final.pending")).unwrap();
         assert!(matches!(
-            recycle_meeting_in(&state, &meetings, id, String::new(), false, || None),
+            recycle(None),
             Err(DeleteError::Refused(Eligibility::Recording))
         ));
+        let held = notes_write_lock.lock().unwrap();
+        assert!(matches!(
+            attempt(),
+            Err(DeleteError::Refused(Eligibility::Processing))
+        ));
+        drop(held);
         let txn = attempt().unwrap();
         assert_eq!(
             fs::read(source.join("notes.md")).unwrap(),
