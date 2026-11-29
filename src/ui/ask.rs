@@ -1437,7 +1437,7 @@ fn overlay_at(
         let editor = if paused_live {
             (room - 30.0).clamp(40.0, 90.0)
         } else {
-            90.0
+            (room - 12.0).clamp(40.0, 90.0)
         };
         (editor, (room - editor).clamp(12.0, 140.0))
     } else {
