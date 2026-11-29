@@ -4094,10 +4094,15 @@ fn quiet_ask_home(size: (f32, f32), dark: bool) -> Runtime<State> {
 fn home_page_patch(rt: &Runtime<State>, size: (f32, f32)) -> Vec<u8> {
     use rune::render::cpu_boot::{Scene, Target, paint};
 
-    let [x, y, w, h] = rect_of(rt, "home-scroll");
-    let left = x.ceil() as usize + 12;
-    let top = y.ceil() as usize + 24;
-    assert!((left + 4) as f32 <= x + w && (top + 4) as f32 <= y + h);
+    let [x, y, w, h] = element(rt, "home-greeting").visible;
+    let left = x.ceil() as usize;
+    let top = y.ceil() as usize;
+    let right = ((x + w).floor() as usize).min(left + 48);
+    let bottom = (y + h).floor() as usize;
+    assert!(
+        left < right && top < bottom,
+        "Home greeting must be visible"
+    );
     for key in [
         "ask-fade",
         "ask-pill",
@@ -4106,7 +4111,7 @@ fn home_page_patch(rt: &Runtime<State>, size: (f32, f32)) -> Vec<u8> {
     ] {
         if let Some(([overlay_x, overlay_y, _, _], _)) = rt.presented(key) {
             assert!(
-                (left + 4) as f32 + 32.0 < overlay_x || (top + 4) as f32 + 32.0 < overlay_y,
+                right as f32 + 32.0 < overlay_x || bottom as f32 + 32.0 < overlay_y,
                 "page patch near {key}"
             );
         }
@@ -4122,10 +4127,10 @@ fn home_page_patch(rt: &Runtime<State>, size: (f32, f32)) -> Vec<u8> {
     );
     let mut pixels = vec![0; width as usize * height as usize * 4];
     paint(&scene, &mut Target::new(&mut pixels, width, height), 1).unwrap();
-    (top..top + 4)
+    (top..bottom)
         .flat_map(|y| {
-            let start = (y * width as usize + left) * 4;
-            pixels[start..start + 16].iter().copied()
+            let row = y * width as usize;
+            pixels[(row + left) * 4..(row + right) * 4].iter().copied()
         })
         .collect()
 }
@@ -4162,12 +4167,8 @@ fn ask_focus_and_ask_menus_leave_page_paint_unchanged() {
                 settle_ask_bar(&mut rt);
             }
 
-            // Exercise the same pixel assertion with an opaque full-window paint.
-            let opaque = if dark {
-                rune::Color::WHITE
-            } else {
-                rune::Color::BLACK
-            };
+            // A scrim in the page color still covers the greeting's text.
+            let opaque = theme::palette(dark).bg;
             rt.instances.push(rune::render::Instance {
                 rect: [0.0, 0.0, size.0, size.1],
                 radii: [0.0; 4],
@@ -4181,7 +4182,7 @@ fn ask_focus_and_ask_menus_leave_page_paint_unchanged() {
             assert_ne!(
                 home_page_patch(&rt, size),
                 resting,
-                "opaque scrim must change the page"
+                "opaque page-colored scrim must change the greeting at {size:?} dark={dark}"
             );
         }
     }
