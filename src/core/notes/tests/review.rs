@@ -240,3 +240,119 @@ fn shared_summary_store_failure_still_aborts_drain() {
     );
     assert!(fake.calls.is_empty());
 }
+
+fn assert_redo_input(root: &Path, settings: &NotesSettings, transcript: &str) {
+    let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(root, settings, &mut fake);
+    assert!(matches!(state(root), JobState::Done { .. }));
+    assert_eq!(fake.calls.len(), 2);
+    let material = format!("Transcript:\n{transcript}\nExisting notes:");
+    assert!(fake.calls[0].0.contains(&material));
+}
+
+#[test]
+fn unknown_redo_defers_broken_tail_without_saved_input() {
+    let (root, folder, settings) = routing_setup();
+    disable(&root.0);
+    let notes = folder.join("english-summary.json");
+    let tasks = folder.join("tasks.json");
+    let overrides = root.0.join("task-overrides.json");
+    fs::write(&notes, summary()).unwrap();
+    fs::write(&tasks, sorted()).unwrap();
+    crate::core::TaskStore::new(root.0.clone())
+        .update_override(ID, 0, "Send the report", |entry| {
+            entry.status = Some(crate::core::TaskStatus::Review);
+        })
+        .unwrap();
+    let outputs = [&notes, &tasks, &overrides].map(|path| fs::read(path).unwrap());
+    enqueue(&root.0, &settings, Some(Request::RedoTasks));
+
+    let hex = root.0.join("meetings");
+    let other = "1793946900000-2";
+    let second = hex.join(other);
+    fs::create_dir(&second).unwrap();
+    for name in ["manifest.json", "transcript.ndjson", "quick-title.json"] {
+        fs::copy(folder.join(name), second.join(name)).unwrap();
+    }
+    let capture = folder.join("transcript.ndjson");
+    let broken = fs::read_to_string(&capture).unwrap() + "\n{\"text\":";
+    fs::write(&capture, &broken).unwrap();
+
+    let saved_path = folder.join("english-transcript.md");
+    let mut unexpected = Fake::new(vec![]);
+    drain(&root.0, &settings, &mut unexpected);
+    fs::create_dir(&saved_path).unwrap();
+    drain(&root.0, &settings, &mut unexpected);
+    fs::remove_dir(&saved_path).unwrap();
+    fs::write(&saved_path, " \r\n").unwrap();
+    drain(&root.0, &settings, &mut unexpected);
+    assert!(unexpected.calls.is_empty());
+
+    queue::enqueue_in(&root.0, &hex, other, None, &settings).unwrap();
+    let mut healthy = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(&root.0, &settings, &mut healthy);
+    assert!(matches!(
+        queue::read(&root.0, other).unwrap().unwrap().state,
+        JobState::Done { .. }
+    ));
+    assert_eq!(healthy.calls.len(), 2);
+    assert_eq!(state(&root.0), JobState::Queued);
+    assert_eq!(
+        [&notes, &tasks, &overrides].map(|path| fs::read(path).unwrap()),
+        outputs
+    );
+    assert_eq!(fs::read_to_string(&capture).unwrap(), broken);
+
+    let saved = "[00:00:01.000] You (English): Use the saved proof.\r\n";
+    fs::write(&saved_path, saved).unwrap();
+    assert_redo_input(&root.0, &settings, saved);
+    assert_eq!(fs::read_to_string(&saved_path).unwrap(), saved);
+    assert_eq!(fs::read_to_string(&capture).unwrap(), broken);
+}
+
+#[test]
+fn unknown_redo_accepts_only_saved_text_or_valid_pin() {
+    let (root, folder, settings) = routing_setup();
+    let (pin, _) = selected(&root.0, &folder);
+    let expected = transcript::chosen(&root.0, ID, &folder, Some(&pin), 0, 0)
+        .unwrap()
+        .unwrap()
+        .render();
+    enqueue(&root.0, &settings, None);
+    let mut initial = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(&root.0, &settings, &mut initial);
+    assert!(matches!(state(&root.0), JobState::Done { .. }));
+    enqueue(&root.0, &settings, Some(Request::RedoTasks));
+    let job = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(job.transcript_revision.as_deref(), Some(pin.as_str()));
+
+    let mut metadata = queue::manifest(&folder).unwrap();
+    metadata["ended_at_ms"] = (chrono::Utc::now().timestamp_millis() - 3_600_000).into();
+    fs::write(folder.join("manifest.json"), metadata.to_string()).unwrap();
+    let capture = folder.join("transcript.ndjson");
+    let broken = fs::read_to_string(&capture).unwrap() + "\n{\"text\":";
+    fs::write(&capture, &broken).unwrap();
+    let path = dir(&root.0).join("revisions").join(format!("{pin}.json"));
+    let valid = fs::read(&path).unwrap();
+    let config = root.0.join("config.json");
+    let enabled = fs::read(&config).unwrap();
+    let summary_path = folder.join("english-summary.json");
+    let notes = fs::read(&summary_path).unwrap();
+    let mut unexpected = Fake::new(vec![]);
+    fs::remove_file(&path).unwrap();
+    drain(&root.0, &settings, &mut unexpected);
+    fs::write(&path, b"damaged pin").unwrap();
+    drain(&root.0, &settings, &mut unexpected);
+    assert_eq!(fs::read(&path).unwrap(), b"damaged pin");
+    fs::write(&path, valid).unwrap();
+    disable(&root.0);
+    drain(&root.0, &settings, &mut unexpected);
+    assert!(unexpected.calls.is_empty());
+    assert_eq!(state(&root.0), JobState::Queued);
+    assert_eq!(fs::read(summary_path).unwrap(), notes);
+    assert_eq!(fs::read_to_string(&capture).unwrap(), broken);
+
+    fs::write(config, enabled).unwrap();
+    fs::remove_file(capture).unwrap();
+    assert_redo_input(&root.0, &settings, &expected);
+}

@@ -44,6 +44,28 @@ fn publish(root: &Path, id: &str, folder: &Path, reading: Reading) -> io::Result
         reading.language,
     )))
 }
+pub(super) fn pinned(root: &Path, id: &str, pin: &str) -> io::Result<Chosen> {
+    if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(store_io::invalid("Invalid joined reading"));
+    }
+    let path = root
+        .join("local/joined-transcripts")
+        .join(id)
+        .join(format!("{pin}.json"));
+    if let Ok(bytes) =
+        core::meeting_router::inputs::Snapshot::read_file(&path, file_reads::STORE_MAX)
+        && blake3::hash(&bytes).to_hex().as_str() == pin
+    {
+        let reading: Reading = serde_json::from_slice(&bytes)?;
+        return Ok(Some((
+            pin.into(),
+            reading.text,
+            reading.reasons,
+            reading.language,
+        )));
+    }
+    Ok(None)
+}
 pub(super) fn chosen(
     root: &Path,
     hex: &Path,
@@ -64,27 +86,9 @@ pub(super) fn chosen(
         .as_i64()
         .unwrap_or(ended_ms);
     if let Some(pin) = chosen {
-        if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(store_io::invalid("Invalid joined reading"));
-        }
-        let path = root
-            .join("local/joined-transcripts")
-            .join(id)
-            .join(format!("{pin}.json"));
-        if let Ok(bytes) = file_reads::read(&path, file_reads::STORE_MAX)
-            && blake3::hash(&bytes).to_hex().as_str() == pin
-        {
-            let reading: Reading = serde_json::from_slice(&bytes)?;
-            store_io::atomic_write(
-                &folder.join("english-transcript.md"),
-                reading.text.as_bytes(),
-            )?;
-            return Ok(Some((
-                pin.into(),
-                reading.text,
-                reading.reasons,
-                reading.language,
-            )));
+        if let Some(reading) = pinned(root, id, pin)? {
+            store_io::atomic_write(&folder.join("english-transcript.md"), reading.1.as_bytes())?;
+            return Ok(Some(reading));
         }
         let config = core::Config::load_in(root)?;
         let deadline = requested.saturating_add(
