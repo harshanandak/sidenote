@@ -87,9 +87,13 @@ fn installer_url(sha256: &str) -> String {
 pub(crate) fn fixture() -> serde_json::Value {
     use serde_json::json;
     let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-    let artifact = json!({"bytes": 3, "sha256": abc});
+    let def = "cb8379ac2098aa165029e3938a51da0bcecfc008fd6795f401178647f96c5b34";
+    let ghi = "50ae61e841fac4e8f9e40baf2ad36ec868922ea48368c18f9535e47db56dd7fb";
     let asset = json!({
-        "installer_url": installer_url(abc), "installer": artifact, "exe": artifact, "console": artifact
+        "installer_url": installer_url(abc),
+        "installer": {"bytes": 3, "sha256": abc},
+        "exe": {"bytes": 3, "sha256": def},
+        "console": {"bytes": 3, "sha256": ghi},
     });
     json!({
         "version": VERSION, "source_commit": SOURCE, "protocol": 6, "signer": SIGNER,
