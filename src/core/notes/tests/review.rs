@@ -168,6 +168,11 @@ fn missing_prepared_input_does_not_starve_healthy_notes() {
     let prepared = session.prepare_notes(&root.0, &hex).unwrap();
     assert!(prepared.is_dir());
     let settings = settings_fixture();
+    // Seed config so B's drain cannot enable routing for the restored input.
+    let mut config = crate::core::Config::default();
+    config.notes = Some(settings.clone());
+    config.labs.after_stop_language_routing = false;
+    store_io::write(&root.0.join("config.json"), &config).unwrap();
     let inputs = meeting_parts::inputs(&root.0);
     // A prepared multipart meeting runs on explicit request, as in
     // `multipart_pause_resume_end_runs_once_over_ordered_parts`; an
