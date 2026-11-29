@@ -1575,7 +1575,6 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .pin(Some(0.0), None, Some(0.0), Some(0.0))
             .items_center()
             .pb(8.0)
-            .children(fade())
             .child(stack)
     }
 }
