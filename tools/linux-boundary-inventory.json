@@ -91,9 +91,9 @@
 
   "src/core/growing_wav.rs": "64dbfe86d85f51b60b7ec8718377da5495f495ed9fa603ce9c40aa02932dc7a2",
 
-  "src/core/hex_pin.rs": "c86b4b5f62cef4d7df82c227f61a10d3c7c15581505db97e75a6745d7f7e5676",
+  "src/core/hex_pin.rs": "fc58ccccf6bb96e9ec7847290cb35308979430afedec3bf2dc7a9ace2e7a7872",
 
-  "src/core/hex_pin/tests.rs": "7a5f417d91aad6606d7d7f15df1fc8b71e0f538f4e92ed68c60a9ca6bcc0d34e",
+  "src/core/hex_pin/tests.rs": "0227689d9dafbbff07ef13f3470f2d23727e830306ba4997b9e42ae7ad819ae6",
 
   "src/core/lid/anuvani.rs": "6cf8e5473868131101b169ae4e08c730343a09418c08fc08b40fb28aa73a2ef1",
 
@@ -313,7 +313,7 @@
 
   "src/core/speech_sessions.rs": "1f5c67688e5b2cb8c74635fa4aaec423857bdcfde27129996cc8404689d8cebb",
 
-  "src/core/store_io.rs": "03d50340ed4278967c553be83bc256463263be9869a6afa09cd242e7c35a16c0",
+  "src/core/store_io.rs": "b4cbb6a1b810593ddc47ba2889833e4e1c67c73e28fbed897d64186ccc7101d5",
 
   "src/core/summary_edits.rs": "5ad5774ba9faad50d9484f35b267c719f2bdcc6c733d29dc4a3454f03e0d84cd",
 

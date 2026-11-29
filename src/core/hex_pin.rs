@@ -100,7 +100,15 @@ impl Journal {
             return self.operation.is_none()
                 && self.ownership.is_none()
                 && self.exit_after_apply.is_none()
-                && self.phase != Phase::Ready;
+                && !matches!(
+                    self.phase,
+                    Phase::Ready
+                        | Phase::Pending(
+                            Pending::PolicyUncertain
+                                | Pending::PolicyFinalize
+                                | Pending::ReverseFinalize
+                        )
+                );
         };
         if op.generation == 0 || op.generation != self.generation || self.phase == Phase::Unmanaged
         {
@@ -157,7 +165,7 @@ impl Session {
             }
         })?;
         let path = root.join("journal.json");
-        let journal: Journal = store_io::read(&path).map_err(|_| INVALID)?;
+        let journal: Journal = store_io::read_fresh(&path).map_err(|_| INVALID)?;
         if !journal.valid() {
             return Err(INVALID);
         }
