@@ -508,6 +508,13 @@ fn hex_complete(id: &str, at: i64, ms: u64) {
 fn lock_path(root: &std::path::Path, id: &str) -> std::path::PathBuf {
     root.join("local/meeting-parts").join(format!("{id}.lock"))
 }
+fn title_at(ms: i64) -> String {
+    let at = chrono::DateTime::from_timestamp_millis(ms).unwrap();
+    format!(
+        "Meeting at {}",
+        at.with_timezone(&chrono::Local).format("%H:%M")
+    )
+}
 fn paused_part(root: &std::path::Path, part: &str, started: i64) -> meeting_parts::Meeting {
     let mut saved = meeting_parts::Meeting::pending(root, started - 1).unwrap();
     saved.resume(root, part, started).unwrap();
@@ -545,20 +552,23 @@ restore_test!(restoring_an_empty_paused_session_removes_it, {
     }
     assert!(!folder.exists() && lock.is_file());
 });
-restore_test!(
-    restoring_prefers_a_recorded_session_over_a_newer_pending_one,
-    {
-        let (_api, mut rt) = fixture_runtime();
-        let root = sidenote::core::state_dir();
-        let started = chrono::Utc::now().timestamp_millis() - 2 * 86_400_000 - 5 * 3_600_000;
-        let saved = paused_part(&root, "100-1", started);
-        let _newer =
-            meeting_parts::Meeting::pending(&root, chrono::Utc::now().timestamp_millis()).unwrap();
-        scan_restore(&mut rt);
-        assert_eq!(session(&rt).id, saved.id);
-        assert!(meeting_parts::read(&root, &saved.id).unwrap().is_some());
-    }
-);
+restore_test!(restoring_a_paused_session_uses_its_own_start_time, {
+    let (_api, mut rt) = fixture_runtime();
+    let root = sidenote::core::state_dir();
+    let started = chrono::Utc::now().timestamp_millis() - 2 * 86_400_000 - 5 * 3_600_000;
+    let saved = paused_part(&root, "100-1", started);
+    let _newer =
+        meeting_parts::Meeting::pending(&root, chrono::Utc::now().timestamp_millis()).unwrap();
+    scan_restore(&mut rt);
+    assert_eq!(session(&rt).id, saved.id);
+    assert!(rt.state.live.as_ref().unwrap().exact);
+    let expected = title_at(started);
+    assert_eq!(
+        element(&rt, "live-title").text.as_deref(),
+        Some(expected.as_str())
+    );
+    assert!(meeting_parts::read(&root, &saved.id).unwrap().is_some());
+});
 restore_test!(restoring_empty_sessions_preserves_folder_content, {
     let (_api, mut rt) = fixture_runtime();
     let root = sidenote::core::state_dir();
@@ -653,6 +663,68 @@ restore_test!(
         for saved in [&first, &second] {
             assert!(meeting_parts::read(&root, &saved.id).unwrap().is_none());
         }
+    }
+);
+
+fn first_attached_part_title(listener: bool) {
+    let (api, mut rt) = fixture_runtime();
+    let root = sidenote::core::state_dir();
+    let now = chrono::Utc::now().timestamp_millis();
+    let before_boundary = now / 60_000 * 60_000 - 1;
+    let mut saved = meeting_parts::Meeting::pending(&root, before_boundary).unwrap();
+    saved.pending_start_ms = None;
+    saved.requested_parts = 1;
+    saved.pause(&root).unwrap();
+    sidenote::core::live::write_notes(
+        &meeting_parts::inputs(&root).join(&saved.id),
+        "notes keep this draft",
+    )
+    .unwrap();
+    scan_restore(&mut rt);
+    assert_eq!(session(&rt).id, saved.id);
+    assert!(!rt.state.live.as_ref().unwrap().exact);
+    let fallback_title = element(&rt, "live-title").text.unwrap();
+    assert_eq!(fallback_title, title_at(before_boundary));
+
+    let release = hold_start(&api, false, false, "idle");
+    tap(&mut rt, "meeting-resume");
+    wait_starts(&api, 1);
+    let pending = session(&rt).pending_start_ms.unwrap();
+    hex_complete("400-4", pending, 1000);
+    if listener {
+        assert!(meeting_parts::held_in(&root, &sidenote::core::meetings_dir(), "400-4").unwrap());
+    }
+    release.send(()).unwrap();
+    finish_busy(&mut rt);
+    if listener {
+        rt.update(|s, _| s.live_sync());
+        rt.frame(0.2);
+    } else {
+        {
+            let mut data = api.data.lock().unwrap();
+            data.meeting_state = Some("recording");
+            data.id = Some("400-4");
+            data.omit_elapsed = true;
+        }
+        deliver_status(&mut rt);
+    }
+
+    assert!(rt.state.live.as_ref().unwrap().exact);
+    let expected = title_at(pending);
+    assert_eq!(
+        element(&rt, "live-title").text.as_deref(),
+        Some(expected.as_str())
+    );
+    assert_ne!(fallback_title, expected);
+    assert_eq!(session(&rt).parts[0].id, "400-4");
+}
+restore_test!(first_attached_part_replaces_an_approximate_session_title, {
+    first_attached_part_title(true);
+});
+restore_test!(
+    first_attached_part_replaces_an_approximate_session_title_through_status,
+    {
+        first_attached_part_title(false);
     }
 );
 
