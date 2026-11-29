@@ -479,7 +479,7 @@
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "7ea133bde5474808f0bebfa3e777101530d5b7b89e9c8b930e93e7ed36d7f48d",
+  "src/updates_windows.rs": "ee6ea465983c38b865edf5af2b17a7c29a4622f2096282ff5369c601fa109569",
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
 
@@ -487,7 +487,7 @@
 
   "src/updates_windows/install_record.rs": "1c5ad14ef7d329f177938904d663d9af57f48ce00f708211dc4e00c8aa060538",
 
-  "src/updates_windows/install_state.rs": "2535367c9e2a1168ac6d411627e38a35db9be693ba9afcfc03eb757ad8663217",
+  "src/updates_windows/install_state.rs": "242bc698d92406db45fd4a64b9e5df9179326203039eb59f8dcc9f2928ea9ca8",
 
   "src/updates_windows/log_writer.rs": "d4897b1caecc2f695558d3ea21ac5db69b83519fb216e3c539ad939646cbb750",
 
@@ -495,7 +495,7 @@
 
   "src/updates_windows/pipeline_diagnostic.rs": "601948c903326069dc9ea1b08fa5c1fd13a4b0e98b1c4c617de407e02feb46d1",
 
-  "src/updates_windows/pipeline_install_tests.rs": "8380dc0895ecbe61e7e44bfd54d506e7e88fdb634b35a203b6ce4b6cbb30e254",
+  "src/updates_windows/pipeline_install_tests.rs": "840d2f7956f219838130097c467b62a913efbd5f2b9df1ea13a4e3b52834ada1",
 
   "src/updates_windows/reconcile_tests.rs": "9baa04dd37c47de2ec51ecf740488309674cb1a7bf5741b405d35146c0c83c49"
 }

@@ -5,6 +5,7 @@ use std::{fs, io, path::Path};
 
 const RECEIPT: &str = "install-hook.complete";
 const PIPELINE: &str = "pipeline-install.pending";
+const DEFERRED_PIPELINE: &str = concat!(env!("CARGO_PKG_VERSION"), "\ndeferred");
 const RESUME: &str = "update-listener.resume";
 pub(super) const CONTENTION: &str = "Another install hook is reconciling Sidenote. Try again.";
 pub(super) const ROLLBACK: &str =
@@ -85,6 +86,10 @@ pub(super) fn pipeline_pending(directory: &Path) -> bool {
     directory.join(PIPELINE).exists()
 }
 
+pub(super) fn pipeline_deferred(directory: &Path) -> bool {
+    fs::read(directory.join(PIPELINE)).is_ok_and(|bytes| bytes == DEFERRED_PIPELINE.as_bytes())
+}
+
 pub(super) fn listener_pending(directory: &Path) -> bool {
     directory.join(RESUME).exists()
 }
@@ -111,14 +116,19 @@ impl InstallGuard<'_> {
         fs::remove_file(self.directory.join(RESUME))
     }
 
-    pub(super) fn begin_reconciliation(&self) -> Result<bool, String> {
+    pub(super) fn begin_reconciliation(&self, defer_pipeline: bool) -> Result<bool, String> {
         let receipt = self.directory.join(RECEIPT);
         let current = completion_receipt_version(self.directory).as_deref() == Some(VERSION)
             && !pipeline_pending(self.directory);
         if receipt.exists() {
             fs::remove_file(&receipt).map_err(|_| "Could not retire install hook completion.")?;
         }
-        fs::write(self.directory.join(PIPELINE), VERSION)
+        let pending = if defer_pipeline {
+            DEFERRED_PIPELINE
+        } else {
+            VERSION
+        };
+        fs::write(self.directory.join(PIPELINE), pending)
             .map_err(|error| self.pipeline.io_error("pending_write", &error))?;
         self.mark_listener_pending()
             .map_err(|_| INSTALL_LISTENER_ERROR)?;
@@ -157,7 +167,11 @@ pub(super) fn install_pending_pipeline(
     }
     let version =
         fs::read(&marker).map_err(|error| guard.pipeline.io_error("pending_read", &error))?;
-    if version != VERSION.as_bytes() {
+    if version == DEFERRED_PIPELINE.as_bytes() {
+        // A pipeline-only startup can pick up debt after listener recovery.
+        fs::write(&marker, VERSION)
+            .map_err(|error| guard.pipeline.io_error("pending_write", &error))?;
+    } else if version != VERSION.as_bytes() {
         return Err(guard.pipeline.fail(
             Detail("pending_read", "version_mismatch", PENDING, None),
             None,
