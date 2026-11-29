@@ -875,9 +875,16 @@ mod tests {
         });
     }
 
+    fn team_store_fixture() -> (tempfile::TempDir, Runtime<State>) {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = fixture(1320.0, 3000.0);
+        rt.update(|s, _| s.tasks.store = core::TaskStore::new(root.path().to_path_buf()));
+        (root, rt)
+    }
+
     #[test]
     fn people_expansion_follows_saved_legacy_rename_and_resets_after_recreation() {
-        let mut rt = fixture(1320.0, 3000.0);
+        let (_root, mut rt) = team_store_fixture();
         let mut teams = rt.state.tasks.teams.clone();
         teams.teams[0].id.clear();
         refresh_teams(&mut rt, &teams);
@@ -926,7 +933,7 @@ mod tests {
 
     #[test]
     fn people_refresh_forgets_expansion_for_a_deleted_team() {
-        let mut rt = fixture(1320.0, 3000.0);
+        let (_root, mut rt) = team_store_fixture();
         let teams = rt.state.tasks.teams.clone();
         refresh_teams(&mut rt, &teams);
         tap(&mut rt, "people-more-id-0");
