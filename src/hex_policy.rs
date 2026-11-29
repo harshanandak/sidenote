@@ -9,6 +9,7 @@ mod windows;
 pub use windows::UserRegistry;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegistryValue {
     pub kind: u32,
     pub data: Vec<u8>,
