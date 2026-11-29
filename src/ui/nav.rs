@@ -708,22 +708,19 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
 
 pub(super) fn record_meeting_row(s: &State, p: Palette, layer: &mut Vec<El>) -> El {
     const NAME: &str = "Record a meeting";
-    start_meeting_control(
+    let (row, error) = start_meeting_control(s, (NAME, "new-meeting"), |detail| {
+        menu_row(NAME, p, detail, Some(&icons::MIC), None).help("Start recording a meeting")
+    });
+    if error.is_none() {
+        return row;
+    }
+    super::updates::listener_popover(
         s,
-        (NAME, "new-meeting"),
-        |detail| {
-            menu_row(NAME, p, detail, Some(&icons::MIC), None).help("Start recording a meeting")
-        },
-        |row, error| {
-            super::updates::listener_popover(
-                s,
-                row.child(dot(6.0, p.warn).key("listener-error-dot")),
-                error,
-                p,
-                layer,
-                "listener-error-popover",
-            )
-        },
+        row.child(dot(6.0, p.warn).key("listener-error-dot")),
+        error,
+        p,
+        layer,
+        "listener-error-popover",
     )
 }
 
@@ -734,49 +731,31 @@ const NEW_MEETING_WIDE: f32 = 112.0;
 pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     use super::widgets::{ButtonRole, icon_button};
     const NAME: &str = "New meeting";
-    start_meeting_control(
-        s,
-        (NAME, TITLEBAR_NEW_MEETING),
-        |_| {
-            let button = icon_button(
-                &icons::PLUS,
-                NAME,
-                TITLEBAR_NEW_MEETING,
-                ButtonRole::Ghost,
-                p,
-            )
+    let (button, error) = start_meeting_control(s, (NAME, TITLEBAR_NEW_MEETING), |_| {
+        let button = icon_button(&icons::PLUS, NAME, "", ButtonRole::Ghost, p)
             .h(28.0)
             .fill(p.chip)
             .radius(7.0)
             .no_window_drag();
-            if narrow {
-                button.w(28.0).px(6.0)
-            } else {
-                button
-                    .w(NEW_MEETING_WIDE)
-                    .gap(6.0)
-                    .child(roles::CONTROL.bold().line(NAME, p.ink))
-            }
-        },
-        |button, error| {
-            super::updates::listener_popover(
-                s,
-                button.child(dot(6.0, p.warn).pin(None, Some(2.0), Some(2.0), None)),
-                error,
-                p,
-                layer,
-                TITLEBAR_LISTENER_POPOVER,
-            )
-        },
-    )
+        if narrow {
+            button.w(28.0).px(6.0)
+        } else {
+            button
+                .w(NEW_MEETING_WIDE)
+                .gap(6.0)
+                .child(roles::CONTROL.bold().line(NAME, p.ink))
+        }
+    });
+    let button =
+        button.children(error.map(|_| dot(6.0, p.warn).pin(None, Some(2.0), Some(2.0), None)));
+    super::updates::listener_popover(s, button, error, p, layer, TITLEBAR_LISTENER_POPOVER)
 }
 
-fn start_meeting_control(
-    s: &State,
+fn start_meeting_control<'a>(
+    s: &'a State,
     (name, key): (&str, &str),
     render: impl FnOnce(Option<&str>) -> El,
-    recover: impl FnOnce(El, &str) -> El,
-) -> El {
+) -> (El, Option<&'a str>) {
     use super::live::Phase;
     let phase = s
         .live
@@ -793,10 +772,10 @@ fn start_meeting_control(
         let trigger = render(None)
             .key(key)
             .label(format!("{name}. Recording is unavailable"));
-        return recover(trigger, error);
+        return (trigger, Some(error));
     } else {
         hex::start_blocked(s).or(match phase {
-            Some(Phase::Starting | Phase::Recording) => Some("Finish the current meeting first"),
+            Some(Phase::Starting | Phase::Recording) => Some("A meeting is already in progress"),
             _ => None,
         })
     };
@@ -805,7 +784,7 @@ fn start_meeting_control(
         _ => blocked.filter(|_| !cfg!(target_os = "linux")),
     };
     let control = render(detail).key(key);
-    match blocked {
+    let control = match blocked {
         None => control.on_press(|s: &mut State| {
             s.nav.new_menu = false;
             s.new_meeting()
@@ -819,7 +798,8 @@ fn start_meeting_control(
                 0.5
             })
             .disabled(true),
-    }
+    };
+    (control, None)
 }
 
 pub(super) fn recording_words(s: &State, narrow: bool) -> String {

@@ -2412,7 +2412,7 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
         (Some(live::Phase::Paused), "Finish the paused meeting first"),
         (
             Some(live::Phase::Recording),
-            "Finish the current meeting first",
+            "A meeting is already in progress",
         ),
     ] {
         rt.update(|s, _| {

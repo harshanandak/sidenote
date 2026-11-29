@@ -842,12 +842,17 @@ pub(super) fn listener_wait_notice(s: &State, p: Palette) -> Option<El> {
 pub fn listener_popover(
     s: &State,
     trigger: El,
-    error: &str,
+    error: Option<&str>,
     p: Palette,
     layer: &mut Vec<El>,
     key: &'static str,
 ) -> El {
     use super::widgets;
+    let popover = rune_kit::Popover::new(key);
+    let Some(error) = error else {
+        // Keep the button mounted at the same path as the recovery trigger.
+        return popover.build(&super::theme::kit(&p), layer).child(trigger);
+    };
     let trigger = trigger.on_press(move |s: &mut State| {
         s.updates.listener_open = (s.updates.listener_open != Some(key)).then_some(key);
     });
@@ -868,7 +873,7 @@ pub fn listener_popover(
             let _ = s.retry_listener();
         },
     );
-    rune_kit::Popover::new(key)
+    popover
         .trigger(trigger)
         .label("Recording is unavailable")
         .open(s.updates.listener_open == Some(key))
