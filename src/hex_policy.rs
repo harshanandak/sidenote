@@ -39,6 +39,10 @@ impl Ownership {
     pub(crate) fn is_pending(&self) -> bool {
         !self.applied
     }
+
+    pub(crate) fn mark_applied(&mut self) {
+        self.applied = true;
+    }
 }
 
 #[derive(Debug)]
