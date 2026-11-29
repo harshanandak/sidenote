@@ -377,6 +377,56 @@ fn poll_snapshot(
     })
 }
 
+#[derive(Default)]
+struct RecordingConfirmation {
+    candidate: Option<(String, Instant)>,
+}
+
+impl RecordingConfirmation {
+    fn filter(
+        &mut self,
+        current: &Snapshot,
+        update: Option<Snapshot>,
+        now: Instant,
+        mut log: impl FnMut(&str),
+    ) -> Option<Snapshot> {
+        let current_fresh = current.fresh_until.is_some_and(|until| now < until);
+        if current.recording && !current_fresh {
+            log("meeting overlay recording expired reason=status_freshness");
+        }
+
+        let candidate = self.candidate.take();
+        let update = update.filter(|sample| sample.fresh_until.is_none_or(|until| now < until));
+        let Some(update) = update else {
+            if candidate.is_some() {
+                log("meeting overlay confirmation cancelled reason=status_unavailable");
+            }
+            return (current.recording && !current_fresh).then(Snapshot::default);
+        };
+        let Some((id, until)) = update.id.as_ref().zip(update.fresh_until) else {
+            if candidate.is_some() {
+                log("meeting overlay confirmation cancelled reason=inactive_status");
+            } else if current_fresh {
+                log("meeting overlay recording cleared reason=inactive_status");
+            }
+            return Some(update);
+        };
+        if current_fresh && current.id.as_ref() == Some(id) {
+            return Some(update);
+        }
+        if candidate.is_some_and(|(previous, deadline)| previous == *id && now < deadline) {
+            log("meeting overlay recording confirmed reason=consecutive_status");
+            return Some(update);
+        }
+        if current.recording && current_fresh {
+            log("meeting overlay recording cleared reason=meeting_changed");
+        }
+        self.candidate = Some((id.clone(), until));
+        log("meeting overlay awaiting confirmation reason=first_recording_status");
+        Some(Snapshot::default())
+    }
+}
+
 fn accept_poll(current: &mut Snapshot, update: Option<Snapshot>, now: Instant) -> Option<bool> {
     let mut update = update?;
     if update.fresh_until.is_some_and(|until| now >= until) {
@@ -411,6 +461,7 @@ fn run(isolated: bool, replay: bool) {
     pending.retain(|id, _| valid_id(id));
     let mut host: Option<native::Host> = None;
     let mut current = Snapshot::default();
+    let mut confirmation = RecordingConfirmation::default();
     let mut stamp = None;
     let mut last_words = 0;
     let mut speech_until = Instant::now();
@@ -452,7 +503,13 @@ fn run(isolated: bool, replay: bool) {
             } else {
                 poll_snapshot(engine.status(), &core::meetings_dir(), sampled)
             };
-            if let Some(changed) = accept_poll(&mut current, update, Instant::now()) {
+            let now = Instant::now();
+            let update = if replay || isolated {
+                update
+            } else {
+                confirmation.filter(&current, update, now, crate::listener::log)
+            };
+            if let Some(changed) = accept_poll(&mut current, update, now) {
                 if changed {
                     stamp = None;
                     last_words = 0;
@@ -599,6 +656,25 @@ mod tests {
     use super::*;
     use crate::hex_engine::{EngineState, HexError, Recording};
 
+    fn engine_status(state: &str, id: Option<&str>, start_ms: u64) -> EngineState {
+        EngineState {
+            running: true,
+            version: "synthetic".into(),
+            protocol: crate::hex_engine::PROTOCOL,
+            recording: Some(Recording {
+                id: id.map(str::to_owned),
+                title: None,
+                since: Some(std::time::UNIX_EPOCH + Duration::from_millis(start_ms)),
+                elapsed_seconds: Some(120),
+            }),
+            meeting_state: state.into(),
+            dictating: Some(false),
+            capture_state: "idle".into(),
+            model: serde_json::from_value(serde_json::json!({})).unwrap(),
+            labs: Box::default(),
+        }
+    }
+
     #[test]
     fn only_a_fresh_resolved_recording_selects_a_production_host() {
         let root = tempfile::tempdir().unwrap();
@@ -612,22 +688,7 @@ mod tests {
             )
             .unwrap();
         };
-        let status = |state: &str, explicit: Option<&str>| EngineState {
-            running: true,
-            version: "synthetic".into(),
-            protocol: crate::hex_engine::PROTOCOL,
-            recording: Some(Recording {
-                id: explicit.map(str::to_owned),
-                title: None,
-                since: Some(std::time::UNIX_EPOCH + Duration::from_millis(start_ms)),
-                elapsed_seconds: Some(120),
-            }),
-            meeting_state: state.into(),
-            dictating: Some(false),
-            capture_state: "idle".into(),
-            model: serde_json::from_value(serde_json::json!({})).unwrap(),
-            labs: Box::default(),
-        };
+        let status = |state, explicit| engine_status(state, explicit, start_ms);
         let pending = BTreeMap::from([(id.into(), Pending::default())]);
         let now = Instant::now();
         let poll = |reply| poll_snapshot(reply, root.path(), now);
@@ -701,6 +762,58 @@ mod tests {
     }
 
     #[test]
+    fn production_overlay_requires_two_consecutive_fresh_polls_for_the_same_meeting() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "1800000000000-44";
+        let other = "1800000000000-45";
+        let mut current = Snapshot::default();
+        let mut confirmation = RecordingConfirmation::default();
+        let pending = BTreeMap::from([(id.into(), Pending::default())]);
+        let start = Instant::now();
+        let mut transitions = Vec::new();
+        let mut poll = |reply: Result<(&str, &str), HexError>, offset_ms| {
+            let now = start + Duration::from_millis(offset_ms);
+            let status = reply.map(|(state, id)| engine_status(state, Some(id), 1_800_000_000_000));
+            let update = poll_snapshot(status, root.path(), now);
+            let update = confirmation.filter(&current, update, now, |msg| {
+                transitions.push(msg.to_owned());
+            });
+            let _ = accept_poll(&mut current, update, now);
+            displayed_meeting(&current, &pending, false).map(str::to_owned)
+        };
+        let recording = Ok(("recording", id));
+        assert_eq!(poll(Ok(("recording", other)), 0), None);
+        assert_eq!(poll(Ok(("idle", other)), 1500), None);
+        assert_eq!(poll(recording, 3000), None);
+        assert_eq!(poll(Err(HexError::Timeout), 4500), None);
+        assert_eq!(poll(recording, 6000), None);
+        assert_eq!(poll(Ok(("recording", other)), 7500), None);
+        assert_eq!(poll(recording, 9000), None);
+        assert_eq!(poll(recording, 10_500), Some(id.into()));
+        assert_eq!(poll(Err(HexError::Timeout), 12_000), Some(id.into()));
+        assert_eq!(poll(recording, 15_000), None);
+        assert_eq!(poll(recording, 16_500), Some(id.into()));
+        assert_eq!(poll(Ok(("idle", id)), 18_000), None);
+        assert!(
+            transitions
+                .iter()
+                .any(|msg| msg.ends_with("status_unavailable"))
+        );
+        assert!(
+            transitions
+                .iter()
+                .any(|msg| msg.ends_with("status_freshness"))
+        );
+        assert_eq!(
+            transitions
+                .iter()
+                .filter(|msg| msg.ends_with("consecutive_status"))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn idle_startup_ignores_retained_post_meeting_entries() {
         let id = "1800000000000-43";
         let raw = r#"{"title":"Synthetic summary"}"#;
@@ -732,6 +845,22 @@ mod tests {
                 assert!(displayed_meeting(&idle, &pending, false).is_none());
                 assert_eq!(displayed_meeting(&idle, &pending, true), Some(id));
             }
+        }
+        for (now, dismissed) in [(31_000, None), (1500, Some(1200))] {
+            let mut stopped = Pending {
+                stopped_at_ms: Some(1000),
+                notice_at_ms: Some(1000),
+                ..Pending::default()
+            };
+            assert!(!retain_notice(
+                &mut stopped,
+                Notice::Unavailable,
+                now,
+                false,
+                dismissed,
+            ));
+            let pending = BTreeMap::from([(id.to_owned(), stopped)]);
+            assert!(displayed_meeting(&idle, &pending, false).is_none());
         }
     }
 
