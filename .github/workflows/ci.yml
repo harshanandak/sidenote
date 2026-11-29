@@ -317,7 +317,14 @@ jobs:
           cargo test --locked --features dev,asr-runtime -p sidenote --bin sidenote -- \
             install_hooks_tests:: ui::models::dev40_ ui::models::provisioning_review_ \
             ui::window::close_tests:: \
-            ui::nav::tests:: \
+            ui::nav::tests::listener_check_status_keeps_navigation_available \
+            ui::nav::tests::blocked_titlebar_new_meeting_shows_reason_in_popover \
+            ui::nav::tests::blocked_titlebar_new_meeting_shows_hex_reason_at_360 \
+            ui::nav::tests::titlebar_listener_retry_restores_focus_after_escape \
+            ui::nav::tests::idle_titlebar_has_the_new_meeting_action_and_no_extra_band \
+            ui::nav::tests::titlebar_new_meeting_is_reachable_with_sidebar_open_and_closed \
+            ui::nav::tests::titlebar_new_meeting_clears_caption_controls_at_390_and_360 \
+            ui::nav::tests::header_row_keeps_window_drag_and_caption_inset \
             ui::recording_state_tests::recording_clock_stays_visible_on_the_live_page \
             ui::recording_state_tests::pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard \
             ui::hex::connection::stop_tests:: ui::hex::connection::tests:: ui::hex::settings:: \
