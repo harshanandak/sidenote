@@ -2307,6 +2307,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let (list_w, panel_w, overlay) = split_geometry(s, narrow, shown.is_some());
     let ask_scroll = if overlay && shown.is_some() {
         "memory-panel-scroll"
+    } else if m.settle_all {
+        "settle-all-scroll"
     } else {
         "memory-scroll"
     };

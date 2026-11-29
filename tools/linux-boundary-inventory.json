@@ -457,9 +457,9 @@
 
   "src/ui/meeting_delete.rs": "9e9e365f2db448e011f7e2aa04ac725f65f2e100dd1cf75cbae5f00f601a6ed9",
 
-  "src/ui/memory.rs": "3dd3a1b707994788e479a0d344929ca76bc6e69ff6e03913b9486eafa53d805e",
+  "src/ui/memory.rs": "9912dd5759c84a24404fcf2d0eb778ec7cbfd24a4c3bff772c5ce40764318cc4",
 
-  "src/ui/memory/settled.rs": "de41d04607b3d7e97544ffffea73837ce69afa18f2fd8d2170e7561b1f859728",
+  "src/ui/memory/settled.rs": "43ebd8eddcd12106d0b09a7df66930eecef57199f4c58e3fb53a585d4d2daf25",
 
   "src/ui/mod.rs": "0c055bdc10a49a3b9084904b11ab0b684482da213b7040f2d0b0fc2953664bb2",
 
