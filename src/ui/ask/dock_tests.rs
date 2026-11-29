@@ -46,10 +46,20 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     );
 
     focus_question(&mut rt);
+    let card = element(&rt, "ask-pill");
     let field = element(&rt, "ask-field");
+    let suggestions = element(&rt, "ask-chip-row");
     assert_eq!((field.rect[3], field.radius), (64.0, 30.0));
-    assert_eq!(element(&rt, "ask-pill").radius, 34.0);
-    assert_eq!(element(&rt, "ask-chip-row").rect[3], 48.0);
+    assert_eq!(card.radius, 34.0);
+    assert_eq!(suggestions.rect[3], 48.0);
+    let [card_x, card_y, card_width, card_height] = card.rect;
+    let [field_x, field_y, field_width, field_height] = field.rect;
+    assert_eq!(card_height, 115.0);
+    assert_eq!(suggestions.rect[1], card_y);
+    assert_eq!(field_y, card_y + 48.0);
+    assert_eq!(field_x - card_x, 3.0);
+    assert_eq!(card_x + card_width - field_x - field_width, 3.0);
+    assert_eq!(card_y + card_height - field_y - field_height, 3.0);
     let attach = element(&rt, "ask-attach");
     let mic = element(&rt, "ask-send");
     let [left, _, width, _] = field.rect;
