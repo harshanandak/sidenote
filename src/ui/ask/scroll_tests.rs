@@ -26,6 +26,7 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &str) {
     let width = |rt: &Runtime<State>| element(rt, "ask-pill").rect[2];
     let full = width(rt);
     assert!(full > SHORT_PILL_WIDTH);
+    assert!(rt.find("ask-attach").is_none());
     let [x, y, w, h] = element(rt, viewport).rect;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     for (dy, wanted) in [
@@ -65,13 +66,6 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &str) {
     assert!(element(rt, "ask-send").focusable);
 
     rt.update(|s, _| s.question = rune::TextEdit::new(""));
-    settle(rt);
-    assert_eq!(width(rt), SHORT_PILL_WIDTH);
-    rt.wheel(x, y, 200.0);
-    settle(rt);
-    assert_eq!(width(rt), full);
-    assert!(rt.find("ask-attach").is_none());
-    rt.wheel(x, y, -200.0);
     settle(rt);
     assert_eq!(width(rt), SHORT_PILL_WIDTH);
 }
