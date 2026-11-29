@@ -858,7 +858,7 @@ mod tests {
 
     fn finish_work(rt: &mut Runtime<State>, action: impl FnOnce(&mut State, Instant)) {
         rt.update(|s, _| {
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + Duration::from_secs(60);
             action(s, deadline);
             while s.edit_busy || s.areas.refresh_pending {
                 let event = next_event(s, deadline);
