@@ -33,16 +33,24 @@ pub(super) fn hex_program() -> Result<PathBuf, String> {
 pub(super) fn hex_program() -> Result<PathBuf, String> {
     Err("Hex annotation recording is unavailable on Linux.".into())
 }
-pub(in crate::ui) fn new_button(s: &State, p: Palette) -> El {
+pub(in crate::ui) fn new_button(s: &State, p: Palette, narrow: bool) -> El {
+    use crate::ui::widgets::{ButtonRole, button, icon_button};
     let enabled = s.annotations.can_record
         && s.hex.status.as_ref().is_some_and(Result::is_ok)
         && !s.annotations.record_busy;
-    let b = crate::ui::widgets::button(
-        "New annotation",
-        "new-annotation",
-        crate::ui::widgets::ButtonRole::Primary,
-        p,
-    );
+    let b = if narrow {
+        icon_button(
+            &crate::ui::icons::ANNOTATIONS,
+            "New annotation",
+            "new-annotation",
+            ButtonRole::Primary,
+            p,
+        )
+        .size(28.0, 28.0)
+        .px(6.0)
+    } else {
+        button("New annotation", "new-annotation", ButtonRole::Primary, p)
+    };
     if enabled {
         b.help("Record your screen while you draw and talk in Hex")
             .on_press(|s: &mut State| s.start_annotation())

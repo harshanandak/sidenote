@@ -3255,10 +3255,10 @@ pub fn pane(
         // Rune makes nodes behind a modal inert. Keep the header above the drawer when open,
         // and below the page's own popovers otherwise.
         let index = if drawer { layer.len() } else { header_layer };
-        layer.insert(
-            index,
-            crate::ui::page_header(s, p, sidebar_p, true).absolute(0.0, 0.0),
-        );
+        let mut recovery = Vec::new();
+        let header =
+            crate::ui::page_header(s, p, sidebar_p, true, &mut recovery).absolute(0.0, 0.0);
+        layer.splice(index..index, std::iter::once(header).chain(recovery));
     }
     col()
         .key("hex-pane")

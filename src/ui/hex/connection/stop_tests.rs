@@ -2358,6 +2358,93 @@ fn recorder_ready_installed_preparation_disables_the_real_control_until_validati
 
 #[cfg(windows)]
 #[test]
+fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
+    use crate::ui::{live, nav::TITLEBAR_NEW_MEETING, theme, view};
+    use sidenote::updates::ListenerStatus;
+
+    if isolated_api_test("titlebar_new_meeting_preserves_listener_recovery_and_start_guards") {
+        return;
+    }
+    let (api, mut state, now) = Fixture::start_idle();
+    crate::ui::updates::settings_fixture(&mut state);
+    state.listener_finished(Ok(()));
+    state.hex_status_at(state.hex.engine.status_for_command(), now);
+    let mut rt = rune::Runtime::with_text(
+        state,
+        view,
+        (390.0, 540.0),
+        rune::Env::default(),
+        rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+    );
+    let control = |rt: &rune::Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(TITLEBAR_NEW_MEETING))
+            .unwrap()
+    };
+    rt.on_key = crate::ui::spec().on_key;
+    rt.set_full_keyboard_access(true);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(control(&rt).focusable);
+    assert_eq!(control(&rt).label.as_deref(), Some("New meeting"));
+    assert_eq!(control(&rt).help.as_deref(), Some("New meeting"));
+
+    rt.update(|s, _| s.listener_finished(Err("Synthetic listener error".into())));
+    rt.frame(0.0);
+    let (x, y) = rt.find(TITLEBAR_NEW_MEETING).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    assert_eq!(rt.take_titlebar_action(), None);
+    rt.pointer_up(x, y);
+    rt.settle_all();
+    rt.frame(0.0);
+    let (x, y) = rt.find("listener-retry").expect("listener recovery");
+    rt.pointer_move(x, y);
+    assert_eq!(rt.cursor(), rune::Cursor::Pointer);
+    rt.key(rune::Key::Escape.into());
+    rt.frame(0.2);
+    assert!(rt.find("listener-retry").is_none());
+    assert!(control(&rt).focusable);
+
+    for (phase, reason) in [
+        (None, "Checking the meeting listener"),
+        (Some(live::Phase::Paused), "Finish the paused meeting first"),
+        (
+            Some(live::Phase::Recording),
+            "A meeting is already in progress",
+        ),
+    ] {
+        rt.update(|s, _| {
+            s.listener_probed(
+                Some(ListenerStatus {
+                    ready: phase.is_some(),
+                    preparing: phase.is_none(),
+                    error: None,
+                }),
+                None,
+            );
+            s.live = phase.map(|phase| live::Live::scene(phase, None));
+        });
+        rt.frame(0.0);
+        let button = control(&rt);
+        assert!(!button.focusable, "{reason}");
+        assert_eq!(button.help.as_deref(), Some(reason));
+        let (x, y) = rt.find(TITLEBAR_NEW_MEETING).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        assert!(!rt.state.hex_record_busy(), "{reason}");
+    }
+    rt.update(|s, _| crate::ui::hex::stop::scene(s, false));
+    rt.frame(0.0);
+    assert!(!control(&rt).focusable);
+    assert_eq!(control(&rt).help.as_deref(), Some(WAIT_FOR_STOP));
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+}
+
+#[cfg(windows)]
+#[test]
 fn paused_meeting_keeps_its_status_when_hex_expires() {
     if isolated_api_test("paused_meeting_keeps_its_status_when_hex_expires") {
         return;

@@ -2281,6 +2281,11 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if e.key == Key::Escape && s.updates.listener_open == Some(nav::TITLEBAR_LISTENER_POPOVER) {
+        s.updates.listener_open = None;
+        tx.focus(nav::TITLEBAR_NEW_MEETING, tx.focus_visible());
+        return true;
+    }
     // In Tasks a focused button (a tick just pressed) must not swallow J, K or X; only a
     // text box counts as typing there.
     let tasks_view = s.view == tasks::View::Tasks;
@@ -2466,9 +2471,15 @@ pub(crate) fn narrow_drawer_open(s: &State) -> bool {
 /// sidebar carries them, the row holds the compact mark (only while no full workspace row is
 /// visible) and the toggle and search icons at the top left, where the docked sidebar keeps
 /// the same two in its own top row, and then spans the whole window. The page's actions (the recording pill,
-/// New annotation) sit at the trailing side, clear of the Windows caption buttons
+/// New meeting and New annotation) sit at the trailing side, clear of the Windows caption buttons
 /// (`State::chrome`). Empty parts of the row drag the window.
-fn page_header(s: &State, p: theme::Palette, sidebar: theme::Palette, narrow: bool) -> El {
+fn page_header(
+    s: &State,
+    p: theme::Palette,
+    sidebar: theme::Palette,
+    narrow: bool,
+    layer: &mut Vec<El>,
+) -> El {
     let (leading, trailing, caption_h) = s.chrome.get();
     let (pill, action) = if s.on_hex() {
         (None, None)
@@ -2488,18 +2499,7 @@ fn page_header(s: &State, p: theme::Palette, sidebar: theme::Palette, narrow: bo
         .children((!docked).then(|| nav::toggle(s, tools_p)))
         .children((!docked).then(|| nav::search(tools_p)))
         .children(show_compact.then(nav::compact_mark));
-    let reading = s.page() == nav::Page::Meetings
-        && !s.on_live()
-        && !s.meeting_ui.tabs
-        && s.current().is_some();
-    let bare = docked && pill.is_none() && action.is_none() && !s.on_hex();
-    let h = if reading {
-        TITLEBAR_H.max(caption_h)
-    } else if bare {
-        caption_h
-    } else {
-        TITLEBAR_H
-    };
+    let h = TITLEBAR_H.max(caption_h);
     let mut header = row()
         .key("page-header")
         .w_full()
@@ -2526,6 +2526,7 @@ fn page_header(s: &State, p: theme::Palette, sidebar: theme::Palette, narrow: bo
         .child(tools)
         .child(rune::el().grow(1.0))
         .children(pill)
+        .child(nav::titlebar_new_meeting(s, p, narrow, layer))
         .children(action)
 }
 
@@ -2658,13 +2659,21 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     };
     // Beside a docked sidebar the header is the content column's first row; otherwise it spans
     // the window above the body, so the toggle never moves for a rail, a drawer or a list.
+    let mut header_layer = Vec::new();
     let (above, beside) = if s.sidebar_docked() {
-        (None, Some(page_header(s, p, sidebar, window_narrow)))
+        (
+            None,
+            Some(page_header(s, p, sidebar, window_narrow, &mut header_layer)),
+        )
     } else if on_hex && s.app_w.get() < hex::settings::DRAWER_AT {
         // Settings paints this header above the drawer's modal layer.
-        (Some(rune::el().h(TITLEBAR_H).min_h(TITLEBAR_H)), None)
+        let h = TITLEBAR_H.max(insets.height);
+        (Some(rune::el().h(h).min_h(h)), None)
     } else {
-        (Some(page_header(s, p, sidebar, window_narrow)), None)
+        (
+            Some(page_header(s, p, sidebar, window_narrow, &mut header_layer)),
+            None,
+        )
     };
     let mut main = col()
         .key("main")
@@ -2814,6 +2823,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
             widgets::toast(text, p)
         });
     }
+    layer.extend(header_layer);
     meeting_delete::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
     rune_kit::root(app, layer)

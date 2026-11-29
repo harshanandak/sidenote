@@ -644,7 +644,7 @@ fn new_menu(s: &State, p: Palette, page: Palette, layer: &mut Vec<El>) -> El {
         );
         menu_surface(&super::theme::kit(&page), page, layer, menu, anchor, |s| {
             s.nav.new_menu = false;
-            s.updates.listener_open = false;
+            s.updates.listener_open = None;
         });
         layer.extend(recovery);
     }
@@ -694,7 +694,7 @@ fn recording_status(s: &State) -> super::live::RecordingStatus {
 
 pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Option<El>) {
     if s.annotations.open {
-        return (None, Some(super::annotations::new_button(s, p)));
+        return (None, Some(super::annotations::new_button(s, p, narrow)));
     }
     if recording_status(s) == super::live::RecordingStatus::Paused {
         return (Some(recording_pill(s, p, narrow)), None);
@@ -707,8 +707,56 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
 }
 
 pub(super) fn record_meeting_row(s: &State, p: Palette, layer: &mut Vec<El>) -> El {
-    use super::live::Phase;
     const NAME: &str = "Record a meeting";
+    let (row, error) = start_meeting_control(s, (NAME, "new-meeting"), |detail| {
+        menu_row(NAME, p, detail, Some(&icons::MIC), None).help("Start recording a meeting")
+    });
+    if error.is_none() {
+        return row;
+    }
+    super::updates::listener_popover(
+        s,
+        row.child(dot(6.0, p.warn).key("listener-error-dot")),
+        error,
+        p,
+        layer,
+        "listener-error-popover",
+    )
+}
+
+pub(super) const TITLEBAR_NEW_MEETING: &str = "titlebar-new-meeting";
+pub(super) const TITLEBAR_LISTENER_POPOVER: &str = "titlebar-listener-error-popover";
+const NEW_MEETING_WIDE: f32 = 112.0;
+
+pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+    use super::widgets::{ButtonRole, icon_button};
+    const NAME: &str = "New meeting";
+    let (button, error) = start_meeting_control(s, (NAME, TITLEBAR_NEW_MEETING), |_| {
+        let button = icon_button(&icons::PLUS, NAME, "", ButtonRole::Ghost, p)
+            .h(28.0)
+            .fill(p.chip)
+            .radius(7.0)
+            .no_window_drag();
+        if narrow {
+            button.w(28.0).px(6.0)
+        } else {
+            button
+                .w(NEW_MEETING_WIDE)
+                .gap(6.0)
+                .child(roles::CONTROL.bold().line(NAME, p.ink))
+        }
+    });
+    let button =
+        button.children(error.map(|_| dot(6.0, p.warn).pin(None, Some(2.0), Some(2.0), None)));
+    super::updates::listener_popover(s, button, error, p, layer, TITLEBAR_LISTENER_POPOVER)
+}
+
+fn start_meeting_control<'a>(
+    s: &'a State,
+    (name, key): (&str, &str),
+    render: impl FnOnce(Option<&str>) -> El,
+) -> (El, Option<&'a str>) {
+    use super::live::Phase;
     let phase = s
         .live
         .as_ref()
@@ -721,11 +769,13 @@ pub(super) fn record_meeting_row(s: &State, p: Palette, layer: &mut Vec<El>) -> 
     let blocked = if cfg!(windows) && phase == Some(Phase::Paused) && !s.hex_stop_pending() {
         Some("Finish the paused meeting first")
     } else if let Some(error) = super::updates::listener_problem(s) {
-        let row = menu_row(NAME, p, None, Some(&icons::MIC), None).key("new-meeting");
-        return super::updates::listener_popover(s, row, error, p, layer);
+        let trigger = render(None)
+            .key(key)
+            .label(format!("{name}. Recording is unavailable"));
+        return (trigger, Some(error));
     } else {
         hex::start_blocked(s).or(match phase {
-            Some(Phase::Starting | Phase::Recording) => Some("Finish the current meeting first"),
+            Some(Phase::Starting | Phase::Recording) => Some("A meeting is already in progress"),
             _ => None,
         })
     };
@@ -733,16 +783,14 @@ pub(super) fn record_meeting_row(s: &State, p: Palette, layer: &mut Vec<El>) -> 
         Some(hex::WAIT_FOR_STOP) => Some("Finishing recording\u{2026}"),
         _ => blocked.filter(|_| !cfg!(target_os = "linux")),
     };
-    let row = menu_row(NAME, p, detail, Some(&icons::MIC), None).key("new-meeting");
-    match blocked {
-        None => row
-            .help("Start recording a meeting")
-            .on_press(|s: &mut State| {
-                s.nav.new_menu = false;
-                s.new_meeting()
-            }),
-        Some(reason) => row
-            .label(format!("Record a meeting ({reason})"))
+    let control = render(detail).key(key);
+    let control = match blocked {
+        None => control.on_press(|s: &mut State| {
+            s.nav.new_menu = false;
+            s.new_meeting()
+        }),
+        Some(reason) => control
+            .label(format!("{name} ({reason})"))
             .help(reason)
             .opacity(if matches!(reason, hex::CHECKING | hex::WAIT_FOR_STOP) {
                 1.0
@@ -750,7 +798,8 @@ pub(super) fn record_meeting_row(s: &State, p: Palette, layer: &mut Vec<El>) -> 
                 0.5
             })
             .disabled(true),
-    }
+    };
+    (control, None)
 }
 
 pub(super) fn recording_words(s: &State, narrow: bool) -> String {
@@ -816,7 +865,9 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
     } else {
         130.0
     };
-    let room = (s.app_w.get() - 13.0_f32.max(lead) - 8.0_f32.max(trail) - reserve).max(0.0);
+    let start = if narrow { 28.0 } else { NEW_MEETING_WIDE };
+    let room =
+        (s.app_w.get() - 13.0_f32.max(lead) - 8.0_f32.max(trail) - reserve - start - 6.0).max(0.0);
     let title = s
         .hex
         .status
@@ -1476,21 +1527,109 @@ mod tests {
     }
 
     #[test]
-    fn an_idle_page_has_no_blank_band_above_its_title() {
-        // Sidebar open and nothing to show: the header row holds no control, so it takes only
-        // the height of the window's caption buttons (none without them), never 48 px.
+    fn idle_titlebar_has_the_new_meeting_action_and_no_extra_band() {
         for caption in [0.0, crate::ui::TITLEBAR_H] {
             for name in ["home", "tasks", "meetings"] {
                 let (mut rt, title) = chrome_page(name);
                 with_insets(&mut rt, 0.0, caption);
                 let header = el(&rt, "page-header");
-                let prefix = format!("{}/", header.path);
-                let list = rt.elements();
-                let controls = list.iter().filter(|e| e.path.starts_with(&prefix));
-                assert_eq!(controls.filter(|e| e.focusable).count(), 0, "{name}");
-                assert_eq!((header.rect[1], header.rect[3]), (0.0, caption), "{name}");
+                let button = el(&rt, TITLEBAR_NEW_MEETING);
+                assert!(
+                    button.path.starts_with(&format!("{}/", header.path)),
+                    "{name}"
+                );
+                assert_eq!(count(&rt, TITLEBAR_NEW_MEETING), 1, "{name}");
+                assert_eq!(
+                    (header.rect[1], header.rect[3]),
+                    (0.0, crate::ui::TITLEBAR_H),
+                    "{name}"
+                );
                 assert_eq!(count(&rt, "top-bar"), 0, "{name}");
-                assert!(el(&rt, title).rect[1] >= caption, "{name}");
+                assert!(
+                    el(&rt, title).rect[1] >= header.rect[1] + header.rect[3],
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn titlebar_new_meeting_is_reachable_with_sidebar_open_and_closed() {
+        for dark in [false, true] {
+            let mut rt = new_meeting_runtime(1320.0, false);
+            own_prefs(&mut rt);
+            rt.set_system_dark(dark);
+            with_insets(&mut rt, 138.0, crate::ui::TITLEBAR_H);
+            for (open, toggle) in [(true, "nav-collapse"), (false, "sidebar-toggle")] {
+                assert_eq!(rt.state.sidebar_is_open(), open);
+                let button = el(&rt, TITLEBAR_NEW_MEETING);
+                assert!(
+                    button
+                        .path
+                        .starts_with(&format!("{}/", el(&rt, "page-header").path))
+                );
+                assert_eq!(button.rect, [1070.0, 10.0, 112.0, 28.0]);
+                assert_eq!(button.fill, crate::ui::theme::palette(dark).chip);
+                assert!(rt.elements().iter().any(|e| {
+                    e.text.as_deref() == Some("New meeting") && e.path.starts_with(&button.path)
+                }));
+                assert_eq!(count(&rt, TITLEBAR_NEW_MEETING), 1);
+                if open {
+                    tap(&mut rt, "nav-new-menu");
+                    assert_eq!(count(&rt, "new-meeting"), 1);
+                    assert_eq!(count(&rt, TITLEBAR_NEW_MEETING), 1);
+                    tap(&mut rt, "nav-new-menu");
+                }
+                tap(&mut rt, toggle);
+            }
+        }
+    }
+
+    #[test]
+    fn titlebar_new_meeting_clears_caption_controls_at_390_and_360() {
+        for width in [390.0, 360.0] {
+            for dark in [false, true] {
+                let mut rt = new_meeting_runtime(width, false);
+                rt.set_system_dark(dark);
+                let mut insets = rune::ChromeInsets::default();
+                insets.leading = 32.0;
+                insets.trailing = 138.0;
+                insets.height = crate::ui::TITLEBAR_H;
+                rt.set_chrome_insets(insets);
+                settle(&mut rt);
+                for page in ["home", "annotations", "settings"] {
+                    rt.update(|s, _| match page {
+                        "annotations" => {
+                            s.config.features.annotations = true;
+                            s.annotations.open = true;
+                        }
+                        "settings" => s.open_hex(),
+                        _ => s.go_home(),
+                    });
+                    settle(&mut rt);
+                    for drawer in [false, true] {
+                        assert_eq!(rt.state.sidebar_is_open(), drawer, "{page}");
+                        let button = el(&rt, TITLEBAR_NEW_MEETING);
+                        let header = el(&rt, "page-header");
+                        assert_eq!(&button.rect[1..], &[10.0, 28.0, 28.0], "{page}");
+                        assert!(button.path.starts_with(&format!("{}/", header.path)));
+                        assert!(button.label.as_deref().unwrap().starts_with("New meeting"));
+                        assert!(button.help.is_some());
+                        assert!(button.rect[0] >= 32.0);
+                        assert!(el(&rt, "sidebar-toggle").rect[0] >= 32.0);
+                        let right = if page == "annotations" {
+                            let annotation = el(&rt, "new-annotation");
+                            assert_eq!(&annotation.rect[1..], &[10.0, 28.0, 28.0]);
+                            assert_eq!(annotation.label.as_deref(), Some("New annotation"));
+                            assert!(button.rect[0] + button.rect[2] <= annotation.rect[0]);
+                            annotation.rect[0] + annotation.rect[2]
+                        } else {
+                            button.rect[0] + button.rect[2]
+                        };
+                        assert_eq!(right, width - 138.0, "{page}");
+                        tap(&mut rt, "sidebar-toggle");
+                    }
+                }
             }
         }
     }

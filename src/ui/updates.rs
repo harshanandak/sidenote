@@ -18,7 +18,7 @@ pub struct Updates {
     channel: Channel,
     listener: updates::ListenerStatus,
     listener_busy: bool,
-    pub(super) listener_open: bool,
+    pub(super) listener_open: Option<&'static str>,
     listener_probe_busy: bool,
     listener_probed: Option<std::time::Instant>,
     recorder_gap: Option<heartbeat::Gap>,
@@ -38,7 +38,7 @@ impl Default for Updates {
             channel: updates::channel(),
             listener: updates::listener_status(),
             listener_busy: false,
-            listener_open: false,
+            listener_open: None,
             listener_probe_busy: false,
             listener_probed: None,
             recorder_gap: None,
@@ -64,7 +64,7 @@ impl Updates {
             && let Some(status) = status
         {
             if status.error.is_none() {
-                self.listener_open = false;
+                self.listener_open = None;
             }
             self.listener = status;
         }
@@ -243,7 +243,7 @@ impl State {
     pub fn listener_finished(&mut self, result: Result<(), String>) {
         self.updates.listener_busy = false;
         if result.is_ok() {
-            self.updates.listener_open = false;
+            self.updates.listener_open = None;
         }
         self.updates.listener = updates::ListenerStatus {
             ready: result.is_ok(),
@@ -842,15 +842,20 @@ pub(super) fn listener_wait_notice(s: &State, p: Palette) -> Option<El> {
 pub fn listener_popover(
     s: &State,
     trigger: El,
-    error: &str,
+    error: Option<&str>,
     p: Palette,
     layer: &mut Vec<El>,
+    key: &'static str,
 ) -> El {
     use super::widgets;
-    let trigger = trigger
-        .child(widgets::dot(6.0, p.warn).key("listener-error-dot"))
-        .label("Record a meeting. Recording is unavailable")
-        .on_press(|s: &mut State| s.updates.listener_open = !s.updates.listener_open);
+    let popover = rune_kit::Popover::new(key);
+    let Some(error) = error else {
+        // Keep the button mounted at the same path as the recovery trigger.
+        return popover.build(&super::theme::kit(&p), layer).child(trigger);
+    };
+    let trigger = trigger.on_press(move |s: &mut State| {
+        s.updates.listener_open = (s.updates.listener_open != Some(key)).then_some(key);
+    });
     let retry = widgets::retry_action(
         widgets::notice_action(
             if s.updates.listener_busy {
@@ -868,12 +873,12 @@ pub fn listener_popover(
             let _ = s.retry_listener();
         },
     );
-    rune_kit::Popover::new("listener-error-popover")
+    popover
         .trigger(trigger)
         .label("Recording is unavailable")
-        .open(s.updates.listener_open)
+        .open(s.updates.listener_open == Some(key))
         .placement(rune_kit::Placement::BottomEnd)
-        .on_close(|s: &mut State| s.updates.listener_open = false)
+        .on_close(|s: &mut State| s.updates.listener_open = None)
         .child(
             col()
                 .w(270.0)
