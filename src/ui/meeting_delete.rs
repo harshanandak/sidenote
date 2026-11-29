@@ -44,7 +44,14 @@ struct Pending {
     result: Option<RecycleResult>,
 }
 
-fn worker_failed() -> RecycleResult {
+fn worker_failed(deleting: bool, error: Option<&io::Error>) -> RecycleResult {
+    if deleting {
+        if let Some(error) = error {
+            log_delete("worker_spawn", Some(error), Some(false));
+        } else {
+            log_delete("worker_panic", None, None);
+        }
+    }
     RecycleResult::Failed {
         refresh: true,
         message: "Sidenote could not finish. Reopen Sidenote to recover any unfinished changes."
@@ -127,7 +134,7 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
             "Check that Hex is connected and this meeting has stopped recording, then try again."
         }
         DeleteError::Refused(Eligibility::Paused) => "End this paused meeting before deleting it.",
-        DeleteError::Refused(Eligibility::Processing) => {
+        DeleteError::Refused(Eligibility::Processing) | DeleteError::RefusedBusy(_) => {
             "This meeting is still processing. Try again when it finishes."
         }
         DeleteError::Refused(Eligibility::UnsavedNotes) => {
@@ -165,14 +172,18 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
 fn log_delete_failure(error: &DeleteError) {
     let (failure, partial) = match error {
         DeleteError::Refused(_) => (None, false),
-        DeleteError::Failed(failure) => (Some(failure), false),
+        DeleteError::Failed(failure) | DeleteError::RefusedBusy(failure) => (Some(failure), false),
         DeleteError::Partial { failure, .. } => (Some(failure), true),
     };
     let stage = failure.map_or(DeleteStage::EligibilityCheck, |f| f.stage);
-    let (stage, _) = stage.details();
-    let kind = failure.map_or_else(|| "none".into(), |f| format!("{:?}", f.source.kind()));
-    let os = failure
-        .and_then(|f| f.source.raw_os_error())
+    log_delete(stage.details().0, failure.map(|f| &f.source), Some(partial));
+}
+
+fn log_delete(stage: &str, error: Option<&io::Error>, partial: Option<bool>) {
+    let partial = partial.map_or("unknown", |value| if value { "true" } else { "false" });
+    let kind = error.map_or_else(|| "none".into(), |e| format!("{:?}", e.kind()));
+    let os = error
+        .and_then(io::Error::raw_os_error)
         .map_or_else(|| "none".into(), |code| code.to_string());
     sidenote::listener::log(&format!(
         "meeting_delete failed stage={stage} kind={kind} os={os} partial={partial}"
@@ -245,7 +256,7 @@ impl State {
         }
         let meeting = meeting.clone();
         let root = self.store.root.clone();
-        self.start_recycle("Deleting\u{2026}", move || {
+        self.start_recycle(true, move || {
             match std::fs::create_dir_all(root)
                 .map_err(|source| DeleteStage::Setup.error(source).into())
                 .and_then(|()| core::recycle_meeting(&meeting, false))
@@ -274,31 +285,35 @@ impl State {
 
     fn start_recycle(
         &mut self,
-        label: &'static str,
+        deleting: bool,
         work: impl FnOnce() -> RecycleResult + Send + std::panic::UnwindSafe + 'static,
     ) {
         self.delete_ui.generation = self.delete_ui.generation.wrapping_add(1);
         let generation = self.delete_ui.generation;
         self.delete_ui.error = None;
         self.delete_ui.pending = Some(Pending {
-            label,
+            label: if deleting {
+                "Deleting\u{2026}"
+            } else {
+                RESTORING
+            },
             position: Some(self.recycle_position()),
             result: None,
         });
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
-        if std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("meeting-recycle".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(work).unwrap_or_else(|_| worker_failed());
+                let result = std::panic::catch_unwind(work)
+                    .unwrap_or_else(|_| worker_failed(deleting, None));
                 let _ = events.send(Event::MeetingRecycle { generation, result });
                 if let Some(waker) = waker {
                     waker();
                 }
             })
-            .is_err()
         {
-            self.recycle_finished(generation, worker_failed());
+            self.recycle_finished(generation, worker_failed(deleting, Some(&error)));
         }
     }
 
@@ -441,7 +456,7 @@ impl State {
         }
         let id = id.to_owned();
         let root = self.store.root.clone();
-        self.start_recycle(RESTORING, move || {
+        self.start_recycle(false, move || {
             let result = (|| {
                 let store = storage(&root)?;
                 let receipt = store.receipt(&id)?;
@@ -849,6 +864,51 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 1);
         assert!(lines[0].ends_with(diagnostic) && !lines[0].contains(TITLE));
+    }
+
+    #[test]
+    fn failed_workers_log_only_delete_diagnostics() {
+        if in_parent("failed_workers_log_only_delete_diagnostics") {
+            return;
+        }
+        let (_, mut rt) = fixture();
+        let sharing = io::Error::from_raw_os_error(32);
+        let contention = format!(
+            "stage=writer_claims kind={:?} os=32 partial=false",
+            sharing.kind()
+        );
+        let refusal = DeleteError::RefusedBusy(DeleteStage::WriterClaims.error(sharing));
+        log_delete_failure(&refusal);
+        assert_eq!(
+            reason(refusal),
+            "This meeting is still processing. Try again when it finishes."
+        );
+
+        let launch = io::Error::from_raw_os_error(2);
+        worker_failed(true, Some(&launch));
+        worker_failed(false, Some(&launch));
+        for deleting in [true, false] {
+            rt.state.start_recycle(deleting, || panic!("{TITLE}"));
+            wait_recycle(&mut rt);
+        }
+
+        let log = fs::read_to_string(core::log_path()).unwrap();
+        let diagnostics: Vec<_> = log
+            .lines()
+            .filter_map(|line| {
+                let (_, diagnostic) = line.split_once("meeting_delete failed ")?;
+                assert!(!line.contains(TITLE));
+                Some(diagnostic)
+            })
+            .collect();
+        assert_eq!(
+            diagnostics,
+            [
+                contention.as_str(),
+                "stage=worker_spawn kind=NotFound os=2 partial=false",
+                "stage=worker_panic kind=none os=none partial=unknown",
+            ]
+        );
     }
 
     fn hex_hash(id: &str) -> blake3::Hash {

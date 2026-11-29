@@ -306,6 +306,7 @@ jobs:
             service::tests::exclusively_locked_device_file_falls_back_once \
             core::meeting_parts::tests::pending_creation_ \
             core::summary_edits::tests:: \
+            core::meetings::recycle_tests::busy_and_late_writers_cannot_recreate_recycled_state \
             core::notes::tests::edited_summary:: \
             core::note_edit_tool::tests:: \
             core::note_edit_tool::transport::tests:: \
@@ -345,6 +346,7 @@ jobs:
             ui::tasks::tests::empty_tasks_page_offers_to_add_a_task \
             ui::meeting_delete::tests::delete_reasons_cover_every_refusal_and_failure_class \
             ui::meeting_delete::tests::failed_delete_logs_one_content_free_diagnostic \
+            ui::meeting_delete::tests::failed_workers_log_only_delete_diagnostics \
             ui::ask_switch_tests::deletion_cancels_delayed_ask_text_and_answers_in_all_scopes \
             ui::ask_switch_tests::suppression_failure_during_ui_apply_retries_unchanged_catalog \
             ui::ask_switch_tests::meeting_ticks_keep_the_all_meetings_chat \
