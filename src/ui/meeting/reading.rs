@@ -671,8 +671,10 @@ fn narrative(
     for (ti, topic) in summary.topics.iter().enumerate() {
         body = body.child(heading(&topic.title, format!("topic-{}", ti + 1), first, p));
         first = false;
-        for (pi, pt) in decisions_first(&topic.points) {
-            body = body.child(point(s, pt, format!("pt-{ti}-{pi}"), timed, p));
+        for (i, (pi, pt)) in decisions_first(&topic.points).into_iter().enumerate() {
+            body = body.child(
+                point(s, pt, format!("pt-{ti}-{pi}"), timed, p).mt(if i == 0 { 0.0 } else { 4.0 }),
+            );
         }
     }
     if !summary.verify.is_empty() {
@@ -1144,7 +1146,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         })
         .min_h(0.0);
     main = if strip {
-        main.w(COLUMN).min_w(COLUMN).max_w(COLUMN)
+        main.w(READING_COLUMN)
+            .min_w(READING_COLUMN)
+            .max_w(READING_COLUMN)
     } else {
         main.grow(1.0).min_w(0.0)
     };
@@ -1155,10 +1159,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         main.child(
             frame.grow(1.0).min_w(0.0).min_h(0.0).child(
                 scroll(
-                    doc.max_w(COLUMN + 2.0 * side)
-                        .px(side)
-                        .pt(if wide { 0.0 } else { 6.0 })
-                        .pb(bottom_pad),
+                    doc.px(side).pt(if wide { 0.0 } else { 6.0 }).pb(bottom_pad),
                     "meeting-scroll",
                 )
                 .grow(1.0),
@@ -1208,13 +1209,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 ),
         );
     }
-    // The thread stays in the notes column. The compact controls center in the page's Ask span.
-    // Centre on strip plus notes, like the strip arm below: the notes column moved with the
-    // recentred grid, so the bar lands where it already was without any further bias math.
+    // Keep the wide Ask controls at their previous pane-relative centre.
     let center_offset = if wide {
-        -WIDE_SIDE / 2.0
-    } else if strip {
-        -STRIP / 2.0
+        (GAP + TASKS) / 2.0 - 163.0
     } else {
         0.0
     };
@@ -1238,8 +1235,10 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         dock
     });
     let mut columns = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
-    // Keep the same scroll path when only the action rail changes columns.
-    let frame = if wide { wide_frame() } else { row() };
+    // The scroll node retains its path when the rail stacks or the section marks disappear.
+    let frame = row().w_full().min_w(0.0).justify_center();
+    let fixed_width = strip.then_some(if wide { GRID } else { READING_COLUMN });
+    let mut body = grid(main, fixed_width, marks);
     if wide {
         let tasks = scroll(
             col().pb(24.0).child(
@@ -1255,16 +1254,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .max_w(TASKS)
         .grow(0.0)
         .ml(GAP);
-        let body = grid(main, WIDE_SIDE, GRID_W, marks).child(tasks);
-        columns = columns.justify_center().child(frame.child(body));
-    } else if strip {
-        // Narrower than the grid but wide enough for the strip: the notes keep their column and
-        // the tasks sit under them.
-        let body = grid(main, STRIP, STRIP + COLUMN, marks);
-        columns = columns.justify_center().child(frame.child(body));
-    } else {
-        columns = columns.child(main);
+        body = body.child(tasks);
     }
+    columns = columns.child(frame.child(body));
     let mut head = header(
         s,
         k,
@@ -1278,12 +1270,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         },
         chip,
     );
-    if strip {
-        let frame = if wide {
-            row().w(GRID_W).min_w(GRID_W).max_w(GRID_W).pl(WIDE_SIDE)
-        } else {
-            row().w(STRIP + COLUMN).pl(STRIP)
-        };
+    if let Some(width) = fixed_width {
+        let frame = row().w(width).min_w(width).max_w(width);
         head = row().w_full().justify_center().child(frame.child(head));
     }
     let mut pane = col()
@@ -1307,25 +1295,18 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     pane.child(head).child(columns)
 }
 
-fn wide_frame() -> El {
-    row().w(GRID_W).min_w(GRID_W).max_w(GRID_W)
-}
-
-fn grid(notes: El, strip: f32, width: f32, marks: Option<El>) -> El {
-    row()
-        .key("meeting-grid")
-        .w(width)
-        .min_w(width)
-        .max_w(width)
-        .child(
+fn grid(notes: El, width: Option<f32>, marks: Option<El>) -> El {
+    let mut grid = row().key("meeting-grid").w_full().min_w(0.0);
+    if let Some(width) = width {
+        grid = grid.w(width).min_w(width).max_w(width).child(
             marks
                 .unwrap_or_else(el)
                 .key("meeting-grid-strip")
-                .w(strip)
-                .min_w(strip)
-                .max_w(strip),
-        )
-        .child(notes)
+                .w(STRIP)
+                .pin(Some(-STRIP), Some(0.0), None, Some(0.0)),
+        );
+    }
+    grid.child(notes)
 }
 
 /// Publication-arrival scene, confined to the renderer's invented meeting directory.
@@ -1371,6 +1352,124 @@ mod tests {
     fn meeting_typography_matches_design_sizes() {
         let sizes = (title_style().size, READ.size, REPLY.size);
         assert_eq!(sizes, (26.0, 13.5, 13.0));
+    }
+
+    #[test]
+    fn meeting_measure_has_equal_margins_with_sidebar_open_closed() {
+        crate::test_paths::isolate();
+        let id = header_fixture(91, true, true, None);
+        for dark in [false, true] {
+            let mut rt = reading_page(&id, 1320.0, None);
+            rt.set_system_dark(dark);
+            for (width, open, margin, measure, rail) in [
+                (1320.0, true, 61.5, 640.0, true),
+                (1320.0, false, 164.0, 640.0, true),
+                (1100.0, true, 127.5, 640.0, false),
+                (1100.0, false, 54.0, 640.0, true),
+                (900.0, true, 27.5, 640.0, false),
+                (900.0, false, 130.0, 640.0, false),
+                (390.0, false, 16.0, 358.0, false),
+                (360.0, false, 16.0, 328.0, false),
+            ] {
+                rt.set_viewport((width, 600.0), 1.0);
+                rt.update(|s, _| s.sidebar_open.set(open));
+                rt.settle_all();
+                rt.frame(0.0);
+                let pane = element(&rt, "meeting-pane").rect;
+                let notes = element(&rt, "meeting-point-pt-0-0").rect;
+                let right = if rail {
+                    let tasks = element(&rt, "meeting-tasks-column").rect;
+                    assert_eq!(tasks[0] - notes[0] - notes[2], 48.0);
+                    tasks[0] + tasks[2]
+                } else {
+                    assert!(rt.find("meeting-tasks-column").is_none());
+                    notes[0] + notes[2]
+                };
+                assert_eq!(notes[2], measure, "{width}, sidebar {open}");
+                assert_eq!(notes[0] - pane[0], margin, "{width}, sidebar {open}");
+                assert_eq!(pane[0] + pane[2] - right, margin, "{width}, sidebar {open}");
+            }
+        }
+    }
+
+    #[test]
+    fn meeting_sections_use_consistent_24_8_4_spacing() {
+        crate::test_paths::isolate();
+        let id = header_fixture(92, false, false, None);
+        let summary = serde_json::json!({
+            "title": "Library open house",
+            "context": ["Set up the library open house."],
+            "topics": [{"title": "Welcome", "points": [
+                {"type": "open", "text": "How many maps should we print?"},
+                {"type": "response", "text": "Use the small print run first."}
+            ]}],
+        });
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            summary.to_string(),
+        )
+        .unwrap();
+        let rt = reading_page(&id, 1320.0, None);
+        let gap = |above, below| {
+            let [_, y, _, h] = element(&rt, above).rect;
+            element(&rt, below).rect[1] - y - h
+        };
+        assert_eq!(gap("sec-context", "ctx-0"), 8.0);
+        assert_eq!(gap("ctx-0", "topic-1"), 24.0);
+        assert_eq!(gap("topic-1", "meeting-point-pt-0-0"), 8.0);
+        assert_eq!(gap("meeting-point-pt-0-0", "meeting-point-pt-0-1"), 4.0);
+        let text_x = |key| element(&rt, key).rect[0];
+        assert_eq!(
+            text_x("meeting-point-text-pt-0-1") - text_x("meeting-point-text-pt-0-0"),
+            25.0
+        );
+    }
+
+    #[test]
+    fn meeting_long_title_and_17kb_summary_fit_at_390() {
+        crate::test_paths::isolate();
+        let id = header_fixture(93, false, false, None);
+        let text = "Bring a copy of the route map to the volunteer table before the doors open. "
+            .repeat(4);
+        let points = vec![serde_json::json!({"text": text}); 14];
+        let topics: Vec<_> = (1..=4)
+            .map(|i| serde_json::json!({"title": format!("Volunteer station {i}"), "points": points}))
+            .collect();
+        let title = "Library open house planning for the volunteer teams and their neighborhood partners and organizers.";
+        let summary = serde_json::json!({"title": title, "topics": topics}).to_string();
+        assert_eq!(title.chars().count(), 99);
+        assert!((16_500..18_500).contains(&summary.len()));
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            summary,
+        )
+        .unwrap();
+        let mut rt = reading_page(&id, 390.0, None);
+        rt.update(|s, _| s.meetings[0].title = title.into());
+        for dark in [false, true] {
+            rt.set_system_dark(dark);
+            rt.settle_all();
+            rt.frame(0.0);
+            let title_rect = element(&rt, "meeting-title").rect;
+            let menu = element(&rt, &format!("more-meeting-{id}-button")).rect;
+            assert_eq!((title_rect[0], title_rect[3]), (16.0, 64.0));
+            assert_eq!(title_rect[0] + title_rect[2] + 8.0, menu[0]);
+            assert_eq!(menu[0] + menu[2], 374.0);
+            let mut keys = BTreeSet::new();
+            for element in rt.elements() {
+                if let Some(key) = element.key.filter(|key| key.starts_with("meeting-")) {
+                    assert!(keys.insert(key.clone()), "duplicate {key}");
+                    assert!(element.rect[0] >= 0.0 && element.rect[0] + element.rect[2] <= 390.0);
+                }
+            }
+            rt.update(|_, tx| tx.scroll_key_to("meeting-point-pt-3-13", 12.0));
+            rt.settle_all();
+            rt.frame(0.0);
+            let last = element(&rt, "meeting-point-pt-3-13").rect;
+            let scroll = element(&rt, "meeting-scroll").rect;
+            assert_eq!((last[0], last[2]), (16.0, 358.0));
+            assert!(last[1] >= scroll[1] && last[1] + last[3] <= scroll[1] + scroll[3]);
+        }
     }
 
     fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
@@ -1540,7 +1639,7 @@ mod tests {
                         assert_eq!(super::super::wide(&rt.state), wide);
                         if wide {
                             let rail = rect("meeting-rail-scroll");
-                            assert_eq!(rail[2], 290.0);
+                            assert_eq!(rail[2], 304.0);
                             assert!((rail[1] - scroll[1]).abs() <= 1.0);
                             if id == &short {
                                 assert_eq!((title[3], facts[3], scroll[1]), (32.0, 16.0, 166.0));
