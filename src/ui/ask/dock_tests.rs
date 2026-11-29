@@ -48,8 +48,14 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     focus_question(&mut rt);
     let field = element(&rt, "ask-field");
     assert_eq!((field.rect[3], field.radius), (64.0, 30.0));
+    assert_eq!(element(&rt, "ask-pill").radius, 34.0);
+    assert_eq!(element(&rt, "ask-chip-row").rect[3], 48.0);
     let attach = element(&rt, "ask-attach");
     let mic = element(&rt, "ask-send");
+    let [left, _, width, _] = field.rect;
+    assert_eq!(element(&rt, "ask-input").rect[0] - left, 24.0);
+    assert_eq!(left + width - mic.rect[0] - mic.rect[2], 12.0);
+    assert_eq!(mic.rect[0] - attach.rect[0] - attach.rect[2], 10.0);
     assert_eq!(attach.label.as_deref(), Some("Attach"));
     assert_eq!(mic.label.as_deref(), Some("Microphone"));
     assert!(!attach.focusable && !mic.focusable);
@@ -90,4 +96,24 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
         element(&rt, "ask-send").label.as_deref(),
         Some("Microphone")
     );
+}
+
+#[test]
+fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
+    let mut rt = home((390.0, 844.0));
+    assert_eq!(element(&rt, "ask-pill").rect[3], 48.0);
+    focus_question(&mut rt);
+    let card = element(&rt, "ask-pill");
+    let field = element(&rt, "ask-field");
+    let [x, y, width, height] = card.rect;
+    let [field_x, field_y, field_width, field_height] = field.rect;
+    let [_, dock_y, _, dock_height] = element(&rt, "ask-overlay").rect;
+    assert_eq!(
+        (field_height, field.radius, card.radius),
+        (44.0, 22.0, 22.0)
+    );
+    assert_eq!(field_x - x, 10.0);
+    assert_eq!(x + width - field_x - field_width, 10.0);
+    assert_eq!(y + height - field_y - field_height, 10.0);
+    assert_eq!(dock_y + dock_height - y - height, 14.0);
 }
