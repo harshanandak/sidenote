@@ -14,7 +14,7 @@ use sidenote::core::{
     self,
     people::{Person, Side},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 #[cfg(test)]
@@ -23,7 +23,7 @@ mod fixture;
 const UNASSIGNED_KEY: &str = "unassigned";
 const UNASSIGNED_LABEL: &str = "Unassigned (no team)";
 
-pub(super) fn team_group_key(id: &str, name: &str) -> String {
+fn team_group_key(id: &str, name: &str) -> String {
     if id.is_empty() {
         format!("name-{}", core::people::key(name))
     } else {
@@ -78,23 +78,6 @@ impl PeopleUi {
             teams_open: false,
             visible_per_team: BTreeMap::new(),
         }
-    }
-
-    pub(super) fn reconcile_team_expansion(
-        &mut self,
-        teams: &core::Teams,
-        rename: Option<(String, String)>,
-    ) {
-        if let Some((old_key, new_name)) = rename
-            && let Some(team) = teams.teams.iter().find(|team| team.name == new_name)
-            && let Some(limit) = self.visible_per_team.remove(&old_key)
-        {
-            self.visible_per_team
-                .insert(team_group_key(&team.id, &team.name), limit);
-        }
-        let mut live = BTreeSet::from([UNASSIGNED_KEY.to_owned()]);
-        live.extend(teams.teams.iter().map(|t| team_group_key(&t.id, &t.name)));
-        self.visible_per_team.retain(|key, _| live.contains(key));
     }
 }
 
@@ -610,7 +593,7 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
                 .or_default()
                 .push(person);
         }
-        for ((_, _, label, key), group) in groups {
+        for ((unassigned, _, label, key), group) in groups {
             let limit = if query.is_empty() {
                 s.people.visible_per_team.get(&key).copied().unwrap_or(10)
             } else {
@@ -626,16 +609,21 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
                 }
                 panel = panel.child(person_row(s, person, k, compact, p, layer));
             }
+            let prefix = if !unassigned && label.eq_ignore_ascii_case(UNASSIGNED_LABEL) {
+                "Team: "
+            } else {
+                ""
+            };
             out = out.child(
                 roles::GROUP
-                    .wrap(format!("{label} · {}", group.len()), p.soft)
+                    .wrap(format!("{prefix}{label} · {}", group.len()), p.soft)
                     .role("heading")
                     .key(format!("people-group-{key}")),
             );
             if limit < group.len() {
                 let next = if limit == 10 { 25 } else { limit + 25 };
                 let button_key = format!("people-more-{key}");
-                let focus = format!("person-more-{}", core::people::key(&group[limit].name));
+                let focus = format!("person-{}", core::people::key(&group[limit].name));
                 let expand = move |s: &mut State, tx: &mut rune::Tx| {
                     s.people.visible_per_team.insert(key.clone(), next);
                     tx.focus(focus.clone(), tx.by_keys() || tx.focus_visible());
@@ -672,6 +660,22 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
 mod tests {
     use super::fixture::{fixture, tap};
     use super::*;
+    use rune::{Key, Runtime};
+
+    fn press(rt: &mut Runtime<State>, key: &str, action: Key) {
+        rt.update(|_, tx| tx.focus(key, true));
+        rt.frame(0.2);
+        rt.key(action.into());
+        rt.settle_all();
+        rt.frame(0.2);
+    }
+
+    fn visible_focus(rt: &Runtime<State>) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.focused && e.focus_visible && e.visible[3] > 0.0)
+            .expect("visible keyboard focus")
+    }
 
     #[test]
     fn people_group_by_resolved_team_with_unassigned_and_stable_keys() {
@@ -718,30 +722,36 @@ mod tests {
     fn people_distinguish_unassigned_team_from_no_team() {
         let mut rt = fixture(1320.0, 900.0);
         rt.update(|s, _| {
-            s.tasks.teams.teams[5].name = "Unassigned".into();
             s.people
                 .prefs
                 .people_sides
                 .insert("tamsin vale".into(), Side::OurTeam);
         });
-        rt.frame(0.2);
-        for (key, label) in [
-            ("people-group-name-unassigned", "Unassigned · 2"),
-            ("people-group-unassigned", "Unassigned (no team) · 1"),
+        for (name, heading) in [
+            ("Unassigned", "Unassigned · 2"),
+            ("Unassigned (no team)", "Team: Unassigned (no team) · 2"),
+            ("UNASSIGNED (NO TEAM)", "Team: UNASSIGNED (NO TEAM) · 2"),
         ] {
-            assert!(
-                rt.elements()
-                    .iter()
-                    .any(|e| { e.key.as_deref() == Some(key) && e.text.as_deref() == Some(label) })
-            );
+            rt.update(|s, _| s.tasks.teams.teams[5].name = name.into());
+            rt.frame(0.2);
+            let named = format!("people-group-name-{}", name.to_lowercase());
+            for (key, label) in [
+                (&*named, heading),
+                ("people-group-unassigned", "Unassigned (no team) · 1"),
+            ] {
+                assert!(
+                    rt.elements()
+                        .iter()
+                        .any(|e| e.key.as_deref() == Some(key) && e.text.as_deref() == Some(label))
+                );
+            }
         }
     }
 
     #[test]
     fn people_search_expands_matches_and_show_more_counts_exactly() {
-        let mut rt = fixture(1320.0, 3000.0);
         let more = "people-more-id-0";
-        let check = |rt: &rune::Runtime<State>, label: &str| {
+        let check = |rt: &Runtime<State>, label| {
             let button = rt
                 .elements()
                 .into_iter()
@@ -751,76 +761,70 @@ mod tests {
             assert_eq!(button.label.as_deref(), Some(label));
             assert_eq!(button.rect[3], 36.0);
         };
-        let expand = |rt: &mut rune::Runtime<State>, first: &str| {
-            rt.update(|_, tx| tx.focus(more, true));
-            rt.frame(0.2);
-            rt.key(rune::Key::Enter.into());
-            rt.settle_all();
-            rt.frame(0.2);
-            assert!(rt.elements().iter().any(|e| {
-                e.key.as_deref() == Some(first)
-                    && e.focused
-                    && e.focus_visible
-                    && e.visible[3] > 0.0
-            }));
-        };
-        check(&rt, "Show 15 more");
-        assert!(rt.find("person-design person 10").is_none());
-        expand(&mut rt, "person-more-design person 10");
-        check(&rt, "Show 6 more");
-        assert!(rt.find("person-design person 24").is_some());
-        assert!(rt.find("person-design person 25").is_none());
-        rt.update(|s, _| s.people.search = TextEdit::new("Design Person"));
-        rt.frame(0.2);
-        assert!(rt.find("person-design person 30").is_some());
-        assert!(rt.find(more).is_none());
-        rt.update(|s, _| s.people.search = TextEdit::default());
-        rt.frame(0.2);
-        check(&rt, "Show 6 more");
-        expand(&mut rt, "person-more-design person 25");
-        assert!(rt.find("person-design person 30").is_some());
-        assert!(rt.find(more).is_none());
-    }
-
-    #[test]
-    fn people_expansion_follows_saved_legacy_rename_and_resets_after_recreation() {
-        use std::time::{Duration, Instant};
-
-        let mut rt = fixture(1320.0, 3000.0);
-        rt.update(|s, _| {
-            s.tasks.teams.teams[0].id.clear();
-            s.tasks.store.save_teams(&s.tasks.teams).unwrap();
-        });
-        rt.frame(0.2);
-        tap(&mut rt, "people-more-name-design");
-        let original = rt.state.tasks.teams.teams[0].clone();
-        let mut renamed = original.clone();
-        renamed.name = "Research".into();
-        let edit = |rt: &mut rune::Runtime<State>, original, replacement| {
-            rt.update(|s, _| {
-                s.publish_edit(crate::ui::edit_worker::Job::TeamEdit {
-                    store: s.tasks.store.clone(),
-                    original,
-                    replacement,
+        for (width, tab, next_segment) in [
+            (1320.0, 0, None),
+            (1320.0, 1, Some("segment1")),
+            (390.0, 0, Some("segment0")),
+        ] {
+            let mut rt = fixture(width, 3000.0);
+            rt.set_tab_visits_controls(true);
+            if tab == 1 {
+                rt.update(|s, _| {
+                    let members = &s.tasks.teams.teams[0].members;
+                    s.people.prefs.people_sides.extend(
+                        members
+                            .iter()
+                            .map(|name| (core::people::key(name), Side::External)),
+                    );
+                    s.open_people_tab(1);
                 });
-                let deadline = Instant::now() + Duration::from_secs(60);
-                while s.edit_busy {
-                    let time_left = deadline.saturating_duration_since(Instant::now());
-                    let event = s.events_rx.recv_timeout(time_left).expect("team edit hung");
-                    s.apply_event(event);
-                }
-            });
+                rt.frame(0.2);
+            }
+            let expand = |rt: &mut Runtime<State>, index| {
+                let key = format!("person-design person {index}");
+                press(rt, more, Key::Text(" ".into()));
+                let elements = rt.elements();
+                let row = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(&key))
+                    .expect("Space mounted the first new row");
+                let prefix = format!("{}/", row.path);
+                let first = elements
+                    .iter()
+                    .find(|e| e.focusable && !e.inert && e.path.starts_with(&prefix))
+                    .unwrap();
+                assert_eq!(
+                    visible_focus(rt).path,
+                    first.path,
+                    "focus after mounting {key}"
+                );
+                rt.key(Key::Tab.into());
+                rt.frame(0.2);
+                let next = visible_focus(rt);
+                let more_key = format!("person-more-design person {index}");
+                assert_eq!(next.key.as_deref(), Some(next_segment.unwrap_or(&more_key)));
+                assert!(next.path.starts_with(&prefix));
+            };
+            check(&rt, "Show 15 more");
+            assert!(rt.find("person-design person 10").is_none());
+            expand(&mut rt, 10);
+            check(&rt, "Show 6 more");
+            assert!(rt.find("person-design person 24").is_some());
+            assert!(rt.find("person-design person 25").is_none());
+            rt.update(|s, _| s.people.search = TextEdit::new("Design Person"));
             rt.frame(0.2);
-            assert_eq!(rt.state.tasks.teams_notice.as_deref(), Some("Teams saved"));
-        };
-        edit(&mut rt, Some(original), Some(renamed.clone()));
-        assert!(rt.find("people-more-name-research").is_some());
-        assert!(rt.find("person-design person 24").is_some());
-        edit(&mut rt, Some(renamed.clone()), None);
-        assert!(rt.find("people-group-name-research").is_none());
-        edit(&mut rt, None, Some(renamed));
-        assert!(rt.find("person-design person 09").is_some());
-        assert!(rt.find("person-design person 10").is_none());
+            assert!(rt.find("person-design person 30").is_some());
+            assert!(rt.find(more).is_none());
+            rt.update(|s, _| s.people.search = TextEdit::default());
+            rt.frame(0.2);
+            check(&rt, "Show 6 more");
+            expand(&mut rt, 25);
+            assert!(rt.find("person-design person 30").is_some());
+            assert!(rt.find(more).is_none());
+        }
+        let mut rt = fixture(1320.0, 3000.0);
+        press(&mut rt, more, Key::Enter);
+        assert!(rt.find("person-design person 10").is_some());
     }
 
     #[test]
