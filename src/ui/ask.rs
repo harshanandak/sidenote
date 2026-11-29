@@ -1041,6 +1041,8 @@ pub(super) const DOCK_BUTTON: f32 = 32.0;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 const FADE_REST: f32 = 136.0;
 const PILL_HEIGHT: f32 = 48.0;
+const ATTACH_BUTTON: f32 = 30.0;
+const OPEN_ACTION: f32 = 38.0;
 
 const CARD_RADIUS: f32 = 18.0;
 const FIELD_RADIUS: f32 = 14.0;
@@ -1113,21 +1115,35 @@ static ATTACH: rune::Icon = rune::Icon {
 };
 
 fn attach_button(p: Palette) -> El {
-    super::widgets::icon_button(&ATTACH, "Attach", "ask-attach", ButtonRole::Ghost, p)
-        .size(28.0, DOCK_BUTTON)
-        .min_w(28.0)
-        .px(0.0)
-        .help("File attachments are unavailable in Ask")
-        .help_above()
-        .disabled(true)
+    keep_disabled_press(col()).child(
+        super::widgets::icon_button(&ATTACH, "Attach", "ask-attach", ButtonRole::Ghost, p)
+            .size(ATTACH_BUTTON, ATTACH_BUTTON)
+            .px(0.0)
+            .help("File attachments are unavailable in Ask")
+            .help_above()
+            .disabled(true)
+            .focusable(false),
+    )
+}
+
+// A disabled child cannot receive a press. Catch it before it hits the composer.
+fn keep_disabled_press(container: El) -> El {
+    container
+        .preserve_focus_on_press(true)
+        .on_press(|_: &mut State| {})
         .focusable(false)
 }
 
 fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
     let motion = motion_policy(s);
+    let size = if open && !pending {
+        OPEN_ACTION
+    } else {
+        DOCK_BUTTON
+    };
     let slot = col()
         .key("ask-action")
-        .size(DOCK_BUTTON, DOCK_BUTTON)
+        .size(size, size)
         .shrink()
         .motion(motion.card);
     let replace = Transition::blur_replace().springs(pair::SNAP);
@@ -1185,27 +1201,28 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
             p
         },
     )
-    .size(DOCK_BUTTON, DOCK_BUTTON)
-    .radius(DOCK_BUTTON / 2.0)
+    .size(size, size)
+    .radius(size / 2.0)
     .focus_ring(1.0, 1.0, p.faint)
     .preserve_focus_on_press(true)
     .transition(replace)
     // Eligibility is synchronous; only the paint catches up.
-    .motion(motion.paint)
-    .disabled(empty);
-    let send = if microphone {
-        send.help("Voice input is unavailable in Ask")
-            .help_above()
-            .focusable(false)
+    .motion(motion.paint);
+    if microphone {
+        keep_disabled_press(slot).child(
+            send.help("Voice input is unavailable in Ask")
+                .help_above()
+                .disabled(true)
+                .focusable(false),
+        )
     } else if empty {
-        send.inert()
+        slot.child(send.disabled(true).inert())
     } else {
-        send.on_press_tx(|s: &mut State, tx| {
+        slot.child(send.on_press_tx(|s: &mut State, tx| {
             let q = s.question.text.clone();
             submit(s, &q, tx);
-        })
-    };
-    slot.child(send)
+        }))
+    }
 }
 
 /// Pinned to the bottom of the meeting pane or the home page, over what is behind it.
@@ -1345,7 +1362,7 @@ fn overlay_at(
                 .as_ref()
                 .is_some_and(|l| l.phase == super::live::Phase::Paused);
         let lead_width = if paused_live { 120.0 } else { 80.0 };
-        let field_overhead = left + right + 4.0 * gap + 2.0 * DOCK_BUTTON;
+        let field_overhead = left + right + 4.0 * gap + OPEN_ACTION + ATTACH_BUTTON;
         let room = pane_width - 2.0 * (gutter + CARD_PAD.1) - lead_width - field_overhead;
         let editor = (room - 30.0).clamp(40.0, 90.0);
         (editor, (room - editor).clamp(12.0, 140.0))
