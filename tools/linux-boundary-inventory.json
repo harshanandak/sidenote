@@ -477,7 +477,7 @@
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "e24efe06067fa422b6565213d81fe24fb681a9de736d0d730e187794b795e003",
+  "src/updates_windows.rs": "7ea133bde5474808f0bebfa3e777101530d5b7b89e9c8b930e93e7ed36d7f48d",
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
 
@@ -493,7 +493,7 @@
 
   "src/updates_windows/pipeline_diagnostic.rs": "601948c903326069dc9ea1b08fa5c1fd13a4b0e98b1c4c617de407e02feb46d1",
 
-  "src/updates_windows/pipeline_install_tests.rs": "de85e92739145be7677e214f6528dc0ba34d935b09eff6f136b23a7f7ca63e22",
+  "src/updates_windows/pipeline_install_tests.rs": "8380dc0895ecbe61e7e44bfd54d506e7e88fdb634b35a203b6ce4b6cbb30e254",
 
   "src/updates_windows/reconcile_tests.rs": "9baa04dd37c47de2ec51ecf740488309674cb1a7bf5741b405d35146c0c83c49"
 }
