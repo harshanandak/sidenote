@@ -219,6 +219,14 @@ impl State {
         if !Arc::ptr_eq(pending, request) {
             return;
         }
+        // Keep the reply until the newer request confirms it was queued or refused.
+        if let Some(newer) = &mut self.ai_notes.pending_summary_request
+            && newer.id == id
+            && Arc::ptr_eq(&newer.generate, request)
+        {
+            newer.generate_failed.get_or_insert(failed);
+            return;
+        }
         let requested_parts = *requested_parts;
         self.pending_notes_submissions.remove(id);
         if failed {

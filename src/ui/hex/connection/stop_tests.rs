@@ -1232,6 +1232,143 @@ fn switching_meetings_hides_the_previous_summary_failure() {
 }
 
 #[cfg(windows)]
+const SUMMARY_APP_CONFIG: &str = r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","helper":"claude","auto":false,"enabled_at_ms":1}}"#;
+
+#[cfg(windows)]
+fn summary_admission_case(name: &str, admit: bool, generate_first: bool) {
+    use crate::ui::live::Phase;
+    use sidenote::core::{self, meeting_parts, meeting_parts::Phase as SavedPhase, notes};
+    use std::{fs, sync::mpsc};
+
+    if isolated_api_test(name) {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    let root = core::state_dir();
+    let config = root.join("config.json");
+    let off = fs::read(&config).unwrap();
+    fs::write(&config, SUMMARY_APP_CONFIG).unwrap();
+    state.ai_notes.settings = Some(notes::settings().unwrap());
+    let palette = crate::ui::theme::palette(false);
+
+    for (id, mode) in [
+        ("100-1", notes::Request::MakeNotes),
+        ("200-2", notes::Request::TryAgain),
+    ] {
+        fs::write(&config, &off).unwrap();
+        capture_summary(&mut state, id)();
+        let mut older = Some(receive_summary_failure(&state, id));
+        if admit {
+            fs::write(&config, SUMMARY_APP_CONFIG).unwrap();
+        }
+        let (release, gate) = mpsc::channel();
+        state.ai_notes.request_gate = Some(gate);
+        state.request_notes(id.into(), mode);
+        assert!(state.ai_notes.pending.is_some());
+        let saved_phase = || meeting_parts::read(&root, id).unwrap().unwrap().phase;
+        if generate_first {
+            state.apply_event(older.take().unwrap());
+            assert_eq!(notes::status(id), None);
+            assert_eq!(saved_phase(), SavedPhase::Ended);
+            assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+            assert!(error_bar(&state, palette).is_none());
+        }
+
+        release.send(()).unwrap();
+        let newer = state
+            .events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        assert!(matches!(
+            &newer,
+            Event::AiNotes { admitted, result, .. } if *admitted == admit && result.is_ok() == admit
+        ));
+        state.apply_event(newer);
+        if let Some(older) = older {
+            assert_eq!(saved_phase(), SavedPhase::Ended);
+            state.apply_event(older);
+        }
+        if admit {
+            assert_eq!(notes::status(id), Some(notes::JobState::Queued));
+            assert_eq!(saved_phase(), SavedPhase::Ended);
+            assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+            assert!(error_bar(&state, palette).is_none());
+            assert!(state.ai_notes.error.is_none());
+        } else {
+            assert_eq!(notes::status(id), None);
+            assert_eq!(saved_phase(), SavedPhase::Paused);
+            assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+            assert!(error_bar(&state, palette).is_some());
+            assert!(state.ai_notes.error.is_some());
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn admitted_summary_request_ignores_a_late_generate_failure() {
+    summary_admission_case(
+        "admitted_summary_request_ignores_a_late_generate_failure",
+        true,
+        false,
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn refused_summary_request_preserves_a_late_generate_failure() {
+    summary_admission_case(
+        "refused_summary_request_preserves_a_late_generate_failure",
+        false,
+        false,
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn admitted_summary_request_discards_a_deferred_generate_failure() {
+    summary_admission_case(
+        "admitted_summary_request_discards_a_deferred_generate_failure",
+        true,
+        true,
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn refused_summary_request_applies_a_deferred_generate_failure() {
+    summary_admission_case(
+        "refused_summary_request_applies_a_deferred_generate_failure",
+        false,
+        true,
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn summary_admission_survives_a_worker_start_error() {
+    use sidenote::core::{self, notes};
+    use std::fs;
+
+    if isolated_api_test("summary_admission_survives_a_worker_start_error") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    let id = "100-1";
+    let _generate = capture_summary(&mut state, id);
+    let config = core::state_dir().join("config.json");
+    fs::write(&config, SUMMARY_APP_CONFIG).unwrap();
+    let mut admitted = false;
+    let result = notes::request_with_admission(id, notes::Request::TryAgain, || {
+        admitted = true;
+        fs::write(&config, "{").unwrap();
+    });
+    assert!(admitted);
+    assert!(result.is_err());
+    assert_eq!(notes::status(id), Some(notes::JobState::Queued));
+}
+
+#[cfg(windows)]
 fn shutdown_event(sent: Instant) -> Event {
     Event::Hex(Msg::ObservedStatus((sent, Err(HexError::HexNotRunning))))
 }

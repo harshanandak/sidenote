@@ -15,6 +15,7 @@ use sidenote::core::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Arc,
     thread,
 };
 
@@ -142,7 +143,16 @@ impl Editor {
         self.text.text != self.saved
     }
 }
+pub(super) struct PendingSummaryRequest {
+    pub id: String,
+    pub generate: Arc<()>,
+    pub generate_failed: Option<bool>,
+}
+
 pub struct AiNotes {
+    pub(super) pending_summary_request: Option<PendingSummaryRequest>,
+    #[cfg(all(test, windows))]
+    pub(super) request_gate: Option<std::sync::mpsc::Receiver<()>>,
     pub settings: Option<NotesSettings>,
     pub found: Vec<(Helper, bool)>,
     pub models: [TextEdit; 3],
@@ -192,6 +202,9 @@ impl AiNotes {
 impl Default for AiNotes {
     fn default() -> Self {
         Self {
+            pending_summary_request: None,
+            #[cfg(all(test, windows))]
+            request_gate: None,
             settings: None,
             found: Vec::new(),
             models: HELPERS.map(|h| TextEdit::new(h.default_model())),
@@ -266,7 +279,7 @@ enum Work {
 fn agent(index: usize) -> Agent {
     Agent::ALL[index]
 }
-fn run(root: &Path, work: Work) -> Result<Completion, String> {
+fn run(root: &Path, work: Work, admitted: &mut bool) -> Result<Completion, String> {
     match work {
         Work::Load => Snapshot::read(root).map(|s| Completion::Loaded(Box::new(s))),
         Work::Settings { baseline, edited } => {
@@ -320,7 +333,15 @@ fn run(root: &Path, work: Work) -> Result<Completion, String> {
             notes::test_helper(HELPERS[index], &model),
         )),
         Work::Request(id, mode) => {
-            notes::request(&id, mode).map_err(|_| "Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".to_string())?;
+            let result = notes::request_with_admission(&id, mode, || *admitted = true);
+            result.map_err(|_| {
+                if *admitted {
+                    "The meeting summary was queued, but its worker could not start."
+                } else {
+                    "Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again."
+                }
+                .to_string()
+            })?;
             Ok(Completion::Requested(id))
         }
     }
@@ -355,6 +376,19 @@ impl State {
         self.ai_notes.notice = None;
         self.ai_notes.generation += 1;
         let generation = self.ai_notes.generation;
+        let summary_request = match &work {
+            Work::Request(id, Request::MakeNotes | Request::TryAgain | Request::UseCodex) => self
+                .pending_notes_submissions
+                .get(id)
+                .map(|(generate, _)| PendingSummaryRequest {
+                    id: id.clone(),
+                    generate: generate.clone(),
+                    generate_failed: None,
+                }),
+            _ => None,
+        };
+        #[cfg(all(test, windows))]
+        let gate = self.ai_notes.request_gate.take();
         let (root, events, waker) = (
             self.store.root.clone(),
             self.events_tx.clone(),
@@ -363,12 +397,21 @@ impl State {
         if thread::Builder::new()
             .name("ai-notes-operation".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(|| run(&root, work)).unwrap_or_else(|_| {
+                #[cfg(all(test, windows))]
+                if let Some(gate) = gate {
+                    let _ = gate.recv();
+                }
+                let mut admitted = false;
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run(&root, work, &mut admitted)
+                }))
+                .unwrap_or_else(|_| {
                     Err("Meeting summaries hit a problem. Reload before trying again.".into())
                 });
                 let _ = events.send(Event::AiNotes {
                     generation,
                     worker: thread::current().id(),
+                    admitted,
                     result,
                 });
                 if let Some(waker) = waker {
@@ -381,6 +424,8 @@ impl State {
             self.ai_notes.retry_after_save = None;
             self.ai_notes.error =
                 Some("Could not start the Meeting summary worker. Try again.".into());
+        } else {
+            self.ai_notes.pending_summary_request = summary_request;
         }
     }
     pub fn refresh_ai_notes(&mut self) {
@@ -433,11 +478,29 @@ impl State {
             self.refresh_ai_notes();
         }
     }
-    pub fn notes_finished(&mut self, generation: u64, result: Result<Completion, String>) {
+    pub fn notes_finished(
+        &mut self,
+        generation: u64,
+        admitted: bool,
+        result: Result<Completion, String>,
+    ) {
         if generation != self.ai_notes.generation {
             return;
         }
         self.ai_notes.pending = None;
+        if let Some(request) = self.ai_notes.pending_summary_request.take() {
+            if admitted {
+                if self
+                    .pending_notes_submissions
+                    .get(&request.id)
+                    .is_some_and(|(generate, _)| Arc::ptr_eq(generate, &request.generate))
+                {
+                    self.pending_notes_submissions.remove(&request.id);
+                }
+            } else if let Some(failed) = request.generate_failed {
+                self.parts_notes_requested(&request.id, &request.generate, failed);
+            }
+        }
         match result {
             Err(error) => {
                 self.ai_notes.retry_after_save = None;
@@ -1705,6 +1768,7 @@ mod tests {
             let error = run(
                 Path::new("unused-policy-test"),
                 Work::Test(index, String::new()),
+                &mut false,
             )
             .err()
             .unwrap();
@@ -1806,6 +1870,7 @@ mod tests {
                 let result = run(
                     &worker_root,
                     Work::Save(index, format!("Custom agent {index}"), None),
+                    &mut false,
                 )
                 .unwrap();
                 assert!(
@@ -1817,7 +1882,12 @@ mod tests {
                 assert!(store.get(agent).is_some());
             }
             assert!(matches!(
-                run(&worker_root, Work::Reset(0, Some("Custom agent 0".into()))).unwrap(),
+                run(
+                    &worker_root,
+                    Work::Reset(0, Some("Custom agent 0".into())),
+                    &mut false
+                )
+                .unwrap(),
                 Completion::Instructions(0, None, true)
             ));
             let store = instructions::load(&worker_root).unwrap();
@@ -1827,16 +1897,25 @@ mod tests {
             assert!(matches!(
                 run(
                     &worker_root,
-                    Work::Save(1, default, Some("Custom agent 1".into()))
+                    Work::Save(1, default, Some("Custom agent 1".into())),
+                    &mut false,
                 )
                 .unwrap(),
                 Completion::Instructions(1, None, true)
             ));
-            assert!(run(&worker_root, Work::Save(1, "x".repeat(16_001), None)).is_err());
+            assert!(
+                run(
+                    &worker_root,
+                    Work::Save(1, "x".repeat(16_001), None),
+                    &mut false
+                )
+                .is_err()
+            );
             // A window that still starts from the old copy gets a conflict and writes nothing.
             let stale = run(
                 &worker_root,
                 Work::Save(2, "Stale window text".into(), Some("Older copy".into())),
+                &mut false,
             )
             .unwrap();
             assert!(matches!(
@@ -1844,7 +1923,12 @@ mod tests {
                 Completion::Conflict(2, Some(ref theirs), Retry::Save)
                     if theirs.text == "Custom agent 2"
             ));
-            let stale_reset = run(&worker_root, Work::Reset(2, Some("Older copy".into()))).unwrap();
+            let stale_reset = run(
+                &worker_root,
+                Work::Reset(2, Some("Older copy".into())),
+                &mut false,
+            )
+            .unwrap();
             assert!(matches!(
                 stale_reset,
                 Completion::Conflict(2, Some(_), Retry::Reset)

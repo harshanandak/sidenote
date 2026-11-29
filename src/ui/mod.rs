@@ -127,6 +127,7 @@ pub enum Event {
     AiNotes {
         generation: u64,
         worker: std::thread::ThreadId,
+        admitted: bool,
         result: Result<ai_notes::Completion, String>,
     },
     MemoryRefreshed {
@@ -1695,10 +1696,11 @@ impl State {
             Event::AiNotes {
                 generation,
                 worker,
+                admitted,
                 result,
             } => {
                 debug_assert_ne!(worker, std::thread::current().id());
-                self.notes_finished(generation, result);
+                self.notes_finished(generation, admitted, result);
             }
             Event::MemoryRefreshed {
                 generation,

@@ -262,14 +262,28 @@ pub fn status(meeting_id: &str) -> Option<JobState> {
 pub const REGENERATE_CONFIRM: &str = "Regenerate notes? Your edits will be sent as corrections. Edits that no longer match will be kept for review.";
 
 pub fn regenerate(meeting_id: &str) -> io::Result<()> {
-    request_in(meeting_id, Request::TryAgain, true)
+    request_in(meeting_id, Request::TryAgain, true, || {})
 }
 
 pub fn request(meeting_id: &str, mode: Request) -> io::Result<()> {
-    request_in(meeting_id, mode, false)
+    request_in(meeting_id, mode, false, || {})
 }
 
-fn request_in(meeting_id: &str, mode: Request, confirmed_regeneration: bool) -> io::Result<()> {
+/// Notify the caller once the input has a queued or running job, before starting the worker.
+pub fn request_with_admission(
+    meeting_id: &str,
+    mode: Request,
+    on_admission: impl FnOnce(),
+) -> io::Result<()> {
+    request_in(meeting_id, mode, false, on_admission)
+}
+
+fn request_in(
+    meeting_id: &str,
+    mode: Request,
+    confirmed_regeneration: bool,
+    on_admission: impl FnOnce(),
+) -> io::Result<()> {
     let settings = settings()?;
     if settings.engine() != Engine::App {
         return Err(super::store_io::invalid(
@@ -278,10 +292,13 @@ fn request_in(meeting_id: &str, mode: Request, confirmed_regeneration: bool) -> 
     }
     let root = super::state_dir();
     let source = super::meeting_parts::source(&root, &super::meetings_dir(), meeting_id);
-    if confirmed_regeneration {
-        queue::regenerate_in(&root, &source, meeting_id, &settings)?;
+    let admitted = if confirmed_regeneration {
+        queue::regenerate_in(&root, &source, meeting_id, &settings)?
     } else {
-        queue::enqueue_in(&root, &source, meeting_id, Some(mode), &settings)?;
+        queue::enqueue_request(&root, &source, meeting_id, Some(mode), &settings, false)?
+    };
+    if admitted {
+        on_admission();
     }
     queue::start_worker()
 }

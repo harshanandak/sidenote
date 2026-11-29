@@ -233,7 +233,7 @@ pub(super) fn regenerate_in(
     meetings: &Path,
     id: &str,
     settings: &NotesSettings,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     enqueue_request(root, meetings, id, Some(Request::TryAgain), settings, true)
 }
 
@@ -244,25 +244,25 @@ pub(crate) fn enqueue_in(
     mode: Option<Request>,
     settings: &NotesSettings,
 ) -> io::Result<()> {
-    enqueue_request(root, meetings, id, mode, settings, false)
+    enqueue_request(root, meetings, id, mode, settings, false).map(|_| ())
 }
 
-fn enqueue_request(
+pub(super) fn enqueue_request(
     root: &Path,
     meetings: &Path,
     id: &str,
     mode: Option<Request>,
     settings: &NotesSettings,
     confirmed_regeneration: bool,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let _update_activity = crate::updates::activity()?;
     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
-        return Ok(());
+        return Ok(false);
     };
     if core::meeting_parts::held_in(root, meetings, id)?
         && meetings != core::meeting_parts::inputs(root)
     {
-        return Ok(());
+        return Ok(false);
     }
     if !valid_id(id) {
         return Err(store_io::invalid("Invalid meeting id"));
@@ -273,37 +273,38 @@ fn enqueue_request(
                 "Turn on built-in Meeting summary in Settings first",
             ));
         }
-        return Ok(());
+        return Ok(false);
     }
     if mode.is_none()
         && core::recording_guard::eligibility(root, meetings, id)?
             != core::recording_guard::Eligibility::Eligible
     {
-        return Ok(());
+        return Ok(false);
     }
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
     let revision = core::recording_source::revision::input(&meetings.join(id))?;
-    let unchanged = |job: &Job| {
-        job.input_revision.as_ref() == Some(&revision)
-            && (!matches!(job.state, JobState::Done { .. })
-                || meetings.join(id).join("english-summary.json").is_file())
+    let existing = |job: &Job| {
+        let same_input = job.input_revision.as_ref() == Some(&revision);
+        let pending = matches!(job.state, JobState::Running | JobState::Queued);
+        let skip_enqueue = if mode.is_some() {
+            pending
+        } else {
+            same_input
+                && (!matches!(job.state, JobState::Done { .. })
+                    || meetings.join(id).join("english-summary.json").is_file())
+        };
+        skip_enqueue.then_some(pending && same_input)
     };
     // A running job holds the job lock for its whole run. An existing job that needs no
     // change answers without taking that lock, so enqueue never waits on or fails at it.
-    if read(root, id)?.is_some_and(|job| {
-        (mode.is_none() && unchanged(&job))
-            || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
-    }) {
-        return Ok(());
+    if let Some(admitted) = read(root, id)?.as_ref().and_then(existing) {
+        return Ok(admitted);
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
     let previous = read(root, id)?;
-    if previous.as_ref().is_some_and(|job| {
-        (mode.is_none() && unchanged(job))
-            || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
-    }) {
-        return Ok(());
+    if let Some(admitted) = previous.as_ref().and_then(existing) {
+        return Ok(admitted);
     }
     let recovery = mode == Some(Request::UseCodex);
     let mode = if recovery {
@@ -348,7 +349,7 @@ fn enqueue_request(
             tasks_failed: !folder.join("tasks.json").is_file(),
         };
         store_io::write(&job_path(root, id), &preserved)?;
-        return Ok(());
+        return Ok(false);
     }
     if sorting && !folder.join("english-summary.json").is_file() {
         return Err(store_io::invalid("Make notes before sorting tasks"));
@@ -372,7 +373,8 @@ fn enqueue_request(
         next.helper = previous.helper;
         next.model = previous.model;
     }
-    store_io::write(&job_path(root, id), &next)
+    store_io::write(&job_path(root, id), &next)?;
+    Ok(true)
 }
 
 fn failure(root: &Path, id: &str, job: &mut Job, error: Failure) -> io::Result<()> {
