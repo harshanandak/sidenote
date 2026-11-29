@@ -1,4 +1,5 @@
 use super::super::*;
+use serde_json::json;
 use sidenote::hex_engine::CompatibilityReason;
 mod api;
 #[cfg(windows)]
@@ -70,20 +71,62 @@ fn isolated_api_test(name: &str) -> bool {
 }
 
 #[test]
-fn checked_stop_preserves_meetings_capability_refusal() {
-    if isolated_api_test("checked_stop_preserves_meetings_capability_refusal") {
+fn malformed_hex_status_preserves_stop_and_in_flight_recording() {
+    if isolated_api_test("malformed_hex_status_preserves_stop_and_in_flight_recording") {
         return;
     }
-    let (api, state, _) = Fixture::start();
-    api.data.lock().unwrap().meetings_available = false;
-    let caps = Capabilities::from([(Feature::RecordStop, Support::Supported)]);
-    let (observed, result) = state.hex.engine.record_stop("100-1", &caps);
-    assert!(observed.is_some());
+    let (api, mut state, now) = Fixture::start();
+    state.hex_apply(Msg::ObservedStatus((now, state.hex.engine.status())));
+    let pending = command_status_sample(&state).1;
+    api.data.lock().unwrap().status_reply = Some(json!({"version":6,"status":"status","model":{}}));
+    state.hex_apply(Msg::ObservedStatus((
+        now + Duration::from_secs(11),
+        state.hex.engine.status(),
+    )));
+    assert_eq!(stop_blocked(&state), None, "malformed status lost Stop");
+    assert_eq!(state.hex.recording().unwrap().id.as_deref(), Some("100-1"));
     assert!(matches!(
-        result,
-        Err(HexError::Unsupported(detail)) if detail.reason == CompatibilityReason::MeetingsCapabilityFalse
+        state.hex.status,
+        Some(Err(HexError::Failed { .. }))
     ));
-    api.assert_stops(0);
+    assert!(!state.hex.running());
+    state.hex_apply(Msg::ObservedStatus((now + Duration::from_secs(1), pending)));
+    assert!(state.hex.running(), "earlier good status was discarded");
+}
+
+#[test]
+fn long_hex_build_wraps_in_narrow_settings() {
+    if isolated_api_test("long_hex_build_wraps_in_narrow_settings") {
+        return;
+    }
+    let (api, mut state, now) = Fixture::start();
+    let build = format!("1.2.3-{}", "W".repeat(74));
+    api.data.lock().unwrap().status_reply =
+        Some(json!({"version":4,"status":"status","app_version":build}));
+    state.hex_apply(Msg::ObservedStatus((now, state.hex.engine.status())));
+    state.hex_open = true;
+    settings::navigate(&mut state, settings::Page::Hex, 0);
+    let rt = settings::tests::settings_runtime(state, (360.0, 900.0));
+    let reason = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("hex-unavailable-reason"))
+        .unwrap();
+    assert!(reason.text.as_deref().unwrap().contains(&build));
+    let [x, y, w, h] = reason.rect;
+    let mut count = 0;
+    for glyph in &rt.instances {
+        let [gx, gy, gw, _] = glyph.rect;
+        if glyph.params[1] == rune::render::KIND_GLYPH && gx >= x - 1.0 && (y..y + h).contains(&gy)
+        {
+            assert!(
+                gx + gw <= (x + w).min(344.0) + 1.0,
+                "build label crossed the Settings column"
+            );
+            count += 1;
+        }
+    }
+    assert!(count >= 80, "expected the long label to be rendered");
 }
 
 fn pending_notes(state: &mut State, api: &Fixture, text: &str) -> u64 {

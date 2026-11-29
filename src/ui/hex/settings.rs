@@ -3219,7 +3219,7 @@ pub fn pane(
             !has_setup || !matches!(s.hex.status, None | Some(Err(HexError::HexNotRunning)))
         })
     {
-        doc = doc.child(note(note_, p));
+        doc = doc.child(note(note_, p).wrap_anywhere());
     }
     if let Some(problem) = s.hex.settings_note {
         doc = doc.child(note(problem, p));
@@ -3337,6 +3337,7 @@ pub fn pane(
                             };
                             roles::SMALL
                                 .wrap(reason, p.soft)
+                                .wrap_anywhere()
                                 .role("status")
                                 .key("hex-unavailable-reason")
                                 .mt(8.0)
@@ -3620,7 +3621,7 @@ pub fn scene(s: &mut State, name: &str) {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -4395,7 +4396,7 @@ mod tests {
         );
     }
 
-    fn settings_runtime(state: State, size: (f32, f32)) -> rune::Runtime<State> {
+    pub fn settings_runtime(state: State, size: (f32, f32)) -> rune::Runtime<State> {
         let mut rt = rune::Runtime::with_text(
             state,
             crate::ui::view,

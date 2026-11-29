@@ -1,5 +1,7 @@
 use super::{MeetingSignal, Transitions};
-use crate::hex_engine::{CompatibilityReason, HexEngine, HexError, listener_status};
+use crate::hex_engine::{
+    CompatibilityReason, Feature, HexEngine, HexError, Support, listener_status,
+};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -67,8 +69,7 @@ fn ui_and_listener_status_require_protocol_6() {
             json!({"status":"error","code":"version-mismatch","version":6,
                 "app_version":"9.8.7-synthetic-marker","message":"synthetic-marker",
                 "settings":{"token":"synthetic-marker"},"meeting":{"title":"synthetic-marker"}}),
-            json!({"version":6,"status":"status","app_version":"invalid synthetic-marker!"}),
-            json!({"version":6,"status":"status","app_version":"0.0.0-dev-1770","model":{}}),
+            json!({"version":6,"status":"status","app_version":"0.0.0-dev-1770","model":{},"capabilities":{"meetings":false}}),
         ] {
             serve_status(server.accept().unwrap().0, reply);
         }
@@ -112,16 +113,9 @@ fn ui_and_listener_status_require_protocol_6() {
         (ServerUnknownCommand, Some(6)),
         (ServerUnsupported, Some(6)),
         (ServerVersionMismatch, Some(6)),
-        (CliVersionInvalid, Some(6)),
-        (CliMissing, Some(6)),
     ] {
-        let error = if reason == CliMissing {
-            engine.capabilities().unwrap_err()
-        } else {
-            match engine.status() {
-                Err(error) => error,
-                Ok(_) => panic!("status must refuse"),
-            }
+        let Err(error) = engine.status() else {
+            panic!("status must refuse");
         };
         assert!(!error.to_string().contains("synthetic-marker"));
         let HexError::Unsupported(detail) = error else {
@@ -134,6 +128,9 @@ fn ui_and_listener_status_require_protocol_6() {
             assert!(detail.message().contains("Hex build unknown"));
         }
     }
+    let caps = engine.capabilities().unwrap();
+    assert_eq!(caps[&Feature::RecordStart], Support::Unsupported);
+    assert_eq!(caps[&Feature::SettingsGet], Support::Unknown);
     worker.join().unwrap();
 }
 

@@ -2084,7 +2084,7 @@ fn keep_audio_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         p.soft,
     ));
     if let Some(reason) = h.page_note().or_else(|| h.settings_note.map(str::to_owned)) {
-        text = text.child(roles::SMALL.wrap(reason, p.soft));
+        text = text.child(roles::SMALL.wrap(reason, p.soft).wrap_anywhere());
     } else if !can && !busy {
         text = text.child(roles::SMALL.wrap("This Hex build cannot change audio expiry.", p.soft));
     }

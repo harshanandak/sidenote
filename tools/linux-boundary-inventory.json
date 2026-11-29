@@ -325,7 +325,7 @@
 
   "src/desktop/startup.rs": "1e5e0d9893e59322bc4aa931dde5c6bcbf958b154626e82b75c7dd92d3c76f5a",
 
-  "src/hex_engine.rs": "a42488f5747b6e5523760393bd4b21ce697064da89a8f2c510bfce3e0316c0b1",
+  "src/hex_engine.rs": "96355e640b71c90b10f23a59d476bd0e25c0b0a7c3c66310167b8eeb89c3f06a",
 
   "src/hex_engine/audio_retention/tests.rs": "1895a6ef2c78d1ce038ff7b8ababd3c6aec669664568bc90ab24d300ff93ed6f",
 
@@ -343,7 +343,7 @@
 
   "src/listener/status.rs": "e6c91367cc2d512c40533c4fb9bf32e3d8e78c4eb6bfe45d272a645d3596f380",
 
-  "src/listener/status/protocol_tests.rs": "2637149cc12b6b035c51e702ed1db5e88ca68fdb967a06d40a13648307cc2a6b",
+  "src/listener/status/protocol_tests.rs": "1cced39503e17efb71a6e4dccd642b9964679554028d3f998543a1018999b8fb",
 
   "src/mcp/access.rs": "63a5df969d655db4d06a7d8e0bb21494a263614d597a6cf8138f238da4542df2",
 
@@ -425,19 +425,19 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "fbefcd2ee5c623ff8c4cdeca684a1a8ad61a6066ef1662b8a5d8acdfdb3fc042",
+  "src/ui/hex.rs": "07465705315268218b5e23808a9c82ec3a9119db420f6b05e020843fc70cd919",
 
   "src/ui/hex/connection/stop.rs": "dfe7ae78675583cbf54a620a4bfd5e657bd4e87158154896d30a4a2777887cfe",
 
-  "src/ui/hex/connection/stop_tests.rs": "61cdb38d35b44ef188a8c3df27e76ae54b3c5e8b68cfc55f88f17760d8989dc2",
+  "src/ui/hex/connection/stop_tests.rs": "b3c03a46b7a802ef794e15197b83662c2e153f1c5a71869f7912b1565bc14acb",
 
-  "src/ui/hex/connection/stop_tests/api.rs": "fe1181e3b9dcd2405cb0cd76ba51400be146a2903081acc48e28d01850db8384",
+  "src/ui/hex/connection/stop_tests/api.rs": "a0ccb9fd2ad6099ce5ee654462e129c1b439ad550f9030a9be64c8f503c7b3a6",
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
   "src/ui/hex/connection/stop_tests/start.rs": "db60da344df47abaf35a69f61368b5f02abe467937468a4716f51f2b4b618f3c",
 
-  "src/ui/hex/settings.rs": "f8a07a0c1fda263550a22ed38deb226bfea83b6a99988497589fa1681dc09fd0",
+  "src/ui/hex/settings.rs": "dcb39df00fa4fb8219c9e9f397f76b15ab5b211d6d1926d24e671299dab41ea9",
 
   "src/ui/hex/setup.rs": "f1fbd10095d51c2d55662acb7799e25378f8442782a29179b71ee46a1b9633e9",
 
