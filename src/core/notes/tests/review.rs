@@ -155,3 +155,88 @@ fn edit_and_new_batch_revision_during_helper_never_replace_the_owners_notes() {
         summary().replace("Plan the delivery", "Owner edit during generation")
     );
 }
+#[test]
+fn missing_prepared_input_does_not_starve_healthy_notes() {
+    // Setup copies `multipart_pause_resume_end_runs_once_over_ordered_parts`
+    // (Meeting::begin + prepare_notes for the prepared meeting) and the
+    // starvation shape of `routing_dependency_does_not_starve_another_meetings_notes`.
+    use crate::core::meeting_parts::{self, Meeting};
+    let root = Temp::new();
+    let hex = root.0.join("meetings");
+    meeting(&root.0, PRIVATE);
+    let mut session = Meeting::begin(&root.0, ID, 1793946600000).unwrap();
+    let prepared = session.prepare_notes(&root.0, &hex).unwrap();
+    assert!(prepared.is_dir());
+    let settings = settings_fixture();
+    // Seed config so B's drain cannot enable routing for the restored input.
+    let mut config = crate::core::Config::default();
+    config.notes = Some(settings.clone());
+    config.labs.after_stop_language_routing = false;
+    store_io::write(&root.0.join("config.json"), &config).unwrap();
+    let inputs = meeting_parts::inputs(&root.0);
+    // A prepared multipart meeting runs on explicit request, as in
+    // `multipart_pause_resume_end_runs_once_over_ordered_parts`; an
+    // automatic (None) request stays ineligible by design.
+    queue::enqueue_in(&root.0, &inputs, ID, Some(Request::TryAgain), &settings).unwrap();
+    // Remove only A's prepared child folder; the durable job and record stay.
+    let backup = root.0.join("backup-prepared-input");
+    fs::rename(inputs.join(ID), &backup).unwrap();
+    // Healthy B (no prepared record) sorts after A so A would block it first.
+    let other = "1793946900000-2";
+    let second = hex.join(other);
+    fs::create_dir_all(&second).unwrap();
+    for name in ["manifest.json", "transcript.ndjson", "quick-title.json"] {
+        fs::copy(hex.join(ID).join(name), second.join(name)).unwrap();
+    }
+    queue::enqueue_in(&root.0, &hex, other, None, &settings).unwrap();
+    let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    queue::drain(&root.0, &hex, &mut fake, || Ok(settings.clone())).unwrap();
+    let other_state = queue::read(&root.0, other).unwrap().unwrap().state;
+    assert!(
+        matches!(other_state, JobState::Done { .. }),
+        "healthy B must finish while A is deferred, got {other_state:?}"
+    );
+    let deferred_state = queue::read(&root.0, ID).unwrap().unwrap().state;
+    assert!(
+        matches!(deferred_state, JobState::Queued),
+        "deferred A must stay queued, got {deferred_state:?}"
+    );
+    assert_eq!(fake.calls.len(), 2);
+    // Restore A's input; the deferred job becomes eligible again and completes.
+    fs::rename(&backup, inputs.join(ID)).unwrap();
+    let mut fake = Fake::new(vec![
+        Ok(r#"{"title":"Delivery planning"}"#.into()),
+        Ok(summary()),
+        Ok(sorted()),
+    ]);
+    queue::drain(&root.0, &hex, &mut fake, || Ok(settings.clone())).unwrap();
+    let restored_state = queue::read(&root.0, ID).unwrap().unwrap().state;
+    assert!(
+        matches!(restored_state, JobState::Done { .. }),
+        "restored A must complete, got {restored_state:?}"
+    );
+}
+#[test]
+fn shared_summary_store_failure_still_aborts_drain() {
+    // Setup copies `multipart_pause_resume_end_runs_once_over_ordered_parts`
+    // for the prepared meeting. Obstructing the shared prepared-input root
+    // (not just the child) must stay an error, proving the missing-child
+    // deferral above does not swallow shared failures.
+    use crate::core::meeting_parts::{self, Meeting};
+    let root = Temp::new();
+    let hex = root.0.join("meetings");
+    meeting(&root.0, PRIVATE);
+    let mut session = Meeting::begin(&root.0, ID, 1793946600000).unwrap();
+    session.prepare_notes(&root.0, &hex).unwrap();
+    let settings = settings_fixture();
+    let inputs = meeting_parts::inputs(&root.0);
+    queue::enqueue_in(&root.0, &inputs, ID, None, &settings).unwrap();
+    fs::remove_dir_all(&inputs).unwrap();
+    let mut fake = Fake::new(vec![]);
+    let result = queue::drain(&root.0, &hex, &mut fake, || Ok(settings.clone()));
+    assert!(
+        result.is_err(),
+        "shared root failure must abort the drain, got {result:?}"
+    );
+    assert!(fake.calls.is_empty());
+}
