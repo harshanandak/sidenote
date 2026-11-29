@@ -4,14 +4,12 @@ function Write-Diagnostic([string]$Outcome, [string]$Native = '-') {
     if (-not $env:SIDENOTE_PIPELINE_DIAGNOSTIC) { return }
     try {
         $path = $env:SIDENOTE_PIPELINE_DIAGNOSTIC
-        # Publish a whole record without a durable flush on each installer operation.
         [IO.File]::WriteAllText("$path.tmp", "$script:stage|$Outcome|$script:target|$Native")
-        [IO.File]::Replace("$path.tmp", $path, [NullString]::Value)
+        [IO.File]::Move("$path.tmp", $path)
     } catch { }
 }
 function Set-Context([string]$Stage, [string]$Target = '-', [string]$Reason = 'invalid') {
     $script:stage = $Stage; $script:target = $Target; $script:reason = $Reason
-    Write-Diagnostic 'in_progress'
 }
 $held = $false
 function Write-Durable([string]$Path, [byte[]]$Bytes) {
@@ -24,6 +22,14 @@ function Hash-Bytes([byte[]]$Bytes) {
     try { ([BitConverter]::ToString($sha.ComputeHash($Bytes))).Replace('-', '').ToLowerInvariant() }
     finally { $sha.Dispose() }
 }
+function Hash-File([string]$Path) {
+    $stream = [IO.File]::OpenRead($Path)
+    try { (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash }
+    finally { $stream.Dispose() }
+}
+function Assert-Hash([string]$Path, [string]$Expected) {
+    if ((Hash-File $Path) -ine $Expected) { $script:reason = 'hash_mismatch'; throw 'Hash mismatch' }
+}
 function Verify-Generation($Selection) {
     Set-Context pointer_selection '.pipeline-current.json'
     if ($Selection.generation -cnotmatch '\A(?:generation|legacy)-[0-9a-f]{32}\z' -or
@@ -31,8 +37,8 @@ function Verify-Generation($Selection) {
     $folder = Join-Path $generations $Selection.generation
     $manifestPath = Join-Path $folder '.generation.json'
     Set-Context manifest_read '.generation.json'
-    if ((Get-Item -LiteralPath $manifestPath).Length -gt 8192 -or
-        (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash -ine $Selection.manifest_sha256) { throw 'Invalid manifest' }
+    if ((Get-Item -LiteralPath $manifestPath).Length -gt 8192) { throw 'Invalid manifest' }
+    Assert-Hash $manifestPath $Selection.manifest_sha256
     $manifest = [IO.File]::ReadAllText($manifestPath) | ConvertFrom-Json
     $members = if ($manifest.files.PSObject.Properties.Name -ccontains 'job-contract.json') { $names } else { $legacyNames }
     if ($manifest.schema -cne 'sidenote.pipeline/1' -or @($manifest.files.PSObject.Properties).Count -ne $members.Count) { throw 'Invalid manifest' }
@@ -40,9 +46,9 @@ function Verify-Generation($Selection) {
         if ($property.Name -cnotin $members) { throw 'Invalid manifest' }
     }
     foreach ($name in $members) {
-        Set-Context member_read $name hash_mismatch
-        if ($manifest.files.$name -cnotmatch '\A[0-9a-f]{64}\z' -or
-            (Get-FileHash -LiteralPath (Join-Path $folder $name) -Algorithm SHA256).Hash -ine $manifest.files.$name) { throw 'Generation incomplete' }
+        Set-Context member_read $name
+        if ($manifest.files.$name -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Generation incomplete' }
+        Assert-Hash (Join-Path $folder $name) $manifest.files.$name
     }
     return $manifest
 }
@@ -52,17 +58,17 @@ function New-Generation([string]$Version, $Files, $Hashes, [string]$Prefix, [str
     Set-Context generation_create
     New-Item -ItemType Directory -Path $folder | Out-Null
     foreach ($name in $Members) {
-        Set-Context member_stage $name hash_mismatch
+        Set-Context member_stage $name
         $path = Join-Path $folder $name
         Write-Durable $path $Files[$name]
-        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $Hashes[$name]) { throw 'Hash mismatch' }
+        Assert-Hash $path $Hashes[$name]
     }
     # The seal is written last, after all expected bytes have been verified.
     $manifest = @{schema='sidenote.pipeline/1'; version=$Version; files=$Hashes} | ConvertTo-Json -Depth 5
     $manifestPath = Join-Path $folder '.generation.json'
     Set-Context manifest_stage '.generation.json'
     Write-Durable $manifestPath $utf8.GetBytes($manifest)
-    $selection = @{generation=$id; manifest_sha256=(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()}
+    $selection = @{generation=$id; manifest_sha256=(Hash-File $manifestPath).ToLowerInvariant()}
     [void](Verify-Generation $selection)
     return $selection
 }
@@ -90,7 +96,7 @@ try {
     $root = Join-Path $env:USERPROFILE '.config\hex\scripts'
     $pointerPath = Join-Path $root '.pipeline-current.json'
     $entryPath = Join-Path $root 'hex-meeting-watch.ps1'
-    if (-not [IO.File]::Exists($pointerPath) -and -not [IO.File]::Exists($entryPath)) { Write-Diagnostic 'not_configured'; exit 3 }
+    if (-not [IO.File]::Exists($pointerPath) -and -not [IO.File]::Exists($entryPath)) { exit 3 }
     foreach ($setting in @('HEX_MEETING_PROJECT','HEX_MEETING_PROJECT_PATTERN','HEX_MEETING_PROJECT_CONTEXT_PATTERN',
         'HEX_MEETING_KB_REPO','HEX_MEETING_OWNER_NAME','HEX_MEETING_COMPANY_NAME','HEX_MEETING_PRODUCT_NAME','HEX_TE_ASR_MODEL')) {
         Set-Context settings $setting
@@ -113,9 +119,9 @@ try {
         $files[$name] = $utf8.GetBytes($payload.files.$name); $hashes[$name] = $payload.hashes.$name
         if ((Hash-Bytes $files[$name]) -cne $hashes[$name]) { $script:reason = 'hash_mismatch'; throw 'Invalid bundle' }
     }
-    Set-Context bundle 'hex-meeting-watch.ps1' hash_mismatch
+    Set-Context bundle 'hex-meeting-watch.ps1'
     $entryBytes = $utf8.GetBytes($payload.entry)
-    if ((Hash-Bytes $entryBytes) -cne $payload.entry_hash) { throw 'Invalid entry' }
+    if ((Hash-Bytes $entryBytes) -cne $payload.entry_hash) { $script:reason = 'hash_mismatch'; throw 'Invalid entry' }
     $generations = Join-Path $root '.pipeline-generations'
     Set-Context generation_create
     New-Item -ItemType Directory -Path $generations -Force | Out-Null
@@ -140,9 +146,9 @@ try {
             $oldFiles[$name] = [IO.File]::ReadAllBytes($source)
             $oldHashes[$name] = Hash-Bytes $oldFiles[$name]
             $saved = Join-Path $backup $name
-            Set-Context legacy_backup $name hash_mismatch
+            Set-Context legacy_backup $name
             Write-Durable $saved $oldFiles[$name]
-            if ((Get-FileHash -LiteralPath $saved -Algorithm SHA256).Hash -ine $oldHashes[$name]) { throw 'Backup mismatch' }
+            Assert-Hash $saved $oldHashes[$name]
         }
         # Relocate the one legacy helper that otherwise reads prompts from the root.
         $comparison = 'hex-meeting-compare-granola.py'
@@ -160,14 +166,12 @@ try {
     }
     Set-Context entry_replace 'hex-meeting-watch.ps1'
     if ([IO.File]::Exists($entryPath) -and ((Get-Item -LiteralPath $entryPath).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid entry' }
-    if (-not [IO.File]::Exists($entryPath) -or (Get-FileHash -LiteralPath $entryPath -Algorithm SHA256).Hash -ine $payload.entry_hash) {
+    if (-not [IO.File]::Exists($entryPath) -or (Hash-File $entryPath) -ine $payload.entry_hash) {
         $backup = Join-Path (Join-Path $root '.pipeline-backups') ([guid]::NewGuid().ToString('N'))
         New-Item -ItemType Directory -Path $backup | Out-Null
         $temp = Join-Path $root ('.pipeline-entry-' + [guid]::NewGuid().ToString('N') + '.tmp')
         Write-Durable $temp $entryBytes
-        if ((Get-FileHash -LiteralPath $temp -Algorithm SHA256).Hash -ine $payload.entry_hash) {
-            $script:reason = 'hash_mismatch'; throw 'Entry hash mismatch'
-        }
+        Assert-Hash $temp $payload.entry_hash
         if ([IO.File]::Exists($entryPath)) {
             [IO.File]::Replace($temp, $entryPath, (Join-Path $backup 'hex-meeting-watch.ps1'))
         } else { [IO.File]::Move($temp, $entryPath) }
@@ -196,4 +200,3 @@ try {
     if ($held) { $mutex.ReleaseMutex() }
     if ($mutex) { $mutex.Dispose() }
 }
-Write-Diagnostic 'complete'

@@ -9,7 +9,7 @@ use std::{
 const STAGES: &str = "initialize mutex input profile settings bundle pointer_selection pointer_read \
     manifest_read member_read generation_create member_stage manifest_stage legacy_read legacy_backup \
     entry_replace pointer_publish";
-const REASONS: &str = "in_progress complete not_configured invalid busy missing_setting hash_mismatch \
+const REASONS: &str = "invalid busy missing_setting hash_mismatch \
     missing_file io_error unsupported_root";
 const SETTINGS: &str = "HEX_MEETING_PROJECT HEX_MEETING_PROJECT_PATTERN \
     HEX_MEETING_PROJECT_CONTEXT_PATTERN HEX_MEETING_KB_REPO HEX_MEETING_OWNER_NAME \
@@ -41,28 +41,29 @@ pub(super) fn read(path: &Path, mut members: impl Iterator<Item = &'static str>)
     let reason = REASONS
         .split_ascii_whitespace()
         .find(|&item| item == reason)?;
-    let target = match stage {
-        "settings" => SETTINGS
-            .split_ascii_whitespace()
-            .find(|&item| item == target),
-        "member_read" | "member_stage" | "legacy_read" => members.find(|&item| item == target),
-        "bundle" => members.chain(["-"]).find(|&item| item == target),
-        "legacy_backup" => members
-            .chain(["scripts/backups"])
-            .find(|&item| item == target),
-        _ => {
-            let expected = match stage {
-                "pointer_selection" | "pointer_read" | "pointer_publish" => {
-                    ".pipeline-current.json"
-                }
-                "manifest_read" | "manifest_stage" => ".generation.json",
-                "entry_replace" => "hex-meeting-watch.ps1",
-                "profile" => "scripts/root",
-                _ => "-",
-            };
-            (expected == target).then_some(expected)
-        }
-    }?;
+    let fixed = match stage {
+        "settings" => SETTINGS,
+        "pointer_selection" | "pointer_read" | "pointer_publish" => ".pipeline-current.json",
+        "manifest_read" | "manifest_stage" => ".generation.json",
+        "entry_replace" => "hex-meeting-watch.ps1",
+        "profile" => "scripts/root",
+        "member_read" | "member_stage" | "legacy_read" => "",
+        "legacy_backup" => "scripts/backups",
+        _ => "-",
+    };
+    let target = fixed
+        .split_ascii_whitespace()
+        .find(|&item| item == target)
+        .or_else(|| {
+            if matches!(
+                stage,
+                "member_read" | "member_stage" | "legacy_read" | "bundle" | "legacy_backup"
+            ) {
+                members.find(|&item| item == target)
+            } else {
+                None
+            }
+        })?;
     let native = match native {
         "-" if reason != "io_error" => None,
         raw if matches!(reason, "io_error" | "missing_file") => {
@@ -109,11 +110,14 @@ impl Run {
         )
     }
 
-    pub fn record(&self, detail: Detail, exit: Option<i32>, failed: bool) {
+    pub fn record(&self, detail: Detail, exit: Option<i32>, wait: bool) {
         let fields = self.format(detail, exit);
         let pid = std::process::id();
         let line = format!("phase=pipeline_install pid={pid} current={VERSION} {fields}\n");
-        log_writer::record(line, failed);
+        match self.deadline.filter(|_| wait) {
+            Some(deadline) => log_writer::record_until(line, deadline),
+            None => log_writer::record(line, wait),
+        }
     }
 
     pub fn io_error(&self, stage: &'static str, error: &io::Error) -> String {

@@ -1480,18 +1480,15 @@ fn install_pipeline_scripts(
     serde_json::to_writer(&mut input, &payload)
         .map_err(|error| run.io_error("input_write", &error.into()))?;
     std::io::Seek::rewind(&mut input).map_err(|error| run.io_error("input_rewind", &error))?;
-    let diagnostic = tempfile::tempdir().ok().and_then(|directory| {
-        let path = directory.path().join("diagnostic");
-        File::create(&path).ok()?;
-        Some((directory, path))
-    });
     if deadline.is_some_and(|limit| Instant::now() >= limit) {
         run.record(Detail("child_spawn", "timeout", "-", None), None, true);
         return Err(PIPELINE_INSTALL_ERROR.into());
     }
+    let diagnostic = tempfile::tempdir().ok();
+    let path = diagnostic.as_ref().map(|dir| dir.path().join("diagnostic"));
     let mut command = crate::platform::windows_powershell();
     command.env_remove(pipeline_diagnostic::ENV);
-    if let Some((_, path)) = &diagnostic {
+    if let Some(path) = &path {
         command.env(pipeline_diagnostic::ENV, path);
     }
     let mut child = command
@@ -1510,7 +1507,6 @@ fn install_pipeline_scripts(
         Some(limit) => wait_for_child(&mut child, limit),
         None => child.wait(),
     };
-    let read = || pipeline_diagnostic::read(&diagnostic.as_ref()?.1, files.keys().copied());
     match status {
         Ok(status) => {
             let exit = status.code();
@@ -1520,19 +1516,20 @@ fn install_pipeline_scripts(
                 Ok(PipelineCompletion::NotConfigured) => {
                     Detail("child_exit", "not_configured", "-", None)
                 }
-                Err(_) => read()
-                    .filter(|detail| {
-                        !matches!(detail.1, "in_progress" | "complete" | "not_configured")
-                    })
+                Err(_) => path
+                    .as_deref()
+                    .and_then(|path| pipeline_diagnostic::read(path, files.keys().copied()))
                     .unwrap_or(Detail("child_exit", "diagnostic_unavailable", "-", None)),
             };
-            run.record(detail, exit, result.is_err());
+            run.record(detail, exit, result.is_err() || mode == "after_update_fast");
             result
         }
         Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-            let Detail(stage, _, target, _) =
-                read().unwrap_or(Detail("child_wait", "-", "-", None));
-            run.record(Detail(stage, "timeout", target, None), None, true);
+            run.record(
+                Detail("child_wait", "timeout", "-", error.raw_os_error()),
+                None,
+                true,
+            );
             Err(PIPELINE_INSTALL_ERROR.into())
         }
         Err(error) => Err(run.io_error("child_wait", &error)),
@@ -1616,7 +1613,7 @@ enum ReconciliationBudget {
 
 pub fn after_install() -> Result<(), String> {
     run_install_hook(ReconciliationBudget::InstallOrRecovery, "after_install").inspect_err(|_| {
-        log_writer::event("after_install_failed", None, None, true);
+        log_writer::event("after_install_failed", None, None, false);
     })
 }
 
@@ -1626,7 +1623,7 @@ pub fn after_update() -> Result<(), String> {
 
 pub fn after_update_fast() -> Result<(), String> {
     run_install_hook(ReconciliationBudget::FastUpdate, "after_update_fast").inspect_err(|_| {
-        log_writer::event("after_update_fast_failed", None, None, true);
+        log_writer::event("after_update_fast_failed", None, None, false);
     })
 }
 

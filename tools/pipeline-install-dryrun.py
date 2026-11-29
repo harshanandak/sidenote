@@ -10,7 +10,7 @@ import tempfile
 import time
 import uuid
 import winreg
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 REPO = Path(__file__).resolve().parents[1]
 SOURCE = REPO / 'scripts/meeting-pipeline'
@@ -34,6 +34,14 @@ if (-not $key -or [PipelineTestRegistry]::RegOverridePredefKey([IntPtr](-2147483
     throw 'Test registry isolation failed'
 }
 '''
+
+
+# Stage labels come from the fixture's tracked installer script.
+DIAGNOSTIC_STAGES = re.findall(
+    r'(?m)^\s*Set-Context (\w+)', (REPO / 'src/pipeline_install.ps1').read_text(encoding='utf-8'))
+DIAGNOSTIC_REASONS = {'invalid', 'busy', 'missing_setting', 'hash_mismatch', 'missing_file', 'io_error', 'unsupported_root'}
+DIAGNOSTIC_TARGETS = {*NAMES, *SETTINGS, '-', 'scripts/root', 'scripts/backups',
+                      '.pipeline-current.json', '.generation.json'}
 
 
 @contextmanager
@@ -62,6 +70,7 @@ def digest(data):
 def environment(profile, configured=True):
     env = os.environ.copy()
     env.pop('SIDENOTE_PIPELINE_DIAGNOSTIC', None)
+    env.pop('PSMODULEPATH', None)  # Match the production Windows PowerShell launcher.
     for key in SETTINGS:
         env.pop(key, None)
     env.update(USERPROFILE=str(profile / 'home'), HOME=str(profile / 'home'),
@@ -87,20 +96,43 @@ def bundle(stub=True):
                 entry=entry, entry_hash=digest(entry.encode()))
 
 
+def diagnostic(path):
+    try:
+        with path.open('rb') as stream:
+            stage, reason, target, code = stream.read(257).decode('ascii').split('|')
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return 'diagnostic_unavailable'
+    if (stage in DIAGNOSTIC_STAGES and reason in DIAGNOSTIC_REASONS and target in DIAGNOSTIC_TARGETS
+            and (code == '-' or (re.fullmatch(r'[1-9][0-9]{0,4}', code) and int(code) <= 65535))):
+        return f'{stage}|{reason}|{target}|{code}'
+    return 'diagnostic_unavailable'
+
+
 def powershell(args, env, payload=None, setup=''):
     require(args[0] == '-File', 'expected script invocation')
     command = '& ' + ' '.join("'" + arg.replace("'", "''") + "'" for arg in args[1:])
-    return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
-                           '-ExecutionPolicy', 'Bypass', '-Command',
-                           REGISTRY_PRELUDE + setup + command + '; exit $LASTEXITCODE'], env=env,
-                          input=json.dumps(payload) if payload else None,
-                          text=True, capture_output=True, timeout=60, creationflags=FLAGS)
-
-
-def diagnose(install, env, payload, record, setup=''):
-    record.write_bytes(b'')
-    result = powershell(['-File', str(install)], dict(env, SIDENOTE_PIPELINE_DIAGNOSTIC=str(record)), payload, setup)
-    return result, record.read_text(encoding='ascii')
+    with tempfile.TemporaryDirectory(dir=env['TEMP']) if payload else nullcontext() as folder:
+        if folder:
+            path = Path(folder) / 'diagnostic'
+            env = dict(env, SIDENOTE_PIPELINE_DIAGNOSTIC=str(path))
+        try:
+            result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
+                                     '-ExecutionPolicy', 'Bypass', '-Command',
+                                     REGISTRY_PRELUDE + setup + command + '; exit $LASTEXITCODE'], env=env,
+                                    input=json.dumps(payload) if payload else None,
+                                    text=True, capture_output=True, timeout=60, creationflags=FLAGS)
+        except (OSError, subprocess.TimeoutExpired):
+            if not folder:
+                raise
+            raise RuntimeError('Installer exit=- diagnostic=diagnostic_unavailable') from None
+        if folder:
+            result.diagnostic = diagnostic(path)
+            if result.returncode:
+                print(f'Installer exit={result.returncode} diagnostic={result.diagnostic or "diagnostic_unavailable"}',
+                      flush=True)
+        return result
 
 
 def snapshot(root):
@@ -212,7 +244,8 @@ def dryrun(profile):
         secret = 'synthetic-private-value'
         for absent in SETTINGS:
             process = dict(isolated, **{name: secret for name in SETTINGS if name != absent})
-            result, record = diagnose(install, process, payload, profile / 'diagnostic.txt')
+            result = powershell(['-File', str(install)], process, payload)
+            record = result.diagnostic
             require(result.returncode == 1 and record == f'settings|missing_setting|{absent}|-',
                     'wrong missing-setting diagnostic')
             require(secret not in record + result.stdout + result.stderr, 'installer leaked a synthetic value')
@@ -248,18 +281,18 @@ def dryrun(profile):
     print('PASS flat 14 -> 15: sealed files, pointer, exact original backups, real entry launches stub watcher')
     with user_settings(env, {}) as isolated:
         interrupt_install(profile, isolated, root, payload, 'stub-watcher-started')
-        generation_diagnostics(install, profile, isolated, pointer, generation, payload)
+        generation_diagnostics(install, isolated, pointer, generation, payload)
     versioned_upgrade(profile / 'versioned')
 
 
-def generation_diagnostics(install, profile, env, pointer, generation, payload):
+def generation_diagnostics(install, env, pointer, generation, payload):
     original = pointer.read_bytes()
     selected = json.loads(original)['current']
     before = snapshot(generation)
-    record_path = profile / 'diagnostic.txt'
+    args = ['-File', str(install)]
     pointer.write_bytes(b'{')
-    result, record = diagnose(install, env, payload, record_path)
-    require(result.returncode == 1 and record == 'pointer_read|invalid|.pipeline-current.json|-',
+    result = powershell(args, env, payload)
+    require(result.returncode == 1 and result.diagnostic == 'pointer_read|invalid|.pipeline-current.json|-',
             'malformed pointer diagnostic incorrect')
     require(pointer.read_bytes() == b'{', 'malformed pointer was replaced')
     pointer.write_bytes(original)
@@ -267,27 +300,32 @@ def generation_diagnostics(install, profile, env, pointer, generation, payload):
     member = generation / 'meeting-audio.py'
     data = member.read_bytes()
     member.unlink()
-    result, record = diagnose(install, env, payload, record_path)
-    require(result.returncode == 1 and record in ('member_read|missing_file|meeting-audio.py|-',
+    result = powershell(args, env, payload)
+    require(result.returncode == 1 and result.diagnostic in ('member_read|missing_file|meeting-audio.py|-',
                                                  'member_read|missing_file|meeting-audio.py|2'),
             'missing member diagnostic incorrect')
     require(pointer.read_bytes() == original and not member.exists(), 'missing member changed installation')
     member.write_bytes(data)
 
     changed = dict(payload, version='synthetic-sharing')
+    lock = "$lock = [IO.File]::Open($env:SIDENOTE_TEST_LOCK_FILE, 'Open', 'Read', '{share}'); "
+    locked = dict(env, SIDENOTE_TEST_LOCK_FILE=str(member))
+    result = powershell(args, locked, changed, lock.format(share='None'))
+    require(result.returncode == 1 and result.diagnostic == 'member_read|io_error|meeting-audio.py|32',
+            'member sharing violation diagnostic incorrect')
+    require(pointer.read_bytes() == original and snapshot(generation) == before, 'locked member changed installation')
+
     # Allow validation reads while denying DELETE access during pointer replacement.
-    lock = "$pointerLock = [IO.File]::Open($env:SIDENOTE_TEST_LOCK_POINTER, 'Open', 'Read', 'ReadWrite'); "
-    locked = dict(env, SIDENOTE_TEST_LOCK_POINTER=str(pointer))
-    result, record = diagnose(install, locked, changed, record_path, lock)
-    require(result.returncode == 1 and record == 'pointer_publish|io_error|.pipeline-current.json|32',
+    locked = dict(env, SIDENOTE_TEST_LOCK_FILE=str(pointer))
+    result = powershell(args, locked, changed, lock.format(share='ReadWrite'))
+    require(result.returncode == 1 and result.diagnostic == 'pointer_publish|io_error|.pipeline-current.json|32',
             'pointer sharing violation diagnostic incorrect')
     require(pointer.read_bytes() == original and snapshot(generation) == before, 'failed publish changed selection')
-    result, record = diagnose(install, env, changed, record_path)
-    require(result.returncode == 0 and record == 'pointer_publish|complete|.pipeline-current.json|-',
-            'publish retry or success diagnostic failed')
+    result = powershell(args, env, changed)
+    require(result.returncode == 0 and result.diagnostic is None, 'publish retry failed or wrote a diagnostic')
     require(json.loads(pointer.read_bytes())['previous'] == selected and snapshot(generation) == before,
             'publish retry did not retain the previous generation')
-    print('PASS generation diagnostics: malformed pointer, missing member, native sharing violation and retry')
+    print('PASS generation diagnostics: malformed pointer, missing member, native sharing violations and retry')
 
 
 def interrupt_install(profile, env, root, payload, expected=None):
