@@ -1417,7 +1417,7 @@ fn overlay_at(
             16.0,
         )
     } else {
-        (dock, 8.0)
+        (dock, if s.companies.open { 0.0 } else { 8.0 })
     };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {
@@ -1582,7 +1582,7 @@ fn fade_anchor(s: &State, p: Palette) -> El {
 fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
     let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
     let fade = || (!no_agent && fade_eligible(s)).then(|| fade_anchor(s, p));
-    if s.on_live() {
+    let overlay = if s.on_live() {
         let space = super::live::limits(s).space;
         col()
             .key("ask-overlay")
@@ -1591,11 +1591,10 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .min_h(0.0)
             .shrink()
             .items_center()
-            .pb(8.0)
             .child(
                 stack
                     .key("live-ask-scroll")
-                    .max_h((space - 8.0).max(0.0))
+                    .max_h((space - bottom_inset).max(0.0))
                     .min_h(0.0)
                     .shrink()
                     .scroll(rune::ScrollSpec {
@@ -1609,7 +1608,6 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .min_h(0.0)
             .shrink()
             .items_center()
-            .pb(bottom_inset)
             .children(fade())
             .child(stack.min_h(0.0).shrink())
     } else if s.companies.open {
@@ -1619,9 +1617,9 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .key("ask-overlay")
             .pin(Some(0.0), None, Some(0.0), Some(0.0))
             .items_center()
-            .pb(8.0)
             .child(stack)
-    }
+    };
+    overlay.pb(bottom_inset)
 }
 
 #[cfg(test)]
