@@ -1,8 +1,8 @@
 use super::{file_reads, store_io};
-use crate::hex_policy::{Ownership, RegistryValue, disabled_value};
+use crate::hex_policy::{self, Backend, Error, Ownership, RegistryValue, disabled_value};
 use serde::{Deserialize, Serialize};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::File,
     io,
     path::{Path, PathBuf},
@@ -130,15 +130,27 @@ impl Journal {
                 Direction::Reverse => applied,
             }
     }
+
+    fn clear_policy(&mut self) {
+        self.phase = Phase::Unmanaged;
+        self.ownership = None;
+        self.operation = None;
+        self.exit_after_apply = None;
+    }
 }
 
 type Result<T> = std::result::Result<T, Phase>;
 const INVALID: Phase = Phase::Failed(Failed::InvalidJournal);
+const CONFLICT: Phase = Phase::Failed(Failed::PolicyConflict);
+const UNCERTAIN: Phase = Phase::Pending(Pending::PolicyUncertain);
+const APPLY_FINALIZE: Phase = Phase::Pending(Pending::PolicyFinalize);
+const REVERSE_FINALIZE: Phase = Phase::Pending(Pending::ReverseFinalize);
 
 struct Session {
     _lock: File,
     path: PathBuf,
     journal: RefCell<Journal>,
+    replaced: Cell<bool>,
 }
 
 impl Session {
@@ -161,6 +173,7 @@ impl Session {
             _lock: lock,
             path,
             journal: RefCell::new(journal),
+            replaced: Cell::new(false),
         })
     }
 
@@ -174,14 +187,116 @@ impl Session {
                 "Invalid Hex policy journal",
             ));
         }
+        tests::before_save()?;
         store_io::write(&self.path, &next)?;
         self.journal.replace(next);
+        Ok(())
+    }
+
+    fn begin_apply(&self, ownership: &Ownership) -> io::Result<()> {
+        let generation = self
+            .journal
+            .borrow()
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("Hex policy generation exhausted"))?;
+        self.save(|journal| {
+            journal.generation = generation;
+            journal.phase = UNCERTAIN;
+            journal.ownership = Some(ownership.clone());
+            journal.exit_after_apply = None;
+            journal.manifest_fingerprint = fingerprint();
+            journal.operation = Some(Operation {
+                generation,
+                direction: Direction::Apply,
+                expected: ownership.previous().cloned(),
+                replacement: Some(disabled_value()),
+                outcome: Outcome::Intent,
+            });
+        })
+    }
+
+    fn finish_apply(&self) -> io::Result<()> {
+        self.save(|journal| {
+            journal.ownership.as_mut().unwrap().mark_applied();
+            journal.phase = Phase::Pending(Pending::AwaitExit);
+        })
+    }
+
+    fn receipt(&self) -> io::Result<()> {
+        self.save(|journal| {
+            journal.operation.as_mut().unwrap().outcome = Outcome::Succeeded;
+            journal.phase = APPLY_FINALIZE;
+        })
+    }
+}
+
+struct Journaled<'a, B> {
+    backend: &'a mut B,
+    session: &'a Session,
+}
+
+impl<B: Backend> Backend for Journaled<'_, B> {
+    fn read(&mut self) -> io::Result<Option<RegistryValue>> {
+        self.backend.read()
+    }
+
+    fn replace(
+        &mut self,
+        expected: Option<&RegistryValue>,
+        replacement: Option<&RegistryValue>,
+    ) -> std::result::Result<(), Error> {
+        self.backend.replace(expected, replacement)?;
+        self.session.replaced.set(true);
+        self.session.receipt()?;
         Ok(())
     }
 }
 
 pub(super) fn load_in(root: &Path) -> Result<Journal> {
     Ok(Session::open(root)?.journal.into_inner())
+}
+
+pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journal> {
+    let session = Session::open(root)?;
+    let saved = session.journal.borrow().clone();
+    if let Some(op) = &saved.operation {
+        if op.direction == Direction::Reverse {
+            return Err(REVERSE_FINALIZE);
+        }
+        if op.outcome == Outcome::Intent {
+            return Err(UNCERTAIN);
+        }
+        if registry.read().map_err(|_| UNCERTAIN)? != Some(disabled_value()) {
+            return Err(CONFLICT);
+        }
+        if saved.ownership.as_ref().is_some_and(Ownership::is_pending) {
+            session.finish_apply().map_err(|_| APPLY_FINALIZE)?;
+        }
+    } else {
+        let mut backend = Journaled {
+            backend: registry,
+            session: &session,
+        };
+        let result = hex_policy::apply(&mut backend, &mut None, |record| match record {
+            Some(record) if record.is_pending() => session.begin_apply(record),
+            Some(_) => session.finish_apply(),
+            // The policy replace succeeded, but the receipt save failed. Keep the Intent.
+            None if session.replaced.get() => Ok(()),
+            None => session.save(Journal::clear_policy),
+        });
+        if let Err(error) = result {
+            let state = session.journal.borrow();
+            return Err(if state.operation.is_some() {
+                state.phase
+            } else if matches!(error, Error::Conflict) {
+                CONFLICT
+            } else {
+                UNCERTAIN
+            });
+        }
+    }
+    Ok(session.journal.into_inner())
 }
 
 #[cfg(test)]
