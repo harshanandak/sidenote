@@ -923,6 +923,15 @@ enum ListenerTaskMode {
     Recover { run: bool, register: bool },
 }
 
+impl ListenerTaskMode {
+    fn command_deadline(self, now: Instant, deadline: Instant) -> Instant {
+        match self {
+            Self::Preflight => deadline,
+            _ => deadline.min(now + TASK_COMMAND_TIMEOUT),
+        }
+    }
+}
+
 fn listener_task(mode: ListenerTaskMode, deadline: Instant) -> Result<(), ListenerTaskError> {
     let name = task().map_err(ListenerTaskError::Failed)?;
     let exe = std::env::current_exe()
@@ -963,7 +972,7 @@ fn listener_task(mode: ListenerTaskMode, deadline: Instant) -> Result<(), Listen
         &name,
         &exe,
         &expected_args,
-        deadline.min(Instant::now() + TASK_COMMAND_TIMEOUT),
+        mode.command_deadline(Instant::now(), deadline),
     )
 }
 
@@ -2030,19 +2039,14 @@ fn handoff_update(
     restart_args: Vec<String>,
     publish: &mut dyn FnMut(Phase),
 ) -> Result<ApplyOutcome, String> {
-    with_pending_target(
-        guard.directory,
-        intent,
-        |channel| {
-            let mgr = manager(channel).inspect_err(|_| {
-                log_writer::event("handoff_manager_failed", None, None, false);
-            })?;
-            Ok((pending_asset(guard.directory, &mgr, channel), mgr))
-        },
-        |asset, mgr, target| {
-            launch_update(guard, intent, restart_args, publish, asset, mgr, target)
-        },
-    )
+    let select = |channel| {
+        let mgr = manager(channel)
+            .inspect_err(|_| log_writer::event("handoff_manager_failed", None, None, false))?;
+        Ok((pending_asset(guard.directory, &mgr, channel), mgr))
+    };
+    with_pending_target(guard.directory, intent, select, |asset, mgr, target| {
+        launch_update(guard, intent, restart_args, publish, asset, mgr, target)
+    })
 }
 
 fn with_pending_target<T>(
@@ -3349,6 +3353,7 @@ $script:migrated = $false
             budget,
             |mode, deadline| match mode {
                 ListenerTaskMode::Preflight => {
+                    assert_eq!(mode.command_deadline(clock.get(), deadline), deadline);
                     spend(TASK_COMMAND_TIMEOUT, deadline);
                     Ok(())
                 }

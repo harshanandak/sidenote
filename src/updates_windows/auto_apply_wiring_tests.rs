@@ -15,11 +15,8 @@ fn ready(root: &Path, channel: Channel, version: &str) {
         ..Default::default()
     };
     save_channel(root, channel).unwrap();
-    write_json(
-        &root.join("update-ready.json"),
-        &(channel_name(channel), asset),
-    )
-    .unwrap();
+    let ready = (channel_name(channel), asset);
+    write_json(&root.join("update-ready.json"), &ready).unwrap();
 }
 
 fn pending(root: &Path, channel: Channel) -> Option<VelopackAsset> {
@@ -69,9 +66,8 @@ fn startup(root: &Path, recovery: bool, channel: Channel, version: &str, expecte
         |_| serde_json::Value::Null,
     )
     .unwrap();
-    let mut dispatched = false;
+    let mut outcome = None;
     apply_pending(pending, |intent| {
-        dispatched = true;
         assert!(intent == Automatic);
         let key = Target::new(PACKAGE, channel_name(channel), version);
         let result = attempt(
@@ -87,11 +83,11 @@ fn startup(root: &Path, recovery: bool, channel: Channel, version: &str, expecte
                 Ok(())
             },
         );
-        assert_eq!(result, Ok(expected));
+        outcome = Some(result);
         Ok(())
     })
     .unwrap();
-    assert!(dispatched);
+    assert_eq!(outcome, Some(Ok(expected)));
 }
 
 #[test]

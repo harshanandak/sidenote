@@ -477,11 +477,11 @@
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "a4cfa3b438acb1060e209f286376617121faaada0a7fcb2a0492400eddb2c83a",
+  "src/updates_windows.rs": "e24efe06067fa422b6565213d81fe24fb681a9de736d0d730e187794b795e003",
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
 
-  "src/updates_windows/auto_apply_wiring_tests.rs": "52d0707c4cf6be0f6638cae7902c259f66e41b93b0ff01f8b5e04ffbde3c6486",
+  "src/updates_windows/auto_apply_wiring_tests.rs": "2cc1bd8e56db2a5ba93ea0dadf179764d75406f81cd679739ce01946521a0938",
 
   "src/updates_windows/install_record.rs": "1c5ad14ef7d329f177938904d663d9af57f48ce00f708211dc4e00c8aa060538",
 
