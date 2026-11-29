@@ -125,9 +125,11 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "897842550f58e485517b0025361589160f4a1c8c125635532853d3dd9d06a1b7",
 
-  "src/core/meeting_parts.rs": "922756d63d0880abdcf97e2686d37eda5ee0d39cbd120e1a6d6cee2e4f602f0f",
+  "src/core/meeting_parts.rs": "b6a3885d7585ffba4d14caebf56ddef2bafd604bfdfe11c76c7959e681590616",
 
   "src/core/meeting_parts_input.rs": "25ab02118db84a893541c3de4ec9a79ae02ef865922b82235c891e2ad789f6b6",
+
+  "src/core/meeting_parts_tests.rs": "4762995cb4ce0741cda279fbcc67815dac857cf23c980073d2a9bcc9b94cf2b7",
 
   "src/core/meeting_router/batches.rs": "5a3dd1bc1ceb86b607122f628f3fd860738142440b85c28e57a482810694aa62",
 
@@ -429,7 +431,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "f602446d98114226eb807ad043fe0fef85b4ec4b532e2c52838f4b9f67e95da6",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "33e17979507dec644ad52f3dbbcd1e64ef04fe499245f8e8136b501f578681c5",
+  "src/ui/hex/connection/stop_tests/start.rs": "7396a76df81d2603254eed401fd3ad3f4891edd3e6de561ab9a06679c9b5f514",
 
   "src/ui/hex/settings.rs": "cc0329db64e901ecabffe08d579fa4587b52e2eff9cf0e1ac3bd5873beff26ac",
 
@@ -473,13 +475,15 @@
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "68c27a7ea2abc2fb8ce820828e793c609befe2bdf28d0eae2ad0060efe6313c3",
+  "src/updates_windows.rs": "231c1c2ccd041533843c82f40dbf6be2d1bee4a241344d55381ad6520161cb4d",
 
   "src/updates_windows/install_record.rs": "1c5ad14ef7d329f177938904d663d9af57f48ce00f708211dc4e00c8aa060538",
 
   "src/updates_windows/install_state.rs": "55e26da0f807b0d58f766b16e6b055a40fef67e4b0c81147ac2b63bb6a6fc912",
 
-  "src/updates_windows/log_writer.rs": "a415edc8a75c56cc743c2396d259a73bb1db4e683ef30fb1bc1a3b86a7e7f740",
+  "src/updates_windows/log_writer.rs": "a3684dda73953ce86e6d61c5e134687e9cb23a56e8363b73fdb662629a68d89a",
+
+  "src/updates_windows/logging.rs": "b467d56560328e3430da9d562da95b5689a7693df2959e32387bb57e091632bb",
 
   "src/updates_windows/reconcile_tests.rs": "56500b20ab8297a761416c0eb0d197d4c80f4b2e08337ccccb3b5a7bfdae01de"
 }
