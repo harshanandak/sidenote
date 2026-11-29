@@ -850,8 +850,10 @@ pub fn listener_popover(
         if open {
             s.updates.listener_open.set(None);
         }
-        // Keep the button mounted at the same path as the recovery trigger.
-        return popover.build(&super::theme::kit(&p), layer).child(trigger);
+        // Keep the anchor and give the ready button a different pointer path.
+        return popover
+            .build(&super::theme::kit(&p), layer)
+            .child(row().key("ready").child(trigger));
     };
     let trigger = super::widgets::menu_trigger(trigger, open, p, move |s| {
         s.updates

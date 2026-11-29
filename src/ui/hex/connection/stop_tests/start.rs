@@ -87,6 +87,65 @@ fn fixture_runtime_at(size: (f32, f32), dark: bool) -> (Fixture, Runtime<State>)
     state.hex_apply(Msg::ObservedStatus(idle));
     (api, runtime(state, size, dark))
 }
+
+#[test]
+fn held_blocked_home_new_does_not_start_on_release() {
+    if isolated_api_test("start::held_blocked_home_new_does_not_start_on_release") {
+        return;
+    }
+    check_held_blocked_new(State::go_home, PHONE);
+}
+
+#[test]
+fn held_blocked_meetings_list_new_does_not_start_on_release() {
+    if isolated_api_test("start::held_blocked_meetings_list_new_does_not_start_on_release") {
+        return;
+    }
+    check_held_blocked_new(State::go_meetings, WIDE);
+}
+
+fn check_held_blocked_new(go_to_page: fn(&mut State), size: (f32, f32)) {
+    let (api, mut rt) = fixture_runtime_at(size, false);
+    api.data.lock().unwrap().start_records = false;
+    let key = crate::ui::nav::TITLEBAR_NEW_MEETING;
+    rt.update(|s, _| {
+        go_to_page(s);
+        s.listener_probed(
+            Some(ListenerStatus {
+                preparing: true,
+                ..Default::default()
+            }),
+            None,
+        );
+    });
+    rt.frame(0.0);
+    assert_eq!(
+        element(&rt, key).help.as_deref(),
+        Some("Checking the meeting listener")
+    );
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    assert_eq!(rt.take_titlebar_action(), None);
+
+    rt.update(|s, _| s.listener_finished(Ok(())));
+    rt.frame(0.0);
+    assert_eq!(element(&rt, key).label.as_deref(), Some("New meeting"));
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_up(x, y);
+    rt.frame(0.2);
+    assert!(
+        !rt.state.hex_record_busy(),
+        "releasing a press begun on blocked New queued a recording command"
+    );
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+
+    click_new(&mut rt);
+    assert_eq!(rt.take_titlebar_action(), None);
+    wait_starts(&api, 1);
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+}
+
 fn finish_busy(rt: &mut Runtime<State>) {
     let until = Instant::now() + Duration::from_secs(15);
     while rt.state.hex_record_busy() {
