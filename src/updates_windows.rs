@@ -18,6 +18,8 @@ use velopack::{
     sources::{FileSource, UpdateSource},
 };
 
+#[path = "updates_windows/auto_apply.rs"]
+mod auto_apply;
 #[path = "updates_windows/install_record.rs"]
 mod install_record;
 #[path = "updates_windows/install_state.rs"]
@@ -1280,13 +1282,17 @@ pub fn window_start(
         publish_listener(listener_status());
         result
     };
+    let directory = directory();
     let resume_apply = start_installed(
-        &directory(),
+        &directory,
         Instant::now(),
         |guard, started| prepared(reconcile_startup(guard, started)),
         |guard| prepared(prepare_startup_listener(guard)),
         || install_pipeline_scripts(None),
         || {
+            if let Some(target) = auto_apply::observe_startup(&directory, VERSION) {
+                log_writer::event("handoff_unconfirmed", Some(&target), None, false);
+            }
             let channel = channel();
             !listener_stopping()
                 && manager(channel)
@@ -1297,7 +1303,9 @@ pub fn window_start(
         report,
     )?;
     // Apply acquires the check lock first, so startup must release its guard.
-    apply_pending(resume_apply, || apply(true, Vec::new(), publish))
+    apply_pending(resume_apply, || {
+        apply_with_intent(ApplyIntent::Automatic, true, Vec::new(), publish)
+    })
 }
 
 fn apply_pending(pending: bool, apply: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
@@ -1799,7 +1807,28 @@ fn restart_listener(guard: &InstallGuard<'_>, recover: impl FnOnce() -> Result<(
         }
     }
 }
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ApplyIntent {
+    Automatic,
+    Manual,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum ApplyOutcome {
+    Skipped,
+    HandedOff,
+}
+
 pub fn apply(
+    from_window: bool,
+    restart_args: Vec<String>,
+    publish: impl FnMut(Phase),
+) -> Result<(), String> {
+    apply_with_intent(ApplyIntent::Manual, from_window, restart_args, publish)
+}
+
+fn apply_with_intent(
+    intent: ApplyIntent,
     from_window: bool,
     mut restart_args: Vec<String>,
     publish: impl FnMut(Phase),
@@ -1822,13 +1851,16 @@ pub fn apply(
         listener_stopping,
         report,
         |guard| {
-            apply_ready(
+            if apply_ready(
                 from_window,
                 publish,
-                |publish| handoff_update(guard, restart_args, publish),
+                |publish| handoff_update(guard, intent, restart_args, publish),
                 std::thread::sleep,
-            )?;
-            std::process::exit(0)
+            )? == ApplyOutcome::HandedOff
+            {
+                std::process::exit(0);
+            }
+            Ok(())
         },
     )
 }
@@ -1887,46 +1919,53 @@ fn wait_for_listener_stop() -> Result<Option<File>, &'static str> {
 fn apply_ready(
     from_window: bool,
     mut publish: impl FnMut(Phase),
-    handoff: impl FnOnce(&mut dyn FnMut(Phase)) -> Result<(), String>,
+    handoff: impl FnOnce(&mut dyn FnMut(Phase)) -> Result<ApplyOutcome, String>,
     paint: impl FnOnce(Duration),
-) -> Result<(), String> {
+) -> Result<ApplyOutcome, String> {
     publish(Phase::Preparing);
-    handoff(&mut publish)?;
-    if from_window {
+    let outcome = handoff(&mut publish)?;
+    if from_window && outcome == ApplyOutcome::HandedOff {
         publish(Phase::Restarting);
         // Give the window time to paint before Update.exe takes over.
         paint(Duration::from_millis(750));
     }
-    Ok(())
+    Ok(outcome)
 }
 
 fn handoff_update(
     guard: &InstallGuard<'_>,
+    intent: ApplyIntent,
     restart_args: Vec<String>,
     publish: &mut dyn FnMut(Phase),
-) -> Result<(), String> {
+) -> Result<ApplyOutcome, String> {
     let channel = channel();
     let mgr = manager(channel)
         .inspect_err(|_| log_writer::event("handoff_manager_failed", None, None, false))?;
-    let asset = pending_asset(&mgr, channel)
-        .ok_or("Check for updates before installing.")
-        .inspect_err(|_| log_writer::event("handoff_asset_missing", None, None, false))?;
+    let Some(asset) = pending_asset(&mgr, channel) else {
+        if intent == ApplyIntent::Automatic {
+            return Ok(ApplyOutcome::Skipped);
+        }
+        log_writer::event("handoff_asset_missing", None, None, false);
+        return Err("Check for updates before installing.".into());
+    };
+    let target = auto_apply::Target::new(&asset.PackageId, channel_name(channel), &asset.Version);
     let version = asset.Version.parse().ok();
     let event = |phase, code| log_writer::event(phase, version.as_ref(), code, false);
-    verify(&asset).inspect_err(|_| event("handoff_verification_failed", None))?;
-    recording_idle().inspect_err(|_| event("handoff_recording_busy", None))?;
-    task_command(false).inspect_err(|_| event("handoff_listener_task_failed", None))?;
-    guard.mark_listener_pending().map_err(|error| {
-        event("handoff_listener_state_failed", error.raw_os_error());
-        "Could not save listener restart state."
-    })?;
-    publish(Phase::StoppingListener);
-    write_stop(std::process::id()).map_err(|error| {
-        event("handoff_listener_stop_failed", error.raw_os_error());
-        "Could not stop the listener."
-    })?;
-    let stopped = wait_for_listener_stop().inspect_err(|_| event("handoff_listener_busy", None));
-    let result = stopped.and_then(|_listener| {
+    let prepare = || {
+        verify(&asset).inspect_err(|_| event("handoff_verification_failed", None))?;
+        recording_idle().inspect_err(|_| event("handoff_recording_busy", None))?;
+        task_command(false).inspect_err(|_| event("handoff_listener_task_failed", None))?;
+        guard.mark_listener_pending().map_err(|error| {
+            event("handoff_listener_state_failed", error.raw_os_error());
+            "Could not save listener restart state."
+        })?;
+        publish(Phase::StoppingListener);
+        write_stop(std::process::id()).map_err(|error| {
+            event("handoff_listener_stop_failed", error.raw_os_error());
+            "Could not stop the listener."
+        })?;
+        let listener =
+            wait_for_listener_stop().inspect_err(|_| event("handoff_listener_busy", None))?;
         recording_idle().map_err(|_| {
             event("handoff_recording_busy", None);
             "Recording started. Try again when it is finished."
@@ -1939,6 +1978,9 @@ fn handoff_update(
             event("handoff_confirmation_failed", error.raw_os_error());
             "Could not save the update confirmation target."
         })?;
+        Ok(listener)
+    };
+    let launch = |_listener| {
         mgr.wait_exit_then_apply_updates(&asset, true, true, restart_args)
             .map_err(|error| {
                 let code = match error {
@@ -1962,11 +2004,12 @@ fn handoff_update(
         }
         log_writer::event("handoff_started", version.as_ref(), None, true);
         Ok(())
-    });
-    result.map_err(|error| {
+    };
+    let result = auto_apply::handoff(guard.directory, target, intent, prepare, launch);
+    if !matches!(result, Ok(ApplyOutcome::HandedOff)) {
         restart_listener(guard, recover_listener);
-        error.into()
-    })
+    }
+    result
 }
 fn report(status: &Status) -> serde_json::Value {
     serde_json::json!({"current_version":VERSION,"reported_at":chrono::Utc::now().to_rfc3339(),
@@ -2607,7 +2650,7 @@ mod tests {
                         [Phase::Preparing, Phase::StoppingListener]
                     );
                     accepted
-                        .then_some(())
+                        .then_some(ApplyOutcome::HandedOff)
                         .ok_or_else(|| "handoff failed".into())
                 },
                 |delay| {
