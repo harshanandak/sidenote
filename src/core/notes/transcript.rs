@@ -29,7 +29,7 @@ pub(super) struct Selection {
     pub reasons: Vec<crate::core::meeting_router::fallback::RoutingFallback>,
     /// How the passes went for this transcript. None when it is not known (an older joined reading).
     pub language: Option<super::Language>,
-    rendered: String,
+    pub(super) rendered: String,
     /// The start of each rendered line, up to the language, so English can replace the text.
     heads: Vec<String>,
 }
@@ -169,15 +169,10 @@ pub(super) fn pinned(root: &Path, id: &str, pin: &str) -> Option<Selection> {
     let selection = if crate::core::meeting_parts::read(root, id).ok()?.is_some() {
         joined_selection(super::joined::pinned(root, id, pin).ok()??)
     } else {
-        routed_selection(|| {
-            let dir = root.join("local/transcripts").join(id);
-            let Some((revision, data)) = router::revision::load(&dir, Some(pin))? else {
-                return Ok(None);
-            };
-            let reasons = router::fallback::read(&data)?;
-            Ok(Some((revision, data.transcript, reasons)))
-        })
-        .ok()??
+        let dir = root.join("local/transcripts").join(id);
+        let (revision, data) = router::revision::load(&dir, Some(pin)).ok()??;
+        let reasons = router::fallback::read(&data).ok()?;
+        routed_selection(|| Ok(Some((revision, data.transcript, reasons)))).ok()??
     };
     (!selection.rendered.trim().is_empty()).then_some(selection)
 }

@@ -245,6 +245,32 @@ fn joined_meeting_is_routed_when_one_part_has_hindi_or_telugu_text() {
     let (hex, folder) = two_parts(&root.0, &first);
     assert_eq!(joined_word(&root.0, &hex, &folder), Some(Language::Routed));
 }
+#[test]
+fn unknown_multipart_redo_republishes_owned_joined_text() {
+    let (root, first, settings) = setup();
+    let root = &root.0;
+    let (hex, folder) = two_parts(root, &first);
+    let after_deadline = chrono::Utc::now().timestamp_millis() + 400_000;
+    let (pin, expected, ..) =
+        super::super::joined::chosen(root, &hex, ID, &folder, None, 0, after_deadline)
+            .unwrap()
+            .unwrap();
+    fs::write(folder.join("english-summary.json"), summary()).unwrap();
+    let inputs = folder.parent().unwrap();
+    queue::enqueue_in(root, inputs, ID, Some(Request::RedoTasks), &settings).unwrap();
+    let mut job = queue::read(root, ID).unwrap().unwrap();
+    job.transcript_revision = Some(pin);
+    let jobs = root.join("local/notes-jobs");
+    store_io::write(&jobs.join(format!("{ID}.json")), &job).unwrap();
+    fs::write(folder.join("audio-evidence.json"), "{broken").unwrap();
+    let export = folder.join("english-transcript.md");
+    fs::remove_file(&export).unwrap();
+    let mut helper = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(root, &settings, &mut helper);
+    assert!(matches!(state(root), JobState::Done { .. }));
+    assert_eq!(fs::read(export).unwrap(), expected.as_bytes());
+}
+
 /// Replaces the released Telugu reading with a clean all-English one: language ID was sure.
 fn clean_english(root: &Path, folder: &Path) {
     let id = release(root, folder, "te", false);

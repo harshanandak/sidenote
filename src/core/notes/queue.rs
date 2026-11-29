@@ -9,7 +9,7 @@ use crate::core::{self, agent_instructions::Agent, file_reads, store_io};
 use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -88,6 +88,17 @@ enum Input {
     Saved(String),
     Pinned(Box<transcript::Selection>),
 }
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(super) static BEFORE_PIN_CHECK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+fn saved_redo(folder: &Path, job: &Job) -> Option<Input> {
+    if job.request != Some(Request::RedoTasks) {
+        return None;
+    }
+    let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX).ok()?;
+    (!saved.trim().is_empty()).then_some(Input::Saved(saved))
+}
 fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Option<Input>> {
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
@@ -128,14 +139,7 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
             {
                 return Ok(Some(Input::Pinned(Box::new(selection))));
             }
-            if job.request == Some(Request::RedoTasks)
-                && let Ok(saved) =
-                    text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)
-                && !saved.trim().is_empty()
-            {
-                return Ok(Some(Input::Saved(saved)));
-            }
-            Ok(None)
+            Ok(saved_redo(&folder, job))
         }
         _ => Ok(None),
     }
@@ -493,7 +497,9 @@ fn process(
     run: &mut impl Run,
     input: Input,
 ) -> io::Result<()> {
-    if matches!(&input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)? {
+    if !matches!(input, Input::Pinned(_))
+        && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
+    {
         job.transcript_revision = None;
         job.routing_fallbacks.clear();
     }
@@ -589,7 +595,13 @@ fn process(
             None,
         ),
         Input::Saved(saved) => (None, Some(saved)),
-        Input::Pinned(selection) => (Some(*selection), None),
+        Input::Pinned(selection) => {
+            if selection.transcript.is_none() {
+                let export = folder.join("english-transcript.md");
+                store_io::atomic_write(&export, selection.rendered.as_bytes())?;
+            }
+            (Some(*selection), None)
+        }
     };
     if let Some(selection) = &routed {
         job.transcript_revision = Some(selection.revision.clone());
@@ -960,6 +972,7 @@ pub(super) fn drain_locked(
     run: &mut impl Run,
     load: impl Fn() -> io::Result<NotesSettings>,
 ) -> io::Result<()> {
+    let mut deferred = HashSet::new();
     loop {
         if crate::service::stopping() {
             return Ok(());
@@ -983,7 +996,7 @@ pub(super) fn drain_locked(
             let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if !valid_id(id) || suppressed.contains(id) {
+            if !valid_id(id) || suppressed.contains(id) || deferred.contains(id) {
                 continue;
             }
             match scheduled_job(root, id) {
@@ -1057,9 +1070,22 @@ pub(super) fn drain_locked(
             continue;
         }
         // Keep the input read under the claims so processing cannot fall back to the capture.
-        let Some(input) = job_input(root, meetings, &id, &job)? else {
+        let Some(mut input) = job_input(root, meetings, &id, &job)? else {
             continue;
         };
+        #[cfg(all(test, windows))]
+        if let Some(hook) = BEFORE_PIN_CHECK.take() {
+            assert!(matches!(input, Input::Pinned(_)));
+            hook(root);
+        }
+        if matches!(input, Input::Pinned(_)) && !core::meeting_router::jobs::notes_enabled(root)? {
+            let source = core::meeting_parts::source(root, meetings, &id);
+            let Some(saved) = saved_redo(&source.join(&id), &job) else {
+                deferred.insert(id);
+                continue;
+            };
+            input = saved;
+        }
         let mut before = job.clone();
         let result = process(root, meetings, &id, &mut job, &settings, run, input);
         if matches!(&result, Err(e) if e.kind() == io::ErrorKind::WouldBlock) {
