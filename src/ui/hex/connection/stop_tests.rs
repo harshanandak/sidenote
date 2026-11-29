@@ -2342,6 +2342,10 @@ fn recorder_ready_new_meeting_logs_one_correlated_action_through_recheck() {
             break;
         }
     }
+    assert!(runtime.state.on_live());
+    runtime.frame(0.0);
+    assert!(runtime.find(crate::ui::nav::TITLEBAR_NEW_MEETING).is_none());
+    runtime.update(|state, _| state.go_meetings());
     assert_blocked_record_row(&mut runtime, "Working");
     release.send(()).unwrap();
     Fixture::finish(&mut runtime.state);
