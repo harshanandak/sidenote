@@ -325,6 +325,10 @@ jobs:
             ui::nav::tests::titlebar_new_meeting_is_reachable_with_sidebar_open_and_closed \
             ui::nav::tests::titlebar_new_meeting_clears_caption_controls_at_390_and_360 \
             ui::nav::tests::header_row_keeps_window_drag_and_caption_inset \
+            ui::nav::tests::list_pages_keep_one_creation_action_with_sidebar_open_closed \
+            ui::nav::tests::detail_pages_have_no_titlebar_or_sidebar_new_action \
+            ui::nav::tests::titlebar_recovery_escape_leaves_settings_drawer_open \
+            ui::nav::tests::opening_finder_from_titlebar_recovery_allows_first_click \
             ui::recording_state_tests::recording_clock_stays_visible_on_the_live_page \
             ui::recording_state_tests::pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard \
             ui::hex::connection::stop_tests:: ui::hex::connection::tests:: ui::hex::settings:: \

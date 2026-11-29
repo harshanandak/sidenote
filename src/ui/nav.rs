@@ -1397,9 +1397,12 @@ mod tests {
                 rt.update(|s, _| {
                     s.sidebar_open.set(true);
                     s.config.features.annotations = true;
-                    s.go_meetings();
                     match detail {
-                        "saved" => s.meetings = vec![invented_meeting()],
+                        "saved" => {
+                            s.meetings = vec![invented_meeting()];
+                            s.rebuild_nav();
+                            s.go_meetings();
+                        }
                         "live" => {
                             super::super::live::scene_making(s, "transcribing");
                             s.go_meetings();
@@ -1515,11 +1518,15 @@ mod tests {
                 ..Default::default()
             },
         });
-        rt.update(|s, _| {
-            s.finder_query.text = "Invented identity standup".into();
-            s.finder_changed();
-        });
         settle(&mut rt);
+        assert!(rt.state.finder.is_some());
+        assert!(rt.find("listener-retry").is_none());
+        rt.key(rune::Key::Text("Invented identity standup".into()).into());
+        settle(&mut rt);
+        assert_eq!(
+            el(&rt, "finder-row-0").label.as_deref(),
+            Some("Invented identity standup")
+        );
         tap(&mut rt, "finder-row-0");
         assert_eq!(rt.state.selected.as_deref(), Some(INVENTED_MEETING_ID));
     }
