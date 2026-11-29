@@ -858,15 +858,21 @@ mod tests {
         rt.frame(0.2);
     }
 
+    fn refresh_teams(rt: &mut Runtime<State>, teams: &core::Teams) {
+        finish_work(rt, |s| {
+            s.tasks.store.save_teams(teams).unwrap();
+            s.refresh_areas();
+        });
+    }
+
     #[test]
     fn people_expansion_follows_saved_legacy_rename_and_resets_after_recreation() {
         let mut rt = fixture(1320.0, 3000.0);
-        rt.update(|s, _| {
-            s.tasks.teams.teams[0].id.clear();
-            s.tasks.store.save_teams(&s.tasks.teams).unwrap();
-        });
-        rt.frame(0.2);
+        let mut teams = rt.state.tasks.teams.clone();
+        teams.teams[0].id.clear();
+        refresh_teams(&mut rt, &teams);
         tap(&mut rt, "people-more-name-design");
+        assert!(rt.find("person-design person 24").is_some());
         let original = rt.state.tasks.teams.teams[0].clone();
         let mut renamed = original.clone();
         renamed.name = "Research".into();
@@ -893,20 +899,16 @@ mod tests {
     #[test]
     fn people_refresh_forgets_expansion_for_a_deleted_team() {
         let mut rt = fixture(1320.0, 3000.0);
-        tap(&mut rt, "people-more-id-0");
         let teams = rt.state.tasks.teams.clone();
+        refresh_teams(&mut rt, &teams);
+        tap(&mut rt, "people-more-id-0");
+        assert!(rt.find("person-design person 24").is_some());
         let mut deleted = teams.clone();
         deleted.teams.remove(0);
-        let refresh = |rt: &mut Runtime<State>, teams| {
-            finish_work(rt, |s| {
-                s.tasks.store.save_teams(&teams).unwrap();
-                s.refresh_areas();
-            });
-        };
-        refresh(&mut rt, deleted);
+        refresh_teams(&mut rt, &deleted);
         assert!(rt.find("people-group-id-0").is_none());
         assert!(!rt.state.people.visible_per_team.contains_key("id-0"));
-        refresh(&mut rt, teams);
+        refresh_teams(&mut rt, &teams);
         assert!(rt.find("person-design person 09").is_some());
         assert!(rt.find("person-design person 10").is_none());
     }
