@@ -4010,6 +4010,7 @@ fn ask_bar_streaming_shows_answer_above_a_still_pill() {
                 },
             );
             assert_rendered(rt, PARTIAL_ANSWER, true);
+            assert!(rt.find("ask-note").is_none());
             let [_, y, _, h] = rect_of(rt, "all-msg-0");
             assert!(y + h <= pill[1]);
             assert_eq!(rt.presented("ask-pill").unwrap().0, pill);
@@ -4020,8 +4021,8 @@ fn ask_bar_streaming_shows_answer_above_a_still_pill() {
 }
 
 #[test]
-fn ask_bar_done_restores_send_and_shows_the_note() {
-    on_ask_bar_pages("ask_bar_done_restores_send_and_shows_the_note", |rt, p| {
+fn ask_bar_done_has_no_disclaimer() {
+    on_ask_bar_pages("ask_bar_done_has_no_disclaimer", |rt, p| {
         begin_ask_bar_run(rt);
         let (tx, rx) = mpsc::channel();
         tx.send(Ok(PARTIAL_ANSWER.into())).unwrap();
@@ -4030,7 +4031,7 @@ fn ask_bar_done_restores_send_and_shows_the_note() {
         progress_ask_bar(rt, AskProgress::Finished);
         assert!(rt.find("ask-stop").is_none());
         assert!(element(rt, "ask-send").inert);
-        assert!(rt.find("ask-note").is_some());
+        assert!(rt.find("ask-note").is_none());
         assert_rendered(rt, PARTIAL_ANSWER, true);
         assert_ask_bar_edge(rt, p.line, (4.0, 18.0), p);
         rt.update(|s, _| s.clear_thread());
