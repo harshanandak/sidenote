@@ -722,7 +722,10 @@ pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &
             .filter(|(_, retry)| *retry)
             .map(|_| dot(6.0, p.warn).pin(None, Some(2.0), Some(2.0), None)),
     );
+    // A fading trigger leaves the draggable titlebar exposed on its first frame.
     super::updates::listener_popover(s, button, block, p, layer, TITLEBAR_LISTENER_POPOVER)
+        .instant_changes()
+        .transition(rune::Transition::none())
 }
 
 fn start_meeting_control<'a>(
