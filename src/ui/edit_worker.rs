@@ -237,6 +237,7 @@ pub enum Completion {
     },
     Preferences {
         teams: Option<core::Teams>,
+        team_rename: Option<(String, String)>,
         result: Result<(), SaveError>,
     },
     Tick {
@@ -441,6 +442,7 @@ impl State {
                     }
                     Job::Grouping { store, by } => Completion::Preferences {
                         teams: None,
+                        team_rename: None,
                         result: store.save_grouping(by).map_err(|e| SaveError::from(&e)),
                     },
                     Job::TeamEdit {
@@ -450,10 +452,14 @@ impl State {
                     } => match store.edit_team(original.as_ref(), replacement.as_ref()) {
                         Ok(teams) => Completion::Preferences {
                             teams: Some(teams),
+                            team_rename: original.zip(replacement).map(|(old, new)| {
+                                (super::people::team_group_key(&old.id, &old.name), new.name)
+                            }),
                             result: Ok(()),
                         },
                         Err(e) => Completion::Preferences {
                             teams: None,
+                            team_rename: None,
                             result: Err(SaveError::from(&e)),
                         },
                     },
@@ -571,11 +577,16 @@ impl State {
                     .into(),
                 );
             }
-            Completion::Preferences { teams, result } => match result {
+            Completion::Preferences {
+                teams,
+                team_rename,
+                result,
+            } => match result {
                 Ok(()) => {
                     self.hex.shell.saved =
                         Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
                     if let Some(teams) = teams {
+                        self.people.reconcile_team_expansion(&teams, team_rename);
                         self.tasks.teams = teams;
                         self.tasks.teams_notice = Some("Teams saved".into());
                         self.people.team_editor = None;

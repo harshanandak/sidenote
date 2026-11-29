@@ -14,7 +14,7 @@ use sidenote::core::{
     self,
     people::{Person, Side},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[cfg(test)]
@@ -23,7 +23,7 @@ mod fixture;
 const UNASSIGNED_KEY: &str = "unassigned";
 const UNASSIGNED_LABEL: &str = "Unassigned (no team)";
 
-fn team_group_key(id: &str, name: &str) -> String {
+pub(super) fn team_group_key(id: &str, name: &str) -> String {
     if id.is_empty() {
         format!("name-{}", core::people::key(name))
     } else {
@@ -78,6 +78,23 @@ impl PeopleUi {
             teams_open: false,
             visible_per_team: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn reconcile_team_expansion(
+        &mut self,
+        teams: &core::Teams,
+        rename: Option<(String, String)>,
+    ) {
+        if let Some((old_key, new_name)) = rename
+            && let Some(team) = teams.teams.iter().find(|team| team.name == new_name)
+            && let Some(limit) = self.visible_per_team.remove(&old_key)
+        {
+            self.visible_per_team
+                .insert(team_group_key(&team.id, &team.name), limit);
+        }
+        let mut live = BTreeSet::from([UNASSIGNED_KEY.to_owned()]);
+        live.extend(teams.teams.iter().map(|t| team_group_key(&t.id, &t.name)));
+        self.visible_per_team.retain(|key, _| live.contains(key));
     }
 }
 
@@ -661,6 +678,7 @@ mod tests {
     use super::fixture::{fixture, tap};
     use super::*;
     use rune::{Key, Runtime};
+    use std::time::{Duration, Instant};
 
     fn press(rt: &mut Runtime<State>, key: &str, action: Key) {
         rt.update(|_, tx| tx.focus(key, true));
@@ -825,6 +843,72 @@ mod tests {
         let mut rt = fixture(1320.0, 3000.0);
         press(&mut rt, more, Key::Enter);
         assert!(rt.find("person-design person 10").is_some());
+    }
+
+    fn finish_work(rt: &mut Runtime<State>, action: impl FnOnce(&mut State)) {
+        rt.update(|s, _| {
+            action(s);
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while s.edit_busy || s.areas.refresh_pending {
+                let time_left = deadline.saturating_duration_since(Instant::now());
+                let event = s.events_rx.recv_timeout(time_left).expect("team work hung");
+                s.apply_event(event);
+            }
+        });
+        rt.frame(0.2);
+    }
+
+    #[test]
+    fn people_expansion_follows_saved_legacy_rename_and_resets_after_recreation() {
+        let mut rt = fixture(1320.0, 3000.0);
+        rt.update(|s, _| {
+            s.tasks.teams.teams[0].id.clear();
+            s.tasks.store.save_teams(&s.tasks.teams).unwrap();
+        });
+        rt.frame(0.2);
+        tap(&mut rt, "people-more-name-design");
+        let original = rt.state.tasks.teams.teams[0].clone();
+        let mut renamed = original.clone();
+        renamed.name = "Research".into();
+        let edit = |rt: &mut rune::Runtime<State>, original, replacement| {
+            finish_work(rt, |s| {
+                s.publish_edit(crate::ui::edit_worker::Job::TeamEdit {
+                    store: s.tasks.store.clone(),
+                    original,
+                    replacement,
+                });
+            });
+            assert_eq!(rt.state.tasks.teams_notice.as_deref(), Some("Teams saved"));
+        };
+        edit(&mut rt, Some(original), Some(renamed.clone()));
+        assert!(rt.find("people-more-name-research").is_some());
+        assert!(rt.find("person-design person 24").is_some());
+        edit(&mut rt, Some(renamed.clone()), None);
+        assert!(rt.find("people-group-name-research").is_none());
+        edit(&mut rt, None, Some(renamed));
+        assert!(rt.find("person-design person 09").is_some());
+        assert!(rt.find("person-design person 10").is_none());
+    }
+
+    #[test]
+    fn people_refresh_forgets_expansion_for_a_deleted_team() {
+        let mut rt = fixture(1320.0, 3000.0);
+        tap(&mut rt, "people-more-id-0");
+        let teams = rt.state.tasks.teams.clone();
+        let mut deleted = teams.clone();
+        deleted.teams.remove(0);
+        let refresh = |rt: &mut Runtime<State>, teams| {
+            finish_work(rt, |s| {
+                s.tasks.store.save_teams(&teams).unwrap();
+                s.refresh_areas();
+            });
+        };
+        refresh(&mut rt, deleted);
+        assert!(rt.find("people-group-id-0").is_none());
+        assert!(!rt.state.people.visible_per_team.contains_key("id-0"));
+        refresh(&mut rt, teams);
+        assert!(rt.find("person-design person 09").is_some());
+        assert!(rt.find("person-design person 10").is_none());
     }
 
     #[test]

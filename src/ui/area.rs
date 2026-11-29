@@ -505,6 +505,7 @@ impl State {
                 self.areas.undo_available = snapshot.undo_available;
                 self.areas.merge_undo_available = snapshot.merge_undo_available;
                 self.areas.receipt_devices = snapshot.receipt_devices;
+                self.people.reconcile_team_expansion(&snapshot.teams, None);
                 self.tasks.teams = snapshot.teams;
                 if !self.tasks.grouping_loaded
                     && let Some(grouping) = snapshot.task_grouping
