@@ -201,7 +201,7 @@
 
   "src/core/meeting_watch.rs": "511b1d2faba6e513a3739bebc49d9f2251e4fbb4ee829eaa328e0313d16c72ce",
 
-  "src/core/meetings.rs": "ff4d8adfcc6ad23755fda61fd2b2168dab461b514107b6f105a17998dab844cd",
+  "src/core/meetings.rs": "1247d19cfec73070051073d6d93dcf2f03d3987f0823d4c7269daec1e00deec6",
 
   "src/core/memory.rs": "910bd5ad44d4c80c3ed8cd45e3d78ea141d4d599a3ec78e53c4d15e7b114b23e",
 
@@ -325,13 +325,13 @@
 
   "src/desktop/startup.rs": "1e5e0d9893e59322bc4aa931dde5c6bcbf958b154626e82b75c7dd92d3c76f5a",
 
-  "src/hex_engine.rs": "15716eb253dc0c18162be893bf8307b972127754421d89d1ff3309c14b46d578",
+  "src/hex_engine.rs": "1c8bbb74f7285f6e731df0a3bcb8d57df3db1e535a74c32b22529e4abf54d5ac",
 
   "src/hex_engine/audio_retention/tests.rs": "e222ae001e30661415465c8a1c055b135c37ac0821496dbe25c47d1307fa8a77",
 
   "src/hex_install.rs": "8d8b3f5c82d7f8887aa5efd2a6125e15417ecfd894b130032bf4bf1fd4d49567",
 
-  "src/hex_probe.rs": "c70da5b9ab7e359008a743386406996abd72895cbd435027b53727f8e177284c",
+  "src/hex_probe.rs": "4948f589e9abdef0399b16a8f6047ab0b43d8a401318fc8b3d19d8f3451e03c0",
 
   "src/listener.rs": "48d2857e417cf7ba26b8ca0bcff74724debe552ab05c716b4c284cfb702c4154",
 
@@ -341,7 +341,9 @@
 
   "src/listener/notes_environment.rs": "aacd3494b717dd4645689f236f59cfefcd9caabaa38947f8bf2aedc1bceb08ba",
 
-  "src/listener/status.rs": "cafc92702ba2f7c8eb0034887e0e199023d02f66bc39c7caef9ad84b5cf174e2",
+  "src/listener/status.rs": "67ba7f139664d73f2e53a65eb9b39410e15fb5a9a069d4c1dd7633b46eb4073d",
+
+  "src/listener/status/protocol_tests.rs": "feaa03a59db7ed5328132f23741a6b517c84141fea67ddf2b266656d8c89b502",
 
   "src/mcp/access.rs": "63a5df969d655db4d06a7d8e0bb21494a263614d597a6cf8138f238da4542df2",
 
@@ -429,7 +431,7 @@
 
   "src/ui/hex/connection/stop_tests.rs": "e929e36bf2560b034bd31218b577cc0f29a49dffe15b7a7d53c1b89d2eadfab4",
 
-  "src/ui/hex/connection/stop_tests/api.rs": "56c03a0daed427bdce7b8b408556a1d1da66311ba3e351b5777eb7a70275afcd",
+  "src/ui/hex/connection/stop_tests/api.rs": "a5eef30dd59e1ca70f51ef0cb7f920d2f386452fcbc50bcfa8cadaeb59bab38d",
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "f602446d98114226eb807ad043fe0fef85b4ec4b532e2c52838f4b9f67e95da6",
 
