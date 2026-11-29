@@ -722,7 +722,7 @@ fn mount_ask_menu(
         })
         .on_key(move |s, e, tx| key == OPTIONS_KEY && type_in_question(s, e, tx))
         .modal(true, close);
-    layer.push(rune_kit::scrim(format!("{key}-scrim"), close));
+    layer.push(rune_kit::scrim(format!("{key}-scrim"), close).fill(rune::Color::TRANSPARENT));
     layer.push(surface);
 }
 
@@ -1038,8 +1038,6 @@ pub(super) const DOCK_BUTTON: f32 = 32.0;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 const FADE_REST: f32 = 136.0;
 const PILL_HEIGHT: f32 = 48.0;
-const PROMPT_HEIGHT: f32 = 28.0;
-const PROMPT_GAP: f32 = 4.0;
 
 const CARD_RADIUS: f32 = 18.0;
 const FIELD_RADIUS: f32 = 14.0;
@@ -1084,7 +1082,7 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
             .opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(fade)
             .motion(motion.paint).transition(Transition::none())
             .hover(p.button_hover).preserve_focus_on_press(true);
-        if shown { e } else { e.w(0.0).px(0.0).inert() }
+        if shown { e } else { e.w(0.0).px(0.0).inert().a11y_hidden() }
     };
     let more = chip(row().items_center().gap(2.0).child(roles::MEETING_CONTROL.line("More", p.soft)).child(icons::draw(&icons::CHEVRON_DOWN, 12.0, p.soft)))
         .key(OPTIONS_KEY).label("Ask options").description("Choose the question scope or a suggested prompt.");
@@ -1349,7 +1347,7 @@ fn overlay_at(
         .radius(radius)
         .motion(motion.card)
         .child(top_slot);
-    let dock = col().key("ask-controls").w_full().gap(PROMPT_GAP);
+    let dock = col().key("ask-controls").w_full();
     let (dock, bottom_inset) = if let Some(placement) = reading {
         // Center alignment divides the difference between the two side margins in half.
         let bias = 2.0 * placement.center_offset;
@@ -1461,18 +1459,6 @@ fn overlay_at(
         roles::META
             .wrap(format!("Could not load Ask models. {error}"), p.warn)
             .role("alert")
-    }));
-    let show_prompt = !card_open(s) && empty && !pending;
-    let dock = dock.children(show_prompt.then(|| {
-        let prompt = prompts(s).0;
-        quiet_button(prompt, "ask-prompt", p)
-            .label(format!("Ask: {prompt}"))
-            .h(PROMPT_HEIGHT)
-            .radius(PROMPT_HEIGHT / 2.0)
-            .border(1.0, p.line)
-            .fill(p.card)
-            .self_start()
-            .on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
     }));
     let error = s.ask_errors.contains_key(&id);
     let (fill, y, blur) = if open {

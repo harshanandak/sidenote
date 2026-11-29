@@ -2432,10 +2432,9 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
             .unwrap_or_else(|| panic!("{key} at {size:?}"))
             .0
     };
-    let (pane, dock, chip, pill) = (
+    let (pane, dock, pill) = (
         rect("meeting-pane"),
         rect("meeting-bottom-bar"),
-        rect("ask-prompt"),
         rect("ask-pill"),
     );
     let (left, right, width) = if size == DEFAULT_SIZE {
@@ -2456,10 +2455,6 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
     assert_eq!(rect("ask-send")[3], 32.0);
     let input = rect("ask-input");
     assert_eq!(input[1] + input[3] / 2.0, pill[1] + pill[3] / 2.0);
-    assert_eq!(chip[0], pill[0]);
-    assert!((24.0..=28.0).contains(&chip[3]));
-    assert!((0.0..=6.0).contains(&(pill[1] - chip[1] - chip[3])));
-    assert!(pill[1] + pill[3] - chip[1] <= 84.0);
 
     focus_ask_card(&mut rt);
     let card = rect_of(&rt, "ask-pill");
@@ -3541,7 +3536,7 @@ fn ask_card_empty_focus_adds_no_second_prompt_chip() {
     }
     quick_cases(|size, dark, open| {
         let mut rt = ask_cell(size, dark, open);
-        assert_eq!((key_count(&rt, "ask-prompt"), quick_count(&rt)), (1, 0));
+        assert_eq!((key_count(&rt, "ask-prompt"), quick_count(&rt)), (0, 0));
         focus_ask_card(&mut rt);
         assert!(key_count(&rt, "ask-prompt") == 0 && key_count(&rt, "ask-quick-0") == 1);
     });
@@ -4061,6 +4056,240 @@ fn ask_bar_error_rings_the_pill_in_warn() {
     });
 }
 
+const QUIET_ASK_SIZES: [(f32, f32); 2] = [DEFAULT_SIZE, (390.0, 844.0)];
+const ASK_MENU_TRIGGERS: [(&str, &str); 2] = [
+    ("ask-options", "ask-options-menu"),
+    ("ask-model", "ask-model-picker-menu"),
+];
+
+fn quiet_ask_home(size: (f32, f32), dark: bool) -> Runtime<State> {
+    let mut rt = ask_cell(size, dark, State::go_home);
+    rt.update(|s, _| {
+        // Opening the model picker reloads runners from disk.
+        let mut runner = s
+            .runners
+            .iter()
+            .find(|r| r.name == "Codex")
+            .unwrap()
+            .clone();
+        let mut executable = core::state_dir().join("codex");
+        if cfg!(windows) {
+            executable.set_extension("exe");
+        }
+        if !executable.is_file() {
+            std::fs::hard_link(std::env::current_exe().unwrap(), &executable).unwrap();
+        }
+        runner.program = executable.to_str().unwrap().to_owned();
+        std::fs::write(
+            core::state_dir().join("runners.json"),
+            serde_json::to_vec(&[runner]).unwrap(),
+        )
+        .unwrap();
+        s.reload_runners();
+    });
+    settle_ask_bar(&mut rt);
+    rt
+}
+
+fn home_page_patch(rt: &Runtime<State>, size: (f32, f32)) -> Vec<u8> {
+    use rune::render::cpu_boot::{Scene, Target, paint};
+
+    let [x, y, w, h] = element(rt, "home-greeting").visible;
+    let left = x.ceil() as usize;
+    let top = y.ceil() as usize;
+    let right = ((x + w).floor() as usize).min(left + 48);
+    let bottom = (y + h).floor() as usize;
+    assert!(
+        left < right && top < bottom,
+        "Home greeting must be visible"
+    );
+    for key in [
+        "ask-fade",
+        "ask-pill",
+        "ask-options-menu",
+        "ask-model-picker-menu",
+    ] {
+        if let Some(([overlay_x, overlay_y, _, _], _)) = rt.presented(key) {
+            assert!(
+                right as f32 + 32.0 < overlay_x || bottom as f32 + 32.0 < overlay_y,
+                "page patch near {key}"
+            );
+        }
+    }
+
+    let (width, height) = (size.0 as u32, size.1 as u32);
+    let scene = Scene::new(
+        &rt.instances,
+        &rt.text.atlas,
+        &rt.images,
+        (width, height),
+        rt.clear_color(),
+    );
+    let mut pixels = vec![0; width as usize * height as usize * 4];
+    paint(&scene, &mut Target::new(&mut pixels, width, height), 1).unwrap();
+    (top..bottom)
+        .flat_map(|y| {
+            let row = y * width as usize;
+            pixels[(row + left) * 4..(row + right) * 4].iter().copied()
+        })
+        .collect()
+}
+
+#[test]
+fn ask_focus_and_ask_menus_leave_page_paint_unchanged() {
+    if in_parent("ask_focus_and_ask_menus_leave_page_paint_unchanged") {
+        return;
+    }
+    for size in QUIET_ASK_SIZES {
+        for dark in [false, true] {
+            let mut rt = quiet_ask_home(size, dark);
+            let resting = home_page_patch(&rt, size);
+            focus_ask_card(&mut rt);
+            assert!(rt.state.ask_open);
+            assert_eq!(
+                home_page_patch(&rt, size),
+                resting,
+                "{size:?} dark={dark} focus"
+            );
+
+            for (trigger, menu) in ASK_MENU_TRIGGERS {
+                tap(&mut rt, trigger);
+                settle_ask_bar(&mut rt);
+                rt.frame(0.5);
+                let panel = element(&rt, menu);
+                assert!(panel.opacity > 0.99 && panel.visible[3] > 0.0);
+                assert_eq!(
+                    home_page_patch(&rt, size),
+                    resting,
+                    "{size:?} dark={dark} {menu}"
+                );
+                rt.key(Key::Escape.into());
+                settle_ask_bar(&mut rt);
+            }
+
+            // A scrim in the page color still covers the greeting's text.
+            let opaque = theme::palette(dark).bg;
+            rt.instances.push(rune::render::Instance {
+                rect: [0.0, 0.0, size.0, size.1],
+                radii: [0.0; 4],
+                fill: opaque.premul(1.0),
+                border: [0.0; 4],
+                params: [0.0, rune::render::KIND_RECT, 0.0, 0.0],
+                uv: [0.0; 4],
+                clip: rune::render::NO_CLIP,
+                fade: [0; 4],
+            });
+            assert_ne!(
+                home_page_patch(&rt, size),
+                resting,
+                "opaque page-colored scrim must change the greeting at {size:?} dark={dark}"
+            );
+        }
+    }
+}
+
+fn is_ask_prompt_control(key: &str) -> bool {
+    matches!(key, "ask-prompt" | "ask-options") || key.starts_with("ask-quick-")
+}
+
+#[test]
+fn ask_rest_has_no_visible_or_accessible_prompts_on_every_page() {
+    if in_parent("ask_rest_has_no_visible_or_accessible_prompts_on_every_page") {
+        return;
+    }
+    let other_pages: [fn(&mut State); 6] = [
+        State::go_home,
+        State::go_meetings,
+        stay_on_meeting,
+        |s| s.meeting_ui.tabs = false,
+        |s| companies::scene(s, 0, false, false),
+        |s| {
+            s.live = Some(live::Live::scene(live::Phase::Recording, None));
+            s.open_live();
+        },
+    ];
+    for size in QUIET_ASK_SIZES {
+        for dark in [false, true] {
+            for open in other_pages
+                .into_iter()
+                .chain(ASK_PAGES.map(|(open, _, _)| open))
+            {
+                let rt = ask_cell(size, dark, open);
+                assert_eq!(rect_of(&rt, "ask-pill")[3], 48.0);
+                assert!(rt.find("ask-prompt").is_none());
+                for chip in rt
+                    .elements()
+                    .into_iter()
+                    .filter(|e| e.key.as_deref().is_some_and(is_ask_prompt_control))
+                {
+                    assert!(
+                        chip.inert && chip.opacity == 0.0 && chip.visible[2] == 0.0,
+                        "{chip:?}"
+                    );
+                }
+                for (_, node) in rt.accessibility_tree().nodes {
+                    assert!(!node.author_id().is_some_and(is_ask_prompt_control));
+                    assert!(
+                        !node.label().is_some_and(
+                            |label| label.starts_with("Ask: ") || label == "Ask options"
+                        )
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ask_menu_transparent_dismissal_keeps_escape_and_focus_return() {
+    if in_parent("ask_menu_transparent_dismissal_keeps_escape_and_focus_return") {
+        return;
+    }
+    for size in QUIET_ASK_SIZES {
+        for dark in [false, true] {
+            let mut rt = quiet_ask_home(size, dark);
+            focus_ask_card(&mut rt);
+            for (trigger, menu) in ASK_MENU_TRIGGERS {
+                for outside in [true, false] {
+                    rt.update(|_, tx| tx.focus(trigger, true));
+                    rt.frame(0.0);
+                    assert!(element(&rt, trigger).focused);
+                    if outside {
+                        tap(&mut rt, trigger);
+                    } else {
+                        rt.key(Key::Text(" ".into()).into());
+                    }
+                    settle_ask_bar(&mut rt);
+                    rt.frame(0.5);
+                    let panel = element(&rt, menu);
+                    assert!(
+                        panel.opacity > 0.99 && !panel.inert,
+                        "{size:?} dark={dark} outside={outside} {panel:?}"
+                    );
+                    if outside {
+                        let [x, y, _, _] = rect_of(&rt, "home-scroll");
+                        let (x, y) = (x + 12.0, y + 24.0);
+                        assert!(x < panel.rect[0] || y < panel.rect[1]);
+                        rt.pointer_down(x, y);
+                        rt.pointer_up(x, y);
+                    } else {
+                        rt.key(Key::Escape.into());
+                    }
+                    settle_ask_bar(&mut rt);
+                    assert!(
+                        rt.find(menu).is_none(),
+                        "{size:?} dark={dark} outside={outside} {menu}"
+                    );
+                    assert!(
+                        element(&rt, trigger).focused,
+                        "{trigger} did not regain focus"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn ask_on_every_page_shows_the_dock() {
     if in_parent("ask_on_every_page_shows_the_dock") {
@@ -4085,8 +4314,8 @@ fn ask_on_every_page_shows_the_dock() {
 }
 
 #[test]
-fn ask_on_every_page_shows_one_chip_per_page() {
-    if in_parent("ask_on_every_page_shows_one_chip_per_page") {
+fn ask_on_every_page_shows_prompts_only_on_focus() {
+    if in_parent("ask_on_every_page_shows_prompts_only_on_focus") {
         return;
     }
     let mut rt = ask_page_fixture(DEFAULT_SIZE);
@@ -4099,19 +4328,19 @@ fn ask_on_every_page_shows_one_chip_per_page() {
         });
         rt.settle_all();
         rt.frame(0.0);
-        let elements = rt.elements();
-        let mut chips = elements
-            .iter()
-            .filter(|e| e.key.as_deref() == Some("ask-prompt"));
-        let label = format!("Ask: {prompt}");
-        assert_eq!(chips.next().unwrap().label.as_deref(), Some(label.as_str()));
-        assert!(chips.next().is_none(), "{prompt}");
+        assert_eq!(key_count(&rt, "ask-prompt"), 0);
+        assert_eq!(quick_count(&rt), 0, "{prompt}");
 
         tap(&mut rt, "ask-input");
         poll_ask_bar(&mut rt);
         assert!(
             key_count(&rt, "ask-quick-0") == 1 && rt.find("ask-prompt").is_none(),
             "{prompt}"
+        );
+        let label = format!("Ask: {prompt}");
+        assert_eq!(
+            element(&rt, "ask-quick-0").label.as_deref(),
+            Some(label.as_str())
         );
         // Page shortcuts (new, find, list moves and ticks) type into Ask instead.
         for key in ["n", "/", "j", "k", "x"] {

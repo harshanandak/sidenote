@@ -2080,9 +2080,9 @@ mod tests {
             })
             .expect("cited transcript text");
         assert_eq!(words.visible, words.rect, "Cited text: {words:?}");
-        let [x, y, w, h] = element(&rt, "meeting-transcript-surface").rect;
-        for key in ["ask-prompt", "ask-pill"] {
-            let control = element(&rt, key);
+        let assert_ask_below_transcript = |rt: &Runtime<State>, key: &str| {
+            let [x, y, w, h] = element(rt, "meeting-transcript-surface").rect;
+            let control = element(rt, key);
             let [left, top, width_used, height_used] = control.rect;
             assert!(
                 top >= y + h
@@ -2094,7 +2094,16 @@ mod tests {
                 [x, y, w, h]
             );
             assert_eq!(control.visible, control.rect, "{key} is clipped");
-        }
+        };
+        assert_ask_below_transcript(&rt, "ask-pill");
+        press_visible(&mut rt, "ask-input");
+        rt.update(|s, tx| s.ask_open = ask::focus_open(s, tx));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.ask_open && element(&rt, "ask-chip-row").visible[3] > 0.0);
+        assert_ask_below_transcript(&rt, "ask-chip-row");
+
+        let [x, y, w, h] = element(&rt, "meeting-transcript-surface").rect;
         for key in ["transcript-copy", "meeting-hide-transcript"] {
             let control = element(&rt, key);
             let [left, top, width, height] = control.rect;
