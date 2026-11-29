@@ -125,11 +125,11 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "897842550f58e485517b0025361589160f4a1c8c125635532853d3dd9d06a1b7",
 
-  "src/core/meeting_parts.rs": "89c63aa37f6f18f0612c45bd25a8f030ad503f1307cc19f513c69c11e0e4c3ce",
+  "src/core/meeting_parts.rs": "568f1b5b023cc3163789ffedc16bb5ea29e14b7cad8d55fa823e64e01ecaae1b",
 
   "src/core/meeting_parts_input.rs": "25ab02118db84a893541c3de4ec9a79ae02ef865922b82235c891e2ad789f6b6",
 
-  "src/core/meeting_parts_tests.rs": "4762995cb4ce0741cda279fbcc67815dac857cf23c980073d2a9bcc9b94cf2b7",
+  "src/core/meeting_parts_tests.rs": "23ac095423592010040d7548ec2f5ddb2ae79897bf6e986f61b246e5f4fbac08",
 
   "src/core/meeting_router/batches.rs": "5a3dd1bc1ceb86b607122f628f3fd860738142440b85c28e57a482810694aa62",
 
@@ -309,7 +309,7 @@
 
   "src/core/speech_sessions.rs": "1f5c67688e5b2cb8c74635fa4aaec423857bdcfde27129996cc8404689d8cebb",
 
-  "src/core/store_io.rs": "d46f5e4a16ec08cb3279e1ba72d59c66703875ca229ebd2969dbadb9b168aa37",
+  "src/core/store_io.rs": "03d50340ed4278967c553be83bc256463263be9869a6afa09cd242e7c35a16c0",
 
   "src/core/summary_edits.rs": "5ad5774ba9faad50d9484f35b267c719f2bdcc6c733d29dc4a3454f03e0d84cd",
 

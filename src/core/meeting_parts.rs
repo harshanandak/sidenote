@@ -280,15 +280,20 @@ impl Meeting {
 
     pub fn write_view(&self, root: &Path) -> io::Result<()> {
         let _claim = self.claim(root)?;
+        self.write_view_claimed(root)
+    }
+
+    fn view_manifest(&self) -> serde_json::Value {
+        serde_json::json!({"schema_version":1,
+        "status":"complete","created_at_ms":self.parts.first().map(|p|p.started_ms).or(self.pending_start_ms),"duration_ms":self.elapsed_ms()})
+    }
+
+    fn write_view_claimed(&self, root: &Path) -> io::Result<()> {
         if self.requested_parts > 0 {
             return Ok(());
         }
         let folder = inputs(root).join(&self.id);
-        store_io::write(
-            &folder.join("manifest.json"),
-            &serde_json::json!({"schema_version":1,
-            "status":"complete","created_at_ms":self.parts.first().map(|p|p.started_ms).or(self.pending_start_ms),"duration_ms":self.elapsed_ms()}),
-        )
+        store_io::write(&folder.join("manifest.json"), &self.view_manifest())
     }
     pub fn save(&self, root: &Path) -> io::Result<()> {
         let _claim = self.claim(root)?;
@@ -320,8 +325,32 @@ impl Meeting {
             pending_start_ms: Some(started_ms),
             ..Default::default()
         };
-        m.save(root)?;
-        m.write_view(root)?;
+        // Publish the view before the record so a failed view write leaves no
+        // restorable pending record. Hold the claim and record lock across both
+        // writes; the record uses create-only publication.
+        let _claim = m.claim(root)?;
+        let record = path(root, &m.id)?;
+        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        if read(root, &m.id)?.is_some() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+        }
+        m.write_view_claimed(root)?;
+        let bytes = serde_json::to_vec_pretty(&m)?;
+        if let Err(publish_error) = store_io::publish(&record, &bytes) {
+            // The destination link may have succeeded before a later sync
+            // failed, leaving this call's record behind. The pre-write check
+            // above proved no record existed under this lock, so a record
+            // present now is this call's: remove it on a best-effort basis.
+            // An AlreadyExists failure names someone else's record and must
+            // never be deleted. Cleanup failures must not replace the
+            // original publication error.
+            if publish_error.kind() != io::ErrorKind::AlreadyExists
+                && matches!(read(root, &m.id).ok().flatten(), Some(saved) if saved.id == m.id && saved.pending_start_ms == Some(started_ms))
+            {
+                let _ = std::fs::remove_file(&record);
+            }
+            return Err(publish_error);
+        }
         Ok(m)
     }
     pub fn begin(root: &Path, id: &str, started_ms: i64) -> io::Result<Self> {
