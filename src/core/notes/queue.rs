@@ -1425,9 +1425,16 @@ pub fn input_finished(root: &Path, folder: &Path, id: &str) -> io::Result<bool> 
     }))
 }
 
-pub(crate) fn recycle_busy(root: &Path, id: &str) -> io::Result<bool> {
-    Ok(active(root, id)?
-        || core::meeting_delete::lock_busy(&jobs(root).join(format!("{id}.lock")))?)
+pub(crate) fn recycle_busy(
+    root: &Path,
+    id: &str,
+) -> Result<bool, core::meeting_delete::DeleteError> {
+    use core::meeting_delete::{DeleteStage::JobState, check_recycle_busy};
+    check_recycle_busy(
+        active(root, id),
+        &jobs(root).join(format!("{id}.lock")),
+        JobState,
+    )
 }
 
 pub fn active(root: &Path, id: &str) -> io::Result<bool> {

@@ -135,7 +135,7 @@ fn delete_refuses_a_hard_link_in_hex_inputs() {
     );
     assert!(matches!(
         result,
-        Err(DeleteError::Failed(error)) if error.kind() == std::io::ErrorKind::InvalidData
+        Err(DeleteError::Failed(failure)) if failure.source.kind() == std::io::ErrorKind::InvalidData
     ));
     assert!(suppressed_ids(&f.state).unwrap().is_empty());
 }
@@ -289,7 +289,7 @@ fn journaled_stop_recovers_each_member() {
                         recycled = Some(transaction_dir);
                     }
                 }
-                Ok(_) | Err(DeleteError::Refused(_)) => {
+                Ok(_) | Err(DeleteError::Refused(_) | DeleteError::RefusedBusy(_)) => {
                     panic!("expected a failed or partial transaction")
                 }
             }

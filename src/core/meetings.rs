@@ -655,7 +655,7 @@ pub fn recycle_meeting(
     meeting: &Meeting,
     unsaved_notes: bool,
 ) -> Result<String, super::meeting_delete::DeleteError> {
-    use super::meeting_delete::{DeleteError, Eligibility};
+    use super::meeting_delete::{DeleteError, DeleteStage, Eligibility};
     if meeting.device.is_some() {
         return Err(DeleteError::Refused(Eligibility::Peer));
     }
@@ -664,7 +664,8 @@ pub fn recycle_meeting(
     if meeting.folder != meetings.join(&meeting.id)
         && meeting.folder != super::meeting_parts::inputs(&state).join(&meeting.id)
     {
-        return Err(super::store_io::invalid("Unknown meeting source").into());
+        let source = super::store_io::invalid("Unknown meeting source");
+        return Err(DeleteStage::Selection.error(source).into());
     }
     recycle_meeting_in(
         &state,
@@ -686,11 +687,14 @@ fn recycle_meeting_in(
     notes_write_lock: &std::sync::Mutex<()>,
     status: impl FnOnce() -> Option<serde_json::Value>,
 ) -> Result<String, super::meeting_delete::DeleteError> {
-    use super::meeting_delete::{DeleteError, Eligibility, MeetingClaim, Storage};
+    use super::failure::AtStage;
+    use super::meeting_delete::{
+        DeleteError, DeleteStage::*, Eligibility, MeetingClaim, Storage, check_recycle_busy,
+    };
     if unsaved_notes {
         return Err(DeleteError::Refused(Eligibility::UnsavedNotes));
     }
-    let storage = Storage::new(meetings, state)?;
+    let storage = Storage::new(meetings, state).staged(Setup)?;
     let settle = super::settle::Store::new(state.to_owned(), meetings.to_owned());
     let mut claims = (None, None, None);
     storage.delete(
@@ -718,7 +722,7 @@ fn recycle_meeting_in(
             if eligibility != Eligibility::Ready {
                 return Ok(eligibility);
             }
-            for session in super::meeting_parts::list(state)? {
+            for session in super::meeting_parts::list(state).staged(EligibilityCheck)? {
                 if session.pending_start_ms.is_some() {
                     return Ok(Eligibility::Recording);
                 }
@@ -740,9 +744,11 @@ fn recycle_meeting_in(
                 }
                 for root in [meetings.to_owned(), super::meeting_parts::inputs(state)] {
                     let folder = root.join(id);
-                    if folder.join("final.pending").try_exists()?
-                        || super::meeting_delete::lock_busy(&folder.join(".notes-engine.lock"))?
-                    {
+                    if check_recycle_busy(
+                        folder.join("final.pending").try_exists(),
+                        &folder.join(".notes-engine.lock"),
+                        JobState,
+                    )? {
                         return Ok(Eligibility::Processing);
                     }
                 }
@@ -750,13 +756,8 @@ fn recycle_meeting_in(
             if let (Some(live), Some(settle)) =
                 (notes_write_lock.try_lock().ok(), settle.recycle_claim(ids)?)
             {
-                let scripts = match MeetingClaim::try_lock(&state.join("local/notes-script.lock")) {
-                    Ok(lock) => lock,
-                    Err(e) if super::meeting_delete::busy(&e) => {
-                        return Ok(Eligibility::Processing);
-                    }
-                    Err(e) => return Err(e),
-                };
+                let scripts = MeetingClaim::try_lock(&state.join("local/notes-script.lock"))
+                    .map_err(|e| ScriptLock.lock_error(e))?;
                 let _ = claims.0.insert(live);
                 let _ = claims.1.insert(settle);
                 let _ = claims.2.insert(scripts);
@@ -1194,7 +1195,9 @@ mod diary_title_tests {
 #[cfg(test)]
 mod recycle_tests {
     use super::*;
-    use crate::core::meeting_delete::{DeleteError, Eligibility, MeetingClaim};
+    use crate::core::meeting_delete::{
+        DeleteError, DeleteStage, Eligibility, MeetingClaim, busy, writer_claim,
+    };
 
     #[test]
     fn busy_and_late_writers_cannot_recreate_recycled_state() {
@@ -1225,24 +1228,47 @@ mod recycle_tests {
                 serde_json::json!({"protocol":4,"meeting_state":"idle"}),
             ))
         };
+        let assert_contention =
+            |result: Result<String, DeleteError>, stage: DeleteStage, source: io::Error| {
+                let Err(DeleteError::RefusedBusy(failure)) = result else {
+                    panic!("expected a contention refusal");
+                };
+                assert_eq!(failure.stage.details().0, stage.details().0);
+                assert!(busy(&failure.source));
+                assert_eq!(failure.source.kind(), source.kind());
+                assert_eq!(failure.source.raw_os_error(), source.raw_os_error());
+            };
         let shared = crate::core::meeting_delete::claim_write(&state, id)
             .unwrap()
             .unwrap();
-        assert!(matches!(
+        assert_contention(
             attempt(),
-            Err(DeleteError::Refused(Eligibility::Processing))
-        ));
+            DeleteStage::WriterClaims,
+            writer_claim(&state, id).err().unwrap(),
+        );
         drop(shared);
-        for path in [
-            "local/notes-jobs/100-1.lock",
-            "local/router-queue/100-1.lock",
-            "local/settle-log.lock",
+        for (path, stage) in [
+            (
+                state.join("local/notes-jobs/100-1.lock"),
+                DeleteStage::JobState,
+            ),
+            (
+                state.join("local/router-queue/100-1.lock"),
+                DeleteStage::Queue,
+            ),
+            (state.join("local/settle-log.lock"), DeleteStage::Settle),
+            (
+                state.join("local/notes-script.lock"),
+                DeleteStage::ScriptLock,
+            ),
+            (source.join(".notes-engine.lock"), DeleteStage::JobState),
         ] {
-            let held = MeetingClaim::lock(&state.join(path)).unwrap();
-            assert!(matches!(
+            let held = MeetingClaim::lock(&path).unwrap();
+            assert_contention(
                 attempt(),
-                Err(DeleteError::Refused(Eligibility::Processing))
-            ));
+                stage,
+                MeetingClaim::try_lock(&path).err().unwrap(),
+            );
             drop(held);
         }
         let pending = state.join("local/router-queue/100-1.json");

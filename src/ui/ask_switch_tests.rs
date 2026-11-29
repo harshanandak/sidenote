@@ -6133,9 +6133,9 @@ fn deletion_cancels_delayed_ask_text_and_answers_in_all_scopes() {
                 Ok(id) if !fail_after_publish => id,
                 Err(DeleteError::Partial {
                     transaction,
-                    source,
+                    failure,
                 }) if fail_after_publish => {
-                    assert_eq!(source.to_string(), "post-publication failure");
+                    assert_eq!(failure.source.to_string(), "post-publication failure");
                     transaction
                 }
                 _ => panic!("unexpected deletion result"),

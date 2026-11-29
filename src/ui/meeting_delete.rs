@@ -3,9 +3,9 @@ use chrono::{DateTime, Local, TimeDelta, Utc};
 use rune::{El, ScrollSpec, Tx, col, row};
 use sidenote::core::{
     self, Meeting,
-    meeting_delete::{DeleteError, Eligibility, Phase, Receipt, Storage},
+    meeting_delete::{DeleteError, DeleteStage, Eligibility, Phase, Receipt, Storage, busy},
 };
-use std::{cmp::Reverse, io, path::Path, time::Duration};
+use std::{borrow::Cow, cmp::Reverse, io, path::Path, time::Duration};
 
 const RETENTION: TimeDelta = TimeDelta::days(30);
 const UNDO_FOR: Duration = Duration::from_secs(8);
@@ -34,7 +34,7 @@ pub(crate) enum RecycleResult {
     Restored(Option<Box<Meeting>>),
     Failed {
         refresh: bool,
-        message: &'static str,
+        message: Cow<'static, str>,
     },
 }
 
@@ -44,17 +44,25 @@ struct Pending {
     result: Option<RecycleResult>,
 }
 
-fn worker_failed() -> RecycleResult {
+fn worker_failed(deleting: bool, error: Option<&io::Error>) -> RecycleResult {
+    if deleting {
+        if let Some(error) = error {
+            log_delete("worker_spawn", Some(error), Some(false));
+        } else {
+            log_delete("worker_panic", None, None);
+        }
+    }
     RecycleResult::Failed {
         refresh: true,
-        message: "Sidenote could not finish. Reopen Sidenote to recover any unfinished changes.",
+        message: "Sidenote could not finish. Reopen Sidenote to recover any unfinished changes."
+            .into(),
     }
 }
 
 #[derive(Default)]
 pub(super) struct DeleteUi {
     dialog: Option<Dialog>,
-    error: Option<&'static str>,
+    error: Option<Cow<'static, str>>,
     pub(super) undo: Option<String>,
     generation: u64,
     pending: Option<Pending>,
@@ -120,24 +128,66 @@ fn restore_error(root: &Path, id: &str) -> &'static str {
     }
 }
 
-fn reason(error: DeleteError) -> &'static str {
+fn reason(error: DeleteError) -> Cow<'static, str> {
     match error {
         DeleteError::Refused(Eligibility::Recording) => {
             "Check that Hex is connected and this meeting has stopped recording, then try again."
         }
         DeleteError::Refused(Eligibility::Paused) => "End this paused meeting before deleting it.",
-        DeleteError::Refused(Eligibility::Processing) => {
+        DeleteError::Refused(Eligibility::Processing) | DeleteError::RefusedBusy(_) => {
             "This meeting is still processing. Try again when it finishes."
         }
         DeleteError::Refused(Eligibility::UnsavedNotes) => {
             "Save your notes before deleting this meeting."
         }
         DeleteError::Refused(Eligibility::Peer) => "Delete this meeting on the recording device.",
+        DeleteError::Refused(Eligibility::Ready) => "Ready meeting refused. Internal error.",
         DeleteError::Partial { .. } => {
             "Sidenote could not finish deleting this meeting. Reopen Sidenote to recover it."
         }
-        _ => "Sidenote could not delete this meeting. Try again after refreshing.",
-    }
+        DeleteError::Failed(failure) => match failure.source.kind() {
+            _ if busy(&failure.source) => "A meeting file is in use. Wait for it to close, then try again.",
+            io::ErrorKind::NotFound => "A required meeting file is missing. Refresh Meetings and try again.",
+            io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof => {
+                "Sidenote could not verify this meeting's files. Nothing was deleted."
+            }
+            io::ErrorKind::PermissionDenied => {
+                "Sidenote could not access the meeting's files. Check folder permissions and try again."
+            }
+            io::ErrorKind::CrossesDevices => {
+                "The meeting's local files are on different drives and cannot be recycled safely."
+            }
+            kind => {
+                let (stage, step) = failure.stage.details();
+                let code = failure.source.raw_os_error().map_or_else(
+                    || format!("{kind:?}"),
+                    |code| code.to_string(),
+                );
+                return format!("Sidenote could not {step}. (code: {stage}/{code})").into();
+            }
+        },
+    }.into()
+}
+
+fn log_delete_failure(error: &DeleteError) {
+    let (failure, partial) = match error {
+        DeleteError::Refused(_) => (None, false),
+        DeleteError::Failed(failure) | DeleteError::RefusedBusy(failure) => (Some(failure), false),
+        DeleteError::Partial { failure, .. } => (Some(failure), true),
+    };
+    let stage = failure.map_or(DeleteStage::EligibilityCheck, |f| f.stage);
+    log_delete(stage.details().0, failure.map(|f| &f.source), Some(partial));
+}
+
+fn log_delete(stage: &str, error: Option<&io::Error>, partial: Option<bool>) {
+    let partial = partial.map_or("unknown", |value| if value { "true" } else { "false" });
+    let kind = error.map_or_else(|| "none".into(), |e| format!("{:?}", e.kind()));
+    let os = error
+        .and_then(io::Error::raw_os_error)
+        .map_or_else(|| "none".into(), |code| code.to_string());
+    sidenote::listener::log(&format!(
+        "meeting_delete failed stage={stage} kind={kind} os={os} partial={partial}"
+    ));
 }
 
 impl State {
@@ -176,12 +226,12 @@ impl State {
         }
     }
 
-    fn delete_refusal(&self, meeting: &Meeting) -> Option<&'static str> {
+    fn delete_refusal(&self, meeting: &Meeting) -> Option<Cow<'static, str>> {
         self.live_delete_refusal(meeting)
             .map(|eligibility| reason(DeleteError::Refused(eligibility)))
             .or(self
                 .edit_busy
-                .then_some("Wait for your changes to save, then try again."))
+                .then_some("Wait for your changes to save, then try again.".into()))
     }
 
     fn confirm_delete(&mut self) {
@@ -196,7 +246,8 @@ impl State {
             .iter()
             .find(|m| m.id == *id && m.title == *title)
         else {
-            self.delete_ui.error = Some("This meeting changed. Close this dialog and try again.");
+            self.delete_ui.error =
+                Some("This meeting changed. Close this dialog and try again.".into());
             return;
         };
         if let Some(refusal) = self.delete_refusal(meeting) {
@@ -205,10 +256,11 @@ impl State {
         }
         let meeting = meeting.clone();
         let root = self.store.root.clone();
-        self.start_recycle("Deleting\u{2026}", move || {
+        self.start_recycle(true, move || {
             match std::fs::create_dir_all(root)
-                .map_err(DeleteError::from)
+                .map_err(|source| DeleteStage::Setup.error(source).into())
                 .and_then(|()| core::recycle_meeting(&meeting, false))
+                .inspect_err(log_delete_failure)
             {
                 Ok(id) => RecycleResult::Deleted(id),
                 Err(error) => RecycleResult::Failed {
@@ -233,31 +285,35 @@ impl State {
 
     fn start_recycle(
         &mut self,
-        label: &'static str,
+        deleting: bool,
         work: impl FnOnce() -> RecycleResult + Send + std::panic::UnwindSafe + 'static,
     ) {
         self.delete_ui.generation = self.delete_ui.generation.wrapping_add(1);
         let generation = self.delete_ui.generation;
         self.delete_ui.error = None;
         self.delete_ui.pending = Some(Pending {
-            label,
+            label: if deleting {
+                "Deleting\u{2026}"
+            } else {
+                RESTORING
+            },
             position: Some(self.recycle_position()),
             result: None,
         });
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
-        if std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("meeting-recycle".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(work).unwrap_or_else(|_| worker_failed());
+                let result = std::panic::catch_unwind(work)
+                    .unwrap_or_else(|_| worker_failed(deleting, None));
                 let _ = events.send(Event::MeetingRecycle { generation, result });
                 if let Some(waker) = waker {
                     waker();
                 }
             })
-            .is_err()
         {
-            self.recycle_finished(generation, worker_failed());
+            self.recycle_finished(generation, worker_failed(deleting, Some(&error)));
         }
     }
 
@@ -389,7 +445,7 @@ impl State {
         self.delete_ui.error = result
             .as_ref()
             .err()
-            .map(|_| "Could not read deleted meetings.");
+            .map(|_| "Could not read deleted meetings.".into());
         let (rows, incomplete) = result.unwrap_or_default();
         self.delete_ui.dialog = Some(Dialog::Deleted { rows, incomplete });
     }
@@ -400,7 +456,7 @@ impl State {
         }
         let id = id.to_owned();
         let root = self.store.root.clone();
-        self.start_recycle(RESTORING, move || {
+        self.start_recycle(false, move || {
             let result = (|| {
                 let store = storage(&root)?;
                 let receipt = store.receipt(&id)?;
@@ -419,7 +475,7 @@ impl State {
                 Ok(meeting) => RecycleResult::Restored(meeting),
                 Err(_) => RecycleResult::Failed {
                     refresh: false,
-                    message: restore_error(&root, &id),
+                    message: restore_error(&root, &id).into(),
                 },
             }
         });
@@ -524,7 +580,7 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
                     .fill(p.raised)
                     .border(1.0, p.line)
                     .shadow(12.0, 40.0, p.shadow)
-                    .children(s.delete_ui.error.map(|error| {
+                    .children(s.delete_ui.error.as_deref().map(|error| {
                         roles::SMALL
                             .wrap(error, p.danger)
                             .key("meeting-delete-error")
@@ -750,6 +806,109 @@ mod tests {
             )
             .unwrap();
         })
+    }
+
+    #[test]
+    fn delete_reasons_cover_every_refusal_and_failure_class() {
+        use Eligibility::*;
+        use io::ErrorKind::{PermissionDenied as Denied, *};
+        let stage = DeleteStage::HexFingerprint;
+        let mut errors = Vec::from(
+            [Ready, Recording, Paused, Processing, UnsavedNotes, Peer].map(DeleteError::Refused),
+        );
+        errors.push(stage.error(io::Error::from_raw_os_error(32)).into());
+        let kinds = [NotFound, InvalidData, Denied, CrossesDevices, Other];
+        errors.extend(kinds.map(|kind| DeleteError::Failed(stage.error(kind.into()))));
+        errors.push(DeleteError::Partial {
+            transaction: "synthetic".into(),
+            failure: stage.error(Other.into()),
+        });
+        let actual: Vec<_> = errors.into_iter().map(reason).collect();
+        let expected = [
+            "Ready meeting refused. Internal error.",
+            "Check that Hex is connected and this meeting has stopped recording, then try again.",
+            "End this paused meeting before deleting it.",
+            "This meeting is still processing. Try again when it finishes.",
+            "Save your notes before deleting this meeting.",
+            "Delete this meeting on the recording device.",
+            "A meeting file is in use. Wait for it to close, then try again.",
+            "A required meeting file is missing. Refresh Meetings and try again.",
+            "Sidenote could not verify this meeting's files. Nothing was deleted.",
+            "Sidenote could not access the meeting's files. Check folder permissions and try again.",
+            "The meeting's local files are on different drives and cannot be recycled safely.",
+            "Sidenote could not read the meeting's recording files. (code: hex_fingerprint/Other)",
+            "Sidenote could not finish deleting this meeting. Reopen Sidenote to recover it.",
+        ];
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn failed_delete_logs_one_content_free_diagnostic() {
+        if in_parent("failed_delete_logs_one_content_free_diagnostic") {
+            return;
+        }
+        let (id, mut rt) = fixture();
+        confirm_from(&mut rt, &id, "row");
+        fs::remove_file(core::meetings_dir().join(&id).join("manifest.json")).unwrap();
+        let hex = hex_status("idle", &id);
+        tap(&mut rt, "delete-confirm");
+        wait_recycle(&mut rt);
+        hex.join().unwrap();
+
+        let log = fs::read_to_string(core::log_path()).unwrap();
+        let diagnostic =
+            "meeting_delete failed stage=physical_manifest kind=NotFound os=2 partial=false";
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("meeting_delete failed "))
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].ends_with(diagnostic) && !lines[0].contains(TITLE));
+    }
+
+    #[test]
+    fn failed_workers_log_only_delete_diagnostics() {
+        if in_parent("failed_workers_log_only_delete_diagnostics") {
+            return;
+        }
+        let (_, mut rt) = fixture();
+        let sharing = io::Error::from_raw_os_error(32);
+        let contention = format!(
+            "stage=writer_claims kind={:?} os=32 partial=false",
+            sharing.kind()
+        );
+        let refusal = DeleteError::RefusedBusy(DeleteStage::WriterClaims.error(sharing));
+        log_delete_failure(&refusal);
+        assert_eq!(
+            reason(refusal),
+            "This meeting is still processing. Try again when it finishes."
+        );
+
+        let launch = io::Error::from_raw_os_error(2);
+        worker_failed(true, Some(&launch));
+        worker_failed(false, Some(&launch));
+        for deleting in [true, false] {
+            rt.state.start_recycle(deleting, || panic!("{TITLE}"));
+            wait_recycle(&mut rt);
+        }
+
+        let log = fs::read_to_string(core::log_path()).unwrap();
+        let diagnostics: Vec<_> = log
+            .lines()
+            .filter_map(|line| {
+                let (_, diagnostic) = line.split_once("meeting_delete failed ")?;
+                assert!(!line.contains(TITLE));
+                Some(diagnostic)
+            })
+            .collect();
+        assert_eq!(
+            diagnostics,
+            [
+                contention.as_str(),
+                "stage=worker_spawn kind=NotFound os=2 partial=false",
+                "stage=worker_panic kind=none os=none partial=unknown",
+            ]
+        );
     }
 
     fn hex_hash(id: &str) -> blake3::Hash {
