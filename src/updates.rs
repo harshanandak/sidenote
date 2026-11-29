@@ -12,6 +12,7 @@ pub use implementation::*;
 #[cfg_attr(windows, derive(serde::Serialize, serde::Deserialize))]
 pub enum ActivityKind {
     Ask,
+    NotesCatchUp,
     NotesEnqueue,
     NotesWorker,
     RoutingEnqueue,

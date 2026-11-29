@@ -205,21 +205,21 @@
 
   "src/core/memory.rs": "910bd5ad44d4c80c3ed8cd45e3d78ea141d4d599a3ec78e53c4d15e7b114b23e",
 
-  "src/core/memory/revision.rs": "9aa4debaeb9bea9a805e8df05a808c12716a22e29ce280c3b75493f2eedc9970",
+  "src/core/memory/revision.rs": "67b2ea3fd03b8bbce081ab72dacd8ac1d0cd5780de7f8d6073eca5dc5fd548c2",
 
   "src/core/memory_migration.rs": "4440677e7ebbc84d6ee21343e72f5b1ffd0cc6aeceda692f2e3f4b2e5153e3f5",
 
   "src/core/model_catalog.rs": "871f26ea5f51c7bfa844ceaa6f3db0a9316e162a2fbd6a6f0c276ba0512a3d09",
 
-  "src/core/notes/draft.rs": "ede6ffca10c08d9f5f4f13dffb8559464c9703a93076cf8027df4d74f00b13bd",
+  "src/core/notes/draft.rs": "37dae7f773b0f47a10633b4a8ae6fe1bc3d9b16632b4093d6c1c6a539eabfb49",
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "0bb2d8d8e6c10fb6d67c31a74ac291748b569cc48ada062bb2b6c044ac4272ee",
+  "src/core/notes/queue.rs": "9ffaadf18ab816a7ce7da3fd0fb86a61cad47b0fd34dd0d500c22bc9b709e7ad",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 
-  "src/core/notes/tests.rs": "0f9f6d73dba9ebe143e110259a79e9bcf73720021aae5cb5b2917b45973461bb",
+  "src/core/notes/tests.rs": "a183915fc6e6fde8f0680d220572a79ecb5b7ff9693eab7eac2e3e2496ea5e10",
 
   "src/core/notes/tests/corruption.rs": "22bd6f4b4809efa5810b067bccd89e089ffb3adc5e8806c7d7b768b8aa6c5147",
 
@@ -235,9 +235,9 @@
 
   "src/core/notes/tests/routing.rs": "8ee58c54c9332acd8755f8fb69bc170fdfe1f52764aafd115ae77bcac3e1b8c6",
 
-  "src/core/notes/tests/translated/claude.rs": "ca0e4f01a306316d6cb67cd5fa35760aa9bfa94e4f6a60d924fadbba7002fbba",
+  "src/core/notes/tests/translated/claude.rs": "a1c5a35dcf335869d6189c78a0e2455798264d4da55c84cead414d31e1e7aa76",
 
-  "src/core/notes/tests/translation.rs": "614ddd15f631c14524b57a9a66ac0b380029808351124a8d745989c4d2c1897e",
+  "src/core/notes/tests/translation.rs": "4567ecd6a150e037bb0a2e63c87cfee261bd03d14fb360b479caa99ae90cb100",
 
   "src/core/notes/tests/translation/authorization.rs": "361bc5395b09e7dc1e1369ee5f6d122781a4dafa24e13366bcd3146a45e7ff1d",
 
@@ -285,7 +285,7 @@
 
   "src/core/relay_preview/test_driver.rs": "f70afd16b9ecb02d5fe06c15d858a1d20cb7ff4ba24c9db853600b8a6b669475",
 
-  "src/core/runner_process.rs": "e0074d1ff88bd86f46dcb160755374522f540c4d29b82e79986d398a04b5ad56",
+  "src/core/runner_process.rs": "b254de4245051636443e5b54bac9226c8adec2c05ffac278c4d3d9b7e812827f",
 
   "src/core/runners.rs": "86e63974051cbfcbd525bd7dcc1f415487737c558e4e57f8fc14649a17083fe9",
 
@@ -333,7 +333,7 @@
 
   "src/hex_probe.rs": "4948f589e9abdef0399b16a8f6047ab0b43d8a401318fc8b3d19d8f3451e03c0",
 
-  "src/listener.rs": "6bf1ae9a64783b2054dcb94392a2820f989c6993b666f520fa6b9ce90da47df6",
+  "src/listener.rs": "fab3145209f2df36714bc6e3c89c7d8a66d927f2e3da449b273e60bcd70e798e",
 
   "src/listener/completion.rs": "ed9ba2b329051ded8dc962dc150c7643fbf3f75723ee6faa6eebf95a1bf1e3a2",
 
@@ -481,7 +481,7 @@
 
   "src/updates_windows.rs": "769d9e7860c40e483f37e365bd35a6eeac585306a5538518ae4c4521fe7820f4",
 
-  "src/updates_windows/activity.rs": "28661ebad558defba51db271790c9d2e21a2a1586595807df7e76ade83a8a863",
+  "src/updates_windows/activity.rs": "d36657fc4f305a727a4400710d9a7000471f1dc889de1d9bd0905655e3baaa75",
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
 

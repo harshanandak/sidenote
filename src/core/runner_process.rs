@@ -427,6 +427,7 @@ pub(super) fn run_runner_with_timeout(
         timeout,
         read_only_background,
         progress,
+        None,
     )
     .map_err(|e| e.message)
 }
@@ -438,6 +439,7 @@ pub(super) fn run_classified(
     timeout: Duration,
     read_only_background: bool,
     progress: impl Fn(AskProgress),
+    activity: Option<&crate::updates::ActivityGuard>,
 ) -> Result<String, RunnerFailure> {
     let deadline = match invocation {
         Invocation::ClaudeTranslation(.., end) => Some(end),
@@ -667,6 +669,9 @@ pub(super) fn run_classified(
     let mut status = None;
     let mut too_large = false;
     let mut tool_rejected = false;
+    if let Some(activity) = activity {
+        activity.stage("runner wait");
+    }
     let result = loop {
         let stop = if tool_rejected {
             Some("Translation helper used a tool.")
@@ -745,6 +750,9 @@ pub(super) fn run_classified(
             std::thread::sleep(wait.min(Duration::from_millis(5)));
         }
     };
+    if let Some(activity) = activity {
+        activity.stage("cleanup");
+    }
     if claude {
         child.stop_in_background();
         result?;

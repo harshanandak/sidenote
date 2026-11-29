@@ -119,8 +119,18 @@ pub(super) trait Run {
         timeout: Duration,
     ) -> Result<String, Failure>;
 }
-pub(super) struct Cli {
+pub(super) struct Cli<'a> {
     pub root: Option<PathBuf>,
+    pub activity: Option<&'a crate::updates::ActivityGuard>,
+}
+
+impl Cli<'static> {
+    pub fn new(root: Option<PathBuf>) -> Self {
+        Self {
+            root,
+            activity: None,
+        }
+    }
 }
 pub(super) fn authorized(root: &std::path::Path, helper: Helper) -> Result<bool, Failure> {
     if !helper.offered() {
@@ -160,7 +170,7 @@ impl Drop for Scratch {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
-impl Run for Cli {
+impl Run for Cli<'_> {
     fn translate(
         &mut self,
         snapshot: &super::translation::Snapshot,
@@ -200,6 +210,7 @@ impl Run for Cli {
                     .ok_or("translation_timed_out")?,
                 false,
                 |_| {},
+                self.activity,
             )
             .map_err(|e| match e.category {
                 "HELPER_TOOL_USE" => "helper_tool_use",
@@ -271,6 +282,7 @@ impl Run for Cli {
             timeout,
             false,
             |_| {},
+            self.activity,
         )
         .map_err(|error| {
             if error.category == "HELPER_TIMEOUT" {
@@ -295,7 +307,7 @@ mod tests {
     #[test]
     fn linux_helper_stops_with_typed_unavailable_before_lookup_or_launch() {
         assert_eq!(
-            Cli { root: None }.run(Helper::Codex, "", "synthetic".into(), Duration::ZERO),
+            Cli::new(None).run(Helper::Codex, "", "synthetic".into(), Duration::ZERO),
             Err(Failure::LinuxUnavailable)
         );
     }

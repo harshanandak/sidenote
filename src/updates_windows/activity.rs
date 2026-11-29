@@ -13,10 +13,22 @@ use std::{
 const RECORDS: &str = "update-activity.d";
 const LOCK: &str = "update-activity.lock";
 const WAITING: &str = "Wait for Ask, routing and notes jobs to finish before installing.";
+const STAGES: [&str; 8] = [
+    "settings read",
+    "meeting scan",
+    "enqueue",
+    "readiness scan",
+    "worker launch",
+    "recovery",
+    "runner wait",
+    "cleanup",
+];
+
 impl ActivityKind {
     fn label(self) -> &'static str {
         match self {
             Self::Ask => "Ask",
+            Self::NotesCatchUp => "Notes catch-up",
             Self::NotesEnqueue => "Notes enqueue",
             Self::NotesWorker => "Notes worker",
             Self::RoutingEnqueue => "Routing enqueue",
@@ -73,14 +85,28 @@ struct Registration(PathBuf, Record);
 pub struct ActivityGuard {
     // Fields drop in declaration order, so the file closes before its record is retired.
     _file: File,
-    _record: Option<Registration>,
+    record: Option<Registration>,
 }
 
 impl ActivityGuard {
     pub(super) fn new(file: File, root: &Path, kind: ActivityKind) -> Self {
         Self {
             _file: file,
-            _record: register(root, kind).inspect_err(|_| report_failure()).ok(),
+            record: register(root, kind).inspect_err(|_| report_failure()).ok(),
+        }
+    }
+
+    pub(crate) fn notes_catch_up(&mut self) {
+        if let Some(Registration(_, record)) = &mut self.record {
+            record.kind = ActivityKind::NotesCatchUp;
+        }
+    }
+
+    pub(crate) fn stage(&self, stage: &str) {
+        if let Some(Registration(path, initial)) = &self.record {
+            let mut record = initial.clone();
+            record.stage = stage.into();
+            let _ = write(path, &record).inspect_err(|_| report_failure());
         }
     }
 }
@@ -160,7 +186,11 @@ fn refusal(root: &Path) -> String {
             .iter()
             .find(|(_, role)| record.role == *role)
             .map_or("Sidenote", |(_, role)| *role);
-        shown.push(format!("{} in {role} ({age})", record.kind.label()));
+        let stage = match record.stage.as_str() {
+            stage if STAGES.contains(&stage) => format!("{stage}, "),
+            _ => String::new(),
+        };
+        shown.push(format!("{} in {role} ({stage}{age})", record.kind.label()));
     }
     if live.len() > 3 {
         shown.push(format!("and {} more", live.len() - 3));
@@ -183,6 +213,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn install_reports_the_current_stage_of_each_holder() {
+        let root = tempfile::tempdir().unwrap();
+        let mut scan = activity_at(root.path(), ActivityKind::ListenerPipeline).unwrap();
+        scan.notes_catch_up();
+        scan.stage("meeting scan");
+        let worker = activity_at(root.path(), ActivityKind::NotesWorker).unwrap();
+        worker.stage("runner wait");
+        let first = admit(root.path()).unwrap_err();
+        assert!(
+            first.contains("Notes catch-up in Sidenote (meeting scan,"),
+            "{first}"
+        );
+        assert!(
+            first.contains("Notes worker in Sidenote (runner wait,"),
+            "{first}"
+        );
+
+        worker.stage("cleanup");
+        let second = admit(root.path()).unwrap_err();
+        assert!(
+            second.contains("Notes worker in Sidenote (cleanup,"),
+            "{second}"
+        );
+        assert!(!second.contains("runner wait"), "{second}");
+    }
+
+    #[test]
     fn install_reports_live_holders_and_falls_back_when_records_are_unavailable() {
         let root = tempfile::tempdir().unwrap();
         let root = root.path();
@@ -192,7 +249,7 @@ mod tests {
         assert!(error.contains("Listener pipeline in Sidenote"), "{error}");
         assert!(error.contains("Notes worker in Sidenote"), "{error}");
 
-        let mut stale = worker._record.as_ref().unwrap().1.clone();
+        let mut stale = worker.record.as_ref().unwrap().1.clone();
         stale.process_start -= 1;
         drop((scan, worker));
         let directory = root.join(RECORDS);
