@@ -86,6 +86,7 @@ impl Startup {
 struct Control {
     startup: Startup,
     stop: AtomicBool,
+    fresh_until: Mutex<Option<Instant>>,
     handles: Mutex<Handles>,
     icon_class: String,
     card_class: String,
@@ -96,9 +97,38 @@ impl Control {
         Self {
             startup: Startup::new(),
             stop: AtomicBool::new(false),
+            fresh_until: Mutex::default(),
             handles: Mutex::new(Handles::default()),
             icon_class: format!("SidenoteListenerMeetingIcon-{id}"),
             card_class: format!("SidenoteListenerMeetingCard-{id}"),
+        }
+    }
+    fn fresh(&self) -> bool {
+        let until = self.fresh_until.lock().unwrap();
+        !self.stop.load(Ordering::Acquire) && until.is_none_or(|at| Instant::now() < at)
+    }
+    fn confirm(&self, until: Option<Instant>) -> bool {
+        let mut previous = self.fresh_until.lock().unwrap();
+        let now = Instant::now();
+        if self.stop.load(Ordering::Acquire)
+            || previous.is_some_and(|at| now >= at)
+            || until.is_some_and(|at| now >= at)
+        {
+            return false;
+        }
+        *previous = until;
+        true
+    }
+    fn watch_freshness(&self) {
+        while !self.stop.load(Ordering::Acquire) {
+            let until = self.fresh_until.lock().unwrap();
+            let wait = until.unwrap().saturating_duration_since(Instant::now());
+            drop(until);
+            if wait.is_zero() {
+                self.retire();
+                break;
+            }
+            std::thread::sleep(wait);
         }
     }
     fn owns(&self, hwnd: HWND) -> bool {
@@ -241,7 +271,7 @@ pub(super) struct Host {
     worker: Option<JoinHandle<()>>,
 }
 impl Host {
-    pub(super) fn new(replay: bool, root: &Path) -> io::Result<Self> {
+    pub(super) fn new(replay: bool, root: &Path, until: Option<Instant>) -> io::Result<Self> {
         if disabled() {
             return Err(io::Error::other("Icon disabled"));
         }
@@ -252,6 +282,9 @@ impl Host {
         let (send, receive) = mpsc::sync_channel(1);
         let (ready, started) = mpsc::sync_channel(1);
         let control = Arc::new(Control::new());
+        if !control.confirm(until) {
+            return Err(io::Error::other("Recording confirmation expired"));
+        }
         let worker_control = control.clone();
         let root = root.to_owned();
         let worker = std::thread::Builder::new()
@@ -292,13 +325,23 @@ impl Host {
             control,
             worker: Some(worker),
         };
+        if until.is_some() {
+            let control = host.control.clone();
+            std::thread::Builder::new()
+                .name("meeting-icon-freshness".into())
+                .spawn(move || control.watch_freshness())?;
+        }
         host.control.startup.wait(&started)?;
         Ok(host)
     }
 
+    pub(super) fn confirm(&self, until: Option<Instant>) -> bool {
+        self.control.confirm(until)
+    }
+
     pub(super) fn update(&self, frame: Frame) -> bool {
         reap();
-        !self.control.stop.load(Ordering::Acquire)
+        self.control.fresh()
             && self.send.as_ref().is_some_and(|s| {
                 !matches!(s.try_send(frame), Err(mpsc::TrySendError::Disconnected(_)))
             })
@@ -335,6 +378,19 @@ impl Drop for Host {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+
+    #[test]
+    fn watchdog_retires_without_a_poll_or_window_pump() {
+        let control = Arc::new(Control::new());
+        let watchdog_control = control.clone();
+        *control.fresh_until.lock().unwrap() = Some(Instant::now() + Duration::from_millis(50));
+        let watchdog = std::thread::spawn(move || watchdog_control.watch_freshness());
+        assert!(thread_exited(&watchdog, 2000));
+        watchdog.join().unwrap();
+        assert!(control.stop.load(Ordering::Acquire));
+        assert!(!control.confirm(Some(Instant::now() + Duration::from_secs(4))));
+    }
+
     #[test]
     fn recorder_ready_stalled_start_names_the_stage_and_closed_channel_is_distinct() {
         let startup = Startup::new();

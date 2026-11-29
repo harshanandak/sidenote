@@ -347,11 +347,11 @@
 
   "src/mcp/network.rs": "52582f512b6621939d0c63dc451a1ec41eeba4561c9e7ba5239450c8d7f04a29",
 
-  "src/meeting_icon.rs": "c4fecdd3b41f9ba4d895c222f9e6349b4f36da22ba42b87548f60b1e9d2a58cb",
+  "src/meeting_icon.rs": "bf1a05afaf862718cfd034f2db352313c2e6816cc3d16099210aafa947a9154d",
 
-  "src/meeting_icon/native.rs": "b8057a243e1bd7d1679b65ca9962756722de4601a897ae83a9a25a30b58ff73c",
+  "src/meeting_icon/native.rs": "ec943891ed90b8c1585c95513abb4b1c6885627ffc5748a470c9ba4f75e2fbfa",
 
-  "src/meeting_icon/native/window.rs": "cc017addf051be5c9e95dda8096ea1587b2d76dfb89f8649b0b840400410b391",
+  "src/meeting_icon/native/window.rs": "e471d83d86f2c76679c23548657aca06f7c416f077da41ba7b8f8b389848e936",
 
   "src/operations.rs": "0dfc204d0fb7235730bf0e70e8e7f1f4df945e520de7fe05e0954576e31d44f9",
 
