@@ -36,8 +36,9 @@ impl Backend for UserRegistry {
             None if replacement.is_none() => return Ok(()),
             None => Key::create()?,
         };
-        // Comparing on the same key is best effort. Win32 queries and writes are
-        // separate calls, so another writer can change the value between them.
+        // The comparison is best effort against other registry writers. Win32
+        // queries and writes are separate calls, so the set or delete below can
+        // overwrite or remove an edit made after the query.
         if !replacement_needed(key.read()?.as_ref(), expected, replacement)? {
             return Ok(());
         }
