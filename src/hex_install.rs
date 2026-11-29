@@ -341,6 +341,28 @@ mod tests {
 
     const ABC_HASH: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
+    #[test]
+    fn windows_backend_selects_the_pinned_installer_for_the_process_target() {
+        let selected = WindowsBackend::new().pinned();
+        let expected_url = match std::env::consts::ARCH {
+            "x86_64" => {
+                "https://anoma.ly/release/hex/files/\
+                49333fbffe5fb2351c7a9836e6ca8db98d0f1deba4371a1b15229dc43c631c28/HexSetup.exe"
+            }
+            "aarch64" => {
+                "https://anoma.ly/release/hex/files/\
+                bac26c013d08857176f261721518cf4c39173605985f2d8e8eddabe5889dbfd1/HexSetup.exe"
+            }
+            _ => {
+                assert!(selected.is_err());
+                return;
+            }
+        };
+        let selected = selected.unwrap();
+        assert_eq!(selected.version, "0.0.0-dev-1770");
+        assert_eq!(selected.asset.installer_url, expected_url);
+    }
+
     fn installed() -> Installation {
         Installation::Installed {
             version: "3.4.0".into(),
@@ -413,6 +435,7 @@ mod tests {
         calls: Vec<&'static str>,
         detects: Cell<u32>,
         installed: bool,
+        post_hash_detection: Option<Installation>,
         path: Option<PathBuf>,
         root: tempfile::TempDir,
     }
@@ -423,6 +446,7 @@ mod tests {
                 calls: vec![],
                 detects: Cell::new(0),
                 installed: false,
+                post_hash_detection: None,
                 path: None,
                 root: tempfile::tempdir().unwrap(),
             }
@@ -432,6 +456,12 @@ mod tests {
         fn detect(&self) -> Installation {
             let count = self.detects.get();
             self.detects.set(count + 1);
+            // The first three samples are at entry, before launch, and before hashing.
+            if count >= 3
+                && let Some(installation) = &self.post_hash_detection
+            {
+                return installation.clone();
+            }
             if self.installed && self.fail != "redetect" {
                 return Installation::Installed {
                     version: if self.fail == "version" {
@@ -506,12 +536,49 @@ mod tests {
             if self.fail == "install" {
                 return Err("mock installer cancellation");
             }
-            for (name, failure) in [("hex.exe", "exe"), ("hex.com", "console")] {
-                let bytes = if self.fail == failure { b"abd" } else { b"abc" };
+            for (name, failure, pinned_bytes) in
+                [("hex.exe", "exe", b"def"), ("hex.com", "console", b"ghi")]
+            {
+                let bytes = if self.fail == failure {
+                    b"abd"
+                } else {
+                    pinned_bytes
+                };
                 fs::write(self.root.path().join(name), bytes).unwrap();
             }
             self.installed = true;
             Ok(())
+        }
+    }
+
+    #[test]
+    fn refuses_completion_when_the_installation_changes_during_hashing() {
+        let mut mock = Mock::new("");
+        for changed in [
+            Installation::Installed {
+                version: "0.0.0-dev-1771".into(),
+                exe: mock.root.path().join("hex.exe"),
+            },
+            Installation::Installed {
+                version: "0.0.0-dev-1770".into(),
+                exe: mock.root.path().join("other/hex.exe"),
+            },
+            Installation::Missing,
+            Installation::Incomplete,
+        ] {
+            mock.installed = false;
+            mock.detects.set(0);
+            mock.post_hash_detection = Some(changed.clone());
+            let mut states = vec![];
+            let result = run(&mut mock, &mut |state| states.push(state));
+            assert!(result.is_err(), "{changed:?}");
+            assert_eq!(
+                states.last(),
+                Some(&State::Failed(
+                    "Hex changed while Sidenote was verifying it. Check again."
+                )),
+                "{changed:?}"
+            );
         }
     }
 
