@@ -57,14 +57,13 @@ pub enum Tab {
     Notes,
 }
 
-/// Reading grid dimensions. The desktop section marks sit in the page's leading gutter.
+/// Shared width for the Ask stack and the live page.
 pub const COLUMN: f32 = 620.0;
-pub const STRIP: f32 = 44.0;
-pub const GAP: f32 = 36.0;
-pub const TASKS: f32 = 290.0;
-const GRID: f32 = COLUMN + GAP + TASKS;
-const GRID_W: f32 = GRID + WIDE_SIDE;
-const WIDE_SIDE: f32 = 32.0;
+const READING_COLUMN: f32 = 640.0;
+const STRIP: f32 = 44.0;
+const GAP: f32 = 48.0;
+const TASKS: f32 = 304.0;
+const GRID: f32 = READING_COLUMN + GAP + TASKS;
 /// Page gutter below the wide grid.
 pub const SIDE: f32 = 24.0;
 /// The widest the other reading pages get; lines stay near 80 characters.
@@ -82,29 +81,26 @@ fn page_w(s: &State) -> f32 {
 
 /// Below the desktop grid and its gutters, tasks sit under the notes.
 pub fn wide(s: &State) -> bool {
-    page_w(s) >= GRID + 2.0 * WIDE_SIDE
+    page_w(s) >= GRID + 2.0 * STRIP
 }
 
-/// Room for the 44 strip and the notes column with the page gutter either side. The wide grid and
-/// this narrower one both put the notes in a column exactly `COLUMN` wide, 44 in from the grid's
-/// edge, with the header on the same edge. Below that width the notes fill the page.
+/// Show desktop section marks when a 44 px gutter fits on both sides of the reading column.
 pub fn strip(s: &State) -> bool {
-    page_w(s) >= STRIP + COLUMN + 2.0 * SIDE
+    page_w(s) >= READING_COLUMN + 2.0 * STRIP
 }
 
 pub fn phone(s: &State) -> bool {
     page_w(s) < PHONE
 }
 
-/// The page gutter beside the notes: none where the column is fixed (the grid's own strip is the
-/// margin), 16 on a phone and 24 between.
+/// Inner padding for the fluid column. The fixed grid gets its margins from centering.
 pub fn gutter(s: &State) -> f32 {
     if strip(s) {
         0.0
     } else if phone(s) {
         PHONE_SIDE
     } else {
-        SIDE
+        SIDE.max((page_w(s) - READING_COLUMN) / 2.0)
     }
 }
 
