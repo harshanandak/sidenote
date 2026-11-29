@@ -301,7 +301,7 @@ pub struct Live {
     stopped: Option<Instant>,
     /// When the meeting began, for the heading. `exact` is false until Hex gives the real start.
     wall_start: DateTime<Local>,
-    exact: bool,
+    pub(crate) exact: bool,
     /// The quick title, once its file exists. The title thread fills it in after Stop.
     quick_title: Arc<Mutex<Option<String>>>,
     /// Ends the scanning threads when the page lets go of this meeting.
