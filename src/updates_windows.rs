@@ -20,6 +20,10 @@ use velopack::{
     sources::{FileSource, UpdateSource},
 };
 
+#[path = "updates_windows/activity.rs"]
+mod activity;
+use super::ActivityKind;
+pub use activity::ActivityGuard;
 #[path = "updates_windows/auto_apply.rs"]
 mod auto_apply;
 #[path = "updates_windows/install_record.rs"]
@@ -674,8 +678,14 @@ fn exclusive_at(path: &Path) -> io::Result<File> {
         .share_mode(0)
         .open(path)
 }
+pub fn init_activity() {
+    if installed() {
+        activity::WRITER.get_or_init(|| activity::Writer::start(&directory()));
+    }
+}
+
 /// Shared readers represent work. Apply needs an exclusive writer of the same file.
-pub fn activity() -> io::Result<Option<File>> {
+pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
     if !installed() {
         return Ok(None);
     }
@@ -685,8 +695,21 @@ pub fn activity() -> io::Result<Option<File>> {
             "An update is being installed",
         ));
     }
-    fs::create_dir_all(local(""))?;
-    let path = local("update-activity.lock");
+    activity_at(
+        &directory(),
+        kind,
+        activity::WRITER.get().and_then(Option::as_ref),
+    )
+    .map(Some)
+}
+
+fn activity_at(
+    root: &Path,
+    kind: ActivityKind,
+    writer: Option<&activity::Writer>,
+) -> io::Result<ActivityGuard> {
+    fs::create_dir_all(root)?;
+    let path = root.join("update-activity.lock");
     if !path.exists() {
         let _ = OpenOptions::new()
             .create(true)
@@ -698,7 +721,7 @@ pub fn activity() -> io::Result<Option<File>> {
         .read(true)
         .share_mode(1)
         .open(path)
-        .map(Some)
+        .map(|file| ActivityGuard::new(file, writer, kind))
 }
 fn recording_idle() -> Result<(), String> {
     recording_idle_with(HexEngine::new().status(), crate::platform::hex_running)

@@ -55,13 +55,13 @@
 
   "src/core/areas.rs": "ab1f0561d47fcd61314452fec93531912e03fb52d303a4c7ea0c75e2e27df970",
 
-  "src/core/ask.rs": "eb4dd01d5a97b6ff05fcede5375cd6682970757d07abe7b124f8d20ef050f645",
+  "src/core/ask.rs": "59a52ad7a8bbe929cec4bbecf168895cfda94d0f7c9fdf3f7c9799db17268c90",
 
   "src/core/ask_all.rs": "a7d8a969cc7a512e1c890ff4ccc68bf8f4090475fdcc92c161e9cc9373388c24",
 
   "src/core/ask_options.rs": "051b3db78aa4ca350987141abd2e20c782f1104dab1c391f063b93d3df4f2786",
 
-  "src/core/ask_session.rs": "248767a94209d8b285433d55d06fca2e743025acf8a90e6f11b589a478343a9d",
+  "src/core/ask_session.rs": "2bb913830f6427603d7fda7623406557cd23652f7b668dc7123e66e408377a2d",
 
   "src/core/asr/onnx.rs": "98304598e7213b686aab1ec30cac0fa23256f13a7a3e2f425caf0eaa98b15f25",
 
@@ -79,7 +79,7 @@
 
   "src/core/config.rs": "191fd1d53390f2a719c9b0a8b96cf0add36fdf13600b93f1b56616eb7bf5b4a2",
 
-  "src/core/daily_check.rs": "f7722606dab126e43d935b0fda85f560e31880f2117bfb77ecce792144172879",
+  "src/core/daily_check.rs": "54f57cd2e41943eaa9b5dfc62eff4e6da65380b008da579f103aa40df50041d2",
 
   "src/core/device.rs": "1b5427307e25c2de17c71a124179d896bc7dd841af00c2a58a0db8282c33ca01",
 
@@ -91,9 +91,9 @@
 
   "src/core/growing_wav.rs": "64dbfe86d85f51b60b7ec8718377da5495f495ed9fa603ce9c40aa02932dc7a2",
 
-  "src/core/hex_pin.rs": "b1bbbc152478c1e25bfa3dc9cf8de789ba28ea41ebe78395a0da80f24b6fe283",
+  "src/core/hex_pin.rs": "e43721627a05cc1a91ee50986b47316471ec216fb0fe584515d83a8cf392c214",
 
-  "src/core/hex_pin/tests.rs": "6e50ccc2576b3f66be83971d753e64fec4167655f1e6bb547c703a6bc9370ba7",
+  "src/core/hex_pin/tests.rs": "cdb3de4401b1803380ee22b11b5a024798922d0eff3449330cbab34fc4a9e1a2",
 
   "src/core/lid/anuvani.rs": "6cf8e5473868131101b169ae4e08c730343a09418c08fc08b40fb28aa73a2ef1",
 
@@ -161,7 +161,7 @@
 
   "src/core/meeting_router/inputs.rs": "55786ba90896a6d2007a765f2572df4ab87d48ce0e63546573c33065b44251f8",
 
-  "src/core/meeting_router/jobs.rs": "cd6c4bb66708ac06863ade432e178d3e9ac83791b28974501d9cb4168269d6af",
+  "src/core/meeting_router/jobs.rs": "62a05193f69518ab273d9addbedecdc4a42c81404259e377b42ef7fa7a2dd738",
 
   "src/core/meeting_router/jobs/handoff.rs": "7a82e947294aeba570433d9425bf892da2f6bc98324e02eff0cd06aa31bfd798",
 
@@ -219,7 +219,7 @@
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "92bc665e6cba6c3477f2601ce14a7a99606192dd4c9b30908da31e7729585349",
+  "src/core/notes/queue.rs": "0bb2d8d8e6c10fb6d67c31a74ac291748b569cc48ada062bb2b6c044ac4272ee",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 
@@ -289,7 +289,7 @@
 
   "src/core/relay_preview/test_driver.rs": "f70afd16b9ecb02d5fe06c15d858a1d20cb7ff4ba24c9db853600b8a6b669475",
 
-  "src/core/runner_process.rs": "49c5487cec279218781fcaaab0f1bf19f94437a8e532f5b4bd7d8e94f95814ec",
+  "src/core/runner_process.rs": "e0074d1ff88bd86f46dcb160755374522f540c4d29b82e79986d398a04b5ad56",
 
   "src/core/runners.rs": "86e63974051cbfcbd525bd7dcc1f415487737c558e4e57f8fc14649a17083fe9",
 
@@ -337,7 +337,7 @@
 
   "src/hex_probe.rs": "4948f589e9abdef0399b16a8f6047ab0b43d8a401318fc8b3d19d8f3451e03c0",
 
-  "src/listener.rs": "48d2857e417cf7ba26b8ca0bcff74724debe552ab05c716b4c284cfb702c4154",
+  "src/listener.rs": "6bf1ae9a64783b2054dcb94392a2820f989c6993b666f520fa6b9ce90da47df6",
 
   "src/listener/completion.rs": "ed9ba2b329051ded8dc962dc150c7643fbf3f75723ee6faa6eebf95a1bf1e3a2",
 
@@ -373,7 +373,7 @@
 
   "src/platform/windows/job_process.rs": "b0f03992270107af88f15010bad4779d55149d8605dc2ed4c6f06efaf5bc945f",
 
-  "src/platform/windows/update_processes.rs": "ac42318be2e490eecdc55b20f11243dbc1391d85ff8bc13c0eec65cf5c7d6fed",
+  "src/platform/windows/update_processes.rs": "fdafd6c026ca11cb2c1604e30d0ae92966d738c783687c5db0e4a6f170b1358f",
 
   "src/response_time.rs": "508cc3d4ae57ac8277982199a998f222b8c1ffc2bccd11b55920ce3152c43540",
 
@@ -417,7 +417,7 @@
 
   "src/ui/ask_settings.rs": "1311d9f29750268ddc3234ff27bbab30bd70440b77d76cd6762687cbef082df2",
 
-  "src/ui/ask_switch_tests.rs": "ae6391e0fb430c48787238d3289375e968e5d03b32cbefadb18f4271de31b896",
+  "src/ui/ask_switch_tests.rs": "9d41cabf7e208871a9d1f01d8fdfb98b3fa4576fce23799b310c35b447c09bed",
 
   "src/ui/benchmark.rs": "3eea004745d87db3e40f407a7d320827a47772f1185355a0c6397be3df15e9ff",
 
@@ -483,7 +483,9 @@
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "15d95eb5456c5d463de4a1e0e394a18c1daac91a1c01c7517f948a01a3ec1b68",
+  "src/updates_windows.rs": "c1e6a497862d73e645476069b31a1f31a30424a562645e642d81424de3f9dddc",
+
+  "src/updates_windows/activity.rs": "1b1d66a9a63567a70d23aee38d95aa284b8dbd695ba2823fbb9623c2f087dec0",
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
 

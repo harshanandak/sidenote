@@ -1,9 +1,11 @@
 use super::*;
 use serde_json::json;
 use std::fs;
+use store_io::WriteStage;
 
 thread_local! {
     static FAIL_SAVE: Cell<usize> = const { Cell::new(0) };
+    static FAIL_WRITE_AT: Cell<Option<WriteStage>> = const { Cell::new(None) };
 }
 
 pub(super) fn before_save() -> io::Result<()> {
@@ -19,6 +21,21 @@ pub(crate) fn fail_save<T>(nth: usize, run: impl FnOnce() -> T) -> T {
     FAIL_SAVE.set(nth);
     let result = run();
     assert_eq!(FAIL_SAVE.get(), 0, "fixture did not hit the save");
+    result
+}
+
+pub(super) fn check_write_stage(stage: WriteStage) -> io::Result<()> {
+    if FAIL_WRITE_AT.get() == Some(stage) {
+        FAIL_WRITE_AT.set(None);
+        return Err(io::Error::other("fixture journal write failed"));
+    }
+    Ok(())
+}
+
+fn fail_write_at<T>(stage: WriteStage, run: impl FnOnce() -> T) -> T {
+    FAIL_WRITE_AT.set(Some(stage));
+    let result = run();
+    assert_eq!(FAIL_WRITE_AT.take(), None, "fixture did not hit {stage:?}");
     result
 }
 
@@ -236,6 +253,63 @@ fn pending_save_precedes_replace() {
     assert!(saved.ownership.is_none() && saved.phase == Phase::Unmanaged);
     assert!(registry.value == dword(1));
     assert_eq!(registry.writes, 0);
+}
+
+#[test]
+fn published_intent_is_uncertain_on_reopen() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = Fake {
+        value: binary(),
+        ..Fake::default()
+    };
+    let result = fail_write_at(WriteStage::Published, || {
+        apply_in(root.path(), &mut registry)
+    });
+    assert!(matches!(result, Err(UNCERTAIN)));
+
+    let saved = load_in(root.path()).unwrap();
+    assert_eq!(saved.phase, UNCERTAIN);
+    let operation = saved.operation.unwrap();
+    assert!(operation.direction == Direction::Apply && operation.outcome == Outcome::Intent);
+    assert!(saved.ownership.unwrap().previous() == binary().as_ref());
+    assert!(matches!(
+        apply_in(root.path(), &mut registry),
+        Err(UNCERTAIN)
+    ));
+    assert!(matches!(
+        unmanage_in(root.path(), &mut registry),
+        Err(UNCERTAIN)
+    ));
+    assert_eq!(registry.attempts, 0);
+    assert!(registry.value == binary());
+}
+
+#[test]
+fn session_refuses_new_saves_after_write_failure() {
+    for stage in [
+        WriteStage::Published,
+        WriteStage::Flush,
+        WriteStage::Replace,
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let session = Session::open(root.path()).unwrap();
+        session.save(|journal| journal.generation = 1).unwrap();
+        let failure =
+            fail_write_at(stage, || session.save(|journal| journal.generation = 2)).unwrap_err();
+        assert_eq!(failure.to_string(), "fixture journal write failed");
+        assert_eq!(session.journal.borrow().generation, 1);
+
+        let error = session
+            .save(|_| panic!("save changed the journal after {stage:?} failed"))
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Hex policy journal write failed earlier in this session"
+        );
+        drop(session);
+        let disk_generation = if stage == WriteStage::Published { 2 } else { 1 };
+        assert_eq!(load_in(root.path()).unwrap().generation, disk_generation);
+    }
 }
 
 #[test]
