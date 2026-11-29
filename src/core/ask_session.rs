@@ -289,7 +289,7 @@ pub fn run(
         });
         return stand_in(runner, &prompt, &progress);
     }
-    let _activity = crate::updates::activity()
+    let _activity = crate::updates::activity(crate::updates::ActivityKind::Ask)
         .map_err(|_| "An update is being installed. Try again after restart.")?;
     if !runner.stdin || !matches!(runners::kind(runner)?, "claude" | "codex") {
         return super::run_runner(runner, prompt, &super::state_dir(), progress);

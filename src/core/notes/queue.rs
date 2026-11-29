@@ -295,7 +295,7 @@ fn enqueue_request(
     settings: &NotesSettings,
     confirmed_regeneration: bool,
 ) -> io::Result<()> {
-    let _update_activity = crate::updates::activity()?;
+    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::NotesEnqueue)?;
     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
         return Ok(());
     };
@@ -1285,7 +1285,7 @@ pub fn run_pending() -> io::Result<()> {
         }
         Err(e) => return Err(e),
     };
-    let _activity = match crate::updates::activity() {
+    let _activity = match crate::updates::activity(crate::updates::ActivityKind::NotesWorker) {
         Ok(activity) => activity,
         Err(error) if core::meeting_delete::busy(&error) => return Ok(()),
         Err(error) => return Err(error),

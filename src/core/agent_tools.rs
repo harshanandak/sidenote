@@ -313,7 +313,7 @@ pub fn call(name: &str, arguments: Value) -> Result<Value, String> {
     require_tool_enabled(&state_dir(), name)?;
     let _update_activity = if name == "propose_memory" {
         Some(
-            crate::updates::activity()
+            crate::updates::activity(crate::updates::ActivityKind::AgentMemoryProposal)
                 .map_err(|_| "An update is being installed. Try again after restart.")?,
         )
     } else {
