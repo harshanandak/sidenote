@@ -48,7 +48,7 @@ impl<T: Send + 'static> Writer<T> {
         Ok(Self(queue))
     }
 
-    fn record(&self, line: String, wait_for_write: bool) {
+    fn record(&self, line: String, wait_for_write: bool, deadline: Option<Instant>) {
         if line.len() > MAX_RECORD {
             return;
         }
@@ -64,6 +64,9 @@ impl<T: Send + 'static> Writer<T> {
             let wait = ACK_WAIT;
             #[cfg(test)]
             let wait = HANDOFF_TEST_TIMINGS.get().map_or(wait, |&(_, ack)| ack);
+            let wait = deadline.map_or(wait, |end| {
+                wait.min(end.saturating_duration_since(Instant::now()))
+            });
             let _ = receipt.recv_timeout(wait);
         }
     }
@@ -77,8 +80,16 @@ pub(super) fn init(root: PathBuf) {
 }
 
 pub(super) fn record(line: String, wait_for_write: bool) {
+    record_with_deadline(line, wait_for_write, None);
+}
+
+pub(super) fn record_until(line: String, deadline: Instant) {
+    record_with_deadline(line, true, Some(deadline));
+}
+
+fn record_with_deadline(line: String, wait_for_write: bool, deadline: Option<Instant>) {
     if let Some(Some(writer)) = WRITER.get() {
-        writer.record(line, wait_for_write);
+        writer.record(line, wait_for_write, deadline);
     }
 }
 
@@ -181,7 +192,7 @@ mod tests {
         let (returned, caller) = mpsc::channel();
         thread::spawn(move || {
             let start = std::time::Instant::now();
-            writer.record("held\n".into(), true);
+            writer.record("held\n".into(), true, None);
             let _ = returned.send(start.elapsed());
         });
         blocked.recv_timeout(Duration::from_secs(5)).unwrap();
