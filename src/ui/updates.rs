@@ -842,41 +842,44 @@ pub(super) fn listener_wait_notice(s: &State, p: Palette) -> Option<El> {
 pub fn listener_popover(
     s: &State,
     trigger: El,
-    error: Option<&str>,
+    block: Option<(&str, bool)>,
     p: Palette,
     layer: &mut Vec<El>,
     key: &'static str,
 ) -> El {
     use super::widgets;
     let popover = rune_kit::Popover::new(key);
-    let Some(error) = error else {
+    let Some((reason, can_retry)) = block else {
         // Keep the button mounted at the same path as the recovery trigger.
         return popover.build(&super::theme::kit(&p), layer).child(trigger);
     };
-    let trigger = trigger.on_press(move |s: &mut State| {
+    let open = s.updates.listener_open == Some(key);
+    let trigger = super::widgets::menu_trigger(trigger, open, p, move |s| {
         s.updates.listener_open = (s.updates.listener_open != Some(key)).then_some(key);
     });
-    let retry = widgets::retry_action(
-        widgets::notice_action(
-            if s.updates.listener_busy {
-                "Trying again\u{2026}"
-            } else {
-                "Try again"
+    let retry = can_retry.then(|| {
+        widgets::retry_action(
+            widgets::notice_action(
+                if s.updates.listener_busy {
+                    "Trying again\u{2026}"
+                } else {
+                    "Try again"
+                },
+                p,
+            )
+            .key("listener-retry")
+            .help("You can also reopen Sidenote to retry.")
+            .self_start(),
+            s.updates.listener_busy || s.updates.applying,
+            |s: &mut State| {
+                let _ = s.retry_listener();
             },
-            p,
         )
-        .key("listener-retry")
-        .help("You can also reopen Sidenote to retry.")
-        .self_start(),
-        s.updates.listener_busy || s.updates.applying,
-        |s: &mut State| {
-            let _ = s.retry_listener();
-        },
-    );
+    });
     popover
         .trigger(trigger)
         .label("Recording is unavailable")
-        .open(s.updates.listener_open == Some(key))
+        .open(open)
         .placement(rune_kit::Placement::BottomEnd)
         .on_close(|s: &mut State| s.updates.listener_open = None)
         .child(
@@ -884,8 +887,8 @@ pub fn listener_popover(
                 .w(270.0)
                 .gap(8.0)
                 .child(roles::NAME.wrap("Recording is unavailable", p.ink))
-                .child(roles::SMALL.wrap(error, p.soft))
-                .child(retry),
+                .child(roles::SMALL.wrap(reason, p.soft))
+                .children(retry),
         )
         .build(&super::theme::kit(&p), layer)
 }

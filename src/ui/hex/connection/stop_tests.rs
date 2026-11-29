@@ -1909,14 +1909,21 @@ fn new_meeting_refuses_on_linux_without_rechecking_or_replacing_pending_notes() 
     let elements = runtime.elements();
     let control = elements
         .iter()
-        .find(|el| el.key.as_deref() == Some("new-meeting"))
+        .find(|el| el.key.as_deref() == Some(crate::ui::nav::TITLEBAR_NEW_MEETING))
         .unwrap();
     assert_eq!(control.help.as_deref(), Some(refusal));
-    assert!(!control.focusable);
+    assert!(control.focusable);
     assert!(
         !elements
             .iter()
             .any(|el| el.text.as_deref() == Some(refusal))
+    );
+    press_titlebar_new(&mut runtime);
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(refusal))
     );
     runtime.state.new_meeting();
     let state = &runtime.state;
@@ -2260,26 +2267,51 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
     );
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+fn press_titlebar_new(runtime: &mut rune::Runtime<State>) {
+    let (x, y) = runtime.find(crate::ui::nav::TITLEBAR_NEW_MEETING).unwrap();
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    runtime.settle_all();
+    runtime.frame(0.0);
+}
+
 #[cfg(windows)]
 fn assert_blocked_record_row(runtime: &mut rune::Runtime<State>, reason: &str) {
-    runtime.update(|state, _| {
-        state.drawer_open.set(true);
-        state.nav.new_menu = true;
-    });
+    use crate::ui::nav::{TITLEBAR_LISTENER_POPOVER, TITLEBAR_NEW_MEETING};
+
     runtime.settle_all();
     runtime.frame(0.0);
     let elements = runtime.elements();
-    let row = elements
+    let button = elements
         .iter()
-        .find(|e| e.key.as_deref() == Some("new-meeting"))
+        .find(|e| e.key.as_deref() == Some(TITLEBAR_NEW_MEETING))
         .unwrap();
-    assert!(!row.focusable);
-    assert_eq!(row.help.as_deref(), Some(reason));
+    assert!(button.focusable);
+    assert_eq!(button.help.as_deref(), Some(reason));
+    assert_eq!(button.label, Some(format!("New meeting ({reason})")));
+    let tree = runtime.accessibility_tree();
+    let disabled = tree
+        .nodes
+        .iter()
+        .any(|(_, node)| node.author_id() == Some(TITLEBAR_NEW_MEETING) && node.is_disabled());
+    assert!(disabled);
+    press_titlebar_new(runtime);
+    let elements = runtime.elements();
+    let key = format!("{TITLEBAR_LISTENER_POPOVER}-content");
+    let notice = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key.as_str()))
+        .unwrap();
     assert!(
         elements
             .iter()
-            .any(|e| e.path.starts_with(&row.path) && e.text.as_deref() == Some(reason))
+            .any(|e| e.path.starts_with(&notice.path) && e.text.as_deref() == Some(reason))
     );
+    runtime.on_key = crate::ui::spec().on_key;
+    runtime.key(rune::Key::Escape.into());
+    runtime.frame(0.0);
+    assert!(runtime.find(&key).is_none());
 }
 
 #[cfg(windows)]
@@ -2340,7 +2372,12 @@ fn recorder_ready_new_meeting_logs_one_correlated_action_through_recheck() {
 fn meeting_control(state: &State, _: &mut rune::Cx<State>) -> rune::El {
     let mut layer = Vec::new();
     rune_kit::root(
-        crate::ui::nav::record_meeting_row(state, crate::ui::theme::palette(false), &mut layer),
+        crate::ui::nav::titlebar_new_meeting(
+            state,
+            crate::ui::theme::palette(false),
+            false,
+            &mut layer,
+        ),
         layer,
     )
 }
@@ -2426,20 +2463,12 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
             );
             s.live = phase.map(|phase| live::Live::scene(phase, None));
         });
-        rt.frame(0.0);
-        let button = control(&rt);
-        assert!(!button.focusable, "{reason}");
-        assert_eq!(button.help.as_deref(), Some(reason));
-        let (x, y) = rt.find(TITLEBAR_NEW_MEETING).unwrap();
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        rt.frame(0.0);
+        assert_blocked_record_row(&mut rt, reason);
         assert!(!rt.state.hex_record_busy(), "{reason}");
     }
     rt.update(|s, _| crate::ui::hex::stop::scene(s, false));
-    rt.frame(0.0);
-    assert!(!control(&rt).focusable);
-    assert_eq!(control(&rt).help.as_deref(), Some(WAIT_FOR_STOP));
+    assert_blocked_record_row(&mut rt, WAIT_FOR_STOP);
+    assert!(!rt.state.hex_record_busy());
     assert_eq!(api.data.lock().unwrap().starts, 0);
 }
 
@@ -2499,10 +2528,7 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
         );
         assert!(keyed("live-panel-hide").focusable);
         assert_blocked_record_row(&mut ui, "Finish the paused meeting first");
-        ui.update(|s, _| {
-            s.nav.new_menu = false;
-            s.nav_done();
-        });
+        ui.update(|s, _| s.nav_done());
     }
 }
 
