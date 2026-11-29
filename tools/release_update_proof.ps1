@@ -3,7 +3,10 @@
 param(
     [Parameter(Mandatory, ParameterSetName = 'Test')][switch]$SelfTest,
     [Parameter(Mandatory, ParameterSetName = 'Package')][string]$PackageDirectory,
-    [Parameter(Mandatory, ParameterSetName = 'Package')][string]$ExpectedTag
+    [Parameter(Mandatory, ParameterSetName = 'Package')][string]$ExpectedTag,
+    [Parameter(ParameterSetName = 'Source')]
+    [Parameter(ParameterSetName = 'Package')]
+    [string]$FailureEvidenceDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -14,6 +17,41 @@ $checksumError = 'The update checksum does not match. Try again.'
 
 function Read-Json([string]$Path) {
     Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable -NoEnumerate
+}
+
+function Get-ProofEvidenceFile([string]$Root, [string]$RelativePath) {
+    $item = Get-Item -LiteralPath $Root -Force
+    foreach ($part in $RelativePath.Split('/')) {
+        if ($item -isnot [IO.DirectoryInfo] -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+        $item = Get-Item -LiteralPath (Join-Path $item.FullName $part) -Force -ErrorAction SilentlyContinue
+        if (-not $item) { return }
+    }
+    if ($item -is [IO.FileInfo] -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $item }
+}
+
+function Write-ProofFailure([string]$Stage, [string]$Root, [string]$ProfileSubdirectory, [string]$Destination) {
+    Write-Host "Release update proof failed during $Stage."
+    if (-not $Destination) { return }
+
+    # Copy only known files from the synthetic profile before the fixture is deleted.
+    $files = @{
+        'install-hook-report.json' = 'install-hook-report.json'
+        'update-report.json' = 'local/Sidenote/updates/update-report.json'
+        'logs/velopack.log' = 'local/Sidenote/updates/logs/velopack.log'
+        'logs/velopack.log.old' = 'local/Sidenote/updates/logs/velopack.log.old'
+    }
+    foreach ($entry in $files.GetEnumerator()) {
+        try {
+            $source = Get-ProofEvidenceFile $Root "$ProfileSubdirectory/$($entry.Value)"
+            if ($source) {
+                $target = Join-Path $Destination $entry.Key
+                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+                Copy-Item -LiteralPath $source.FullName -Destination $target
+            }
+        } catch {
+            Write-Warning "Could not save proof evidence $($entry.Key). $($_.Exception.Message)" -WarningAction Continue
+        }
+    }
 }
 
 function Copy-VerifiedPackageFiles([string]$Directory, [string]$Feed) {
@@ -315,6 +353,49 @@ function Assert-Fixture($Fixture, [string]$Version) {
     $pointer
 }
 
+function Get-ProofHookExitCode([string[]]$Log, [string]$Hook) {
+    $matchingHook = $false
+    $exitCode = 'unavailable'
+    foreach ($line in $Log) {
+        if ($line -match '\bRunning --veloapp-\w+ hook\.\.\.$') {
+            $matchingHook = $line.EndsWith("Running $Hook hook...")
+            if ($matchingHook) { $exitCode = 'unavailable' }
+        }
+        if ($matchingHook -and $line -match '\bHook exited with non-zero exit code: (-?\d+)$') {
+            $exitCode = $Matches[1]
+            $matchingHook = $false
+        }
+        if ($matchingHook -and $line -match '\bHook executed successfully \(took .+\)$') {
+            $exitCode = '0'
+            $matchingHook = $false
+        }
+    }
+    return $exitCode
+}
+
+function Write-ProofUpdaterHookExitCode([string]$Root) {
+    try {
+        $log = Get-ProofEvidenceFile $Root 'install/velopack.log'
+        $lines = @(if ($log) {
+            Select-String -LiteralPath $log.FullName -Pattern ' hook\.\.\.$|\bHook ' | ForEach-Object { $_.Line }
+        })
+        Write-Host "Updater --veloapp-updated hook exit code: $(Get-ProofHookExitCode $lines '--veloapp-updated')."
+    } catch {
+        Write-Warning "Could not read the updater hook exit code. $($_.Exception.Message)" -WarningAction Continue
+    }
+}
+
+function Save-ProofInstallHookReport($Fixture) {
+    try {
+        $report = Get-ProofEvidenceFile $Fixture.Env.USERPROFILE 'local/Sidenote/updates/update-report.json'
+        if ($report) {
+            Copy-Item -LiteralPath $report.FullName -Destination (Join-Path $Fixture.Env.USERPROFILE 'install-hook-report.json')
+        }
+    } catch {
+        Write-Warning "Could not save the install hook report. $($_.Exception.Message)" -WarningAction Continue
+    }
+}
+
 function Install-ProofFixture($Fixture, [string]$SetupFeed, [string]$Version) {
     if ((Test-Path -LiteralPath $Fixture.Install) -or (Test-Path -LiteralPath $Fixture.Updates)) {
         throw 'The isolated install is not clean.'
@@ -328,14 +409,18 @@ function Install-ProofFixture($Fixture, [string]$SetupFeed, [string]$Version) {
     $setupExit = Invoke-ProofProcess $Fixture (Join-Path $PSHOME 'pwsh.exe') -Capture -Arguments @(
         '-NoProfile', '-File', $installer, '-Feed', $SetupFeed, '-Version', $Version, '-Log', $setupLog,
         '-ProofInstallDirectory', $Fixture.Install)
-    if (Test-Path -LiteralPath $setupLog) {
-        Select-String -LiteralPath $setupLog -Pattern 'hook| WARN | ERROR ' | ForEach-Object { Write-Host $_.Line }
-    }
+    $setupLines = @(if (Test-Path -LiteralPath $setupLog) {
+        Select-String -LiteralPath $setupLog -Pattern 'hook| WARN | ERROR ' | ForEach-Object { $_.Line }
+    })
+    $setupLines | ForEach-Object { Write-Host $_ }
+    Write-Host "Setup --veloapp-install hook exit code: $(Get-ProofHookExitCode $setupLines '--veloapp-install')."
     if ($setupExit -ne 0) { throw "Setup exited with code $setupExit." }
     $reportPath = Join-Path $Fixture.Updates 'update-report.json'
     if (Test-Path -LiteralPath $reportPath) {
         $hookStatus = (Read-Json $reportPath).status
         Write-Host "Setup hook reported $($hookStatus.phase). $($hookStatus.error)"
+        # Normal startup rewrites update-report.json.
+        Save-ProofInstallHookReport $Fixture
     }
     # Setup runs the fast hook, then stops app processes. Let normal startup reconcile its listener.
     if ((Invoke-UpdateCommand $Fixture '--update-window-start') -ne 0) { throw 'Clean install startup failed.' }
@@ -444,6 +529,63 @@ function Test-RecoveryState([string]$Root) {
     Write-Output 'Legacy and canonical recovery proof self-test passed.'
 }
 
+function Test-ProofFailureEvidence([string]$Root, $Fixture) {
+    $stage = 'exact-package clean install'
+    $destination = Join-Path $Root 'failure-evidence'
+    $message = Write-ProofFailure $stage $Root 'profile' $destination 6>&1
+    if ("$message" -cne "Release update proof failed during $stage." -or (Test-Path -LiteralPath $destination)) {
+        throw 'The failure reporter did not handle a missing update directory.'
+    }
+
+    [void][IO.Directory]::CreateDirectory((Join-Path $Fixture.Updates 'logs'))
+    $liveEvidence = @('update-report.json', 'logs/velopack.log', 'logs/velopack.log.old')
+    $report = Join-Path $Fixture.Updates 'update-report.json'
+    [IO.File]::WriteAllText($report, 'synthetic install-hook-report.json')
+    Save-ProofInstallHookReport $Fixture
+    foreach ($name in $liveEvidence + @('logs/velopack.log.lock', 'updates.json')) {
+        [IO.File]::WriteAllText((Join-Path $Fixture.Updates $name), "synthetic $name")
+    }
+    Write-ProofFailure $stage $Root 'profile' $destination 6>$null
+    $expected = @('install-hook-report.json') + $liveEvidence
+    $actual = @(Get-ChildItem -LiteralPath $destination -File -Recurse)
+    if ($actual.Count -ne $expected.Count) { throw 'The proof copied unexpected failure evidence.' }
+    foreach ($name in $expected) {
+        if ([IO.File]::ReadAllText((Join-Path $destination $name)) -cne "synthetic $name") {
+            throw "The proof did not preserve failure evidence $name."
+        }
+    }
+
+    if ($IsWindows) {
+        $outside = [IO.Directory]::CreateDirectory((Join-Path $Root 'outside-profile')).FullName
+        [IO.File]::WriteAllText((Join-Path $outside 'update-report.json'), 'outside profile')
+        $linked = Join-Path $Root 'linked-profile'
+        [void](New-Item -ItemType Junction -Path $linked -Target $outside)
+        try {
+            if (Get-ProofEvidenceFile $Root 'linked-profile/update-report.json') {
+                throw 'The failure reporter followed a junction outside the proof profile.'
+            }
+        } finally { [IO.Directory]::Delete($linked) }
+    }
+
+    $installHook = '[setup:1152] [06:11:26] [INFO] Running --veloapp-install hook...'
+    $updatedHook = '[update:1152] [06:12:00] [INFO] Running --veloapp-updated hook...'
+    $hookFailure = '[setup:1152] [06:11:36] [WARN] Hook exited with non-zero exit code: 1'
+    $hookSuccess = '[setup:1152] [06:11:35] [INFO] Hook executed successfully (took 9088.201ms)'
+    if ((Get-ProofHookExitCode @($installHook, $hookFailure) '--veloapp-install') -cne '1' -or
+        (Get-ProofHookExitCode @($installHook, $hookSuccess) '--veloapp-install') -cne '0' -or
+        (Get-ProofHookExitCode @($installHook, $hookFailure, $updatedHook) '--veloapp-updated') -cne 'unavailable') {
+        throw 'The failure reporter misidentified a hook exit code.'
+    }
+    [void][IO.Directory]::CreateDirectory($Fixture.Install)
+    [IO.File]::WriteAllLines((Join-Path $Fixture.Install 'velopack.log'), @(
+        $updatedHook, '[update:1152] [06:12:11] [WARN] Hook exited with non-zero exit code: 1'
+    ))
+    if ("$(Write-ProofUpdaterHookExitCode $Root 6>&1)" -cne 'Updater --veloapp-updated hook exit code: 1.') {
+        throw 'The failure reporter did not print the updater hook exit code.'
+    }
+    Write-Output 'Release proof failure evidence self-test passed.'
+}
+
 function Invoke-SelfTest([string]$Root, [string]$Source) {
     Test-RecoveryState $Root
     $fixture = New-ProofFixture $Root $Source
@@ -515,6 +657,7 @@ function Invoke-SelfTest([string]$Root, [string]$Source) {
     }
     Write-Output 'Release update fixture, report and refusal self-test passed.'
     Write-Output 'Release package checksum self-test passed.'
+    Test-ProofFailureEvidence $Root $fixture
 }
 
 function Remove-ProofFixture($Fixture) {
@@ -534,9 +677,14 @@ if (-not $SelfTest -and (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or
 $root = [IO.Directory]::CreateTempSubdirectory('sidenote-update-proof-')
 $repo = Split-Path -Parent $PSScriptRoot
 $fixture = $null
+$profileSubdirectory = 'profile'
+$stage = 'self-test'
+$failed = $false
+$applyStarted = $null
 try {
     if ($SelfTest) { Invoke-SelfTest $root.FullName $repo; return }
 
+    $stage = 'package verification'
     $n = '0.1.0'
     $next = '0.1.1'
     $channel = 'stable'
@@ -557,6 +705,7 @@ try {
             throw "The release needs to be newer than the synthetic baseline $n."
         }
     }
+    $stage = 'proof source export'
     $source = Join-Path $root.FullName 'source'
     $archive = Join-Path $root.FullName 'source.tar'
     [void][IO.Directory]::CreateDirectory($source)
@@ -565,10 +714,14 @@ try {
     & tar.exe -xf $archive -C $source
     if ($LASTEXITCODE) { throw 'Could not extract the source for the proof builds.' }
     if ($release) {
+        $stage = 'exact-package clean install'
+        $profileSubdirectory = 'clean/profile'
         $fixture = New-ProofFixture (Join-Path $root.FullName 'clean') $source $feed
         [void](Install-ProofFixture $fixture $feed $next)
+        $stage = 'exact-package executable verification'
         Assert-PackageExecutable $fixture $release
         if ($channel -ceq 'latest') {
+            $stage = 'clean install Latest feed check'
             $checkExit = Invoke-UpdateCommand $fixture '--update-check'
             $report = Read-Json (Join-Path $fixture.Updates 'update-report.json')
             Assert-Report $fixture $report $next
@@ -577,10 +730,13 @@ try {
             }
             Write-Output 'The clean install selected and checked the Latest feed.'
         }
+        $stage = 'exact-package fixture cleanup'
         Remove-ProofFixture $fixture
         $fixture = $null
     }
 
+    $stage = 'update proof package build'
+    $profileSubdirectory = 'profile'
     $fixture = New-ProofFixture $root.FullName $source $feed
     $baselineSetup = Join-Path $root.FullName 'baseline-setup'
     [void][IO.Directory]::CreateDirectory($baselineSetup)
@@ -608,6 +764,7 @@ try {
         $env:GITHUB_ACTIONS = $actions
     }
     if (-not $release) {
+        $stage = 'synthetic feed verification'
         $index = Read-Json (Join-Path $fixture.Feed 'releases.stable.json')
         foreach ($expected in @(@($n, 'Full'), @($next, 'Full'), @($next, 'Delta'))) {
             $kind = $expected[1].ToLowerInvariant()
@@ -624,6 +781,7 @@ try {
         Write-Output 'Verified both full packages and the delta in the isolated feed.'
     }
 
+    $stage = 'baseline clean install'
     $installed = Install-ProofFixture $fixture $baselineSetup $n
     $scheduler = New-Object -ComObject 'Schedule.Service'
     $scheduler.Connect()
@@ -635,6 +793,7 @@ try {
     $initialPointer = $installed.Pointer
     $reportPath = Join-Path $fixture.Updates 'update-report.json'
 
+    $stage = 'update check and download'
     $checkExit = Invoke-UpdateCommand $fixture '--update-check'
     $report = Read-Json $reportPath
     Assert-Report $fixture $report $n
@@ -655,6 +814,7 @@ try {
         }
         Write-Output "Downloaded update matches $($release.Full.Name) ($hash)."
     }
+    $stage = 'checksum refusal'
     $replacement = if ($hash[0] -eq '0') { '1' } else { '0' }
     $ready[1].SHA256 = $replacement + $hash.Substring(1)
     try {
@@ -670,6 +830,7 @@ try {
     } finally { [IO.File]::WriteAllBytes($readyPath, $original) }
     Write-Output 'Verified checksum refusal before the listener or install changed.'
 
+    $stage = 'update apply and restart'
     $applyStarted = Get-Date
     if ((Invoke-UpdateCommand $fixture '--update-apply') -ne 0) {
         throw "Valid update apply failed: $((Read-Json $reportPath).status.error)"
@@ -684,6 +845,7 @@ try {
     $newListener = Wait-Proof {
         Get-Listener $fixture | Where-Object { $_.ProcessId -ne $listener.ProcessId -and $_.CreationDate -ge $applyStarted }
     } 'The update did not restart the isolated listener.'
+    $stage = 'updated installation verification'
     $finalPointer = Assert-Fixture $fixture $next
     if ($finalPointer.previous.generation -cne $initialPointer.current.generation) {
         throw 'The update did not retain the previous pipeline generation.'
@@ -699,8 +861,19 @@ try {
     }
     if ($release) { Assert-PackageExecutable $fixture $release }
     Write-Output "Verified $next, the restarted listener (PID $($newListener.ProcessId)), preserved fixtures and bundled runtime and notices."
+    $stage = 'slow listener handoff'
     Assert-SlowListenerHandoff $fixture $next
+} catch {
+    $failed = $true
+    Write-ProofFailure $stage $root.FullName $profileSubdirectory $FailureEvidenceDirectory
+    if ($applyStarted) { Write-ProofUpdaterHookExitCode $root.FullName }
+    throw
 } finally {
-    if ($fixture) { Remove-ProofFixture $fixture }
-    $root.Delete($true)
+    try {
+        if ($fixture) { Remove-ProofFixture $fixture }
+        $root.Delete($true)
+    } catch {
+        if (-not $failed) { Write-ProofFailure 'fixture cleanup' $root.FullName $profileSubdirectory $FailureEvidenceDirectory }
+        throw
+    }
 }

@@ -183,7 +183,15 @@ jobs:
         run: |
           pwsh -NoProfile -File tools/release_update_proof.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { throw 'Update proof self-test failed.' }
-          ./tools/release_update_proof.ps1
+          ./tools/release_update_proof.ps1 -FailureEvidenceDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-update-proof-failure')
+      - name: Upload Windows update proof failure evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-update-proof-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sidenote-update-proof-failure
+          if-no-files-found: ignore
+          retention-days: 7
 
   exact-package-proof:
     name: Prove clean install and update on the exact release packages
@@ -244,8 +252,16 @@ jobs:
         run: |
           pwsh -NoProfile -File tools/release_update_proof.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { throw 'Update proof self-test failed.' }
-          ./tools/release_update_proof.ps1 -PackageDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-release') -ExpectedTag $env:RELEASE_TAG
+          ./tools/release_update_proof.ps1 -PackageDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-release') -ExpectedTag $env:RELEASE_TAG -FailureEvidenceDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-update-proof-failure')
           "artifact-id=$env:ARTIFACT_ID" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+      - name: Upload exact-package proof failure evidence
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: exact-package-proof-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/sidenote-update-proof-failure
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Verify Windows DLL imports in the exact packages
         shell: pwsh
         run: python -I tools/check_package_imports.py (Join-Path $env:RUNNER_TEMP 'sidenote-release')
