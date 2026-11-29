@@ -4165,6 +4165,7 @@ dependencies = [
  "jsonschema",
  "kaldi-fbank",
  "libc",
+ "log",
  "ort",
  "parley",
  "pollster",

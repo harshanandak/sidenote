@@ -21,6 +21,10 @@ const ACK_WAIT: Duration = Duration::from_millis(CALLER_BUDGET.as_millis() as u6
 
 static WRITER: OnceLock<Option<Writer<bool>>> = OnceLock::new();
 
+// Set before initialization in the isolated handoff test child.
+#[cfg(test)]
+pub(super) static HANDOFF_TEST_TIMINGS: OnceLock<(Duration, Duration)> = OnceLock::new();
+
 struct Record<T> {
     line: String,
     ack: Option<mpsc::Sender<T>>,
@@ -57,7 +61,10 @@ impl<T: Send + 'static> Writer<T> {
         if self.0.try_send(Record { line, ack }).is_ok()
             && let Some(receipt) = receipt
         {
-            let _ = receipt.recv_timeout(ACK_WAIT);
+            let wait = ACK_WAIT;
+            #[cfg(test)]
+            let wait = HANDOFF_TEST_TIMINGS.get().map_or(wait, |&(_, ack)| ack);
+            let _ = receipt.recv_timeout(wait);
         }
     }
 }
@@ -95,7 +102,12 @@ pub(super) fn event(
 fn write_lock(directory: &Path) -> io::Result<File> {
     let path = directory.join("velopack.log.lock");
     // Allow time to append and acknowledge after transient contention clears.
-    let deadline = Instant::now() + Duration::from_millis(50);
+    let retry_for = Duration::from_millis(50);
+    #[cfg(test)]
+    let retry_for = HANDOFF_TEST_TIMINGS
+        .get()
+        .map_or(retry_for, |&(retry, _)| retry);
+    let deadline = Instant::now() + retry_for;
     loop {
         match exclusive_at(&path) {
             Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
