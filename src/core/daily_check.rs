@@ -1032,7 +1032,8 @@ pub fn run_daily_check(
         .map_err(|e| e.to_string())
 }
 fn execute(runner_name: &str, dry_run: bool, force: bool) -> io::Result<Option<DailyCheck>> {
-    let _update_activity = crate::updates::activity().at(Stage::CheckLock)?;
+    let _update_activity =
+        crate::updates::activity(crate::updates::ActivityKind::DailyCheck).at(Stage::CheckLock)?;
     if !super::Config::load()
         .at(Stage::CheckInput)?
         .features

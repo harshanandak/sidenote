@@ -20,6 +20,10 @@ use velopack::{
     sources::{FileSource, UpdateSource},
 };
 
+#[path = "updates_windows/activity.rs"]
+mod activity;
+use super::ActivityKind;
+pub use activity::ActivityGuard;
 #[path = "updates_windows/auto_apply.rs"]
 mod auto_apply;
 #[path = "updates_windows/install_record.rs"]
@@ -656,7 +660,7 @@ fn exclusive_at(path: &Path) -> io::Result<File> {
         .open(path)
 }
 /// Shared readers represent work. Apply needs an exclusive writer of the same file.
-pub fn activity() -> io::Result<Option<File>> {
+pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
     if !installed() {
         return Ok(None);
     }
@@ -666,8 +670,12 @@ pub fn activity() -> io::Result<Option<File>> {
             "An update is being installed",
         ));
     }
-    fs::create_dir_all(local(""))?;
-    let path = local("update-activity.lock");
+    activity_at(&directory(), kind).map(Some)
+}
+
+fn activity_at(root: &Path, kind: ActivityKind) -> io::Result<ActivityGuard> {
+    fs::create_dir_all(root)?;
+    let path = root.join("update-activity.lock");
     if !path.exists() {
         let _ = OpenOptions::new()
             .create(true)
@@ -679,7 +687,7 @@ pub fn activity() -> io::Result<Option<File>> {
         .read(true)
         .share_mode(1)
         .open(path)
-        .map(Some)
+        .map(|file| ActivityGuard::new(file, root, kind))
 }
 fn recording_idle() -> Result<(), String> {
     recording_idle_with(HexEngine::new().status(), crate::platform::hex_running)
@@ -2013,8 +2021,7 @@ fn apply_installed(
                 .map_err(|_| "Close the Sidenote window before using the update command.")?,
         )
     };
-    let _gate = exclusive_at(&directory.join("update-activity.lock"))
-        .map_err(|_| "Wait for Ask, routing and notes jobs to finish before installing.")?;
+    let _gate = activity::admit(directory)?;
     let guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
     let _listener = LISTENER_CHECK.lock().unwrap_or_else(|e| e.into_inner());
     if listener_stopping() {

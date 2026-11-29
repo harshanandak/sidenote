@@ -282,7 +282,7 @@ fn main() {
         )
     });
     let _activity = if helper {
-        match sidenote::updates::activity() {
+        match sidenote::updates::activity(sidenote::updates::ActivityKind::HelperCommand) {
             Ok(guard) => Some(guard),
             Err(_) => std::process::exit(2),
         }
