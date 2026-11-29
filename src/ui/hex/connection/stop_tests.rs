@@ -1085,23 +1085,14 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
 }
 
 #[cfg(windows)]
-#[test]
-fn late_summary_failure_only_changes_its_meeting_and_request() {
-    use crate::ui::live::Phase;
-    use sidenote::core::{
-        self,
-        meeting_parts::{self, Meeting, Phase as SavedPhase},
-    };
+fn summary_fixture() -> (Fixture, State) {
+    use sidenote::core::{self, meeting_parts};
     use std::fs;
 
-    if isolated_api_test("late_summary_failure_only_changes_its_meeting_and_request") {
-        return;
-    }
-    let (_api, mut state, _) = Fixture::start_idle();
+    let (api, mut state, _) = Fixture::start_idle();
     let root = core::state_dir();
     let hex = core::meetings_dir();
-    let (alpha, beta) = ("100-1", "200-2");
-    for id in [alpha, "101-1", beta, "201-2"] {
+    for id in ["100-1", "101-1", "200-2", "201-2"] {
         let folder = hex.join(id);
         fs::create_dir_all(&folder).unwrap();
         fs::write(
@@ -1115,8 +1106,8 @@ fn late_summary_failure_only_changes_its_meeting_and_request() {
         )
         .unwrap();
     }
-    for (id, part, started) in [(alpha, "101-1", 100), (beta, "201-2", 200)] {
-        let mut session = Meeting::begin(&root, id, started).unwrap();
+    for (id, part, started) in [("100-1", "101-1", 100), ("200-2", "201-2", 200)] {
+        let mut session = meeting_parts::Meeting::begin(&root, id, started).unwrap();
         session.resume(&root, part, started + 1).unwrap();
         session.pause(&root).unwrap();
         state
@@ -1129,35 +1120,56 @@ fn late_summary_failure_only_changes_its_meeting_and_request() {
     )
     .unwrap();
 
-    let queue = |state: &mut State, id: &str| {
-        state.select(id, &mut Tx::default());
-        assert!(state.parts_select());
-        let work = state.capture_live_work();
-        state.meeting_generate();
-        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
-        let submit = work.try_recv().expect("summary submission");
-        state.live_writer = None;
-        submit
-    };
-    let receive_failure = |state: &State, expected: &str| {
-        let event = state
-            .events_rx
-            .try_iter()
-            .find(|event| matches!(event, Event::Hex(Msg::NotesRequested { .. })))
-            .expect("summary submission result");
-        assert!(matches!(
-            &event,
-            Event::Hex(Msg::NotesRequested { id, result: Err(HexError::Unsupported), .. })
-                if id == expected
-        ));
-        event
-    };
+    (api, state)
+}
+
+#[cfg(windows)]
+fn capture_summary(state: &mut State, id: &str) -> Box<dyn FnOnce() + Send> {
+    use crate::ui::live::Phase;
+
+    state.select(id, &mut Tx::default());
+    assert!(state.parts_select());
+    let work = state.capture_live_work();
+    state.meeting_generate();
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+    let submit = work.try_recv().expect("summary submission");
+    state.live_writer = None;
+    submit
+}
+
+#[cfg(windows)]
+fn receive_summary_failure(state: &State, expected: &str) -> Event {
+    let event = state
+        .events_rx
+        .try_iter()
+        .find(|event| matches!(event, Event::Hex(Msg::NotesRequested { .. })))
+        .expect("summary submission result");
+    assert!(matches!(
+        &event,
+        Event::Hex(Msg::NotesRequested { id, result: Err(HexError::Unsupported), .. })
+            if id == expected
+    ));
+    event
+}
+
+#[cfg(windows)]
+#[test]
+fn late_summary_failure_only_changes_its_meeting_and_request() {
+    use crate::ui::live::Phase;
+    use sidenote::core::{self, meeting_parts, meeting_parts::Phase as SavedPhase};
+
+    if isolated_api_test("late_summary_failure_only_changes_its_meeting_and_request") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    let root = core::state_dir();
+    let (alpha, beta) = ("100-1", "200-2");
     let saved_phase = |id| meeting_parts::read(&root, id).unwrap().unwrap().phase;
 
-    let submit_alpha = queue(&mut state, alpha);
-    let submit_beta = queue(&mut state, beta);
+    let submit_alpha = capture_summary(&mut state, alpha);
+    let submit_beta = capture_summary(&mut state, beta);
     submit_beta();
-    let beta_failure = receive_failure(&state, beta);
+    let beta_failure = receive_summary_failure(&state, beta);
     assert_eq!(
         state.install_blocker(),
         Some("Waiting to queue the meeting summary.")
@@ -1165,36 +1177,96 @@ fn late_summary_failure_only_changes_its_meeting_and_request() {
     submit_alpha();
     assert_eq!(state.install_blocker(), None);
 
-    state.apply_event(receive_failure(&state, alpha));
+    state.apply_event(receive_summary_failure(&state, alpha));
     let live = state.live.as_ref().unwrap();
     assert_eq!(state.selected.as_deref(), Some(beta));
     assert_eq!(live.session.as_ref().unwrap().id, beta);
     assert_eq!(live.phase, Phase::Making);
     assert_eq!(saved_phase(beta), SavedPhase::Ended);
-    assert!(state.hex.error.is_none());
+    assert!(error_bar(&state, crate::ui::theme::palette(false)).is_none());
     assert_eq!(saved_phase(alpha), SavedPhase::Paused);
     state.apply_event(beta_failure);
     assert_eq!(saved_phase(beta), SavedPhase::Paused);
 
-    let submit_old = queue(&mut state, alpha);
+    let submit_old = capture_summary(&mut state, alpha);
     submit_old();
-    let stale_failure = receive_failure(&state, alpha);
+    let stale_failure = receive_summary_failure(&state, alpha);
     // A confirmed Pause allows another Generate before the old event is consumed.
     state.parts_paused();
-    let submit_new = queue(&mut state, alpha);
+    let submit_new = capture_summary(&mut state, alpha);
     state.apply_event(stale_failure);
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
     assert_eq!(saved_phase(alpha), SavedPhase::Ended);
-    assert!(state.hex.error.is_none());
+    assert!(error_bar(&state, crate::ui::theme::palette(false)).is_none());
     assert_eq!(
         state.install_blocker(),
         Some("Waiting to queue the meeting summary.")
     );
     submit_new();
-    state.apply_event(receive_failure(&state, alpha));
+    state.apply_event(receive_summary_failure(&state, alpha));
     assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
     assert_eq!(saved_phase(alpha), SavedPhase::Paused);
-    assert!(state.hex.error.is_some());
+    assert!(error_bar(&state, crate::ui::theme::palette(false)).is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn write_summary_supersedes_late_generate_failure() {
+    use sidenote::core::{self, meeting_parts, notes};
+
+    if isolated_api_test("write_summary_supersedes_late_generate_failure") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    let id = "100-1";
+    let submit = capture_summary(&mut state, id);
+    let root = core::state_dir();
+    let config = root.join("config.json");
+    let off = std::fs::read(&config).unwrap();
+    std::fs::write(
+        &config,
+        r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","helper":"claude","auto":false,"enabled_at_ms":1}}"#,
+    ).unwrap();
+    state.ai_notes.settings = Some(notes::settings().unwrap());
+    state.request_notes(id.into(), notes::Request::MakeNotes);
+    let queued = state
+        .events_rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    assert!(
+        matches!(&queued, Event::AiNotes { result: Ok(crate::ui::ai_notes::Completion::Requested(meeting)), .. } if meeting == id)
+    );
+
+    std::fs::write(config, off).unwrap();
+    submit();
+    state.apply_event(receive_summary_failure(&state, id));
+    let saved = meeting_parts::read(&root, id).unwrap().unwrap();
+    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
+    assert!(error_bar(&state, crate::ui::theme::palette(false)).is_none());
+    state.apply_event(queued);
+    assert_eq!(notes::status(id), Some(notes::JobState::Queued));
+}
+
+#[cfg(windows)]
+#[test]
+fn switching_meetings_hides_the_previous_summary_failure() {
+    if isolated_api_test("switching_meetings_hides_the_previous_summary_failure") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    let (alpha, beta) = ("100-1", "200-2");
+    let submit = capture_summary(&mut state, alpha);
+    let mut tx = Tx::default();
+    state.select(beta, &mut tx);
+    state.select(alpha, &mut tx);
+    submit();
+    state.apply_event(receive_summary_failure(&state, alpha));
+    let palette = crate::ui::theme::palette(false);
+    assert!(error_bar(&state, palette).is_some());
+    state.select(beta, &mut tx);
+    assert!(error_bar(&state, palette).is_none());
+    state.select(alpha, &mut tx);
+    assert!(error_bar(&state, palette).is_some());
 }
 
 #[cfg(windows)]

@@ -264,7 +264,7 @@ impl State {
             .as_deref()
             .map_or(owns_live, |selected| selected == id)
         {
-            self.hex.error = Some(message);
+            self.hex.notes_error = Some((id.into(), message));
         }
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
@@ -542,6 +542,7 @@ impl State {
                     live.generate_after_pause = false;
                 }
                 self.hex.error = None;
+                self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
                 self.request_refresh();
             }
             Err(error) => {

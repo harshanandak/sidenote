@@ -355,6 +355,12 @@ impl State {
         self.ai_notes.notice = None;
         self.ai_notes.generation += 1;
         let generation = self.ai_notes.generation;
+        let submission = match &work {
+            Work::Request(id, Request::MakeNotes | Request::TryAgain | Request::UseCodex) => {
+                Some(id.clone())
+            }
+            _ => None,
+        };
         let (root, events, waker) = (
             self.store.root.clone(),
             self.events_tx.clone(),
@@ -381,6 +387,9 @@ impl State {
             self.ai_notes.retry_after_save = None;
             self.ai_notes.error =
                 Some("Could not start the Meeting summary worker. Try again.".into());
+        } else if let Some(id) = submission {
+            self.pending_notes_submissions.remove(&id);
+            self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
         }
     }
     pub fn refresh_ai_notes(&mut self) {

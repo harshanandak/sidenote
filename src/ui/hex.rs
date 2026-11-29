@@ -202,6 +202,7 @@ pub struct HexState {
     data_loading: bool,
     /// The note under the top bar, on every page: why Record or Stop failed.
     pub error: Option<&'static str>,
+    pub(super) notes_error: Option<(String, &'static str)>,
     row_errors: HashMap<String, String>,
     vocab_error: Option<&'static str>,
     record_busy: bool,
@@ -262,6 +263,7 @@ impl Default for HexState {
             data_dirty: true,
             data_loading: false,
             error: None,
+            notes_error: None,
             row_errors: HashMap::new(),
             vocab_error: None,
             record_busy: false,
@@ -1567,8 +1569,16 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     let recheck = s.hex_stop_unconfirmed() && !s.on_live();
     let note = if recheck {
         stop::UNCONFIRMED
+    } else if let Some(error) = s.hex.error {
+        error
     } else {
-        s.hex.error?
+        let (id, error) = s.hex.notes_error.as_ref()?;
+        let meeting = if s.on_live() {
+            s.live.as_ref()?.session.as_ref().map(|m| &m.id)
+        } else {
+            s.selected.as_ref()
+        };
+        (meeting == Some(id)).then_some(*error)?
     };
     Some(
         row()
@@ -1591,8 +1601,8 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
                     .on_press(move |s: &mut State| {
                         if recheck {
                             s.hex_recheck_stop();
-                        } else {
-                            s.hex.error = None;
+                        } else if s.hex.error.take().is_none() {
+                            s.hex.notes_error = None;
                         }
                     }),
             ),
