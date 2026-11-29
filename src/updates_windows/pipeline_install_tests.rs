@@ -41,9 +41,7 @@ fn fast_hook(directory: &Path) -> Result<bool, String> {
         Run::new("after_update_fast", Instant::now()),
         ReconciliationBudget::FastUpdate,
         |mode, _| {
-            if matches!(mode, ListenerTaskMode::Start) {
-                started.set(true);
-            }
+            started.set(started.get() || matches!(mode, ListenerTaskMode::Start));
             Ok(())
         },
         |_| panic!("fast hook launched the pipeline installer"),
@@ -79,15 +77,8 @@ fn after_update_fast_defers_configured_install_until_restarted() {
     let home = tempfile::tempdir().unwrap();
     let scripts = legacy_profile(home.path());
     let updates = home.path().join("updates");
-    write_json(
-        &updates.join("updates.json"),
-        &Status {
-            phase: Phase::Restarting,
-            version: VERSION.into(),
-            ..Status::default()
-        },
-    )
-    .unwrap();
+    let restarting = serde_json::json!({"phase": "Restarting", "version": VERSION});
+    write_json(&updates.join("updates.json"), &restarting).unwrap();
     assert!(fast_hook(&updates).unwrap());
     assert!(install_state::pipeline_pending(&updates));
     assert!(install_state::listener_pending(&updates));
@@ -176,22 +167,24 @@ fn window_start_completes_deferred_pipeline_after_listener_recovery() {
     let marker = updates.join("pipeline-install.pending");
     let deferred = fs::read(&marker).unwrap();
     let installed = std::cell::Cell::new(false);
-    let prepared = std::cell::Cell::new(false);
+    let prepared = std::cell::Cell::new(None);
+    let prepare = || {
+        prepared.set(fs::read(&marker).ok());
+        Ok(())
+    };
+    let report = |_: &Status| serde_json::Value::Null;
     let start = || {
         start_installed(
             updates,
             Instant::now(),
             |_, _| panic!("the listener has recovered"),
-            |_| {
-                prepared.set(fs::read(&marker).is_ok_and(|bytes| bytes == VERSION.as_bytes()));
-                Ok(())
-            },
+            |_| prepare(),
             |_| {
                 installed.set(true);
                 Ok(PipelineCompletion::Complete)
             },
             || false,
-            |_| serde_json::Value::Null,
+            report,
         )
     };
     let writable = fs::metadata(&marker).unwrap().permissions();
@@ -199,11 +192,22 @@ fn window_start_completes_deferred_pipeline_after_listener_recovery() {
     readonly.set_readonly(true);
     fs::set_permissions(&marker, readonly).unwrap();
     let refused = start();
+    assert_eq!(prepared.take().as_deref(), Some(deferred.as_slice()));
+    let channel = Channel::DEFAULT_UPDATE;
+    let checked = check_installed(updates, channel, || Ok(None), drop, report).unwrap();
+    for status in [checked, read_status(updates)] {
+        assert_eq!(status.phase, Phase::Error);
+        assert_eq!(status.error.as_deref(), Some(PIPELINE_INSTALL_ERROR));
+    }
+    fs::write(updates.join("update-listener.resume"), b"resume").unwrap();
+    let restarted = restarted_hook(updates, |_| panic!("activation failed"), |_| prepare());
     fs::set_permissions(&marker, writable).unwrap();
-    assert_eq!(refused.unwrap_err(), PIPELINE_INSTALL_ERROR);
+    assert!(!refused.unwrap());
+    assert!(restarted.unwrap_err().starts_with(PIPELINE_INSTALL_ERROR));
+    assert_eq!(prepared.take().as_deref(), Some(deferred.as_slice()));
+    assert!(!install_state::listener_pending(updates));
     assert_eq!(fs::read(&marker).unwrap(), deferred);
     assert_eq!(read_status(updates).phase, Phase::Error);
-    assert!(!prepared.get());
     assert!(!installed.get());
     assert!(install_state::completion_receipt_version(updates).is_none());
     for interrupted in [false, true] {
@@ -212,10 +216,9 @@ fn window_start_completes_deferred_pipeline_after_listener_recovery() {
             fs::write(&marker, b"").unwrap();
             assert_eq!(read_status(updates).phase, Phase::Error);
         }
-        prepared.set(false);
         installed.set(false);
         assert!(!start().unwrap());
-        assert!(prepared.get());
+        assert_eq!(prepared.take().as_deref(), Some(VERSION.as_bytes()));
         assert!(installed.get());
         assert!(!install_state::pipeline_pending(updates));
         assert_eq!(read_status(updates).phase, Phase::Idle);

@@ -13,7 +13,7 @@ use std::{
     time::{Duration, Instant},
 };
 use velopack::{
-    UpdateCheck, UpdateManager, UpdateOptions, VelopackAsset,
+    UpdateCheck, UpdateInfo, UpdateManager, UpdateOptions, VelopackAsset,
     bundle::Manifest,
     locator::VelopackLocatorConfig,
     sources::{FileSource, UpdateSource},
@@ -405,12 +405,8 @@ fn read_status(directory: &Path) -> Status {
                 ..status
             }
         }
-        Ok((record, canonical))
-            if record.pipeline_pending()
-                && (canonical || !install_state::pipeline_deferred(directory)) =>
-        {
-            with_pipeline_debt(status)
-        }
+        Ok((record, true)) if record.pipeline_pending() => with_pipeline_debt(status),
+        Ok((_, false)) => pipeline_status(status, directory),
         Err(error) => Status {
             phase: Phase::Error,
             error: Some(error),
@@ -570,13 +566,35 @@ fn pending_asset_at(
         && manifest.channel == name)
         .then_some(asset)
 }
-pub fn check(mut publish: impl FnMut(Status)) -> Result<Status, String> {
+pub fn check(publish: impl FnMut(Status)) -> Result<Status, String> {
     if !installed() {
         return Ok(load());
     }
-    let mut publish = |status| publish(pipeline_status(status, &directory()));
-    let _check = exclusive("update-check.lock").map_err(|_| "Another update check is running.")?;
     let channel = channel();
+    let find_update = || {
+        let mgr = manager(channel)?;
+        match mgr
+            .check_for_updates()
+            .map_err(|error| feed_error(feed().as_deref(), channel, &error))?
+        {
+            UpdateCheck::UpdateAvailable(update) => Ok(Some((mgr, update))),
+            UpdateCheck::NoUpdateAvailable => Ok(None),
+            _ => Err("This update feed does not match the installed app.".into()),
+        }
+    };
+    check_installed(&directory(), channel, find_update, publish, report)
+}
+
+fn check_installed(
+    directory: &Path,
+    channel: Channel,
+    find_update: impl FnOnce() -> Result<Option<(UpdateManager, UpdateInfo)>, String>,
+    mut publish: impl FnMut(Status),
+    make_report: impl FnOnce(&Status) -> serde_json::Value,
+) -> Result<Status, String> {
+    let mut publish = |status| publish(pipeline_status(status, directory));
+    let _check = exclusive_at(&directory.join("update-check.lock"))
+        .map_err(|_| "Another update check is running.")?;
     let mut status = Status {
         channel: Some(channel_name(channel).into()),
         phase: Phase::Checking,
@@ -585,12 +603,8 @@ pub fn check(mut publish: impl FnMut(Status)) -> Result<Status, String> {
     };
     publish(status.clone());
     let result = (|| {
-        let mgr = manager(channel)?;
-        let update = mgr
-            .check_for_updates()
-            .map_err(|error| feed_error(feed().as_deref(), channel, &error))?;
-        match update {
-            UpdateCheck::UpdateAvailable(mut update) => {
+        match find_update()? {
+            Some((mgr, mut update)) => {
                 // Reconstructed delta ZIPs are not byte-identical to the feed's full SHA256.
                 update.BaseRelease = None;
                 update.DeltasToTarget.clear();
@@ -624,7 +638,7 @@ pub fn check(mut publish: impl FnMut(Status)) -> Result<Status, String> {
                 })?;
                 verify(&update.TargetFullRelease)?;
                 fs::write(
-                    local("update-ready.json"),
+                    directory.join("update-ready.json"),
                     serde_json::to_vec(&(channel_name(channel), &update.TargetFullRelease))
                         .map_err(|_| "Could not save the update.")?,
                 )
@@ -632,8 +646,7 @@ pub fn check(mut publish: impl FnMut(Status)) -> Result<Status, String> {
                 status.phase = Phase::Ready;
                 status.progress = 100;
             }
-            UpdateCheck::NoUpdateAvailable => status.phase = Phase::Idle,
-            _ => return Err("This update feed does not match the installed app.".into()),
+            None => status.phase = Phase::Idle,
         }
         Ok(())
     })();
@@ -641,9 +654,10 @@ pub fn check(mut publish: impl FnMut(Status)) -> Result<Status, String> {
         status.phase = Phase::Error;
         status.error = Some(error);
     }
-    status = pipeline_status(status, &directory());
+    status = pipeline_status(status, directory);
     publish(status.clone());
-    save(&status).map_err(|_| "Could not save update status.")?;
+    save_status_at(directory, &status, false, make_report)
+        .map_err(|_| "Could not save update status.")?;
     Ok(status)
 }
 pub fn exclusive(name: &str) -> io::Result<File> {
@@ -1366,34 +1380,32 @@ fn start_installed(
     if let Some(target) = auto_apply::observe_startup(directory, VERSION) {
         log_writer::event("handoff_unconfirmed", Some(&target), None, false);
     }
-    let listener_pending = guard.listener_pending();
-    if listener_pending {
+    if guard.listener_pending() {
         guard.pipeline.mode = "startup_recovery";
         guard.pipeline.deadline =
             Some(started + INSTALL_HOOK_WORK_LIMIT - INSTALL_HOOK_RECOVERY_RESERVE);
-    }
-    let report_pipeline_error = |error: String| {
-        let _ = guard.save(
-            &Status {
-                phase: Phase::Error,
-                error: Some(error),
-                ..read_status(directory)
-            },
-            &make_report,
-        );
-    };
-    guard
-        .activate_pipeline_retry()
-        .inspect_err(|error| report_pipeline_error(error.clone()))?;
-    if listener_pending {
         reconcile(&guard, started)?;
         return Ok(pending_update());
     }
-    prepare(&guard)?;
+    let activation = guard.activate_pipeline_retry(true);
+    let prepared = prepare(&guard);
     finish_window_start(
-        complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report),
-        report_pipeline_error,
-        || Ok(pending_update()),
+        activation.and_then(|()| {
+            prepared.as_ref().map_or(Ok(()), |_| {
+                complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report)
+            })
+        }),
+        |error| {
+            let _ = guard.save(
+                &Status {
+                    phase: Phase::Error,
+                    error: Some(error),
+                    ..read_status(directory)
+                },
+                make_report,
+            );
+        },
+        || prepared.map(|()| pending_update()),
     )
 }
 fn finish_window_start<T>(
@@ -1770,12 +1782,7 @@ fn reconcile_installed(
     guard.pipeline = run;
     reconcile_and_save(
         &guard,
-        || {
-            if !fast {
-                guard.activate_pipeline_retry()?;
-            }
-            preflight()
-        },
+        preflight,
         match budget {
             ReconciliationBudget::FastUpdate => None,
             ReconciliationBudget::InstallOrRecovery => Some(|| pipeline(&guard.pipeline)),
@@ -1878,8 +1885,12 @@ fn reconcile_and_save(
     listener: impl FnOnce() -> Result<ListenerCompletion, String>,
     make_report: impl Fn(&Status) -> serde_json::Value,
 ) -> Result<Reconciliation, String> {
-    let result =
-        preflight().and_then(|()| reconcile_install(guard, pipeline, listener, &make_report));
+    let activated = pipeline
+        .as_ref()
+        .map_or(Ok(()), |_| guard.activate_pipeline_retry(false));
+    let result = preflight().and_then(|()| {
+        reconcile_install(guard, activated.map(|()| pipeline), listener, &make_report)
+    });
     let directory = guard.directory;
     let status = read_saved_status(directory);
     let error = match &result {
@@ -1907,20 +1918,26 @@ fn reconcile_and_save(
 
 fn reconcile_install(
     guard: &InstallGuard<'_>,
-    pipeline: Option<impl FnOnce() -> Result<PipelineCompletion, String>>,
+    pipeline: Result<Option<impl FnOnce() -> Result<PipelineCompletion, String>>, String>,
     listener: impl FnOnce() -> Result<ListenerCompletion, String>,
     make_report: impl FnOnce(&Status) -> serde_json::Value,
 ) -> Result<Reconciliation, String> {
-    let current = guard.begin_reconciliation(pipeline.is_none())?;
+    let current = match &pipeline {
+        Ok(work) => guard.begin_reconciliation(work.is_none())?,
+        Err(_) => false,
+    };
     // The generation installer verifies hashes and deduplicates publication, even on reinstall.
-    let pipeline = pipeline
-        .map(|install| complete_pipeline_install(guard, install, make_report))
-        .transpose();
+    let pipeline = pipeline.and_then(|work| {
+        work.map(|install| complete_pipeline_install(guard, install, make_report))
+            .transpose()
+    });
     let listener = listener();
-    guard.finish_reconciliation(
-        matches!(listener, Ok(ListenerCompletion::Ready)),
-        matches!(pipeline, Ok(Some(()))),
-    )?;
+    if guard.listener_pending() {
+        guard.finish_reconciliation(
+            matches!(listener, Ok(ListenerCompletion::Ready)),
+            matches!(pipeline, Ok(Some(()))),
+        )?;
+    }
     Ok(Reconciliation {
         changed: !current,
         pipeline: pipeline.map(|_| ()),
@@ -1928,9 +1945,8 @@ fn reconcile_install(
     })
 }
 fn after_update_status(status: Status, directory: &Path) -> Status {
-    let status = if status.version == VERSION
-        && (!install_state::pipeline_pending(directory)
-            || install_state::pipeline_deferred(directory))
+    let completed = status.version == VERSION && !install_state::pipeline_pending(directory);
+    let status = if (completed || install_state::pipeline_deferred(directory))
         && status
             .error
             .as_deref()
@@ -2334,7 +2350,7 @@ mod tests {
         preflight()?;
         super::reconcile_install(
             &guard,
-            Some(pipeline),
+            Ok(Some(pipeline)),
             || listener().map(|()| ListenerCompletion::Ready),
             |status| serde_json::json!(status),
         )
