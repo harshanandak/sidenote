@@ -104,7 +104,20 @@ pub(crate) fn defer_busy<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 }
 
 pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
-    match read_bounded(path, super::file_reads::SUMMARY_MAX) {
+    decode(read_bounded(path, super::file_reads::SUMMARY_MAX))
+}
+
+#[cfg(test)]
+pub(super) fn read_fresh<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    let _read = super::idle_pass::Span::begin("store_reads");
+    reject_reparse(path)?;
+    decode(retry_sharing_violation(|| {
+        super::meeting_router::inputs::Snapshot::read_file(path, super::file_reads::SUMMARY_MAX)
+    }))
+}
+
+fn decode<T: DeserializeOwned + Default>(bytes: io::Result<Vec<u8>>) -> io::Result<T> {
+    match bytes {
         Ok(bytes) => serde_json::from_slice(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes))
             .map_err(io::Error::from),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),

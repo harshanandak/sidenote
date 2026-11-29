@@ -17,6 +17,9 @@ pub mod engine_settings;
 pub mod export;
 pub(crate) mod failure;
 pub mod growing_wav;
+// The journal has no production caller until startup reconciliation is wired.
+#[cfg(test)]
+mod hex_pin;
 pub(crate) mod idle_pass;
 pub mod lid;
 pub mod meeting_delete;
