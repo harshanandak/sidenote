@@ -289,7 +289,7 @@ fn journaled_stop_recovers_each_member() {
                         recycled = Some(transaction_dir);
                     }
                 }
-                Ok(_) | Err(DeleteError::Refused(_)) => {
+                Ok(_) | Err(DeleteError::Refused(_) | DeleteError::RefusedBusy(_)) => {
                     panic!("expected a failed or partial transaction")
                 }
             }

@@ -505,6 +505,7 @@ type DeleteIo<T> = Result<T, DeleteFailure>;
 #[derive(Debug)]
 pub enum DeleteError {
     Refused(Eligibility),
+    RefusedBusy(DeleteFailure),
     Failed(DeleteFailure),
     Partial {
         transaction: String,
@@ -597,14 +598,43 @@ pub fn busy(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::WouldBlock || matches!(error.raw_os_error(), Some(32 | 33))
 }
 
+impl DeleteStage {
+    pub(super) fn lock_error(self, source: io::Error) -> DeleteError {
+        let contended = busy(&source);
+        let failure = self.error(source);
+        if contended {
+            DeleteError::RefusedBusy(failure)
+        } else {
+            failure.into()
+        }
+    }
+}
+
 pub(super) fn lock_busy(path: &Path) -> io::Result<bool> {
+    lock_contention(path).map(|e| e.is_some())
+}
+
+pub(super) fn check_recycle_busy(
+    active: io::Result<bool>,
+    lock: &Path,
+    stage: DeleteStage,
+) -> Result<bool, DeleteError> {
+    if active.staged(stage)? {
+        return Ok(true);
+    }
+    match lock_contention(lock).staged(stage)? {
+        Some(e) => Err(DeleteError::RefusedBusy(stage.error(e))),
+        None => Ok(false),
+    }
+}
+
+fn lock_contention(path: &Path) -> io::Result<Option<io::Error>> {
     if !path.try_exists()? {
-        return Ok(false);
+        return Ok(None);
     }
     match MeetingClaim::try_lock(path) {
-        Ok(_) => Ok(false),
-        Err(e) if busy(&e) => Ok(true),
-        Err(e) => Err(e),
+        Err(e) if busy(&e) => Ok(Some(e)),
+        result => result.map(|_| None),
     }
 }
 
@@ -759,16 +789,15 @@ impl Storage {
         id: &str,
         title: String,
         now_ms: i64,
-        eligibility: impl FnOnce(&BTreeSet<String>) -> DeleteIo<Eligibility>,
+        eligibility: impl FnOnce(&BTreeSet<String>) -> Result<Eligibility, DeleteError>,
         mut moved: impl FnMut(MoveEvent) -> io::Result<()>,
     ) -> Result<String, DeleteError> {
         use DeleteStage::*;
         let _transaction = self.lock().staged(RecycleLock)?;
         let initial = self.selection(id).staged(Selection)?;
-        let _claims = match self.claims(&initial.ids) {
-            Err(e) if busy(&e) => return Err(DeleteError::Refused(Eligibility::Processing)),
-            result => result.staged(WriterClaims)?,
-        };
+        let _claims = self
+            .claims(&initial.ids)
+            .map_err(|e| WriterClaims.lock_error(e))?;
         let selected = self.selection(id).staged(Selection)?;
         if selected.ids != initial.ids || chrono::DateTime::from_timestamp_millis(now_ms).is_none()
         {
@@ -1140,7 +1169,8 @@ mod tests {
         let inherited = claim._file.try_clone().unwrap();
         assert!(matches!(
             delete(),
-            Err(DeleteError::Refused(Eligibility::Processing))
+            Err(DeleteError::RefusedBusy(failure))
+                if matches!(failure.stage, super::DeleteStage::WriterClaims) && super::busy(&failure.source)
         ));
         drop(claim);
         delete().unwrap();

@@ -188,9 +188,16 @@ fn valid_id(id: &str) -> bool {
 fn queue(root: &Path) -> PathBuf {
     root.join("local/router-queue")
 }
-pub(crate) fn recycle_busy(root: &Path, id: &str) -> io::Result<bool> {
-    Ok(queue(root).join(format!("{id}.json")).try_exists()?
-        || super::super::meeting_delete::lock_busy(&queue(root).join(format!("{id}.lock")))?)
+pub(crate) fn recycle_busy(
+    root: &Path,
+    id: &str,
+) -> std::result::Result<bool, crate::core::meeting_delete::DeleteError> {
+    use crate::core::meeting_delete::{DeleteStage::Queue, check_recycle_busy};
+    check_recycle_busy(
+        queue(root).join(format!("{id}.json")).try_exists(),
+        &queue(root).join(format!("{id}.lock")),
+        Queue,
+    )
 }
 
 fn destination(root: &Path, id: &str) -> PathBuf {

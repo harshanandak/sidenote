@@ -146,14 +146,17 @@ impl Store {
     fn lock(&self) -> io::Result<MeetingClaim> {
         summary_lock(&self.root)
     }
-    pub(super) fn recycle_claim(&self, ids: &BTreeSet<String>) -> io::Result<Option<MeetingClaim>> {
-        let lock = match MeetingClaim::try_lock(&self.root.join("local/settle-log.lock")) {
-            Ok(lock) => lock,
-            Err(e) if super::meeting_delete::busy(&e) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        for intent in self.intents()? {
-            if ids.contains(&intent.mutation.meeting) && self.outcome(&intent)?.is_none() {
+    pub(super) fn recycle_claim(
+        &self,
+        ids: &BTreeSet<String>,
+    ) -> Result<Option<MeetingClaim>, super::meeting_delete::DeleteError> {
+        use super::{failure::AtStage, meeting_delete::DeleteStage::Settle};
+        let lock = MeetingClaim::try_lock(&self.root.join("local/settle-log.lock"))
+            .map_err(|e| Settle.lock_error(e))?;
+        for intent in self.intents().staged(Settle)? {
+            if ids.contains(&intent.mutation.meeting)
+                && self.outcome(&intent).staged(Settle)?.is_none()
+            {
                 return Ok(None);
             }
         }
