@@ -1508,10 +1508,6 @@ fn run_pipeline_installer(
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|error| run.io_error("child_spawn", &error))?;
-    let read_detail = || {
-        path.as_deref()
-            .and_then(|path| pipeline_diagnostic::read(path, files.keys().copied()))
-    };
     let status = match child_deadline(deadline) {
         Some(limit) => wait_for_child(&mut child, limit),
         None => child.wait(),
@@ -1525,21 +1521,18 @@ fn run_pipeline_installer(
                 Ok(PipelineCompletion::NotConfigured) => {
                     Detail("child_exit", "not_configured", "-", None)
                 }
-                Err(_) => {
-                    let detail = read_detail()
-                        .filter(|detail| detail.1 != "in_progress")
-                        .unwrap_or(Detail("child_exit", "diagnostic_unavailable", "-", None));
-                    return Err(run.fail(detail, exit));
-                }
+                Err(_) => path
+                    .as_deref()
+                    .and_then(|path| pipeline_diagnostic::read(path, files.keys().copied()))
+                    .unwrap_or(Detail("child_exit", "diagnostic_unavailable", "-", None)),
             };
-            run.record(detail, exit, false);
+            run.record(detail, exit, result.is_err());
             result
         }
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-            let Detail(stage, _, target, _) =
-                read_detail().unwrap_or(Detail("child_wait", "timeout", "-", None));
-            Err(run.fail(Detail(stage, "timeout", target, error.raw_os_error()), None))
-        }
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(run.fail(
+            Detail("child_wait", "timeout", "-", error.raw_os_error()),
+            None,
+        )),
         Err(error) => Err(run.io_error("child_wait", &error)),
     }
 }
@@ -1819,10 +1812,8 @@ fn reconcile_and_save(
         },
         None => after_update_status(status, directory),
     };
-    let saved = save_status_at(directory, &status, error.is_some(), make_report).map_err(|error| {
-        guard.pipeline.io_error("status_save", &error);
-        "Could not save installation status.".to_owned()
-    });
+    let saved = save_status_at(directory, &status, error.is_some(), make_report)
+        .map_err(|error| guard.pipeline.final_status_save_error(&error));
     result.and_then(|work| {
         if work.error().is_none() {
             saved?;
@@ -3075,7 +3066,16 @@ $script:migrated = $false
                 |_| panic!("the fast hook must not wait for readiness"),
                 |status| serde_json::json!(status),
             );
-            assert_eq!(result.unwrap_err(), expected, "{scenario}");
+            let error = result.unwrap_err();
+            if scenario == "report" {
+                let (message, detail) = error.split_once(" (").unwrap();
+                assert_eq!(message, expected);
+                let fields = "stage=status_save reason=diagnostic_unavailable target=updates/status exit=- os_error=";
+                let (_, code) = detail.split_once(fields).unwrap();
+                assert!(code.strip_suffix(')').unwrap().parse::<u32>().is_ok());
+            } else {
+                assert_eq!(error, expected, "{scenario}");
+            }
             assert_eq!(
                 starts.get(),
                 usize::from(!matches!(scenario, "preflight" | "stop-marker")),

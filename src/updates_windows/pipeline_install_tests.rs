@@ -1,5 +1,6 @@
 use super::*;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows_sys::Win32::{
     Foundation::WAIT_OBJECT_0,
     System::Threading::{CreateEventW, WaitForSingleObject},
@@ -8,7 +9,7 @@ use windows_sys::Win32::{
 const WATCH: &str = "hex-meeting-watch.ps1";
 const POINTER: &str = ".pipeline-current.json";
 const LEGACY: &str = "SCRIPTS = Path(__file__).resolve().parent\n";
-static INSTALLER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static NEXT_MUTEX: AtomicU64 = AtomicU64::new(0);
 
 fn legacy_profile(home: &Path) -> PathBuf {
     let scripts = home.join(".config/hex/scripts");
@@ -19,7 +20,13 @@ fn legacy_profile(home: &Path) -> PathBuf {
     scripts
 }
 
-fn isolated(command: &mut Command, home: &Path) {
+fn isolated(command: &mut Command, script: &mut String, home: &Path) {
+    let original = r"'Local\SidenotePipelineInstall'";
+    assert_eq!(script.matches(original).count(), 1);
+    let sequence = NEXT_MUTEX.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let name = format!(r"'Local\SidenotePipelineFixture-{pid}-{sequence}'");
+    *script = script.replace(original, &name);
     command.envs([("USERPROFILE", home), ("TEMP", home), ("TMP", home)]);
     // Every required setting is supplied in Process scope, so User scope is never read.
     for key in pipeline_diagnostic::SETTINGS.split_ascii_whitespace() {
@@ -48,11 +55,11 @@ fn read_json(path: PathBuf) -> serde_json::Value {
 
 #[test]
 fn after_update_fast_idle_configured_install_succeeds() {
-    let _serial = INSTALLER.lock().unwrap();
     let home = tempfile::tempdir().unwrap();
     let scripts = legacy_profile(home.path());
     let updates = home.path().join("updates");
-    let configure = |command: &mut Command, _: &mut String| isolated(command, home.path());
+    let configure =
+        |command: &mut Command, script: &mut String| isolated(command, script, home.path());
     let install = |run: &Run| run_pipeline_installer(run, configure, |deadline| deadline);
     assert!(fast_hook(&updates, install).unwrap());
 
@@ -81,8 +88,7 @@ fn after_update_fast_idle_configured_install_succeeds() {
 }
 
 #[test]
-fn pipeline_timeout_keeps_last_operation_and_retry() {
-    let _serial = INSTALLER.lock().unwrap();
+fn pipeline_timeout_keeps_selection_and_retry() {
     let home = tempfile::tempdir().unwrap();
     let scripts = legacy_profile(home.path());
     let updates = home.path().join("updates");
@@ -92,12 +98,11 @@ fn pipeline_timeout_keeps_last_operation_and_retry() {
     assert!(!raw.is_null());
     let event = unsafe { OwnedHandle::from_raw_handle(raw) };
     let configure = |command: &mut Command, script: &mut String| {
-        isolated(command, home.path());
+        isolated(command, script, home.path());
         command.env("SIDENOTE_TEST_POINTER_EVENT", &name);
         *script = script.replace(
             "        Publish-Pointer $next $current",
             r"
-        Set-Context pointer_publish '.pipeline-current.json'
         [void][Threading.EventWaitHandle]::OpenExisting($env:SIDENOTE_TEST_POINTER_EVENT).Set()
         [void][Threading.ManualResetEvent]::new($false).WaitOne()
         Publish-Pointer $next $current",
@@ -120,8 +125,7 @@ fn pipeline_timeout_keeps_last_operation_and_retry() {
     })
     .unwrap_err();
     assert!(started.elapsed() < UPDATE_HOOK_WORK_LIMIT);
-    let expected = "stage=pointer_publish reason=timeout target=.pipeline-current.json";
-    assert!(error.contains(expected));
+    assert!(error.contains("stage=child_wait reason=timeout target=- exit=- os_error=-"));
     assert!(!selected.is_empty());
     assert_eq!(fs::read(pointer).unwrap(), selected);
     assert!(install_state::pipeline_pending(&updates));
@@ -131,11 +135,10 @@ fn pipeline_timeout_keeps_last_operation_and_retry() {
 
 #[test]
 fn pipeline_diagnostic_writer_failure_preserves_install_result() {
-    let _serial = INSTALLER.lock().unwrap();
     let home = tempfile::tempdir().unwrap();
     let scripts = legacy_profile(home.path());
-    let configure = |command: &mut Command, _: &mut String| {
-        isolated(command, home.path());
+    let configure = |command: &mut Command, script: &mut String| {
+        isolated(command, script, home.path());
         command.env(pipeline_diagnostic::ENV, scripts.join("absent/diagnostic"));
     };
     let install = |run: &Run| run_pipeline_installer(run, configure, |deadline| deadline);

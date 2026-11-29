@@ -10,7 +10,7 @@ use std::{
 const STAGES: &str = "initialize mutex input profile settings bundle pointer_selection pointer_read \
     manifest_read member_read generation_create member_stage manifest_stage legacy_read legacy_backup \
     entry_replace pointer_publish";
-const REASONS: &str = "in_progress invalid busy missing_setting hash_mismatch \
+const REASONS: &str = "invalid busy missing_setting hash_mismatch \
     missing_file io_error unsupported_root";
 pub(super) const SETTINGS: &str = "HEX_MEETING_PROJECT HEX_MEETING_PROJECT_PATTERN \
     HEX_MEETING_PROJECT_CONTEXT_PATTERN HEX_MEETING_KB_REPO HEX_MEETING_OWNER_NAME \
@@ -135,8 +135,11 @@ impl Run {
         if failed && self.failure.borrow().is_none() {
             self.failure.replace(Some((detail, exit, now)));
         }
-        let fields = self.format(&detail, exit, now);
         let wait = failed || (detail.0 == "child_exit" && self.mode == "after_update_fast");
+        self.write(&self.format(&detail, exit, now), wait);
+    }
+
+    fn write(&self, fields: &str, wait: bool) {
         let pid = std::process::id();
         let line = format!("phase=pipeline_install pid={pid} current={VERSION} {fields}\n");
         match self.deadline.filter(|_| wait) {
@@ -151,16 +154,24 @@ impl Run {
     }
 
     pub fn io_error(&self, stage: &'static str, error: &io::Error) -> String {
+        self.fail(Self::io_detail(stage, error), None)
+    }
+
+    fn io_detail(stage: &'static str, error: &io::Error) -> Detail {
         let target = match stage {
             "status_save" => "updates/status",
             "pending_write" | "pending_read" | "pending_remove" => PENDING,
             _ => "-",
         };
         let native = error.raw_os_error();
-        self.fail(
-            Detail(stage, "diagnostic_unavailable", target, native),
-            None,
-        )
+        Detail(stage, "diagnostic_unavailable", target, native)
+    }
+
+    pub fn final_status_save_error(&self, error: &io::Error) -> String {
+        let detail = Self::io_detail("status_save", error);
+        let fields = self.format(&detail, None, Instant::now());
+        self.write(&fields, true);
+        format!("Could not save installation status. ({fields})")
     }
 
     pub fn explain(&self, error: String) -> String {
