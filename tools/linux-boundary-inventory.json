@@ -407,7 +407,7 @@
 
   "src/ui/annotations/workflow.rs": "836dedbd5e9359b99955eb06c89e539a30c4be9cd45fa5573d0053ab6619d53c",
 
-  "src/ui/area.rs": "0e9f2cecaa419f18554e75258d62c324a021d102f0df83262a2888873f695a72",
+  "src/ui/area.rs": "ffbff4c05c71055f01b93bfce4ff4a80cebfac8178630d99afcb286a63295715",
 
   "src/ui/area_scene.rs": "6fcec92bb48e84a1c987b20dec14ed1c033e2a3cc066b6ed430b028dcce1cc42",
 
@@ -421,7 +421,7 @@
 
   "src/ui/cloud_ask.rs": "0b3cd72ff4fabf3bfdf64e0017c44851bef8113df24feede14e991364312e0ae",
 
-  "src/ui/edit_worker.rs": "0d5916963ecae2a66d28e8d7a6e7b950c2db378f1b1a3c5cb37bcea7b0e5dcc9",
+  "src/ui/edit_worker.rs": "6dab973a52d340cfa0d7e2a9dd2cf1cc583abaca4482374eed8516cee5c6a317",
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 

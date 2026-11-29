@@ -14,7 +14,7 @@ use sidenote::core::{
     self,
     people::{Person, Side},
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 #[cfg(test)]
@@ -78,6 +78,28 @@ impl PeopleUi {
             teams_open: false,
             visible_per_team: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn team_expansion(&self, team: &core::Team) -> Option<usize> {
+        self.visible_per_team
+            .get(&team_group_key(&team.id, &team.name))
+            .copied()
+    }
+
+    pub(super) fn reconcile_team_expansion(
+        &mut self,
+        teams: &core::Teams,
+        renamed: Option<(String, usize)>,
+    ) {
+        if let Some((new_name, limit)) = renamed
+            && let Some(team) = teams.teams.iter().find(|team| team.name == new_name)
+        {
+            self.visible_per_team
+                .insert(team_group_key(&team.id, &team.name), limit);
+        }
+        let mut live = BTreeSet::from([UNASSIGNED_KEY.to_owned()]);
+        live.extend(teams.teams.iter().map(|t| team_group_key(&t.id, &t.name)));
+        self.visible_per_team.retain(|key, _| live.contains(key));
     }
 }
 
@@ -660,7 +682,9 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
 mod tests {
     use super::fixture::{fixture, tap};
     use super::*;
+    use crate::ui::{Event, edit_worker::Job};
     use rune::{Key, Runtime};
+    use std::time::{Duration, Instant};
 
     fn press(rt: &mut Runtime<State>, key: &str, action: Key) {
         rt.update(|_, tx| tx.focus(key, true));
@@ -825,6 +849,123 @@ mod tests {
         let mut rt = fixture(1320.0, 3000.0);
         press(&mut rt, more, Key::Enter);
         assert!(rt.find("person-design person 10").is_some());
+    }
+
+    fn next_event(s: &State, deadline: Instant) -> Event {
+        let time_left = deadline.saturating_duration_since(Instant::now());
+        s.events_rx.recv_timeout(time_left).expect("team work hung")
+    }
+
+    fn finish_work(rt: &mut Runtime<State>, action: impl FnOnce(&mut State, Instant)) {
+        rt.update(|s, _| {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            action(s, deadline);
+            while s.edit_busy || s.areas.refresh_pending {
+                let event = next_event(s, deadline);
+                s.apply_event(event);
+            }
+        });
+        rt.frame(0.2);
+    }
+
+    fn refresh_teams(rt: &mut Runtime<State>, teams: &core::Teams) {
+        finish_work(rt, |s, _| {
+            s.tasks.store.save_teams(teams).unwrap();
+            s.refresh_areas();
+        });
+    }
+
+    fn team_store_fixture() -> (tempfile::TempDir, Runtime<State>) {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = fixture(1320.0, 3000.0);
+        rt.update(|s, _| s.tasks.store = core::TaskStore::new(root.path().to_path_buf()));
+        (root, rt)
+    }
+
+    #[test]
+    fn people_expansion_follows_saved_legacy_rename_and_resets_after_recreation() {
+        let (_root, mut rt) = team_store_fixture();
+        let mut teams = rt.state.tasks.teams.clone();
+        teams.teams[0].id.clear();
+        refresh_teams(&mut rt, &teams);
+        tap(&mut rt, "people-more-name-design");
+        assert!(rt.find("person-design person 24").is_some());
+        let original = rt.state.tasks.teams.teams[0].clone();
+        let mut renamed = original.clone();
+        renamed.name = "Research".into();
+        let edit = |rt: &mut rune::Runtime<State>, original, replacement| {
+            finish_work(rt, |s, deadline| {
+                let rename = matches!((&original, &replacement), (Some(_), Some(_)));
+                s.publish_edit(Job::TeamEdit {
+                    store: s.tasks.store.clone(),
+                    original,
+                    replacement,
+                });
+                if rename {
+                    // Let refresh observe the saved rename before the editor completion does.
+                    let saved = loop {
+                        let event = next_event(s, deadline);
+                        if matches!(event, Event::Edited(_)) {
+                            break event;
+                        }
+                        s.apply_event(event);
+                    };
+                    s.refresh_areas();
+                    while s.areas.refresh_pending {
+                        let event = next_event(s, deadline);
+                        s.apply_event(event);
+                    }
+                    assert_eq!(s.tasks.teams.teams[0].name, "Research");
+                    s.apply_event(saved);
+                }
+            });
+            assert_eq!(rt.state.tasks.teams_notice.as_deref(), Some("Teams saved"));
+        };
+        edit(&mut rt, Some(original), Some(renamed.clone()));
+        assert!(rt.find("people-more-name-research").is_some());
+        assert!(rt.find("person-design person 24").is_some());
+        edit(&mut rt, Some(renamed.clone()), None);
+        assert!(rt.find("people-group-name-research").is_none());
+        edit(&mut rt, None, Some(renamed));
+        assert!(rt.find("person-design person 09").is_some());
+        assert!(rt.find("person-design person 10").is_none());
+    }
+
+    #[test]
+    fn people_refresh_forgets_expansion_for_a_deleted_team() {
+        let (_root, mut rt) = team_store_fixture();
+        let teams = rt.state.tasks.teams.clone();
+        refresh_teams(&mut rt, &teams);
+        tap(&mut rt, "people-more-id-0");
+        assert!(rt.find("person-design person 24").is_some());
+        let mut deleted = teams.clone();
+        deleted.teams.remove(0);
+        refresh_teams(&mut rt, &deleted);
+        assert!(rt.find("people-group-id-0").is_none());
+        assert!(!rt.state.people.visible_per_team.contains_key("id-0"));
+        refresh_teams(&mut rt, &teams);
+        assert!(rt.find("person-design person 09").is_some());
+        assert!(rt.find("person-design person 10").is_none());
+    }
+
+    #[test]
+    fn people_refresh_keeps_expansion_after_a_failed_teams_read() {
+        let (root, mut rt) = team_store_fixture();
+        let teams = rt.state.tasks.teams.clone();
+        refresh_teams(&mut rt, &teams);
+        tap(&mut rt, "people-more-id-0");
+        assert!(rt.find("person-design person 24").is_some());
+
+        std::fs::write(root.path().join("teams.json"), b"{").unwrap();
+        assert!(rt.state.tasks.store.load_teams().is_err());
+        finish_work(&mut rt, |s, _| s.refresh_areas());
+        assert!(rt.find("people-group-id-0").is_none());
+
+        refresh_teams(&mut rt, &teams);
+        assert!(
+            rt.find("person-design person 24").is_some(),
+            "Design should retain its expansion after a failed teams read"
+        );
     }
 
     #[test]
