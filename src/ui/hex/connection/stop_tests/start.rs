@@ -38,26 +38,20 @@ fn type_text(rt: &mut Runtime<State>, text: &str) {
     rt.frame(0.2);
 }
 fn click_new(rt: &mut Runtime<State>) {
-    if rt.find("nav-new-menu").is_none() {
-        tap(rt, "sidebar-toggle");
-    }
-    if rt.find("new-meeting").is_none() {
-        tap(rt, "nav-new-menu");
-    }
-    tap(rt, "new-meeting");
+    tap(rt, crate::ui::nav::TITLEBAR_NEW_MEETING);
 }
-fn dismiss_new_menu(rt: &mut Runtime<State>) {
+fn dismiss_new_notice(rt: &mut Runtime<State>) {
+    assert!(rt.find("titlebar-listener-error-popover-content").is_some());
+    rt.on_key = crate::ui::spec().on_key;
     rt.key(Key::Escape.into());
     rt.frame(0.2);
-    assert!(rt.find("new-meeting").is_none());
-    if rt.state.drawer_open.get() {
-        tap(rt, "sidebar-toggle");
-    }
+    assert!(rt.find("titlebar-listener-error-popover-content").is_none());
     assert!(!rt.state.drawer_open.get());
 }
 fn fixture_runtime() -> (Fixture, Runtime<State>) {
     fixture_runtime_at(WIDE, false)
 }
+
 fn fixture_runtime_at(size: (f32, f32), dark: bool) -> (Fixture, Runtime<State>) {
     let (api, mut state, _) = Fixture::start_idle();
     crate::ui::updates::settings_fixture(&mut state);
@@ -360,7 +354,7 @@ fn pending_idle_navigation(api: &Fixture, rt: &mut Runtime<State>) {
 
     click_new(rt);
     finish_busy(rt);
-    dismiss_new_menu(rt);
+    dismiss_new_notice(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
     assert_eq!(session(rt).id, meeting_id);
 }
@@ -387,7 +381,7 @@ fn no_id_variant(api: &Fixture, rt: &mut Runtime<State>, id: Option<&'static str
     finish_busy(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
     assert_eq!(session(rt).id, first);
-    dismiss_new_menu(rt);
+    dismiss_new_notice(rt);
     write_notes(rt, "matrix no-id notes");
     start_fixture(api, "starting", None);
     deliver_status(rt);
@@ -910,7 +904,7 @@ fn record_new_meeting_waits_for_running_status(api: &Fixture, rt: &mut Runtime<S
     click_new(rt);
     finish_busy(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
-    dismiss_new_menu(rt);
+    dismiss_new_notice(rt);
     api.data.lock().unwrap().meeting_state = Some("recording");
     deliver_status(rt);
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
