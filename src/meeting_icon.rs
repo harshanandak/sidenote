@@ -781,18 +781,18 @@ mod tests {
             let _ = accept_poll(&mut current, update, now);
             displayed_meeting(&current, &pending, false).map(str::to_owned)
         };
-        let recording = Ok(("recording", id));
+        let recording = || Ok(("recording", id));
         assert_eq!(poll(Ok(("recording", other)), 0), None);
         assert_eq!(poll(Ok(("idle", other)), 1500), None);
-        assert_eq!(poll(recording, 3000), None);
+        assert_eq!(poll(recording(), 3000), None);
         assert_eq!(poll(Err(HexError::Timeout), 4500), None);
-        assert_eq!(poll(recording, 6000), None);
+        assert_eq!(poll(recording(), 6000), None);
         assert_eq!(poll(Ok(("recording", other)), 7500), None);
-        assert_eq!(poll(recording, 9000), None);
-        assert_eq!(poll(recording, 10_500), Some(id.into()));
+        assert_eq!(poll(recording(), 9000), None);
+        assert_eq!(poll(recording(), 10_500), Some(id.into()));
         assert_eq!(poll(Err(HexError::Timeout), 12_000), Some(id.into()));
-        assert_eq!(poll(recording, 15_000), None);
-        assert_eq!(poll(recording, 16_500), Some(id.into()));
+        assert_eq!(poll(recording(), 15_000), None);
+        assert_eq!(poll(recording(), 16_500), Some(id.into()));
         assert_eq!(poll(Ok(("idle", id)), 18_000), None);
         assert!(
             transitions
