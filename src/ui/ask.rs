@@ -1044,9 +1044,7 @@ const PILL_HEIGHT: f32 = 48.0;
 const ATTACH_BUTTON: f32 = 30.0;
 const OPEN_ACTION: f32 = 38.0;
 
-const CARD_PAD: (f32, f32, f32) = (10.0, 8.0, 8.0);
 const LABEL_ROW: f32 = 22.0;
-const QUICK_ROW: f32 = 34.0;
 
 fn scope_text(s: &State) -> &'static str {
     if s.companies.open {
@@ -1096,8 +1094,9 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
             .fill(p.chip).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
     });
     let label = open && !compact;
+    let quick_row = if compact { 34.0 } else { 48.0 };
     row().key("ask-chip-row").w_full()
-        .h(if shown { QUICK_ROW } else if label { LABEL_ROW } else { 0.0 })
+        .h(if shown { quick_row } else if label { LABEL_ROW } else { 0.0 })
         .px(6.0).pb(if shown { 8.0 } else if label { 6.0 } else { 0.0 })
         .items_center().gap(if shown { 6.0 } else { 0.0 })
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
@@ -1350,6 +1349,11 @@ fn overlay_at(
     let open = !no_agent && card_open(s);
     let empty = s.question.text.trim().is_empty();
     let reading_dock = reading.is_some();
+    let card_pad = if compact {
+        (10.0, 10.0, 10.0)
+    } else {
+        (10.0, 8.0, 8.0)
+    };
     let compact_lead = open && compact && lead.is_some();
     let (left, right, gap) = if compact_lead {
         (8.0, 6.0, 1.0)
@@ -1370,7 +1374,7 @@ fn overlay_at(
                 .is_some_and(|l| l.phase == super::live::Phase::Paused);
         let lead_width = if paused_live { 120.0 } else { 80.0 };
         let field_overhead = left + right + 4.0 * gap + OPEN_ACTION + ATTACH_BUTTON;
-        let room = pane_width - 2.0 * (gutter + CARD_PAD.1) - lead_width - field_overhead;
+        let room = pane_width - 2.0 * (gutter + card_pad.1) - lead_width - field_overhead;
         let editor = if paused_live {
             (room - 30.0).clamp(40.0, 90.0)
         } else {
@@ -1428,7 +1432,14 @@ fn overlay_at(
             16.0,
         )
     } else {
-        (dock, if s.companies.open { 0.0 } else { 8.0 })
+        let inset = if s.companies.open {
+            0.0
+        } else if s.on_live() || s.selected.is_some() {
+            8.0
+        } else {
+            14.0
+        };
+        (dock, inset)
     };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {
@@ -1540,7 +1551,7 @@ fn overlay_at(
         .hover(if open { fill } else { p.chip })
         .shadow(y, blur, p.shadow);
     let (pill, field) = if open {
-        let (top, sides, bottom) = CARD_PAD;
+        let (top, sides, bottom) = card_pad;
         let card = pill.pt(top).px(sides).pb(bottom).box_shadow(Shadow {
             spread: 4.0,
             color: p.faint.alpha(if error { 0.0 } else { 0.16 }),
