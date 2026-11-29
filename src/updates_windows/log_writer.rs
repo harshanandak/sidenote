@@ -1,4 +1,4 @@
-use super::VERSION;
+use super::{VERSION, exclusive_at};
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
@@ -19,6 +19,7 @@ const MAX_RECORD: usize = 8 * 1024;
 const ACTIVE: &str = "velopack.log";
 const ARCHIVE: &str = "velopack.log.old";
 const LOCK: &str = "velopack.log.lock";
+const QUEUE_LOCK: &str = "velopack.log.queue";
 const QUEUE_CAPACITY: usize = 64;
 // Reserve part of the caller's budget for scheduling and bookkeeping.
 const CALLER_BUDGET: Duration = Duration::from_millis(100);
@@ -53,9 +54,9 @@ impl<T: Send + 'static> Writer<T> {
         Ok(Self(queue))
     }
 
-    fn record(&self, line: String, wait_for_write: bool, deadline: Option<Instant>) {
+    fn record(&self, line: String, wait_for_write: bool, deadline: Option<Instant>) -> Option<T> {
         if line.len() > MAX_RECORD {
-            return;
+            return None;
         }
         let (ack, receipt) = if wait_for_write {
             let (ack, receipt) = mpsc::channel();
@@ -72,8 +73,9 @@ impl<T: Send + 'static> Writer<T> {
             let wait = deadline.map_or(wait, |end| {
                 wait.min(end.saturating_duration_since(Instant::now()))
             });
-            let _ = receipt.recv_timeout(wait);
+            return receipt.recv_timeout(wait).ok();
         }
+        None
     }
 }
 
@@ -85,17 +87,31 @@ pub(super) fn init(root: PathBuf) {
 }
 
 pub(super) fn record(line: String, wait_for_write: bool) {
-    record_with_deadline(line, wait_for_write, None);
+    let _ = record_with_deadline(line, wait_for_write, None);
 }
 
 pub(super) fn record_until(line: String, deadline: Instant) {
-    record_with_deadline(line, true, Some(deadline));
+    let _ = record_with_deadline(line, true, Some(deadline));
 }
 
-fn record_with_deadline(line: String, wait_for_write: bool, deadline: Option<Instant>) {
-    if let Some(Some(writer)) = WRITER.get() {
-        writer.record(line, wait_for_write, deadline);
-    }
+fn record_with_deadline(
+    line: String,
+    wait_for_write: bool,
+    deadline: Option<Instant>,
+) -> Option<bool> {
+    WRITER
+        .get()?
+        .as_ref()?
+        .record(line, wait_for_write, deadline)
+}
+
+#[cfg(test)]
+pub(super) fn handoff_test_record(target: &semver::Version) -> Option<bool> {
+    record_with_deadline(
+        event_line("handoff_started", Some(target), None),
+        true,
+        None,
+    )
 }
 
 pub(super) fn event(
@@ -126,30 +142,35 @@ fn event_line(
     )
 }
 
-pub(super) fn write_lock(directory: &Path) -> io::Result<File> {
-    write_lock_with_retry(directory, Instant::now, thread::sleep)
-}
-
-fn write_lock_with_retry(
-    directory: &Path,
-    now: impl Fn() -> Instant,
-    mut sleep: impl FnMut(Duration),
-) -> io::Result<File> {
-    let deadline = now() + Duration::from_millis(50);
+pub(super) fn queue_lock(directory: &Path) -> io::Result<File> {
     fs::create_dir_all(directory)?;
-    let path = directory.join(LOCK);
-    let mut options = OpenOptions::new();
-    options
+    let file = OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
         // Keep the lock file in place while writers are using it.
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
-    // Older processes deny sharing on open. New writers can open together and queue below.
-    let file = loop {
-        match options.open(&path) {
-            Ok(file) => break file,
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(directory.join(QUEUE_LOCK))?;
+    #[cfg(test)]
+    if HANDOFF_TEST_ACK_WAIT.get().is_some() {
+        assert!(matches!(file.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        std::io::stderr().write_all(b"R")?;
+    }
+    // Only the background writer waits for the lock. Callers have their own ack deadline.
+    file.lock()?;
+    Ok(file)
+}
+
+fn legacy_lock(
+    directory: &Path,
+    now: impl Fn() -> Instant,
+    mut sleep: impl FnMut(Duration),
+) -> io::Result<File> {
+    let deadline = now() + Duration::from_millis(50);
+    let path = directory.join(LOCK);
+    loop {
+        match exclusive_at(&path) {
             Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
                 let remaining = deadline.saturating_duration_since(now());
                 if remaining.is_zero() {
@@ -157,19 +178,18 @@ fn write_lock_with_retry(
                 }
                 sleep(Duration::from_millis(5).min(remaining));
             }
-            Err(error) => return Err(error),
+            result => return result,
         }
-    };
-    // Only the background writer waits for the lock. Callers have their own ack deadline.
-    file.lock()?;
-    Ok(file)
+    }
 }
 
 fn append_record(directory: &Path, record: &[u8]) -> io::Result<()> {
-    append_record_with_lock(directory, record, write_lock)
+    append_record_with_legacy_lock(directory, record, |directory| {
+        legacy_lock(directory, Instant::now, thread::sleep)
+    })
 }
 
-fn append_record_with_lock(
+fn append_record_with_legacy_lock(
     directory: &Path,
     record: &[u8],
     acquire: impl FnOnce(&Path) -> io::Result<File>,
@@ -177,7 +197,9 @@ fn append_record_with_lock(
     if record.len() > MAX_RECORD {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let _lock = acquire(directory)?;
+    // Release the legacy handle before admitting the next queued writer.
+    let _queue = queue_lock(directory)?;
+    let _legacy = acquire(directory)?;
     let active = directory.join(ACTIVE);
     match fs::metadata(&active) {
         Ok(metadata) if metadata.len() > MAX_FILE => fs::remove_file(&active)?,
@@ -232,7 +254,7 @@ mod tests {
         let (returned, caller) = mpsc::channel();
         thread::spawn(move || {
             let start = std::time::Instant::now();
-            writer.record("held\n".into(), true, None);
+            assert!(writer.record("held\n".into(), true, None).is_none());
             let _ = returned.send(start.elapsed());
         });
         blocked.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -289,38 +311,21 @@ mod tests {
     #[test]
     fn logger_appends_when_a_legacy_holder_releases_during_retry() {
         let root = tempfile::tempdir().unwrap();
-        let mut legacy_lock = Some(super::super::exclusive_at(&root.path().join(LOCK)).unwrap());
+        let mut legacy_holder = Some(exclusive_at(&root.path().join(LOCK)).unwrap());
         let started = Instant::now();
-        append_record_with_lock(root.path(), b"probe\n", |directory| {
-            write_lock_with_retry(
+        append_record_with_legacy_lock(root.path(), b"probe\n", |directory| {
+            legacy_lock(
                 directory,
                 || started,
                 |delay| {
                     assert_eq!(delay, Duration::from_millis(5));
-                    drop(legacy_lock.take().expect("more than one retry"));
+                    drop(legacy_holder.take().expect("more than one retry"));
                 },
             )
         })
         .unwrap();
-        assert!(legacy_lock.is_none());
+        assert!(legacy_holder.is_none());
         assert_eq!(fs::read(root.path().join(ACTIVE)).unwrap(), b"probe\n");
-    }
-
-    #[test]
-    fn logger_lock_allows_contending_handles() {
-        let root = tempfile::tempdir().unwrap();
-        let lock = write_lock(root.path()).unwrap();
-        let contender = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(root.path().join(LOCK))
-            .unwrap();
-        assert!(matches!(
-            contender.try_lock(),
-            Err(fs::TryLockError::WouldBlock)
-        ));
-        drop(lock);
-        contender.try_lock().unwrap();
     }
 
     #[test]
