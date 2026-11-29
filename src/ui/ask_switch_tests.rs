@@ -6133,7 +6133,7 @@ fn start_generated_notes(rt: &mut Runtime<State>) -> (std::path::PathBuf, serde_
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         let wait = deadline.saturating_duration_since(Instant::now());
-        if let Event::Hex(hex::Msg::NotesRequested(result)) =
+        if let Event::Hex(hex::Msg::NotesRequested { result, .. }) =
             rt.state.events_rx.recv_timeout(wait).unwrap()
         {
             break result.unwrap();
