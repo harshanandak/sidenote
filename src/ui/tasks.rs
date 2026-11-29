@@ -1680,6 +1680,17 @@ fn panel_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
+static WAITING_RING: rune::Icon = rune::Icon {
+    name: "task-waiting-ring",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/>"#,
+};
+static REVIEW_RING: rune::Icon = rune::Icon {
+    name: "task-review-ring",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 8V2a6 6 0 1 1-6 6z" fill="currentColor"/>"#,
+};
+
 fn status_style(
     done: bool,
     status: core::TaskStatus,
@@ -1689,8 +1700,8 @@ fn status_style(
     match (done, status) {
         (true, _) => (&super::icons::DONE, p.ok, "Done"),
         (_, Todo) => (&super::icons::CIRCLE, p.faint, "To do"),
-        (_, Waiting) => (&super::icons::WAITING, p.warn, "Waiting"),
-        (_, Review) => (&super::icons::CIRCLE_DOT, p.task_status, "In review"),
+        (_, Waiting) => (&WAITING_RING, p.warn, "Waiting"),
+        (_, Review) => (&REVIEW_RING, p.task_status, "In review"),
     }
 }
 
@@ -2312,6 +2323,12 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
     let mut props = row()
         .items_center()
         .gap(8.0)
+        .children((!t.manual).then(|| {
+            roles::META
+                .line(&t.meeting_title, p.faint)
+                .w(112.0)
+                .help(&t.meeting_title)
+        }))
         .child(roles::META.line(&owner, p.soft).w(84.0).help(&owner));
     if !lay.compact && lay.project_w > 0.0 {
         props = props.child(
@@ -2476,10 +2493,6 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
         return col().w_full().pt(10.0).pb(6.0).child(rename_form(k, s, p));
     }
     let open = !s.tasks.collapsed.contains(&g.key);
-    let ink = match g.kind {
-        GroupKind::Due(DueBucket::Overdue) => p.warn,
-        _ => p.ink,
-    };
     let key = g.key.clone();
     let mut fold = row()
         .gap(8.0)
@@ -2492,7 +2505,7 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
             } else {
                 &g.label
             },
-            ink,
+            p.ink,
         ))
         .child(roles::META.medium().wrap(g.rows.len().to_string(), p.faint));
     if let Some(d) = &g.detail {
@@ -2556,28 +2569,19 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
     head
 }
 
-fn task_row_selected(s: &State, row_index: usize) -> bool {
-    let t = &s.tasks.items[row_index];
-    matches!(&s.tasks.panel, Some(Panel::Task((id, index))) if *id == t.meeting_id && *index == t.index)
-}
-
 fn group_card(s: &State, k: &Kit, g: &TaskGroup, n: usize, lay: RowLayout, p: Palette) -> El {
-    let mut card = cards::panel(p)
+    let mut card = col()
         .key(format!("tgroup-{n}"))
         .w_full()
         .mt(roles::GROUP_TOP)
-        .gap(1.0)
         .child(group_header(s, k, g, n, p));
     if s.tasks.collapsed.contains(&g.key) {
         return card;
     }
-    for (pos, &row_index) in g.rows.iter().enumerate() {
-        let selected = task_row_selected(s, row_index);
-        let previous_selected = pos > 0 && task_row_selected(s, g.rows[pos - 1]);
-        if !selected && !previous_selected {
-            card = card.child(hairline(p));
-        }
-        card = card.child(task_row(s, &s.tasks.items[row_index], lay, p));
+    for &row_index in &g.rows {
+        card = card
+            .child(hairline(p))
+            .child(task_row(s, &s.tasks.items[row_index], lay, p));
     }
     card
 }
@@ -3570,11 +3574,18 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
 }
 
 fn task_status_control(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) -> El {
+    let (mark, ink, status) = status_style(t.done, t.status, p);
     let mut menu = Menu::new("task-status-menu")
         .trigger(
-            menu_trigger(
-                if t.done { "Done" } else { t.status_label() },
+            value_button(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(super::icons::draw(mark, super::icons::INLINE, ink))
+                    .child(roles::CONTROL.wrap(status, ink))
+                    .child(caret(p)),
                 "task-status",
+                status.into(),
                 p,
             )
             .on_press(|s: &mut State| s.tasks.ui.status_menu = !s.tasks.ui.status_menu),
@@ -4990,6 +5001,79 @@ mod tests {
             assert_eq!(left.visible, left.rect);
             assert!(left.rect[0] + left.rect[2] <= right.rect[0]);
         }
+    }
+
+    #[test]
+    fn task_status_word_ring_and_due_colours_match_in_both_themes() {
+        for dark in [false, true] {
+            let p = super::super::theme::palette(dark);
+            let mut rt = tasks_page();
+            rt.set_system_dark(dark);
+            rt.update(|s, _| {
+                s.tasks.today = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+                s.tasks.grouping = TaskGrouping::Due;
+                seed_task_rows(
+                    &mut s.tasks,
+                    r#"[
+                    {"id":"waiting","task":"Pack samples","status":"waiting","due":"2026-11-28"},
+                    {"id":"review","task":"Check samples","status":"review","due":"2026-11-29"},
+                    {"id":"todo","task":"File samples","due":"2026-11-30"}
+                ]"#,
+                );
+            });
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let has_ink = |label, ink| {
+                elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(label) && e.text_color == Some(ink))
+            };
+            for (mark, word, date, ink) in [
+                ("task-waiting-ring", "Waiting", "1 day late", p.warn),
+                ("task-review-ring", "In review", "Today", p.task_status),
+            ] {
+                assert!(
+                    elements
+                        .iter()
+                        .any(|e| e.trace_name == Some(mark) && e.text_color == Some(ink))
+                );
+                assert!(has_ink(word, ink) && has_ink(date, ink));
+            }
+            assert!(!elements.iter().any(|e| e.text.as_deref() == Some("To do")));
+            assert!(has_ink("Mon 30 Nov", p.soft));
+        }
+    }
+
+    #[test]
+    fn dense_task_failure_and_conflict_feedback_stay_reachable() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, guard) = stored_tasks_page(root.path());
+        rt.set_viewport((390.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "ttick-manual/handmade-0");
+        drain_task_updates(&mut rt, guard);
+        let retry = "ttick-retry-manual/handmade-0";
+        assert!(task_element(&rt, retry).focusable);
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, retry);
+        drain_task_updates(&mut rt, guard);
+        assert!(rt.find(retry).is_none());
+        rt.update(|s, _| {
+            let choice = serde_json::json!({"value":"Pack samples","device":"Test device","at":"","source":"test"});
+            s.relay_ui.conflicts.push(serde_json::from_value(serde_json::json!({
+                "task_id":"handmade","title":"Pack samples","field":"title","choices":[choice.clone(),choice],
+            })).unwrap());
+        });
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("2 versions"))
+        );
+        tap_task_control(&mut rt, "ttask-manual/handmade-0");
+        assert!(task_element(&rt, "relay-use-version-handmade-title-0").focusable);
     }
 
     #[test]
