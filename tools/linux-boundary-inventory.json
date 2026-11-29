@@ -479,9 +479,9 @@
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "c1e6a497862d73e645476069b31a1f31a30424a562645e642d81424de3f9dddc",
+  "src/updates_windows.rs": "de6f0e3e48f5f50439fe7b2981e7d4300aff69526baf2f0a840cd705463af0d7",
 
-  "src/updates_windows/activity.rs": "b73d3230d669e8aecc7e4b68901f08a74a181a52669fd35ba8ffad82e449f9c9",
+  "src/updates_windows/activity.rs": "f05fb573af63676fea1036091098bd4d8b0b2bf17c3052d1a55250a84f51c6df",
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
 
