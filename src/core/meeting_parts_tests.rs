@@ -151,3 +151,37 @@ fn failed_first_start_drops_the_pending_record_but_keeps_a_meeting_with_parts() 
     discard_pending(root.path(), "200-2", Draft::Empty).unwrap();
     assert_eq!(read(root.path(), "200-2").unwrap().unwrap().parts.len(), 1);
 }
+
+#[test]
+fn empty_restore_cleanup_rereads_and_retains_the_record_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let mut empty = Meeting::pending(root.path(), 100).unwrap();
+    empty.pending_start_ms = None;
+    empty.pause(root.path()).unwrap();
+    let record = root
+        .path()
+        .join(format!("local/meeting-parts/{}.json", empty.id));
+    let lock = record.with_extension("lock");
+    let held = store_io::lock(&lock).unwrap();
+    let (hook, waiting) = std::sync::mpsc::channel();
+    *RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() = Some(hook);
+    let state = root.path().to_owned();
+    let id = empty.id.clone();
+    let worker = std::thread::spawn(move || restore_empty(&state, &id));
+    waiting.recv().unwrap();
+    let mut published = read(root.path(), &empty.id).unwrap().unwrap();
+    let part = Part {
+        id: "200-2".into(),
+        started_ms: 200,
+        duration_ms: 1,
+    };
+    published.parts.push(part);
+    store_io::write(&record, &published).unwrap();
+    drop(held);
+    let fresh = worker.join().unwrap().unwrap().unwrap();
+    assert_eq!(fresh.parts.len(), 1);
+    assert_eq!(fresh.parts[0].id, "200-2");
+    assert!(read(root.path(), &empty.id).unwrap().is_some());
+    assert!(inputs(root.path()).join(&empty.id).is_dir() && lock.is_file());
+    *RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() = None;
+}

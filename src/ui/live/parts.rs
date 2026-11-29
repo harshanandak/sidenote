@@ -4,6 +4,27 @@ use sidenote::core::{
     self,
     meeting_parts::{self, Draft, Meeting, Phase as SavedPhase},
 };
+
+fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
+    let mut candidates = Vec::new();
+    let mut cleanup_failed = false;
+    for m in meeting_parts::list(root)?
+        .into_iter()
+        .filter(|m| m.phase != SavedPhase::Ended)
+    {
+        if !m.is_empty() {
+            candidates.push(m);
+            continue;
+        }
+        match meeting_parts::restore_empty(root, &m.id) {
+            Ok(Some(fresh)) => candidates.push(fresh),
+            Ok(None) => {}
+            Err(_) => cleanup_failed = true,
+        }
+    }
+    Ok((candidates, cleanup_failed))
+}
+
 impl State {
     pub(in crate::ui) fn parts_sync(&mut self) {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
@@ -13,43 +34,55 @@ impl State {
         let hex = core::meetings_dir();
         if self.live.is_none() && !self.hex.parts_restore_checked {
             self.hex.parts_restore_checked = true;
-            match meeting_parts::list(&root) {
-                Ok(all) => {
-                    if let Some(m) = all
-                        .into_iter()
-                        .filter(|m| m.phase != SavedPhase::Ended)
-                        .max_by_key(|m| m.parts.first().map(|p| p.started_ms))
-                    {
-                        match m.restore(&root, &hex) {
-                            Ok(m) => {
-                                let mut live = Live::new(Phase::Paused, self.known_ids());
-                                live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
-                                self.live_notes = TextEdit::new(feed_io::read_notes(
-                                    live.folder.as_ref().unwrap(),
-                                ));
-                                if let Some(at) = m
-                                    .parts
-                                    .first()
-                                    .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
-                                {
-                                    live.wall_start = at.with_timezone(&Local);
-                                    live.exact = true;
+            match restore_candidates(&root) {
+                Ok((mut all, mut cleanup_failed)) => {
+                    all.sort_by_key(|m| m.parts.first().map(|p| p.started_ms));
+                    all.reverse();
+                    let mut restored = None;
+                    for candidate in all {
+                        let Ok(m) = candidate.restore(&root, &hex) else {
+                            self.hex.parts_restore_checked = false;
+                            self.hex.error = Some("Could not restore the paused meeting.");
+                            return;
+                        };
+                        if m.is_empty() {
+                            match meeting_parts::restore_empty(&root, &m.id) {
+                                Ok(Some(fresh)) => {
+                                    restored = Some(fresh);
+                                    break;
                                 }
-                                live.recovering_part = true;
-                                live.saved = self.live_notes.text.clone();
-                                live.seen = live.saved.clone();
-                                live.notes_loaded = true;
-                                live.session = Some(m);
-                                self.live = Some(live);
-                                self.go_home();
-                                self.live_open = true;
+                                Ok(None) => {}
+                                Err(_) => cleanup_failed = true,
                             }
-                            Err(_) => {
-                                self.hex.parts_restore_checked = false;
-                                self.hex.error = Some("Could not restore the paused meeting.");
-                                return;
-                            }
+                        } else {
+                            restored = Some(m);
+                            break;
                         }
+                    }
+                    if cleanup_failed {
+                        self.hex.error = Some("Could not clean up an empty meeting.");
+                    }
+                    if let Some(m) = restored {
+                        let mut live = Live::new(Phase::Paused, self.known_ids());
+                        live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
+                        self.live_notes =
+                            TextEdit::new(feed_io::read_notes(live.folder.as_ref().unwrap()));
+                        if let Some(at) = m
+                            .parts
+                            .first()
+                            .and_then(|p| DateTime::from_timestamp_millis(p.started_ms))
+                        {
+                            live.wall_start = at.with_timezone(&Local);
+                            live.exact = true;
+                        }
+                        live.recovering_part = true;
+                        live.saved = self.live_notes.text.clone();
+                        live.seen = live.saved.clone();
+                        live.notes_loaded = true;
+                        live.session = Some(m);
+                        self.live = Some(live);
+                        self.go_home();
+                        self.live_open = true;
                     }
                 }
                 Err(_) => {
