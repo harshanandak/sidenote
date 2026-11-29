@@ -75,9 +75,8 @@ fn production_stages() {
 
 fn workflow() {
     use crate::core::{
-        self, Config,
+        self, Config, TEST_CHILD,
         notes::{Helper, NotesSettings, queue},
-        runner_process::TEST_CHILD,
     };
     let root: PathBuf = std::env::var_os(ROOT).unwrap().into();
     let writer = Writer::start(&root).unwrap();
