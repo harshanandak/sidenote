@@ -11,6 +11,8 @@ pub mod hex_install;
 pub mod hex_install;
 mod hex_install_state;
 pub mod hex_labs;
+#[cfg(any(windows, test))]
+pub mod hex_policy;
 pub mod listener;
 pub mod mcp;
 #[cfg(all(windows, feature = "desktop"))]
