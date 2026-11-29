@@ -686,6 +686,10 @@ pub fn init_activity() {
 
 /// Shared readers represent work. Apply needs an exclusive writer of the same file.
 pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
+    #[cfg(test)]
+    if let Some(rooted) = activity::stage_tests::acquire(kind) {
+        return rooted.map(Some);
+    }
     if !installed() {
         return Ok(None);
     }

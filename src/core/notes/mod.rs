@@ -297,7 +297,7 @@ pub fn test_helper(h: Helper, model: &str) -> Result<Duration, String> {
         super::agent_instructions::core_tail(super::agent_instructions::Agent::Notes)
     );
     let start = std::time::Instant::now();
-    let raw = helper::Cli { root: None }
+    let raw = helper::Cli::new(None)
         .run(h, model, sample, helper::NOTES_TIMEOUT)
         .map_err(|e| {
             match e {
