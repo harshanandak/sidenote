@@ -461,17 +461,6 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         messages = messages.child(error_controls(s, id, e, p));
     }
     messages = messages.children(endpoint_details(s, id, p));
-    if s.saved.messages.iter().any(|m| m.role == "assistant")
-        || run.is_some_and(|r| !r.text.is_empty())
-    {
-        messages = messages.child(
-            roles::META
-                .wrap("Answers come from your meetings and can be wrong.", p.faint)
-                .key("ask-note")
-                .px(8.0)
-                .py(6.0),
-        );
-    }
     // Leave room for the document and any open transcript above the dock.
     let max_h = if s.on_live() {
         (super::live::limits(s).thread - 44.0).max(0.0)
