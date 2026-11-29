@@ -18,6 +18,9 @@ use velopack::{
     sources::{FileSource, UpdateSource},
 };
 
+#[cfg(test)]
+#[path = "updates_windows/auto_apply.rs"]
+mod auto_apply;
 #[path = "updates_windows/install_record.rs"]
 mod install_record;
 #[path = "updates_windows/install_state.rs"]
