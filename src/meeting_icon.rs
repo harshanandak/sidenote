@@ -6,7 +6,7 @@ use crate::core::{self, file_reads, store_io};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -49,6 +49,8 @@ struct Snapshot {
     elapsed: u64,
     seen: bool,
     now_ms: Option<i64>,
+    #[serde(skip)]
+    fresh_until: Option<Instant>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -339,6 +341,68 @@ fn frame_for(
     }
 }
 
+// Covers the next two 1.5 s polls and the 750 ms status budget.
+const RECORDING_FRESHNESS: Duration = Duration::from_secs(4);
+
+fn poll_snapshot(
+    status: crate::hex_engine::Result<crate::hex_engine::EngineState>,
+    meetings: &Path,
+    sampled: Instant,
+) -> Option<Snapshot> {
+    let status = status.ok()?;
+    match status.meeting_state.as_str() {
+        "recording" => {}
+        "idle" | "stopped" | "complete" | "finished" | "starting" | "paused" | "stopping"
+        | "finishing" | "transcribing" => return Some(Snapshot::default()),
+        _ => return None,
+    }
+    let recording = status.recording.as_ref()?;
+    let id = core::meeting_watch::recording_id(&status, meetings).filter(|id| valid_id(id))?;
+    if recording.id.is_some() {
+        let path = meetings.join(&id).join("manifest.json");
+        let state = file_reads::read(&path, 1024 * 1024)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<core::Manifest>(&raw).ok())
+            .and_then(|manifest| manifest.status);
+        if matches!(state.as_deref(), Some("complete" | "transcribing")) {
+            return Some(Snapshot::default());
+        }
+    }
+    Some(Snapshot {
+        id: Some(id),
+        recording: true,
+        elapsed: recording.elapsed_seconds.unwrap_or_default(),
+        fresh_until: Some(sampled + RECORDING_FRESHNESS),
+        ..Snapshot::default()
+    })
+}
+
+fn accept_poll(current: &mut Snapshot, update: Option<Snapshot>, now: Instant) -> Option<bool> {
+    let mut update = update?;
+    if update.fresh_until.is_some_and(|until| now >= until) {
+        return None;
+    }
+    update.id = update.id.filter(|id| valid_id(id));
+    update.recording &= update.id.is_some();
+    let changed = update.id != current.id;
+    *current = update;
+    Some(changed)
+}
+
+fn displayed_meeting<'a>(
+    current: &'a Snapshot,
+    pending: &'a BTreeMap<String, Pending>,
+    replay: bool,
+) -> Option<&'a str> {
+    if current.recording {
+        current.id.as_deref()
+    } else if replay {
+        pending.last_key_value().map(|(id, _)| id.as_str())
+    } else {
+        None
+    }
+}
+
 fn run(isolated: bool, replay: bool) {
     let engine = crate::hex_engine::HexEngine::new();
     let root = core::state_dir();
@@ -369,8 +433,12 @@ fn run(isolated: bool, replay: bool) {
             crate::listener::log("exit reason=stop source=floating-icon-replay");
             std::process::exit(0);
         }
-        if Instant::now() >= next_status {
-            next_status = Instant::now() + Duration::from_millis(if replay { 100 } else { 1500 });
+        'poll: {
+            let sampled = Instant::now();
+            if sampled < next_status {
+                break 'poll;
+            }
+            next_status = sampled + Duration::from_millis(if replay { 100 } else { 1500 });
             let update = if replay {
                 file_reads::text(
                     &core::state_dir().join("local/floating-icon-replay.json"),
@@ -378,43 +446,24 @@ fn run(isolated: bool, replay: bool) {
                 )
                 .ok()
                 .and_then(|s| serde_json::from_str::<Snapshot>(&s).ok())
+                .or_else(|| Some(current.clone()))
             } else if isolated {
                 Some(Snapshot::default())
             } else {
-                engine.status().ok().and_then(|status| {
-                    if !matches!(
-                        status.meeting_state.as_str(),
-                        "recording" | "idle" | "stopped" | "complete" | "finished"
-                    ) {
-                        return None;
-                    }
-                    let id = core::meeting_watch::recording_id(&status, &core::meetings_dir());
-                    if status.meeting_state == "recording" && id.is_none() {
-                        return None;
-                    }
-                    Some(Snapshot {
-                        recording: id.is_some(),
-                        id,
-                        elapsed: status
-                            .recording
-                            .as_ref()
-                            .and_then(|r| r.elapsed_seconds)
-                            .unwrap_or(0),
-                        speaking: false,
-                        ..Snapshot::default()
-                    })
-                })
+                poll_snapshot(engine.status(), &core::meetings_dir(), sampled)
             };
-            if let Some(mut update) = update {
-                update.id = update.id.filter(|id| valid_id(id));
-                update.recording &= update.id.is_some();
-                if update.id != current.id {
+            if let Some(changed) = accept_poll(&mut current, update, Instant::now()) {
+                if changed {
                     stamp = None;
                     last_words = 0;
                     speech_until = Instant::now();
                     transcript_revision = transcript_revision.wrapping_add(1);
                 }
-                current = update;
+            } else {
+                break 'poll;
+            }
+            if !replay && !current.recording {
+                host = None;
             }
             let now = if replay {
                 current
@@ -512,14 +561,16 @@ fn run(isolated: bool, replay: bool) {
             {
                 crate::listener::log("could not save floating meeting acknowledgement");
             }
-            let item = current
-                .id
-                .as_ref()
-                .filter(|id| current.recording && pending.contains_key(*id))
-                .or_else(|| pending.last_key_value().map(|(id, _)| id));
-            if let Some(id) = item {
+            if let Some(id) = displayed_meeting(&current, &pending, replay) {
+                let until = current.fresh_until;
+                if until.is_some_and(|deadline| Instant::now() >= deadline) {
+                    break 'poll;
+                }
+                if host.as_ref().is_some_and(|window| !window.confirm(until)) {
+                    host = None;
+                }
                 if host.is_none() && !native::disabled() {
-                    host = native::Host::new(replay, &root)
+                    host = native::Host::new(replay, &root, until)
                         .map_err(|_| crate::listener::log("floating icon window unavailable"))
                         .ok();
                 }
@@ -546,6 +597,143 @@ fn run(isolated: bool, replay: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hex_engine::{EngineState, HexError, Recording};
+
+    #[test]
+    fn only_a_fresh_resolved_recording_selects_a_production_host() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "1800000000000-42";
+        let start_ms = 1_800_000_000_000;
+        let manifest = root.path().join(id).join("manifest.json");
+        let write_manifest = |state| {
+            store_io::write(
+                &manifest,
+                &serde_json::json!({"status": state, "created_at_ms": start_ms}),
+            )
+            .unwrap();
+        };
+        let status = |state: &str, explicit: Option<&str>| EngineState {
+            running: true,
+            version: "synthetic".into(),
+            protocol: 4,
+            recording: Some(Recording {
+                id: explicit.map(str::to_owned),
+                title: None,
+                since: Some(std::time::UNIX_EPOCH + Duration::from_millis(start_ms)),
+                elapsed_seconds: Some(120),
+            }),
+            meeting_state: state.into(),
+            dictating: Some(false),
+            capture_state: "idle".into(),
+            model: serde_json::from_value(serde_json::json!({})).unwrap(),
+            labs: Box::default(),
+        };
+        let pending = BTreeMap::from([(id.into(), Pending::default())]);
+        let now = Instant::now();
+        let poll = |reply| poll_snapshot(reply, root.path(), now);
+        let explicit = || poll(Ok(status("recording", Some(id))));
+        let assert_recording = |recording: Snapshot| {
+            assert_eq!(displayed_meeting(&recording, &pending, false), Some(id));
+            assert!(!recording.speaking);
+            assert!(!frame_for(&recording, id, &pending[id], Instant::now(), 0).pill);
+            assert_eq!(recording.elapsed, 120);
+        };
+        assert_recording(explicit().unwrap());
+        write_manifest("recording");
+        std::fs::write(&manifest, b"{").unwrap();
+        assert_recording(explicit().unwrap());
+        write_manifest("recording");
+        assert_recording(explicit().unwrap());
+        let unique = || poll(Ok(status("recording", None)));
+        assert_recording(unique().unwrap());
+
+        let deadline = now + RECORDING_FRESHNESS;
+        let mut current = Snapshot::default();
+        assert_eq!(accept_poll(&mut current, unique(), now), Some(true));
+        let assert_inactive = |update| {
+            let mut stopped = current.clone();
+            assert_eq!(accept_poll(&mut stopped, update, now), Some(true));
+            assert!(!stopped.recording);
+            assert!(stopped.id.is_none());
+            assert!(displayed_meeting(&stopped, &pending, false).is_none());
+        };
+        for state in
+            "idle stopped complete finished starting paused stopping finishing transcribing"
+                .split_whitespace()
+        {
+            assert_inactive(poll(Ok(status(state, Some(id)))));
+        }
+        let mut missing_capture = status("recording", None);
+        missing_capture.dictating = None;
+        let mut missing_elapsed = status("recording", None);
+        missing_elapsed.recording.as_mut().unwrap().since = None;
+        for reply in [
+            Err(HexError::Timeout),
+            Err(HexError::Failed {
+                code: None,
+                stderr_summary: "invalid model state",
+            }),
+            Ok(status("unknown", Some(id))),
+            Ok(status("recording", Some("invalid"))),
+            Ok(missing_capture),
+            Ok(missing_elapsed),
+        ] {
+            let mut retained = current.clone();
+            let next = now + Duration::from_millis(1500);
+            assert_eq!(accept_poll(&mut retained, poll(reply), next), None);
+            assert_eq!(displayed_meeting(&retained, &pending, false), Some(id));
+            assert_eq!(retained.fresh_until, Some(deadline));
+            let recovered = next + Duration::from_millis(1500);
+            let reply = Ok(status("recording", None));
+            let confirmation = poll_snapshot(reply, root.path(), recovered);
+            assert_eq!(
+                accept_poll(&mut retained, confirmation, recovered),
+                Some(false)
+            );
+            assert_eq!(retained.fresh_until, Some(recovered + RECORDING_FRESHNESS));
+        }
+        let mut expired = Snapshot::default();
+        assert_eq!(accept_poll(&mut expired, unique(), deadline), None);
+        assert!(displayed_meeting(&expired, &pending, false).is_none());
+        write_manifest("complete");
+        assert!(unique().is_none());
+        assert_inactive(explicit());
+    }
+
+    #[test]
+    fn idle_startup_ignores_retained_post_meeting_entries() {
+        let id = "1800000000000-43";
+        let raw = r#"{"title":"Synthetic summary"}"#;
+        let idle = Snapshot::default();
+        for corrupt in [false, true] {
+            if corrupt {
+                for marker in [seen_path(id), dismissed_path(id)] {
+                    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+                    std::fs::write(marker, b"{").unwrap();
+                }
+            }
+            assert!(!was_seen(id, raw));
+            let stopped = Pending {
+                stopped_at_ms: Some(1000),
+                ..Pending::default()
+            };
+            let dismissed = store_io::read(&dismissed_path(id)).ok();
+            let notices = [Notice::Writing, Notice::Unavailable].map(|notice| {
+                let mut entry = stopped.clone();
+                assert!(retain_notice(&mut entry, notice, 2000, false, dismissed));
+                entry
+            });
+            let skipped = Pending {
+                skipped_at_ms: Some(1500),
+                ..stopped.clone()
+            };
+            for entry in [stopped, skipped].into_iter().chain(notices) {
+                let pending = BTreeMap::from([(id.to_owned(), entry)]);
+                assert!(displayed_meeting(&idle, &pending, false).is_none());
+                assert_eq!(displayed_meeting(&idle, &pending, true), Some(id));
+            }
+        }
+    }
 
     #[test]
     fn nub_frame_does_not_read_meeting_parts_after_stop() {

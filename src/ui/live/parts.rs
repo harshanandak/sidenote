@@ -221,6 +221,9 @@ impl State {
         }
         let requested_parts = *requested_parts;
         self.pending_notes_submissions.remove(id);
+        self.hex
+            .summary_refusal
+            .take_if(|(meeting, _)| meeting == id);
         if failed {
             self.parts_notes_failed(
                 id,

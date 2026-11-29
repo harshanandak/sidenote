@@ -1,4 +1,8 @@
-use crate::core::{file_reads, meeting_router::inputs::Snapshot, store_io};
+use crate::core::{
+    file_reads,
+    meeting_router::{self as router, Transcript, fallback::RoutingFallback, inputs::Snapshot},
+    store_io,
+};
 use serde::Deserialize;
 use std::{collections::BTreeMap, io, path::Path};
 
@@ -25,7 +29,7 @@ pub(super) struct Selection {
     pub reasons: Vec<crate::core::meeting_router::fallback::RoutingFallback>,
     /// How the passes went for this transcript. None when it is not known (an older joined reading).
     pub language: Option<super::Language>,
-    rendered: String,
+    pub(super) rendered: String,
     /// The start of each rendered line, up to the language, so English can replace the text.
     heads: Vec<String>,
 }
@@ -140,19 +144,39 @@ pub(super) fn chosen_sized(
             ended_ms,
             now(),
         )
-        .map(|reading| {
-            reading.map(|(revision, rendered, reasons, language)| Selection {
-                revision,
-                transcript: None,
-                reasons,
-                language,
-                rendered,
-                heads: Vec::new(),
-            })
-        });
+        .map(|reading| reading.map(joined_selection));
     }
     chosen_part_sized(root, id, folder, chosen, ended_ms, now, duration_ms)
 }
+fn joined_selection((revision, rendered, reasons, language): Reading) -> Selection {
+    Selection {
+        revision,
+        transcript: None,
+        reasons,
+        language,
+        rendered,
+        heads: Vec::new(),
+    }
+}
+type Reading = (
+    String,
+    String,
+    Vec<RoutingFallback>,
+    Option<super::Language>,
+);
+
+pub(super) fn pinned(root: &Path, id: &str, pin: &str) -> Option<Selection> {
+    let selection = if crate::core::meeting_parts::read(root, id).ok()?.is_some() {
+        joined_selection(super::joined::pinned(root, id, pin).ok()??)
+    } else {
+        let dir = root.join("local/transcripts").join(id);
+        let (revision, data) = router::revision::load(&dir, Some(pin)).ok()??;
+        let reasons = router::fallback::read(&data).ok()?;
+        routed_selection(|| Ok(Some((revision, data.transcript, reasons)))).ok()??
+    };
+    (!selection.rendered.trim().is_empty()).then_some(selection)
+}
+
 pub(super) fn chosen_part(
     root: &Path,
     id: &str,
@@ -172,7 +196,7 @@ fn chosen_part_sized(
     now: &dyn Fn() -> i64,
     duration_ms: Option<f64>,
 ) -> io::Result<Option<Selection>> {
-    use crate::core::meeting_router::{self as router, Chunk};
+    use router::Chunk;
     // With Labs off, retain the compatibility reader and its existing-file behavior.
     if !router::jobs::notes_enabled(root)? {
         return Ok(None);
@@ -214,7 +238,16 @@ fn chosen_part_sized(
             })
             .collect())
     };
-    router::jobs::notes_input_sized(root, id, chosen, baseline, ended_ms, now, duration_ms)?
+    routed_selection(|| {
+        router::jobs::notes_input_sized(root, id, chosen, baseline, ended_ms, now, duration_ms)
+    })
+}
+type Routed = (String, Transcript, Vec<RoutingFallback>);
+
+fn routed_selection(
+    read: impl FnOnce() -> io::Result<Option<Routed>>,
+) -> io::Result<Option<Selection>> {
+    read()?
         .map(|(id, t, reasons)| {
             let (mut text, mut heads) = (String::new(), Vec::new());
             for s in &t.segments {

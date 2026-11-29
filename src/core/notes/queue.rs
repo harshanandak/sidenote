@@ -9,7 +9,7 @@ use crate::core::{self, agent_instructions::Agent, file_reads, store_io};
 use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -83,7 +83,23 @@ impl Job {
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
     }
 }
-fn job_eligible(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<bool> {
+enum Input {
+    Original,
+    Saved(String),
+    Pinned(Box<transcript::Selection>),
+}
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(super) static BEFORE_PIN_CHECK: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+fn saved_redo(folder: &Path, job: &Job) -> Option<Input> {
+    if job.request != Some(Request::RedoTasks) {
+        return None;
+    }
+    let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX).ok()?;
+    (!saved.trim().is_empty()).then_some(Input::Saved(saved))
+}
+fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Option<Input>> {
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
     if let Some(m) = core::meeting_parts::read(root, id)? {
@@ -101,7 +117,7 @@ fn job_eligible(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result
         // propagates for the whole drain.
         match fs::symlink_metadata(&folder) {
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         }
         let revision = core::recording_source::revision::input(&folder)?;
@@ -109,17 +125,24 @@ fn job_eligible(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result
             || job.request.is_none()
             || job.input_revision.as_ref() != Some(&revision)
         {
-            return Ok(false);
+            return Ok(None);
         }
     }
-    let eligibility = core::recording_guard::eligibility(root, meetings, id)?;
-    // Saved chosen revisions and explicit task redo survive missing Hex originals.
-    Ok(eligibility == core::recording_guard::Eligibility::Eligible
-        || ((job.request == Some(Request::RedoTasks)
-            || (job.transcript_revision.is_some()
-                && core::meeting_router::jobs::notes_enabled(root)?))
-            && eligibility == core::recording_guard::Eligibility::Unknown
-            && complete(&meetings.join(id))))
+    use core::recording_guard::Eligibility;
+    let folder = meetings.join(id);
+    match core::recording_guard::eligibility(root, meetings, id)? {
+        Eligibility::Eligible => Ok(Some(Input::Original)),
+        Eligibility::Unknown if complete(&folder) => {
+            if let Some(pin) = job.transcript_revision.as_deref()
+                && core::meeting_router::jobs::notes_enabled(root)?
+                && let Some(selection) = transcript::pinned(root, id, pin)
+            {
+                return Ok(Some(Input::Pinned(Box::new(selection))));
+            }
+            Ok(saved_redo(&folder, job))
+        }
+        _ => Ok(None),
+    }
 }
 fn now() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -472,8 +495,11 @@ fn process(
     job: &mut Job,
     settings: &NotesSettings,
     run: &mut impl Run,
+    input: Input,
 ) -> io::Result<()> {
-    if !core::meeting_router::jobs::notes_enabled(root)? {
+    if !matches!(input, Input::Pinned(_))
+        && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
+    {
         job.transcript_revision = None;
         job.routing_fallbacks.clear();
     }
@@ -555,15 +581,28 @@ fn process(
     pinned.model = job.model.clone();
     let settings = &pinned;
     stage(root, id, job, JobStage::Prepare)?;
-    let routed = transcript::chosen_sized(
-        root,
-        id,
-        &folder,
-        job.transcript_revision.as_deref(),
-        end.unwrap_or(job.updated_at),
-        &now,
-        duration.or_else(|| end.zip(started).map(|(e, s)| e.saturating_sub(s) as f64)),
-    )?;
+    let (routed, saved) = match input {
+        Input::Original => (
+            transcript::chosen_sized(
+                root,
+                id,
+                &folder,
+                job.transcript_revision.as_deref(),
+                end.unwrap_or(job.updated_at),
+                &now,
+                duration.or_else(|| end.zip(started).map(|(e, s)| e.saturating_sub(s) as f64)),
+            )?,
+            None,
+        ),
+        Input::Saved(saved) => (None, Some(saved)),
+        Input::Pinned(selection) => {
+            if selection.transcript.is_none() {
+                let export = folder.join("english-transcript.md");
+                store_io::atomic_write(&export, selection.rendered.as_bytes())?;
+            }
+            (Some(*selection), None)
+        }
+    };
     if let Some(selection) = &routed {
         job.transcript_revision = Some(selection.revision.clone());
         job.routing_fallbacks = selection.reasons.clone();
@@ -597,6 +636,8 @@ fn process(
     let mut transcript = if let Some(selection) = routed {
         // Translation is all or nothing: a failure leaves the original text in place.
         english.map_or_else(|| selection.render(), |e| selection.render_english(&e))
+    } else if let Some(saved) = saved {
+        saved
     } else if job.request == Some(Request::RedoTasks) {
         let existing = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
         if existing.trim().is_empty() {
@@ -931,6 +972,7 @@ pub(super) fn drain_locked(
     run: &mut impl Run,
     load: impl Fn() -> io::Result<NotesSettings>,
 ) -> io::Result<()> {
+    let mut deferred = HashSet::new();
     loop {
         if crate::service::stopping() {
             return Ok(());
@@ -954,12 +996,12 @@ pub(super) fn drain_locked(
             let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
                 continue;
             };
-            if !valid_id(id) || suppressed.contains(id) {
+            if !valid_id(id) || suppressed.contains(id) || deferred.contains(id) {
                 continue;
             }
             match scheduled_job(root, id) {
                 Ok(Some(job)) if job.ready(now(), root) => {
-                    if job_eligible(root, meetings, id, &job)? {
+                    if job_input(root, meetings, id, &job)?.is_some() {
                         ready.push(id.to_owned());
                     }
                 }
@@ -1024,14 +1066,28 @@ pub(super) fn drain_locked(
         let Some(mut job) = read(root, &id)? else {
             continue;
         };
-        if !job_eligible(root, meetings, &id, &job)? {
-            continue;
-        }
         if !job.ready(now(), root) {
             continue;
         }
+        // Keep the input read under the claims so processing cannot fall back to the capture.
+        let Some(mut input) = job_input(root, meetings, &id, &job)? else {
+            continue;
+        };
+        #[cfg(all(test, windows))]
+        if let Some(hook) = BEFORE_PIN_CHECK.take() {
+            assert!(matches!(input, Input::Pinned(_)));
+            hook(root);
+        }
+        if matches!(input, Input::Pinned(_)) && !core::meeting_router::jobs::notes_enabled(root)? {
+            let source = core::meeting_parts::source(root, meetings, &id);
+            let Some(saved) = saved_redo(&source.join(&id), &job) else {
+                deferred.insert(id);
+                continue;
+            };
+            input = saved;
+        }
         let mut before = job.clone();
-        let result = process(root, meetings, &id, &mut job, &settings, run);
+        let result = process(root, meetings, &id, &mut job, &settings, run, input);
         if matches!(&result, Err(e) if e.kind() == io::ErrorKind::WouldBlock) {
             let routing_pending = result
                 .as_ref()
@@ -1178,7 +1234,8 @@ pub(super) fn start_worker_in(
             }
             match scheduled_job(root, id) {
                 Ok(Some(job)) => {
-                    job.ready(time, root) && job_eligible(root, meetings, id, &job).unwrap_or(false)
+                    job.ready(time, root)
+                        && job_input(root, meetings, id, &job).is_ok_and(|input| input.is_some())
                 }
                 Err(_) => true,
                 Ok(None) => false,
