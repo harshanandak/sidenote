@@ -93,7 +93,7 @@ enum Event {
     Retire(u64),
     Stage(u64, ActivityKind, String),
     #[cfg(test)]
-    Flush(mpsc::Sender<()>),
+    Flush(mpsc::Sender<usize>),
 }
 
 #[derive(Clone)]
@@ -106,7 +106,7 @@ impl Writer {
         let dir = root.join(RECORDS);
         std::thread::Builder::new()
             .name("update-activity".into())
-            .spawn(move || maintain(dir, rx))
+            .spawn(move || maintain(dir, rx, |path| fs::remove_file(path)))
             .inspect_err(|_| report_failure())
             .ok()?;
         Some(Self(tx))
@@ -177,7 +177,7 @@ impl Drop for Registration {
     }
 }
 
-fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>) {
+fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> io::Result<()>) {
     let pid = process::id();
     let Ok(Some(start)) = live_creation_time(pid) else {
         report_failure();
@@ -188,7 +188,13 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>) {
     let mut sweep = Instant::now();
     loop {
         if Instant::now() >= sweep {
-            live.retain(|id, (owner, _)| owner.strong_count() != 0 || !remove(&path(id)));
+            live.retain(|id, (owner, _)| {
+                if owner.strong_count() != 0 {
+                    return true;
+                }
+                report_removal(unlink(&path(id)));
+                false
+            });
             scan(&dir).for_each(drop);
             sweep = Instant::now() + Duration::from_secs(30);
         }
@@ -214,12 +220,13 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>) {
                     let _ = write(&path(id), record).inspect_err(|_| report_failure());
                 }
             }
-            Ok(Event::Retire(id)) if remove(&path(id)) => {
+            Ok(Event::Retire(id)) => {
                 live.remove(&id);
+                report_removal(unlink(&path(id)));
             }
             #[cfg(test)]
             Ok(Event::Flush(done)) => {
-                let _ = done.send(());
+                let _ = done.send(live.len());
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             _ => {}
@@ -227,14 +234,11 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>) {
     }
 }
 
-fn remove(path: &Path) -> bool {
-    match fs::remove_file(path) {
-        Ok(()) => true,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
-        Err(_) => {
-            report_failure();
-            false
-        }
+fn report_removal(result: io::Result<()>) {
+    if let Err(error) = result
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        report_failure();
     }
 }
 
@@ -259,7 +263,7 @@ fn live_record(path: PathBuf) -> Option<Record> {
     if live_creation_time(record.pid).ok()? == Some(record.process_start) {
         return Some(record);
     }
-    remove(&path);
+    report_removal(fs::remove_file(path));
     None
 }
 
@@ -311,12 +315,12 @@ fn refusal(root: &Path) -> String {
 
 #[cfg(test)]
 impl Writer {
-    pub(super) fn flush(&self) {
+    pub(super) fn flush(&self) -> usize {
         let (done, wait) = mpsc::channel();
         self.0
             .try_send(Event::Flush(done))
             .unwrap_or_else(|_| panic!("activity queue full"));
-        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        wait.recv_timeout(Duration::from_secs(2)).unwrap()
     }
 }
 
@@ -357,6 +361,25 @@ mod tests {
         assert_eq!(admit(root).unwrap_err(), WAITING);
         drop(worker);
         assert!(admit(root).is_ok());
+    }
+
+    #[test]
+    fn failed_removals_do_not_retain_retired_holders() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join(RECORDS);
+        let (tx, rx) = mpsc::sync_channel(64);
+        let writer = Writer(tx);
+        let worker = std::thread::spawn(move || {
+            maintain(dir, rx, |_| Err(io::ErrorKind::PermissionDenied.into()));
+        });
+        for _ in 0..8 {
+            let guard = activity_at(root.path(), ActivityKind::Ask, Some(&writer)).unwrap();
+            assert_eq!(writer.flush(), 1);
+            drop(guard);
+            assert_eq!(writer.flush(), 0);
+        }
+        drop(writer);
+        worker.join().unwrap();
     }
 
     #[test]
