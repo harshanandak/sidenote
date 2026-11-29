@@ -64,7 +64,7 @@ fn startup(root: &Path, recovery: bool, channel: Channel, version: &str, expecte
             assert!(!recovery);
             Ok(())
         },
-        || Err(PIPELINE_INSTALL_ERROR.into()),
+        |_| Err(PIPELINE_INSTALL_ERROR.into()),
         || pending(root, selected_channel(root, Channel::DEFAULT_UPDATE)).is_some(),
         |_| serde_json::Value::Null,
     )

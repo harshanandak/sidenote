@@ -23,7 +23,7 @@ fn assert_startup_busy(path: &Path) {
         Instant::now() - Duration::from_secs(2),
         |_, _| panic!("startup reached reconciliation preflight"),
         |_| panic!("startup reached listener preparation"),
-        || panic!("startup reached pipeline install"),
+        |_| panic!("startup reached pipeline install"),
         || panic!("startup inspected a pending update"),
         |_| panic!("startup prepared an update report"),
     )
@@ -73,7 +73,7 @@ fn startup_cannot_install_pipeline_during_hook_record_transition() {
                 Instant::now() - Duration::from_secs(2),
                 |_, _| panic!("no listener recovery marker"),
                 |_| Ok(()),
-                || panic!("startup ran the hook's pending pipeline"),
+                |_| panic!("startup ran the hook's pending pipeline"),
                 || false,
                 |_| panic!("startup prepared an update report"),
             )
@@ -94,7 +94,7 @@ fn startup_cannot_install_pipeline_during_hook_record_transition() {
             Instant::now(),
             |_, _| panic!("no listener recovery marker"),
             |_| Ok(()),
-            || {
+            |_| {
                 installed.set(true);
                 Ok(Complete)
             },
@@ -223,7 +223,7 @@ fn pipeline_failure_listener_success_allows_newer_update() {
             Instant::now(),
             |_, _| panic!("listener already recovered"),
             |_| Ok(()),
-            || Ok(Complete),
+            |_| Ok(Complete),
             || false,
             report,
         )
@@ -318,7 +318,7 @@ fn start_without_recovery(path: &Path, pending_update: bool) -> bool {
         Instant::now(),
         |_, _| panic!("no recovery pending"),
         |_| Ok(()),
-        || panic!("no pipeline pending"),
+        |_| panic!("no pipeline pending"),
         || pending_update,
         |_| panic!("startup wrote a report before apply"),
     )

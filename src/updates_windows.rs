@@ -1308,7 +1308,7 @@ pub fn window_start(
         started,
         |guard, started| prepared(reconcile_startup(guard, started)),
         |guard| prepared(prepare_startup_listener(guard)),
-        || install_pipeline_scripts("startup", started, None),
+        install_pipeline_scripts,
         || {
             let channel = channel();
             !listener_stopping()
@@ -1341,22 +1341,27 @@ fn start_installed(
     started: Instant,
     reconcile: impl FnOnce(&InstallGuard<'_>, Instant) -> Result<(), String>,
     prepare: impl FnOnce(&InstallGuard<'_>) -> Result<(), String>,
-    install: impl FnOnce() -> Result<PipelineCompletion, String>,
+    install: impl FnOnce(&Run) -> Result<PipelineCompletion, String>,
     pending_update: impl FnOnce() -> bool,
     make_report: impl Fn(&Status) -> serde_json::Value,
 ) -> Result<bool, String> {
-    let guard = InstallGuard::for_startup(directory, started).map_err(InstallAdmission::message)?;
+    let mut guard =
+        InstallGuard::for_startup(directory, started).map_err(InstallAdmission::message)?;
+    guard.pipeline.started = started;
     let _check = LISTENER_CHECK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(target) = auto_apply::observe_startup(directory, VERSION) {
         log_writer::event("handoff_unconfirmed", Some(&target), None, false);
     }
     if guard.listener_pending() {
+        guard.pipeline.mode = "startup_recovery";
+        guard.pipeline.deadline =
+            Some(started + INSTALL_HOOK_WORK_LIMIT - INSTALL_HOOK_RECOVERY_RESERVE);
         reconcile(&guard, started)?;
         return Ok(pending_update());
     }
     prepare(&guard)?;
     finish_window_start(
-        complete_pipeline_install(&guard, install, &make_report),
+        complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report),
         |error| {
             let _ = guard.save(
                 &Status {
@@ -1408,7 +1413,7 @@ fn complete_pipeline_install(
             // Persist success before retiring the marker that makes cleanup retryable.
             guard
                 .save(&status, make_report)
-                .map_err(|_| PIPELINE_INSTALL_ERROR)?;
+                .map_err(|error| guard.pipeline.io_error("status_save", &error))?;
         }
         Ok(())
     })?;
@@ -1418,18 +1423,8 @@ fn complete_pipeline_install(
     Ok(())
 }
 
-fn install_pipeline_scripts(
-    mode: &'static str,
-    started: Instant,
-    deadline: Option<Instant>,
-) -> Result<PipelineCompletion, String> {
-    let run = Run {
-        mode,
-        started,
-        deadline,
-    };
-    run.record(Detail("runner", "start", "-", None), None, false);
-    let files = std::collections::BTreeMap::from([
+fn pipeline_members() -> [(&'static str, &'static str); 15] {
+    [
         (
             "hex-meeting-compare-delayed.ps1",
             include_str!("../scripts/meeting-pipeline/hex-meeting-compare-delayed.ps1"),
@@ -1490,7 +1485,21 @@ fn install_pipeline_scripts(
             "meeting-translate-prompt.md",
             include_str!("../scripts/meeting-pipeline/meeting-translate-prompt.md"),
         ),
-    ]);
+    ]
+}
+
+fn install_pipeline_scripts(run: &Run) -> Result<PipelineCompletion, String> {
+    run_pipeline_installer(run, |_, _| {}, |deadline| deadline)
+}
+
+fn run_pipeline_installer(
+    run: &Run,
+    configure: impl FnOnce(&mut Command, &mut String),
+    child_deadline: impl FnOnce(Option<Instant>) -> Option<Instant>,
+) -> Result<PipelineCompletion, String> {
+    let deadline = run.deadline;
+    run.record(Detail("runner", "start", "-", None), None, false);
+    let files = std::collections::BTreeMap::from(pipeline_members());
     let sha256 = |content: &str| {
         Sha256::digest(content.as_bytes())
             .iter()
@@ -1512,8 +1521,7 @@ fn install_pipeline_scripts(
         .map_err(|error| run.io_error("input_write", &error.into()))?;
     std::io::Seek::rewind(&mut input).map_err(|error| run.io_error("input_rewind", &error))?;
     if deadline.is_some_and(|limit| Instant::now() >= limit) {
-        run.record(Detail("child_spawn", "timeout", "-", None), None, true);
-        return Err(PIPELINE_INSTALL_ERROR.into());
+        return Err(run.fail(Detail("child_spawn", "timeout", "-", None), None));
     }
     let diagnostic = tempfile::tempdir().ok();
     let path = diagnostic.as_ref().map(|dir| dir.path().join("diagnostic"));
@@ -1522,19 +1530,16 @@ fn install_pipeline_scripts(
     if let Some(path) = &path {
         command.env(pipeline_diagnostic::ENV, path);
     }
+    let mut script = include_str!("pipeline_install.ps1").to_owned();
+    configure(&mut command, &mut script);
     let mut child = command
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("pipeline_install.ps1"),
-        ])
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .stdin(input)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|error| run.io_error("child_spawn", &error))?;
-    let status = match deadline {
+    let status = match child_deadline(deadline) {
         Some(limit) => wait_for_child(&mut child, limit),
         None => child.wait(),
     };
@@ -1552,17 +1557,13 @@ fn install_pipeline_scripts(
                     .and_then(|path| pipeline_diagnostic::read(path, files.keys().copied()))
                     .unwrap_or(Detail("child_exit", "diagnostic_unavailable", "-", None)),
             };
-            run.record(detail, exit, result.is_err() || mode == "after_update_fast");
+            run.record(detail, exit, result.is_err());
             result
         }
-        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
-            run.record(
-                Detail("child_wait", "timeout", "-", error.raw_os_error()),
-                None,
-                true,
-            );
-            Err(PIPELINE_INSTALL_ERROR.into())
-        }
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => Err(run.fail(
+            Detail("child_wait", "timeout", "-", error.raw_os_error()),
+            None,
+        )),
         Err(error) => Err(run.io_error("child_wait", &error)),
     }
 }
@@ -1602,6 +1603,7 @@ impl InstallAdmission {
 struct InstallGuard<'a> {
     _lock: File,
     directory: &'a Path,
+    pipeline: Run,
 }
 
 impl<'a> InstallGuard<'a> {
@@ -1609,6 +1611,7 @@ impl<'a> InstallGuard<'a> {
         Ok(Self {
             _lock: exclusive_at(&directory.join("install-hook.lock"))?,
             directory,
+            pipeline: Run::new("startup", Instant::now()),
         })
     }
 
@@ -1688,10 +1691,10 @@ fn run_install_hook(
     let deadline = budget.deadline(started);
     reconcile_installed(
         &directory(),
-        started,
+        Run::new(mode, started),
         budget,
         listener_task,
-        |deadline| install_pipeline_scripts(mode, started, Some(deadline)),
+        install_pipeline_scripts,
         recover_listener_until,
         report,
     )
@@ -1705,23 +1708,26 @@ fn run_install_hook(
 
 fn reconcile_installed(
     directory: &Path,
-    started: Instant,
+    run: impl Into<Run>,
     budget: ReconciliationBudget,
     task: impl Fn(ListenerTaskMode, Instant) -> Result<(), ListenerTaskError>,
-    pipeline: impl FnOnce(Instant) -> Result<PipelineCompletion, String>,
+    pipeline: impl FnOnce(&Run) -> Result<PipelineCompletion, String>,
     listener: impl FnOnce(Instant) -> Result<(), String>,
     make_report: impl Fn(&Status) -> serde_json::Value,
 ) -> Result<bool, String> {
-    let deadline = budget.deadline(started);
+    let mut run = run.into();
+    let deadline = budget.deadline(run.started);
     let pipeline_deadline = deadline - INSTALL_HOOK_RECOVERY_RESERVE;
     let preflight =
         || task(ListenerTaskMode::Preflight, pipeline_deadline).map_err(ListenerTaskError::message);
     preflight()?;
-    let guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
+    let mut guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
+    run.deadline = Some(pipeline_deadline);
+    guard.pipeline = run;
     reconcile_and_save(
         &guard,
         preflight,
-        || pipeline(pipeline_deadline),
+        || pipeline(&guard.pipeline),
         || match budget {
             ReconciliationBudget::FastUpdate => {
                 clear_listener_stop(directory)?;
@@ -1735,6 +1741,7 @@ fn reconcile_installed(
         make_report,
     )
     .and_then(Reconciliation::hook_result)
+    .map_err(|error| guard.pipeline.explain(error))
 }
 
 fn reconcile_startup(guard: &InstallGuard<'_>, started: Instant) -> Result<(), String> {
@@ -1746,7 +1753,7 @@ fn reconcile_startup(guard: &InstallGuard<'_>, started: Instant) -> Result<(), S
             checked_listener_task_until(ListenerTaskMode::Preflight, pipeline_deadline)
                 .map_err(ListenerTaskError::message)
         },
-        || install_pipeline_scripts("startup_recovery", started, Some(pipeline_deadline)),
+        || install_pipeline_scripts(&guard.pipeline),
         || recover_listener_until(deadline).map(|()| ListenerCompletion::Ready),
         report,
     )
@@ -1837,7 +1844,7 @@ fn reconcile_and_save(
         None => after_update_status(status, directory),
     };
     let saved = save_status_at(directory, &status, error.is_some(), make_report)
-        .map_err(|_| "Could not save installation status.".to_owned());
+        .map_err(|error| guard.pipeline.final_status_save_error(&error));
     result.and_then(|work| {
         if work.error().is_none() {
             saved?;
@@ -2191,6 +2198,9 @@ pub fn cli(args: &[std::ffi::OsString]) -> i32 {
 #[path = "updates_windows/auto_apply_wiring_tests.rs"]
 mod auto_apply_wiring_tests;
 
+#[cfg(test)]
+#[path = "updates_windows/pipeline_install_tests.rs"]
+mod pipeline_install_tests;
 #[cfg(test)]
 #[path = "updates_windows/reconcile_tests.rs"]
 mod reconcile_tests;
@@ -2732,6 +2742,16 @@ mod tests {
         assert_eq!(installs.get(), 2);
         assert!(!install_state::pipeline_pending(root.path()));
         assert!(read_status(root.path()).error.is_none());
+
+        fs::write(&marker, VERSION).unwrap();
+        let mut options = OpenOptions::new();
+        let _held = options.read(true).share_mode(1).open(&marker).unwrap();
+        let error = install_pending_pipeline(&guard, || Ok(Complete), || Ok(())).unwrap_err();
+        assert_eq!(error, PIPELINE_INSTALL_ERROR);
+        let diagnostic = guard.pipeline.explain(error);
+        assert!(diagnostic.contains("stage=pending_remove reason=diagnostic_unavailable"));
+        assert!(diagnostic.contains("target=updates/pipeline-pending exit=- os_error=32"));
+        assert_eq!(fs::read_to_string(&marker).unwrap(), VERSION);
     }
 
     #[test]
@@ -3075,7 +3095,7 @@ $script:migrated = $false
                     .listener
                 },
                 |_| panic!("startup skipped pending listener recovery"),
-                || panic!("startup skipped pending listener recovery"),
+                |_| panic!("startup skipped pending listener recovery"),
                 || false,
                 report,
             );
@@ -3140,7 +3160,16 @@ $script:migrated = $false
                 |_| panic!("the fast hook must not wait for readiness"),
                 |status| serde_json::json!(status),
             );
-            assert_eq!(result.unwrap_err(), expected, "{scenario}");
+            let error = result.unwrap_err();
+            if scenario == "report" {
+                let (message, detail) = error.split_once(" (").unwrap();
+                assert_eq!(message, expected);
+                let fields = "stage=status_save reason=diagnostic_unavailable target=updates/status exit=- os_error=";
+                let (_, code) = detail.split_once(fields).unwrap();
+                assert!(code.strip_suffix(')').unwrap().parse::<u32>().is_ok());
+            } else {
+                assert_eq!(error, expected, "{scenario}");
+            }
             assert_eq!(
                 starts.get(),
                 usize::from(!matches!(scenario, "preflight" | "stop-marker")),
@@ -3329,8 +3358,8 @@ $script:migrated = $false
                 }
                 ListenerTaskMode::Recover { .. } => unreachable!(),
             },
-            |deadline| {
-                spend(Duration::from_secs(7), deadline);
+            |run| {
+                spend(Duration::from_secs(7), run.deadline.unwrap());
                 Err(PIPELINE_INSTALL_ERROR.into())
             },
             |deadline| {

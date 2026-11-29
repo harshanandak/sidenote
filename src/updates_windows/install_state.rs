@@ -1,4 +1,5 @@
 use super::install_record::{Diagnostic, ListenerWork, PipelineWork, Record, read};
+use super::pipeline_diagnostic::{Detail, PENDING};
 use super::{INSTALL_LISTENER_ERROR, InstallGuard, PIPELINE_INSTALL_ERROR, VERSION};
 use std::{fs, io, path::Path};
 
@@ -117,7 +118,8 @@ impl InstallGuard<'_> {
         if receipt.exists() {
             fs::remove_file(&receipt).map_err(|_| "Could not retire install hook completion.")?;
         }
-        fs::write(self.directory.join(PIPELINE), VERSION).map_err(|_| PIPELINE_INSTALL_ERROR)?;
+        fs::write(self.directory.join(PIPELINE), VERSION)
+            .map_err(|error| self.pipeline.io_error("pending_write", &error))?;
         self.mark_listener_pending()
             .map_err(|_| INSTALL_LISTENER_ERROR)?;
         Ok(current)
@@ -153,11 +155,16 @@ pub(super) fn install_pending_pipeline(
     if !marker.exists() {
         return Ok(false);
     }
-    if fs::read(&marker).map_err(|_| PIPELINE_INSTALL_ERROR)? != VERSION.as_bytes() {
-        return Err(PIPELINE_INSTALL_ERROR.into());
+    let version =
+        fs::read(&marker).map_err(|error| guard.pipeline.io_error("pending_read", &error))?;
+    if version != VERSION.as_bytes() {
+        return Err(guard.pipeline.fail(
+            Detail("pending_read", "version_mismatch", PENDING, None),
+            None,
+        ));
     }
     install()?;
     clear_status()?;
-    fs::remove_file(marker).map_err(|_| PIPELINE_INSTALL_ERROR)?;
+    fs::remove_file(marker).map_err(|error| guard.pipeline.io_error("pending_remove", &error))?;
     Ok(true)
 }

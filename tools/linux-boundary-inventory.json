@@ -213,9 +213,9 @@
 
   "src/core/notes/draft.rs": "ede6ffca10c08d9f5f4f13dffb8559464c9703a93076cf8027df4d74f00b13bd",
 
-  "src/core/notes/joined.rs": "27f33b5b99b9fbeb08ddf3868de47026a98cd5e2b9c74e694ec9f2942ab9b481",
+  "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "9232e13ff3e94d81cd2226e75db2e5fcfddc4b8b4a0758136d4526312a829929",
+  "src/core/notes/queue.rs": "f1d9db1b28c01206f8d968e532780963fae07c440a0c4e8eb716f7cb5d222286",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 
@@ -229,9 +229,9 @@
 
   "src/core/notes/tests/idle.rs": "21b7e291652adba09ba51be5cd146bf69395c7c9fa8f1830b8f07fe6e640d76c",
 
-  "src/core/notes/tests/passes.rs": "98a6f6e778538fba29d8ef163292a600af8e618626e5f0a5dc45a050366853b7",
+  "src/core/notes/tests/passes.rs": "90f4000f27940e10ac84281248a01e0c6896c16308108de9a07d1718f5afcbe5",
 
-  "src/core/notes/tests/review.rs": "8afa830a7769c3dac067ab4a4df489bdf397d86ffe7f1406b82087ca37ed0cb0",
+  "src/core/notes/tests/review.rs": "c9c36d3ad2588e98d1a24c2548eda3258639e73f606a59dc5f3a5c3d6201a973",
 
   "src/core/notes/tests/routing.rs": "8ee58c54c9332acd8755f8fb69bc170fdfe1f52764aafd115ae77bcac3e1b8c6",
 
@@ -251,7 +251,7 @@
 
   "src/core/notes/tests/translation/qualification.rs": "6c26011e370ad5111e4170d972d1fa83e1ce3158bfff4b6fd8cc81504428a49b",
 
-  "src/core/notes/transcript.rs": "1da04d5612243a2407f6db22b42359ea2d9b1404eba591e80658556ceefd7d67",
+  "src/core/notes/transcript.rs": "dfe292ce8f09bf77c6d455b28138e43e1bb7e93933541003c058887935bcfa01",
 
   "src/core/people.rs": "8ac2f1d902ee71a380d1473de1b5d1c91a56415db2d478af0dac8af270cdfc6a",
 
@@ -363,9 +363,11 @@
 
   "src/platform/user_runner.rs": "f5c10133b9d4110ccc88c021306a56c6aeb8b6fc96d50243999d5b553f7b1bf2",
 
-  "src/platform/windows.rs": "81e66106d6385cee02b161a067ae5442f4337623b20a0130163b68869af46ed4",
+  "src/platform/windows.rs": "035d7fff927f9b1b2461d223691b31ad941e2b7d81b367205b83240a3a06e87c",
 
   "src/platform/windows/job_process.rs": "b0f03992270107af88f15010bad4779d55149d8605dc2ed4c6f06efaf5bc945f",
+
+  "src/platform/windows/update_processes.rs": "ac42318be2e490eecdc55b20f11243dbc1391d85ff8bc13c0eec65cf5c7d6fed",
 
   "src/response_time.rs": "508cc3d4ae57ac8277982199a998f222b8c1ffc2bccd11b55920ce3152c43540",
 
@@ -395,7 +397,7 @@
 
   "src/sync_owner/mcp.rs": "0f59d5b4431ac3b617b0621351e09005116e2d09492693abc47da3fbf614e724",
 
-  "src/ui/ai_notes.rs": "c726bdde5e7d473845de9bea27710e2796b947b81d6386c4e9dfaf9cfdcf030c",
+  "src/ui/ai_notes.rs": "ef785562055a84003f643a4eeca1eae40b2ddd176627ae39771bb3688eea7ca0",
 
   "src/ui/annotations.rs": "9cbbbde31c6e6bf8ef4b4a3c6a7121445dce6f1a8ad22c2e34fdf14d1640013d",
 
@@ -421,11 +423,11 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "d1477164f77c02d4e15597f2e566eee6c22115d4f746026ba6aeca93cb4cfb4c",
+  "src/ui/hex.rs": "b7d54b4ac9a1ed13f4b5d310adc93a013802bea5b03b7d583d97fad93f6d9e30",
 
   "src/ui/hex/connection/stop.rs": "ee94fbf27c29fa984c584048e2a9423c43822a1954beb7a8d93d0a57c79172b4",
 
-  "src/ui/hex/connection/stop_tests.rs": "41e1a02b456ff10fe8bbe1188aa8ec021417b902982a8ee6674fbd75cf8cf898",
+  "src/ui/hex/connection/stop_tests.rs": "ad669e8c4bb60949789fd0d34b092a2e898cba1a1ce362bc4a82af9b51b6464b",
 
   "src/ui/hex/connection/stop_tests/api.rs": "56c03a0daed427bdce7b8b408556a1d1da66311ba3e351b5777eb7a70275afcd",
 
@@ -475,21 +477,23 @@
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "50646b831741f71a19a36e0afd2c34d13790dbc6b9c3005a68f97debe401fbe0",
+  "src/updates_windows.rs": "a4cfa3b438acb1060e209f286376617121faaada0a7fcb2a0492400eddb2c83a",
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
 
-  "src/updates_windows/auto_apply_wiring_tests.rs": "d7ccba44372db5f6f1d36146a4eeb4a2b12f6bed3bead0334bc6fe51c11a4b29",
+  "src/updates_windows/auto_apply_wiring_tests.rs": "52d0707c4cf6be0f6638cae7902c259f66e41b93b0ff01f8b5e04ffbde3c6486",
 
   "src/updates_windows/install_record.rs": "1c5ad14ef7d329f177938904d663d9af57f48ce00f708211dc4e00c8aa060538",
 
-  "src/updates_windows/install_state.rs": "55e26da0f807b0d58f766b16e6b055a40fef67e4b0c81147ac2b63bb6a6fc912",
+  "src/updates_windows/install_state.rs": "2535367c9e2a1168ac6d411627e38a35db9be693ba9afcfc03eb757ad8663217",
 
   "src/updates_windows/log_writer.rs": "510e2a3ea5931db5a51d145413e9934cf6f89932493bc0e644ed0e4a08a3cf52",
 
   "src/updates_windows/logging.rs": "b467d56560328e3430da9d562da95b5689a7693df2959e32387bb57e091632bb",
 
-  "src/updates_windows/pipeline_diagnostic.rs": "b18b4583687e27ad490e69114c4f3f4a8acd8bc1c9c47c9ebe3416f40e2f77e5",
+  "src/updates_windows/pipeline_diagnostic.rs": "601948c903326069dc9ea1b08fa5c1fd13a4b0e98b1c4c617de407e02feb46d1",
 
-  "src/updates_windows/reconcile_tests.rs": "a674376912fab1d4ab1ff66bac2608425cf4c8e65d02b8a21c1ab3cb99d6d59f"
+  "src/updates_windows/pipeline_install_tests.rs": "de85e92739145be7677e214f6528dc0ba34d935b09eff6f136b23a7f7ca63e22",
+
+  "src/updates_windows/reconcile_tests.rs": "9baa04dd37c47de2ec51ecf740488309674cb1a7bf5741b405d35146c0c83c49"
 }
