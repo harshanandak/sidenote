@@ -328,6 +328,11 @@ pub(super) fn unmanage_in(root: &Path, registry: &mut impl Backend) -> Result<Jo
     let mut ownership = saved.ownership.unwrap();
     let needs_restore = match (operation.direction, operation.outcome) {
         (Direction::Apply, Outcome::Intent) => return Err(UNCERTAIN),
+        (Direction::Apply, Outcome::Succeeded)
+            if registry.read().map_err(|_| REVERSE_FINALIZE)? == operation.expected =>
+        {
+            false
+        }
         (Direction::Apply, Outcome::Succeeded) => {
             if ownership.is_pending() {
                 session.finish_apply().map_err(|_| APPLY_FINALIZE)?;
@@ -340,11 +345,12 @@ pub(super) fn unmanage_in(root: &Path, registry: &mut impl Backend) -> Result<Jo
         }
         (Direction::Reverse, Outcome::Succeeded) => false,
         (Direction::Reverse, Outcome::Intent) => {
-            let current = registry.read().map_err(|_| REVERSE_FINALIZE)?;
-            if current != operation.replacement && current != operation.expected {
-                return Err(CONFLICT);
+            match registry.read().map_err(|_| REVERSE_FINALIZE)? {
+                current if current == operation.replacement => false,
+                // A later writer could have chosen the same disabled value.
+                current if current == operation.expected => return Err(REVERSE_FINALIZE),
+                _ => return Err(CONFLICT),
             }
-            current != operation.replacement
         }
     };
     if needs_restore {

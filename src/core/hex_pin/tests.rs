@@ -356,12 +356,23 @@ fn reverse_crash_matrix() {
             assert_eq!(registry.attempts, 1);
         }
         registry.deny = false;
+        if deny {
+            let path = root.path().join("journal.json");
+            let intent = fs::read(&path).unwrap();
+            assert!(matches!(
+                unmanage_in(root.path(), &mut registry),
+                Err(REVERSE_FINALIZE)
+            ));
+            assert_eq!(fs::read(path).unwrap(), intent);
+            assert!(registry.value == dword(1));
+            registry.value = None;
+        }
         let journal = unmanage_in(root.path(), &mut registry).unwrap();
         assert_eq!(journal.phase, Phase::Unmanaged);
         assert_eq!(journal.generation, 2);
         assert!(registry.value.is_none());
-        assert_eq!(registry.attempts, if deny { 3 } else { 2 });
-        assert_eq!(registry.writes, 2);
+        assert_eq!(registry.attempts, 2);
+        assert_eq!(registry.writes, if deny { 1 } else { 2 });
         apply_in(root.path(), &mut registry).unwrap();
         assert_eq!(load_in(root.path()).unwrap().generation, 3);
     }
@@ -370,7 +381,7 @@ fn reverse_crash_matrix() {
 #[test]
 fn external_edit_after_reverse_is_preserved() {
     for (fail_at, forward) in [(2, false), (3, false), (3, true)] {
-        for value in [None, dword(17), binary()] {
+        for value in [None, dword(1), dword(17), binary()] {
             let root = tempfile::tempdir().unwrap();
             let mut registry = Fake {
                 value: dword(42),
@@ -390,7 +401,12 @@ fn external_edit_after_reverse_is_preserved() {
                 assert_eq!(result.unwrap().phase, Phase::Unmanaged);
                 assert_eq!(registry.reads, reads_before);
             } else {
-                assert!(matches!(result, Err(CONFLICT)));
+                let expected = if value == dword(1) {
+                    REVERSE_FINALIZE
+                } else {
+                    CONFLICT
+                };
+                assert_eq!(result.err(), Some(expected));
                 assert!(load_in(root.path()).unwrap().ownership.is_some());
             }
             assert!(registry.value == value);
@@ -402,27 +418,90 @@ fn external_edit_after_reverse_is_preserved() {
 #[test]
 fn reverse_preserves_exact_prior() {
     for value in [None, binary()] {
-        let root = tempfile::tempdir().unwrap();
-        let mut registry = Fake {
-            value: value.clone(),
-            ..Fake::default()
-        };
-        assert!(matches!(
-            fail_save(3, || apply_in(root.path(), &mut registry)),
-            Err(APPLY_FINALIZE)
-        ));
-        registry.deny = true;
-        assert!(unmanage_in(root.path(), &mut registry).is_err());
-        let journal = load_in(root.path()).unwrap();
-        assert!(journal.ownership.unwrap().previous() == value.as_ref());
-        assert!(journal.operation.unwrap().replacement == value);
-        registry.deny = false;
-        assert!(fail_save(2, || unmanage_in(root.path(), &mut registry)).is_err());
-        assert!(registry.value == value);
-        assert_eq!(
-            unmanage_in(root.path(), &mut registry).unwrap().phase,
-            Phase::Unmanaged
-        );
-        assert_eq!(registry.writes, 2);
+        for deny in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let mut registry = Fake {
+                value: value.clone(),
+                ..Fake::default()
+            };
+            assert!(matches!(
+                fail_save(3, || apply_in(root.path(), &mut registry)),
+                Err(APPLY_FINALIZE)
+            ));
+            registry.deny = deny;
+            let cleanup_save = if deny { 0 } else { 4 };
+            assert!(matches!(
+                fail_save(cleanup_save, || unmanage_in(root.path(), &mut registry)),
+                Err(REVERSE_FINALIZE)
+            ));
+            let journal = load_in(root.path()).unwrap();
+            assert!(journal.ownership.unwrap().previous() == value.as_ref());
+            assert!(journal.operation.unwrap().replacement == value);
+            if deny {
+                assert!(matches!(
+                    unmanage_in(root.path(), &mut registry),
+                    Err(REVERSE_FINALIZE)
+                ));
+                registry.value = value.clone();
+                assert!(matches!(
+                    fail_save(1, || unmanage_in(root.path(), &mut registry)),
+                    Err(REVERSE_FINALIZE)
+                ));
+                assert!(load_in(root.path()).unwrap().ownership.is_some());
+            }
+            assert!(registry.value == value);
+            assert_eq!(
+                unmanage_in(root.path(), &mut registry).unwrap().phase,
+                Phase::Unmanaged
+            );
+            assert_eq!(registry.attempts, 2);
+            assert_eq!(registry.writes, if deny { 1 } else { 2 });
+        }
     }
+}
+
+#[test]
+fn first_unmanage_cleans_up_an_already_restored_value() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = Fake {
+        value: dword(42),
+        ..Fake::default()
+    };
+    apply_in(root.path(), &mut registry).unwrap();
+    registry.value = dword(42);
+    assert_eq!(
+        unmanage_in(root.path(), &mut registry).unwrap().phase,
+        Phase::Unmanaged
+    );
+    assert!(load_in(root.path()).unwrap().ownership.is_none());
+    assert!(registry.value == dword(42));
+    assert_eq!(registry.attempts, 1);
+}
+
+#[test]
+fn repeated_apply_in_one_read_scope_keeps_the_original_prior() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("journal.json");
+    store_io::write(
+        &path,
+        &Journal {
+            generation: 2,
+            ..Journal::default()
+        },
+    )
+    .unwrap();
+    let _scope = file_reads::Scope::begin();
+    assert_eq!(store_io::read::<Journal>(&path).unwrap().generation, 2);
+    let mut registry = Fake {
+        value: dword(42),
+        ..Fake::default()
+    };
+    for _ in 0..2 {
+        let journal = apply_in(root.path(), &mut registry).unwrap();
+        assert_eq!(journal.generation, 3);
+        assert!(journal.ownership.unwrap().previous() == dword(42).as_ref());
+    }
+    assert_eq!(registry.attempts, 1);
+    fs::write(path, b"{").unwrap();
+    assert!(matches!(apply_in(root.path(), &mut registry), Err(INVALID)));
 }
