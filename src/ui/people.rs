@@ -949,6 +949,26 @@ mod tests {
     }
 
     #[test]
+    fn people_refresh_keeps_expansion_after_a_failed_teams_read() {
+        let (root, mut rt) = team_store_fixture();
+        let teams = rt.state.tasks.teams.clone();
+        refresh_teams(&mut rt, &teams);
+        tap(&mut rt, "people-more-id-0");
+        assert!(rt.find("person-design person 24").is_some());
+
+        std::fs::write(root.path().join("teams.json"), b"{").unwrap();
+        assert!(rt.state.tasks.store.load_teams().is_err());
+        finish_work(&mut rt, |s, _| s.refresh_areas());
+        assert!(rt.find("people-group-id-0").is_none());
+
+        refresh_teams(&mut rt, &teams);
+        assert!(
+            rt.find("person-design person 24").is_some(),
+            "Design should retain its expansion after a failed teams read"
+        );
+    }
+
+    #[test]
     fn people_grouping_preserves_manual_side_alias_and_history_rules() {
         let mut rt = fixture(1320.0, 900.0);
         rt.update(|s, _| {

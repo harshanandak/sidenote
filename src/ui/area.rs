@@ -58,6 +58,7 @@ pub enum Completion {
 }
 pub struct Snapshot {
     teams: core::Teams,
+    teams_read_succeeded: bool,
     task_grouping: Option<core::TaskGrouping>,
     task_notice: Option<String>,
     mutation_generation: u64,
@@ -194,7 +195,9 @@ impl State {
                     let mut tasks =
                         core::build_tasks(&meetings, &pipeline, &projects, overrides, &checked);
                     let mut task_notice=None;
-                    let teams=store.load_teams().unwrap_or_else(|_| {
+                    let teams_read = store.load_teams();
+                    let teams_read_succeeded = teams_read.is_ok();
+                    let teams = teams_read.unwrap_or_else(|_| {
                         task_notice=Some("Could not read teams.json. Tasks show No team until teams can be read.".into());
                         core::Teams::default()
                     });
@@ -299,6 +302,7 @@ impl State {
                         task_counts,
                         task_names,
                         teams,
+                        teams_read_succeeded,
                         task_grouping,
                         task_notice,
                     })))
@@ -505,7 +509,9 @@ impl State {
                 self.areas.undo_available = snapshot.undo_available;
                 self.areas.merge_undo_available = snapshot.merge_undo_available;
                 self.areas.receipt_devices = snapshot.receipt_devices;
-                self.people.reconcile_team_expansion(&snapshot.teams, None);
+                if snapshot.teams_read_succeeded {
+                    self.people.reconcile_team_expansion(&snapshot.teams, None);
+                }
                 self.tasks.teams = snapshot.teams;
                 if !self.tasks.grouping_loaded
                     && let Some(grouping) = snapshot.task_grouping
