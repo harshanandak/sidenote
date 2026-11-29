@@ -147,7 +147,7 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> i
         report_failure();
         return;
     };
-    let path = |id| dir.join(format!("{pid}-{start}{id:020}.json"));
+    let path = |id: u64| dir.join(format!("{pid}-{start}{id:020}.json"));
     let mut live = BTreeMap::<u64, Weak<()>>::new();
     let mut sweep = Instant::now();
     loop {
@@ -156,7 +156,7 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> i
                 if owner.strong_count() != 0 {
                     return true;
                 }
-                report_removal(unlink(&path(id)));
+                report_removal(unlink(&path(*id)));
                 false
             });
             scan(&dir).for_each(drop);
