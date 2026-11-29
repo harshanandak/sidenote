@@ -291,9 +291,9 @@ fn assert_redo_deferral(disable_after_pin: bool) {
     let device = crate::core::DeviceSettings::load_in(&root.0).unwrap().id;
     let store = blake3::hash(b"task-overrides.json").to_hex();
     let journals = root.0.join(format!("state/{device}/{store}"));
-    let mut journals = fs::read_dir(journals).unwrap();
-    let overrides = journals.next().unwrap().unwrap().path();
-    assert!(journals.next().is_none());
+    let mut entries = fs::read_dir(&journals).unwrap();
+    let overrides = entries.next().unwrap().unwrap().path();
+    assert!(entries.next().is_none());
     let outputs = [&notes, &tasks, &overrides].map(|path| fs::read(path).unwrap());
 
     let hex = root.0.join("meetings");
@@ -324,6 +324,7 @@ fn assert_redo_deferral(disable_after_pin: bool) {
         [&notes, &tasks, &overrides].map(|path| fs::read(path).unwrap()),
         outputs
     );
+    assert_eq!(fs::read_dir(journals).unwrap().count(), 1);
     assert_eq!(fs::read_to_string(&capture).unwrap(), broken);
 
     let saved = "[00:00:01.000] You (English): Use the saved proof.\r\n";
