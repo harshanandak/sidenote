@@ -397,9 +397,7 @@ impl NativeWindow {
             if (changed || geometry) && self.view.paint_icon().is_err() {
                 crate::listener::log("FI_PAINT_FAILED");
             }
-            if !self.view.control.stop.load(Ordering::Acquire)
-                && IsWindowVisible(self.view.icon.get()) == 0
-            {
+            if self.view.control.fresh() && IsWindowVisible(self.view.icon.get()) == 0 {
                 ShowWindow(self.view.icon.get(), SW_SHOWNOACTIVATE);
             }
             if !self.view.card.get().is_null() && IsWindowVisible(self.view.card.get()) != 0 {
@@ -829,7 +827,7 @@ impl View {
         }
     }
     unsafe fn open_card(&self) {
-        if !self.replay && !self.frame.borrow().recording {
+        if !self.control.fresh() || (!self.replay && !self.frame.borrow().recording) {
             return;
         }
         unsafe {
@@ -842,7 +840,7 @@ impl View {
             self.position_card();
             self.refresh_card(true);
             // User clicks may activate this keyboard-usable card. Automatic show/refresh/resize never does.
-            if !self.control.stop.load(Ordering::Acquire) {
+            if self.control.fresh() {
                 ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             }
         }
@@ -1331,9 +1329,7 @@ unsafe fn icon_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 WM_LBUTTONUP => {
                     if v.drag.take().is_some() {
                         ReleaseCapture();
-                        if v.control.stop.load(Ordering::Acquire)
-                            || (!v.replay && !v.frame.borrow().recording)
-                        {
+                        if !v.control.fresh() || (!v.replay && !v.frame.borrow().recording) {
                             return 0;
                         }
                         if v.moved.get() {
