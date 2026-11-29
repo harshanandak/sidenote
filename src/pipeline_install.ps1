@@ -1,15 +1,19 @@
 $ErrorActionPreference = 'Stop'
 $mutex = $null
+$failed = $false
 function Write-Diagnostic([string]$Outcome, [string]$Native = '-') {
     if (-not $env:SIDENOTE_PIPELINE_DIAGNOSTIC) { return }
     try {
         $path = $env:SIDENOTE_PIPELINE_DIAGNOSTIC
         [IO.File]::WriteAllText("$path.tmp", "$script:stage|$Outcome|$script:target|$Native")
-        [IO.File]::Move("$path.tmp", $path)
+        if ([IO.File]::Exists($path)) {
+            [IO.File]::Replace("$path.tmp", $path, [NullString]::Value)
+        } else { [IO.File]::Move("$path.tmp", $path) }
     } catch { }
 }
 function Set-Context([string]$Stage, [string]$Target = '-', [string]$Reason = 'invalid') {
     $script:stage = $Stage; $script:target = $Target; $script:reason = $Reason
+    Write-Diagnostic in_progress
 }
 $held = $false
 function Write-Durable([string]$Path, [byte[]]$Bytes) {
@@ -184,6 +188,7 @@ try {
         Publish-Pointer $next $current
     }
 } catch {
+    $failed = $true
     $native = '-'
     for ($errorCause = $_.Exception; $errorCause; $errorCause = $errorCause.InnerException) {
         if ($errorCause -is [IO.FileNotFoundException] -or $errorCause -is [IO.DirectoryNotFoundException] -or
@@ -197,6 +202,9 @@ try {
     Write-Diagnostic $reason $native
     exit 1
 } finally {
+    if (-not $failed -and $env:SIDENOTE_PIPELINE_DIAGNOSTIC) {
+        try { [IO.File]::Delete($env:SIDENOTE_PIPELINE_DIAGNOSTIC) } catch { }
+    }
     if ($held) { $mutex.ReleaseMutex() }
     if ($mutex) { $mutex.Dispose() }
 }
