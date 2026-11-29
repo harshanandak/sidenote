@@ -1364,7 +1364,11 @@ fn overlay_at(
         let lead_width = if paused_live { 120.0 } else { 80.0 };
         let field_overhead = left + right + 4.0 * gap + OPEN_ACTION + ATTACH_BUTTON;
         let room = pane_width - 2.0 * (gutter + CARD_PAD.1) - lead_width - field_overhead;
-        let editor = (room - 30.0).clamp(40.0, 90.0);
+        let editor = if paused_live {
+            (room - 30.0).clamp(40.0, 90.0)
+        } else {
+            90.0
+        };
         (editor, (room - editor).clamp(12.0, 140.0))
     } else {
         (0.0, 140.0)

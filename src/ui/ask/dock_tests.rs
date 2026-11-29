@@ -33,7 +33,7 @@ pub(super) fn focus_question(rt: &mut Runtime<State>) {
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
-    assert!(element(rt, "ask-input").focused);
+    assert!(rt.state.question.focused);
 }
 
 #[test]
