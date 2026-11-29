@@ -1,10 +1,16 @@
 use super::install_record::{Diagnostic, ListenerWork, PipelineWork, Record, read};
 use super::pipeline_diagnostic::{Detail, PENDING};
 use super::{INSTALL_LISTENER_ERROR, InstallGuard, PIPELINE_INSTALL_ERROR, VERSION};
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 const RECEIPT: &str = "install-hook.complete";
 const PIPELINE: &str = "pipeline-install.pending";
+const ACTIVATION_FAILED: &str = "pipeline-install.activation-failed";
+const DEFERRED_PIPELINE: &str = concat!(env!("CARGO_PKG_VERSION"), "\ndeferred");
 const RESUME: &str = "update-listener.resume";
 pub(super) const CONTENTION: &str = "Another install hook is reconciling Sidenote. Try again.";
 pub(super) const ROLLBACK: &str =
@@ -85,6 +91,12 @@ pub(super) fn pipeline_pending(directory: &Path) -> bool {
     directory.join(PIPELINE).exists()
 }
 
+pub(super) fn pipeline_deferred(directory: &Path) -> bool {
+    !directory.join(ACTIVATION_FAILED).exists()
+        && fs::read(directory.join(PIPELINE))
+            .is_ok_and(|bytes| bytes == DEFERRED_PIPELINE.as_bytes())
+}
+
 pub(super) fn listener_pending(directory: &Path) -> bool {
     directory.join(RESUME).exists()
 }
@@ -111,15 +123,46 @@ impl InstallGuard<'_> {
         fs::remove_file(self.directory.join(RESUME))
     }
 
-    pub(super) fn begin_reconciliation(&self) -> Result<bool, String> {
+    fn write_pipeline_pending(&self, marker: &str) -> Result<(), String> {
+        let write = || -> io::Result<()> {
+            let mut temp = tempfile::NamedTempFile::new_in(self.directory)?;
+            temp.write_all(marker.as_bytes())?;
+            temp.as_file().sync_all()?;
+            crate::platform::replace_file(&temp.into_temp_path(), &self.directory.join(PIPELINE))
+        };
+        write().map_err(|error| self.pipeline.io_error("pending_write", &error))
+    }
+
+    pub(super) fn activate_pipeline_retry(&self, repair_malformed: bool) -> Result<(), String> {
+        let Ok(marker) = fs::read(self.directory.join(PIPELINE)) else {
+            return Ok(());
+        };
+        let version = marker.strip_suffix(b"\ndeferred").unwrap_or(&marker);
+        let version = std::str::from_utf8(version)
+            .ok()
+            .and_then(|version| semver::Version::parse(version).ok());
+        // A malformed legacy marker still records debt. Preserve recognizable foreign versions.
+        if marker == DEFERRED_PIPELINE.as_bytes() || (repair_malformed && version.is_none()) {
+            self.write_pipeline_pending(VERSION).inspect_err(|_| {
+                let _ = fs::File::create(self.directory.join(ACTIVATION_FAILED));
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_reconciliation(&self, defer: bool) -> Result<bool, String> {
         let receipt = self.directory.join(RECEIPT);
         let current = completion_receipt_version(self.directory).as_deref() == Some(VERSION)
             && !pipeline_pending(self.directory);
         if receipt.exists() {
             fs::remove_file(&receipt).map_err(|_| "Could not retire install hook completion.")?;
         }
-        fs::write(self.directory.join(PIPELINE), VERSION)
-            .map_err(|error| self.pipeline.io_error("pending_write", &error))?;
+        self.write_pipeline_pending(if defer { DEFERRED_PIPELINE } else { VERSION })?;
+        let failed = self.directory.join(ACTIVATION_FAILED);
+        if defer && failed.exists() {
+            fs::remove_file(failed)
+                .map_err(|error| self.pipeline.io_error("pending_write", &error))?;
+        }
         self.mark_listener_pending()
             .map_err(|_| INSTALL_LISTENER_ERROR)?;
         Ok(current)
@@ -166,5 +209,6 @@ pub(super) fn install_pending_pipeline(
     install()?;
     clear_status()?;
     fs::remove_file(marker).map_err(|error| guard.pipeline.io_error("pending_remove", &error))?;
+    let _ = fs::remove_file(guard.directory.join(ACTIVATION_FAILED));
     Ok(true)
 }
