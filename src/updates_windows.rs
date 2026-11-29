@@ -1,5 +1,6 @@
 //! Public and local Velopack feeds. Checks and downloads never apply an update.
 use crate::core::Channel;
+use crate::hex_engine::{self, EngineState, HexEngine, HexError};
 pub use crate::update_state::{CheckRequest, ListenerStatus, Phase, Status};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -700,11 +701,21 @@ pub fn activity() -> io::Result<Option<File>> {
         .map(Some)
 }
 fn recording_idle() -> Result<(), String> {
-    match crate::hex_engine::HexEngine::new().status() {
+    recording_idle_with(HexEngine::new().status(), crate::platform::hex_running)
+}
+
+fn recording_idle_with(
+    status: hex_engine::Result<EngineState>,
+    hex_running: impl FnOnce() -> io::Result<bool>,
+) -> Result<(), String> {
+    match status {
         Ok(s) if s.recording.is_none() && s.dictating == Some(false) && s.meeting_state == "idle" => Ok(()),
         Ok(_) => Err("Finish recording before installing the update.".into()),
-        Err(_) => match crate::platform::hex_running() {
+        Err(error) => match hex_running() {
             Ok(false) => Ok(()),
+            Ok(true) if matches!(error, HexError::Unsupported(_)) => {
+                Err("Quit Hex, then choose Install and restart. Reopen Hex after Sidenote restarts.".into())
+            }
             _ => Err("Hex is running but its recording status cannot be read. Treat it as recording and try again later.".into()),
         },
     }
@@ -2338,6 +2349,81 @@ mod window_lock_tests {
 mod tests {
     use super::*;
     use PipelineCompletion::Complete;
+
+    fn idle_hex_status() -> EngineState {
+        EngineState {
+            running: true,
+            version: "synthetic".into(),
+            protocol: hex_engine::PROTOCOL,
+            recording: None,
+            meeting_state: "idle".into(),
+            dictating: Some(false),
+            capture_state: "idle".into(),
+            model: serde_json::from_value(serde_json::json!({})).unwrap(),
+            labs: Box::default(),
+        }
+    }
+
+    fn unsupported_hex_protocol() -> HexError {
+        HexError::Unsupported(hex_engine::CompatibilityDetail::new(
+            hex_engine::CompatibilityReason::ResponseVersion,
+            Some(hex_engine::PROTOCOL + 1),
+            None,
+        ))
+    }
+
+    #[test]
+    fn recording_gate_allows_idle_hex() {
+        assert_eq!(
+            recording_idle_with(Ok(idle_hex_status()), || panic!("status is readable")),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn recording_gate_refuses_while_hex_records() {
+        let status = EngineState {
+            meeting_state: "recording".into(),
+            ..idle_hex_status()
+        };
+        assert_eq!(
+            recording_idle_with(Ok(status), || panic!("status is readable")),
+            Err("Finish recording before installing the update.".into())
+        );
+    }
+
+    #[test]
+    fn recording_gate_tells_user_to_quit_running_hex_on_unsupported_protocol() {
+        assert_eq!(
+            recording_idle_with(Err(unsupported_hex_protocol()), || Ok(true)),
+            Err(
+                "Quit Hex, then choose Install and restart. Reopen Hex after Sidenote restarts."
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn recording_gate_keeps_generic_message_for_unreadable_hex_state() {
+        let expected = Err("Hex is running but its recording status cannot be read. Treat it as recording and try again later.".into());
+        assert_eq!(
+            recording_idle_with(Err(HexError::Timeout), || Ok(true)),
+            expected
+        );
+        assert_eq!(
+            recording_idle_with(Err(unsupported_hex_protocol()), || Err(io::Error::other(
+                "process check failed"
+            ))),
+            expected
+        );
+    }
+
+    #[test]
+    fn recording_gate_allows_install_if_hex_is_confirmed_closed() {
+        for error in [unsupported_hex_protocol(), HexError::Timeout] {
+            assert_eq!(recording_idle_with(Err(error), || Ok(false)), Ok(()));
+        }
+    }
 
     fn reconcile_install(
         directory: &Path,
