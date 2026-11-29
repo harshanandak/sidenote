@@ -860,10 +860,14 @@ impl State {
         self.live_sync_start();
         if !recording
             && !busy
-            && self.hex_stop_confirmed()
-            && self.live.as_ref().is_some_and(|l| l.generate_after_pause)
+            && (self.hex_stop_confirmed() || self.hex.stopped())
+            && let Some(live) = &self.live
         {
-            self.retry_paused_notes();
+            if live.generate_after_pause {
+                self.retry_paused_notes();
+            } else if live.pause_save_pending {
+                self.parts_paused();
+            }
         }
         let Some(live) = self.live.as_mut() else {
             return;
@@ -898,7 +902,9 @@ impl State {
             {
                 self.parts_start_failed();
             }
-            Phase::Recording if running && !recording && !busy => self.live_stopped(),
+            Phase::Recording if running && !recording && !busy && !live.pause_save_pending => {
+                self.live_stopped();
+            }
             // A cached Stop target cannot confirm that another recording began.
             Phase::Making if matches!(&self.hex.status, Some(Ok(status)) if status.recording.is_some()) =>
             {
