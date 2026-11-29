@@ -104,7 +104,7 @@ impl State {
         };
         if result as isize <= 32 {
             self.hex.install = InstallState::Failed(
-                "Could not open the download page. Visit github.com/anomalyco/hex/releases/latest.",
+                "Could not open the download page. Visit github.com/anomalyco/hex/releases.",
             );
         }
     }
@@ -244,7 +244,7 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
         .child(roles::SMALL.wrap(message, if matches!(h.install, InstallState::Failed(_)) { p.warn } else { p.soft })
             .key("hex-install-progress").role(if matches!(h.install, InstallState::Failed(_)) { "alert" } else { "status" }))
         .children((h.install == InstallState::Idle && h.installation == Installation::Missing).then(||
-            roles::META.wrap("Downloads the latest stable Windows installer from Hex on GitHub. Checks its SHA-256 and publisher before installing. No administrator access. Hex may download a speech model when you open it.", p.faint)))
+            roles::META.wrap("Downloads the pinned Windows installer from Hex. Checks its SHA-256 and publisher before installing. No administrator access. Hex may download a speech model when you open it.", p.faint)))
         .child(actions))
 }
 

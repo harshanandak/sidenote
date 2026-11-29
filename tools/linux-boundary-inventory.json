@@ -329,7 +329,7 @@
 
   "src/hex_engine/audio_retention/tests.rs": "1895a6ef2c78d1ce038ff7b8ababd3c6aec669664568bc90ab24d300ff93ed6f",
 
-  "src/hex_install.rs": "8d8b3f5c82d7f8887aa5efd2a6125e15417ecfd894b130032bf4bf1fd4d49567",
+  "src/hex_install.rs": "272dfac786ea10ee9ccf868f9884897151b78fd6b1a62b14e9b2a3d40e4c2a03",
 
   "src/hex_probe.rs": "4948f589e9abdef0399b16a8f6047ab0b43d8a401318fc8b3d19d8f3451e03c0",
 
@@ -439,7 +439,7 @@
 
   "src/ui/hex/settings.rs": "dcb39df00fa4fb8219c9e9f397f76b15ab5b211d6d1926d24e671299dab41ea9",
 
-  "src/ui/hex/setup.rs": "f1fbd10095d51c2d55662acb7799e25378f8442782a29179b71ee46a1b9633e9",
+  "src/ui/hex/setup.rs": "e7e35dcab6153b90efb30843e98d0298926cc4c25b0763abaf7f40433a879cc7",
 
   "src/ui/icons.rs": "f61bc8ca7cf8249e38377d485279dfb7a754cfb636ed0331ce64dfcf4de42068",
 
