@@ -1,19 +1,24 @@
-use super::{VERSION, exclusive_at};
+use super::VERSION;
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     process,
     sync::{OnceLock, mpsc},
     thread,
     time::{Duration, Instant},
 };
-use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+use windows_sys::Win32::{
+    Foundation::ERROR_SHARING_VIOLATION,
+    Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE},
+};
 
 const MAX_FILE: u64 = 1024 * 1024;
 const MAX_RECORD: usize = 8 * 1024;
 const ACTIVE: &str = "velopack.log";
 const ARCHIVE: &str = "velopack.log.old";
+const LOCK: &str = "velopack.log.lock";
 const QUEUE_CAPACITY: usize = 64;
 // Reserve part of the caller's budget for scheduling and bookkeeping.
 const CALLER_BUDGET: Duration = Duration::from_millis(100);
@@ -23,7 +28,7 @@ static WRITER: OnceLock<Option<Writer<bool>>> = OnceLock::new();
 
 // Set before initialization in the isolated handoff test child.
 #[cfg(test)]
-pub(super) static HANDOFF_TEST_TIMINGS: OnceLock<(Duration, Duration)> = OnceLock::new();
+pub(super) static HANDOFF_TEST_ACK_WAIT: OnceLock<Duration> = OnceLock::new();
 
 struct Record<T> {
     line: String,
@@ -63,7 +68,7 @@ impl<T: Send + 'static> Writer<T> {
         {
             let wait = ACK_WAIT;
             #[cfg(test)]
-            let wait = HANDOFF_TEST_TIMINGS.get().map_or(wait, |&(_, ack)| ack);
+            let wait = HANDOFF_TEST_ACK_WAIT.get().copied().unwrap_or(wait);
             let wait = deadline.map_or(wait, |end| {
                 wait.min(end.saturating_duration_since(Instant::now()))
             });
@@ -121,34 +126,58 @@ fn event_line(
     )
 }
 
-fn write_lock(directory: &Path) -> io::Result<File> {
-    let path = directory.join("velopack.log.lock");
-    // Allow time to append and acknowledge after transient contention clears.
-    let retry_for = Duration::from_millis(50);
-    #[cfg(test)]
-    let retry_for = HANDOFF_TEST_TIMINGS
-        .get()
-        .map_or(retry_for, |&(retry, _)| retry);
-    let deadline = Instant::now() + retry_for;
-    loop {
-        match exclusive_at(&path) {
+pub(super) fn write_lock(directory: &Path) -> io::Result<File> {
+    write_lock_with_retry(directory, Instant::now, thread::sleep)
+}
+
+fn write_lock_with_retry(
+    directory: &Path,
+    now: impl Fn() -> Instant,
+    mut sleep: impl FnMut(Duration),
+) -> io::Result<File> {
+    let deadline = now() + Duration::from_millis(50);
+    fs::create_dir_all(directory)?;
+    let path = directory.join(LOCK);
+    let mut options = OpenOptions::new();
+    options
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        // Keep the lock file in place while writers are using it.
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+    // Older processes deny sharing on open. New writers can open together and queue below.
+    let file = loop {
+        match options.open(&path) {
+            Ok(file) => break file,
             Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
+                let remaining = deadline.saturating_duration_since(now());
                 if remaining.is_zero() {
                     return Err(error);
                 }
-                thread::sleep(Duration::from_millis(5).min(remaining));
+                sleep(Duration::from_millis(5).min(remaining));
             }
-            result => return result,
+            Err(error) => return Err(error),
         }
-    }
+    };
+    // Only the background writer waits for the lock. Callers have their own ack deadline.
+    file.lock()?;
+    Ok(file)
 }
 
 fn append_record(directory: &Path, record: &[u8]) -> io::Result<()> {
+    append_record_with_lock(directory, record, write_lock)
+}
+
+fn append_record_with_lock(
+    directory: &Path,
+    record: &[u8],
+    acquire: impl FnOnce(&Path) -> io::Result<File>,
+) -> io::Result<()> {
     if record.len() > MAX_RECORD {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let _lock = write_lock(directory)?;
+    let _lock = acquire(directory)?;
     let active = directory.join(ACTIVE);
     match fs::metadata(&active) {
         Ok(metadata) if metadata.len() > MAX_FILE => fs::remove_file(&active)?,
@@ -220,9 +249,11 @@ mod tests {
     fn logger_refuses_append_while_another_process_holds_lock() {
         let record = b"probe\n";
         if let Some(root) = std::env::var_os(ROOT) {
+            let started = Instant::now();
             match append_record(Path::new(&root), record) {
                 Ok(()) => println!("append accepted"),
                 Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => {
+                    assert!(started.elapsed() >= Duration::from_millis(50));
                     println!("append refused");
                 }
                 Err(error) => panic!("unexpected append error: {error}"),
@@ -244,7 +275,8 @@ mod tests {
             assert!(output.status.success(), "{output:?}");
             String::from_utf8(output.stdout).unwrap()
         };
-        let lock = write_lock(root.path()).unwrap();
+        // Older processes still take the lock through an exclusive open.
+        let lock = super::super::exclusive_at(&root.path().join(LOCK)).unwrap();
         assert!(probe().contains("append refused"));
         assert_eq!(fs::read(&active).unwrap(), b"active\n");
         assert_eq!(fs::read(&archive).unwrap(), b"archive\n");
@@ -252,6 +284,43 @@ mod tests {
         assert!(probe().contains("append accepted"));
         assert_eq!(fs::read(&active).unwrap(), b"active\nprobe\n");
         assert_eq!(fs::read(&archive).unwrap(), b"archive\n");
+    }
+
+    #[test]
+    fn logger_appends_when_a_legacy_holder_releases_during_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let mut legacy_lock = Some(super::super::exclusive_at(&root.path().join(LOCK)).unwrap());
+        let started = Instant::now();
+        append_record_with_lock(root.path(), b"probe\n", |directory| {
+            write_lock_with_retry(
+                directory,
+                || started,
+                |delay| {
+                    assert_eq!(delay, Duration::from_millis(5));
+                    drop(legacy_lock.take().expect("more than one retry"));
+                },
+            )
+        })
+        .unwrap();
+        assert!(legacy_lock.is_none());
+        assert_eq!(fs::read(root.path().join(ACTIVE)).unwrap(), b"probe\n");
+    }
+
+    #[test]
+    fn logger_lock_allows_contending_handles() {
+        let root = tempfile::tempdir().unwrap();
+        let lock = write_lock(root.path()).unwrap();
+        let contender = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(root.path().join(LOCK))
+            .unwrap();
+        assert!(matches!(
+            contender.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(lock);
+        contender.try_lock().unwrap();
     }
 
     #[test]

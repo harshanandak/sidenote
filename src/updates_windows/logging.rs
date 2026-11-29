@@ -124,8 +124,8 @@ mod tests {
     #[test]
     fn logger_writes_handoff_record_before_exit() {
         if std::env::var_os(ROOT).is_some() {
-            log_writer::HANDOFF_TEST_TIMINGS
-                .set((Duration::from_millis(500), Duration::from_millis(750)))
+            log_writer::HANDOFF_TEST_ACK_WAIT
+                .set(Duration::from_millis(750))
                 .unwrap();
             super::super::init_logging();
             let version = "2.3.4-dev.1".parse().unwrap();
@@ -136,7 +136,7 @@ mod tests {
         }
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("Sidenote/updates/logs");
-        let lock = super::super::exclusive_at(&directory.join("velopack.log.lock")).unwrap();
+        let lock = log_writer::write_lock(&directory).unwrap();
         let mut child = child("logger_writes_handoff_record_before_exit", root.path())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -146,7 +146,7 @@ mod tests {
         child.stderr.take().unwrap().read_exact(&mut ready).unwrap();
         assert_eq!(ready, *b"R");
 
-        // Hold through the old 25 ms wait while leaving time for the writer's retries.
+        // Hold past the old lock retry window, then release before the acknowledgment expires.
         let release_at = Instant::now() + Duration::from_millis(350);
         loop {
             assert!(
