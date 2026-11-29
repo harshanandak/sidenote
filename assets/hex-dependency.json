@@ -1,0 +1,18 @@
+{
+  "version": "0.0.0-dev-1770",
+  "source_commit": "4e1d826481ff101fb39b6f459beda896005ff8f4",
+  "protocol": 6,
+  "signer": "Anomaly Innovations, Inc https://anoma.ly/",
+  "windows_x86_64": {
+    "installer_url": "https://anoma.ly/release/hex/files/49333fbffe5fb2351c7a9836e6ca8db98d0f1deba4371a1b15229dc43c631c28/HexSetup.exe",
+    "installer": {"bytes": 26672568, "sha256": "49333fbffe5fb2351c7a9836e6ca8db98d0f1deba4371a1b15229dc43c631c28"},
+    "exe": {"bytes": 103083952, "sha256": "48d5a42eecbd5db4085c2a3c7dc183e948d9dc7129ac9b2d55762f1d6806bade"},
+    "console": {"bytes": 358328, "sha256": "db2e557a889f22cee1cd56d12b24e126cad4b34385c07b8fb03a7b728909368d"}
+  },
+  "windows_aarch64": {
+    "installer_url": "https://anoma.ly/release/hex/files/bac26c013d08857176f261721518cf4c39173605985f2d8e8eddabe5889dbfd1/HexSetup.exe",
+    "installer": {"bytes": 23608136, "sha256": "bac26c013d08857176f261721518cf4c39173605985f2d8e8eddabe5889dbfd1"},
+    "exe": {"bytes": 80589752, "sha256": "ffad10d7726d340f027dc8a3a89c042b84d896aafbe9522dc46aefcf26ad958f"},
+    "console": {"bytes": 343992, "sha256": "122030960c3a14afe8cb594db729de76e09cf660f93a86f748087702b47c4671"}
+  }
+}

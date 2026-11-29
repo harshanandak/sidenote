@@ -3,13 +3,13 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows_sys::Win32::{
     Foundation::WAIT_OBJECT_0,
-    System::Threading::{CreateEventW, WaitForSingleObject},
+    System::Threading::{CreateEventW, WaitForMultipleObjects},
 };
 
 const WATCH: &str = "hex-meeting-watch.ps1";
 const POINTER: &str = ".pipeline-current.json";
 const LEGACY: &str = "SCRIPTS = Path(__file__).resolve().parent\n";
-static NEXT_MUTEX: AtomicU64 = AtomicU64::new(0);
+static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
 fn legacy_profile(home: &Path) -> PathBuf {
     let scripts = home.join(".config/hex/scripts");
@@ -23,7 +23,7 @@ fn legacy_profile(home: &Path) -> PathBuf {
 fn isolated(command: &mut Command, script: &mut String, home: &Path) {
     let original = r"'Local\SidenotePipelineInstall'";
     assert_eq!(script.matches(original).count(), 1);
-    let sequence = NEXT_MUTEX.fetch_add(1, Ordering::Relaxed);
+    let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let name = format!(r"'Local\SidenotePipelineFixture-{pid}-{sequence}'");
     *script = script.replace(original, &name);
@@ -60,7 +60,10 @@ fn after_update_fast_idle_configured_install_succeeds() {
     let updates = home.path().join("updates");
     let configure =
         |command: &mut Command, script: &mut String| isolated(command, script, home.path());
-    let install = |run: &Run| run_pipeline_installer(run, configure, |deadline| deadline);
+    let install = |run: &Run| {
+        let installer = spawn_pipeline_installer(run, configure)?;
+        wait_for_pipeline_installer(run, installer, run.deadline)
+    };
     assert!(fast_hook(&updates, install).unwrap());
 
     let pointer = read_json(scripts.join(POINTER));
@@ -92,7 +95,11 @@ fn pipeline_timeout_keeps_selection_and_retry() {
     let home = tempfile::tempdir().unwrap();
     let scripts = legacy_profile(home.path());
     let updates = home.path().join("updates");
-    let name = format!("Local\\SidenotePipelineProof-{}", std::process::id());
+    let sequence = NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed);
+    let name = format!(
+        "Local\\SidenotePipelineProof-{}-{sequence}",
+        std::process::id()
+    );
     let wide: Vec<_> = name.encode_utf16().chain(Some(0)).collect();
     let raw = unsafe { CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr()) };
     assert!(!raw.is_null());
@@ -100,6 +107,12 @@ fn pipeline_timeout_keeps_selection_and_retry() {
     let configure = |command: &mut Command, script: &mut String| {
         isolated(command, script, home.path());
         command.env("SIDENOTE_TEST_POINTER_EVENT", &name);
+        assert_eq!(
+            script
+                .matches("        Publish-Pointer $next $current")
+                .count(),
+            1
+        );
         *script = script.replace(
             "        Publish-Pointer $next $current",
             r"
@@ -108,22 +121,28 @@ fn pipeline_timeout_keeps_selection_and_retry() {
         Publish-Pointer $next $current",
         );
     };
+    let prepare = Run::new("fixture_prepare", Instant::now());
+    let mut installer = spawn_pipeline_installer(&prepare, configure).unwrap();
+    // Wait for the publish barrier or a child failure before starting the timed hook.
+    let handles = [event.as_raw_handle(), installer.child.as_raw_handle()];
+    let outcome = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 120_000) };
+    if outcome != WAIT_OBJECT_0 {
+        let _ = installer.child.kill();
+        let _ = installer.child.wait();
+        panic!("pipeline fixture failed at the pointer publish barrier (wait result {outcome})");
+    }
     let pointer = scripts.join(POINTER);
-    let mut selected = Vec::new();
-    let deadline = |limit: Option<Instant>| {
-        let remaining = limit.unwrap().saturating_duration_since(Instant::now());
-        let result =
-            unsafe { WaitForSingleObject(event.as_raw_handle(), remaining.as_millis() as u32) };
-        if result == WAIT_OBJECT_0 {
-            selected = fs::read(&pointer).unwrap_or_default();
-        }
-        Some(Instant::now())
-    };
+    let selected = fs::read(&pointer).unwrap_or_default();
+    let mut installer = Some(installer);
     let started = Instant::now();
-    let error = fast_hook(&updates, |run| {
-        run_pipeline_installer(run, configure, deadline)
-    })
-    .unwrap_err();
+    let result = fast_hook(&updates, |run| {
+        wait_for_pipeline_installer(run, installer.take().unwrap(), Some(run.started))
+    });
+    if let Some(mut unused) = installer {
+        let _ = unused.child.kill();
+        let _ = unused.child.wait();
+    }
+    let error = result.unwrap_err();
     assert!(started.elapsed() < UPDATE_HOOK_WORK_LIMIT);
     assert!(error.contains("stage=child_wait reason=timeout target=- exit=- os_error=-"));
     assert!(!selected.is_empty());
@@ -141,7 +160,10 @@ fn pipeline_diagnostic_writer_failure_preserves_install_result() {
         isolated(command, script, home.path());
         command.env(pipeline_diagnostic::ENV, scripts.join("absent/diagnostic"));
     };
-    let install = |run: &Run| run_pipeline_installer(run, configure, |deadline| deadline);
+    let install = |run: &Run| {
+        let installer = spawn_pipeline_installer(run, configure)?;
+        wait_for_pipeline_installer(run, installer, run.deadline)
+    };
     let run = Run::new("startup", Instant::now());
     assert_eq!(install(&run), Ok(PipelineCompletion::Complete));
     fs::write(scripts.join(POINTER), "synthetic invalid pointer").unwrap();

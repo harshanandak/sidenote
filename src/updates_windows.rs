@@ -1498,15 +1498,19 @@ fn pipeline_members() -> [(&'static str, &'static str); 15] {
 }
 
 fn install_pipeline_scripts(run: &Run) -> Result<PipelineCompletion, String> {
-    run_pipeline_installer(run, |_, _| {}, |deadline| deadline)
+    let installer = spawn_pipeline_installer(run, |_, _| {})?;
+    wait_for_pipeline_installer(run, installer, run.deadline)
 }
 
-fn run_pipeline_installer(
+struct PipelineInstaller {
+    child: std::process::Child,
+    diagnostic: Option<tempfile::TempDir>,
+}
+
+fn spawn_pipeline_installer(
     run: &Run,
     configure: impl FnOnce(&mut Command, &mut String),
-    child_deadline: impl FnOnce(Option<Instant>) -> Option<Instant>,
-) -> Result<PipelineCompletion, String> {
-    let deadline = run.deadline;
+) -> Result<PipelineInstaller, String> {
     run.record(Detail("runner", "start", "-", None), None, false);
     let files = std::collections::BTreeMap::from(pipeline_members());
     let sha256 = |content: &str| {
@@ -1529,26 +1533,36 @@ fn run_pipeline_installer(
     serde_json::to_writer(&mut input, &payload)
         .map_err(|error| run.io_error("input_write", &error.into()))?;
     std::io::Seek::rewind(&mut input).map_err(|error| run.io_error("input_rewind", &error))?;
-    if deadline.is_some_and(|limit| Instant::now() >= limit) {
+    if run.deadline.is_some_and(|limit| Instant::now() >= limit) {
         return Err(run.fail(Detail("child_spawn", "timeout", "-", None), None));
     }
     let diagnostic = tempfile::tempdir().ok();
-    let path = diagnostic.as_ref().map(|dir| dir.path().join("diagnostic"));
     let mut command = crate::platform::windows_powershell();
     command.env_remove(pipeline_diagnostic::ENV);
-    if let Some(path) = &path {
-        command.env(pipeline_diagnostic::ENV, path);
+    if let Some(dir) = &diagnostic {
+        command.env(pipeline_diagnostic::ENV, dir.path().join("diagnostic"));
     }
     let mut script = include_str!("pipeline_install.ps1").to_owned();
     configure(&mut command, &mut script);
-    let mut child = command
+    let child = command
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .stdin(input)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|error| run.io_error("child_spawn", &error))?;
-    let status = match child_deadline(deadline) {
+    Ok(PipelineInstaller { child, diagnostic })
+}
+
+fn wait_for_pipeline_installer(
+    run: &Run,
+    PipelineInstaller {
+        mut child,
+        diagnostic,
+    }: PipelineInstaller,
+    deadline: Option<Instant>,
+) -> Result<PipelineCompletion, String> {
+    let status = match deadline {
         Some(limit) => wait_for_child(&mut child, limit),
         None => child.wait(),
     };
@@ -1561,9 +1575,14 @@ fn run_pipeline_installer(
                 Ok(PipelineCompletion::NotConfigured) => {
                     Detail("child_exit", "not_configured", "-", None)
                 }
-                Err(_) => path
-                    .as_deref()
-                    .and_then(|path| pipeline_diagnostic::read(path, files.keys().copied()))
+                Err(_) => diagnostic
+                    .as_ref()
+                    .and_then(|dir| {
+                        pipeline_diagnostic::read(
+                            &dir.path().join("diagnostic"),
+                            pipeline_members().into_iter().map(|(name, _)| name),
+                        )
+                    })
                     .unwrap_or(Detail("child_exit", "diagnostic_unavailable", "-", None)),
             };
             run.record(detail, exit, result.is_err());
