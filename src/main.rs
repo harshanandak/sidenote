@@ -330,6 +330,8 @@ fn main() {
     if std::env::args().any(|a| a == "--daily-check") {
         std::process::exit(sidenote::core::daily_check::run_cli());
     }
+    #[cfg(all(windows, feature = "desktop"))]
+    sidenote::hex_reconcile::startup();
     #[cfg(feature = "desktop")]
     sidenote::desktop::run(process_started, ui::run);
     #[cfg(not(feature = "desktop"))]

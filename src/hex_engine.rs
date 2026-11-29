@@ -573,7 +573,12 @@ impl HexEngine {
     pub fn status_for_command(&self) -> Result<EngineState> {
         self.status_with_budget(CALL_TIMEOUT)
     }
-    #[cfg(test)]
+    #[cfg(windows)]
+    pub(crate) fn status_for_maintenance(&self) -> Result<EngineState> {
+        self.parse_maintenance_status(control(json!({"command":"status"}), CALL_TIMEOUT)?)
+    }
+
+    #[cfg(any(windows, test))]
     pub(crate) fn parse_maintenance_status(&self, v: Value) -> Result<EngineState> {
         if !v["meeting"]["state"].is_string()
             || !v["capture"]["state"].is_string()

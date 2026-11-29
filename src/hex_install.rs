@@ -59,8 +59,28 @@ pub(crate) fn install_root() -> Option<PathBuf> {
     home.is_absolute().then(|| home.join("hex"))
 }
 
+static DETECTOR: LazyLock<Mutex<Detector>> = LazyLock::new(Mutex::default);
+
+pub(crate) fn verify_for_reconcile(root: &Path, install: &Installation) -> bool {
+    let Ok(mut detector) = DETECTOR.lock() else {
+        return false;
+    };
+    detector.verified = None;
+    let pin = hex_dependency::select_asset(hex_dependency::PACKAGED, std::env::consts::ARCH);
+    let checked = pin.and_then(|pin| {
+        verify_installed(
+            install,
+            &pin,
+            &mut detector.verified,
+            || detect_raw(root),
+            || Ok(()),
+        )
+    });
+    detector.rejected = checked.is_err();
+    !detector.rejected
+}
+
 pub fn detect() -> Installation {
-    static DETECTOR: LazyLock<Mutex<Detector>> = LazyLock::new(Mutex::default);
     let (Some(root), Some(journal), Ok(mut detector)) =
         (install_root(), hex_pin::root(), DETECTOR.try_lock())
     else {
@@ -560,15 +580,19 @@ mod tests {
 
     #[test]
     fn repair_revalidates_after_rejection_is_cleared() {
+        use crate::hex_reconcile::tests::reconcile_fixture;
+        use hex_pin::Pending::{AwaitExit, Missing};
+
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("hex");
         let journal = temp.path().join("journal");
         let mut detector = Detector::default();
         let raw = || detect_raw(&root);
-        assert_eq!(
-            detector.detect_in(&journal, None, raw),
-            Installation::Missing
-        );
+        let phase = reconcile_fixture(&journal, raw()).unwrap();
+        assert_eq!(phase, Phase::Pending(Missing));
+        let detected = detector.detect_in(&journal, None, raw);
+        assert_eq!(detected, Installation::Missing);
+        assert!(State::default().begin(&detected));
         fs::create_dir_all(root.join("versions")).unwrap();
         assert_eq!(
             detector.detect_in(&journal, None, raw),
@@ -576,11 +600,13 @@ mod tests {
         );
         let (pin, _) = verified_fixture(&root);
         assert!(!State::default().begin(&detector.detect_in(&journal, Some(&pin), raw)));
-        Session::open(&journal)
-            .unwrap()
-            .set_phase(Phase::Unmanaged)
-            .unwrap();
+        let phase = reconcile_fixture(&journal, raw()).unwrap();
+        assert_eq!(phase, Phase::Pending(AwaitExit));
         assert_eq!(detector.detect_in(&journal, Some(&pin), raw), raw());
+        let install = raw();
+        let sample = Cell::new(Some(install.clone()));
+        let cached = detector.detect_in(&journal, Some(&pin), || sample.take().unwrap());
+        assert_eq!(cached, install);
     }
 
     #[test]

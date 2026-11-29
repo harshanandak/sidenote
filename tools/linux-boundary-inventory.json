@@ -91,9 +91,9 @@
 
   "src/core/growing_wav.rs": "64dbfe86d85f51b60b7ec8718377da5495f495ed9fa603ce9c40aa02932dc7a2",
 
-  "src/core/hex_pin.rs": "23d0cb0d4999642edd7663d1f95d3f95a62545b5f7d4168f6c8d7589ec48554e",
+  "src/core/hex_pin.rs": "b70bd8d99154f3d423d6925cd59e02978e37aacb47f10abe431551425ea2811d",
 
-  "src/core/hex_pin/tests.rs": "c83f93eece693c7a69efd6bd4c4d36a0d7db3bafeb0e10fbad5d9923ccb39469",
+  "src/core/hex_pin/tests.rs": "8f1b2ca1e8d5cd61c51cd81fbba03a0b17a5fe98d370b6eac9f06e3a6bf2fdde",
 
   "src/core/lid/anuvani.rs": "6cf8e5473868131101b169ae4e08c730343a09418c08fc08b40fb28aa73a2ef1",
 
@@ -329,13 +329,15 @@
 
   "src/desktop/startup.rs": "1e5e0d9893e59322bc4aa931dde5c6bcbf958b154626e82b75c7dd92d3c76f5a",
 
-  "src/hex_engine.rs": "c43e2cdd4879f77d0b743889c7045b9629c57c7c6ff5182c08747648d75ecfe1",
+  "src/hex_engine.rs": "426e0c8d316fc0024bfbfbb4f32a66c3a4d9717b4b8854ce3b0286f483cd5915",
 
   "src/hex_engine/audio_retention/tests.rs": "1895a6ef2c78d1ce038ff7b8ababd3c6aec669664568bc90ab24d300ff93ed6f",
 
-  "src/hex_install.rs": "55014d82814402dc3de25247732c21ddfa3475c293156befc80be489e1198f28",
+  "src/hex_install.rs": "01801a9237313be8d185862cc6c606268abd9d7672b1b98bdf908bb9806f31aa",
 
   "src/hex_probe.rs": "4948f589e9abdef0399b16a8f6047ab0b43d8a401318fc8b3d19d8f3451e03c0",
+
+  "src/hex_reconcile.rs": "75811d9727c0ca2228fe2f9b55f496788ce37a8fd4a444d245e8a42489f20944",
 
   "src/listener.rs": "48d2857e417cf7ba26b8ca0bcff74724debe552ab05c716b4c284cfb702c4154",
 

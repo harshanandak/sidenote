@@ -40,7 +40,6 @@ impl Ownership {
         !self.applied
     }
 
-    #[cfg(test)]
     pub(crate) fn mark_applied(&mut self) {
         self.applied = true;
     }

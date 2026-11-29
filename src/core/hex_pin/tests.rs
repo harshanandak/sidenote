@@ -23,11 +23,11 @@ pub(crate) fn fail_save<T>(nth: usize, run: impl FnOnce() -> T) -> T {
 }
 
 #[derive(Default)]
-struct Fake {
-    value: Option<RegistryValue>,
+pub(crate) struct Fake {
+    pub(crate) value: Option<RegistryValue>,
     reads: usize,
     attempts: usize,
-    writes: usize,
+    pub(crate) writes: usize,
     edit: Option<RegistryValue>,
     deny: bool,
 }
