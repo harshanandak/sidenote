@@ -3236,6 +3236,42 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
 }
 
 #[test]
+fn ask_card_fits_at_the_minimum_window_width_while_recording() {
+    if in_parent("ask_card_fits_at_the_minimum_window_width_while_recording") {
+        return;
+    }
+    let mut rt = ask_page_fixture((360.0, 480.0));
+    rt.update(|s, _| {
+        s.go_home();
+        scene_live_dock(s, "recording", false, false);
+        s.hex.status = Some(Ok(hex_engine_recording()));
+    });
+    settle_ask_bar(&mut rt);
+    focus_ask_card(&mut rt);
+
+    let field = rect_of(&rt, "ask-field");
+    let card = rect_of(&rt, "ask-pill");
+    for key in [
+        "meeting-pause",
+        "meeting-transcript",
+        "ask-input",
+        "ask-model",
+        "ask-send",
+    ] {
+        let control = rect_of(&rt, key);
+        assert!(control[2] > 0.0 && control[3] > 0.0, "{key} is empty");
+        assert!(
+            inside(control, field),
+            "{key} extends outside the field: {control:?} vs {field:?}"
+        );
+        assert!(
+            inside(control, card),
+            "{key} extends outside the card: {control:?} vs {card:?}"
+        );
+    }
+}
+
+#[test]
 fn ask_card_hover_does_not_take_keyboard_focus() {
     if in_parent("ask_card_hover_does_not_take_keyboard_focus") {
         return;
