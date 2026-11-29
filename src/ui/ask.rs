@@ -1084,8 +1084,8 @@ pub(super) fn track_page_scroll(s: &State, viewport: El, key: &'static str) -> E
     let observed = s.ask_scroll.observed.clone();
     let waker = s.waker.clone();
     viewport.chain_scroll_offset(move |at| {
-        let remained_short = observed.get() == Some(key) && at.offset[1] >= 6.0;
-        let short = (remained_short || at.offset[1] >= 12.0).then_some(key);
+        let remained_short = observed.get() == Some(key) && at.offset[1] >= 8.0;
+        let short = (remained_short || at.offset[1] > 24.0).then_some(key);
         if observed.replace(short) != short
             && let Some(wake) = &waker
         {
@@ -1502,7 +1502,6 @@ fn overlay_at(
     } else {
         (dock, if s.companies.open { 0.0 } else { 8.0 })
     };
-    let bottom_inset = if short { 14.0 } else { bottom_inset };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {
         let field = field.children(lead);

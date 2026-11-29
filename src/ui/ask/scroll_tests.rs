@@ -30,10 +30,12 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &str) {
     let [x, y, w, h] = element(rt, viewport).rect;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     for (dy, wanted) in [
-        (-11.0, full),
-        (-4.0, SHORT_PILL_WIDTH),
-        (4.0, SHORT_PILL_WIDTH),
-        (11.0, full),
+        (-24.0, full),
+        (-2.0, SHORT_PILL_WIDTH),
+        (2.0, SHORT_PILL_WIDTH),
+        (16.0, SHORT_PILL_WIDTH),
+        (1.0, full),
+        (7.0, full),
         (-200.0, SHORT_PILL_WIDTH),
     ] {
         rt.wheel(x, y, dy);
