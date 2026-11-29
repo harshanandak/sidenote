@@ -4813,7 +4813,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     let left = pane[0] + (pane[2] - 992.0) / 2.0;
     assert_eq!((grid[0], grid[2]), (left, 992.0), "grid {grid:?}");
     let head = rect(&rt, "meeting-header");
-    assert_eq!((head[0], head[2]), (left, 992.0), "header");
+    assert_eq!((head[0], head[2]), (left, 640.0), "header");
     assert_eq!(head[0], main[0], "title and notes align");
     let pill = rect(&rt, "ask-pill");
     assert_eq!(pill[2], 520.0, "Ask bar width");
@@ -4864,7 +4864,7 @@ fn ctrl_backslash(rt: &mut Runtime<State>) {
     rt.frame(0.0);
 }
 
-/// The centred wide grid with the header spanning from the notes to the rail.
+/// The centred wide grid with the header above the notes.
 fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
     let pane = presented_rect(rt, "meeting-pane");
     let grid = presented_rect(rt, "meeting-grid");
@@ -4890,11 +4890,11 @@ fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
         "tasks column"
     );
     let head = presented_rect(rt, "meeting-header");
-    assert_eq!((head[0], head[2]), (main[0], 992.0), "header");
+    assert_eq!((head[0], head[2]), (main[0], 640.0), "header");
     let more = presented_rect(rt, &format!("more-meeting-{MEETING}-button"));
     assert!(
-        (more[0] + more[2] - (tasks[0] + tasks[2])).abs() <= 0.5,
-        "More on the rail's right edge {more:?}"
+        (more[0] + more[2] - (head[0] + head[2])).abs() <= 0.5,
+        "More on the header's right edge {more:?}"
     );
 }
 
@@ -6931,7 +6931,7 @@ fn meeting_header_matches_design_spacing() {
     let controls = rect("meeting-controls");
     let header = rect("meeting-header");
     assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 20.0);
-    assert_eq!(rect("sec-context")[1], rect("meeting-actions")[1]);
+    assert_eq!(rect("meeting-actions")[1] - header[1], 6.0);
 }
 
 #[test]
