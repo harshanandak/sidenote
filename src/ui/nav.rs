@@ -1784,6 +1784,19 @@ mod tests {
     fn identity_rt(width: f32, height: f32, dark: bool) -> rune::Runtime<State> {
         crate::test_paths::isolate();
         let mut state = State::new();
+        state.go_home();
+        let runner = sidenote::core::Runner {
+            name: "Fixture runner".into(),
+            program: "fixture-runner".into(),
+            args: Vec::new(),
+            stdin: false,
+            tools: false,
+            model: None,
+        };
+        state.runner = Some(runner.name.clone());
+        state.runner_found = [runner.name.clone()].into_iter().collect();
+        state.runners = vec![runner];
+        state.runner_error = None;
         crate::ui::updates::settings_fixture(&mut state);
         let probed = sidenote::updates::ListenerStatus {
             ready: true,
