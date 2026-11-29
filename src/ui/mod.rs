@@ -2281,8 +2281,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if e.key == Key::Escape && s.updates.listener_open == Some(nav::TITLEBAR_LISTENER_POPOVER) {
-        s.updates.listener_open = None;
+    if e.key == Key::Escape && s.updates.listener_open.get() == Some(nav::TITLEBAR_LISTENER_POPOVER)
+    {
+        s.updates.listener_open.set(None);
         tx.focus(nav::TITLEBAR_NEW_MEETING, tx.focus_visible());
         return true;
     }

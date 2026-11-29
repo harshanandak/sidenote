@@ -427,7 +427,7 @@
 
   "src/ui/hex/connection/stop.rs": "ee94fbf27c29fa984c584048e2a9423c43822a1954beb7a8d93d0a57c79172b4",
 
-  "src/ui/hex/connection/stop_tests.rs": "fc0ef841a4493f68ad56500e5c7e0a043c583a6a3936c29eb5ffcf5f521f95cb",
+  "src/ui/hex/connection/stop_tests.rs": "df4dd9c7e05c9504f5bec2e740e3df08953381e9e68fc7beb6cbb3c4cdcc9c67",
 
   "src/ui/hex/connection/stop_tests/api.rs": "56c03a0daed427bdce7b8b408556a1d1da66311ba3e351b5777eb7a70275afcd",
 
@@ -455,7 +455,7 @@
 
   "src/ui/memory/settled.rs": "de41d04607b3d7e97544ffffea73837ce69afa18f2fd8d2170e7561b1f859728",
 
-  "src/ui/mod.rs": "29fd83c917089df8101931ca8d70f1fe5d7ecf4569c3a361409ea568b8e9d288",
+  "src/ui/mod.rs": "1f4464131bc6fe166f46e372ed1b32e8f529b8b298ebd06396afa3ba53589bf1",
 
   "src/ui/models.rs": "eb6ea41c084af0bdb6ec17cdf7a2fad8e4f812d859351e73b05fac2ccbd703f9",
 
@@ -473,7 +473,7 @@
 
   "src/ui/theme.rs": "24cd11cce35bc26b730b949e1b424b57f48ec3e7cc6fd55f4c02595025279fb6",
 
-  "src/ui/updates.rs": "6e83cc0c2e3181eafb599cdc8414bb56d3eaed7b9e70e7783e6ff34d806af6fb",
+  "src/ui/updates.rs": "fcd4a7e0169f354b0ef9a1c7372e98dececf203072b917cea26bca534a0195ff",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 

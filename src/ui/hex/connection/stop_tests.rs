@@ -2468,7 +2468,90 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
     }
     rt.update(|s, _| crate::ui::hex::stop::scene(s, false));
     assert_blocked_record_row(&mut rt, WAIT_FOR_STOP);
-    assert!(!rt.state.hex_record_busy());
+    assert!(rt.state.hex_stop_pending() && !rt.state.hex.record_busy);
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+}
+
+#[cfg(windows)]
+fn titlebar_notice_fixture(name: &str) -> Option<(Fixture, rune::Runtime<State>)> {
+    if isolated_api_test(name) {
+        return None;
+    }
+    let (api, mut state, now) = Fixture::start_idle();
+    crate::ui::updates::settings_fixture(&mut state);
+    state.listener_finished(Ok(()));
+    state.hex_status_at(state.hex.engine.status_for_command(), now);
+    let rt = rune::Runtime::new(state, crate::ui::view, (500.0, 540.0), rune::Env::default());
+    Some((api, rt))
+}
+
+#[cfg(windows)]
+#[test]
+fn titlebar_notice_clears_on_ready_and_stays_closed_on_next_block() {
+    let Some((api, mut rt)) =
+        titlebar_notice_fixture("titlebar_notice_clears_on_ready_and_stays_closed_on_next_block")
+    else {
+        return;
+    };
+    let notice = "titlebar-listener-error-popover-content";
+    rt.update(|s, _| s.hex.caps_loading = true);
+    rt.frame(0.0);
+    press_titlebar_new(&mut rt);
+    assert!(rt.find(notice).is_some());
+    rt.update(|s, _| s.hex.caps_loading = false);
+    rt.frame(0.0);
+    assert!(rt.find(notice).is_none());
+    rt.update(|s, tx| assert!(!crate::ui::on_key(s, &rune::Key::Escape.into(), tx)));
+    rt.update(|s, _| s.hex.caps_loading = true);
+    rt.frame(0.0);
+    assert!(rt.find(notice).is_none());
+    rt.update(|s, _| {
+        s.hex.caps_loading = false;
+        s.listener_finished(Err("Synthetic listener error".into()));
+    });
+    rt.frame(0.0);
+    press_titlebar_new(&mut rt);
+    assert!(rt.find("listener-retry").is_some());
+    rt.update(|s, _| s.listener_finished(Ok(())));
+    rt.frame(0.0);
+    assert!(rt.find(notice).is_none());
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn titlebar_pending_stop_notice_survives_healthy_listener_probe() {
+    let Some((api, mut rt)) =
+        titlebar_notice_fixture("titlebar_pending_stop_notice_survives_healthy_listener_probe")
+    else {
+        return;
+    };
+    rt.update(|s, _| {
+        crate::ui::hex::stop::scene(s, false);
+        s.go_meetings();
+    });
+    rt.frame(0.0);
+    press_titlebar_new(&mut rt);
+    assert!(rt.find("titlebar-listener-error-popover-content").is_some());
+    let has_reason = |rt: &rune::Runtime<State>| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(WAIT_FOR_STOP))
+    };
+    assert!(has_reason(&rt));
+    rt.update(|s, _| {
+        s.apply_event(Event::ListenerProbed(
+            Some(sidenote::updates::ListenerStatus {
+                ready: true,
+                ..Default::default()
+            }),
+            None,
+        ))
+    });
+    rt.frame(0.0);
+    assert!(rt.find("titlebar-listener-error-popover-content").is_some());
+    assert!(has_reason(&rt));
+    assert!(rt.find("listener-retry").is_none());
     assert_eq!(api.data.lock().unwrap().starts, 0);
 }
 

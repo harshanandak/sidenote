@@ -8,6 +8,7 @@ use rune::{El, col, el, row};
 use sidenote::core::{CHANNEL, Channel};
 use sidenote::listener::heartbeat;
 use sidenote::updates::{self, Phase, Status};
+use std::cell::Cell;
 
 const RESTARTING: &str = "Restarting to install the update…";
 const CONFIRMATION_NOTICE: &str = "update-confirmation";
@@ -18,7 +19,8 @@ pub struct Updates {
     channel: Channel,
     listener: updates::ListenerStatus,
     listener_busy: bool,
-    pub(super) listener_open: Option<&'static str>,
+    // A ready render clears the title-bar notice before it can consume another input.
+    pub(super) listener_open: Cell<Option<&'static str>>,
     listener_probe_busy: bool,
     listener_probed: Option<std::time::Instant>,
     recorder_gap: Option<heartbeat::Gap>,
@@ -38,7 +40,7 @@ impl Default for Updates {
             channel: updates::channel(),
             listener: updates::listener_status(),
             listener_busy: false,
-            listener_open: None,
+            listener_open: Cell::new(None),
             listener_probe_busy: false,
             listener_probed: None,
             recorder_gap: None,
@@ -57,6 +59,11 @@ impl Updates {
     fn feed_status(&mut self, status: Status) {
         self.status = status;
     }
+    fn dismiss_sidebar_listener_notice(&self) {
+        if self.listener_open.get() == Some("listener-error-popover") {
+            self.listener_open.set(None);
+        }
+    }
     fn listener_probed(&mut self, status: Option<updates::ListenerStatus>) {
         self.listener_probe_busy = false;
         if !self.listener_busy
@@ -64,7 +71,7 @@ impl Updates {
             && let Some(status) = status
         {
             if status.error.is_none() {
-                self.listener_open = None;
+                self.dismiss_sidebar_listener_notice();
             }
             self.listener = status;
         }
@@ -243,7 +250,7 @@ impl State {
     pub fn listener_finished(&mut self, result: Result<(), String>) {
         self.updates.listener_busy = false;
         if result.is_ok() {
-            self.updates.listener_open = None;
+            self.updates.dismiss_sidebar_listener_notice();
         }
         self.updates.listener = updates::ListenerStatus {
             ready: result.is_ok(),
@@ -849,13 +856,18 @@ pub fn listener_popover(
 ) -> El {
     use super::widgets;
     let popover = rune_kit::Popover::new(key);
+    let open = s.updates.listener_open.get() == Some(key);
     let Some((reason, can_retry)) = block else {
+        if open {
+            s.updates.listener_open.set(None);
+        }
         // Keep the button mounted at the same path as the recovery trigger.
         return popover.build(&super::theme::kit(&p), layer).child(trigger);
     };
-    let open = s.updates.listener_open == Some(key);
     let trigger = super::widgets::menu_trigger(trigger, open, p, move |s| {
-        s.updates.listener_open = (s.updates.listener_open != Some(key)).then_some(key);
+        s.updates
+            .listener_open
+            .set((s.updates.listener_open.get() != Some(key)).then_some(key));
     });
     let retry = can_retry.then(|| {
         widgets::retry_action(
@@ -881,7 +893,7 @@ pub fn listener_popover(
         .label("Recording is unavailable")
         .open(open)
         .placement(rune_kit::Placement::BottomEnd)
-        .on_close(|s: &mut State| s.updates.listener_open = None)
+        .on_close(|s: &mut State| s.updates.listener_open.set(None))
         .child(
             col()
                 .w(270.0)
