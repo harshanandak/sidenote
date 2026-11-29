@@ -48,7 +48,7 @@ impl<T: Send + 'static> Writer<T> {
         Ok(Self(queue))
     }
 
-    fn record(&self, line: String, wait_for_write: bool) {
+    fn record(&self, line: String, wait_for_write: bool, deadline: Option<Instant>) {
         if line.len() > MAX_RECORD {
             return;
         }
@@ -64,6 +64,9 @@ impl<T: Send + 'static> Writer<T> {
             let wait = ACK_WAIT;
             #[cfg(test)]
             let wait = HANDOFF_TEST_TIMINGS.get().map_or(wait, |&(_, ack)| ack);
+            let wait = deadline.map_or(wait, |end| {
+                wait.min(end.saturating_duration_since(Instant::now()))
+            });
             let _ = receipt.recv_timeout(wait);
         }
     }
@@ -77,8 +80,16 @@ pub(super) fn init(root: PathBuf) {
 }
 
 pub(super) fn record(line: String, wait_for_write: bool) {
+    record_with_deadline(line, wait_for_write, None);
+}
+
+pub(super) fn record_until(line: String, deadline: Instant) {
+    record_with_deadline(line, true, Some(deadline));
+}
+
+fn record_with_deadline(line: String, wait_for_write: bool, deadline: Option<Instant>) {
     if let Some(Some(writer)) = WRITER.get() {
-        writer.record(line, wait_for_write);
+        writer.record(line, wait_for_write, deadline);
     }
 }
 
@@ -88,15 +99,26 @@ pub(super) fn event(
     os_error: Option<i32>,
     wait_for_write: bool,
 ) {
+    record(event_line(phase, target, os_error), wait_for_write);
+}
+
+pub(super) fn event_until(phase: &'static str, deadline: Instant) {
+    record_until(event_line(phase, None, None), deadline);
+}
+
+fn event_line(
+    phase: &'static str,
+    target: Option<&semver::Version>,
+    os_error: Option<i32>,
+) -> String {
     let target = target.map(ToString::to_string);
     let os_error = os_error.map(|code| code.to_string());
-    let line = format!(
+    format!(
         "phase={phase} pid={} current={VERSION} target={} os_error={}\n",
         process::id(),
         target.as_deref().unwrap_or("-"),
         os_error.as_deref().unwrap_or("-"),
-    );
-    record(line, wait_for_write);
+    )
 }
 
 fn write_lock(directory: &Path) -> io::Result<File> {
@@ -181,7 +203,7 @@ mod tests {
         let (returned, caller) = mpsc::channel();
         thread::spawn(move || {
             let start = std::time::Instant::now();
-            writer.record("held\n".into(), true);
+            writer.record("held\n".into(), true, None);
             let _ = returned.send(start.elapsed());
         });
         blocked.recv_timeout(Duration::from_secs(5)).unwrap();
