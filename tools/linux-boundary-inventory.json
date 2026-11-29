@@ -487,9 +487,9 @@
 
   "src/updates_windows/install_state.rs": "2535367c9e2a1168ac6d411627e38a35db9be693ba9afcfc03eb757ad8663217",
 
-  "src/updates_windows/log_writer.rs": "510e2a3ea5931db5a51d145413e9934cf6f89932493bc0e644ed0e4a08a3cf52",
+  "src/updates_windows/log_writer.rs": "d4897b1caecc2f695558d3ea21ac5db69b83519fb216e3c539ad939646cbb750",
 
-  "src/updates_windows/logging.rs": "b467d56560328e3430da9d562da95b5689a7693df2959e32387bb57e091632bb",
+  "src/updates_windows/logging.rs": "dca536f66503bb65a2342519679d6b685e15841e5aa5736143bf5a99aa1bb71c",
 
   "src/updates_windows/pipeline_diagnostic.rs": "601948c903326069dc9ea1b08fa5c1fd13a4b0e98b1c4c617de407e02feb46d1",
 

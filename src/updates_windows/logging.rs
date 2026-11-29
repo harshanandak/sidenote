@@ -124,19 +124,18 @@ mod tests {
     #[test]
     fn logger_writes_handoff_record_before_exit() {
         if std::env::var_os(ROOT).is_some() {
-            log_writer::HANDOFF_TEST_TIMINGS
-                .set((Duration::from_millis(500), Duration::from_millis(750)))
+            log_writer::HANDOFF_TEST_ACK_WAIT
+                .set(Duration::from_millis(750))
                 .unwrap();
             super::super::init_logging();
             let version = "2.3.4-dev.1".parse().unwrap();
-            std::io::stderr().write_all(b"R").unwrap();
-            let started = Instant::now();
-            event("handoff_started", Some(&version), None, true);
-            process::exit(i32::from(started.elapsed() <= Duration::from_millis(25)));
+            assert_eq!(log_writer::handoff_test_record(&version), Some(true));
+            process::exit(0);
         }
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("Sidenote/updates/logs");
-        let lock = super::super::exclusive_at(&directory.join("velopack.log.lock")).unwrap();
+        let active = directory.join(ACTIVE);
+        let queue = log_writer::queue_lock(&directory).unwrap();
         let mut child = child("logger_writes_handoff_record_before_exit", root.path())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -146,7 +145,18 @@ mod tests {
         child.stderr.take().unwrap().read_exact(&mut ready).unwrap();
         assert_eq!(ready, *b"R");
 
-        // Hold through the old 25 ms wait while leaving time for the writer's retries.
+        // A queued writer must leave the legacy lock available to old processes.
+        let legacy = super::super::exclusive_at(&directory.join("velopack.log.lock")).unwrap();
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&active)
+            .unwrap()
+            .write_all(b"legacy\n")
+            .unwrap();
+        drop(legacy);
+
+        // Hold past the old lock retry window, then release before the acknowledgment expires.
         let release_at = Instant::now() + Duration::from_millis(350);
         loop {
             assert!(
@@ -159,12 +169,13 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(1).min(remaining));
         }
-        drop(lock);
+        assert_eq!(fs::read(&active).unwrap(), b"legacy\n");
+        queue.unlock().unwrap();
         assert!(child.wait().unwrap().success());
         assert_eq!(
-            fs::read_to_string(directory.join(ACTIVE)).unwrap(),
+            fs::read_to_string(active).unwrap(),
             format!(
-                "phase=handoff_started pid={} current={VERSION} target=2.3.4-dev.1 os_error=-\n",
+                "legacy\nphase=handoff_started pid={} current={VERSION} target=2.3.4-dev.1 os_error=-\n",
                 child.id()
             ),
         );
