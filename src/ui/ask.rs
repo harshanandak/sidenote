@@ -1044,8 +1044,6 @@ const PILL_HEIGHT: f32 = 48.0;
 const ATTACH_BUTTON: f32 = 30.0;
 const OPEN_ACTION: f32 = 38.0;
 
-const CARD_RADIUS: f32 = 18.0;
-const FIELD_RADIUS: f32 = 14.0;
 const CARD_PAD: (f32, f32, f32) = (10.0, 8.0, 8.0);
 const LABEL_ROW: f32 = 22.0;
 const QUICK_ROW: f32 = 34.0;
@@ -1348,8 +1346,10 @@ fn overlay_at(
     let compact_lead = open && compact && lead.is_some();
     let (left, right, gap) = if compact_lead {
         (8.0, 6.0, 1.0)
+    } else if open && compact {
+        (18.0, 8.0, 6.0)
     } else if open {
-        (14.0, 8.0, 2.0)
+        (24.0, 12.0, 10.0)
     } else if compact {
         (8.0, 6.0, 2.0)
     } else {
@@ -1369,16 +1369,22 @@ fn overlay_at(
     } else {
         (0.0, 140.0)
     };
+    let (field_height, card_radius, field_radius) = if !open {
+        (PILL_HEIGHT, PILL_HEIGHT / 2.0, 0.0)
+    } else if compact {
+        (44.0, 22.0, 22.0)
+    } else {
+        (64.0, 34.0, 30.0)
+    };
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
-        .min_h(PILL_HEIGHT)
+        .min_h(field_height)
         .items_center()
         .gap(gap)
         .pl(left)
         .pr(right)
         .motion(motion.card);
-    let radius = if open { CARD_RADIUS } else { PILL_HEIGHT / 2.0 };
     let top_slot = col()
         .key("ask-top-slot")
         .w_full()
@@ -1396,7 +1402,7 @@ fn overlay_at(
         .key("ask-pill")
         .w_full()
         .max_w(COLUMN)
-        .radius(radius)
+        .radius(card_radius)
         .motion(motion.card)
         .child(top_slot);
     let dock = col().key("ask-controls").w_full();
@@ -1529,7 +1535,7 @@ fn overlay_at(
             color: p.faint.alpha(if error { 0.0 } else { 0.16 }),
             ..Shadow::default()
         });
-        (card, field.radius(FIELD_RADIUS).fill(p.bg))
+        (card, field.radius(field_radius).fill(p.bg))
     } else {
         (pill, field)
     };
