@@ -304,6 +304,13 @@ fn home_row(
             }
         }
     }
+    if let Some((id, message)) = &s.hex.notes_error
+        && m.device.is_none()
+        && id == &m.id
+        && *message == super::ai_notes::SUMMARY_STARTING
+    {
+        text_col = text_col.child(roles::META.wrap(*message, p.warn).role("alert"));
+    }
     if let Some(bottom) = row_bottom(m, p) {
         text_col = text_col.child(bottom);
     }

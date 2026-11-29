@@ -18,6 +18,8 @@ use std::{
     thread,
 };
 
+pub(super) const SUMMARY_STARTING: &str =
+    "Notes are still starting for this meeting. Try again in a moment.";
 pub const HELPERS: [Helper; 3] = [Helper::Claude, Helper::Codex, Helper::OpenCode];
 pub const INSTALL_URL: &str = "https://code.claude.com/docs/en/setup";
 const SETUP_STEPS: &str =
@@ -605,8 +607,19 @@ impl State {
         settings.your_name = self.ai_notes.name.text.trim().into();
         self.notes_save_settings(settings, SAVING_HELPER);
     }
+    fn refuse_while_generate_pending(&mut self, id: &str) -> bool {
+        if !self.pending_notes_submissions.contains_key(id) {
+            return false;
+        }
+        self.hex.notes_error = Some((id.into(), SUMMARY_STARTING));
+        true
+    }
+
     pub fn use_codex_for_summary(&mut self, id: String) {
-        if self.ai_notes.pending.is_some() || self.ai_notes.scene {
+        if self.refuse_while_generate_pending(&id)
+            || self.ai_notes.pending.is_some()
+            || self.ai_notes.scene
+        {
             return;
         }
         if let Some(settings) = self.ai_notes.prepare_codex_recovery(id) {
@@ -614,6 +627,11 @@ impl State {
         }
     }
     pub fn request_notes(&mut self, id: String, mode: Request) {
+        if !matches!(mode, Request::RedoTasks | Request::SortAgain)
+            && self.refuse_while_generate_pending(&id)
+        {
+            return;
+        }
         if matches!(mode, Request::MakeNotes | Request::TryAgain)
             && self.selected.as_ref() == Some(&id)
             && sidenote::core::meeting_parts::read(&sidenote::core::state_dir(), &id)

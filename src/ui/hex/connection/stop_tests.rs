@@ -1232,6 +1232,131 @@ fn switching_meetings_hides_the_previous_summary_failure() {
 }
 
 #[cfg(windows)]
+const SUMMARY_APP_CONFIG: &str = r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","helper":"claude","auto":false,"enabled_at_ms":1}}"#;
+
+#[cfg(windows)]
+#[test]
+fn pending_generate_refuses_summary_writes_until_its_reply() {
+    use crate::ui::{ai_notes::SUMMARY_STARTING, live::Phase, notes_status::Job};
+    use sidenote::core::{self, meeting_parts, notes, notes::Request};
+    use std::fs;
+
+    if isolated_api_test("pending_generate_refuses_summary_writes_until_its_reply") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    let root = core::state_dir();
+    let config = root.join("config.json");
+    let off = fs::read(&config).unwrap();
+    let id = "100-1";
+    let submit = capture_summary(&mut state, id);
+    fs::write(&config, SUMMARY_APP_CONFIG).unwrap();
+    state.ai_notes.settings = Some(notes::settings().unwrap());
+    state.ai_notes.found = vec![(notes::Helper::Codex, true)];
+    let previous = Job {
+        state: notes::JobState::HelperLimit { exit: Some(1) },
+        helper: Some(notes::Helper::Claude),
+        request: Some(Request::FirstPart),
+        ..Job::queued()
+    };
+    let retry = previous.retry_request();
+    assert_eq!(retry, Request::FirstPart);
+    state.ai_notes.jobs.insert(id.into(), previous);
+    let generation = state.ai_notes.generation;
+    let palette = crate::ui::theme::palette(false);
+    let assert_refused = |state: &State| {
+        let error = state
+            .hex
+            .notes_error
+            .as_ref()
+            .map(|(id, msg)| (id.as_str(), *msg));
+        assert_eq!(error, Some((id, SUMMARY_STARTING)));
+        assert!(error_bar(state, palette).is_some());
+        assert_eq!(state.ai_notes.generation, generation);
+        assert!(state.ai_notes.pending.is_none());
+        assert!(state.ai_notes.retry_after_save.is_none());
+        assert_eq!(notes::status(id), None);
+        assert_eq!(fs::read_to_string(&config).unwrap(), SUMMARY_APP_CONFIG);
+    };
+
+    for mode in [Request::MakeNotes, Request::TryAgain, retry] {
+        state.hex.notes_error = None;
+        state.request_notes(id.into(), mode);
+        assert_refused(&state);
+    }
+    state.hex.notes_error = None;
+    state.use_codex_for_summary(id.into());
+    assert_refused(&state);
+
+    fs::write(&config, off).unwrap();
+    submit();
+    fs::write(&config, SUMMARY_APP_CONFIG).unwrap();
+    state.hex.notes_error = None;
+    state.request_notes(id.into(), Request::MakeNotes);
+    assert_refused(&state);
+
+    state.apply_event(receive_summary_failure(&state, id));
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+    let saved = meeting_parts::read(&root, id).unwrap().unwrap();
+    assert_eq!(saved.phase, meeting_parts::Phase::Paused);
+    assert_eq!(
+        state.hex.notes_error.as_ref().map(|(_, msg)| *msg),
+        Some("Notes could not start. Check the notes engine and try Generate notes again.")
+    );
+    assert_eq!(notes::status(id), None);
+
+    let work = state.capture_live_work();
+    state.request_notes(id.into(), Request::MakeNotes);
+    work.try_recv()
+        .expect("Write summary is accepted after Generate resolves")();
+    assert_eq!(notes::status(id), Some(notes::JobState::Queued));
+}
+
+#[cfg(windows)]
+#[test]
+fn pending_generate_allows_other_meetings_and_task_only_requests() {
+    use crate::ui::ai_notes::Completion;
+    use sidenote::core::{self, meeting_parts, notes, notes::Request};
+    use std::fs;
+
+    if isolated_api_test("pending_generate_allows_other_meetings_and_task_only_requests") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    let (alpha, beta) = ("100-1", "200-2");
+    let _generate = capture_summary(&mut state, alpha);
+    let root = core::state_dir();
+    fs::write(root.join("config.json"), SUMMARY_APP_CONFIG).unwrap();
+    state.ai_notes.settings = Some(notes::settings().unwrap());
+    let mut other = meeting_parts::read(&root, beta).unwrap().unwrap();
+    other.prepare_notes(&root, &core::meetings_dir()).unwrap();
+    let folder = meeting_parts::inputs(&root).join(alpha);
+    fs::write(
+        folder.join("english-summary.json"),
+        r#"{"context":["Fixture summary"]}"#,
+    )
+    .unwrap();
+
+    for (id, mode) in [(beta, Request::MakeNotes), (alpha, Request::RedoTasks)] {
+        state.select(id, &mut Tx::default());
+        state.request_notes(id.into(), mode);
+        assert!(state.ai_notes.pending.is_some());
+        let reply = state
+            .events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        assert!(matches!(
+            &reply,
+            Event::AiNotes { result: Ok(Completion::Requested(meeting)), .. } if meeting == id
+        ));
+        state.apply_event(reply);
+        assert_eq!(notes::status(id), Some(notes::JobState::Queued));
+        assert!(state.pending_notes_submissions.contains_key(alpha));
+        assert!(state.hex.notes_error.is_none());
+    }
+}
+
+#[cfg(windows)]
 fn shutdown_event(sent: Instant) -> Event {
     Event::Hex(Msg::ObservedStatus((sent, Err(HexError::HexNotRunning))))
 }
