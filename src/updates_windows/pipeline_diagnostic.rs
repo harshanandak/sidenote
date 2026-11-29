@@ -1,5 +1,6 @@
 use super::{PIPELINE_INSTALL_ERROR, VERSION, log_writer};
 use std::{
+    cell::RefCell,
     fs::File,
     io::{self, Read},
     path::Path,
@@ -11,12 +12,14 @@ const STAGES: &str = "initialize mutex input profile settings bundle pointer_sel
     entry_replace pointer_publish";
 const REASONS: &str = "invalid busy missing_setting hash_mismatch \
     missing_file io_error unsupported_root";
-const SETTINGS: &str = "HEX_MEETING_PROJECT HEX_MEETING_PROJECT_PATTERN \
+pub(super) const SETTINGS: &str = "HEX_MEETING_PROJECT HEX_MEETING_PROJECT_PATTERN \
     HEX_MEETING_PROJECT_CONTEXT_PATTERN HEX_MEETING_KB_REPO HEX_MEETING_OWNER_NAME \
     HEX_MEETING_COMPANY_NAME HEX_MEETING_PRODUCT_NAME HEX_TE_ASR_MODEL";
+pub(super) const PENDING: &str = "updates/pipeline-pending";
 pub(super) const ENV: &str = "SIDENOTE_PIPELINE_DIAGNOSTIC";
 const MAX_RECORD: usize = 256;
 
+#[derive(Clone, Copy)]
 pub(super) struct Detail(
     pub &'static str,
     pub &'static str,
@@ -85,12 +88,29 @@ pub(super) struct Run {
     pub mode: &'static str,
     pub started: Instant,
     pub deadline: Option<Instant>,
+    failure: RefCell<Option<(Detail, Option<i32>, Instant)>>,
+}
+
+#[cfg(test)]
+impl From<Instant> for Run {
+    fn from(started: Instant) -> Self {
+        Self::new("test_hook", started)
+    }
 }
 
 impl Run {
-    fn format(&self, Detail(stage, reason, target, os_error): Detail, exit: Option<i32>) -> String {
+    pub fn new(mode: &'static str, started: Instant) -> Self {
+        Self {
+            mode,
+            started,
+            deadline: None,
+            failure: RefCell::new(None),
+        }
+    }
+
+    fn format(&self, detail: &Detail, exit: Option<i32>, now: Instant) -> String {
+        let Detail(stage, reason, target, os_error) = *detail;
         let mode = self.mode;
-        let now = Instant::now();
         let elapsed = now.duration_since(self.started).as_millis();
         let remaining = self
             .deadline
@@ -110,8 +130,16 @@ impl Run {
         )
     }
 
-    pub fn record(&self, detail: Detail, exit: Option<i32>, wait: bool) {
-        let fields = self.format(detail, exit);
+    pub fn record(&self, detail: Detail, exit: Option<i32>, failed: bool) {
+        let now = Instant::now();
+        if failed && self.failure.borrow().is_none() {
+            self.failure.replace(Some((detail, exit, now)));
+        }
+        let wait = failed || (detail.0 == "child_exit" && self.mode == "after_update_fast");
+        self.write(&self.format(&detail, exit, now), wait);
+    }
+
+    fn write(&self, fields: &str, wait: bool) {
         let pid = std::process::id();
         let line = format!("phase=pipeline_install pid={pid} current={VERSION} {fields}\n");
         match self.deadline.filter(|_| wait) {
@@ -120,13 +148,39 @@ impl Run {
         }
     }
 
-    pub fn io_error(&self, stage: &'static str, error: &io::Error) -> String {
-        self.record(
-            Detail(stage, "diagnostic_unavailable", "-", error.raw_os_error()),
-            None,
-            true,
-        );
+    pub fn fail(&self, detail: Detail, exit: Option<i32>) -> String {
+        self.record(detail, exit, true);
         PIPELINE_INSTALL_ERROR.into()
+    }
+
+    pub fn io_error(&self, stage: &'static str, error: &io::Error) -> String {
+        self.fail(Self::io_detail(stage, error), None)
+    }
+
+    fn io_detail(stage: &'static str, error: &io::Error) -> Detail {
+        let target = match stage {
+            "status_save" => "updates/status",
+            "pending_write" | "pending_read" | "pending_remove" => PENDING,
+            _ => "-",
+        };
+        let native = error.raw_os_error();
+        Detail(stage, "diagnostic_unavailable", target, native)
+    }
+
+    pub fn final_status_save_error(&self, error: &io::Error) -> String {
+        let detail = Self::io_detail("status_save", error);
+        let fields = self.format(&detail, None, Instant::now());
+        self.write(&fields, true);
+        format!("Could not save installation status. ({fields})")
+    }
+
+    pub fn explain(&self, error: String) -> String {
+        if error == PIPELINE_INSTALL_ERROR
+            && let Some((detail, exit, now)) = self.failure.borrow().as_ref()
+        {
+            return format!("{error} ({})", self.format(detail, *exit, *now));
+        }
+        error
     }
 }
 
@@ -161,17 +215,13 @@ mod tests {
         ] {
             assert!(read_record(bad).is_none());
         }
-        let run = Run {
-            mode: "startup",
-            started: Instant::now(),
-            deadline: None,
-        };
+        let run = Run::new("startup", Instant::now());
         let detail = read_record(b"settings|missing_setting|HEX_TE_ASR_MODEL|-").unwrap();
-        assert!(run.format(detail, Some(1)).ends_with(
+        assert!(run.format(&detail, Some(1), Instant::now()).ends_with(
             "stage=settings reason=missing_setting target=HEX_TE_ASR_MODEL exit=1 os_error=- scopes=process,user"
         ));
         let detail = read_record(b"pointer_publish|io_error|.pipeline-current.json|32").unwrap();
-        assert!(run.format(detail, Some(1)).ends_with(
+        assert!(run.format(&detail, Some(1), Instant::now()).ends_with(
             "stage=pointer_publish reason=io_error target=.pipeline-current.json exit=1 os_error=32"
         ));
     }
