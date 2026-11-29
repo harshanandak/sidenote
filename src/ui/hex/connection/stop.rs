@@ -6,7 +6,9 @@ pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishin
 
 pub(super) struct Completion {
     recording: u64,
-    started: Instant,
+    pub(super) started: Instant,
+    command_finished: Option<Instant>,
+    rechecking: bool,
     pub(super) deadline: Option<Instant>,
 }
 
@@ -16,6 +18,8 @@ pub(in crate::ui) fn scene(s: &mut State, timed_out: bool) {
     s.hex.stop = Some(Completion {
         recording: 0,
         started: now,
+        command_finished: None,
+        rechecking: false,
         deadline: (!timed_out).then_some(now + WAIT),
     });
 }
@@ -47,8 +51,27 @@ impl State {
         self.hex.stop = Some(Completion {
             recording,
             started: now,
+            command_finished: None,
+            rechecking: false,
             deadline: Some(now + WAIT),
         });
+    }
+
+    pub(super) fn hex_stop_command_finished(
+        &mut self,
+        recording: u64,
+        started: Instant,
+        finished: Instant,
+    ) -> bool {
+        let Some(stop) = &mut self.hex.stop else {
+            return false;
+        };
+        if (stop.recording, stop.started) != (recording, started) || stop.command_finished.is_some()
+        {
+            return false;
+        }
+        stop.command_finished = Some(finished);
+        true
     }
 
     pub(super) fn hex_stop_failed(
@@ -104,7 +127,9 @@ impl State {
         if self.hex.record_busy || !self.hex_stop_unconfirmed() {
             return;
         }
-        self.hex.stop.as_mut().unwrap().deadline = Some(Instant::now() + WAIT);
+        let stop = self.hex.stop.as_mut().unwrap();
+        stop.deadline = Some(Instant::now() + WAIT);
+        stop.rechecking = true;
         self.hex_check_stop();
     }
 
@@ -116,7 +141,7 @@ impl State {
             return;
         }
         let (sent, status) = sample;
-        if let Some(recording) = self.hex_observed_stop(sent, &status) {
+        if let Some(recording) = self.hex_observed_stop(sent, &status, true) {
             self.hex.stop.as_mut().unwrap().deadline = None;
             self.hex_status_at(status, sent);
             self.hex_complete_stop(recording);
@@ -133,12 +158,21 @@ impl State {
         &self,
         sent: Instant,
         status: &Result<EngineState, HexError>,
+        direct: bool,
     ) -> Option<u64> {
         let stop = self.hex.stop.as_ref()?;
         (!self.hex.record_busy
             && sent >= stop.started
-            && (status.as_ref().is_ok_and(terminal)
-                || matches!(status, Err(HexError::HexNotRunning))))
+            && match status {
+                Ok(state) => (direct || stop.deadline.is_none()) && terminal(state),
+                Err(HexError::HexNotRunning) => {
+                    (direct || stop.deadline.is_none() || stop.rechecking)
+                        && stop
+                            .command_finished
+                            .is_some_and(|finished| sent >= finished)
+                }
+                Err(_) => false,
+            })
         .then_some(stop.recording)
     }
 

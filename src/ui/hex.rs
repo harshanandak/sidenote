@@ -76,11 +76,27 @@ pub fn window_shown() -> bool {
 
 pub enum Action {
     Start,
-    Stop(u64, Option<Box<StatusSample>>),
+    Stop(u64, Box<StopReply>),
     Set(String),
     Add,
     Remove,
     Model,
+}
+
+pub struct StopReply {
+    started: Instant,
+    finished: Instant,
+    sample: Option<StatusSample>,
+}
+
+impl StopReply {
+    fn boxed(started: Instant, sample: Option<StatusSample>) -> Box<Self> {
+        Box::new(Self {
+            started,
+            finished: Instant::now(),
+            sample,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -717,10 +733,7 @@ impl State {
             return false;
         }
         let (sent, r) = sample;
-        let stopped = self
-            .hex_stop_unconfirmed()
-            .then(|| self.hex_observed_stop(sent, &r))
-            .flatten();
+        let stopped = self.hex_observed_stop(sent, &r, false);
         let changed = self.hex.status.as_ref() != Some(&r) || self.live.is_some();
         let before = (
             self.hex.installation.clone(),
@@ -889,10 +902,15 @@ impl State {
 
     fn hex_done(&mut self, mut action: Action, r: Result<(), HexError>) {
         let (sample, notes_requested) = match &mut action {
-            Action::Stop(recording, sample) => (
-                sample.take().map(|sample| *sample),
-                self.hex.notes_stop_recording.take() == Some(*recording),
-            ),
+            Action::Stop(recording, reply) => {
+                if !self.hex_stop_command_finished(*recording, reply.started, reply.finished) {
+                    return;
+                }
+                (
+                    reply.sample.take(),
+                    self.hex.notes_stop_recording.take() == Some(*recording),
+                )
+            }
             _ => (None, false),
         };
         let checked = sample.is_some();
@@ -1232,7 +1250,10 @@ impl State {
         if self.live_work(move || {
             let completion = command.run(|| {
                 let (status, result) = stop(&engine, &expected_id, &cached);
-                Msg::Done(Action::Stop(recording, status.map(Box::new)), result)
+                Msg::Done(
+                    Action::Stop(recording, StopReply::boxed(pressed, status)),
+                    result,
+                )
             });
             guard.finish(completion);
         }) {
@@ -2606,7 +2627,10 @@ pub(super) mod notes_stop_tests {
         state.hex_apply(Msg::Done(
             Action::Stop(
                 recording,
-                Some(Box::new(sample_status(|| Ok(status(true))))),
+                StopReply::boxed(
+                    state.hex.stop.as_ref().unwrap().started,
+                    Some(sample_status(|| Ok(status(true)))),
+                ),
             ),
             result,
         ));

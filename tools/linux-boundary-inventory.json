@@ -421,11 +421,11 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "e7a195ba33f63f624fa58366fdf3de8366e33b1ec27e8f685c3dbc75d00aaa1b",
+  "src/ui/hex.rs": "38abc6f95664ad357fe1995b9a0a9a98c4f3928675a421c46ddf57456118d9df",
 
-  "src/ui/hex/connection/stop.rs": "d81ed8e7e0948834e7c4b6f4594eb1bcf682bf56398794a0c6172c1bef602384",
+  "src/ui/hex/connection/stop.rs": "ee94fbf27c29fa984c584048e2a9423c43822a1954beb7a8d93d0a57c79172b4",
 
-  "src/ui/hex/connection/stop_tests.rs": "7f711cb75af0aa6aaaf9db588df816c19bd378977cd78159e28f3cab42df92d9",
+  "src/ui/hex/connection/stop_tests.rs": "7e7de221786bd9519d1b7418f0ee4d72696f2c5dd3ec871b7a19f7f00903090f",
 
   "src/ui/hex/connection/stop_tests/api.rs": "56c03a0daed427bdce7b8b408556a1d1da66311ba3e351b5777eb7a70275afcd",
 
@@ -443,7 +443,7 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "7181995d373c86bd85559463bc2c385217af24f6d392942aa1e40438b4fb64fd",
+  "src/ui/live.rs": "36aa7118ab8fb60958d18b4d9e440ba53c53a14f269da93e3ed3f6a257dbad56",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
