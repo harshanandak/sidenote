@@ -401,9 +401,9 @@
 
   "src/ui/ai_notes.rs": "ef785562055a84003f643a4eeca1eae40b2ddd176627ae39771bb3688eea7ca0",
 
-  "src/ui/annotations.rs": "9cbbbde31c6e6bf8ef4b4a3c6a7121445dce6f1a8ad22c2e34fdf14d1640013d",
+  "src/ui/annotations.rs": "ce2862b25824d403fc9a558b749bca5c288ef827da72a16c6adca43ee2ce7840",
 
-  "src/ui/annotations/notebooks.rs": "ce4cea3f0a86bb909f6706701a0a76aafd1a0c7ca573ea734637dc8375fc1698",
+  "src/ui/annotations/notebooks.rs": "cbd0e34f48622b85e9257c7a1575e0860df0b04d606b6c4a034355489360ef00",
 
   "src/ui/annotations/workflow.rs": "836dedbd5e9359b99955eb06c89e539a30c4be9cd45fa5573d0053ab6619d53c",
 
@@ -429,15 +429,15 @@
 
   "src/ui/hex/connection/stop.rs": "dfe7ae78675583cbf54a620a4bfd5e657bd4e87158154896d30a4a2777887cfe",
 
-  "src/ui/hex/connection/stop_tests.rs": "b3c03a46b7a802ef794e15197b83662c2e153f1c5a71869f7912b1565bc14acb",
+  "src/ui/hex/connection/stop_tests.rs": "7542a2568ed934ef5c593298a2d4834f80f506d0aaa7c06200b8064759877643",
 
   "src/ui/hex/connection/stop_tests/api.rs": "a0ccb9fd2ad6099ce5ee654462e129c1b439ad550f9030a9be64c8f503c7b3a6",
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "b8e387c8819cc0326995136eaba72d9c372b2e5ecfb28e552244c13fe5ae8d0d",
+  "src/ui/hex/connection/stop_tests/start.rs": "29a6931581933702debfe0371801ba928979ecef2c500dbaef8ecf4bcab03534",
 
-  "src/ui/hex/settings.rs": "dcb39df00fa4fb8219c9e9f397f76b15ab5b211d6d1926d24e671299dab41ea9",
+  "src/ui/hex/settings.rs": "75660cb542fdba6b719050ff8a10f5ec1c9e529452e5ff4df3bb6062be6634c2",
 
   "src/ui/hex/setup.rs": "e7e35dcab6153b90efb30843e98d0298926cc4c25b0763abaf7f40433a879cc7",
 
@@ -457,7 +457,7 @@
 
   "src/ui/memory/settled.rs": "de41d04607b3d7e97544ffffea73837ce69afa18f2fd8d2170e7561b1f859728",
 
-  "src/ui/mod.rs": "86cc8ffd47691aeebede792f6e0d8a28cf55231e4b0de56196507310095283fe",
+  "src/ui/mod.rs": "dd83e825076f64458eecaa31bba6dd2a0f54c1cdff626c1334e2cec16fd1a281",
 
   "src/ui/models.rs": "a06ea22500f03f1a84fa7282322a5a1aa8efba52d679f64e3aa155dab8f231b3",
 
@@ -465,7 +465,7 @@
 
   "src/ui/project_merge.rs": "90932e67967138d3a7ab461d059a8c6fd0009ce728af4fb92cc381f170fafcd6",
 
-  "src/ui/recording_state_tests.rs": "7a607270502ced570aaa469c80f21f6534de9503568b873da087c075ef5cb0fe",
+  "src/ui/recording_state_tests.rs": "f9075a1f16e7ff10dee930ebdf9992127aa6dcd5e314f324f2499f863568cb6b",
 
   "src/ui/refresh.rs": "6155fe2948d3fbbcaf4447b0419afe182fe544adbc87d7a29ae57f73e8f6bd21",
 
@@ -475,7 +475,7 @@
 
   "src/ui/theme.rs": "b1a5907573d892e311d82d609839bcf298e9f7e5b107daf571118ffffcd1f6b4",
 
-  "src/ui/updates.rs": "74853449517e60f536f3b62ed8af139d591ef2884fd9e002efea82126fdb1eac",
+  "src/ui/updates.rs": "002173182f9ba9cb5249bf4c32dec64a445fda244d1c705a2df0e89c5ad2a248",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 

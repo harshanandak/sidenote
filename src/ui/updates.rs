@@ -877,9 +877,9 @@ pub fn listener_popover(
             },
         )
     });
-    popover
+    let trigger = popover
         .trigger(trigger)
-        .label("Recording is unavailable")
+        .label("Cannot start recording")
         .open(open)
         .placement(rune_kit::Placement::BottomEnd)
         .on_close(|s: &mut State| s.updates.listener_open.set(None))
@@ -887,11 +887,24 @@ pub fn listener_popover(
             col()
                 .w(270.0)
                 .gap(8.0)
-                .child(roles::NAME.wrap("Recording is unavailable", p.ink))
+                .child(roles::NAME.wrap("Cannot start recording", p.ink))
                 .child(roles::SMALL.wrap(reason, p.soft))
                 .children(retry),
         )
-        .build(&super::theme::kit(&p), layer)
+        .build(&super::theme::kit(&p), layer);
+    if open && can_retry {
+        // Rune tries the inner popover's anchor first. Search remains when New unmounts.
+        let surface = layer.pop().expect("open listener popover surface");
+        layer.push(
+            el().key("listener-focus-return")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .focus_return("nav-search")
+                .child(surface),
+        );
+    }
+    trigger
 }
 pub fn listener_error_scene(s: &mut State) {
     hex::scene(s, false);

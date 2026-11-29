@@ -840,6 +840,7 @@ impl State {
 
     fn reset_navigation(&mut self) {
         self.leave_delete_view();
+        self.updates.listener_open.set(None);
         self.notice = None;
         response_time::superseded(std::mem::take(&mut self.annotations.response_time));
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
@@ -2282,10 +2283,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if e.key == Key::Escape && s.updates.listener_open.get() == Some(nav::TITLEBAR_LISTENER_POPOVER)
-    {
-        s.updates.listener_open.set(None);
-        tx.focus(nav::TITLEBAR_NEW_MEETING, tx.focus_visible());
+    if e.key == Key::Escape && nav::dismiss_titlebar_start_notice(s, tx) {
         return true;
     }
     // In Tasks a focused button (a tick just pressed) must not swallow J, K or X; only a
@@ -2483,6 +2481,10 @@ fn page_header(
     layer: &mut Vec<El>,
 ) -> El {
     let (leading, trailing, caption_h) = s.chrome.get();
+    let show_new = nav::shows_titlebar_new(s);
+    if !show_new {
+        s.updates.listener_open.set(None);
+    }
     let (pill, action) = if s.on_hex() {
         (None, None)
     } else {
@@ -2527,8 +2529,9 @@ fn page_header(
     header
         .child(tools)
         .child(rune::el().grow(1.0))
-        .children(pill)
-        .child(nav::titlebar_new_meeting(s, p, narrow, layer))
+        // The returning New control must not cover the pill while it moves to make room.
+        .children(pill.map(El::instant_changes))
+        .children(show_new.then(|| nav::titlebar_new_meeting(s, p, narrow, layer)))
         .children(action)
 }
 
