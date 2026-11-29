@@ -403,7 +403,7 @@
 
   "src/ui/annotations/notebooks.rs": "ce4cea3f0a86bb909f6706701a0a76aafd1a0c7ca573ea734637dc8375fc1698",
 
-  "src/ui/annotations/workflow.rs": "af57b130f2ec66c4ca28fc08cd4a478905f15957f131db1dd3d319842bb84088",
+  "src/ui/annotations/workflow.rs": "836dedbd5e9359b99955eb06c89e539a30c4be9cd45fa5573d0053ab6619d53c",
 
   "src/ui/area.rs": "0e9f2cecaa419f18554e75258d62c324a021d102f0df83262a2888873f695a72",
 
@@ -427,7 +427,7 @@
 
   "src/ui/hex/connection/stop.rs": "ee94fbf27c29fa984c584048e2a9423c43822a1954beb7a8d93d0a57c79172b4",
 
-  "src/ui/hex/connection/stop_tests.rs": "ad669e8c4bb60949789fd0d34b092a2e898cba1a1ce362bc4a82af9b51b6464b",
+  "src/ui/hex/connection/stop_tests.rs": "d9d173a1dbe0435b78733a32ae683e4052c987ea987cb342461ec6917e7dc935",
 
   "src/ui/hex/connection/stop_tests/api.rs": "56c03a0daed427bdce7b8b408556a1d1da66311ba3e351b5777eb7a70275afcd",
 
@@ -435,7 +435,7 @@
 
   "src/ui/hex/connection/stop_tests/start.rs": "db60da344df47abaf35a69f61368b5f02abe467937468a4716f51f2b4b618f3c",
 
-  "src/ui/hex/settings.rs": "cc0329db64e901ecabffe08d579fa4587b52e2eff9cf0e1ac3bd5873beff26ac",
+  "src/ui/hex/settings.rs": "7b426e6f518ae8e72a08ca1fc8f71848b61928b3c84fee0b72f0ca1e14d5b607",
 
   "src/ui/hex/setup.rs": "796724b155b0e9d4a08c72c8d4842b9460c69b348a8c1652279515939c6c2e08",
 
@@ -455,7 +455,7 @@
 
   "src/ui/memory/settled.rs": "de41d04607b3d7e97544ffffea73837ce69afa18f2fd8d2170e7561b1f859728",
 
-  "src/ui/mod.rs": "253bb99de8cbdcbf606153b968f23fc5d63ccf74b66333c1cf80fc6ddcc5608f",
+  "src/ui/mod.rs": "29fd83c917089df8101931ca8d70f1fe5d7ecf4569c3a361409ea568b8e9d288",
 
   "src/ui/models.rs": "eb6ea41c084af0bdb6ec17cdf7a2fad8e4f812d859351e73b05fac2ccbd703f9",
 
@@ -473,7 +473,7 @@
 
   "src/ui/theme.rs": "24cd11cce35bc26b730b949e1b424b57f48ec3e7cc6fd55f4c02595025279fb6",
 
-  "src/ui/updates.rs": "13cbc5fa9f8a3449e4cb79b0038364fc7d5ae20a1ec357c65bb369544037e7ad",
+  "src/ui/updates.rs": "24f2853082e39fa1b21694080286787eede83eadf5204507617755e8b1644f8b",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
