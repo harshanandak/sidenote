@@ -354,6 +354,7 @@ pub struct State {
     pub live_notes: TextEdit,
     live_writer: Option<live::NoteWriter>,
     live_notes_requests: Vec<std::sync::Weak<()>>,
+    pending_notes_submissions: HashMap<String, (std::sync::Arc<()>, usize)>,
     /// A finished meeting to open the next time the UI can scroll.
     live_ready: Option<String>,
     /// The home list's keyboard cursor is showing (arrow keys were used).
@@ -607,6 +608,7 @@ impl State {
             live_notes: TextEdit::new(""),
             live_writer: None,
             live_notes_requests: Vec::new(),
+            pending_notes_submissions: HashMap::new(),
             live_ready: None,
             keyboard: false,
             project_menu: None,

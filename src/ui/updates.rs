@@ -1280,12 +1280,27 @@ pub(super) mod install_tests {
         assert!(rt.state.live.is_none());
         assert_install(&mut rt, READY);
 
-        rt.state.live = Some(Live::scene(LivePhase::Making, None));
+        let root = sidenote::core::state_dir();
+        let id = "100-1";
+        let mut session = sidenote::core::meeting_parts::Meeting::begin(&root, id, 100).unwrap();
+        session.phase = sidenote::core::meeting_parts::Phase::Ended;
+        session.requested_parts = 1;
+        session.save(&root).unwrap();
+        let mut live = Live::scene(LivePhase::Making, None);
+        live.session = Some(session);
+        rt.state.live = Some(live);
         rt.state.live_notes = rune::TextEdit::new("Draft");
         assert_install(&mut rt, "Save your meeting notes before installing.");
         rt.state.live_notes = rune::TextEdit::default();
+        let request = std::sync::Arc::new(());
         rt.state
-            .hex_apply(hex::Msg::NotesRequested(Err(HexError::Unsupported)));
+            .pending_notes_submissions
+            .insert(id.into(), (request.clone(), 1));
+        rt.state.hex_apply(hex::Msg::NotesRequested {
+            id: id.into(),
+            request,
+            result: Err(HexError::Unsupported),
+        });
         assert_eq!(rt.state.live.as_ref().unwrap().phase, LivePhase::Paused);
         assert_install(&mut rt, READY);
     }
