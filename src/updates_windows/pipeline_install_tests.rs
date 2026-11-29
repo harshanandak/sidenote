@@ -134,19 +134,58 @@ fn after_update_fast_defers_configured_install_until_restarted() {
 }
 
 #[test]
+fn restarted_preflight_failure_exposes_deferred_pipeline_debt() {
+    let root = tempfile::tempdir().unwrap();
+    let updates = root.path();
+    assert!(fast_hook(updates).unwrap());
+    assert_eq!(read_status(updates).phase, Phase::Idle);
+
+    let error = reconcile_installed(
+        updates,
+        Run::new("after_update", Instant::now()),
+        ReconciliationBudget::InstallOrRecovery,
+        |mode, _| {
+            assert!(matches!(mode, ListenerTaskMode::Preflight));
+            assert_eq!(
+                install_state::pipeline_version(updates).as_deref(),
+                Some(VERSION)
+            );
+            Err(ListenerTaskError::OtherUser)
+        },
+        |_| panic!("rejected task reached the installer"),
+        |_| panic!("rejected task reached listener recovery"),
+        |_| serde_json::Value::Null,
+    )
+    .unwrap_err();
+    assert_eq!(error, ListenerTaskError::OtherUser.message());
+    assert!(install_state::pipeline_pending(updates));
+    assert!(install_state::listener_pending(updates));
+    assert!(install_state::completion_receipt_version(updates).is_none());
+    let status = read_status(updates);
+    assert_eq!(status.phase, Phase::Error);
+    assert!(status.error.is_some());
+}
+
+#[test]
 fn window_start_completes_deferred_pipeline_after_listener_recovery() {
     let root = tempfile::tempdir().unwrap();
     let updates = root.path();
     assert!(fast_hook(updates).unwrap());
     fs::remove_file(updates.join("update-listener.resume")).unwrap();
     assert!(read_status(updates).error.is_none());
+    let marker = updates.join("pipeline-install.pending");
+    let deferred = fs::read(&marker).unwrap();
     let installed = std::cell::Cell::new(false);
-    assert!(
-        !start_installed(
+    let prepared = std::cell::Cell::new(false);
+    let start = || {
+        start_installed(
             updates,
             Instant::now(),
             |_, _| panic!("the listener has recovered"),
-            |_| Ok(()),
+            |_| {
+                prepared.set(fs::read(&marker).is_ok_and(|bytes| bytes == VERSION.as_bytes()));
+                Ok(())
+            },
             |_| {
                 installed.set(true);
                 Ok(PipelineCompletion::Complete)
@@ -154,14 +193,48 @@ fn window_start_completes_deferred_pipeline_after_listener_recovery() {
             || false,
             |_| serde_json::Value::Null,
         )
-        .unwrap()
-    );
-    assert!(installed.get());
-    assert!(!install_state::pipeline_pending(updates));
-    assert_eq!(
-        install_state::completion_receipt_version(updates).as_deref(),
-        Some(VERSION)
-    );
+    };
+    let writable = fs::metadata(&marker).unwrap().permissions();
+    let mut readonly = writable.clone();
+    readonly.set_readonly(true);
+    fs::set_permissions(&marker, readonly).unwrap();
+    let refused = start();
+    fs::set_permissions(&marker, writable).unwrap();
+    assert_eq!(refused.unwrap_err(), PIPELINE_INSTALL_ERROR);
+    assert_eq!(fs::read(&marker).unwrap(), deferred);
+    assert_eq!(read_status(updates).phase, Phase::Error);
+    assert!(!prepared.get());
+    assert!(!installed.get());
+    assert!(install_state::completion_receipt_version(updates).is_none());
+    for interrupted in [false, true] {
+        if interrupted {
+            fs::remove_file(updates.join("install-hook.complete")).unwrap();
+            fs::write(&marker, b"").unwrap();
+            assert_eq!(read_status(updates).phase, Phase::Error);
+        }
+        prepared.set(false);
+        installed.set(false);
+        assert!(!start().unwrap());
+        assert!(prepared.get());
+        assert!(installed.get());
+        assert!(!install_state::pipeline_pending(updates));
+        assert_eq!(read_status(updates).phase, Phase::Idle);
+        assert_eq!(
+            install_state::completion_receipt_version(updates).as_deref(),
+            Some(VERSION)
+        );
+    }
+}
+
+struct ParkedInstaller(Option<PipelineInstaller>);
+
+impl Drop for ParkedInstaller {
+    fn drop(&mut self) {
+        if let Some(installer) = &mut self.0 {
+            let _ = installer.child.kill();
+            let _ = installer.child.wait();
+        }
+    }
 }
 
 #[test]
@@ -197,21 +270,24 @@ fn pipeline_timeout_keeps_selection_and_retry() {
         );
     };
     let prepare = Run::new("fixture_prepare", Instant::now());
-    let mut installer = spawn_pipeline_installer(&prepare, configure).unwrap();
+    let mut installer =
+        ParkedInstaller(Some(spawn_pipeline_installer(&prepare, configure).unwrap()));
     // Wait for the publish barrier or a child failure before forcing an expired deadline.
-    let handles = [event.as_raw_handle(), installer.child.as_raw_handle()];
+    let handles = [
+        event.as_raw_handle(),
+        installer.0.as_ref().unwrap().child.as_raw_handle(),
+    ];
     let outcome = unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, 120_000) };
-    if outcome != WAIT_OBJECT_0 {
-        let _ = installer.child.kill();
-        let _ = installer.child.wait();
-        panic!("pipeline fixture failed at the pointer publish barrier (wait result {outcome})");
-    }
+    assert_eq!(
+        outcome, WAIT_OBJECT_0,
+        "pipeline fixture missed the pointer publish barrier"
+    );
     let pointer = scripts.join(POINTER);
     let selected = fs::read(&pointer).unwrap_or_default();
     let recovered = std::cell::Cell::new(false);
     let result = restarted_hook(
         &updates,
-        |run| wait_for_pipeline_installer(run, installer, Some(run.started)),
+        |run| wait_for_pipeline_installer(run, installer.0.take().unwrap(), Some(run.started)),
         |_| {
             recovered.set(true);
             Ok(())

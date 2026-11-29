@@ -1366,26 +1366,33 @@ fn start_installed(
     if let Some(target) = auto_apply::observe_startup(directory, VERSION) {
         log_writer::event("handoff_unconfirmed", Some(&target), None, false);
     }
-    if guard.listener_pending() {
+    let listener_pending = guard.listener_pending();
+    if listener_pending {
         guard.pipeline.mode = "startup_recovery";
         guard.pipeline.deadline =
             Some(started + INSTALL_HOOK_WORK_LIMIT - INSTALL_HOOK_RECOVERY_RESERVE);
+    }
+    let report_pipeline_error = |error: String| {
+        let _ = guard.save(
+            &Status {
+                phase: Phase::Error,
+                error: Some(error),
+                ..read_status(directory)
+            },
+            &make_report,
+        );
+    };
+    guard
+        .activate_pipeline_retry()
+        .inspect_err(|error| report_pipeline_error(error.clone()))?;
+    if listener_pending {
         reconcile(&guard, started)?;
         return Ok(pending_update());
     }
     prepare(&guard)?;
     finish_window_start(
         complete_pipeline_install(&guard, || install(&guard.pipeline), &make_report),
-        |error| {
-            let _ = guard.save(
-                &Status {
-                    phase: Phase::Error,
-                    error: Some(error),
-                    ..read_status(directory)
-                },
-                make_report,
-            );
-        },
+        report_pipeline_error,
         || Ok(pending_update()),
     )
 }
@@ -1753,13 +1760,22 @@ fn reconcile_installed(
     let pipeline_deadline = deadline - INSTALL_HOOK_RECOVERY_RESERVE;
     let preflight =
         || task(ListenerTaskMode::Preflight, pipeline_deadline).map_err(ListenerTaskError::message);
-    preflight()?;
+    let fast = matches!(budget, ReconciliationBudget::FastUpdate);
+    // Fresh installs can reject a foreign task before touching install state.
+    if fast || !install_state::pipeline_deferred(directory) {
+        preflight()?;
+    }
     let mut guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
     run.deadline = Some(pipeline_deadline);
     guard.pipeline = run;
     reconcile_and_save(
         &guard,
-        preflight,
+        || {
+            if !fast {
+                guard.activate_pipeline_retry()?;
+            }
+            preflight()
+        },
         match budget {
             ReconciliationBudget::FastUpdate => None,
             ReconciliationBudget::InstallOrRecovery => Some(|| pipeline(&guard.pipeline)),

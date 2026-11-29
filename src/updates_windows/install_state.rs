@@ -1,7 +1,11 @@
 use super::install_record::{Diagnostic, ListenerWork, PipelineWork, Record, read};
 use super::pipeline_diagnostic::{Detail, PENDING};
 use super::{INSTALL_LISTENER_ERROR, InstallGuard, PIPELINE_INSTALL_ERROR, VERSION};
-use std::{fs, io, path::Path};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+};
 
 const RECEIPT: &str = "install-hook.complete";
 const PIPELINE: &str = "pipeline-install.pending";
@@ -116,6 +120,31 @@ impl InstallGuard<'_> {
         fs::remove_file(self.directory.join(RESUME))
     }
 
+    fn write_pipeline_pending(&self, marker: &str) -> Result<(), String> {
+        let write = || -> io::Result<()> {
+            let mut temp = tempfile::NamedTempFile::new_in(self.directory)?;
+            temp.write_all(marker.as_bytes())?;
+            temp.as_file().sync_all()?;
+            crate::platform::replace_file(&temp.into_temp_path(), &self.directory.join(PIPELINE))
+        };
+        write().map_err(|error| self.pipeline.io_error("pending_write", &error))
+    }
+
+    pub(super) fn activate_pipeline_retry(&self) -> Result<(), String> {
+        let Ok(marker) = fs::read(self.directory.join(PIPELINE)) else {
+            return Ok(());
+        };
+        let version = marker.strip_suffix(b"\ndeferred").unwrap_or(&marker);
+        let version = std::str::from_utf8(version)
+            .ok()
+            .and_then(|version| semver::Version::parse(version).ok());
+        // A malformed legacy marker still records debt. Preserve recognizable foreign versions.
+        if marker == DEFERRED_PIPELINE.as_bytes() || version.is_none() {
+            self.write_pipeline_pending(VERSION)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn begin_reconciliation(&self, defer_pipeline: bool) -> Result<bool, String> {
         let receipt = self.directory.join(RECEIPT);
         let current = completion_receipt_version(self.directory).as_deref() == Some(VERSION)
@@ -128,8 +157,7 @@ impl InstallGuard<'_> {
         } else {
             VERSION
         };
-        fs::write(self.directory.join(PIPELINE), pending)
-            .map_err(|error| self.pipeline.io_error("pending_write", &error))?;
+        self.write_pipeline_pending(pending)?;
         self.mark_listener_pending()
             .map_err(|_| INSTALL_LISTENER_ERROR)?;
         Ok(current)
@@ -167,11 +195,7 @@ pub(super) fn install_pending_pipeline(
     }
     let version =
         fs::read(&marker).map_err(|error| guard.pipeline.io_error("pending_read", &error))?;
-    if version == DEFERRED_PIPELINE.as_bytes() {
-        // A pipeline-only startup can pick up debt after listener recovery.
-        fs::write(&marker, VERSION)
-            .map_err(|error| guard.pipeline.io_error("pending_write", &error))?;
-    } else if version != VERSION.as_bytes() {
+    if version != VERSION.as_bytes() {
         return Err(guard.pipeline.fail(
             Detail("pending_read", "version_mismatch", PENDING, None),
             None,
