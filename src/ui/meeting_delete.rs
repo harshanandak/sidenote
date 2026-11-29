@@ -145,7 +145,7 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
                 "Sidenote could not verify this meeting's files. Nothing was deleted."
             }
             io::ErrorKind::PermissionDenied => {
-                "Windows denied access to the meeting's files. Check folder permissions and try again."
+                "Sidenote could not access the meeting's files. Check folder permissions and try again."
             }
             io::ErrorKind::CrossesDevices => {
                 "The meeting's local files are on different drives and cannot be recycled safely."
@@ -796,29 +796,19 @@ mod tests {
     #[test]
     fn delete_reasons_cover_every_refusal_and_failure_class() {
         use Eligibility::*;
-        use io::ErrorKind::*;
+        use io::ErrorKind::{PermissionDenied as Denied, *};
         let stage = DeleteStage::HexFingerprint;
-        let failure = |kind: io::ErrorKind| stage.error(kind.into()).into();
-        let refusals =
-            [Ready, Recording, Paused, Processing, UnsavedNotes, Peer].map(DeleteError::Refused);
-        let kinds = [
-            NotFound,
-            InvalidData,
-            PermissionDenied,
-            CrossesDevices,
-            Other,
-        ];
-        let partial = DeleteError::Partial {
+        let mut errors = Vec::from(
+            [Ready, Recording, Paused, Processing, UnsavedNotes, Peer].map(DeleteError::Refused),
+        );
+        errors.push(stage.error(io::Error::from_raw_os_error(32)).into());
+        let kinds = [NotFound, InvalidData, Denied, CrossesDevices, Other];
+        errors.extend(kinds.map(|kind| DeleteError::Failed(stage.error(kind.into()))));
+        errors.push(DeleteError::Partial {
             transaction: "synthetic".into(),
             failure: stage.error(Other.into()),
-        };
-        let actual: Vec<_> = refusals
-            .into_iter()
-            .chain([stage.error(io::Error::from_raw_os_error(32)).into()])
-            .chain(kinds.map(failure))
-            .chain([partial])
-            .map(reason)
-            .collect();
+        });
+        let actual: Vec<_> = errors.into_iter().map(reason).collect();
         let expected = [
             "Ready meeting refused. Internal error.",
             "Check that Hex is connected and this meeting has stopped recording, then try again.",
@@ -829,7 +819,7 @@ mod tests {
             "A meeting file is in use. Wait for it to close, then try again.",
             "A required meeting file is missing. Refresh Meetings and try again.",
             "Sidenote could not verify this meeting's files. Nothing was deleted.",
-            "Windows denied access to the meeting's files. Check folder permissions and try again.",
+            "Sidenote could not access the meeting's files. Check folder permissions and try again.",
             "The meeting's local files are on different drives and cannot be recycled safely.",
             "Sidenote could not read the meeting's recording files. (code: hex_fingerprint/Other)",
             "Sidenote could not finish deleting this meeting. Reopen Sidenote to recover it.",
@@ -844,25 +834,21 @@ mod tests {
         }
         let (id, mut rt) = fixture();
         confirm_from(&mut rt, &id, "row");
-        let meetings = core::meetings_dir();
-        fs::rename(meetings.join(&id), meetings.join("aside")).unwrap();
+        fs::remove_file(core::meetings_dir().join(&id).join("manifest.json")).unwrap();
         let hex = hex_status("idle", &id);
         tap(&mut rt, "delete-confirm");
         wait_recycle(&mut rt);
         hex.join().unwrap();
 
         let log = fs::read_to_string(core::log_path()).unwrap();
-        let marker = "meeting_delete failed ";
-        let mut lines = log.lines().filter(|line| line.contains(marker));
-        let line = lines.next().unwrap();
-        assert!(lines.next().is_none());
-        assert!(!line.contains(TITLE));
-        let (_, diagnostic) = line.split_once(marker).unwrap();
-        assert!(matches!(
-            diagnostic,
-            "stage=physical_manifest kind=NotFound os=2 partial=false"
-                | "stage=physical_manifest kind=NotFound os=3 partial=false"
-        ));
+        let diagnostic =
+            "meeting_delete failed stage=physical_manifest kind=NotFound os=2 partial=false";
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("meeting_delete failed "))
+            .collect();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].ends_with(diagnostic) && !lines[0].contains(TITLE));
     }
 
     fn hex_hash(id: &str) -> blake3::Hash {

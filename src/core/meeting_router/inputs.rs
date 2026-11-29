@@ -125,6 +125,10 @@ impl Directory {
         })
     }
     fn file(&mut self, relative: &str) -> io::Result<Option<fs::File>> {
+        self.open_file(relative, false)
+    }
+
+    fn open_file(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
         let parts: Vec<_> = Path::new(relative).components().collect();
         if parts.is_empty() || parts.iter().any(|p| !matches!(p, Component::Normal(_))) {
             return Err(invalid());
@@ -159,7 +163,7 @@ impl Directory {
                 .open(self.path.join(relative))
         })();
         match result {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) if !required && e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
             Ok(f) => {
                 let m = f.metadata()?;
@@ -285,9 +289,7 @@ impl Snapshot {
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or_else(invalid)?;
-        directory
-            .file(name)?
-            .ok_or_else(|| io::ErrorKind::NotFound.into())
+        directory.open_file(name, true)?.ok_or_else(invalid)
     }
     pub(crate) fn read_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
         let mut read = crate::core::idle_pass::Span::begin("file_reads");

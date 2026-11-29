@@ -155,7 +155,7 @@
 
   "src/core/meeting_router/hex_http/status_tests.rs": "9fcb4e0a39be368187b5ba6e17d3b99809f1ddb3b11f87ecff76425a3fc0d2c6",
 
-  "src/core/meeting_router/inputs.rs": "408230fb4accf7e5e6e5e58809238c64daf6051a3862d85cc3805066a18191df",
+  "src/core/meeting_router/inputs.rs": "55786ba90896a6d2007a765f2572df4ab87d48ce0e63546573c33065b44251f8",
 
   "src/core/meeting_router/jobs.rs": "edc32ba69fa3aa5aff16ebad7581d1f1245bdd2159d6605e74e1304fa7764285",
 
@@ -449,7 +449,7 @@
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
-  "src/ui/meeting_delete.rs": "a8fe057c504b7427adf70ed2b9315c1ad50c8488b225c3a66882e6b7dc10a2bb",
+  "src/ui/meeting_delete.rs": "2d220cf2254cf335b325523f5abe6b2bc1ee6dc8b623a6b850217d7e59fb612f",
 
   "src/ui/memory.rs": "2ae33cbeddc81ac658bae6d6075f12126e78ab23f7643cc9055bd3aefe973398",
 
