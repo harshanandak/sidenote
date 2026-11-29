@@ -59,7 +59,6 @@ pub struct NavCache {
     /// "Show all" under Projects. Kept across rebuilds for the session, never saved.
     pub show_all: bool,
     pub profile_menu: bool,
-    pub new_menu: bool,
 }
 
 impl State {
@@ -89,7 +88,6 @@ impl State {
         let mut cache = NavCache {
             show_all: self.nav.show_all,
             profile_menu: self.nav.profile_menu,
-            new_menu: self.nav.new_menu,
             ..NavCache::default()
         };
         for m in &self.meetings {
@@ -552,9 +550,7 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         .px(PAD);
     if wide {
         let controls = !s.narrow.get();
-        pane = pane
-            .child(workspace_row(p, controls).w(WIDE).mx(-PAD))
-            .child(new_menu(s, p, page, layer));
+        pane = pane.child(workspace_row(p, controls).w(WIDE).mx(-PAD));
     } else {
         pane = pane.pt(10.0);
     }
@@ -614,43 +610,6 @@ pub(super) fn collapse(p: Palette) -> El {
     .on_press_tx(press_toggle)
 }
 
-fn new_menu(s: &State, p: Palette, page: Palette, layer: &mut Vec<El>) -> El {
-    let chip = row()
-        .w_full()
-        .h(32.0)
-        .px(10.0)
-        .gap(8.0)
-        .items_center()
-        .radius(9.0)
-        .fill(p.chip)
-        .child(icons::draw(&icons::PLUS, 16.0, p.ink))
-        .child(roles::NAV.bold().line("New", p.ink).grow(1.0))
-        .child(icons::draw(&icons::CHEVRON_DOWN, 13.0, p.soft).a11y_hidden());
-    let trigger = menu_trigger(
-        pressable(chip).key("nav-new-menu").label("New"),
-        s.nav.new_menu,
-        p,
-        |s| s.nav.new_menu = !s.nav.new_menu,
-    );
-    if s.nav.new_menu {
-        let mut recovery = Vec::new();
-        let menu = col().child(record_meeting_row(s, page, &mut recovery));
-        let anchor = (
-            "nav-new-menu",
-            "nav-new-menu",
-            rune::Side::Bottom,
-            rune::Align::Start,
-            220.0,
-        );
-        menu_surface(&super::theme::kit(&page), page, layer, menu, anchor, |s| {
-            s.nav.new_menu = false;
-            s.updates.listener_open.set(None);
-        });
-        layer.extend(recovery);
-    }
-    col().w_full().pt(2.0).pb(8.0).child(trigger)
-}
-
 /// The sidebar scene with every project shown.
 pub fn scene_all(s: &mut State) {
     s.nav.show_all = true;
@@ -706,24 +665,6 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
     (pill, None)
 }
 
-pub(super) fn record_meeting_row(s: &State, p: Palette, layer: &mut Vec<El>) -> El {
-    const NAME: &str = "Record a meeting";
-    let (row, error) = start_meeting_control(s, (NAME, "new-meeting"), |detail| {
-        menu_row(NAME, p, detail, Some(&icons::MIC), None).help("Start recording a meeting")
-    });
-    if error.is_none() {
-        return row;
-    }
-    super::updates::listener_popover(
-        s,
-        row.child(dot(6.0, p.warn).key("listener-error-dot")),
-        error,
-        p,
-        layer,
-        "listener-error-popover",
-    )
-}
-
 pub(super) const TITLEBAR_NEW_MEETING: &str = "titlebar-new-meeting";
 pub(super) const TITLEBAR_LISTENER_POPOVER: &str = "titlebar-listener-error-popover";
 const NEW_MEETING_WIDE: f32 = 112.0;
@@ -731,12 +672,18 @@ const NEW_MEETING_WIDE: f32 = 112.0;
 pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     use super::widgets::{ButtonRole, icon_button};
     const NAME: &str = "New meeting";
-    let (button, block) = start_meeting_control(s, (NAME, TITLEBAR_NEW_MEETING), |_| {
-        let button = icon_button(&icons::PLUS, NAME, "", ButtonRole::Ghost, p)
-            .h(28.0)
-            .fill(p.chip)
-            .radius(7.0)
-            .no_window_drag();
+    let button = {
+        let button = icon_button(
+            &icons::PLUS,
+            NAME,
+            TITLEBAR_NEW_MEETING,
+            ButtonRole::Ghost,
+            p,
+        )
+        .h(28.0)
+        .fill(p.chip)
+        .radius(7.0)
+        .no_window_drag();
         if narrow {
             button.w(28.0).px(6.0)
         } else {
@@ -745,7 +692,8 @@ pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &
                 .gap(6.0)
                 .child(roles::CONTROL.bold().line(NAME, p.ink))
         }
-    });
+    };
+    let (button, block) = start_meeting_control(s, NAME, button);
     let button = button.children(
         block
             .filter(|(_, retry)| *retry)
@@ -756,11 +704,10 @@ pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &
 
 fn start_meeting_control<'a>(
     s: &'a State,
-    (name, key): (&str, &str),
-    render: impl FnOnce(Option<&str>) -> El,
+    name: &str,
+    control: El,
 ) -> (El, Option<(&'a str, bool)>) {
     use super::live::Phase;
-    let titlebar = key == TITLEBAR_NEW_MEETING;
     let phase = s
         .live
         .as_ref()
@@ -773,16 +720,11 @@ fn start_meeting_control<'a>(
     let blocked = if cfg!(windows) && phase == Some(Phase::Paused) && !s.hex_stop_pending() {
         Some("Finish the paused meeting first")
     } else if let Some(error) = super::updates::listener_problem(s) {
-        let trigger = render(None).key(key);
-        let trigger = if titlebar {
-            trigger
-                .label(format!("{name} ({error})"))
-                .help(error)
-                .disabled(true)
-                .focusable(true)
-        } else {
-            trigger.label(format!("{name}. Recording is unavailable"))
-        };
+        let trigger = control
+            .label(format!("{name} ({error})"))
+            .help(error)
+            .disabled(true)
+            .focusable(true);
         return (trigger, Some((error, true)));
     } else {
         hex::start_blocked(s).or(match phase {
@@ -790,14 +732,8 @@ fn start_meeting_control<'a>(
             _ => None,
         })
     };
-    let detail = match blocked {
-        Some(hex::WAIT_FOR_STOP) => Some("Finishing recording\u{2026}"),
-        _ => blocked.filter(|_| !cfg!(target_os = "linux")),
-    };
-    let control = render(detail).key(key);
     let control = match blocked {
         None => control.on_press(|s: &mut State| {
-            s.nav.new_menu = false;
             s.updates.listener_open.set(None);
             s.new_meeting()
         }),
@@ -810,12 +746,9 @@ fn start_meeting_control<'a>(
                 0.5
             })
             .disabled(true)
-            .focusable(titlebar),
+            .focusable(true),
     };
-    (
-        control,
-        blocked.filter(|_| titlebar).map(|reason| (reason, false)),
-    )
+    (control, blocked.map(|reason| (reason, false)))
 }
 
 pub(super) fn recording_words(s: &State, narrow: bool) -> String {
@@ -1256,92 +1189,41 @@ mod tests {
         rt
     }
 
-    fn open_new_menu(width: f32, preparing: bool) -> rune::Runtime<State> {
-        let mut rt = new_meeting_runtime(width, preparing);
-        rt.state.drawer_open.set(true);
-        rt.state.nav.new_menu = true;
-        rt.settle_all();
-        rt.frame(0.0);
-        assert!(rt.find("new-meeting-status").is_none());
-        rt
-    }
-
-    #[test]
-    fn blocked_record_meeting_row_shows_reason_in_sidebar_menu() {
-        let reason = if cfg!(target_os = "linux") {
-            "Recording is not available on Linux yet."
-        } else {
-            "Checking the meeting listener"
-        };
-        let label = format!("Record a meeting ({reason})");
-        for width in [390.0, 1334.0] {
-            let elements = open_new_menu(width, true).elements();
-            let find = |key| {
-                elements
-                    .iter()
-                    .find(|e| e.key.as_deref() == Some(key))
-                    .unwrap_or_else(|| panic!("missing {key} at width {width}"))
-            };
-            // No bar spans the window: the sidebar's top row (or the drawer's header above it)
-            // is 48 px, and the menu opens below it.
-            assert!(elements.iter().all(|e| e.key.as_deref() != Some("top-bar")));
-            let header = find("page-header");
-            let button = find("new-meeting");
-            assert!(!button.path.starts_with(&header.path));
-            assert!(button.rect[1] >= crate::ui::TITLEBAR_H);
-            if width < 600.0 {
-                // A drawer opens below the live header, which keeps the toggle.
-                let top = |key| find(key).rect[1];
-                assert!(top("nav-scrim") >= crate::ui::TITLEBAR_H);
-                assert!(top("nav") >= crate::ui::TITLEBAR_H && top("sidebar-toggle") < 48.0);
-            }
-            assert_eq!(button.label.as_deref(), Some(label.as_str()));
-            assert!(!button.focusable);
-            let status = elements.iter().find(|e| e.text.as_deref() == Some(reason));
-            if cfg!(target_os = "linux") {
-                assert!(status.is_none());
-            } else {
-                let status = status.expect("visible start-blocked reason");
-                assert!(status.path.starts_with(&button.path));
-                assert!(status.rect[1] >= crate::ui::TITLEBAR_H);
-            }
-        }
-    }
-
-    #[cfg(windows)]
     #[test]
     fn listener_check_status_keeps_navigation_available() {
         let mut rt = new_meeting_runtime(1334.0, true);
         rt.state.sidebar_open.set(true);
         rt.set_full_keyboard_access(true);
         settle(&mut rt);
-        for key in ["nav-home", "nav-meetings", "nav-search", "nav-new-menu"] {
+        for key in ["nav-home", "nav-meetings", "nav-search"] {
             assert!(el(&rt, key).focusable, "{key}");
         }
         assert!(rt.find("home-greeting").is_some());
-        assert_eq!(
-            el(&rt, "listener-startup-status").text.as_deref(),
-            Some("Checking the meeting listener…")
-        );
+        if cfg!(windows) {
+            assert_eq!(
+                el(&rt, "listener-startup-status").text.as_deref(),
+                Some("Checking the meeting listener…")
+            );
+        }
         let palette = super::super::theme::palette(false);
         assert_eq!(
             hex::short_status(&rt.state, palette),
             (palette.warn, "Recording off".into())
         );
 
-        tap(&mut rt, "nav-new-menu");
-        let record = el(&rt, "new-meeting");
-        assert_eq!(
-            record.label.as_deref(),
-            Some("Record a meeting (Checking the meeting listener)")
-        );
-        assert!(!record.focusable);
-        tap(&mut rt, "new-meeting");
+        tap(&mut rt, TITLEBAR_NEW_MEETING);
+        let reason = if cfg!(windows) {
+            "Checking the meeting listener"
+        } else {
+            "Recording is not available on Linux yet."
+        };
+        start_notice(&rt, reason);
         assert!(!rt.state.hex_record_busy());
         assert!(!rt.state.on_live());
-        assert!(rt.find("listener-startup-status").is_some());
+        assert_eq!(rt.find("listener-startup-status").is_some(), cfg!(windows));
 
-        rt.update(|s, _| s.nav.new_menu = false);
+        rt.on_key = crate::ui::spec().on_key;
+        rt.key(rune::Key::Escape.into());
         settle(&mut rt);
         tap(&mut rt, "nav-search");
         assert!(rt.state.finder.is_some());
@@ -1357,103 +1239,6 @@ mod tests {
         assert!(rt.state.finder.is_some(), "startup kept the open finder");
         assert!(rt.find("home-greeting").is_some());
         assert!(rt.find("listener-startup-status").is_none());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn blocked_record_meeting_row_shows_reason_in_sidebar_menu_narrow_listener() {
-        let mut rt = open_new_menu(360.0, true);
-        let elements = rt.elements();
-        let button = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("new-meeting"))
-            .unwrap();
-        let checking = elements
-            .iter()
-            .find(|e| e.text.as_deref() == Some("Checking the meeting listener"))
-            .expect("short checking message");
-        let label = elements
-            .iter()
-            .find(|e| e.text.as_deref() == Some("Record a meeting"))
-            .unwrap();
-        assert!(checking.rect[1] >= label.rect[1] + label.rect[3]);
-        assert_eq!(checking.rect[3], roles::META.lh);
-        assert!(checking.path.starts_with(&button.path));
-        assert!(button.rect[0] >= 0.0 && button.rect[0] + button.rect[2] <= 360.0);
-        rt.update(|s, _| s.listener_probed(Some(Default::default()), None));
-        rt.settle_all();
-        rt.frame(0.0);
-        assert!(rt.elements().iter().any(|e| {
-            e.text.as_deref() == Some("Recording is unavailable. Restart Sidenote to retry.")
-                && e.rect[3] > roles::META.lh
-        }));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn blocked_record_meeting_row_shows_reason_in_sidebar_menu_narrow_hex() {
-        let mut rt = open_new_menu(360.0, false);
-        let elements = rt.elements();
-        let button = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("new-meeting"))
-            .unwrap();
-        let mut labels = elements
-            .iter()
-            .filter(|e| e.text.as_deref() == Some("Checking for Hex"));
-        let [x, y, w, h] = labels.next().expect("short checking message").rect;
-        let [bx, by, bw, bh] = button.rect;
-        assert!(
-            x >= bx - 0.5 && y >= by - 0.5 && x + w <= bx + bw + 0.5 && y + h <= by + bh + 0.5,
-            "progress shows inside the button"
-        );
-        assert!(
-            labels.next().is_none(),
-            "no separate status line below the button"
-        );
-        assert_eq!(
-            button.label.as_deref(),
-            Some("Record a meeting (Checking for Hex)")
-        );
-        assert_eq!(button.help.as_deref(), Some("Checking for Hex"));
-        assert!(!button.focusable, "the button is disabled while checking");
-        assert!(button.rect[0] >= 0.0 && button.rect[0] + button.rect[2] <= 360.0);
-        rt.update(|s, _| hex::stop::scene(s, false));
-        rt.frame(0.0);
-        assert!(rt.elements().iter().any(|e| {
-            e.text.as_deref() == Some("Finishing recording\u{2026}")
-                && e.path.starts_with(&button.path)
-        }));
-    }
-
-    #[test]
-    fn new_menu_trigger_opens_the_record_row() {
-        let mut rt = new_meeting_runtime(1334.0, false);
-        rt.update(|s, _| s.config.features.annotations = true);
-        tap(&mut rt, "nav-new-menu");
-        assert!(rt.find("new-meeting").is_some());
-        assert!(rt.find("nav-new-annotation").is_none());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn new_menu_listener_retry_receives_pointer_and_escape_dismisses_it() {
-        let mut rt = new_meeting_runtime(1334.0, false);
-        rt.update(|s, _| s.listener_finished(Err("Synthetic listener error".into())));
-        tap(&mut rt, "nav-new-menu");
-        tap(&mut rt, "new-meeting");
-        let (x, y) = rt.find("listener-retry").expect("Try again");
-        rt.pointer_move(x, y);
-        assert_eq!(rt.cursor(), rune::Cursor::Pointer);
-        rt.key(rune::KeyEvent {
-            key: rune::Key::Escape,
-            mods: rune::Mods::default(),
-        });
-        rt.frame(0.2);
-        assert!(rt.find("new-meeting").is_none());
-        tap(&mut rt, "nav-new-menu");
-        assert!(rt.find("new-meeting").is_some());
-        assert!(rt.find("listener-error-popover-content").is_none());
     }
 
     fn start_notice(rt: &rune::Runtime<State>, reason: &str) -> rune::ElementInfo {
@@ -1688,12 +1473,7 @@ mod tests {
                     e.text.as_deref() == Some("New meeting") && e.path.starts_with(&button.path)
                 }));
                 assert_eq!(count(&rt, TITLEBAR_NEW_MEETING), 1);
-                if open {
-                    tap(&mut rt, "nav-new-menu");
-                    assert_eq!(count(&rt, "new-meeting"), 1);
-                    assert_eq!(count(&rt, TITLEBAR_NEW_MEETING), 1);
-                    tap(&mut rt, "nav-new-menu");
-                }
+                assert_eq!(count(&rt, "nav-new-menu"), 0);
                 tap(&mut rt, toggle);
             }
         }

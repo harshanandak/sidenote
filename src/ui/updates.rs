@@ -59,20 +59,12 @@ impl Updates {
     fn feed_status(&mut self, status: Status) {
         self.status = status;
     }
-    fn dismiss_sidebar_listener_notice(&self) {
-        if self.listener_open.get() == Some("listener-error-popover") {
-            self.listener_open.set(None);
-        }
-    }
     fn listener_probed(&mut self, status: Option<updates::ListenerStatus>) {
         self.listener_probe_busy = false;
         if !self.listener_busy
             && !self.applying
             && let Some(status) = status
         {
-            if status.error.is_none() {
-                self.dismiss_sidebar_listener_notice();
-            }
             self.listener = status;
         }
     }
@@ -249,9 +241,6 @@ impl State {
     }
     pub fn listener_finished(&mut self, result: Result<(), String>) {
         self.updates.listener_busy = false;
-        if result.is_ok() {
-            self.updates.dismiss_sidebar_listener_notice();
-        }
         self.updates.listener = updates::ListenerStatus {
             ready: result.is_ok(),
             preparing: false,

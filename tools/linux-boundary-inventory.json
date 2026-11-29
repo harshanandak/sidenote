@@ -435,7 +435,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "db60da344df47abaf35a69f61368b5f02abe467937468a4716f51f2b4b618f3c",
+  "src/ui/hex/connection/stop_tests/start.rs": "b8e387c8819cc0326995136eaba72d9c372b2e5ecfb28e552244c13fe5ae8d0d",
 
   "src/ui/hex/settings.rs": "dcb39df00fa4fb8219c9e9f397f76b15ab5b211d6d1926d24e671299dab41ea9",
 
@@ -465,7 +465,7 @@
 
   "src/ui/project_merge.rs": "90932e67967138d3a7ab461d059a8c6fd0009ce728af4fb92cc381f170fafcd6",
 
-  "src/ui/recording_state_tests.rs": "ce638a1e30bc43f66c9bf36eed4a0c7191c194d64e6c0f9a5805568036286335",
+  "src/ui/recording_state_tests.rs": "7a607270502ced570aaa469c80f21f6534de9503568b873da087c075ef5cb0fe",
 
   "src/ui/refresh.rs": "6155fe2948d3fbbcaf4447b0419afe182fe544adbc87d7a29ae57f73e8f6bd21",
 
@@ -475,7 +475,7 @@
 
   "src/ui/theme.rs": "b1a5907573d892e311d82d609839bcf298e9f7e5b107daf571118ffffcd1f6b4",
 
-  "src/ui/updates.rs": "a278593917042252c19baed72edeb41ddcd151a8ac99aa757919509ddce62634",
+  "src/ui/updates.rs": "74853449517e60f536f3b62ed8af139d591ef2884fd9e002efea82126fdb1eac",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
