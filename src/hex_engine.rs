@@ -1,6 +1,6 @@
 //! Hex stays a separate, unmodified process. No method starts or restarts it.
 use crate::platform::CommandExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -31,13 +31,106 @@ pub fn supports_protocol(version: &Value) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HexError {
     HexNotRunning,
-    Unsupported,
+    Unsupported(CompatibilityDetail),
     Timeout,
     Failed {
         code: Option<String>,
         stderr_summary: &'static str,
     },
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompatibilityReason {
+    ResponseVersion,
+    #[serde(rename = "http_404")]
+    Http404,
+    ServerUnsupported,
+    ServerUnknownCommand,
+    ServerVersionMismatch,
+    MeetingsSetupUnavailable,
+    CommandUnavailable,
+    CliVersionInvalid,
+    CliMissing,
+    FeatureInventory,
+    RecordStartCapability,
+    RecordStopCapability,
+    StopResponseVersion,
+    MeetingsCapabilityFalse,
+    AudioRetentionUnavailable,
+    NotesRequestUnavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CompatibilityDetail {
+    pub reason: CompatibilityReason,
+    expected_protocol: u64,
+    reported_protocol: Option<u64>,
+    app_version: Option<String>,
+}
+
+impl CompatibilityDetail {
+    pub(crate) fn new(
+        reason: CompatibilityReason,
+        protocol: Option<u64>,
+        version: Option<&str>,
+    ) -> Self {
+        Self {
+            reason,
+            expected_protocol: PROTOCOL,
+            reported_protocol: protocol,
+            app_version: version
+                .filter(|_| matches!(protocol, Some(4 | PROTOCOL)))
+                .filter(|v| v.len() <= 80 && semver::Version::parse(v).is_ok())
+                .map(str::to_owned),
+        }
+    }
+
+    fn from_reply(reason: CompatibilityReason, reply: &Value) -> HexError {
+        let version = safe_label(&reply["app_version"]).filter(|_| reply["status"] == "status");
+        HexError::Unsupported(Self::new(reason, reply["version"].as_u64(), version))
+    }
+
+    pub fn action_message(&self) -> &'static str {
+        use CompatibilityReason::*;
+        match self.reason {
+            ResponseVersion | ServerVersionMismatch | StopResponseVersion => {
+                "Hex uses an incompatible control protocol."
+            }
+            Http404 => "Hex does not expose its control API.",
+            CliVersionInvalid => "Hex did not report a valid build version.",
+            CliMissing | FeatureInventory => "Sidenote could not verify Hex commands.",
+            MeetingsSetupUnavailable | MeetingsCapabilityFalse => "Meetings is unavailable in Hex.",
+            AudioRetentionUnavailable => "Audio retention cannot be changed in Hex.",
+            NotesRequestUnavailable => "Sidenote could not request meeting notes.",
+            _ => "This Hex build does not support that.",
+        }
+    }
+
+    pub fn message(&self) -> String {
+        use CompatibilityReason::*;
+        if matches!(
+            self.reason,
+            ResponseVersion | ServerVersionMismatch | StopResponseVersion
+        ) {
+            let build = self.app_version.as_deref().unwrap_or("unknown");
+            let reported = self
+                .reported_protocol
+                .map_or_else(|| "unknown".into(), |n| n.to_string());
+            return format!(
+                "Hex control protocols do not match. Detected Hex build {build}, reported protocol {reported}. Sidenote supports protocol {}.",
+                self.expected_protocol
+            );
+        }
+        self.action_message().into()
+    }
+}
+
+impl HexError {
+    pub fn unsupported(reason: CompatibilityReason) -> Self {
+        Self::Unsupported(CompatibilityDetail::new(reason, None, None))
+    }
+}
+
 impl fmt::Display for HexError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{self:?}")
@@ -176,7 +269,10 @@ fn read_bytes(
 fn control(request: Value, timeout: Duration) -> Result<Value> {
     let response = control_response(request, timeout)?;
     if !supports_protocol(&response["version"]) {
-        return Err(HexError::Unsupported);
+        return Err(CompatibilityDetail::from_reply(
+            CompatibilityReason::ResponseVersion,
+            &response,
+        ));
     }
     Ok(response)
 }
@@ -220,7 +316,7 @@ fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> 
         .ok_or_else(|| failed("invalid HTTP status"))?;
     match status {
         200 => (),
-        404 => return Err(HexError::Unsupported),
+        404 => return Err(HexError::unsupported(CompatibilityReason::Http404)),
         504 => return Err(HexError::Timeout),
         _ => return Err(failed("control HTTP error; body suppressed")),
     }
@@ -292,7 +388,17 @@ fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> 
         let code = response["code"].as_str().unwrap_or("");
         return Err(match code {
             "not-running" => HexError::HexNotRunning,
-            "unsupported" | "unknown-command" | "version-mismatch" => HexError::Unsupported,
+            "unsupported" => {
+                CompatibilityDetail::from_reply(CompatibilityReason::ServerUnsupported, &response)
+            }
+            "unknown-command" => CompatibilityDetail::from_reply(
+                CompatibilityReason::ServerUnknownCommand,
+                &response,
+            ),
+            "version-mismatch" => CompatibilityDetail::from_reply(
+                CompatibilityReason::ServerVersionMismatch,
+                &response,
+            ),
             "control-timeout" => HexError::Timeout,
             _ => HexError::Failed {
                 code: match code {
@@ -477,14 +583,10 @@ impl HexEngine {
         if v["status"] != "status" {
             return Err(failed("unexpected status reply"));
         }
-        let version = v["app_version"]
-            .as_str()
-            .filter(|s| {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
-            })
-            .ok_or_else(|| failed("invalid app version"))?
+        let version = safe_label(&v["app_version"])
+            .ok_or_else(|| {
+                CompatibilityDetail::from_reply(CompatibilityReason::CliVersionInvalid, &v)
+            })?
             .to_owned();
         {
             let mut cache = self
@@ -610,7 +712,11 @@ impl HexEngine {
                 &self.settings_get("meetings.enabled")?,
             )
         {
-            return Err(HexError::Unsupported);
+            return Err(HexError::Unsupported(CompatibilityDetail::new(
+                CompatibilityReason::MeetingsSetupUnavailable,
+                Some(state.protocol),
+                Some(&state.version),
+            )));
         }
         self.settings_set("meetings.enabled", "true")?;
         let sent = Instant::now();
@@ -637,7 +743,8 @@ impl HexEngine {
             .map_err(|_| failed("engine cache unavailable"))?
             .cli
             .clone()
-            .ok_or(HexError::Unsupported)?;
+            .filter(|path| path.is_file())
+            .ok_or_else(|| HexError::unsupported(CompatibilityReason::CliMissing))?;
         hidden_help(
             &cli,
             &["meetings", "stop", "--json"],
@@ -646,7 +753,7 @@ impl HexEngine {
         Ok(())
     }
     pub fn capabilities(&self) -> Result<Capabilities> {
-        self.status()?;
+        let status = self.status()?;
         let (version, cli, reported, cached) = {
             let cache = self
                 .cache
@@ -662,7 +769,13 @@ impl HexEngine {
         if let Some(caps) = cached {
             return Ok(caps);
         }
-        let cli = cli.ok_or(HexError::Unsupported)?;
+        let cli = cli.filter(|path| path.is_file()).ok_or_else(|| {
+            HexError::Unsupported(CompatibilityDetail::new(
+                CompatibilityReason::CliMissing,
+                Some(status.protocol),
+                Some(&status.version),
+            ))
+        })?;
         let deadline = Instant::now() + CALL_TIMEOUT;
         let mut helps = BTreeMap::new();
         for group in [
@@ -746,8 +859,14 @@ impl HexEngine {
         if feature == Feature::WindowShow && !crate::service::ui_allowed() {
             return Err(failed(crate::platform::UNAVAILABLE));
         }
-        if self.capabilities()?.get(&feature) != Some(&Support::Supported) {
-            return Err(HexError::Unsupported);
+        match self.capabilities()?.get(&feature) {
+            Some(Support::Supported) => {}
+            Some(Support::Unsupported) => {
+                return Err(HexError::unsupported(
+                    CompatibilityReason::CommandUnavailable,
+                ));
+            }
+            _ => return Err(HexError::unsupported(CompatibilityReason::FeatureInventory)),
         }
         let v = control(request, CALL_TIMEOUT)?;
         if v["status"] != expected {
@@ -764,7 +883,9 @@ impl HexEngine {
             v["title"] = json!(title);
         }
         if cached.get(&Feature::RecordStart) != Some(&Support::Supported) {
-            return Err(HexError::Unsupported);
+            return Err(HexError::unsupported(
+                CompatibilityReason::RecordStartCapability,
+            ));
         }
         let reply = control(v, CALL_TIMEOUT)?;
         if reply["status"] != "done" {
@@ -789,7 +910,9 @@ impl HexEngine {
             stderr_summary: "Stop refused; values suppressed",
         };
         if cached.get(&Feature::RecordStop) != Some(&Support::Supported) {
-            return Err(HexError::Unsupported);
+            return Err(HexError::unsupported(
+                CompatibilityReason::RecordStopCapability,
+            ));
         }
         let deadline = Instant::now() + CALL_TIMEOUT;
         // Pin both calls to one server lease; never rediscover a replacement between them.
@@ -797,12 +920,21 @@ impl HexEngine {
         let request = |command| {
             let reply = control_response_at(json!({"command":command}), &endpoint, deadline)?;
             if !supports_protocol(&reply["version"]) {
-                return Err(HexError::Unsupported);
+                return Err(CompatibilityDetail::from_reply(
+                    CompatibilityReason::StopResponseVersion,
+                    &reply,
+                ));
             }
             Ok(reply)
         };
         let sent = Instant::now();
-        let current = request("status").map_err(|_| refused("stop-unconfirmed"))?;
+        let status_failure = |error| {
+            if let HexError::Unsupported(detail) = error {
+                crate::listener::log(&format!("hex stop preflight {}", json!(detail)));
+            }
+            refused("stop-unconfirmed")
+        };
+        let current = request("status").map_err(status_failure)?;
         let meeting = &current["meeting"];
         let refusal = match meeting["state"].as_str() {
             Some("idle" | "stopped" | "complete" | "finished") => Some("not-recording"),
@@ -813,18 +945,27 @@ impl HexEngine {
             _ => return Err(refused("stop-unconfirmed")),
         };
         let unsupported = current["capabilities"]["meetings"] == false;
-        let status = self
-            .parse_status(current)
-            .map_err(|_| refused("stop-unconfirmed"))?;
+        let compatibility = unsupported.then(|| {
+            CompatibilityDetail::from_reply(CompatibilityReason::MeetingsCapabilityFalse, &current)
+        });
+        let status = self.parse_status(current).map_err(status_failure)?;
         *observed = Some((sent, Ok(status)));
         if let Some(code) = refusal {
             return Err(refused(code));
         }
-        if unsupported {
-            return Err(HexError::Unsupported);
+        if let Some(error) = compatibility {
+            return Err(error);
         }
         // Hex has no atomic ID-scoped stop. This is the caller-requested status-check fallback.
-        let reply = request("meeting-stop")?;
+        let reply = request("meeting-stop").map_err(|mut error| {
+            if let (HexError::Unsupported(detail), Some((_, Ok(state)))) = (&mut error, &*observed)
+            {
+                // The successful status above already verified the protocol and sanitized the label.
+                detail.app_version =
+                    Some(state.version.clone()).filter(|v| semver::Version::parse(v).is_ok());
+            }
+            error
+        })?;
         if reply["status"] != "done" {
             return Err(refused("stop-unconfirmed"));
         }

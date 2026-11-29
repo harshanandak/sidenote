@@ -145,7 +145,7 @@ impl Connection {
         let (phase, reason) = match result {
             Ok(_) => ("ok", "answer"),
             Err(HexError::HexNotRunning) => ("not_running", "not_running"),
-            Err(HexError::Unsupported) => ("unavailable", "unsupported"),
+            Err(HexError::Unsupported(_)) => ("unavailable", "unsupported"),
             Err(error) => {
                 if let Some(Ok(state)) = previous {
                     self.good = Some(state.clone());
@@ -165,8 +165,14 @@ impl Connection {
             }
         };
         if phase != self.phase {
+            let compatibility = match result {
+                Err(HexError::Unsupported(detail)) => {
+                    format!(" compatibility={}", serde_json::json!(detail))
+                }
+                _ => String::new(),
+            };
             sidenote::listener::log(&format!(
-                "hex connection {} -> {phase} reason={reason} last_ok_age_ms={} sample_interval_ms={}",
+                "hex connection {} -> {phase} reason={reason} last_ok_age_ms={} sample_interval_ms={}{compatibility}",
                 self.phase,
                 self.age().as_millis(),
                 interval.as_millis()
@@ -179,7 +185,7 @@ impl Connection {
                 self.good_at = Some(now);
                 self.slow_at = None;
             }
-            Err(HexError::HexNotRunning | HexError::Unsupported) => {
+            Err(HexError::HexNotRunning | HexError::Unsupported(_)) => {
                 self.good = None;
                 self.good_at = None;
                 self.slow_at = None;

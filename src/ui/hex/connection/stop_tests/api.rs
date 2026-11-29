@@ -16,6 +16,7 @@ pub(super) struct Data {
     pub omit_elapsed: bool,
     pub meeting_state: Option<&'static str>,
     pub status_timeout: bool,
+    pub meetings_available: bool,
     pub stop_changed: bool,
     pub stop_busy: bool,
     pub stop_state: Option<&'static str>,
@@ -61,6 +62,7 @@ impl Fixture {
             omit_elapsed: false,
             meeting_state: None,
             status_timeout: false,
+            meetings_available: true,
             stop_changed: true,
             stop_busy: false,
             stop_state: None,
@@ -135,7 +137,7 @@ impl Fixture {
                         thread::sleep(delay);
                         let data = shared.lock().unwrap();
                         let mut reply = serde_json::json!({"version":6,"status":"status","app_version":"test",
-                            "model":{},"capture":{"state":"idle"},"capabilities":{"meetings":true},
+                            "model":{},"capture":{"state":"idle"},"capabilities":{"meetings":data.meetings_available},
                             "features":{"meetings":true},
                             "meeting":{"state":data.meeting_state.unwrap_or(if data.id.is_some() {"recording"} else {"idle"}),"id":data.id,"elapsed_seconds":1}});
                         if data.omit_id { reply["meeting"].as_object_mut().unwrap().remove("id"); }

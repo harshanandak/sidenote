@@ -1,4 +1,5 @@
 use super::super::*;
+use sidenote::hex_engine::CompatibilityReason;
 mod api;
 #[cfg(windows)]
 mod recovery;
@@ -66,6 +67,23 @@ fn isolated_api_test(name: &str) -> bool {
         "isolated Hex API test failed"
     );
     true
+}
+
+#[test]
+fn checked_stop_preserves_meetings_capability_refusal() {
+    if isolated_api_test("checked_stop_preserves_meetings_capability_refusal") {
+        return;
+    }
+    let (api, state, _) = Fixture::start();
+    api.data.lock().unwrap().meetings_available = false;
+    let caps = Capabilities::from([(Feature::RecordStop, Support::Supported)]);
+    let (observed, result) = state.hex.engine.record_stop("100-1", &caps);
+    assert!(observed.is_some());
+    assert!(matches!(
+        result,
+        Err(HexError::Unsupported(detail)) if detail.reason == CompatibilityReason::MeetingsCapabilityFalse
+    ));
+    api.assert_stops(0);
 }
 
 fn pending_notes(state: &mut State, api: &Fixture, text: &str) -> u64 {
@@ -1007,7 +1025,10 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
                 })
             }),
         ),
-        ("unsupported", sample_status(|| Err(HexError::Unsupported))),
+        (
+            "unsupported",
+            sample_status(|| Err(HexError::unsupported(CompatibilityReason::ResponseVersion))),
+        ),
     ] {
         state.apply_event(Event::Hex(Msg::ObservedStatus(sample)));
         assert!(state.hex_stop_unconfirmed(), "{case}");
@@ -1146,8 +1167,8 @@ fn receive_summary_failure(state: &State, expected: &str) -> Event {
         .expect("summary submission result");
     assert!(matches!(
         &event,
-        Event::Hex(Msg::NotesRequested { id, result: Err(HexError::Unsupported), .. })
-            if id == expected
+        Event::Hex(Msg::NotesRequested { id, result: Err(HexError::Unsupported(detail)), .. })
+            if id == expected && detail.reason == CompatibilityReason::NotesRequestUnavailable
     ));
     event
 }
@@ -1653,7 +1674,9 @@ fn late_status_replies_do_not_renew_recording_freshness() {
             "Stop preflight",
             Msg::Done(
                 Action::Stop(0, StopReply::boxed(started, Some(late))),
-                Err(HexError::Unsupported),
+                Err(HexError::unsupported(
+                    CompatibilityReason::RecordStopCapability,
+                )),
             ),
         ),
     ] {

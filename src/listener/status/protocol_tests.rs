@@ -1,5 +1,5 @@
 use super::{MeetingSignal, Transitions};
-use crate::hex_engine::{HexEngine, HexError, listener_status};
+use crate::hex_engine::{CompatibilityReason, HexEngine, HexError, listener_status};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -52,19 +52,39 @@ fn ui_and_listener_status_require_protocol_6() {
             serve_status(
                 stream,
                 json!({
-                    "version":version, "status":"status", "app_version":"test",
+                    "version":version, "status":"status",
+                    "app_version":if version == 6 {"test"} else {"0.0.0-dev-1705"},
                     "capture":{"state":capture},
                     "meeting":{"state":meeting},
                     "model":{"preparing":preparing}
                 }),
             );
         }
+        for reply in [
+            Value::Null,
+            json!({"status":"error","code":"unknown-command","version":6}),
+            json!({"status":"error","code":"unsupported","version":6}),
+            json!({"status":"error","code":"version-mismatch","version":6,
+                "app_version":"9.8.7-synthetic-marker","message":"synthetic-marker",
+                "settings":{"token":"synthetic-marker"},"meeting":{"title":"synthetic-marker"}}),
+            json!({"version":6,"status":"status","app_version":"invalid synthetic-marker!"}),
+            json!({"version":6,"status":"status","app_version":"0.0.0-dev-1770","model":{}}),
+        ] {
+            serve_status(server.accept().unwrap().0, reply);
+        }
     });
 
     let engine = HexEngine::new();
     assert_eq!(engine.status().expect("protocol 6 should work").protocol, 6);
-    for _ in 0..2 {
-        assert!(matches!(engine.status(), Err(HexError::Unsupported)));
+    for (protocol, build) in [(4, "0.0.0-dev-1705"), (7, "unknown")] {
+        let Err(HexError::Unsupported(detail)) = engine.status() else {
+            panic!("unexpected success for protocol {protocol}");
+        };
+        assert_eq!(detail.reason, CompatibilityReason::ResponseVersion);
+        let message = detail.message();
+        assert!(message.contains("Sidenote supports protocol 6"));
+        assert!(message.contains(&format!("reported protocol {protocol}")));
+        assert!(message.contains(&format!("Hex build {build}")));
     }
     let mut transitions = Transitions::default();
     let (recording, signal) = transitions
@@ -86,6 +106,34 @@ fn ui_and_listener_status_require_protocol_6() {
 
     let preparing = listener_status().unwrap();
     assert_eq!(preparing["can_process"], false);
+    use CompatibilityReason::*;
+    for (reason, protocol) in [
+        (Http404, None),
+        (ServerUnknownCommand, Some(6)),
+        (ServerUnsupported, Some(6)),
+        (ServerVersionMismatch, Some(6)),
+        (CliVersionInvalid, Some(6)),
+        (CliMissing, Some(6)),
+    ] {
+        let error = if reason == CliMissing {
+            engine.capabilities().unwrap_err()
+        } else {
+            match engine.status() {
+                Err(error) => error,
+                Ok(_) => panic!("status must refuse"),
+            }
+        };
+        assert!(!error.to_string().contains("synthetic-marker"));
+        let HexError::Unsupported(detail) = error else {
+            panic!("expected {reason:?}")
+        };
+        assert_eq!(detail.reason, reason);
+        assert_eq!(json!(detail)["reported_protocol"], json!(protocol));
+        assert!(!json!(detail).to_string().contains("synthetic-marker"));
+        if reason == ServerVersionMismatch {
+            assert!(detail.message().contains("Hex build unknown"));
+        }
+    }
     worker.join().unwrap();
 }
 
@@ -115,6 +163,13 @@ fn serve_status(stream: TcpStream, reply: Value) {
     stream.read_exact(&mut body).unwrap();
     let request: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(request, json!({"version":6,"command":"status"}));
+    if reply.is_null() {
+        stream
+            .get_mut()
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+        return;
+    }
     let reply = reply.to_string();
     write!(
         stream.get_mut(),

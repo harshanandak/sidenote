@@ -325,9 +325,9 @@
 
   "src/desktop/startup.rs": "1e5e0d9893e59322bc4aa931dde5c6bcbf958b154626e82b75c7dd92d3c76f5a",
 
-  "src/hex_engine.rs": "1c8bbb74f7285f6e731df0a3bcb8d57df3db1e535a74c32b22529e4abf54d5ac",
+  "src/hex_engine.rs": "a42488f5747b6e5523760393bd4b21ce697064da89a8f2c510bfce3e0316c0b1",
 
-  "src/hex_engine/audio_retention/tests.rs": "e222ae001e30661415465c8a1c055b135c37ac0821496dbe25c47d1307fa8a77",
+  "src/hex_engine/audio_retention/tests.rs": "1895a6ef2c78d1ce038ff7b8ababd3c6aec669664568bc90ab24d300ff93ed6f",
 
   "src/hex_install.rs": "8d8b3f5c82d7f8887aa5efd2a6125e15417ecfd894b130032bf4bf1fd4d49567",
 
@@ -341,9 +341,9 @@
 
   "src/listener/notes_environment.rs": "aacd3494b717dd4645689f236f59cfefcd9caabaa38947f8bf2aedc1bceb08ba",
 
-  "src/listener/status.rs": "e4f61e6f13d4939a68de3b41845b6f88055234487feecbf61f88683b5181bfa2",
+  "src/listener/status.rs": "e6c91367cc2d512c40533c4fb9bf32e3d8e78c4eb6bfe45d272a645d3596f380",
 
-  "src/listener/status/protocol_tests.rs": "feaa03a59db7ed5328132f23741a6b517c84141fea67ddf2b266656d8c89b502",
+  "src/listener/status/protocol_tests.rs": "2637149cc12b6b035c51e702ed1db5e88ca68fdb967a06d40a13648307cc2a6b",
 
   "src/mcp/access.rs": "63a5df969d655db4d06a7d8e0bb21494a263614d597a6cf8138f238da4542df2",
 
@@ -425,19 +425,19 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "2afc8aa6530573b0080c091fc7397e5822b6c1b2bb81835d1de0a5cfd216965f",
+  "src/ui/hex.rs": "fbefcd2ee5c623ff8c4cdeca684a1a8ad61a6066ef1662b8a5d8acdfdb3fc042",
 
-  "src/ui/hex/connection/stop.rs": "ee94fbf27c29fa984c584048e2a9423c43822a1954beb7a8d93d0a57c79172b4",
+  "src/ui/hex/connection/stop.rs": "dfe7ae78675583cbf54a620a4bfd5e657bd4e87158154896d30a4a2777887cfe",
 
-  "src/ui/hex/connection/stop_tests.rs": "df4dd9c7e05c9504f5bec2e740e3df08953381e9e68fc7beb6cbb3c4cdcc9c67",
+  "src/ui/hex/connection/stop_tests.rs": "61cdb38d35b44ef188a8c3df27e76ae54b3c5e8b68cfc55f88f17760d8989dc2",
 
-  "src/ui/hex/connection/stop_tests/api.rs": "a5eef30dd59e1ca70f51ef0cb7f920d2f386452fcbc50bcfa8cadaeb59bab38d",
+  "src/ui/hex/connection/stop_tests/api.rs": "fe1181e3b9dcd2405cb0cd76ba51400be146a2903081acc48e28d01850db8384",
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
   "src/ui/hex/connection/stop_tests/start.rs": "db60da344df47abaf35a69f61368b5f02abe467937468a4716f51f2b4b618f3c",
 
-  "src/ui/hex/settings.rs": "7b426e6f518ae8e72a08ca1fc8f71848b61928b3c84fee0b72f0ca1e14d5b607",
+  "src/ui/hex/settings.rs": "f8a07a0c1fda263550a22ed38deb226bfea83b6a99988497589fa1681dc09fd0",
 
   "src/ui/hex/setup.rs": "f1fbd10095d51c2d55662acb7799e25378f8442782a29179b71ee46a1b9633e9",
 
@@ -475,7 +475,7 @@
 
   "src/ui/theme.rs": "b1a5907573d892e311d82d609839bcf298e9f7e5b107daf571118ffffcd1f6b4",
 
-  "src/ui/updates.rs": "fcd4a7e0169f354b0ef9a1c7372e98dececf203072b917cea26bca534a0195ff",
+  "src/ui/updates.rs": "a278593917042252c19baed72edeb41ddcd151a8ac99aa757919509ddce62634",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
