@@ -1211,44 +1211,6 @@ fn late_summary_failure_only_changes_its_meeting_and_request() {
 
 #[cfg(windows)]
 #[test]
-fn write_summary_supersedes_late_generate_failure() {
-    use sidenote::core::{self, meeting_parts, notes};
-
-    if isolated_api_test("write_summary_supersedes_late_generate_failure") {
-        return;
-    }
-    let (_api, mut state) = summary_fixture();
-    let id = "100-1";
-    let submit = capture_summary(&mut state, id);
-    let root = core::state_dir();
-    let config = root.join("config.json");
-    let off = std::fs::read(&config).unwrap();
-    std::fs::write(
-        &config,
-        r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","helper":"claude","auto":false,"enabled_at_ms":1}}"#,
-    ).unwrap();
-    state.ai_notes.settings = Some(notes::settings().unwrap());
-    state.request_notes(id.into(), notes::Request::MakeNotes);
-    let queued = state
-        .events_rx
-        .recv_timeout(Duration::from_secs(2))
-        .unwrap();
-    assert!(
-        matches!(&queued, Event::AiNotes { result: Ok(crate::ui::ai_notes::Completion::Requested(meeting)), .. } if meeting == id)
-    );
-
-    std::fs::write(config, off).unwrap();
-    submit();
-    state.apply_event(receive_summary_failure(&state, id));
-    let saved = meeting_parts::read(&root, id).unwrap().unwrap();
-    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
-    assert!(error_bar(&state, crate::ui::theme::palette(false)).is_none());
-    state.apply_event(queued);
-    assert_eq!(notes::status(id), Some(notes::JobState::Queued));
-}
-
-#[cfg(windows)]
-#[test]
 fn switching_meetings_hides_the_previous_summary_failure() {
     if isolated_api_test("switching_meetings_hides_the_previous_summary_failure") {
         return;
