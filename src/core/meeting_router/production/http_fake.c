@@ -16,7 +16,7 @@ static DWORD WINAPI lease(void *unused){char b;DWORD n;(void)unused;while(ReadFi
 int main(int argc,char **argv){
  char *slash=strrchr(argv[0],'\\');if(slash){*slash=0;_chdir(argv[0]);}
  if(argc>1&&!strcmp(argv[1],"status")){
- FILE *active=fopen("owner-active","r");if(active){fclose(active);puts("{\"version\":4,\"model\":{\"preparing\":null},\"capture\":{\"state\":\"recording\",\"pending_jobs\":1},\"meeting\":{\"state\":\"idle\"}}");return 0;}
+ FILE *active=fopen("owner-active","r");if(active){fclose(active);puts("{\"version\":6,\"model\":{\"preparing\":null},\"capture\":{\"state\":\"recording\",\"pending_jobs\":1},\"meeting\":{\"state\":\"idle\"}}");return 0;}
  emit_reply("status-reply");return 0;}
  for(int i=1;i<argc;i++)if(!strcmp(argv[i],"--help")){emit_reply("help-reply");return 0;}
  if(argc>1&&!strcmp(argv[1],"service")){

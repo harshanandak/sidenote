@@ -2249,7 +2249,7 @@ mod writer_tests {
             labs: Default::default(),
             running: true,
             version: "test".into(),
-            protocol: 4,
+            protocol: sidenote::hex_engine::PROTOCOL,
             recording: None,
             meeting_state: name.into(),
             dictating: Some(false),

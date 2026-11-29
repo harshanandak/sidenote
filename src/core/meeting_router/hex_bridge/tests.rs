@@ -51,6 +51,23 @@ fn status(id: &str, pending: u32, version: u32) -> Result<String> {
         .to_string(),
     )
 }
+
+#[test]
+fn cli_status_accepts_only_reviewed_protocol() {
+    for (version, expected) in [(6, Ok(true)), (4, Err(Unsupported)), (7, Err(Unsupported))] {
+        let fake = FakeHex(
+            "synthetic".into(),
+            VecDeque::from([status("synthetic", 0, version)]),
+            0,
+        );
+        assert_eq!(
+            HexBridge::new(fake).probe_idle(),
+            expected,
+            "protocol {version}"
+        );
+    }
+}
+
 #[test]
 fn fake_hex_contract() {
     let _guard = test_dispatch_guard();
@@ -64,8 +81,8 @@ fn fake_hex_contract() {
     };
     for selected in ["whisper-small", "custom-user-dictation"] {
         let h = || ok(HELP);
-        let s = || status(selected, 0, 4);
-        let busy = || status(selected, 1, 4);
+        let s = || status(selected, 0, crate::hex_engine::PROTOCOL as u32);
+        let busy = || status(selected, 1, crate::hex_engine::PROTOCOL as u32);
         let race = || ok(r#"{"code":"busy"}"#);
         let mut cases = vec![
             (vec![ok("--model --language"), s(), ok("hello")], Ok(None)),
@@ -78,8 +95,10 @@ fn fake_hex_contract() {
             (vec![ok("--model")], Err(Unsupported)),
         ];
         for pending in [0, 1] {
-            let mut delayed: Value =
-                serde_json::from_str(&status(selected, pending, 4).unwrap()).unwrap();
+            let mut delayed: Value = serde_json::from_str(
+                &status(selected, pending, crate::hex_engine::PROTOCOL as u32).unwrap(),
+            )
+            .unwrap();
             delayed["delay_ms"] = 100.into();
             cases.push((vec![h(), ok(&delayed.to_string())], Err(Busy)));
         }

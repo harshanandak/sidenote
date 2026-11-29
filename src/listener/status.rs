@@ -1,4 +1,5 @@
 //! Continuous, content-free status evidence, independent of the UI and finished-event Lab.
+use crate::hex_engine::supports_protocol;
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
@@ -86,6 +87,14 @@ struct Transitions {
     active: bool,
 }
 impl Transitions {
+    fn accept_status(&mut self, status: Value) -> Option<(Value, Option<MeetingSignal>)> {
+        if !supports_protocol(&status["protocol"]) {
+            return None;
+        }
+        let signal = self.update(&status);
+        Some((status, signal))
+    }
+
     fn update(&mut self, status: &Value) -> Option<MeetingSignal> {
         let active = match status["meeting_state"].as_str()? {
             "starting" | "recording" | "paused" | "stopping" | "finishing" => true,
@@ -162,7 +171,7 @@ pub(super) fn start() -> std::thread::JoinHandle<()> {
                     status
                         .as_ref()
                         .ok()
-                        .filter(|s| s["protocol"] != 4)
+                        .filter(|s| !supports_protocol(&s["protocol"]))
                         .map(|_| "unsupported_protocol")
                 });
             let entry = record(status.as_ref().ok(), error, visible());
@@ -171,10 +180,11 @@ pub(super) fn start() -> std::thread::JoinHandle<()> {
                 super::log("could not write status evidence");
             }
             log_failed = failed;
-            if let Ok(status) = status
-                && status["protocol"] == 4
+            if let Some((status, signal)) = status
+                .ok()
+                .and_then(|status| transitions.accept_status(status))
             {
-                if let Some(signal) = transitions.update(&status) {
+                if let Some(signal) = signal {
                     publish(signal);
                 }
                 let config =
@@ -201,6 +211,9 @@ fn visible() -> bool {
 }
 
 #[cfg(test)]
+mod protocol_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -221,7 +234,7 @@ mod tests {
     }
     #[test]
     fn log_allowlist_and_rotation_never_include_content_or_identifiers() {
-        let value = json!({"app_version":"test","protocol":4,"meeting_state":"recording","capture_state":"idle","capture_kind":null,"has_elapsed":true,"has_id":true,
+        let value = json!({"app_version":"test","protocol":crate::hex_engine::PROTOCOL,"meeting_state":"recording","capture_state":"idle","capture_kind":null,"has_elapsed":true,"has_id":true,
             "id":"sensitive-id","elapsed":123456,"title":"sensitive-title","text":"sensitive-text","token":"sensitive-token"});
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("status.ndjson");

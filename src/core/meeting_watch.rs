@@ -618,7 +618,7 @@ mod tests {
         crate::hex_engine::EngineState {
             running: true,
             version: "synthetic".into(),
-            protocol: 4,
+            protocol: crate::hex_engine::PROTOCOL,
             recording: Some(crate::hex_engine::Recording {
                 id: Some("100-1".into()),
                 title: None,

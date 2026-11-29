@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sidenote::hex_engine::{PROTOCOL, supports_protocol};
 use std::{
     fs,
     io::{Read, Write},
@@ -19,13 +20,8 @@ struct Discovery {
     pid: Option<u32>,
 }
 
-fn control(
-    d: &Discovery,
-    version: u64,
-    command: &str,
-    key: Option<&str>,
-) -> Result<Value, &'static str> {
-    let mut request = json!({"version": version, "command": command});
+fn control(d: &Discovery, command: &str, key: Option<&str>) -> Result<Value, &'static str> {
+    let mut request = json!({"version": PROTOCOL, "command": command});
     if let Some(key) = key {
         request["key"] = json!(key);
     }
@@ -61,7 +57,7 @@ fn control(
 
 fn result(v: &Result<Value, &'static str>, expected: &str) -> &'static str {
     match v {
-        Ok(v) if v["status"] == expected => "supported",
+        Ok(v) if supports_protocol(&v["version"]) && v["status"] == expected => "supported",
         Err("control unavailable") => "missing",
         Ok(v)
             if v["status"] == "error"
@@ -119,15 +115,7 @@ pub fn run() -> i32 {
             .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
             .unwrap_or("unknown")
     );
-    let mut version = 4;
-    let mut status = control(&d, version, "status", None);
-    if let Ok(v) = &status
-        && v["code"] == "version-mismatch"
-        && let Some(server_version) = v["version"].as_u64().filter(|n| (1..=4).contains(n))
-    {
-        version = server_version;
-        status = control(&d, version, "status", None);
-    }
+    let status = control(&d, "status", None);
     println!(
         "Control protocol: {}",
         status
@@ -136,7 +124,10 @@ pub fn run() -> i32 {
             .and_then(|v| v["version"].as_u64())
             .map_or("unknown".to_string(), |n| n.to_string())
     );
-    let report = status.as_ref().ok();
+    let report = status
+        .as_ref()
+        .ok()
+        .filter(|v| supports_protocol(&v["version"]) && v["status"] == "status");
     let app_version = report.and_then(|v| v["app_version"].as_str()).filter(|v| {
         !v.is_empty()
             && v.bytes()
@@ -201,10 +192,10 @@ pub fn run() -> i32 {
         .as_deref()
         .filter(|_| help_has(&root_help, "model"))
         .and_then(|p| cli(p, &["model", "status"]));
-    let settings = control(&d, version, "settings-get", None);
-    let get = control(&d, version, "settings-get", Some("meetings"));
-    let models = control(&d, version, "model-list", None);
-    let vocabulary = control(&d, version, "vocabulary-list", None);
+    let settings = control(&d, "settings-get", None);
+    let get = control(&d, "settings-get", Some("meetings"));
+    let models = control(&d, "model-list", None);
+    let vocabulary = control(&d, "vocabulary-list", None);
     println!("\n{:<32} {:<10} Evidence", "Feature", "Result");
     row(
         "Protocol / status",

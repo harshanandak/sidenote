@@ -6,7 +6,7 @@ Decisions needed: none.
 
 ## Calls
 
-All methods return `Result<T, HexError>`. Calls block, so run them outside the UI event thread. The only CLI invocations are hidden `hex.com <group> --help` processes with piped output. Application commands use authenticated loopback `POST /control` directly, with protocol 4. The bearer credential stays in memory. There is no shell command interpolation, settings-file editing, transcript reading, or meeting-directory access.
+All methods return `Result<T, HexError>`. Calls block, so run them outside the UI event thread. The only CLI invocations are hidden `hex.com <group> --help` processes with piped output. Application commands use authenticated loopback `POST /control` directly, with protocol 6. The bearer credential stays in memory. There is no shell command interpolation, settings-file editing, transcript reading, or meeting-directory access.
 
 | Method | Return | Hex command or equivalent control request |
 |---|---|---|
@@ -24,7 +24,7 @@ All methods return `Result<T, HexError>`. Calls block, so run them outside the U
 | `vocabulary_remove(term)` | `()` | `vocabulary remove TERM`, wire `vocabulary-remove {term}` |
 | `models_list()` | `Vec<ModelInfo>` | `model list --json`, wire `model-list` |
 | `model_status()` | `ModelState` | selected runtime model from `status --json`; does not run the separate local checksum tool `model status` |
-| `capabilities()` | `BTreeMap<Feature, Support>` | protocol-4 status capabilities plus cached root, meetings, dictation, settings, vocabulary and model help |
+| `capabilities()` | `BTreeMap<Feature, Support>` | protocol-6 status capabilities plus cached root, meetings, dictation, settings, vocabulary and model help |
 | `watch()` | `StatusWatcher` | status polling and existing listener invalidations |
 
 `EngineState` has running, version, protocol, meeting state, optional recording, optional dictating state, capture state and model. A disconnected engine returns `HexNotRunning`, rather than a fabricated idle state. `dictating: None` means unknown. `Recording` exposes optional id/title/since/elapsed seconds. This build does not provide an active meeting id; it remains `None`. `since` is estimated from the host clock and Hex's elapsed seconds. The model reports id/name/language/installed/preparing/downloaded bytes. Missing optional fields stay unknown.
@@ -37,7 +37,7 @@ Status and model-status network calls have a 750 ms total transport budget. Othe
 
 The first capability lookup also has a shared 12-second help budget, plus its status call. Subsequent calls reuse the inventory until Hex's version or reported capabilities change. A method needing an inventory can therefore take up to roughly 25 seconds on its first call, including preflight and the operation. Calls use capped HTTP lines, headers, request bodies and response bodies, and accept fixed-length, chunked or connection-close responses. Hidden help children are attached to the existing kill-on-close process job; timeout closes the job and reaps the child. A pending `gpu-draw.pending` marker prevents help invocations.
 
-Errors are `HexNotRunning`, `Unsupported`, `Timeout`, or `Failed { code, stderr_summary }`. Protocol versions other than 4 are conservatively unsupported. Feature states are `Supported`, `Unsupported`, and `Unknown`. A negative platform capability overrides help; successfully read help without a command means unsupported; missing/failed help means unknown. Unknown features are refused by write methods. A runtime `unsupported` response is also typed `Unsupported`. Supported means the build advertises the operation, not that a live write has been exercised or that current settings permit it.
+Errors are `HexNotRunning`, `Unsupported`, `Timeout`, or `Failed { code, stderr_summary }`. Protocol versions other than 6 are conservatively unsupported. Feature states are `Supported`, `Unsupported`, and `Unknown`. A negative platform capability overrides help; successfully read help without a command means unsupported; missing/failed help means unknown. Unknown features are refused by write methods. A runtime `unsupported` response is also typed `Unsupported`. Supported means the build advertises the operation, not that a live write has been exercised or that current settings permit it.
 
 ## Visibility and events
 

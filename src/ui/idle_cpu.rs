@@ -305,7 +305,7 @@ fn idle_cpu_hex_state_changes_reach_the_view() {
             } else {
                 serde_json::json!({"state":"recording","id":"1800000000000-0","elapsed_seconds":seconds})
             };
-            let body = serde_json::json!({"version":4,"status":"status","app_version":"synthetic",
+            let body = serde_json::json!({"version":sidenote::hex_engine::PROTOCOL,"status":"status","app_version":"synthetic",
                 "meeting":meeting, "capture":{"state":if active {"recording"} else {"idle"},"recording":"dictation"},
                 "model":{},"capabilities":{}}).to_string();
             write!(

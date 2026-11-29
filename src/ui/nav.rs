@@ -1211,6 +1211,58 @@ mod tests {
         rt
     }
 
+    #[test]
+    fn listener_check_status_keeps_navigation_available() {
+        let mut rt = new_meeting_runtime(1334.0, true);
+        rt.state.sidebar_open.set(true);
+        rt.set_full_keyboard_access(true);
+        settle(&mut rt);
+        for key in ["nav-home", "nav-meetings", "nav-search"] {
+            assert!(el(&rt, key).focusable, "{key}");
+        }
+        assert!(rt.find("home-greeting").is_some());
+        if cfg!(windows) {
+            assert_eq!(
+                el(&rt, "listener-startup-status").text.as_deref(),
+                Some("Checking the meeting listener…")
+            );
+        }
+        let palette = super::super::theme::palette(false);
+        assert_eq!(
+            hex::short_status(&rt.state, palette),
+            (palette.warn, "Recording off".into())
+        );
+
+        tap(&mut rt, TITLEBAR_NEW_MEETING);
+        let reason = if cfg!(windows) {
+            "Checking the meeting listener"
+        } else {
+            "Recording is not available on Linux yet."
+        };
+        start_notice(&rt, reason);
+        assert!(!rt.state.hex_record_busy());
+        assert!(!rt.state.on_live());
+        assert_eq!(rt.find("listener-startup-status").is_some(), cfg!(windows));
+
+        rt.on_key = crate::ui::spec().on_key;
+        rt.key(rune::Key::Escape.into());
+        settle(&mut rt);
+        tap(&mut rt, "nav-search");
+        assert!(rt.state.finder.is_some());
+        rt.update(|s, _| {
+            s.apply_event(super::super::Event::ListenerStartupStatus(
+                sidenote::updates::ListenerStatus {
+                    ready: true,
+                    ..Default::default()
+                },
+            ));
+        });
+        settle(&mut rt);
+        assert!(rt.state.finder.is_some(), "startup kept the open finder");
+        assert!(rt.find("home-greeting").is_some());
+        assert!(rt.find("listener-startup-status").is_none());
+    }
+
     fn start_notice(rt: &rune::Runtime<State>, reason: &str) -> rune::ElementInfo {
         let notice = el(rt, "titlebar-listener-error-popover-content");
         let elements = rt.elements();

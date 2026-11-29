@@ -111,7 +111,7 @@ fn hex_records(rt: &mut Runtime<State>) {
         s.hex.status = Some(Ok(EngineState {
             running: true,
             version: "test".into(),
-            protocol: 4,
+            protocol: sidenote::hex_engine::PROTOCOL,
             recording: Some(Recording {
                 id: Some(MEETING.into()),
                 title: None,

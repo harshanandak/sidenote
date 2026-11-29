@@ -706,7 +706,9 @@ fn recycle_meeting_in(
             let owner = status["id"].as_str();
             let selected = owner.is_none_or(|id| ids.contains(id));
             let eligibility = match status["meeting_state"].as_str() {
-                _ if status["protocol"] != 4 => Eligibility::Recording,
+                _ if !crate::hex_engine::supports_protocol(&status["protocol"]) => {
+                    Eligibility::Recording
+                }
                 Some("starting") => Eligibility::Recording,
                 Some("recording") if selected => Eligibility::Recording,
                 Some("paused") if selected => Eligibility::Paused,
@@ -1200,6 +1202,40 @@ mod recycle_tests {
     };
 
     #[test]
+    fn recycling_requires_a_reviewed_hex_protocol() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("state");
+        let meetings = temp.path().join("meetings");
+        let id = "100-1";
+        let source = meetings.join(id);
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir(&state).unwrap();
+        fs::write(source.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        fs::write(source.join("transcript.ndjson"), b"synthetic").unwrap();
+        let notes_write_lock = std::sync::Mutex::new(());
+        let recycle = |protocol| {
+            recycle_meeting_in(
+                &state,
+                &meetings,
+                id,
+                "Synthetic".into(),
+                false,
+                &notes_write_lock,
+                || Some(serde_json::json!({"protocol":protocol,"meeting_state":"idle"})),
+            )
+        };
+        assert!(matches!(
+            recycle(7),
+            Err(DeleteError::Refused(Eligibility::Recording))
+        ));
+        assert_eq!(
+            fs::read(source.join("transcript.ndjson")).unwrap(),
+            b"synthetic"
+        );
+        recycle(6).expect("confirmed idle with protocol 6 allows recycling");
+    }
+
+    #[test]
     fn busy_and_late_writers_cannot_recreate_recycled_state() {
         let temp = tempfile::tempdir().unwrap();
         let state = temp.path().join("state");
@@ -1225,7 +1261,7 @@ mod recycle_tests {
         };
         let attempt = || {
             recycle(Some(
-                serde_json::json!({"protocol":4,"meeting_state":"idle"}),
+                serde_json::json!({"protocol":6,"meeting_state":"idle"}),
             ))
         };
         let assert_contention =

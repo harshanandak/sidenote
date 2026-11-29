@@ -31,7 +31,7 @@ fn setup(
     let good = EngineState {
         running: true,
         version: "test".into(),
-        protocol: 4,
+        protocol: sidenote::hex_engine::PROTOCOL,
         recording: recording.then_some(Recording {
             id: Some("100-1".into()),
             title: None,

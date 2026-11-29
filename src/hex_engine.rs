@@ -17,12 +17,16 @@ use std::{
 mod audio_retention;
 pub use audio_retention::AudioRetention;
 
-const PROTOCOL: u64 = 4;
+pub const PROTOCOL: u64 = 6;
 const LIMIT: usize = 1024 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_millis(750);
 const CALL_TIMEOUT: Duration = Duration::from_secs(12);
 #[cfg(windows)]
 const POLL: Duration = Duration::from_millis(1500);
+
+pub fn supports_protocol(version: &Value) -> bool {
+    version.as_u64() == Some(PROTOCOL)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HexError {
@@ -81,7 +85,7 @@ pub(crate) fn listener_status() -> Result<Value> {
         "meeting_state": known_state(&v["meeting"]["state"]),
         "capture_state": known_state(&v["capture"]["state"]),
         "capture_kind": v["capture"]["recording"].as_str().filter(|s| matches!(*s,"dictation"|"service")),
-        "can_process": v["version"].as_u64()==Some(PROTOCOL) && v["capture"]["state"]=="idle" && v["model"]["preparing"].is_null(),
+        "can_process": supports_protocol(&v["version"]) && v["capture"]["state"]=="idle" && v["model"]["preparing"].is_null(),
         "elapsed": v["meeting"]["elapsed_seconds"].as_u64(),
         "id": v["meeting"]["id"].as_str().filter(|id| !id.is_empty() && id.bytes().all(|c| c.is_ascii_digit() || c == b'-')),
         "has_elapsed": !v["meeting"]["elapsed_seconds"].is_null(),
@@ -171,7 +175,7 @@ fn read_bytes(
 }
 fn control(request: Value, timeout: Duration) -> Result<Value> {
     let response = control_response(request, timeout)?;
-    if response["version"].as_u64() != Some(PROTOCOL) {
+    if !supports_protocol(&response["version"]) {
         return Err(HexError::Unsupported);
     }
     Ok(response)
@@ -792,7 +796,7 @@ impl HexEngine {
         let endpoint = discovery().map_err(|_| refused("stop-unconfirmed"))?;
         let request = |command| {
             let reply = control_response_at(json!({"command":command}), &endpoint, deadline)?;
-            if reply["version"].as_u64() != Some(PROTOCOL) {
+            if !supports_protocol(&reply["version"]) {
                 return Err(HexError::Unsupported);
             }
             Ok(reply)
