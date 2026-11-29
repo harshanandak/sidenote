@@ -148,7 +148,7 @@ pub enum Msg {
 fn plain(e: &HexError) -> &'static str {
     match e {
         HexError::HexNotRunning => "Hex is not running.",
-        HexError::Unsupported => "This Hex build does not support that.",
+        HexError::Unsupported(detail) => detail.action_message(),
         HexError::Timeout => "Hex did not answer in time.",
         HexError::Failed { code, .. } => match code.as_deref() {
             Some("unknown-setting") => "Hex does not know that setting.",
@@ -357,17 +357,17 @@ impl HexState {
     }
 
     /// Why nothing on the page can be read or changed right now.
-    fn page_note(&self) -> Option<&'static str> {
+    fn page_note(&self) -> Option<String> {
         if self.connection.expired() {
-            return Some(connection::UNKNOWN);
+            return Some(connection::UNKNOWN.into());
         }
         match &self.status {
-            None => Some("Checking Hex."),
+            None => Some("Checking Hex.".into()),
             Some(Err(HexError::HexNotRunning)) => {
-                Some("Hex is not running. Start it to read or change these.")
+                Some("Hex is not running. Start it to read or change these.".into())
             }
-            Some(Err(HexError::Timeout | HexError::Failed { .. })) => Some(connection::SLOW),
-            Some(Err(HexError::Unsupported)) => Some("This version of Hex is not supported."),
+            Some(Err(HexError::Timeout | HexError::Failed { .. })) => Some(connection::SLOW.into()),
+            Some(Err(HexError::Unsupported(detail))) => Some(detail.message()),
             Some(Ok(_)) => None,
         }
     }
@@ -1524,7 +1524,7 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
     } else if h.status.is_none() || h.caps_loading {
         Some(CHECKING)
     } else if !h.running() {
-        Some("This version of Hex is not supported.")
+        Some("Hex is unavailable. Open Settings > Hex and dictation for details.")
     } else if h
         .state()
         .is_some_and(|state| state.labs.state("meetings") == Some(false))
@@ -2083,8 +2083,8 @@ fn keep_audio_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         "Sidenote keeps the sound file next to the transcript.",
         p.soft,
     ));
-    if let Some(reason) = h.page_note().or(h.settings_note) {
-        text = text.child(roles::SMALL.wrap(reason, p.soft));
+    if let Some(reason) = h.page_note().or_else(|| h.settings_note.map(str::to_owned)) {
+        text = text.child(roles::SMALL.wrap(reason, p.soft).wrap_anywhere());
     } else if !can && !busy {
         text = text.child(roles::SMALL.wrap("This Hex build cannot change audio expiry.", p.soft));
     }

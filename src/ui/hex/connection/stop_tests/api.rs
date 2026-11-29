@@ -16,6 +16,7 @@ pub(super) struct Data {
     pub omit_elapsed: bool,
     pub meeting_state: Option<&'static str>,
     pub status_timeout: bool,
+    pub status_reply: Option<serde_json::Value>,
     pub stop_changed: bool,
     pub stop_busy: bool,
     pub stop_state: Option<&'static str>,
@@ -61,6 +62,7 @@ impl Fixture {
             omit_elapsed: false,
             meeting_state: None,
             status_timeout: false,
+            status_reply: None,
             stop_changed: true,
             stop_busy: false,
             stop_state: None,
@@ -140,6 +142,7 @@ impl Fixture {
                             "meeting":{"state":data.meeting_state.unwrap_or(if data.id.is_some() {"recording"} else {"idle"}),"id":data.id,"elapsed_seconds":1}});
                         if data.omit_id { reply["meeting"].as_object_mut().unwrap().remove("id"); }
                         if data.omit_elapsed { reply["meeting"].as_object_mut().unwrap().remove("elapsed_seconds"); }
+                        if let Some(fixture) = &data.status_reply { reply = fixture.clone(); }
                         reply
                     }
                     "meeting-record" => {

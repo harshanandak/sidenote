@@ -45,7 +45,7 @@ impl State {
                 "Sidenote needs Hex to record and transcribe. Install Hex for this Windows account."
                     .into()
             }
-            Self::Checking => "Checking the latest Hex release.".into(),
+            Self::Checking => "Checking the pinned Hex installer.".into(),
             Self::Downloading { bytes, total } => format!(
                 "Downloading Hex: {} of {} MB ({}%).",
                 bytes / 1_000_000,

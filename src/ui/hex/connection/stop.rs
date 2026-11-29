@@ -85,7 +85,7 @@ impl State {
             super::super::response_time::failed(live.take_notes_timing(recording));
             live.generate_after_pause = false;
         }
-        let refused = matches!(error, HexError::Unsupported)
+        let refused = matches!(error, HexError::Unsupported(_))
             || matches!(error, HexError::Failed { code: Some(code), .. }
                 if matches!(code.as_str(), "recording-changed" | "not-recording" | "busy"));
         let status = self.hex.status.as_ref().and_then(|r| r.as_ref().ok());

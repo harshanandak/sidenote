@@ -305,7 +305,12 @@ fn keep_audio_contracts_through_hex_settings_api() {
     let unknown = AudioRetention::from_settings(&engine.settings_list().unwrap());
     assert_eq!(unknown.current, None);
     assert!(!unknown.editable);
-    assert_eq!(unknown.set(&engine, "day"), Err(HexError::Unsupported));
+    assert_eq!(
+        unknown.set(&engine, "day"),
+        Err(HexError::unsupported(
+            crate::hex_engine::CompatibilityReason::AudioRetentionUnavailable
+        ))
+    );
     assert!(data.lock().unwrap().1.is_empty());
     *data.lock().unwrap() = (serde_json::from_str(LIVE).unwrap(), vec![], true);
     let audio = AudioRetention::from_settings(&engine.settings_list().unwrap());

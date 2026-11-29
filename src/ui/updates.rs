@@ -1320,7 +1320,9 @@ pub(super) mod install_tests {
         rt.state.hex_apply(hex::Msg::NotesRequested {
             id: id.into(),
             request,
-            result: Err(HexError::Unsupported),
+            result: Err(HexError::unsupported(
+                sidenote::hex_engine::CompatibilityReason::NotesRequestUnavailable,
+            )),
         });
         assert_eq!(rt.state.live.as_ref().unwrap().phase, LivePhase::Paused);
         assert_install(&mut rt, READY);

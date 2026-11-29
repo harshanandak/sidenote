@@ -1,5 +1,5 @@
 //! Continuous, content-free status evidence, independent of the UI and finished-event Lab.
-use crate::hex_engine::supports_protocol;
+use crate::hex_engine::{CompatibilityDetail, CompatibilityReason, HexError, supports_protocol};
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},
@@ -162,9 +162,9 @@ pub(super) fn start() -> std::thread::JoinHandle<()> {
                 .as_ref()
                 .err()
                 .map(|e| match e {
-                    crate::hex_engine::HexError::HexNotRunning => "not_running",
-                    crate::hex_engine::HexError::Timeout => "timeout",
-                    crate::hex_engine::HexError::Unsupported => "unsupported_protocol",
+                    HexError::HexNotRunning => "not_running",
+                    HexError::Timeout => "timeout",
+                    HexError::Unsupported(_) => "unsupported_protocol",
                     _ => "status_failed",
                 })
                 .or_else(|| {
@@ -174,7 +174,18 @@ pub(super) fn start() -> std::thread::JoinHandle<()> {
                         .filter(|s| !supports_protocol(&s["protocol"]))
                         .map(|_| "unsupported_protocol")
                 });
-            let entry = record(status.as_ref().ok(), error, visible());
+            let mut entry = record(status.as_ref().ok(), error, visible());
+            match &status {
+                Err(HexError::Unsupported(detail)) => entry["compatibility"] = json!(detail),
+                Ok(s) if !supports_protocol(&s["protocol"]) => {
+                    entry["compatibility"] = json!(CompatibilityDetail::new(
+                        CompatibilityReason::ResponseVersion,
+                        s["protocol"].as_u64(),
+                        s["app_version"].as_str(),
+                    ));
+                }
+                _ => {}
+            }
             let failed = append(&path, &entry, 1024 * 1024).is_err();
             if failed && !log_failed {
                 super::log("could not write status evidence");

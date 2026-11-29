@@ -518,8 +518,10 @@ impl State {
                 let submission = Arc::new(());
                 let pending = Arc::downgrade(&submission);
                 if !self.live_work(move || {
-                    let result = sidenote::listener::generate_meeting(&meeting)
-                        .map_err(|_| sidenote::hex_engine::HexError::Unsupported);
+                    let result = sidenote::listener::generate_meeting(&meeting).map_err(|_| {
+                        use sidenote::hex_engine::{CompatibilityReason, HexError};
+                        HexError::unsupported(CompatibilityReason::NotesRequestUnavailable)
+                    });
                     drop(submission);
                     let _ = events.send(Event::Hex(hex::Msg::NotesRequested {
                         id: meeting,

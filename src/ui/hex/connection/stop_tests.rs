@@ -1,4 +1,6 @@
 use super::super::*;
+use serde_json::json;
+use sidenote::hex_engine::CompatibilityReason;
 mod api;
 #[cfg(windows)]
 mod recovery;
@@ -66,6 +68,65 @@ fn isolated_api_test(name: &str) -> bool {
         "isolated Hex API test failed"
     );
     true
+}
+
+#[test]
+fn malformed_hex_status_preserves_stop_and_in_flight_recording() {
+    if isolated_api_test("malformed_hex_status_preserves_stop_and_in_flight_recording") {
+        return;
+    }
+    let (api, mut state, now) = Fixture::start();
+    state.hex_apply(Msg::ObservedStatus((now, state.hex.engine.status())));
+    let pending = command_status_sample(&state).1;
+    api.data.lock().unwrap().status_reply = Some(json!({"version":6,"status":"status","model":{}}));
+    state.hex_apply(Msg::ObservedStatus((
+        now + Duration::from_secs(11),
+        state.hex.engine.status(),
+    )));
+    assert_eq!(stop_blocked(&state), None, "malformed status lost Stop");
+    assert_eq!(state.hex.recording().unwrap().id.as_deref(), Some("100-1"));
+    assert!(matches!(
+        state.hex.status,
+        Some(Err(HexError::Failed { .. }))
+    ));
+    assert!(!state.hex.running());
+    state.hex_apply(Msg::ObservedStatus((now + Duration::from_secs(1), pending)));
+    assert!(state.hex.running(), "earlier good status was discarded");
+}
+
+#[test]
+fn long_hex_build_wraps_in_narrow_settings() {
+    if isolated_api_test("long_hex_build_wraps_in_narrow_settings") {
+        return;
+    }
+    let (api, mut state, now) = Fixture::start();
+    let build = format!("1.2.3-{}", "W".repeat(74));
+    api.data.lock().unwrap().status_reply =
+        Some(json!({"version":4,"status":"status","app_version":build}));
+    state.hex_apply(Msg::ObservedStatus((now, state.hex.engine.status())));
+    state.hex_open = true;
+    settings::navigate(&mut state, settings::Page::Hex, 0);
+    let rt = settings::tests::settings_runtime(state, (360.0, 900.0));
+    let reason = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("hex-unavailable-reason"))
+        .unwrap();
+    assert!(reason.text.as_deref().unwrap().contains(&build));
+    let [x, y, w, h] = reason.rect;
+    let mut count = 0;
+    for glyph in &rt.instances {
+        let [gx, gy, gw, _] = glyph.rect;
+        if glyph.params[1] == rune::render::KIND_GLYPH && gx >= x - 1.0 && (y..y + h).contains(&gy)
+        {
+            assert!(
+                gx + gw <= (x + w).min(344.0) + 1.0,
+                "build label crossed the Settings column"
+            );
+            count += 1;
+        }
+    }
+    assert!(count >= 80, "expected the long label to be rendered");
 }
 
 fn pending_notes(state: &mut State, api: &Fixture, text: &str) -> u64 {
@@ -1007,7 +1068,10 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
                 })
             }),
         ),
-        ("unsupported", sample_status(|| Err(HexError::Unsupported))),
+        (
+            "unsupported",
+            sample_status(|| Err(HexError::unsupported(CompatibilityReason::ResponseVersion))),
+        ),
     ] {
         state.apply_event(Event::Hex(Msg::ObservedStatus(sample)));
         assert!(state.hex_stop_unconfirmed(), "{case}");
@@ -1146,8 +1210,8 @@ fn receive_summary_failure(state: &State, expected: &str) -> Event {
         .expect("summary submission result");
     assert!(matches!(
         &event,
-        Event::Hex(Msg::NotesRequested { id, result: Err(HexError::Unsupported), .. })
-            if id == expected
+        Event::Hex(Msg::NotesRequested { id, result: Err(HexError::Unsupported(detail)), .. })
+            if id == expected && detail.reason == CompatibilityReason::NotesRequestUnavailable
     ));
     event
 }
@@ -1653,7 +1717,9 @@ fn late_status_replies_do_not_renew_recording_freshness() {
             "Stop preflight",
             Msg::Done(
                 Action::Stop(0, StopReply::boxed(started, Some(late))),
-                Err(HexError::Unsupported),
+                Err(HexError::unsupported(
+                    CompatibilityReason::RecordStopCapability,
+                )),
             ),
         ),
     ] {

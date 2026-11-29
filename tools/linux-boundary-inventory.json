@@ -253,7 +253,7 @@
 
   "src/core/notes/transcript.rs": "dfe292ce8f09bf77c6d455b28138e43e1bb7e93933541003c058887935bcfa01",
 
-  "src/core/people.rs": "8ac2f1d902ee71a380d1473de1b5d1c91a56415db2d478af0dac8af270cdfc6a",
+  "src/core/people.rs": "d0cdae3c82b23dad8b2e8365d4ef9d5bf883d5efbf93292d4f42c5131fa3feb3",
 
   "src/core/project_merge.rs": "a0ed36a42eda784e254d694ea97184c35d3054a6656a4e06cd828026be09fc93",
 
@@ -319,17 +319,17 @@
 
   "src/core/tasks_board.rs": "cccde82971ca59d1dff190d674b648c9cf80970beda6121092cf2a633fecf58b",
 
-  "src/core/tasks_v2.rs": "cdd96decb3bf9d86db3230061836d1dd17211921c206422794bc6bc2b2521639",
+  "src/core/tasks_v2.rs": "7aabfa827f1c65c59bcb7747221439e7ceba3fca27575ff29f3160781867e59a",
 
   "src/core/ui_prefs.rs": "26870e51eebbc5f4a8a405b1dd81b680140ae8191d9bbf626f4ce708d91c4203",
 
   "src/desktop/startup.rs": "1e5e0d9893e59322bc4aa931dde5c6bcbf958b154626e82b75c7dd92d3c76f5a",
 
-  "src/hex_engine.rs": "1c8bbb74f7285f6e731df0a3bcb8d57df3db1e535a74c32b22529e4abf54d5ac",
+  "src/hex_engine.rs": "96355e640b71c90b10f23a59d476bd0e25c0b0a7c3c66310167b8eeb89c3f06a",
 
-  "src/hex_engine/audio_retention/tests.rs": "e222ae001e30661415465c8a1c055b135c37ac0821496dbe25c47d1307fa8a77",
+  "src/hex_engine/audio_retention/tests.rs": "1895a6ef2c78d1ce038ff7b8ababd3c6aec669664568bc90ab24d300ff93ed6f",
 
-  "src/hex_install.rs": "8d8b3f5c82d7f8887aa5efd2a6125e15417ecfd894b130032bf4bf1fd4d49567",
+  "src/hex_install.rs": "17a784e113efb766fc3acc36f7dea91d931c139cb7894f8566159b6dc2eaf072",
 
   "src/hex_probe.rs": "4948f589e9abdef0399b16a8f6047ab0b43d8a401318fc8b3d19d8f3451e03c0",
 
@@ -341,9 +341,9 @@
 
   "src/listener/notes_environment.rs": "aacd3494b717dd4645689f236f59cfefcd9caabaa38947f8bf2aedc1bceb08ba",
 
-  "src/listener/status.rs": "e4f61e6f13d4939a68de3b41845b6f88055234487feecbf61f88683b5181bfa2",
+  "src/listener/status.rs": "e6c91367cc2d512c40533c4fb9bf32e3d8e78c4eb6bfe45d272a645d3596f380",
 
-  "src/listener/status/protocol_tests.rs": "feaa03a59db7ed5328132f23741a6b517c84141fea67ddf2b266656d8c89b502",
+  "src/listener/status/protocol_tests.rs": "1cced39503e17efb71a6e4dccd642b9964679554028d3f998543a1018999b8fb",
 
   "src/mcp/access.rs": "63a5df969d655db4d06a7d8e0bb21494a263614d597a6cf8138f238da4542df2",
 
@@ -407,7 +407,7 @@
 
   "src/ui/annotations/workflow.rs": "836dedbd5e9359b99955eb06c89e539a30c4be9cd45fa5573d0053ab6619d53c",
 
-  "src/ui/area.rs": "0e9f2cecaa419f18554e75258d62c324a021d102f0df83262a2888873f695a72",
+  "src/ui/area.rs": "ffbff4c05c71055f01b93bfce4ff4a80cebfac8178630d99afcb286a63295715",
 
   "src/ui/area_scene.rs": "6fcec92bb48e84a1c987b20dec14ed1c033e2a3cc066b6ed430b028dcce1cc42",
 
@@ -421,25 +421,25 @@
 
   "src/ui/cloud_ask.rs": "0b3cd72ff4fabf3bfdf64e0017c44851bef8113df24feede14e991364312e0ae",
 
-  "src/ui/edit_worker.rs": "0d5916963ecae2a66d28e8d7a6e7b950c2db378f1b1a3c5cb37bcea7b0e5dcc9",
+  "src/ui/edit_worker.rs": "6dab973a52d340cfa0d7e2a9dd2cf1cc583abaca4482374eed8516cee5c6a317",
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "2afc8aa6530573b0080c091fc7397e5822b6c1b2bb81835d1de0a5cfd216965f",
+  "src/ui/hex.rs": "07465705315268218b5e23808a9c82ec3a9119db420f6b05e020843fc70cd919",
 
-  "src/ui/hex/connection/stop.rs": "ee94fbf27c29fa984c584048e2a9423c43822a1954beb7a8d93d0a57c79172b4",
+  "src/ui/hex/connection/stop.rs": "dfe7ae78675583cbf54a620a4bfd5e657bd4e87158154896d30a4a2777887cfe",
 
-  "src/ui/hex/connection/stop_tests.rs": "4aad424bd0e3b3b47b464b0d00c3488a5ce4277901868c79863f039cff8ad675",
+  "src/ui/hex/connection/stop_tests.rs": "7542a2568ed934ef5c593298a2d4834f80f506d0aaa7c06200b8064759877643",
 
-  "src/ui/hex/connection/stop_tests/api.rs": "a5eef30dd59e1ca70f51ef0cb7f920d2f386452fcbc50bcfa8cadaeb59bab38d",
+  "src/ui/hex/connection/stop_tests/api.rs": "a0ccb9fd2ad6099ce5ee654462e129c1b439ad550f9030a9be64c8f503c7b3a6",
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
   "src/ui/hex/connection/stop_tests/start.rs": "29a6931581933702debfe0371801ba928979ecef2c500dbaef8ecf4bcab03534",
 
-  "src/ui/hex/settings.rs": "c8014f570fa2b64a1581dfca5559e8cce69d5308db1e15bad1f692ec873c597e",
+  "src/ui/hex/settings.rs": "75660cb542fdba6b719050ff8a10f5ec1c9e529452e5ff4df3bb6062be6634c2",
 
-  "src/ui/hex/setup.rs": "f1fbd10095d51c2d55662acb7799e25378f8442782a29179b71ee46a1b9633e9",
+  "src/ui/hex/setup.rs": "e7e35dcab6153b90efb30843e98d0298926cc4c25b0763abaf7f40433a879cc7",
 
   "src/ui/icons.rs": "f61bc8ca7cf8249e38377d485279dfb7a754cfb636ed0331ce64dfcf4de42068",
 
@@ -475,11 +475,11 @@
 
   "src/ui/theme.rs": "b1a5907573d892e311d82d609839bcf298e9f7e5b107daf571118ffffcd1f6b4",
 
-  "src/ui/updates.rs": "496aebc981bb86c2923660ab797b7fddbfd9f20982407b292208fd173c130c69",
+  "src/ui/updates.rs": "002173182f9ba9cb5249bf4c32dec64a445fda244d1c705a2df0e89c5ad2a248",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 
-  "src/updates_windows.rs": "e24efe06067fa422b6565213d81fe24fb681a9de736d0d730e187794b795e003",
+  "src/updates_windows.rs": "7ea133bde5474808f0bebfa3e777101530d5b7b89e9c8b930e93e7ed36d7f48d",
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
 
@@ -495,7 +495,7 @@
 
   "src/updates_windows/pipeline_diagnostic.rs": "601948c903326069dc9ea1b08fa5c1fd13a4b0e98b1c4c617de407e02feb46d1",
 
-  "src/updates_windows/pipeline_install_tests.rs": "de85e92739145be7677e214f6528dc0ba34d935b09eff6f136b23a7f7ca63e22",
+  "src/updates_windows/pipeline_install_tests.rs": "8380dc0895ecbe61e7e44bfd54d506e7e88fdb634b35a203b6ce4b6cbb30e254",
 
   "src/updates_windows/reconcile_tests.rs": "9baa04dd37c47de2ec51ecf740488309674cb1a7bf5741b405d35146c0c83c49"
 }
