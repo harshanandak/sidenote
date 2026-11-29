@@ -1950,8 +1950,7 @@ mod tests {
             .filter(|e| e.path.starts_with(&prefix))
             .filter_map(|e| e.text_color)
             .collect();
-        let page = crate::ui::theme::palette(false);
-        let ink = crate::ui::theme::sidebar_palette(false, page).ink;
+        let ink = el(&rt, "nav-name").text_color.expect("workspace label ink");
         let amber = rune::color::hex("#e3aa55").expect("logo tip colour");
         assert_eq!(tints, [ink, amber]);
     }
