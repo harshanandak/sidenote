@@ -21,6 +21,9 @@ use rune_kit::{Kit, Markdown, MarkdownStyle, Spinner, TextInput};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all};
 use std::sync::LazyLock;
 
+#[cfg(test)]
+mod dock_tests;
+
 static STAMP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[((?:\d{1,2}:)?\d{1,2}:\d{2})\]").expect("stamp pattern"));
 
@@ -1103,7 +1106,24 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
 }
 /// The round button at the pill's right end: a send arrow once there is text, a Stop square
 /// while a question runs.
-fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
+static ATTACH: rune::Icon = rune::Icon {
+    name: "ask-paperclip",
+    view: 24.0,
+    body: r#"<path d="M16.5 10.5 10 17a3.2 3.2 0 0 1-4.5-4.5l7-7a2.2 2.2 0 0 1 3.1 3.1l-6.8 6.8a1 1 0 0 1-1.5-1.5L12 9.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+fn attach_button(p: Palette) -> El {
+    super::widgets::icon_button(&ATTACH, "Attach", "ask-attach", ButtonRole::Ghost, p)
+        .size(28.0, DOCK_BUTTON)
+        .min_w(28.0)
+        .px(0.0)
+        .help("File attachments are unavailable in Ask")
+        .help_above()
+        .disabled(true)
+        .focusable(false)
+}
+
+fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
     let motion = motion_policy(s);
     let slot = col()
         .key("ask-action")
@@ -1144,9 +1164,16 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
             }),
         );
     }
+    let microphone = open && empty;
+    let (icon, label) = if microphone {
+        (&*icons::MIC, "Microphone")
+    } else {
+        (&*icons::ARROW_UP, "Ask (Enter)")
+    };
+    // A stable key keeps the action's existing paint transition and keyboard target.
     let send = super::widgets::icon_button(
-        &super::icons::ARROW_UP,
-        "Ask (Enter)",
+        icon,
+        label,
         "ask-send",
         super::widgets::ButtonRole::Primary,
         if empty {
@@ -1165,12 +1192,20 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
     .transition(replace)
     // Eligibility is synchronous; only the paint catches up.
     .motion(motion.paint)
-    .disabled(empty)
-    .on_press_tx(|s: &mut State, tx| {
-        let q = s.question.text.clone();
-        submit(s, &q, tx);
-    });
-    slot.child(if empty { send.inert() } else { send })
+    .disabled(empty);
+    let send = if microphone {
+        send.help("Voice input is unavailable in Ask")
+            .help_above()
+            .focusable(false)
+    } else if empty {
+        send.inert()
+    } else {
+        send.on_press_tx(|s: &mut State, tx| {
+            let q = s.question.text.clone();
+            submit(s, &q, tx);
+        })
+    };
+    slot.child(send)
 }
 
 /// Pinned to the bottom of the meeting pane or the home page, over what is behind it.
@@ -1485,7 +1520,8 @@ fn overlay_at(
         .children(lead)
         .child(input)
         .children(model_chip_visible(s).then(|| model_chip(s, k, p, pending, model_max, layer)))
-        .child(action(s, p, pending, empty));
+        .children(open.then(|| attach_button(p)))
+        .child(action(s, p, pending, empty, open));
     let pill = pill
         .border(1.0, if error { p.warn } else { p.line })
         .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
