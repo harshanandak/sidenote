@@ -1437,7 +1437,7 @@ mod tests {
                     assert_eq!(count(&rt, key), 0, "{detail}");
                 }
                 assert!(el(&rt, "nav-search").focused, "{detail} from {source}");
-                rt.key(rune::Key::Enter.into());
+                rt.key(rune::Key::Text(" ".into()).into());
                 settle(&mut rt);
                 assert!(rt.state.finder.is_some(), "{detail} from {source}");
                 rt.key(rune::Key::Escape.into());
