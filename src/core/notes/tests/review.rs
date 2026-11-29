@@ -169,7 +169,10 @@ fn missing_prepared_input_does_not_starve_healthy_notes() {
     assert!(prepared.is_dir());
     let settings = settings_fixture();
     let inputs = meeting_parts::inputs(&root.0);
-    queue::enqueue_in(&root.0, &inputs, ID, None, &settings).unwrap();
+    // A prepared multipart meeting runs on explicit request, as in
+    // `multipart_pause_resume_end_runs_once_over_ordered_parts`; an
+    // automatic (None) request stays ineligible by design.
+    queue::enqueue_in(&root.0, &inputs, ID, Some(Request::TryAgain), &settings).unwrap();
     // Remove only A's prepared child folder; the durable job and record stay.
     let backup = root.0.join("backup-prepared-input");
     fs::rename(inputs.join(ID), &backup).unwrap();
@@ -183,14 +186,16 @@ fn missing_prepared_input_does_not_starve_healthy_notes() {
     queue::enqueue_in(&root.0, &hex, other, None, &settings).unwrap();
     let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
     queue::drain(&root.0, &hex, &mut fake, || Ok(settings.clone())).unwrap();
-    assert!(matches!(
-        queue::read(&root.0, other).unwrap().unwrap().state,
-        JobState::Done { .. }
-    ));
-    assert!(matches!(
-        queue::read(&root.0, ID).unwrap().unwrap().state,
-        JobState::Queued
-    ));
+    let other_state = queue::read(&root.0, other).unwrap().unwrap().state;
+    assert!(
+        matches!(other_state, JobState::Done { .. }),
+        "healthy B must finish while A is deferred, got {other_state:?}"
+    );
+    let deferred_state = queue::read(&root.0, ID).unwrap().unwrap().state;
+    assert!(
+        matches!(deferred_state, JobState::Queued),
+        "deferred A must stay queued, got {deferred_state:?}"
+    );
     assert_eq!(fake.calls.len(), 2);
     // Restore A's input; the deferred job becomes eligible again and completes.
     fs::rename(&backup, inputs.join(ID)).unwrap();
@@ -200,10 +205,11 @@ fn missing_prepared_input_does_not_starve_healthy_notes() {
         Ok(sorted()),
     ]);
     queue::drain(&root.0, &hex, &mut fake, || Ok(settings.clone())).unwrap();
-    assert!(matches!(
-        queue::read(&root.0, ID).unwrap().unwrap().state,
-        JobState::Done { .. }
-    ));
+    let restored_state = queue::read(&root.0, ID).unwrap().unwrap().state;
+    assert!(
+        matches!(restored_state, JobState::Done { .. }),
+        "restored A must complete, got {restored_state:?}"
+    );
 }
 #[test]
 fn shared_summary_store_failure_still_aborts_drain() {
@@ -223,6 +229,9 @@ fn shared_summary_store_failure_still_aborts_drain() {
     fs::remove_dir_all(&inputs).unwrap();
     let mut fake = Fake::new(vec![]);
     let result = queue::drain(&root.0, &hex, &mut fake, || Ok(settings.clone()));
-    assert!(result.is_err(), "shared root failure must abort the drain");
+    assert!(
+        result.is_err(),
+        "shared root failure must abort the drain, got {result:?}"
+    );
     assert!(fake.calls.is_empty());
 }
