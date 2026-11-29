@@ -844,14 +844,14 @@ pub fn listener_popover(
     key: &'static str,
 ) -> El {
     use super::widgets;
-    let popover = rune_kit::Popover::new(key);
     let open = s.updates.listener_open.get() == Some(key);
     let Some((reason, can_retry)) = block else {
         if open {
             s.updates.listener_open.set(None);
         }
-        // Keep the button mounted at the same path as the recovery trigger.
-        return popover.build(&super::theme::kit(&p), layer).child(trigger);
+        // Rune resolves a held press by its path on release. A press on the recovery
+        // trigger must not reach the ready button even though both have the same key.
+        return row().key(format!("{key}-ready")).child(trigger);
     };
     let trigger = super::widgets::menu_trigger(trigger, open, p, move |s| {
         s.updates
@@ -877,7 +877,7 @@ pub fn listener_popover(
             },
         )
     });
-    let trigger = popover
+    let trigger = rune_kit::Popover::new(key)
         .trigger(trigger)
         .label("Cannot start recording")
         .open(open)
