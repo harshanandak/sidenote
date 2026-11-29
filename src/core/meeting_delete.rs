@@ -1,6 +1,6 @@
 //! Explicit ownership for local meeting recycling.
 pub use super::store_io::WriteStage;
-use super::{file_reads, meeting_parts::Part, store_io};
+use super::{failure::AtStage, file_reads, meeting_parts::Part, store_io};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -280,9 +280,11 @@ impl Storage {
 
     pub fn inventory(&self, id: &str) -> io::Result<Inventory> {
         self.inventory_selected(id, self.selection(id)?)
+            .map_err(|failure| failure.source)
     }
 
-    fn inventory_selected(&self, id: &str, selection: Selection) -> io::Result<Inventory> {
+    fn inventory_selected(&self, id: &str, selection: Selection) -> DeleteIo<Inventory> {
+        use DeleteStage::{AggregateManifest, MemberInspection};
         let Selection {
             ids,
             physical,
@@ -296,28 +298,34 @@ impl Storage {
         if multipart {
             let aggregate = PathBuf::from("local/meeting-inputs").join(id);
             let _: serde_json::Map<String, serde_json::Value> =
-                read(&self.state.join(&aggregate).join("manifest.json"))?;
-            self.member(aggregate, true, &mut inventory.members)?;
+                read(&self.state.join(&aggregate).join("manifest.json"))
+                    .staged(AggregateManifest)?;
+            self.member(aggregate, true, &mut inventory.members)
+                .staged(MemberInspection)?;
             self.member(
                 PathBuf::from("local/meeting-parts").join(format!("{id}.json")),
                 true,
                 &mut inventory.members,
-            )?;
+            )
+            .staged(MemberInspection)?;
         }
         for part in physical {
             self.physical(&part, &mut inventory)?;
         }
         for id in &inventory.ids {
-            self.state_members(id, &mut inventory.members)?;
+            self.state_members(id, &mut inventory.members)
+                .staged(MemberInspection)?;
         }
         Ok(inventory)
     }
 
-    fn physical(&self, id: &str, inventory: &mut Inventory) -> io::Result<()> {
+    fn physical(&self, id: &str, inventory: &mut Inventory) -> DeleteIo<()> {
         let root = self.meetings.join(id);
-        let _: serde_json::Map<String, serde_json::Value> = read(&root.join("manifest.json"))?;
-        self.fingerprint_hex(Path::new(id), &mut inventory.hex_inputs)?;
-        Ok(())
+        let _: serde_json::Map<String, serde_json::Value> =
+            read(&root.join("manifest.json")).staged(DeleteStage::PhysicalManifest)?;
+        self.fingerprint_hex(Path::new(id), &mut inventory.hex_inputs)
+            .map(|_| ())
+            .staged(DeleteStage::HexFingerprint)
     }
 
     fn fingerprint_hex(
@@ -453,19 +461,60 @@ pub enum MoveEvent {
     SyncPurge,
 }
 
+macro_rules! delete_stages {
+    ($($stage:ident $code:literal $step:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug)]
+        pub enum DeleteStage { $($stage),+ }
+
+        impl DeleteStage {
+            pub fn details(self) -> (&'static str, &'static str) {
+                match self {
+                    $(Self::$stage => ($code, $step)),+
+                }
+            }
+            pub fn error(self, source: io::Error) -> DeleteFailure {
+                DeleteFailure { stage: self, source }
+            }
+        }
+    };
+}
+
+delete_stages! {
+    Setup "setup" "open the meeting storage",
+    RecycleLock "recycle_lock" "lock the deleted meetings folder",
+    Selection "selection" "identify the meeting's files",
+    WriterClaims "writer_claims" "lock the meeting's local files",
+    EligibilityCheck "eligibility" "check whether the meeting can be deleted",
+    JobState "job_state" "check the meeting's notes jobs",
+    Queue "queue" "check the meeting's processing queue",
+    Settle "settle" "check for pending task updates",
+    ScriptLock "script_lock" "check for running notes scripts",
+    AggregateManifest "aggregate_manifest" "read the multipart manifest",
+    PhysicalManifest "physical_manifest" "read a recording manifest",
+    HexFingerprint "hex_fingerprint" "read the meeting's recording files",
+    MemberInspection "member_inspection" "inspect the meeting's local files",
+    Suppression "suppression" "update the deleted meetings index",
+    TransactionDir "transaction_dir" "prepare the deleted meeting folder",
+    Journal "journal" "write the delete recovery record",
+    Move "move" "move the meeting's local files",
+}
+
+pub type DeleteFailure = super::failure::StagedIo<DeleteStage>;
+type DeleteIo<T> = Result<T, DeleteFailure>;
+
 #[derive(Debug)]
 pub enum DeleteError {
     Refused(Eligibility),
-    Failed(io::Error),
+    Failed(DeleteFailure),
     Partial {
         transaction: String,
-        source: io::Error,
+        failure: DeleteFailure,
     },
 }
 
-impl From<io::Error> for DeleteError {
-    fn from(source: io::Error) -> Self {
-        Self::Failed(source)
+impl From<DeleteFailure> for DeleteError {
+    fn from(failure: DeleteFailure) -> Self {
+        Self::Failed(failure)
     }
 }
 
@@ -482,6 +531,7 @@ pub struct Receipt {
 }
 
 type Suppression = BTreeMap<String, String>;
+type PlannedMove = (usize, PathBuf, PathBuf, bool);
 
 static VISIBILITY: std::sync::RwLock<u64> = std::sync::RwLock::new(0);
 
@@ -543,7 +593,7 @@ pub(crate) fn claim_write(state: &Path, id: &str) -> io::Result<Option<MeetingCl
     Ok((!read_suppression(state)?.contains_key(id)).then_some(claim))
 }
 
-pub(super) fn busy(error: &io::Error) -> bool {
+pub fn busy(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::WouldBlock || matches!(error.raw_os_error(), Some(32 | 33))
 }
 
@@ -709,19 +759,20 @@ impl Storage {
         id: &str,
         title: String,
         now_ms: i64,
-        eligibility: impl FnOnce(&BTreeSet<String>) -> io::Result<Eligibility>,
+        eligibility: impl FnOnce(&BTreeSet<String>) -> DeleteIo<Eligibility>,
         mut moved: impl FnMut(MoveEvent) -> io::Result<()>,
     ) -> Result<String, DeleteError> {
-        let _transaction = self.lock()?;
-        let initial = self.selection(id)?;
+        use DeleteStage::*;
+        let _transaction = self.lock().staged(RecycleLock)?;
+        let initial = self.selection(id).staged(Selection)?;
         let _claims = match self.claims(&initial.ids) {
             Err(e) if busy(&e) => return Err(DeleteError::Refused(Eligibility::Processing)),
-            result => result?,
+            result => result.staged(WriterClaims)?,
         };
-        let selected = self.selection(id)?;
+        let selected = self.selection(id).staged(Selection)?;
         if selected.ids != initial.ids || chrono::DateTime::from_timestamp_millis(now_ms).is_none()
         {
-            return Err(invalid().into());
+            return Err(Selection.error(invalid()).into());
         }
         let eligibility = eligibility(&selected.ids)?;
         if eligibility != Eligibility::Ready {
@@ -732,11 +783,11 @@ impl Storage {
             members,
             hex_inputs,
         } = self.inventory_selected(id, selected)?;
-        let suppression = read_suppression(&self.state)?;
+        let suppression = read_suppression(&self.state).staged(Suppression)?;
         if ids.iter().any(|id| suppression.contains_key(id)) {
-            return Err(invalid().into());
+            return Err(Suppression.error(invalid()).into());
         }
-        let transaction = super::device::random_id()?;
+        let transaction = super::device::random_id().staged(TransactionDir)?;
         let mut receipt = Receipt {
             title,
             ids,
@@ -748,11 +799,30 @@ impl Storage {
             hex_inputs,
         };
         // Moved flags shrink on delete. Reserve room for the longer restore phase.
-        if Self::journal_bytes(&receipt)?.len() as u64 + 16 > file_reads::SUMMARY_MAX {
-            return Err(invalid().into());
+        let journal_len = Self::journal_bytes(&receipt).staged(Journal)?.len() as u64;
+        if journal_len + 16 > file_reads::SUMMARY_MAX {
+            return Err(Journal.error(invalid()).into());
         }
-        self.suppression_bytes(&receipt)?;
-        let dir = self.transaction(&transaction)?;
+        self.suppression_bytes(&receipt).staged(Suppression)?;
+        self.create_transaction(&transaction, &mut moved)
+            .staged(TransactionDir)?;
+        self.journal(&receipt, &mut moved)
+            .and_then(|()| moved(MoveEvent::Receipt))
+            .staged(Journal)
+            .and_then(|()| self.resume(&mut receipt, &mut moved))
+            .map_err(|failure| DeleteError::Partial {
+                transaction: transaction.clone(),
+                failure,
+            })?;
+        Ok(transaction)
+    }
+
+    fn create_transaction(
+        &self,
+        transaction: &str,
+        moved: &mut impl FnMut(MoveEvent) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let dir = self.transaction(transaction)?;
         let parent = dir.parent().ok_or_else(invalid)?;
         store_io::reject_reparse(parent)?;
         moved(MoveEvent::SyncState)?;
@@ -765,15 +835,7 @@ impl Storage {
         fs::create_dir(&dir)?;
         moved(MoveEvent::CreatedTransaction)?;
         moved(MoveEvent::SyncRecycleRoot)?;
-        sync_directory(parent)?;
-        self.journal(&receipt, &mut moved)
-            .and_then(|()| moved(MoveEvent::Receipt))
-            .and_then(|()| self.resume(&mut receipt, &mut moved))
-            .map_err(|source| DeleteError::Partial {
-                transaction: transaction.clone(),
-                source,
-            })?;
-        Ok(transaction)
+        sync_directory(parent)
     }
 
     fn suppression_bytes(&self, receipt: &Receipt) -> io::Result<Vec<u8>> {
@@ -813,14 +875,7 @@ impl Storage {
         dir.join(index.to_string())
     }
 
-    fn resume(
-        &self,
-        receipt: &mut Receipt,
-        moved: &mut impl FnMut(MoveEvent) -> io::Result<()>,
-    ) -> io::Result<()> {
-        if receipt.phase == Phase::Restored {
-            return self.unsuppress(receipt, moved);
-        }
+    fn move_plan(&self, receipt: &Receipt) -> io::Result<Vec<PlannedMove>> {
         let deleting = receipt.phase == Phase::Deleting;
         let starting_restore = receipt.phase == Phase::Deleted;
         let dir = self.transaction(&receipt.transaction)?;
@@ -854,20 +909,34 @@ impl Storage {
             work.push((index, from, to, pending));
         }
 
-        if starting_restore {
-            receipt.phase = Phase::Restoring;
-            self.journal(receipt, moved)?;
-            moved(MoveEvent::Receipt)?;
+        Ok(work)
+    }
+
+    fn resume(
+        &self,
+        receipt: &mut Receipt,
+        moved: &mut impl FnMut(MoveEvent) -> io::Result<()>,
+    ) -> DeleteIo<()> {
+        use DeleteStage::*;
+        if receipt.phase == Phase::Restored {
+            return self.unsuppress(receipt, moved).staged(Suppression);
         }
-        self.suppress(receipt, moved)?;
-        moved(MoveEvent::Suppressed)?;
+        let deleting = receipt.phase == Phase::Deleting;
+        let work = self.move_plan(receipt).staged(MemberInspection)?;
+        if receipt.phase == Phase::Deleted {
+            receipt.phase = Phase::Restoring;
+            self.journal(receipt, moved).staged(Journal)?;
+            moved(MoveEvent::Receipt).staged(Journal)?;
+        }
+        self.suppress(receipt, moved).staged(Suppression)?;
+        moved(MoveEvent::Suppressed).staged(Suppression)?;
         for (index, from, to, pending) in work {
             if receipt.moved[index] != deleting {
                 let member = &receipt.members[index];
-                move_member(&from, &to, member, pending, index, moved)?;
+                move_member(&from, &to, member, pending, index, moved).staged(Move)?;
                 receipt.moved[index] = deleting;
-                self.journal(receipt, moved)?;
-                moved(MoveEvent::Recorded(index))?;
+                self.journal(receipt, moved).staged(Journal)?;
+                moved(MoveEvent::Recorded(index)).staged(Journal)?;
             }
         }
         receipt.phase = if deleting {
@@ -875,10 +944,10 @@ impl Storage {
         } else {
             Phase::Restored
         };
-        self.journal(receipt, moved)?;
-        moved(MoveEvent::Finished(receipt.phase))?;
+        self.journal(receipt, moved).staged(Journal)?;
+        moved(MoveEvent::Finished(receipt.phase)).staged(Journal)?;
         if !deleting {
-            self.unsuppress(receipt, moved)?;
+            self.unsuppress(receipt, moved).staged(Suppression)?;
         }
         Ok(())
     }
@@ -891,7 +960,8 @@ impl Storage {
             receipt.phase,
             Phase::Deleting | Phase::Restoring | Phase::Restored
         ) {
-            self.resume(&mut receipt, &mut |_| Ok(()))?;
+            self.resume(&mut receipt, &mut |_| Ok(()))
+                .map_err(|failure| failure.source)?;
         }
         Ok(receipt.phase)
     }
@@ -908,9 +978,9 @@ impl Storage {
         let mut receipt = self.receipt(id)?;
         let _claims = self.claims(&receipt.ids)?;
         match receipt.phase {
-            Phase::Deleted | Phase::Restoring | Phase::Restored => {
-                self.resume(&mut receipt, &mut checkpoint)
-            }
+            Phase::Deleted | Phase::Restoring | Phase::Restored => self
+                .resume(&mut receipt, &mut checkpoint)
+                .map_err(|failure| failure.source),
             _ => Err(invalid()),
         }
     }

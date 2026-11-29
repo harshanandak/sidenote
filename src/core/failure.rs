@@ -89,12 +89,32 @@ impl fmt::Display for Failure {
 }
 impl std::error::Error for Failure {}
 
+pub struct StagedIo<S> {
+    pub stage: S,
+    pub source: io::Error,
+}
+
+impl<S: fmt::Debug> fmt::Debug for StagedIo<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StagedIo")
+            .field("stage", &self.stage)
+            .field("kind", &self.source.kind())
+            .field("os", &self.source.raw_os_error())
+            .finish()
+    }
+}
+
 pub(crate) trait AtStage<T> {
     fn at(self, stage: Stage) -> io::Result<T>;
+    fn staged<S>(self, stage: S) -> Result<T, StagedIo<S>>;
 }
 impl<T> AtStage<T> for io::Result<T> {
     fn at(self, stage: Stage) -> io::Result<T> {
         self.map_err(|error| stage.error(error))
+    }
+
+    fn staged<S>(self, stage: S) -> Result<T, StagedIo<S>> {
+        self.map_err(|source| StagedIo { stage, source })
     }
 }
 

@@ -655,7 +655,7 @@ pub fn recycle_meeting(
     meeting: &Meeting,
     unsaved_notes: bool,
 ) -> Result<String, super::meeting_delete::DeleteError> {
-    use super::meeting_delete::{DeleteError, Eligibility};
+    use super::meeting_delete::{DeleteError, DeleteStage, Eligibility};
     if meeting.device.is_some() {
         return Err(DeleteError::Refused(Eligibility::Peer));
     }
@@ -664,7 +664,8 @@ pub fn recycle_meeting(
     if meeting.folder != meetings.join(&meeting.id)
         && meeting.folder != super::meeting_parts::inputs(&state).join(&meeting.id)
     {
-        return Err(super::store_io::invalid("Unknown meeting source").into());
+        let source = super::store_io::invalid("Unknown meeting source");
+        return Err(DeleteStage::Selection.error(source).into());
     }
     recycle_meeting_in(
         &state,
@@ -686,11 +687,12 @@ fn recycle_meeting_in(
     notes_write_lock: &std::sync::Mutex<()>,
     status: impl FnOnce() -> Option<serde_json::Value>,
 ) -> Result<String, super::meeting_delete::DeleteError> {
-    use super::meeting_delete::{DeleteError, Eligibility, MeetingClaim, Storage};
+    use super::failure::AtStage;
+    use super::meeting_delete::{DeleteError, DeleteStage::*, Eligibility, MeetingClaim, Storage};
     if unsaved_notes {
         return Err(DeleteError::Refused(Eligibility::UnsavedNotes));
     }
-    let storage = Storage::new(meetings, state)?;
+    let storage = Storage::new(meetings, state).staged(Setup)?;
     let settle = super::settle::Store::new(state.to_owned(), meetings.to_owned());
     let mut claims = (None, None, None);
     storage.delete(
@@ -718,7 +720,7 @@ fn recycle_meeting_in(
             if eligibility != Eligibility::Ready {
                 return Ok(eligibility);
             }
-            for session in super::meeting_parts::list(state)? {
+            for session in super::meeting_parts::list(state).staged(EligibilityCheck)? {
                 if session.pending_start_ms.is_some() {
                     return Ok(Eligibility::Recording);
                 }
@@ -733,29 +735,30 @@ fn recycle_meeting_in(
                 }
             }
             for id in ids {
-                if super::notes::queue::recycle_busy(state, id)?
-                    || super::meeting_router::jobs::recycle_busy(state, id)?
+                if super::notes::queue::recycle_busy(state, id).staged(JobState)?
+                    || super::meeting_router::jobs::recycle_busy(state, id).staged(Queue)?
                 {
                     return Ok(Eligibility::Processing);
                 }
                 for root in [meetings.to_owned(), super::meeting_parts::inputs(state)] {
                     let folder = root.join(id);
-                    if folder.join("final.pending").try_exists()?
-                        || super::meeting_delete::lock_busy(&folder.join(".notes-engine.lock"))?
+                    if folder.join("final.pending").try_exists().staged(JobState)?
+                        || super::meeting_delete::lock_busy(&folder.join(".notes-engine.lock"))
+                            .staged(JobState)?
                     {
                         return Ok(Eligibility::Processing);
                     }
                 }
             }
-            if let (Some(live), Some(settle)) =
-                (notes_write_lock.try_lock().ok(), settle.recycle_claim(ids)?)
-            {
+            if let (Some(live), Some(settle)) = (
+                notes_write_lock.try_lock().ok(),
+                settle.recycle_claim(ids).staged(Settle)?,
+            ) {
                 let scripts = match MeetingClaim::try_lock(&state.join("local/notes-script.lock")) {
-                    Ok(lock) => lock,
                     Err(e) if super::meeting_delete::busy(&e) => {
                         return Ok(Eligibility::Processing);
                     }
-                    Err(e) => return Err(e),
+                    result => result.staged(ScriptLock)?,
                 };
                 let _ = claims.0.insert(live);
                 let _ = claims.1.insert(settle);
