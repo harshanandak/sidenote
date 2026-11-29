@@ -249,7 +249,7 @@ pub(crate) fn enqueue_in(root: &Path, meetings: &Path, id: &str) -> Result<()> {
     enqueue_with(root, meetings, id, false)
 }
 fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Result<()> {
-    let _update_activity = crate::updates::activity()?;
+    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::RoutingEnqueue)?;
     if !valid_id(id) {
         return Err("Invalid meeting id".into());
     }
@@ -838,7 +838,7 @@ pub fn run_pending() -> Result<()> {
     })
 }
 pub(crate) fn run_pending_with(worker: impl FnMut(&Job, &Path) -> Result<Command>) -> Result<()> {
-    let _update_activity = crate::updates::activity()?;
+    let _update_activity = crate::updates::activity(crate::updates::ActivityKind::RoutingWorker)?;
     let root = super::super::state_dir();
     let args: Vec<_> = std::env::args().collect();
     let automatic = crate::service::active() || args.iter().any(|arg| arg == "--automatic");

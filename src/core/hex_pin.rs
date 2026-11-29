@@ -2,9 +2,8 @@ use super::{file_reads, store_io};
 use crate::hex_policy::{self, Backend, Error};
 use crate::hex_policy::{Ownership, RegistryValue, disabled_value};
 use serde::{Deserialize, Serialize};
-use std::cell::Cell;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs::File,
     io,
     path::{Path, PathBuf},
@@ -153,6 +152,7 @@ pub(crate) struct Session {
     path: PathBuf,
     journal: RefCell<Journal>,
     replaced: Cell<bool>,
+    write_failed: Cell<bool>,
 }
 
 impl Session {
@@ -176,6 +176,7 @@ impl Session {
             path,
             journal: RefCell::new(journal),
             replaced: Cell::new(false),
+            write_failed: Cell::new(false),
         })
     }
 
@@ -260,18 +261,30 @@ impl Session {
     }
 
     fn save(&self, change: impl FnOnce(&mut Journal)) -> io::Result<()> {
+        if self.write_failed.get() {
+            return Err(io::Error::other(
+                "Hex policy journal write failed earlier in this session",
+            ));
+        }
         let mut next = self.journal.borrow().clone();
         change(&mut next);
-        if !next.valid() || serde_json::to_vec_pretty(&next)?.len() as u64 > file_reads::SUMMARY_MAX
-        {
+        let bytes = serde_json::to_vec_pretty(&next)?;
+        if !next.valid() || bytes.len() as u64 > file_reads::SUMMARY_MAX {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Invalid Hex policy journal",
             ));
         }
+        // The file may already have been published when the write returns an error.
+        #[cfg(not(test))]
+        store_io::atomic_write_checked(&self.path, &bytes, |_| Ok(()))
+            .inspect_err(|_| self.write_failed.set(true))?;
         #[cfg(test)]
-        tests::before_save()?;
-        store_io::write(&self.path, &next)?;
+        tests::before_save()
+            .and_then(|()| {
+                store_io::atomic_write_checked(&self.path, &bytes, tests::check_write_stage)
+            })
+            .inspect_err(|_| self.write_failed.set(true))?;
         self.journal.replace(next);
         Ok(())
     }
