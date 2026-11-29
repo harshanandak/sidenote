@@ -860,7 +860,7 @@ impl State {
         self.live_sync_start();
         if !recording
             && !busy
-            && self.hex_stop_confirmed()
+            && (self.hex_stop_confirmed() || self.hex.stopped())
             && self.live.as_ref().is_some_and(|l| l.generate_after_pause)
         {
             self.retry_paused_notes();

@@ -717,6 +717,10 @@ impl State {
             return false;
         }
         let (sent, r) = sample;
+        let stopped = self
+            .hex_stop_unconfirmed()
+            .then(|| self.hex_observed_stop(sent, &r))
+            .flatten();
         let changed = self.hex.status.as_ref() != Some(&r) || self.live.is_some();
         let before = (
             self.hex.installation.clone(),
@@ -727,9 +731,11 @@ impl State {
         );
         // Keep capability retries, install detection and visibility handling on every sample.
         self.hex_status_at(r, sent);
-        let stop_finished = self.hex_finish_observed_stop();
+        if let Some(recording) = stopped {
+            self.hex_complete_stop(recording);
+        }
         changed
-            || stop_finished
+            || stopped.is_some()
             || self.live.is_some()
             || before
                 != (

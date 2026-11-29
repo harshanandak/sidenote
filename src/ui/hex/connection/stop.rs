@@ -6,14 +6,17 @@ pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishin
 
 pub(super) struct Completion {
     recording: u64,
+    started: Instant,
     pub(super) deadline: Option<Instant>,
 }
 
 pub(in crate::ui) fn scene(s: &mut State, timed_out: bool) {
     super::super::live::scene_making(s, "transcribing");
+    let now = Instant::now();
     s.hex.stop = Some(Completion {
         recording: 0,
-        deadline: (!timed_out).then(|| Instant::now() + WAIT),
+        started: now,
+        deadline: (!timed_out).then_some(now + WAIT),
     });
 }
 
@@ -43,6 +46,7 @@ impl State {
         }
         self.hex.stop = Some(Completion {
             recording,
+            started: now,
             deadline: Some(now + WAIT),
         });
     }
@@ -62,7 +66,15 @@ impl State {
             || matches!(error, HexError::Failed { code: Some(code), .. }
                 if matches!(code.as_str(), "recording-changed" | "not-recording" | "busy"));
         let status = self.hex.status.as_ref().and_then(|r| r.as_ref().ok());
-        if status.is_some_and(terminal) {
+        if status.is_some_and(terminal)
+            && self.hex.stop.as_ref().is_some_and(|stop| {
+                stop.recording == recording
+                    && self
+                        .hex
+                        .last_status_request
+                        .is_some_and(|sent| sent >= stop.started)
+            })
+        {
             self.hex_complete_stop(recording);
             self.hex.error = Some("The recording already ended in Hex.");
         } else if matches!(status, Some(s) if s.meeting_state == "transcribing") {
@@ -103,15 +115,12 @@ impl State {
         if !self.hex_accept_status(&sample) {
             return;
         }
-        let (sent, Ok(status)) = sample else { return };
-        if terminal(&status) {
-            let stop = self.hex.stop.as_mut().unwrap();
-            stop.deadline = None;
-            let recording = stop.recording;
-            self.hex_status_at(Ok(status), sent);
-            self.hex.error = None;
+        let (sent, status) = sample;
+        if let Some(recording) = self.hex_observed_stop(sent, &status) {
+            self.hex.stop.as_mut().unwrap().deadline = None;
+            self.hex_status_at(status, sent);
             self.hex_complete_stop(recording);
-        } else {
+        } else if let Ok(status) = status {
             let transcribing = status.meeting_state == "transcribing";
             self.hex_status_at(Ok(status), sent);
             if transcribing {
@@ -120,23 +129,21 @@ impl State {
         }
     }
 
-    pub(in crate::ui) fn hex_finish_observed_stop(&mut self) -> bool {
-        if self.hex.record_busy
-            || !self.hex_stop_unconfirmed()
-            || !self
-                .hex
-                .status
-                .as_ref()
-                .is_some_and(|r| r.as_ref().is_ok_and(terminal))
-        {
-            return false;
-        }
-        self.hex.error = None;
-        self.hex_complete_stop(self.hex.stop.as_ref().unwrap().recording);
-        true
+    pub(super) fn hex_observed_stop(
+        &self,
+        sent: Instant,
+        status: &Result<EngineState, HexError>,
+    ) -> Option<u64> {
+        let stop = self.hex.stop.as_ref()?;
+        (!self.hex.record_busy
+            && sent >= stop.started
+            && (status.as_ref().is_ok_and(terminal)
+                || matches!(status, Err(HexError::HexNotRunning))))
+        .then_some(stop.recording)
     }
 
-    fn hex_complete_stop(&mut self, recording: u64) {
+    pub(super) fn hex_complete_stop(&mut self, recording: u64) {
+        self.hex.error = None;
         self.hex.stop = None;
         if self.live.as_ref().map(|l| l.recording_id) == Some(recording) {
             self.live_stopped();

@@ -943,6 +943,145 @@ fn stale_stop_uses_command_budget_with_cached_capabilities() {
     assert!(state.hex.error.is_none());
 }
 
+#[cfg(windows)]
+#[test]
+fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
+    use crate::ui::live::Phase;
+    use sidenote::core::{self, meeting_parts, notes};
+    use std::fs;
+
+    if isolated_api_test("shutdown_after_expired_stop_releases_controls_and_preserves_recovery") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let root = core::state_dir();
+    let id = "100-1";
+    let part = core::meetings_dir().join(id);
+    fs::create_dir_all(&part).unwrap();
+    let manifest = part.join("manifest.json");
+    fs::write(&manifest, r#"{"status":"recording","duration_ms":1000}"#).unwrap();
+    let transcript = part.join("transcript.ndjson");
+    let row = r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic part","source":"microphone"}"#;
+    fs::write(&transcript, row).unwrap();
+    fs::write(
+        root.join("config.json"),
+        r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","auto":false}}"#,
+    )
+    .unwrap();
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        id
+    );
+
+    let stale_shutdown = sample_status(|| Err(HexError::HexNotRunning));
+    api.data.lock().unwrap().stop_state = Some("transcribing");
+    let personal_notes = "Synthetic personal notes before shutdown";
+    state.live_notes = rune::TextEdit::new(personal_notes);
+    state.meeting_generate();
+    assert!(state.hex.record_busy && state.hex_stop_pending());
+    Fixture::finish(&mut state);
+    Fixture::stop_status(&mut state);
+    state.live_tick();
+    api.assert_stops(1);
+    assert_eq!(state.hex.state().unwrap().meeting_state, "transcribing");
+    fs::write(&manifest, r#"{"status":"transcribing","duration_ms":1000}"#).unwrap();
+    assert!(state.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    assert!(state.hex_stop_unconfirmed());
+    assert_eq!(
+        state.install_blocker(),
+        Some("Waiting for the Hex recording command.")
+    );
+
+    for (case, sample) in [
+        ("stale shutdown", stale_shutdown),
+        ("timeout", sample_status(|| Err(HexError::Timeout))),
+        (
+            "generic failure",
+            sample_status(|| {
+                Err(HexError::Failed {
+                    code: None,
+                    stderr_summary: "fixture transport failure",
+                })
+            }),
+        ),
+        ("unsupported", sample_status(|| Err(HexError::Unsupported))),
+    ] {
+        state.apply_event(Event::Hex(Msg::ObservedStatus(sample)));
+        assert!(state.hex_stop_unconfirmed(), "{case}");
+    }
+    state.apply_event(Event::Hex(Msg::WatcherStopped));
+    assert!(state.hex_stop_unconfirmed());
+
+    state.apply_event(Event::Hex(Msg::ObservedStatus(sample_status(|| {
+        Err(HexError::HexNotRunning)
+    }))));
+    assert!(!state.hex_stop_pending());
+    assert_ne!(
+        state.install_blocker(),
+        Some("Waiting for the Hex recording command.")
+    );
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.phase, Phase::Paused);
+    assert!(live.generate_after_pause);
+    let saved = meeting_parts::read(&root, id).unwrap().unwrap();
+    assert_eq!(saved.phase, meeting_parts::Phase::Paused);
+    assert_eq!(saved.parts[0].id, id);
+    assert_eq!(saved.requested_parts, 0);
+    assert_eq!(notes::status(id), None);
+    let prepared = meeting_parts::inputs(&root).join(id);
+    assert_eq!(
+        fs::read_to_string(prepared.join("notes.md")).unwrap(),
+        personal_notes
+    );
+    assert_eq!(fs::read_to_string(&transcript).unwrap(), row);
+
+    fs::write(&manifest, r#"{"status":"complete","duration_ms":1000}"#).unwrap();
+    let work = state.capture_live_work();
+    state.live_sync();
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.phase, Phase::Making);
+    assert!(!live.generate_after_pause);
+    assert_eq!(
+        meeting_parts::read(&root, id)
+            .unwrap()
+            .unwrap()
+            .requested_parts,
+        1
+    );
+    assert!(
+        fs::read_to_string(prepared.join("transcript.ndjson"))
+            .unwrap()
+            .contains("Synthetic part")
+    );
+    work.try_recv().expect("deferred notes submission")();
+    let result = state
+        .events_rx
+        .try_iter()
+        .find_map(|event| match event {
+            Event::Hex(Msg::NotesRequested(result)) => Some(result),
+            _ => None,
+        })
+        .expect("notes submission result");
+    assert!(result.is_ok());
+    state.apply_event(Event::Hex(Msg::NotesRequested(result)));
+    assert_eq!(notes::status(id), Some(notes::JobState::Queued));
+    drop(work);
+    state.live_writer = None;
+
+    api.data.lock().unwrap().meeting_state = Some("idle");
+    let idle = command_status_sample(&state);
+    state.apply_event(Event::Hex(Msg::ObservedStatus(idle)));
+    assert_eq!(start_blocked(&state), None);
+    api.data.lock().unwrap().meeting_state = None;
+    state.new_meeting();
+    assert!(state.hex.record_busy);
+    Fixture::finish(&mut state);
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+}
+
 #[test]
 fn stop_keeps_the_identity_captured_by_the_rendered_button() {
     if isolated_api_test("stop_keeps_the_identity_captured_by_the_rendered_button") {
