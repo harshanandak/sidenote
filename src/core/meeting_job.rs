@@ -1,6 +1,7 @@
 //! Engine-neutral meeting job vocabulary. Discovery and retry scheduling belong to callers.
+use super::meeting_delete::MeetingClaim;
 use serde::{Deserialize, Serialize};
-use std::{fs::File, io, path::Path, sync::OnceLock};
+use std::{io, path::Path, sync::OnceLock};
 
 pub mod checkpoint;
 
@@ -171,8 +172,8 @@ pub fn contract() -> &'static Contract {
 
 /// Hold through final publication. Never unlink the lock: the OS releases it on crash.
 /// A busy claim is deferral, without consuming an attempt or replacing durable job state.
-pub fn claim(folder: &Path) -> io::Result<File> {
-    super::store_io::lock(&folder.join(&contract().lock_file))
+pub fn claim(folder: &Path) -> io::Result<MeetingClaim> {
+    MeetingClaim::lock(&folder.join(&contract().lock_file))
 }
 
 /// Recheck under the claim after restart. Running is reclaimable, not proof of ownership.

@@ -12,7 +12,10 @@ pub(crate) fn notes_enabled(root: &Path) -> io::Result<bool> {
     Ok(notes::enabled(root).ok().flatten().is_some())
 }
 use crate::{
-    core::model_catalog::speech_packs::{self, PackRefusal, RouteSnapshot},
+    core::{
+        meeting_delete::MeetingClaim,
+        model_catalog::speech_packs::{self, PackRefusal, RouteSnapshot},
+    },
     platform::CommandExt,
 };
 use std::{
@@ -195,10 +198,10 @@ fn destination(root: &Path, id: &str) -> PathBuf {
         .join(id)
         .join("transcript.segments.v1.json")
 }
-fn pending_lock(root: &Path, id: &str) -> io::Result<fs::File> {
+fn pending_lock(root: &Path, id: &str) -> io::Result<MeetingClaim> {
     let start = Instant::now();
     loop {
-        match store_io::lock(&queue(root).join(format!("{id}.lock"))) {
+        match MeetingClaim::lock(&queue(root).join(format!("{id}.lock"))) {
             Ok(lock) => return Ok(lock),
             Err(e)
                 if ((cfg!(windows) && e.raw_os_error() == Some(32))
