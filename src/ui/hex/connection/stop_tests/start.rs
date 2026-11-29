@@ -47,11 +47,32 @@ fn dismiss_new_notice(rt: &mut Runtime<State>) {
     rt.frame(0.2);
     assert!(rt.find("titlebar-listener-error-popover-content").is_none());
     assert!(!rt.state.drawer_open.get());
+    tap(rt, "recording-open");
 }
 fn fixture_runtime() -> (Fixture, Runtime<State>) {
     fixture_runtime_at(WIDE, false)
 }
 
+#[test]
+fn titlebar_new_meeting_and_annotation_are_reachable_at_390() {
+    if isolated_api_test("start::titlebar_new_meeting_and_annotation_are_reachable_at_390") {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime_at(PHONE, false);
+    rt.update(|s, _| {
+        s.config.features.annotations = true;
+        crate::ui::annotations::scene(s, "annotations-empty");
+    });
+    rt.frame(0.2);
+    let (x, y) = rt.find("new-annotation").unwrap();
+    rt.pointer_move(x, y);
+    assert_eq!(rt.cursor(), rune::Cursor::Pointer);
+    assert!(element(&rt, "new-annotation").focusable);
+    assert!(element(&rt, crate::ui::nav::TITLEBAR_NEW_MEETING).focusable);
+    click_new(&mut rt);
+    wait_starts(&api, 1);
+    finish_busy(&mut rt);
+}
 fn fixture_runtime_at(size: (f32, f32), dark: bool) -> (Fixture, Runtime<State>) {
     let (api, mut state, _) = Fixture::start_idle();
     crate::ui::updates::settings_fixture(&mut state);
@@ -352,6 +373,7 @@ fn pending_idle_navigation(api: &Fixture, rt: &mut Runtime<State>) {
     assert_ask_usable(rt);
     assert_editor_notes(rt, NOTES);
 
+    meetings_pointer(rt);
     click_new(rt);
     finish_busy(rt);
     dismiss_new_notice(rt);
@@ -377,6 +399,7 @@ fn no_id_variant(api: &Fixture, rt: &mut Runtime<State>, id: Option<&'static str
     let first = session(rt).id;
     tap(rt, "nav-search");
     tap(rt, "finder-row-0");
+    meetings_pointer(rt);
     click_new(rt);
     finish_busy(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
@@ -901,6 +924,7 @@ fn record_new_meeting_waits_for_running_status(api: &Fixture, rt: &mut Runtime<S
     finish_busy(rt);
     observed(rt);
     assert_starting(rt);
+    meetings_pointer(rt);
     click_new(rt);
     finish_busy(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);

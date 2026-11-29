@@ -879,7 +879,7 @@ pub fn listener_popover(
     });
     popover
         .trigger(trigger)
-        .label("Recording is unavailable")
+        .label("Cannot start recording")
         .open(open)
         .placement(rune_kit::Placement::BottomEnd)
         .on_close(|s: &mut State| s.updates.listener_open.set(None))
@@ -887,7 +887,7 @@ pub fn listener_popover(
             col()
                 .w(270.0)
                 .gap(8.0)
-                .child(roles::NAME.wrap("Recording is unavailable", p.ink))
+                .child(roles::NAME.wrap("Cannot start recording", p.ink))
                 .child(roles::SMALL.wrap(reason, p.soft))
                 .children(retry),
         )

@@ -1001,6 +1001,18 @@ fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstr
     details
 }
 
+impl Annotations {
+    pub(super) fn on_list(&self) -> bool {
+        self.notebooks.shared.is_none()
+            && self.notebooks.picker.is_none()
+            && self.notebooks.selected.is_none()
+            && !self
+                .selected
+                .as_ref()
+                .is_some_and(|folder| self.captures.iter().any(|c| &c.folder == folder))
+    }
+}
+
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let width = (s.app_w.get() - nav::width(s) - 1.0 - if narrow { 32.0 } else { 64.0 })
         .clamp(240.0, 1040.0);
