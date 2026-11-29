@@ -115,7 +115,11 @@ impl RecordCommand {
 
 pub enum Msg {
     RecordDispatchFailed(RecordCommand),
-    NotesRequested(Result<(), HexError>),
+    NotesRequested {
+        id: String,
+        request: std::sync::Arc<()>,
+        result: Result<(), HexError>,
+    },
     Meetings(Result<(Instant, EngineState), HexError>),
     Install(sidenote::hex_install::State),
     ObservedStatus(StatusSample),
@@ -600,14 +604,11 @@ impl State {
                 self.hex.settings_status_at = Some(Instant::now());
                 self.hex_observed_event(result);
             }
-            Msg::NotesRequested(result) => {
-                if result.is_err() {
-                    self.parts_notes_failed();
-                    self.hex.error = Some(
-                        "Notes could not start. Check the notes engine and try Generate notes again.",
-                    );
-                }
-            }
+            Msg::NotesRequested {
+                id,
+                request,
+                result,
+            } => self.parts_notes_requested(&id, &request, result.is_err()),
             Msg::RecheckResume((sent, result)) => {
                 self.hex.record_busy = false;
                 match result {

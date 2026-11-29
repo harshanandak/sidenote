@@ -1059,16 +1059,16 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
             .contains("Synthetic part")
     );
     work.try_recv().expect("deferred notes submission")();
-    let result = state
+    let event = state
         .events_rx
         .try_iter()
-        .find_map(|event| match event {
-            Event::Hex(Msg::NotesRequested(result)) => Some(result),
-            _ => None,
-        })
+        .find(|event| matches!(event, Event::Hex(Msg::NotesRequested { .. })))
         .expect("notes submission result");
-    assert!(result.is_ok());
-    state.apply_event(Event::Hex(Msg::NotesRequested(result)));
+    assert!(matches!(
+        &event,
+        Event::Hex(Msg::NotesRequested { result: Ok(()), .. })
+    ));
+    state.apply_event(event);
     assert_eq!(notes::status(id), Some(notes::JobState::Queued));
     drop(work);
     state.live_writer = None;
@@ -1082,6 +1082,119 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
     assert!(state.hex.record_busy);
     Fixture::finish(&mut state);
     assert_eq!(api.data.lock().unwrap().starts, 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn late_summary_failure_only_changes_its_meeting_and_request() {
+    use crate::ui::live::Phase;
+    use sidenote::core::{
+        self,
+        meeting_parts::{self, Meeting, Phase as SavedPhase},
+    };
+    use std::fs;
+
+    if isolated_api_test("late_summary_failure_only_changes_its_meeting_and_request") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let hex = core::meetings_dir();
+    let (alpha, beta) = ("100-1", "200-2");
+    for id in [alpha, "101-1", beta, "201-2"] {
+        let folder = hex.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            r#"{"status":"complete","duration_ms":1000}"#,
+        )
+        .unwrap();
+        fs::write(
+            folder.join("transcript.ndjson"),
+            r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic part","source":"microphone"}"#,
+        )
+        .unwrap();
+    }
+    for (id, part, started) in [(alpha, "101-1", 100), (beta, "201-2", 200)] {
+        let mut session = Meeting::begin(&root, id, started).unwrap();
+        session.resume(&root, part, started + 1).unwrap();
+        session.pause(&root).unwrap();
+        state
+            .meetings
+            .push(core::Meeting::load_pending(&meeting_parts::inputs(&root).join(id)).unwrap());
+    }
+    fs::write(
+        root.join("config.json"),
+        r#"{"version":1,"notes":{"engine":"off","auto":false}}"#,
+    )
+    .unwrap();
+
+    let queue = |state: &mut State, id: &str| {
+        state.select(id, &mut Tx::default());
+        assert!(state.parts_select());
+        let work = state.capture_live_work();
+        state.meeting_generate();
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+        let submit = work.try_recv().expect("summary submission");
+        state.live_writer = None;
+        submit
+    };
+    let receive_failure = |state: &State, expected: &str| {
+        let event = state
+            .events_rx
+            .try_iter()
+            .find(|event| matches!(event, Event::Hex(Msg::NotesRequested { .. })))
+            .expect("summary submission result");
+        assert!(matches!(
+            &event,
+            Event::Hex(Msg::NotesRequested { id, result: Err(HexError::Unsupported), .. })
+                if id == expected
+        ));
+        event
+    };
+    let saved_phase = |id| meeting_parts::read(&root, id).unwrap().unwrap().phase;
+
+    let submit_alpha = queue(&mut state, alpha);
+    let submit_beta = queue(&mut state, beta);
+    submit_beta();
+    let beta_failure = receive_failure(&state, beta);
+    assert_eq!(
+        state.install_blocker(),
+        Some("Waiting to queue the meeting summary.")
+    );
+    submit_alpha();
+    assert_eq!(state.install_blocker(), None);
+
+    state.apply_event(receive_failure(&state, alpha));
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(state.selected.as_deref(), Some(beta));
+    assert_eq!(live.session.as_ref().unwrap().id, beta);
+    assert_eq!(live.phase, Phase::Making);
+    assert_eq!(saved_phase(beta), SavedPhase::Ended);
+    assert!(state.hex.error.is_none());
+    assert_eq!(saved_phase(alpha), SavedPhase::Paused);
+    state.apply_event(beta_failure);
+    assert_eq!(saved_phase(beta), SavedPhase::Paused);
+
+    let submit_old = queue(&mut state, alpha);
+    submit_old();
+    let stale_failure = receive_failure(&state, alpha);
+    // A confirmed Pause allows another Generate before the old event is consumed.
+    state.parts_paused();
+    let submit_new = queue(&mut state, alpha);
+    state.apply_event(stale_failure);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+    assert_eq!(saved_phase(alpha), SavedPhase::Ended);
+    assert!(state.hex.error.is_none());
+    assert_eq!(
+        state.install_blocker(),
+        Some("Waiting to queue the meeting summary.")
+    );
+    submit_new();
+    state.apply_event(receive_failure(&state, alpha));
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+    assert_eq!(saved_phase(alpha), SavedPhase::Paused);
+    assert!(state.hex.error.is_some());
 }
 
 #[cfg(windows)]
@@ -2198,7 +2311,7 @@ fn generate_after_stop_keeps_recording_meeting(beta_ended: bool) {
             .events_rx
             .recv_timeout(until.saturating_duration_since(Instant::now()))
             .unwrap();
-        if let Event::Hex(Msg::NotesRequested(result)) = event {
+        if let Event::Hex(Msg::NotesRequested { result, .. }) = event {
             result.unwrap();
             break;
         }

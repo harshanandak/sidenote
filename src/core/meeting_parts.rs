@@ -55,6 +55,33 @@ pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
         Err(e) => Err(e),
     }
 }
+/// Pause a prepared summary's meeting only while the saved recording still belongs to it.
+pub fn pause_failed_submission(
+    root: &Path,
+    id: &str,
+    requested_parts: usize,
+) -> io::Result<Option<Meeting>> {
+    let Some(meeting) = read(root, id)? else {
+        return Ok(None);
+    };
+    let _claim = meeting.claim(root)?;
+    let path = path(root, id)?;
+    let _lock = store_io::lock(&path.with_extension("lock"))?;
+    let Some(mut saved) = read(root, id)? else {
+        return Ok(None);
+    };
+    if saved.phase != Phase::Ended
+        || saved.pending_start_ms.is_some()
+        || saved.requested_parts != requested_parts
+        || saved.parts.len() != requested_parts
+    {
+        return Ok(None);
+    }
+    saved.phase = Phase::Paused;
+    store_io::write(&path, &saved)?;
+    Ok(Some(saved))
+}
+
 pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
     let directory = root.join("local/meeting-parts");
     let entries = match file_reads::dir_iter(&directory) {

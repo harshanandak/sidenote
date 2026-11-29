@@ -207,12 +207,64 @@ impl State {
             }
         }
     }
-    pub(in crate::ui) fn parts_notes_failed(&mut self) {
-        if let Some(live) = &mut self.live {
+    pub(in crate::ui) fn parts_notes_requested(
+        &mut self,
+        id: &str,
+        request: &Arc<()>,
+        failed: bool,
+    ) {
+        let Some((pending, requested_parts)) = self.pending_notes_submissions.get(id) else {
+            return;
+        };
+        if !Arc::ptr_eq(pending, request) {
+            return;
+        }
+        let requested_parts = *requested_parts;
+        self.pending_notes_submissions.remove(id);
+        if failed {
+            self.parts_notes_failed(
+                id,
+                requested_parts,
+                "Notes could not start. Check the notes engine and try Generate notes again.",
+            );
+        }
+    }
+
+    fn parts_notes_failed(&mut self, id: &str, requested_parts: usize, message: &'static str) {
+        let saved = meeting_parts::pause_failed_submission(&core::state_dir(), id, requested_parts);
+        match &saved {
+            Ok(None) => return,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            _ => {}
+        }
+        let live = self.live.as_mut().filter(|live| {
+            matches!(live.phase, Phase::Paused | Phase::Making)
+                && live.session.as_ref().is_some_and(|m| {
+                    m.id == id
+                        && m.phase == SavedPhase::Ended
+                        && m.pending_start_ms.is_none()
+                        && m.requested_parts == requested_parts
+                })
+        });
+        let owns_live = live.is_some();
+        let paused = saved.is_ok();
+        if let Some(live) = live {
             live.phase = Phase::Paused;
-            if let Some(m) = &mut live.session {
-                let _ = m.pause(&core::state_dir());
+            if let Ok(Some(saved)) = saved {
+                live.session = Some(saved);
+            } else if let Some(m) = &mut live.session {
+                m.phase = SavedPhase::Paused;
             }
+        }
+        if paused {
+            self.request_refresh();
+        }
+        if self
+            .selected
+            .as_deref()
+            .map_or(owns_live, |selected| selected == id)
+        {
+            self.hex.error = Some(message);
         }
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
@@ -322,7 +374,7 @@ impl State {
         }
         self.hex_submit_stop(hex::recording_id(self), generate_notes);
     }
-    fn parts_select(&mut self) -> bool {
+    pub(in crate::ui) fn parts_select(&mut self) -> bool {
         if let Some(live) = &self.live {
             if self
                 .selected
@@ -451,22 +503,36 @@ impl State {
                 *m = prepared;
                 live.folder = Some(folder);
                 let id = m.id.clone();
+                let requested_parts = m.requested_parts;
                 self.live_flush();
                 let events = self.events_tx.clone();
                 let wake = self.waker.clone();
                 let request = Arc::new(());
-                let pending = Arc::downgrade(&request);
+                self.pending_notes_submissions
+                    .insert(id.clone(), (request.clone(), requested_parts));
+                let meeting = id.clone();
+                // Install can proceed once the work ends, even if its reply is still queued.
+                let submission = Arc::new(());
+                let pending = Arc::downgrade(&submission);
                 if !self.live_work(move || {
-                    let result = sidenote::listener::generate_meeting(&id)
+                    let result = sidenote::listener::generate_meeting(&meeting)
                         .map_err(|_| sidenote::hex_engine::HexError::Unsupported);
-                    drop(request);
-                    let _ = events.send(Event::Hex(hex::Msg::NotesRequested(result)));
+                    drop(submission);
+                    let _ = events.send(Event::Hex(hex::Msg::NotesRequested {
+                        id: meeting,
+                        request,
+                        result,
+                    }));
                     if let Some(wake) = wake {
                         wake();
                     }
                 }) {
-                    self.parts_notes_failed();
-                    self.hex.error = Some("Could not start notes. Try Generate notes again.");
+                    self.pending_notes_submissions.remove(&id);
+                    self.parts_notes_failed(
+                        &id,
+                        requested_parts,
+                        "Could not start notes. Try Generate notes again.",
+                    );
                     return;
                 }
                 self.track_notes_request(&pending);
