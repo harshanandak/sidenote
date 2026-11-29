@@ -29,6 +29,7 @@ pub(super) fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
 
 pub(super) fn focus_question(rt: &mut Runtime<State>) {
     let (x, y) = rt.find("ask-input").unwrap();
+    rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
@@ -66,6 +67,7 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     settle(&mut rt);
     for key in ["ask-attach", "ask-send"] {
         let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
