@@ -1104,23 +1104,29 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
         .children(chips).child(more).child(rune::el().grow(1.0))
         .children(label.then(|| roles::MEETING_META.line(scope_text(s), p.faint).key("ask-scope").transition(Transition::none())))
 }
-/// The round button at the pill's right end: a send arrow once there is text, a Stop square
-/// while a question runs.
 static ATTACH: rune::Icon = rune::Icon {
     name: "ask-paperclip",
     view: 24.0,
     body: r#"<path d="M16.5 10.5 10 17a3.2 3.2 0 0 1-4.5-4.5l7-7a2.2 2.2 0 0 1 3.1 3.1l-6.8 6.8a1 1 0 0 1-1.5-1.5L12 9.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
+static MICROPHONE: rune::Icon = rune::Icon {
+    name: "ask-microphone",
+    view: 24.0,
+    body: r#"<rect x="9" y="3.5" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+};
+
 fn attach_button(p: Palette) -> El {
     keep_disabled_press(col()).child(
-        super::widgets::icon_button(&ATTACH, "Attach", "ask-attach", ButtonRole::Ghost, p)
+        button("", "ask-attach", ButtonRole::Ghost, p)
             .size(ATTACH_BUTTON, ATTACH_BUTTON)
             .px(0.0)
+            .label("Attach")
             .help("File attachments are unavailable in Ask")
             .help_above()
             .disabled(true)
-            .focusable(false),
+            .focusable(false)
+            .child(icons::draw(&ATTACH, 17.0, p.soft)),
     )
 }
 
@@ -1132,6 +1138,7 @@ fn keep_disabled_press(container: El) -> El {
         .focusable(false)
 }
 
+/// The pill's action shows Microphone, Send, or Stop as the question changes.
 fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
     let motion = motion_policy(s);
     let size = if open && !pending {
@@ -1180,7 +1187,7 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
     }
     let microphone = open && empty;
     let (icon, label) = if microphone {
-        (&*icons::MIC, "Microphone")
+        (&MICROPHONE, "Microphone")
     } else {
         (&*icons::ARROW_UP, "Ask (Enter)")
     };
