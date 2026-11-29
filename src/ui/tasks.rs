@@ -1680,6 +1680,31 @@ fn panel_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
+static WAITING_RING: rune::Icon = rune::Icon {
+    name: "task-waiting-ring",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/>"#,
+};
+static REVIEW_RING: rune::Icon = rune::Icon {
+    name: "task-review-ring",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 8V2a6 6 0 1 1-6 6z" fill="currentColor"/>"#,
+};
+
+fn status_style(
+    done: bool,
+    status: core::TaskStatus,
+    p: Palette,
+) -> (&'static rune::Icon, rune::Color, &'static str) {
+    use core::TaskStatus::{Review, Todo, Waiting};
+    match (done, status) {
+        (true, _) => (&super::icons::DONE, p.ok, "Done"),
+        (_, Todo) => (&super::icons::CIRCLE, p.faint, "To do"),
+        (_, Waiting) => (&WAITING_RING, p.warn, "Waiting"),
+        (_, Review) => (&REVIEW_RING, p.accent, "In review"),
+    }
+}
+
 /// The round status mark of a row: empty while open, filled with a check when done.
 fn status_dot(on: bool, size: f32, p: Palette) -> El {
     super::icons::draw(
@@ -2092,8 +2117,8 @@ fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
     let guessed = t.due_default;
     let (ink, weight, fill) = match urgency {
         Urgency::Late => (p.warn, 600.0, Some(p.warnbg)),
-        Urgency::Today if guessed => (p.ink, 500.0, None),
-        Urgency::Today => (p.ink, 600.0, Some(p.chip)),
+        Urgency::Today if guessed => (p.accent, 500.0, None),
+        Urgency::Today => (p.accent, 600.0, Some(p.chip)),
         Urgency::Soon if guessed => (p.faint, 500.0, None),
         Urgency::Soon => (p.soft, 500.0, None),
         Urgency::Calm => (p.faint, 400.0, None),
@@ -2107,6 +2132,12 @@ fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
             .style(),
         )
         .color(ink)
+        .truncate()
+        .help(if guessed {
+            format!("{phrase}. Guessed date.")
+        } else {
+            phrase
+        })
         .px(8.0)
         .py(1.0)
         .radius(999.0);
@@ -2195,77 +2226,68 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
     let selected = matches!(&tasks.panel, Some(Panel::Task(r)) if Some(r) == me.as_ref());
     let at_cursor = tasks.keyboard && tasks.cursor == me && !selected;
     let hovered = tasks.hovered == me;
-    let tick = {
-        pressable(cards::icon_tile(
-            if on {
-                &super::icons::DONE
-            } else if t.status == core::TaskStatus::Waiting {
-                &super::icons::WAITING
-            } else {
-                &super::icons::CIRCLE
-            },
-            p,
-        ))
-        .role("checkbox")
-        .checked(on)
-        .label(t.task.clone())
-        .key(format!("ttick-{id}-{index}"))
-        .radius(13.0)
-        .on_press(move |s: &mut State| s.toggle_list_tick(&key))
-    };
-    let title = if on {
-        roles::SMALL.wrap(shown_title(s, t), p.faint).max_lines(2)
+    let (mark, status_ink, status) = status_style(on, t.status, p);
+    let tick = pressable(
+        col()
+            .size(32.0, 36.0)
+            .center()
+            .child(super::icons::draw(mark, 18.0, status_ink).trace_name(mark.name)),
+    )
+    .role("checkbox")
+    .checked(on)
+    .label(t.task.clone())
+    .help(status)
+    .key(format!("ttick-{id}-{index}"))
+    .on_press(move |s: &mut State| s.toggle_list_tick(&key));
+    let name = shown_title(s, t);
+    let role = if on { roles::SMALL } else { roles::NAME };
+    let ink = if on { p.faint } else { p.ink };
+    let title = if lay.compact {
+        role.wrap(name, ink).wrap_anywhere().max_lines(2)
     } else {
-        roles::SMALL
-            .bold()
-            .wrap(shown_title(s, t), p.ink)
-            .max_lines(2)
+        role.line(name, ink)
     };
     let title = if on {
-        title.strike(0, shown_title(s, t).len(), None)
+        title.strike(0, name.len(), None)
     } else {
         title
-    };
+    }
+    .help_when_truncated(name);
     let open = {
         let id = id.clone();
         move |s: &mut State| {
             s.open_task(&id, index);
         }
     };
-    let preview = if t.description.is_empty() {
-        t.waiting_label.as_deref().unwrap_or("")
-    } else {
-        &t.description
-    };
-    let open_title = pressable(
-        col()
-            .min_w(0.0)
-            .gap(3.0)
-            .child(title)
-            .children((!lay.compact).then(|| {
-                let owner = owner_name(t)
-                    .map(|(name, _)| name)
-                    .unwrap_or_else(|| "No owner".into());
-                roles::META.line(&owner, p.soft).help(&owner)
-            }))
-            .children(
-                core::task_conflict_versions(&s.relay_ui.conflicts, t).map(|count| {
-                    roles::SMALL
-                        .wrap(format!("{count} versions"), p.warn)
-                        .role("status")
-                }),
-            )
-            .children((!preview.is_empty()).then(|| {
-                roles::META
-                    .line(preview, p.soft)
-                    .key(format!("task-preview-{id}-{index}"))
-            })),
-    )
-    .key(format!("ttask-{id}-{index}"))
-    .label(format!("Open the task: {}", t.task))
-    .w_full()
-    .min_w(0.0)
-    .on_press(open.clone());
+    let owner = owner_name(t)
+        .map(|(name, _)| name)
+        .unwrap_or_else(|| "No owner".into());
+    let status_word = (!on && t.status != core::TaskStatus::Todo)
+        .then(|| roles::META.bold().wrap(status, status_ink));
+    let conflict = core::task_conflict_versions(&s.relay_ui.conflicts, t).map(|count| {
+        roles::META
+            .bold()
+            .wrap(format!("{count} versions"), p.warn)
+            .role("status")
+    });
+    let meta = row()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .children(status_word)
+        .children(conflict);
+    let content = row()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .child(title.grow(1.0))
+        .child(meta);
+    let open_title = pressable(content)
+        .key(format!("ttask-{id}-{index}"))
+        .label(format!("Open the task: {}", t.task))
+        .w_full()
+        .min_w(0.0)
+        .on_press(open.clone());
     let toggle = (!t.subtasks.is_empty()).then(|| {
         let row_id = (id.clone(), index);
         let expanded = tasks.expanded_subtasks.contains(&row_id);
@@ -2274,7 +2296,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
                 .gap(4.0)
                 .items_center()
                 .child(chevron(expanded, p))
-                .child(roles::META.line(format!("Subtasks {}", t.progress()), p.soft)),
+                .child(roles::META.line(t.progress(), p.soft)),
         )
         .key(format!("subtasks-toggle-{id}-{index}"))
         .label(format!(
@@ -2283,31 +2305,30 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
             t.title
         ))
         .expanded(expanded)
-        .self_start()
+        .min_h(28.0)
+        .help("Subtasks")
         .on_press(move |s: &mut State| {
             if !s.tasks.expanded_subtasks.remove(&row_id) {
                 s.tasks.expanded_subtasks.insert(row_id.clone());
             }
         })
     });
-    let copy = col().grow(1.0).min_w(0.0).child(open_title);
-    let copy = if lay.compact {
-        copy.child(
-            row()
-                .key(format!("task-meta-line-{id}-{index}"))
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(8.0)
-                .mt(8.0)
-                .child(compact_meta(t, tasks.today, p).grow(1.0))
-                .children(toggle),
-        )
-    } else {
-        copy.children(toggle.map(|toggle| toggle.mt(8.0)))
-    };
-    let mut props = row().h_full().items_center().gap(10.0);
-    if lay.project_w > 0.0 {
+    let copy = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(open_title)
+        .children(lay.compact.then(|| compact_meta(t, tasks.today, p)));
+    let mut props = row()
+        .items_center()
+        .gap(8.0)
+        .children((!t.manual).then(|| {
+            roles::META
+                .line(&t.meeting_title, p.faint)
+                .w(112.0)
+                .help(&t.meeting_title)
+        }))
+        .child(roles::META.line(&owner, p.soft).w(84.0).help(&owner));
+    if !lay.compact && lay.project_w > 0.0 {
         props = props.child(
             row()
                 .w(lay.project_w)
@@ -2324,17 +2345,24 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
             .w(88.0)
             .justify_end()
             .items_center()
-            .children(due_chip(t, tasks.today, p)),
+            .children(date_chip(t, tasks.today, p)),
     );
     let props = pressable(props)
         .key(format!("tmeta-{id}-{index}"))
         .focusable(false)
         .on_press(open);
-    let mut line = cards::row_shell()
+    let mut line = row()
+        .w_full()
+        .items_center()
+        .gap(6.0)
+        .px(6.0)
         .key(format!("trow-{id}-{index}"))
-        .min_h(64.0)
+        .min_h(36.0)
+        .py(if lay.compact { 4.0 } else { 0.0 })
+        .radius(6.0)
         .child(tick)
         .child(copy)
+        .children(toggle)
         .children((!lay.compact).then_some(props))
         .on_hover_change({
             let id = id.clone();
@@ -2348,30 +2376,17 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
             }
         });
     if selected {
-        line = line
-            .px(6.0)
-            .fill(p.card)
-            .radius(8.0)
-            .border(1.0, p.line)
-            .shadow(1.0, 2.0, p.shadow)
-            .child(el().w(2.0).h(18.0).radius(1.0).fill(p.ink).pin(
-                Some(0.0),
-                Some(10.0),
-                None,
-                None,
-            ));
+        line = line.fill(p.sel);
     } else if at_cursor {
         line = line.fill(p.chip).outline(1.0, 0.0, p.line);
     } else if hovered {
         line = line.fill(p.chip);
     }
     let feedback = task_tick_feedback(s, t, "ttick", p);
-    // Keep the title's focus path when selection adds an inset and removes hairlines.
-    let inset = if selected { 8.0 } else { 0.0 };
     let mut out = col()
         .key(format!("task-list-row-{id}-{index}"))
         .w_full()
-        .child(col().w_full().px(inset).child(line))
+        .child(line)
         .children(feedback.map(|line| {
             line.key(format!("ttick-save-{id}-{index}"))
                 .ml(38.0)
@@ -2476,10 +2491,6 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
         return col().w_full().pt(10.0).pb(6.0).child(rename_form(k, s, p));
     }
     let open = !s.tasks.collapsed.contains(&g.key);
-    let ink = match g.kind {
-        GroupKind::Due(DueBucket::Overdue) => p.warn,
-        _ => p.ink,
-    };
     let key = g.key.clone();
     let mut fold = row()
         .gap(8.0)
@@ -2492,7 +2503,7 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
             } else {
                 &g.label
             },
-            ink,
+            p.ink,
         ))
         .child(roles::META.medium().wrap(g.rows.len().to_string(), p.faint));
     if let Some(d) = &g.detail {
@@ -2556,28 +2567,19 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
     head
 }
 
-fn task_row_selected(s: &State, row_index: usize) -> bool {
-    let t = &s.tasks.items[row_index];
-    matches!(&s.tasks.panel, Some(Panel::Task((id, index))) if *id == t.meeting_id && *index == t.index)
-}
-
 fn group_card(s: &State, k: &Kit, g: &TaskGroup, n: usize, lay: RowLayout, p: Palette) -> El {
-    let mut card = cards::panel(p)
+    let mut card = col()
         .key(format!("tgroup-{n}"))
         .w_full()
         .mt(roles::GROUP_TOP)
-        .gap(1.0)
         .child(group_header(s, k, g, n, p));
     if s.tasks.collapsed.contains(&g.key) {
         return card;
     }
-    for (pos, &row_index) in g.rows.iter().enumerate() {
-        let selected = task_row_selected(s, row_index);
-        let previous_selected = pos > 0 && task_row_selected(s, g.rows[pos - 1]);
-        if !selected && !previous_selected {
-            card = card.child(hairline(p));
-        }
-        card = card.child(task_row(s, &s.tasks.items[row_index], lay, p));
+    for &row_index in &g.rows {
+        card = card
+            .child(hairline(p))
+            .child(task_row(s, &s.tasks.items[row_index], lay, p));
     }
     card
 }
@@ -3570,11 +3572,18 @@ fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
 }
 
 fn task_status_control(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) -> El {
+    let (mark, ink, status) = status_style(t.done, t.status, p);
     let mut menu = Menu::new("task-status-menu")
         .trigger(
-            menu_trigger(
-                if t.done { "Done" } else { t.status_label() },
+            value_button(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .child(super::icons::draw(mark, super::icons::INLINE, ink))
+                    .child(roles::CONTROL.wrap(status, ink))
+                    .child(caret(p)),
                 "task-status",
+                status.into(),
                 p,
             )
             .on_press(|s: &mut State| s.tasks.ui.status_menu = !s.tasks.ui.status_menu),
@@ -4836,27 +4845,143 @@ mod tests {
         assert!(focused(&rt));
     }
 
+    fn task_element(rt: &rune::Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap()
+    }
+
+    fn seed_task_rows(t: &mut TasksState, fixture: &str) {
+        t.overrides.manual = serde_json::from_str(fixture).unwrap();
+        t.items = core::build_tasks(&[], &t.pipeline, &t.projects, &t.overrides, &t.checked);
+        t.items_changed();
+    }
+
     #[test]
-    fn selected_task_row_uses_the_approved_card_treatment() {
+    fn selected_task_row_uses_selection_fill_and_keeps_focus() {
         let mut rt = tasks_page();
+        let title = "ttask-manual/handmade-0";
+        rt.update(|s, _| seed_manual_tasks(&mut s.tasks, &[("handmade", false)]));
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus(title, true));
+        rt.frame(0.0);
+        let before = task_element(&rt, title);
+        let row_before = task_element(&rt, "trow-manual/handmade-0");
+        rt.key(rune::Key::Text(" ".into()).into());
+        rt.settle_all();
+        rt.frame(0.0);
+        let focused = task_element(&rt, title);
+        let row = task_element(&rt, "trow-manual/handmade-0");
+        assert_eq!(row.fill, super::super::theme::palette(true).sel);
+        assert_eq!(
+            rt.state.tasks.panel,
+            Some(Panel::Task((MANUAL_ROW.into(), 0)))
+        );
+        assert!(focused.focused && focused.focus_visible);
+        assert_eq!(
+            focused.rect[0] - row.rect[0],
+            before.rect[0] - row_before.rect[0]
+        );
+        assert_eq!(focused.rect[3], before.rect[3]);
+    }
+
+    #[test]
+    fn dense_task_rows_have_36_point_height_and_status_semantics() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| seed_task_rows(&mut s.tasks, r#"[{"id":"dense","task":"Pack the samples for the synthetic regional delivery and confirm the manifest once it is ready"}]"#));
+        for width in [1320.0, 390.0, 360.0] {
+            rt.set_viewport((width, 600.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let row = task_element(&rt, "trow-manual/dense-0");
+            let title = task_element(&rt, "ttask-manual/dense-0");
+            let tick = task_element(&rt, "ttick-manual/dense-0");
+            assert_eq!(tick.role, "checkbox");
+            assert!(tick.focusable && title.focusable);
+            assert_eq!(tick.help.as_deref(), Some("To do"));
+            assert_eq!(title.visible, title.rect);
+            if width == 1320.0 {
+                assert_eq!(row.rect[3], 36.0);
+                assert!((title.rect[1] + title.rect[3] / 2.0 - row.rect[1] - 18.0).abs() <= 0.5);
+            } else {
+                assert!(row.rect[3] > 36.0);
+                assert!(title.rect[3] >= 2.0 * roles::SMALL.lh);
+            }
+        }
+    }
+
+    #[test]
+    fn task_status_word_ring_and_due_colours_match_in_both_themes() {
+        for dark in [false, true] {
+            let p = super::super::theme::palette(dark);
+            let mut rt = tasks_page();
+            rt.set_system_dark(dark);
+            rt.update(|s, _| {
+                s.tasks.today = NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+                s.tasks.grouping = TaskGrouping::Due;
+                seed_task_rows(
+                    &mut s.tasks,
+                    r#"[
+                    {"id":"waiting","task":"Pack samples","status":"waiting","due":"2026-11-28"},
+                    {"id":"review","task":"Check samples","status":"review","due":"2026-11-29"},
+                    {"id":"todo","task":"File samples","due":"2026-11-30"}
+                ]"#,
+                );
+            });
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let has_ink = |label, ink| {
+                elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(label) && e.text_color == Some(ink))
+            };
+            for (mark, word, date, ink) in [
+                ("task-waiting-ring", "Waiting", "1 day late", p.warn),
+                ("task-review-ring", "In review", "Today", p.accent),
+            ] {
+                assert!(
+                    elements
+                        .iter()
+                        .any(|e| e.trace_name == Some(mark) && e.text_color == Some(ink))
+                );
+                assert!(has_ink(word, ink) && has_ink(date, ink));
+            }
+            assert!(!elements.iter().any(|e| e.text.as_deref() == Some("To do")));
+            assert!(has_ink("Mon 30 Nov", p.soft));
+        }
+    }
+
+    #[test]
+    fn dense_task_failure_and_conflict_feedback_stay_reachable() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut rt, guard) = stored_tasks_page(root.path());
+        rt.set_viewport((390.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let lock = block_task_store(root.path(), "task-overrides.json");
+        tap_task_control(&mut rt, "ttick-manual/handmade-0");
+        drain_task_updates(&mut rt, guard);
+        let retry = "ttick-retry-manual/handmade-0";
+        assert!(task_element(&rt, retry).focusable);
+        fs::remove_dir(lock).unwrap();
+        tap_task_control(&mut rt, retry);
+        drain_task_updates(&mut rt, guard);
+        assert!(rt.find(retry).is_none());
         rt.update(|s, _| {
-            seed_manual_tasks(&mut s.tasks, &[("handmade", false)]);
-            s.rebuild_tasks();
-            assert!(s.open_task(MANUAL_ROW, 0));
+            let choice = serde_json::json!({"value":"Pack samples","device":"Test device","at":"","source":"test"});
+            s.relay_ui.conflicts.push(serde_json::from_value(serde_json::json!({
+                "task_id":"handmade","title":"Pack samples","field":"title","choices":[choice.clone(),choice],
+            })).unwrap());
         });
         rt.frame(0.0);
-        let p = super::super::theme::palette(true);
-        let row = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some("trow-manual/handmade-0"))
-            .expect("selected task row");
-        assert_eq!(row.fill, p.card);
-        let src = include_str!("tasks.rs");
-        let start = src.find("    if selected {").expect("selected branch");
-        let branch = &src[start..start + 700];
-        assert!(branch.contains(".border(1.0, p.line)"));
-        assert!(branch.contains(".shadow(1.0, 2.0, p.shadow)"));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("2 versions"))
+        );
+        tap_task_control(&mut rt, "ttask-manual/handmade-0");
+        assert!(task_element(&rt, "relay-use-version-handmade-title-0").focusable);
     }
 
     #[test]
