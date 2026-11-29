@@ -124,22 +124,24 @@ fn try_install(backend: &mut impl Backend, report: &mut dyn FnMut(State)) -> Res
     drop(pinned);
     dir.close()
         .map_err(|_| "Hex setup finished, but its temporary download could not be removed.")?;
-    let Installation::Installed { version, exe } = backend.detect() else {
+    let installation = backend.detect();
+    let Installation::Installed { version, exe } = &installation else {
         return Err("Hex setup finished, but Sidenote could not find Hex. Use the download page.");
     };
-    if version != pin.version {
+    if version != &pin.version {
         return Err("Hex setup installed a different build than expected.");
     }
-    for (path, artifact) in [
-        (exe.with_file_name("hex.com"), &pin.asset.console),
-        (exe, &pin.asset.exe),
-    ] {
+    let console = exe.with_file_name("hex.com");
+    for (path, artifact) in [(&console, &pin.asset.console), (exe, &pin.asset.exe)] {
         if !File::open(path)
             .and_then(|mut file| matches_file(&mut file, artifact))
             .unwrap_or(false)
         {
             return Err("An installed Hex file did not match the pinned dependency.");
         }
+    }
+    if backend.detect() != installation {
+        return Err("Hex changed while Sidenote was verifying it. Check again.");
     }
     Ok(())
 }
