@@ -611,7 +611,7 @@ fn meeting_notes_body_follows_the_spacing_and_bullet_rules() {
         assert_eq!(row(i)[3], 26.0, "point row {i}");
     }
     for pair in rows.windows(2) {
-        assert_eq!(pair[1][1], pair[0][1] + pair[0][3], "adjacent points");
+        assert_eq!(pair[1][1], pair[0][1] + pair[0][3] + 4.0, "adjacent points");
     }
     let context = rect_of(&rt, "sec-context");
     let launch = rect_of(&rt, "topic-1");
@@ -623,12 +623,12 @@ fn meeting_notes_body_follows_the_spacing_and_bullet_rules() {
             .all(|h| *h == context[3])
     );
     assert_eq!(context[3], 20.0);
-    assert_eq!(rows[0][1] - (launch[1] + launch[3]), 6.0);
+    assert_eq!(rows[0][1] - (launch[1] + launch[3]), 8.0);
     assert_eq!(
         launch[1] - (rect_of(&rt, "ctx-0")[1] + rect_of(&rt, "ctx-0")[3]),
-        20.0
+        24.0
     );
-    assert_eq!(survey[1] - (rows[4][1] + rows[4][3]), 20.0);
+    assert_eq!(survey[1] - (rows[4][1] + rows[4][3]), 24.0);
     // Context is one paragraph: both lines are in ctx-0, and no second block exists.
     assert!(rt.find("ctx-1").is_none());
     let context = rt
@@ -1027,7 +1027,7 @@ fn meeting_tasks_cards_keep_every_fact() {
             (24.0, 0.0),
             "title {i}"
         );
-        assert_eq!(row(i)[2], 262.0, "row width {i}");
+        assert_eq!(row(i)[2], 276.0, "row width {i}");
     }
     // Only the late task's due date uses warning colour.
     let warn = p.warn.premul(1.0);
@@ -4800,22 +4800,20 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
         rect(&rt, "meeting-main"),
         rect(&rt, "meeting-tasks-column"),
     );
-    assert_eq!(strip[2], 32.0, "strip");
-    // S4 geometry change: notes/tasks were 640/300, now 620/290.
-    assert_eq!(main[2], 620.0, "notes column");
-    assert_eq!(tasks[2], 290.0, "tasks column");
+    assert_eq!(strip[2], 44.0, "strip");
+    assert_eq!(main[2], 640.0, "notes column");
+    assert_eq!(tasks[2], 304.0, "tasks column");
     assert_eq!(
         strip[0] + strip[2],
         main[0],
         "the strip sits left of the notes"
     );
-    // S4 geometry change: the rail gap was 40, now 36.
-    assert_eq!(tasks[0] - (main[0] + main[2]), 36.0, "gap");
+    assert_eq!(tasks[0] - (main[0] + main[2]), 48.0, "gap");
     let pane = rect(&rt, "meeting-pane");
-    let left = pane[0] + (pane[2] - 978.0) / 2.0;
-    assert_eq!((grid[0], grid[2]), (left, 978.0), "grid {grid:?}");
+    let left = pane[0] + (pane[2] - 992.0) / 2.0;
+    assert_eq!((grid[0], grid[2]), (left, 992.0), "grid {grid:?}");
     let head = rect(&rt, "meeting-header");
-    assert_eq!((head[0], head[2]), (left + 32.0, 946.0), "header");
+    assert_eq!((head[0], head[2]), (left, 992.0), "header");
     assert_eq!(head[0], main[0], "title and notes align");
     let pill = rect(&rt, "ask-pill");
     assert_eq!(pill[2], 520.0, "Ask bar width");
@@ -4835,7 +4833,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     rt.frame(0.2);
     rt.settle_all();
     let sheet = rect(&rt, "meeting-transcript-surface");
-    assert_eq!((sheet[0], sheet[2]), (main[0], 620.0), "transcript sheet");
+    assert_eq!((sheet[0], sheet[2]), (main[0], 640.0), "transcript sheet");
 }
 
 /// The presented rect of a keyed element, panicking with the key when it is missing.
@@ -4859,12 +4857,11 @@ fn ctrl_backslash(rt: &mut Runtime<State>) {
     rt.frame(0.0);
 }
 
-/// The recentred wide grid: 978 wide in the free area, with the 946 header on the notes edge
-/// and More on the rail's right edge.
+/// The centred wide grid with the header spanning from the notes to the rail.
 fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
     let pane = presented_rect(rt, "meeting-pane");
     let grid = presented_rect(rt, "meeting-grid");
-    assert_eq!(grid[2], 978.0, "grid width");
+    assert_eq!(grid[2], 992.0, "grid width");
     assert!((grid[0] - grid_left).abs() <= 0.5, "grid left {grid:?}");
     assert!(
         (grid[0] + grid[2] / 2.0 - area_centre).abs() <= 0.5,
@@ -4877,16 +4874,16 @@ fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
     let strip = presented_rect(rt, "meeting-grid-strip");
     let main = presented_rect(rt, "meeting-main");
     let tasks = presented_rect(rt, "meeting-tasks-column");
-    assert_eq!((strip[0], strip[2]), (grid[0], 32.0), "strip");
-    assert_eq!((main[0], main[2]), (grid[0] + 32.0, 620.0), "notes column");
-    assert_eq!(tasks[0] - (main[0] + main[2]), 36.0, "gap");
+    assert_eq!((strip[0], strip[2]), (grid[0] - 44.0, 44.0), "strip");
+    assert_eq!((main[0], main[2]), (grid[0], 640.0), "notes column");
+    assert_eq!(tasks[0] - (main[0] + main[2]), 48.0, "gap");
     assert_eq!(
         (tasks[0] + tasks[2], tasks[2]),
-        (grid[0] + 978.0, 290.0),
+        (grid[0] + 992.0, 304.0),
         "tasks column"
     );
     let head = presented_rect(rt, "meeting-header");
-    assert_eq!((head[0], head[2]), (main[0], 946.0), "header");
+    assert_eq!((head[0], head[2]), (main[0], 992.0), "header");
     let more = presented_rect(rt, &format!("more-meeting-{MEETING}-button"));
     assert!(
         (more[0] + more[2] - (tasks[0] + tasks[2])).abs() <= 0.5,
@@ -4905,14 +4902,14 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         rt.settle_all();
         rt.frame(0.0);
         // Open: the free area runs 205 to 1334.
-        assert_centred_grid(&rt, 280.5, 769.5);
+        assert_centred_grid(&rt, 273.5, 769.5);
         let grid_open = presented_rect(&rt, "meeting-grid")[0];
         let title_open = presented_rect(&rt, "meeting-title");
         // A real tap folds the sidebar; the grid recentres in the window.
         tap(&mut rt, "nav-collapse");
         rt.settle_all();
         rt.frame(0.0);
-        assert_centred_grid(&rt, 178.0, 667.0);
+        assert_centred_grid(&rt, 171.0, 667.0);
         let grid_closed = presented_rect(&rt, "meeting-grid")[0];
         let title_closed = presented_rect(&rt, "meeting-title");
         assert_eq!(
@@ -4928,12 +4925,12 @@ fn meeting_grid_is_centred_in_the_area_beside_the_sidebar() {
         tap(&mut rt, "sidebar-toggle");
         rt.settle_all();
         rt.frame(0.0);
-        assert_centred_grid(&rt, 280.5, 769.5);
+        assert_centred_grid(&rt, 273.5, 769.5);
         // Ctrl+\ twice: the same two positions.
         ctrl_backslash(&mut rt);
-        assert_centred_grid(&rt, 178.0, 667.0);
+        assert_centred_grid(&rt, 171.0, 667.0);
         ctrl_backslash(&mut rt);
-        assert_centred_grid(&rt, 280.5, 769.5);
+        assert_centred_grid(&rt, 273.5, 769.5);
     }
 }
 
@@ -4950,66 +4947,66 @@ fn meeting_grid_stays_centred_through_the_breakpoints() {
         tap(&mut rt, "nav-collapse");
         rt.settle_all();
         rt.frame(0.0);
-        // Closed: 1010 is the narrowest wide window (16 px margins), then wider ones.
-        for width in [1010.0, 1100.0, 1334.0, 1600.0] {
+        // Closed: 1080 is the narrowest wide window (44 px margins), then wider ones.
+        for width in [1080.0, 1100.0, 1334.0, 1600.0] {
             rt.set_viewport((width, 900.0), 1.0);
             rt.settle_all();
             rt.frame(0.0);
             let pane = presented_rect(&rt, "meeting-pane");
             let grid = presented_rect(&rt, "meeting-grid");
-            assert_eq!(grid[2], 978.0, "wide at {width}");
+            assert_eq!(grid[2], 992.0, "wide at {width}");
             assert!(
                 (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
                 "centred at {width}: {grid:?} in {pane:?}"
             );
             let margin = (grid[0] - pane[0]).min(pane[0] + pane[2] - (grid[0] + grid[2]));
-            assert!(margin >= 15.5, "margin at {width}: {grid:?} in {pane:?}");
+            assert_eq!(margin, (width - 992.0) / 2.0, "margin at {width}");
             assert!(
                 rt.find("meeting-tasks-column").is_some(),
                 "rail beside the notes at {width}"
             );
         }
-        // 1000 closed drops under the wide grid: the 44 strip and the notes stay centred.
-        rt.set_viewport((1000.0, 900.0), 1.0);
+        // 1079 closed drops under the wide grid. The notes stay centred.
+        rt.set_viewport((1079.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
         let main = presented_rect(&rt, "meeting-main");
-        assert_eq!((grid[2], main[2]), (664.0, 620.0), "strip grid");
+        assert_eq!((grid[2], main[2]), (640.0, 640.0), "stacked grid");
         assert!(
             (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
-            "strip centred {grid:?} in {pane:?}"
+            "stacked grid centred {grid:?} in {pane:?}"
         );
         let head = presented_rect(&rt, "meeting-header");
-        assert_eq!((head[0], head[2]), (main[0], 620.0), "strip header");
+        assert_eq!((head[0], head[2]), (main[0], 640.0), "stacked header");
         assert!(rt.find("meeting-tasks-column").is_none());
-        // Open again: 1215 keeps the rail (page 1010), 1214 stacks it (page 1009).
+        // Open again: 1285 keeps the rail (page 1080), 1284 stacks it (page 1079).
         tap(&mut rt, "sidebar-toggle");
         rt.settle_all();
         rt.frame(0.0);
-        rt.set_viewport((1215.0, 900.0), 1.0);
+        rt.set_viewport((1285.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
-        assert_eq!(grid[2], 978.0, "wide at 1215 open");
+        assert_eq!(grid[2], 992.0, "wide at 1285 open");
         assert!(
             (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
-            "centred at 1215 open: {grid:?} in {pane:?}"
+            "centred at 1285 open: {grid:?} in {pane:?}"
         );
         let margin = (grid[0] - pane[0]).min(pane[0] + pane[2] - (grid[0] + grid[2]));
-        assert!(margin >= 15.5, "margin at 1215 open: {grid:?} in {pane:?}");
+        assert_eq!(margin, 44.0, "margin at 1285 open");
         assert!(rt.find("meeting-tasks-column").is_some());
-        rt.set_viewport((1214.0, 900.0), 1.0);
+        rt.set_viewport((1284.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let grid = presented_rect(&rt, "meeting-grid");
-        assert_eq!(grid[2], 664.0, "strip at 1214 open");
+        assert_eq!(grid[2], 640.0, "stacked grid at 1284 open");
         assert!(
             (grid[0] + grid[2] / 2.0 - (pane[0] + pane[2] / 2.0)).abs() <= 0.5,
-            "strip centred at 1214 open: {grid:?} in {pane:?}"
+            "stacked grid centred at 1284 open: {grid:?} in {pane:?}"
         );
         assert!(rt.find("meeting-tasks-column").is_none());
     }
@@ -5548,11 +5545,13 @@ fn the_stacked_meeting_centers_ask_in_the_pane() {
     if in_parent("the_stacked_meeting_centers_ask_in_the_pane") {
         return;
     }
-    // 800 wide with no sidebar, and 1000 wide with it (a page of 751): both are `narrow` and both
-    // have room for the strip and the 620 column. The wrapper keeps the column's edges.
+    // Both widths fit the 640 column with room for the section marks.
     for size in [(800.0, 900.0), (1000.0, 900.0)] {
         let rt = page_at(size);
-        assert!(rt.find("meeting-grid").is_some(), "{size:?}: no strip");
+        assert!(
+            rt.find("meeting-grid").is_some(),
+            "{size:?}: no fixed column"
+        );
         let dock = rect_of(&rt, "meeting-bottom-bar");
         let main = rect_of(&rt, "meeting-main");
         assert_eq!((dock[0], dock[2]), (main[0], main[2]), "{size:?}");
@@ -5755,8 +5754,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
     if in_parent("meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacked") {
         return;
     }
-    // 1024 wide leaves 775 beside the sidebar: less than the 990 grid plus its 16, but room for
-    // the 44 strip and the 620 column with 24 either side (712).
+    // 1024 leaves 819 beside the sidebar, enough for the fixed reading column and its gutters.
     let mut rt = tasks_page((1024.0, 800.0), true);
     let r = |rt: &Runtime<State>, key: &str| rect_of(rt, key);
     let (grid, strip, main) = (
@@ -5764,8 +5762,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
         r(&rt, "meeting-grid-strip"),
         r(&rt, "meeting-main"),
     );
-    // S4 geometry change: the strip grid was 684 with 640 notes, now 664 with 620 notes.
-    assert_eq!((grid[2], strip[2], main[2]), (664.0, 44.0, 620.0));
+    assert_eq!((grid[2], strip[2], main[2]), (640.0, 44.0, 640.0));
     assert_eq!(
         strip[0] + strip[2],
         main[0],
@@ -5780,7 +5777,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
     // The header, the notes and the tasks all start on the notes edge, and the menu ends on the
     // notes' right edge, not past it.
     let header = r(&rt, "meeting-header");
-    assert_eq!((header[0], header[2]), (main[0], 620.0), "header");
+    assert_eq!((header[0], header[2]), (main[0], 640.0), "header");
     let menu = r(&rt, &format!("more-meeting-{MEETING}-button"));
     assert_eq!(
         menu[0] + menu[2],
@@ -5799,7 +5796,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
     let task = r(&rt, "meeting-task-0");
     assert_eq!(
         (task[0], task[2]),
-        (main[0] + 14.0, 592.0),
+        (main[0] + 14.0, 612.0),
         "task row {task:?}"
     );
     // The Ask bar and the transcript sheet start on the notes edge too.
@@ -5808,7 +5805,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
     rt.frame(0.2);
     rt.settle_all();
     let sheet = r(&rt, "meeting-transcript-surface");
-    assert_eq!((sheet[0], sheet[2]), (main[0], 620.0), "transcript sheet");
+    assert_eq!((sheet[0], sheet[2]), (main[0], 640.0), "transcript sheet");
     assert_inside(&rt, 1024.0);
 }
 
@@ -5817,12 +5814,12 @@ fn meeting_page_below_the_strip_width_fills_the_page_and_never_overflows() {
     if in_parent("meeting_page_below_the_strip_width_fills_the_page_and_never_overflows") {
         return;
     }
-    // 900 wide leaves 651 beside the sidebar: under the 712 the strip and column need.
+    // 900 leaves 695 beside the sidebar. The 640 column fits, with room for the Sections chip.
     let mut rt = tasks_page((900.0, 800.0), true);
     assert!(rt.find("meeting-grid").is_none());
     let notes = rect_of(&rt, "sec-context")[0];
     let left = nav::width(&rt.state);
-    assert_eq!(notes, left + 24.0, "24 gutter");
+    assert_eq!(notes, left + 27.5, "even gutters around 640");
     assert_eq!(
         rect_of(&rt, "meeting-title")[0],
         notes,
@@ -6935,7 +6932,7 @@ fn meeting_summary_keeps_scroll_across_the_rail_breakpoint() {
     if in_parent("meeting_summary_keeps_scroll_across_the_rail_breakpoint") {
         return;
     }
-    let mut rt = page_at((1250.0, 500.0));
+    let mut rt = page_at((1285.0, 500.0));
     rt.update(|s, _| s.meetings[0].summary.verify = vec![POINT.into(); 40]);
     rt.settle_all();
     rt.frame(0.0);
@@ -6987,7 +6984,7 @@ fn meeting_rail_sections_match_design() {
     assert_eq!(questions[1] - (caption[1] + caption[3]), 8.0);
     assert_eq!(tasks[1] - (questions[1] + questions[3]), 10.0);
     assert_eq!(memory[1] - (tasks[1] + tasks[3]), 10.0);
-    assert_eq!(questions[2], 290.0);
+    assert_eq!(questions[2], 304.0);
     assert_eq!(element(&rt, "meeting-memory-toggle").expanded, Some(false));
     assert!(rt.find("meeting-settle-memory").is_none());
     let question = element(&rt, "meeting-question-0");
