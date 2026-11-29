@@ -141,7 +141,7 @@
 
   "src/core/meeting_router/batches/worker/lifetime_tests.rs": "c927b6dd91599e016eff79bcad7fcfc57ffce673836ec027c251612f2f3dd15c",
 
-  "src/core/meeting_router/batches/worker/tests.rs": "323a1ebf431cb5de0b3c3f8099bf826ddda94a7e310a2f019e09d29f288feed7",
+  "src/core/meeting_router/batches/worker/tests.rs": "ff6e3c8b18414049d9e1de904bb0c17a468e696516f0c637698d5e56681b76fe",
 
   "src/core/meeting_router/cache.rs": "6e2137b05436cfc8f5fcfd4f5971222e2bcadad091a8681d98b809db780d6cb1",
 
