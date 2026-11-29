@@ -125,7 +125,7 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "897842550f58e485517b0025361589160f4a1c8c125635532853d3dd9d06a1b7",
 
-  "src/core/meeting_parts.rs": "b6a3885d7585ffba4d14caebf56ddef2bafd604bfdfe11c76c7959e681590616",
+  "src/core/meeting_parts.rs": "f2598ac9794ccfdcc42351a3c9cdaedf15ab7cca33c474654fdd575fb4699d23",
 
   "src/core/meeting_parts_input.rs": "25ab02118db84a893541c3de4ec9a79ae02ef865922b82235c891e2ad789f6b6",
 
@@ -431,7 +431,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "f602446d98114226eb807ad043fe0fef85b4ec4b532e2c52838f4b9f67e95da6",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "7396a76df81d2603254eed401fd3ad3f4891edd3e6de561ab9a06679c9b5f514",
+  "src/ui/hex/connection/stop_tests/start.rs": "db60da344df47abaf35a69f61368b5f02abe467937468a4716f51f2b4b618f3c",
 
   "src/ui/hex/settings.rs": "cc0329db64e901ecabffe08d579fa4587b52e2eff9cf0e1ac3bd5873beff26ac",
 
@@ -443,7 +443,7 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "0978c4ea4ea6132396dc9dc691f3c1e3b5f1b7050ffa7e30e0cada911cc0278a",
+  "src/ui/live.rs": "200b1962e788e2cdbb313d37f3dbed8ac32bac4916f877ce8098dc60961d0714",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
