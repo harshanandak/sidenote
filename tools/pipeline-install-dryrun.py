@@ -61,6 +61,7 @@ def digest(data):
 
 def environment(profile, configured=True):
     env = os.environ.copy()
+    env.pop('SIDENOTE_PIPELINE_DIAGNOSTIC', None)
     for key in SETTINGS:
         env.pop(key, None)
     env.update(USERPROFILE=str(profile / 'home'), HOME=str(profile / 'home'),
@@ -86,14 +87,20 @@ def bundle(stub=True):
                 entry=entry, entry_hash=digest(entry.encode()))
 
 
-def powershell(args, env, payload=None):
+def powershell(args, env, payload=None, setup=''):
     require(args[0] == '-File', 'expected script invocation')
     command = '& ' + ' '.join("'" + arg.replace("'", "''") + "'" for arg in args[1:])
     return subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive',
                            '-ExecutionPolicy', 'Bypass', '-Command',
-                           REGISTRY_PRELUDE + command + '; exit $LASTEXITCODE'], env=env,
+                           REGISTRY_PRELUDE + setup + command + '; exit $LASTEXITCODE'], env=env,
                           input=json.dumps(payload) if payload else None,
                           text=True, capture_output=True, timeout=60, creationflags=FLAGS)
+
+
+def diagnose(install, env, payload, record, setup=''):
+    record.write_bytes(b'')
+    result = powershell(['-File', str(install)], dict(env, SIDENOTE_PIPELINE_DIAGNOSTIC=str(record)), payload, setup)
+    return result, record.read_text(encoding='ascii')
 
 
 def snapshot(root):
@@ -201,6 +208,16 @@ def dryrun(profile):
         require(result.returncode != 0, 'partial user settings accepted')
         require(snapshot(root) == before, 'partial settings changed legacy bytes')
     print('PASS partial settings: each of 8 missing User settings blocks publication')
+    with user_settings(missing, {}) as isolated:
+        secret = 'synthetic-private-value'
+        for absent in SETTINGS:
+            process = dict(isolated, **{name: secret for name in SETTINGS if name != absent})
+            result, record = diagnose(install, process, payload, profile / 'diagnostic.txt')
+            require(result.returncode == 1 and record == f'settings|missing_setting|{absent}|-',
+                    'wrong missing-setting diagnostic')
+            require(secret not in record + result.stdout + result.stderr, 'installer leaked a synthetic value')
+            require(snapshot(root) == before, 'missing process setting changed legacy bytes')
+    print('PASS missing-setting diagnostics: all 8 keys named without values')
     with user_settings(missing, dict.fromkeys(SETTINGS, 'synthetic-user-setting')) as isolated:
         result = powershell(['-File', str(install)], isolated, payload)
         require(result.returncode == 0, 'User-only settings install failed')
@@ -231,7 +248,46 @@ def dryrun(profile):
     print('PASS flat 14 -> 15: sealed files, pointer, exact original backups, real entry launches stub watcher')
     with user_settings(env, {}) as isolated:
         interrupt_install(profile, isolated, root, payload, 'stub-watcher-started')
+        generation_diagnostics(install, profile, isolated, pointer, generation, payload)
     versioned_upgrade(profile / 'versioned')
+
+
+def generation_diagnostics(install, profile, env, pointer, generation, payload):
+    original = pointer.read_bytes()
+    selected = json.loads(original)['current']
+    before = snapshot(generation)
+    record_path = profile / 'diagnostic.txt'
+    pointer.write_bytes(b'{')
+    result, record = diagnose(install, env, payload, record_path)
+    require(result.returncode == 1 and record == 'pointer_read|invalid|.pipeline-current.json|-',
+            'malformed pointer diagnostic incorrect')
+    require(pointer.read_bytes() == b'{', 'malformed pointer was replaced')
+    pointer.write_bytes(original)
+
+    member = generation / 'meeting-audio.py'
+    data = member.read_bytes()
+    member.unlink()
+    result, record = diagnose(install, env, payload, record_path)
+    require(result.returncode == 1 and record in ('member_read|missing_file|meeting-audio.py|-',
+                                                 'member_read|missing_file|meeting-audio.py|2'),
+            'missing member diagnostic incorrect')
+    require(pointer.read_bytes() == original and not member.exists(), 'missing member changed installation')
+    member.write_bytes(data)
+
+    changed = dict(payload, version='synthetic-sharing')
+    # Allow validation reads while denying DELETE access during pointer replacement.
+    lock = "$pointerLock = [IO.File]::Open($env:SIDENOTE_TEST_LOCK_POINTER, 'Open', 'Read', 'ReadWrite'); "
+    locked = dict(env, SIDENOTE_TEST_LOCK_POINTER=str(pointer))
+    result, record = diagnose(install, locked, changed, record_path, lock)
+    require(result.returncode == 1 and record == 'pointer_publish|io_error|.pipeline-current.json|32',
+            'pointer sharing violation diagnostic incorrect')
+    require(pointer.read_bytes() == original and snapshot(generation) == before, 'failed publish changed selection')
+    result, record = diagnose(install, env, changed, record_path)
+    require(result.returncode == 0 and record == 'pointer_publish|complete|.pipeline-current.json|-',
+            'publish retry or success diagnostic failed')
+    require(json.loads(pointer.read_bytes())['previous'] == selected and snapshot(generation) == before,
+            'publish retry did not retain the previous generation')
+    print('PASS generation diagnostics: malformed pointer, missing member, native sharing violation and retry')
 
 
 def interrupt_install(profile, env, root, payload, expected=None):

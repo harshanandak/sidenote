@@ -26,7 +26,10 @@ mod install_state;
 mod log_writer;
 #[path = "updates_windows/logging.rs"]
 mod logging;
+#[path = "updates_windows/pipeline_diagnostic.rs"]
+mod pipeline_diagnostic;
 use install_state::{PipelineCompletion, install_pending_pipeline};
+use pipeline_diagnostic::{Detail, Run};
 
 // Velopack's HttpSource constructs an unbounded default agent internally.
 #[derive(Clone)]
@@ -1280,12 +1283,13 @@ pub fn window_start(
         publish_listener(listener_status());
         result
     };
+    let started = Instant::now();
     let resume_apply = start_installed(
         &directory(),
-        Instant::now(),
+        started,
         |guard, started| prepared(reconcile_startup(guard, started)),
         |guard| prepared(prepare_startup_listener(guard)),
-        || install_pipeline_scripts(None),
+        || install_pipeline_scripts("startup", started, None),
         || {
             let channel = channel();
             !listener_stopping()
@@ -1383,8 +1387,17 @@ fn complete_pipeline_install(
     Ok(())
 }
 
-fn install_pipeline_scripts(deadline: Option<Instant>) -> Result<PipelineCompletion, String> {
-    // Only an installed app update or its pending retry reaches this path.
+fn install_pipeline_scripts(
+    mode: &'static str,
+    started: Instant,
+    deadline: Option<Instant>,
+) -> Result<PipelineCompletion, String> {
+    let run = Run {
+        mode,
+        started,
+        deadline,
+    };
+    run.record(Detail("runner", "start", "-", None), None, false);
     let files = std::collections::BTreeMap::from([
         (
             "hex-meeting-compare-delayed.ps1",
@@ -1462,15 +1475,26 @@ fn install_pipeline_scripts(deadline: Option<Instant>) -> Result<PipelineComplet
         "version": VERSION, "files": files, "hashes": hashes,
         "entry": entry, "entry_hash": sha256(entry),
     });
-    let error = PIPELINE_INSTALL_ERROR;
     // A child that stalls before reading stdin must not block the hook's deadline.
-    let mut input = tempfile::tempfile().map_err(|_| error)?;
-    serde_json::to_writer(&mut input, &payload).map_err(|_| error)?;
-    std::io::Seek::rewind(&mut input).map_err(|_| error)?;
+    let mut input = tempfile::tempfile().map_err(|error| run.io_error("input_create", &error))?;
+    serde_json::to_writer(&mut input, &payload)
+        .map_err(|error| run.io_error("input_write", &error.into()))?;
+    std::io::Seek::rewind(&mut input).map_err(|error| run.io_error("input_rewind", &error))?;
+    let diagnostic = tempfile::tempdir().ok().and_then(|directory| {
+        let path = directory.path().join("diagnostic");
+        File::create(&path).ok()?;
+        Some((directory, path))
+    });
     if deadline.is_some_and(|limit| Instant::now() >= limit) {
-        return Err(error.into());
+        run.record(Detail("child_spawn", "timeout", "-", None), None, true);
+        return Err(PIPELINE_INSTALL_ERROR.into());
     }
-    let mut child = crate::platform::windows_powershell()
+    let mut command = crate::platform::windows_powershell();
+    command.env_remove(pipeline_diagnostic::ENV);
+    if let Some((_, path)) = &diagnostic {
+        command.env(pipeline_diagnostic::ENV, path);
+    }
+    let mut child = command
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -1481,13 +1505,38 @@ fn install_pipeline_scripts(deadline: Option<Instant>) -> Result<PipelineComplet
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|_| error)?;
+        .map_err(|error| run.io_error("child_spawn", &error))?;
     let status = match deadline {
         Some(limit) => wait_for_child(&mut child, limit),
         None => child.wait(),
+    };
+    let read = || pipeline_diagnostic::read(&diagnostic.as_ref()?.1, files.keys().copied());
+    match status {
+        Ok(status) => {
+            let exit = status.code();
+            let result = pipeline_script_result(exit);
+            let detail = match result {
+                Ok(PipelineCompletion::Complete) => Detail("child_exit", "complete", "-", None),
+                Ok(PipelineCompletion::NotConfigured) => {
+                    Detail("child_exit", "not_configured", "-", None)
+                }
+                Err(_) => read()
+                    .filter(|detail| {
+                        !matches!(detail.1, "in_progress" | "complete" | "not_configured")
+                    })
+                    .unwrap_or(Detail("child_exit", "diagnostic_unavailable", "-", None)),
+            };
+            run.record(detail, exit, result.is_err());
+            result
+        }
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            let Detail(stage, _, target, _) =
+                read().unwrap_or(Detail("child_wait", "-", "-", None));
+            run.record(Detail(stage, "timeout", target, None), None, true);
+            Err(PIPELINE_INSTALL_ERROR.into())
+        }
+        Err(error) => Err(run.io_error("child_wait", &error)),
     }
-    .map_err(|_| error)?;
-    pipeline_script_result(status.code())
 }
 
 const INSTALL_LISTENER_ERROR: &str = "Sidenote could not restart its meeting listener after installation. Reopen Sidenote to retry, or reinstall it if this continues.";
@@ -1566,22 +1615,22 @@ enum ReconciliationBudget {
 }
 
 pub fn after_install() -> Result<(), String> {
-    run_install_hook(ReconciliationBudget::InstallOrRecovery).inspect_err(|_| {
+    run_install_hook(ReconciliationBudget::InstallOrRecovery, "after_install").inspect_err(|_| {
         log_writer::event("after_install_failed", None, None, true);
     })
 }
 
 pub fn after_update() -> Result<(), String> {
-    run_install_hook(ReconciliationBudget::InstallOrRecovery)
+    run_install_hook(ReconciliationBudget::InstallOrRecovery, "after_update")
 }
 
 pub fn after_update_fast() -> Result<(), String> {
-    run_install_hook(ReconciliationBudget::FastUpdate).inspect_err(|_| {
+    run_install_hook(ReconciliationBudget::FastUpdate, "after_update_fast").inspect_err(|_| {
         log_writer::event("after_update_fast_failed", None, None, true);
     })
 }
 
-fn run_install_hook(budget: ReconciliationBudget) -> Result<(), String> {
+fn run_install_hook(budget: ReconciliationBudget, mode: &'static str) -> Result<(), String> {
     let started = Instant::now();
     if !installed() {
         return Ok(());
@@ -1591,7 +1640,7 @@ fn run_install_hook(budget: ReconciliationBudget) -> Result<(), String> {
         started,
         budget,
         listener_task,
-        |deadline| install_pipeline_scripts(Some(deadline)),
+        |deadline| install_pipeline_scripts(mode, started, Some(deadline)),
         recover_listener_until,
         report,
     )
@@ -1645,7 +1694,7 @@ fn reconcile_startup(guard: &InstallGuard<'_>, started: Instant) -> Result<(), S
             checked_listener_task_until(ListenerTaskMode::Preflight, pipeline_deadline)
                 .map_err(ListenerTaskError::message)
         },
-        || install_pipeline_scripts(Some(pipeline_deadline)),
+        || install_pipeline_scripts("startup_recovery", started, Some(pipeline_deadline)),
         || recover_listener_until(deadline).map(|()| ListenerCompletion::Ready),
         report,
     )
