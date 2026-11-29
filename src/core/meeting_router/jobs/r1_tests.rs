@@ -3,7 +3,7 @@ use super::*;
 use crate::core::{self, meeting_router::production::regression::Fixture};
 use std::os::windows::fs::OpenOptionsExt;
 
-const IDLE: &str = r#"{"version":4,"meeting":{"state":"idle"},"capture":{"state":"idle","pending_jobs":0},"model":{"preparing":null}}"#;
+const IDLE: &str = r#"{"version":6,"meeting":{"state":"idle"},"capture":{"state":"idle","pending_jobs":0},"model":{"preparing":null}}"#;
 const FIXTURE: &str = "SIDENOTE_ROUTING_PAUSE_FIXTURE";
 
 struct Status<'a>(&'a str);
@@ -337,7 +337,7 @@ impl Harness {
             format!("installed\tparakeet_unified_en\ten\t{}\n", model.display()),
         )
         .unwrap();
-        fs::write(&hex, "@echo off\nif \"%1 %2\"==\"model status\" (\n if \"%3\"==\"--model\" exit /b 2\n type \"%~dp0status.txt\"\n exit /b 0\n)\nif \"%3\"==\"--help\" (\n echo --model --language\n exit /b 0\n)\nif \"%1\"==\"status\" (\n echo {\"version\":4,\"model\":{\"preparing\":null},\"capture\":{\"state\":\"idle\",\"pending_jobs\":0},\"meeting\":{\"state\":\"idle\"}}\n exit /b 0\n)\necho synthetic recognized public words\n").unwrap();
+        fs::write(&hex, "@echo off\nif \"%1 %2\"==\"model status\" (\n if \"%3\"==\"--model\" exit /b 2\n type \"%~dp0status.txt\"\n exit /b 0\n)\nif \"%3\"==\"--help\" (\n echo --model --language\n exit /b 0\n)\nif \"%1\"==\"status\" (\n echo {\"version\":6,\"model\":{\"preparing\":null},\"capture\":{\"state\":\"idle\",\"pending_jobs\":0},\"meeting\":{\"state\":\"idle\"}}\n exit /b 0\n)\necho synthetic recognized public words\n").unwrap();
         Self {
             fixture,
             root,

@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
         FILE *f=fopen("status-sequence", "r");
         if (f) { for (int i=0; i<=n; i++) c=fgetc(f); fclose(f); }
         if (c == 'T') { Sleep(2500); return 0; }
-        puts("{\"version\":4,\"model\":{\"preparing\":null},\"capture\":{\"state\":\"idle\",\"pending_jobs\":0},\"meeting\":{\"state\":\"idle\"}}"); return 0;
+        puts("{\"version\":6,\"model\":{\"preparing\":null},\"capture\":{\"state\":\"idle\",\"pending_jobs\":0},\"meeting\":{\"state\":\"idle\"}}"); return 0;
     }
     for (int i=1; i<argc; i++) if (!strcmp(argv[i], "--help")) { count("help-calls"); puts("--model --language"); return 0; }
     int count=0, code=0; FILE *f=fopen("calls", "r");

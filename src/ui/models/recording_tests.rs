@@ -12,7 +12,7 @@ pub(super) fn engine(meeting_state: &str, recording: bool) -> EngineState {
         labs: Default::default(),
         running: true,
         version: "test".into(),
-        protocol: 4,
+        protocol: sidenote::hex_engine::PROTOCOL,
         recording: recording.then(|| Recording {
             id: Some("fixture".into()),
             title: None,
