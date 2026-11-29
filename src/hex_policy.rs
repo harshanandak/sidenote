@@ -14,23 +14,23 @@ pub struct RegistryValue {
     pub data: Vec<u8>,
 }
 
-impl RegistryValue {
-    fn disabled() -> Self {
-        Self {
-            kind: 4, // REG_DWORD
-            data: 1u32.to_le_bytes().to_vec(),
-        }
+fn disabled_value() -> RegistryValue {
+    RegistryValue {
+        kind: 4, // REG_DWORD
+        data: 1u32.to_le_bytes().to_vec(),
     }
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct Ownership {
     previous: Option<RegistryValue>,
+    applied: bool,
 }
 
 #[derive(Debug)]
 pub enum Error {
     Conflict,
+    Pending,
     Io(io::Error),
 }
 
@@ -38,6 +38,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Conflict => f.write_str("The Hex update policy changed outside Sidenote."),
+            Self::Pending => f.write_str("The Hex update policy has an unfinished change."),
             Self::Io(error) => fmt::Display::fmt(error, f),
         }
     }
@@ -46,7 +47,7 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Conflict => None,
+            Self::Conflict | Self::Pending => None,
             Self::Io(error) => Some(error),
         }
     }
@@ -80,31 +81,45 @@ fn replacement_needed(
     Ok(expected != replacement)
 }
 
-/// The caller must durably save the record before returning success from `save`.
-/// A failed registry write leaves that record available for a retry.
+/// Persist the pending snapshot before writing and the applied record after success.
+/// The callback must durably store the given state, or remove it for `None`.
 pub fn apply(
     backend: &mut impl Backend,
     ownership: &mut Option<Ownership>,
-    save: impl FnOnce(&Ownership) -> io::Result<()>,
+    mut persist: impl FnMut(Option<&Ownership>) -> io::Result<()>,
 ) -> Result<(), Error> {
-    let disabled = RegistryValue::disabled();
-    let current = backend.read()?;
-    let record = match ownership {
-        Some(_) if current.as_ref() == Some(&disabled) => return Ok(()),
-        Some(record) => record,
-        None => {
-            let record = Ownership { previous: current };
-            save(&record)?;
-            ownership.insert(record)
-        }
+    let disabled = disabled_value();
+    match ownership {
+        Some(record) if !record.applied => return Err(Error::Pending),
+        Some(_) if backend.read()?.as_ref() == Some(&disabled) => return Ok(()),
+        Some(record) => return backend.replace(record.previous.as_ref(), Some(&disabled)),
+        None => {}
+    }
+
+    let record = Ownership {
+        previous: backend.read()?,
+        applied: false,
     };
-    backend.replace(record.previous.as_ref(), Some(&disabled))
+    persist(Some(&record))?;
+    let record = ownership.insert(record);
+    if let Err(error) = backend.replace(record.previous.as_ref(), Some(&disabled)) {
+        persist(None)?;
+        *ownership = None;
+        return Err(error);
+    }
+    record.applied = true;
+    persist(Some(record))
+        .inspect_err(|_| record.applied = false)
+        .map_err(Error::from)
 }
 
 /// Keep the record on conflict or error. After success the caller can remove its saved copy.
 pub fn reverse(backend: &mut impl Backend, ownership: &mut Option<Ownership>) -> Result<(), Error> {
     if let Some(record) = ownership {
-        backend.replace(Some(&RegistryValue::disabled()), record.previous.as_ref())?;
+        if !record.applied {
+            return Err(Error::Pending);
+        }
+        backend.replace(Some(&disabled_value()), record.previous.as_ref())?;
         *ownership = None;
     }
     Ok(())
@@ -113,12 +128,14 @@ pub fn reverse(backend: &mut impl Backend, ownership: &mut Option<Ownership>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use Error::{Conflict, Pending};
 
     #[derive(Default)]
     struct Fake {
         value: Option<RegistryValue>,
         writes: usize,
         fail_write: bool,
+        edit_before_compare: bool,
     }
 
     impl Backend for Fake {
@@ -131,6 +148,9 @@ mod tests {
             expected: Option<&RegistryValue>,
             replacement: Option<&RegistryValue>,
         ) -> Result<(), Error> {
+            if std::mem::take(&mut self.edit_before_compare) {
+                self.value = value(4, 1);
+            }
             if replacement_needed(self.value.as_ref(), expected, replacement)? {
                 if self.fail_write {
                     return Err(io::Error::other("fixture write failed").into());
@@ -142,78 +162,63 @@ mod tests {
         }
     }
 
-    fn value(kind: u32, data: [u8; 4]) -> Option<RegistryValue> {
+    fn value(kind: u32, n: u8) -> Option<RegistryValue> {
         Some(RegistryValue {
             kind,
-            data: data.to_vec(),
+            data: vec![n, 0, 0, 0],
         })
     }
 
     #[test]
     fn restores_absence_and_exact_prior_type_and_bytes() {
-        for prior in [
-            None,
-            value(4, [0, 0, 0, 0]),
-            value(4, [42, 0, 0, 0]),
-            value(4, [1, 0, 0, 0]),
-            value(3, [1, 0, 0, 0]),
-        ] {
+        for prior in [None, value(4, 0), value(4, 42), value(4, 1), value(3, 1)] {
             let mut backend = Fake {
                 value: prior.clone(),
                 ..Fake::default()
             };
-            let mut ownership = None;
-            let mut saved = Vec::new();
+            let (mut ownership, mut saved) = (None, serde_json::Value::Null);
             apply(&mut backend, &mut ownership, |record| {
-                assert!(record.previous == prior);
-                saved = serde_json::to_vec(record)?;
+                assert!(record.is_some_and(|record| record.previous == prior));
+                saved = serde_json::to_value(record)?;
                 Ok(())
             })
             .unwrap();
-            assert!(backend.value == value(4, [1, 0, 0, 0]));
-
-            let mut reloaded = Some(serde_json::from_slice(&saved).unwrap());
+            assert!(backend.value == value(4, 1));
+            let mut reloaded = serde_json::from_value(saved).unwrap();
             reverse(&mut backend, &mut reloaded).unwrap();
-            assert!(backend.value == prior);
-            assert!(reloaded.is_none());
-            assert_eq!(
-                backend.writes,
-                if prior == value(4, [1, 0, 0, 0]) {
-                    0
-                } else {
-                    2
-                }
-            );
+            assert!(backend.value == prior && reloaded.is_none());
+            assert_eq!(backend.writes, usize::from(prior != value(4, 1)) * 2);
         }
     }
 
     #[test]
     fn reverse_refuses_external_edits_and_deletion() {
-        for external in [None, value(4, [2, 0, 0, 0]), value(3, [1, 0, 0, 0])] {
-            let mut backend = Fake::default();
-            let mut ownership = None;
+        for external in [None, value(4, 2), value(3, 1)] {
+            let (mut backend, mut ownership) = (Fake::default(), None);
             apply(&mut backend, &mut ownership, |_| Ok(())).unwrap();
             backend.value = external.clone();
-
             assert!(matches!(
                 reverse(&mut backend, &mut ownership),
-                Err(Error::Conflict)
+                Err(Conflict)
             ));
-            assert!(backend.value == external);
-            assert!(ownership.is_some());
+            assert!(backend.value == external && ownership.is_some());
             assert_eq!(backend.writes, 1);
         }
     }
 
     #[test]
     fn repeated_apply_and_reverse_use_one_record() {
-        let mut backend = Fake::default();
-        let mut ownership = None;
+        let (mut backend, mut ownership) = (Fake::default(), None);
+        let refuse_save = |_: Option<&Ownership>| Err(io::Error::other("save failed"));
+        assert!(apply(&mut backend, &mut ownership, refuse_save).is_err());
+        assert!(ownership.is_none() && backend.writes == 0);
         apply(&mut backend, &mut ownership, |_| Ok(())).unwrap();
-        apply(&mut backend, &mut ownership, |_| {
-            panic!("record already saved")
-        })
-        .unwrap();
+        let unexpected_save = |_: Option<&Ownership>| Err(io::Error::other("duplicate save"));
+        apply(&mut backend, &mut ownership, unexpected_save).unwrap();
+        backend.value = value(4, 2);
+        let result = apply(&mut backend, &mut ownership, unexpected_save);
+        assert!(matches!(result, Err(Conflict)) && ownership.is_some());
+        backend.value = value(4, 1);
         reverse(&mut backend, &mut ownership).unwrap();
         reverse(&mut backend, &mut ownership).unwrap();
         assert!(backend.value.is_none());
@@ -221,29 +226,48 @@ mod tests {
     }
 
     #[test]
-    fn failed_save_prevents_write_and_failed_write_preserves_record() {
-        let mut backend = Fake::default();
-        let mut ownership = None;
-        assert!(
-            apply(&mut backend, &mut ownership, |_| Err(io::Error::other(
-                "save failed"
-            )))
-            .is_err()
-        );
-        assert!(ownership.is_none());
-        assert_eq!(backend.writes, 0);
-
-        backend.fail_write = true;
-        assert!(apply(&mut backend, &mut ownership, |_| Ok(())).is_err());
-        assert!(ownership.is_some());
-        assert_eq!(backend.writes, 0);
-
-        backend.fail_write = false;
-        apply(&mut backend, &mut ownership, |_| {
-            panic!("record already saved")
-        })
-        .unwrap();
-        reverse(&mut backend, &mut ownership).unwrap();
-        assert!(backend.value.is_none());
+    fn failed_apply_never_owns_an_external_write() {
+        for (edit_before_compare, retry, discard_fails) in [
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (false, true, true),
+        ] {
+            let mut backend = Fake {
+                value: value(4, 0),
+                fail_write: !edit_before_compare,
+                edit_before_compare,
+                ..Fake::default()
+            };
+            let (mut ownership, mut saved) = (None, None);
+            let result = apply(&mut backend, &mut ownership, |record| {
+                if record.is_none() {
+                    assert!(saved.is_some());
+                    if discard_fails {
+                        return Err(io::Error::other("discard failed"));
+                    }
+                }
+                saved = record.map(serde_json::to_vec).transpose()?;
+                Ok(())
+            });
+            assert_eq!(matches!(result, Err(Conflict)), edit_before_compare);
+            assert!(result.is_err());
+            assert_eq!(ownership.is_some(), discard_fails);
+            assert_eq!(saved.is_some(), discard_fails);
+            backend.fail_write = false;
+            let reloaded = saved.map(|bytes| serde_json::from_slice(&bytes).unwrap());
+            backend.value = value(4, 1);
+            for mut record in [ownership, reloaded] {
+                if retry {
+                    let result = apply(&mut backend, &mut record, |_| Ok(()));
+                    assert_eq!(result.is_ok(), !discard_fails);
+                }
+                let result = reverse(&mut backend, &mut record);
+                assert_eq!(matches!(result, Err(Pending)), discard_fails);
+                assert_eq!(result.is_ok(), !discard_fails);
+                assert!(backend.value == value(4, 1));
+            }
+            assert_eq!(backend.writes, 0);
+        }
     }
 }

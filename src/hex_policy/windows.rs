@@ -5,8 +5,8 @@ use windows_sys::{
         Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR},
         System::Registry::{
             HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
-            REGSAM, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
-            RegSetValueExW,
+            REG_SAM_FLAGS, RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW,
+            RegQueryValueExW, RegSetValueExW,
         },
     },
     w,
@@ -36,7 +36,8 @@ impl Backend for UserRegistry {
             None if replacement.is_none() => return Ok(()),
             None => Key::create()?,
         };
-        // Win32 value queries and writes are separate calls. Compare on the same open key.
+        // Comparing on the same key is best effort. Win32 queries and writes are
+        // separate calls, so another writer can change the value between them.
         if !replacement_needed(key.read()?.as_ref(), expected, replacement)? {
             return Ok(());
         }
@@ -58,7 +59,7 @@ impl Backend for UserRegistry {
 struct Key(HKEY);
 
 impl Key {
-    fn open(access: REGSAM) -> io::Result<Option<Self>> {
+    fn open(access: REG_SAM_FLAGS) -> io::Result<Option<Self>> {
         let mut handle = ptr::null_mut();
         let status = unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, KEY, 0, access, &mut handle) };
         match status {
