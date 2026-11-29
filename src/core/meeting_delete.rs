@@ -517,6 +517,16 @@ pub struct MeetingClaim {
     _file: fs::File,
 }
 
+impl MeetingClaim {
+    pub(crate) fn lock(path: &Path) -> io::Result<Self> {
+        store_io::lock(path).map(|_file| Self { _file })
+    }
+
+    pub(crate) fn try_lock(path: &Path) -> io::Result<Self> {
+        store_io::try_lock(path).map(|_file| Self { _file })
+    }
+}
+
 #[cfg(unix)]
 impl Drop for MeetingClaim {
     fn drop(&mut self) {
@@ -541,7 +551,7 @@ pub(super) fn lock_busy(path: &Path) -> io::Result<bool> {
     if !path.try_exists()? {
         return Ok(false);
     }
-    match store_io::try_lock(path) {
+    match MeetingClaim::try_lock(path) {
         Ok(_) => Ok(false),
         Err(e) if busy(&e) => Ok(true),
         Err(e) => Err(e),
@@ -549,9 +559,7 @@ pub(super) fn lock_busy(path: &Path) -> io::Result<bool> {
 }
 
 pub fn writer_claim(state: &Path, id: &str) -> io::Result<MeetingClaim> {
-    Ok(MeetingClaim {
-        _file: store_io::try_lock(&claim_path(state, id)?)?,
-    })
+    MeetingClaim::try_lock(&claim_path(state, id)?)
 }
 
 fn claim_path(state: &Path, id: &str) -> io::Result<PathBuf> {
@@ -1007,6 +1015,21 @@ impl Storage {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn processing_lock_releases_with_an_inherited_descriptor() {
+        use super::{MeetingClaim, lock_busy};
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("processing.lock");
+        let held = MeetingClaim::lock(&path).unwrap();
+        let inherited = held._file.try_clone().unwrap();
+        assert!(lock_busy(&path).unwrap());
+        drop(held);
+        assert!(!lock_busy(&path).unwrap());
+        drop(inherited);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn delete_can_proceed_after_a_writer_releases_a_duplicated_claim() {

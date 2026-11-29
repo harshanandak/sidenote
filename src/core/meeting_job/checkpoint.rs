@@ -1,9 +1,12 @@
 //! Dormant engine contract; wiring adapters into the active queue is a later port.
 use super::{Cause, Stage, claim};
-use crate::core::{failure::AtStage, failure::Stage as Diagnostic, store_io};
+use crate::core::{
+    failure::{AtStage, Stage as Diagnostic},
+    meeting_delete::MeetingClaim,
+    store_io,
+};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::File,
     io,
     path::{Path, PathBuf},
 };
@@ -90,7 +93,7 @@ impl Journal {
 /// Inputs must hash meeting identity, content, configuration, adapter versions and capabilities.
 /// Keep old identities: changing A -> B -> A must reuse A's completed stages.
 pub struct Job {
-    _claim: File,
+    _claim: MeetingClaim,
     path: PathBuf,
     journal: Journal,
 }

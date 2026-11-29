@@ -297,7 +297,7 @@ fn enqueue_request(
     }) {
         return Ok(());
     }
-    let _lock = store_io::lock(&jobs(root).join(format!("{id}.lock")))?;
+    let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
     let previous = read(root, id)?;
     if previous.as_ref().is_some_and(|job| {
         (mode.is_none() && unchanged(job))
@@ -1002,7 +1002,8 @@ pub(super) fn drain_locked(
         let Some(_recycle) = core::meeting_delete::claim_write(root, &id)? else {
             continue;
         };
-        let _job_lock = store_io::lock(&jobs(root).join(format!("{id}.lock")))?;
+        let _job_lock =
+            core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
         let Some(mut job) = read(root, &id)? else {
             continue;
         };
