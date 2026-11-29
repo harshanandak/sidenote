@@ -15,6 +15,9 @@ use sidenote::core::{
 };
 use std::path::Path;
 
+#[cfg(test)]
+mod fixture;
+
 pub struct TeamEditor {
     pub original: Option<core::Team>,
     pub advanced: bool,
@@ -344,7 +347,15 @@ pub fn person_row(
             .on_press(move |s: &mut State| s.edit_person_company(&name)),
         )
     } else {
-        Some(roles::SMALL.line(&person.team, p.soft))
+        Some(
+            roles::SMALL.line(
+                person
+                    .team
+                    .as_ref()
+                    .map_or("No team", |team| team.name.as_str()),
+                p.soft,
+            ),
+        )
     };
     let date = person
         .last_seen
@@ -456,7 +467,10 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
                 "{} {} {} {} {}",
                 person.name,
                 person.aliases.join(" "),
-                person.team,
+                person
+                    .team
+                    .as_ref()
+                    .map_or("No team", |team| team.name.as_str()),
                 person.company.as_deref().unwrap_or(""),
                 company
             );

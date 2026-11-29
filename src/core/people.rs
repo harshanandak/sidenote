@@ -349,10 +349,15 @@ pub fn initialize(prefs: &mut UiPrefs, meetings: &[Meeting]) -> bool {
     true
 }
 
+pub struct RosterTeam {
+    pub id: String,
+    pub name: String,
+}
+
 pub struct Person {
     pub name: String,
     pub aliases: Vec<String>,
-    pub team: String,
+    pub team: Option<RosterTeam>,
     pub meetings: usize,
     pub last_seen: Option<NaiveDate>,
     pub open: usize,
@@ -397,7 +402,6 @@ pub fn roster(
             if !eligible.contains(&id) || !seen.insert(id.clone()) {
                 continue;
             }
-            let team = teams.resolve(Some(&name), None);
             let side = affiliations.side(&name, teams, prefs);
             let person = people.entry(id).or_insert_with(|| Person {
                 aliases: teams
@@ -414,8 +418,13 @@ pub fn roster(
                 suggested: affiliations.suggested(&name, teams, prefs),
                 manual_side: affiliations.manual_side(&name, teams, prefs).is_some(),
                 is_self: affiliations.is_self(&name, teams),
+                team: teams
+                    .resolve_team(Some(&name), None)
+                    .map(|team| RosterTeam {
+                        id: team.id.clone(),
+                        name: team.name.clone(),
+                    }),
                 name,
-                team,
                 side,
                 meetings: 0,
                 last_seen: None,
