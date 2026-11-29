@@ -2,6 +2,63 @@ use super::*;
 use serde_json::json;
 use std::fs;
 
+thread_local! {
+    static FAIL_SAVE: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn before_save() -> io::Result<()> {
+    let remaining = FAIL_SAVE.get();
+    FAIL_SAVE.set(remaining.saturating_sub(1));
+    if remaining == 1 {
+        return Err(io::Error::other("fixture save failed"));
+    }
+    Ok(())
+}
+
+fn fail_save<T>(nth: usize, run: impl FnOnce() -> T) -> T {
+    FAIL_SAVE.set(nth);
+    let result = run();
+    assert_eq!(FAIL_SAVE.get(), 0, "fixture did not hit the save");
+    result
+}
+
+#[derive(Default)]
+struct Fake {
+    value: Option<RegistryValue>,
+    attempts: usize,
+    writes: usize,
+    edit: Option<RegistryValue>,
+    deny: bool,
+}
+
+impl Backend for Fake {
+    fn read(&mut self) -> io::Result<Option<RegistryValue>> {
+        Ok(self.value.clone())
+    }
+
+    fn replace(
+        &mut self,
+        expected: Option<&RegistryValue>,
+        replacement: Option<&RegistryValue>,
+    ) -> std::result::Result<(), Error> {
+        self.attempts += 1;
+        if let Some(edit) = self.edit.take() {
+            self.value = Some(edit);
+        }
+        if self.value.as_ref() != expected {
+            return Err(Error::Conflict);
+        }
+        if self.deny {
+            return Err(io::Error::other("fixture policy write failed").into());
+        }
+        if expected != replacement {
+            self.value = replacement.cloned();
+            self.writes += 1;
+        }
+        Ok(())
+    }
+}
+
 fn dword(value: u32) -> Option<RegistryValue> {
     Some(RegistryValue {
         kind: 4,
@@ -88,4 +145,141 @@ fn journal_replacement_is_complete() {
     }
     drop(session);
     assert_eq!(load_in(root.path()).unwrap().generation, 7);
+}
+
+#[test]
+fn apply_round_trips_actual_prior() {
+    for value in [None, dword(0), dword(1), dword(42), binary()] {
+        let root = tempfile::tempdir().unwrap();
+        let mut registry = Fake {
+            value: value.clone(),
+            ..Fake::default()
+        };
+        apply_in(root.path(), &mut registry).unwrap();
+        let journal = load_in(root.path()).unwrap();
+        assert!(journal.ownership.unwrap().previous() == value.as_ref());
+        assert!(registry.value == dword(1));
+    }
+}
+
+#[test]
+fn pending_save_precedes_replace() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = Fake {
+        value: dword(0),
+        ..Fake::default()
+    };
+    assert!(fail_save(1, || apply_in(root.path(), &mut registry)).is_err());
+    assert!(registry.value == dword(0));
+    assert_eq!(registry.attempts, 0);
+    registry.edit = dword(1);
+    assert!(matches!(
+        apply_in(root.path(), &mut registry),
+        Err(CONFLICT)
+    ));
+    let saved = load_in(root.path()).unwrap();
+    assert!(saved.ownership.is_none() && saved.phase == Phase::Unmanaged);
+    assert!(registry.value == dword(1));
+    assert_eq!(registry.writes, 0);
+}
+
+#[test]
+fn successful_receipt_recovers_failed_final_save() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = Fake::default();
+    assert!(matches!(
+        fail_save(3, || apply_in(root.path(), &mut registry)),
+        Err(APPLY_FINALIZE)
+    ));
+    let saved = load_in(root.path()).unwrap();
+    assert!(saved.ownership.as_ref().unwrap().is_pending());
+    assert!(saved.operation.as_ref().unwrap().outcome == Outcome::Succeeded);
+    let path = root.path().join("journal.json");
+    store_io::write(
+        &path,
+        &Journal {
+            generation: 2,
+            ..saved.clone()
+        },
+    )
+    .unwrap();
+    assert!(matches!(apply_in(root.path(), &mut registry), Err(INVALID)));
+    store_io::write(&path, &saved).unwrap();
+    registry.value = None;
+    assert!(matches!(
+        apply_in(root.path(), &mut registry),
+        Err(CONFLICT)
+    ));
+    assert!(
+        load_in(root.path())
+            .unwrap()
+            .ownership
+            .unwrap()
+            .is_pending()
+    );
+    registry.value = dword(1);
+    apply_in(root.path(), &mut registry).unwrap();
+    assert!(
+        !load_in(root.path())
+            .unwrap()
+            .ownership
+            .unwrap()
+            .is_pending()
+    );
+    registry.value = None;
+    assert!(matches!(
+        apply_in(root.path(), &mut registry),
+        Err(CONFLICT)
+    ));
+    assert_eq!(registry.attempts, 1);
+}
+
+#[test]
+fn intent_alone_never_claims_one() {
+    for deny in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut registry = Fake {
+            deny,
+            ..Fake::default()
+        };
+        assert!(matches!(
+            fail_save(2, || apply_in(root.path(), &mut registry)),
+            Err(UNCERTAIN)
+        ));
+        if deny {
+            registry.value = dword(1);
+        }
+        assert!(load_in(root.path()).unwrap().operation.unwrap().outcome == Outcome::Intent);
+        assert!(matches!(
+            apply_in(root.path(), &mut registry),
+            Err(UNCERTAIN)
+        ));
+        assert!(registry.value == dword(1));
+        assert_eq!(registry.attempts, 1);
+        assert_eq!(registry.writes, usize::from(!deny));
+    }
+}
+
+#[test]
+fn forward_refuses_a_saved_reverse_intent() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = Fake::default();
+    apply_in(root.path(), &mut registry).unwrap();
+    let session = Session::open(root.path()).unwrap();
+    session
+        .save(|journal| {
+            journal.phase = REVERSE_FINALIZE;
+            let op = journal.operation.as_mut().unwrap();
+            op.direction = Direction::Reverse;
+            op.outcome = Outcome::Intent;
+            std::mem::swap(&mut op.expected, &mut op.replacement);
+        })
+        .unwrap();
+    drop(session);
+    registry.value = None;
+    assert!(matches!(
+        apply_in(root.path(), &mut registry),
+        Err(REVERSE_FINALIZE)
+    ));
+    assert_eq!(registry.attempts, 1);
 }
