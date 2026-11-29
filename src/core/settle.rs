@@ -1,5 +1,6 @@
 //! Device-local write-ahead history. Immutable intent and outcome files form one append-only log.
 use super::{
+    meeting_delete::MeetingClaim,
     store_io::{self, invalid},
     sync_state,
 };
@@ -131,8 +132,8 @@ fn identity(task: &Value) -> String {
         .unwrap_or("")
         .into()
 }
-pub(super) fn summary_lock(root: &Path) -> io::Result<fs::File> {
-    store_io::lock(&root.join("local/settle-log.lock"))
+pub(super) fn summary_lock(root: &Path) -> io::Result<MeetingClaim> {
+    MeetingClaim::lock(&root.join("local/settle-log.lock"))
 }
 
 impl Store {
@@ -142,11 +143,11 @@ impl Store {
     fn dir(&self) -> PathBuf {
         self.root.join("memory/settle-log")
     }
-    fn lock(&self) -> io::Result<fs::File> {
+    fn lock(&self) -> io::Result<MeetingClaim> {
         summary_lock(&self.root)
     }
-    pub(super) fn recycle_claim(&self, ids: &BTreeSet<String>) -> io::Result<Option<fs::File>> {
-        let lock = match store_io::try_lock(&self.root.join("local/settle-log.lock")) {
+    pub(super) fn recycle_claim(&self, ids: &BTreeSet<String>) -> io::Result<Option<MeetingClaim>> {
+        let lock = match MeetingClaim::try_lock(&self.root.join("local/settle-log.lock")) {
             Ok(lock) => lock,
             Err(e) if super::meeting_delete::busy(&e) => return Ok(None),
             Err(e) => return Err(e),
