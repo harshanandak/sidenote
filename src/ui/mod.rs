@@ -676,7 +676,8 @@ impl State {
         if s.config.features.memory {
             s.refresh_memory(true);
         }
-        if !isolated() && s.hex_needs_install() {
+        // Unit tests already isolate their paths without the render scene's environment marker.
+        if !cfg!(test) && !isolated() && s.hex_needs_install() {
             s.open_hex();
             s.hex.section = hex::Section::Dictation;
         }
