@@ -401,9 +401,9 @@
 
   "src/ui/ai_notes.rs": "ef785562055a84003f643a4eeca1eae40b2ddd176627ae39771bb3688eea7ca0",
 
-  "src/ui/annotations.rs": "dc0271dc88e1d51fa11b77175abb5f2db7ccd31268557ce767a278488bcb7042",
+  "src/ui/annotations.rs": "ce2862b25824d403fc9a558b749bca5c288ef827da72a16c6adca43ee2ce7840",
 
-  "src/ui/annotations/notebooks.rs": "ce4cea3f0a86bb909f6706701a0a76aafd1a0c7ca573ea734637dc8375fc1698",
+  "src/ui/annotations/notebooks.rs": "cbd0e34f48622b85e9257c7a1575e0860df0b04d606b6c4a034355489360ef00",
 
   "src/ui/annotations/workflow.rs": "836dedbd5e9359b99955eb06c89e539a30c4be9cd45fa5573d0053ab6619d53c",
 
@@ -475,7 +475,7 @@
 
   "src/ui/theme.rs": "b1a5907573d892e311d82d609839bcf298e9f7e5b107daf571118ffffcd1f6b4",
 
-  "src/ui/updates.rs": "3c613f549b93f26bdcefb694556cdb0669ecd031f43a12c3174bdb28a1e97e88",
+  "src/ui/updates.rs": "496aebc981bb86c2923660ab797b7fddbfd9f20982407b292208fd173c130c69",
 
   "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
 

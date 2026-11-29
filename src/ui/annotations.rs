@@ -309,7 +309,7 @@ impl State {
             }
         });
     }
-    fn select_annotation(&mut self, index: usize) {
+    pub(super) fn select_annotation(&mut self, index: usize) {
         let Some(capture) = self.annotations.captures.get(index).cloned() else {
             return;
         };
