@@ -1133,10 +1133,7 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
         .expect("notes submission result");
     assert!(matches!(
         &event,
-        Event::Hex(Msg::NotesRequested {
-            result: Ok(Some(_)),
-            ..
-        })
+        Event::Hex(Msg::NotesRequested { result: Ok(()), .. })
     ));
     state.apply_event(event);
     assert_eq!(notes::status(id), Some(notes::JobState::Queued));
@@ -1486,7 +1483,7 @@ fn refused_summary_preserves_another_meetings_error() {
         })
         .expect("Alpha Generate reply");
     assert!(
-        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(Some(_)), .. }) if id == alpha),
+        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(()), .. }) if id == alpha),
         "expected successful Alpha Generate reply, got {}",
         match &reply {
             Event::Hex(Msg::NotesRequested { id, result, .. }) => {

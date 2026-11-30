@@ -227,16 +227,10 @@ fn scheduled_job(root: &Path, id: &str) -> io::Result<Option<Arc<Job>>> {
     }
     Ok(job)
 }
+#[cfg(any(windows, test))]
 pub(crate) fn accepted(root: &Path, meetings: &Path, id: &str) -> io::Result<bool> {
     let revision = core::recording_source::revision::input(&meetings.join(id))?;
     Ok(read(root, id)?.is_some_and(|job| job.input_revision.as_ref() == Some(&revision)))
-}
-
-pub(in crate::core) fn try_job_claim(
-    root: &Path,
-    id: &str,
-) -> io::Result<core::meeting_delete::MeetingClaim> {
-    core::meeting_delete::MeetingClaim::try_lock(&jobs(root).join(format!("{id}.lock")))
 }
 fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -> io::Result<()> {
     job.state = state;

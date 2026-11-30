@@ -145,8 +145,7 @@ pub(crate) fn pipeline(meeting_id: Option<&str>) -> io::Result<()> {
         .unwrap_or(hex);
     pipeline_in(&root, &source, meeting_id)
 }
-/// App submissions carry a queue receipt. Successful script dispatch returns None.
-pub fn generate_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submission>> {
+pub fn generate_meeting(id: &str) -> io::Result<()> {
     if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::App {
         if crate::core::meeting_router::jobs::notes_enabled(&crate::core::state_dir())?
             && let Some(meeting) = crate::core::meeting_parts::read(&crate::core::state_dir(), id)?
@@ -157,13 +156,12 @@ pub fn generate_meeting(id: &str) -> io::Result<Option<crate::core::notes::Submi
             }
             crate::core::meeting_router::jobs::start_worker().map_err(io::Error::other)?;
         }
-        crate::core::notes::submit(id, crate::core::notes::Request::TryAgain).map(Some)
+        crate::core::notes::request(id, crate::core::notes::Request::TryAgain)
     } else if crate::core::notes::settings()?.engine() == crate::core::notes::Engine::Off {
         Err(io::Error::other("Notes are off"))
     } else {
         crate::core::meeting_parts::prepare_script_update(&crate::core::state_dir(), id)?;
-        pipeline(Some(id))?;
-        Ok(None)
+        pipeline(Some(id))
     }
 }
 fn pipeline_in(

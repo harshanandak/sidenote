@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::{ai_notes::Completion, live::Phase};
+use crate::ui::ai_notes::Completion;
 use sidenote::core::{
     self, meeting_parts,
     notes::{self, Admission, JobState, Request, Submission},
@@ -145,57 +145,72 @@ fn rejected_catalog_retry_preserves_the_earlier_admission() {
 }
 
 #[test]
-fn old_generate_failure_keeps_a_later_catalog_admission() {
-    if isolated_api_test("summary_admission::old_generate_failure_keeps_a_later_catalog_admission")
-    {
-        return;
-    }
-    let (_api, mut state) = summary_fixture();
-    capture_summary(&mut state, ID)();
-    let failure = receive_summary_failure(&state, ID);
-
-    let mut other = State::new();
-    enable_app_notes(&mut other);
-    let replacement = catalog_request(&mut other, Request::TryAgain);
-    assert!(matches!(admission(&replacement), Admission::Queued(_)));
-    other.apply_event(replacement);
-    state.apply_event(failure);
-
-    let saved = meeting_parts::read(&core::state_dir(), ID)
-        .unwrap()
-        .unwrap();
-    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
-    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
-    assert!(state.hex.notes_error.is_none());
-    assert_eq!(notes::status(ID), Some(JobState::Queued));
-}
-
-#[test]
-fn generate_keeps_the_summary_queued_when_worker_wake_fails() {
+fn suppressed_catalog_request_shows_that_the_summary_was_not_queued() {
     if isolated_api_test(
-        "summary_admission::generate_keeps_the_summary_queued_when_worker_wake_fails",
+        "summary_admission::suppressed_catalog_request_shows_that_the_summary_was_not_queued",
     ) {
         return;
     }
     let (_api, mut state) = summary_fixture();
+    prepare();
     enable_app_notes(&mut state);
-    capture_summary(&mut state, ID)();
-    let mut reply = state
-        .events_rx
-        .try_iter()
-        .find(|event| matches!(event, Event::Hex(Msg::NotesRequested { .. })))
-        .expect("Generate admission result");
-    let Event::Hex(Msg::NotesRequested {
+    suppress_meeting();
+    let reply = catalog_request(&mut state, Request::MakeNotes);
+    assert_eq!(admission(&reply), &Admission::Skipped);
+
+    state.apply_event(reply);
+
+    assert_eq!(notes::status(ID), None);
+    assert!(!state.ai_notes.jobs.contains_key(ID));
+    assert_eq!(
+        state.hex.notes_error,
+        Some((ID.into(), "The meeting summary was not queued."))
+    );
+}
+
+fn suppress_meeting() {
+    use sidenote::core::meeting_delete::{Eligibility, Storage, suppressed_ids};
+
+    let root = core::state_dir();
+    Storage::new(&core::meetings_dir(), &root)
+        .unwrap()
+        .delete(
+            ID,
+            "Synthetic meeting".into(),
+            100,
+            |_| Ok(Eligibility::Ready),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(suppressed_ids(&root).unwrap().contains(ID));
+}
+
+#[test]
+fn catalog_acknowledgement_shows_worker_wake_failure_for_its_meeting() {
+    if isolated_api_test(
+        "summary_admission::catalog_acknowledgement_shows_worker_wake_failure_for_its_meeting",
+    ) {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    prepare();
+    enable_app_notes(&mut state);
+    let mut reply = catalog_request(&mut state, Request::MakeNotes);
+    let Event::AiNotes {
         result:
-            Ok(Some(Submission {
-                admission: Admission::Queued(generation),
-                wake,
-            })),
+            Ok(Completion::Requested(
+                id,
+                Submission {
+                    admission: Admission::Queued(generation),
+                    wake,
+                },
+            )),
         ..
-    }) = &mut reply
+    } = &mut reply
     else {
-        panic!("expected a queued Generate receipt");
+        panic!("expected a queued catalog receipt");
     };
+    assert_eq!(id, ID);
     let generation = generation.clone();
     *wake = Err(io::Error::other("synthetic wake failure"));
 
@@ -203,6 +218,11 @@ fn generate_keeps_the_summary_queued_when_worker_wake_fails() {
 
     assert_eq!(state.ai_notes.jobs[ID].generation, Some(generation));
     assert_eq!(state.ai_notes.jobs[ID].state, JobState::Queued);
-    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
-    assert!(error_bar(&state, crate::ui::theme::palette(false)).is_some());
+    assert_eq!(
+        state.hex.notes_error,
+        Some((
+            ID.into(),
+            "Summary queued. The notes worker could not start."
+        ))
+    );
 }

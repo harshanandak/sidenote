@@ -211,7 +211,7 @@ impl State {
         &mut self,
         id: &str,
         request: &Arc<()>,
-        result: Result<Option<core::notes::Submission>, sidenote::hex_engine::HexError>,
+        failed: bool,
     ) {
         let Some((pending, requested_parts)) = self.pending_notes_submissions.get(id) else {
             return;
@@ -224,16 +224,12 @@ impl State {
         self.hex
             .summary_refusal
             .take_if(|(meeting, _)| meeting == id);
-        match result {
-            Ok(None) => {}
-            Ok(Some(submission)) if submission.admission != core::notes::Admission::Skipped => {
-                self.apply_notes_admission(id, submission);
-            }
-            _ => self.parts_notes_failed(
+        if failed {
+            self.parts_notes_failed(
                 id,
                 requested_parts,
                 "Notes could not start. Check the notes engine and try Generate notes again.",
-            ),
+            );
         }
     }
 
