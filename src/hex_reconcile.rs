@@ -107,6 +107,31 @@ fn desktop_command(args: &[OsString]) -> bool {
     args.is_empty() || matches!(args, [flag, _] if flag == "--data-dir")
 }
 
+fn reconcile_failure_message(outcome: Result<Phase>) -> Option<String> {
+    let (result, phase) = match outcome {
+        Ok(Phase::Failed(failure)) => ("failed_phase", Phase::Failed(failure)),
+        Err(phase) => ("error", phase),
+        Ok(Phase::Pending(_) | Phase::Ready | Phase::Unmanaged) => return None,
+    };
+    let reason = match phase {
+        Phase::Failed(Failed::RejectedInstall) => "rejected_install",
+        Phase::Failed(Failed::InvalidJournal) => "invalid_journal",
+        Phase::Failed(Failed::PolicyConflict) => "policy_conflict",
+        Phase::Pending(Pending::Busy) => "journal_busy",
+        Phase::Pending(Pending::PolicyUncertain) => "policy_uncertain",
+        Phase::Pending(Pending::PolicyFinalize) => "policy_finalize",
+        Phase::Pending(Pending::ReverseFinalize) => "reverse_finalize",
+        Phase::Pending(Pending::Missing) => "missing",
+        Phase::Pending(Pending::AwaitExit) => "await_exit",
+        Phase::Pending(Pending::AwaitLaunch) => "await_launch",
+        Phase::Ready => "ready",
+        Phase::Unmanaged => "unmanaged",
+    };
+    Some(format!(
+        "hex_pin_reconcile_failed result={result} reason={reason}"
+    ))
+}
+
 pub fn startup() {
     use velopack::locator::{LocationContext, auto_locate_app_manifest};
     if !desktop_command(&std::env::args_os().skip(1).collect::<Vec<_>>())
@@ -125,11 +150,10 @@ pub fn startup() {
     };
     let worker = std::thread::Builder::new()
         .name("hex-reconcile".into())
-        .spawn(move || match reconcile_in(&journal, &mut backend) {
-            Ok(Phase::Failed(_)) | Err(_) => {
-                crate::listener::log_process("hex_pin_reconcile_failed")
+        .spawn(move || {
+            if let Some(message) = reconcile_failure_message(reconcile_in(&journal, &mut backend)) {
+                crate::listener::log_process(&message);
             }
-            _ => {}
         });
     if worker.is_err() {
         crate::listener::log_process("hex_pin_worker_failed");
