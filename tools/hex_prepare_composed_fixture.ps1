@@ -138,7 +138,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
         $readFixtureStatus = ${function:Read-HexStatusReply}
         function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid, [string]$SeedModelId) {
             try { & $readFixtureStatus @PSBoundParameters }
-            catch { throw 'Invalid Hex reply property: hex.proof.canary' }
+            catch { throw 'Invalid Hex reply property: modelXinstalled' }
         }
     }
     if ($fixtureCase -cin 'composed_ready_launch_setup', 'composed_ready_launch') {

@@ -108,7 +108,7 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
         throw 'Hex pair qualification failed: ready.status_command (7). hex-proof-path-canary'
     }
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_unlisted_field') {
-        throw 'Hex pair qualification failed: ready.reply (field=hex.proof.canary; last=preparing).'
+        throw 'Hex pair qualification failed: ready.reply (field=modelXinstalled; last=preparing).'
     }
     $mode = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_mode') { 'full' } else { 'prepare' }
     $status = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_status') { 'qualified' } else { 'prepared' }
