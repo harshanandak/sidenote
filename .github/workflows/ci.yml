@@ -9,12 +9,13 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
 
 env:
   CARGO_PROFILE_DEV_DEBUG: '0'
-  # Bump when changing build settings outside the cache key's hashed files.
-  CARGO_CACHE_SCHEMA: v3
+  # Bump when build settings or the workload of a cache job change.
+  CARGO_CACHE_SCHEMA: v4
 
 jobs:
   changes:
@@ -61,17 +62,15 @@ jobs:
       - run: cargo fmt --all -- --check
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
-        env:
-          CACHE_PREFIX: ${{ env.CARGO_CACHE_SCHEMA }}-${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
         with:
-          path: |
+          path: &cargo-cache-paths |
             ~/.cargo/registry
             ~/.cargo/git
-            target/x86_64-unknown-linux-gnu
-            target/debug
-          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
-          restore-keys: |
-            ${{ env.CACHE_PREFIX }}-
+            target/${{ env.CARGO_BUILD_TARGET }}/debug/*
+            !target/${{ env.CARGO_BUILD_TARGET }}/debug/incremental
+            target/debug/*
+            !target/debug/incremental
+          key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
       - name: Clippy on Stable and Dev ASR test targets
         run: |
           cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings
@@ -117,11 +116,7 @@ jobs:
           github.ref == 'refs/heads/main' &&
           steps.cargo-cache.outputs.cache-hit != 'true'
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-unknown-linux-gnu
-            target/debug
+          path: *cargo-cache-paths
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   relay:
@@ -136,6 +131,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.4'
+          no-cache: &disable-bun-cache ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       - working-directory: relay
         run: |
           bun install --frozen-lockfile
@@ -167,6 +163,11 @@ jobs:
       - shell: pwsh
         run: ./tools/idle_soak_proof.ps1
       - run: pwsh -NoProfile -File tools/qualify_hex_artifacts_self_test.ps1
+      - name: Check CI cache and queue contract
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ci-cache-contract"
+          "$RUNNER_TEMP/ci-cache-contract/bin/python" -m pip install --disable-pip-version-check 'PyYAML==6.0.3'
+          "$RUNNER_TEMP/ci-cache-contract/bin/python" -I tools/ci_cache_contract.py --self-test
 
   tools-windows:
     needs: changes
@@ -204,25 +205,19 @@ jobs:
           msystem: MINGW64
           install: mingw-w64-x86_64-toolchain
           path-type: inherit
+          cache: &enable-msys2-cache ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Add GNU tools to PATH
         shell: pwsh
         run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
-        env:
-          CACHE_PREFIX: ${{ env.CARGO_CACHE_SCHEMA }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
-          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
-          restore-keys: |
-            ${{ env.CACHE_PREFIX }}-
+          path: *cargo-cache-paths
+          key: &windows-cargo-cache-key ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.4'
+          no-cache: *disable-bun-cache
       - name: Install Wrangler for headless Windows integration tests
         working-directory: relay
         run: bun install --frozen-lockfile
@@ -404,11 +399,7 @@ jobs:
           github.ref == 'refs/heads/main' &&
           steps.cargo-cache.outputs.cache-hit != 'true'
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
+          path: *cargo-cache-paths
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   windows-checks:
@@ -436,22 +427,15 @@ jobs:
           msystem: MINGW64
           install: mingw-w64-x86_64-toolchain
           path-type: inherit
+          cache: *enable-msys2-cache
       - name: Add GNU tools to PATH
         shell: pwsh
         run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
-        env:
-          CACHE_PREFIX: ${{ env.CARGO_CACHE_SCHEMA }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
-          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
-          restore-keys: |
-            ${{ env.CACHE_PREFIX }}-
+          path: *cargo-cache-paths
+          key: *windows-cargo-cache-key
       - name: Compile Dev test targets without ASR
         run: cargo check --workspace --locked --tests --features dev
       - name: Clippy on Stable and Dev ASR targets
@@ -465,11 +449,7 @@ jobs:
           github.ref == 'refs/heads/main' &&
           steps.cargo-cache.outputs.cache-hit != 'true'
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
+          path: *cargo-cache-paths
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   windows-integration:
@@ -497,25 +477,19 @@ jobs:
           msystem: MINGW64
           install: mingw-w64-x86_64-toolchain
           path-type: inherit
+          cache: *enable-msys2-cache
       - name: Add GNU tools to PATH
         shell: pwsh
         run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
-        env:
-          CACHE_PREFIX: ${{ env.CARGO_CACHE_SCHEMA }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
-          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
-          restore-keys: |
-            ${{ env.CACHE_PREFIX }}-
+          path: *cargo-cache-paths
+          key: *windows-cargo-cache-key
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.4'
+          no-cache: *disable-bun-cache
       - name: Install Wrangler for headless Windows integration tests
         working-directory: relay
         run: bun install --frozen-lockfile
@@ -534,11 +508,7 @@ jobs:
           github.ref == 'refs/heads/main' &&
           steps.cargo-cache.outputs.cache-hit != 'true'
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
+          path: *cargo-cache-paths
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   docs:
