@@ -136,6 +136,82 @@ impl fmt::Display for HexError {
 }
 impl std::error::Error for HexError {}
 pub type Result<T> = std::result::Result<T, HexError>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StartOutcome {
+    Accepted,
+    Unchanged,
+    Failed { kind: StartFailure, error: HexError },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartFailure {
+    Busy,
+    FeatureOff,
+    Unavailable,
+    OtherRefusal,
+    ProtocolMismatch,
+    Http(u16),
+    Timeout,
+    Malformed,
+    Transport,
+}
+
+impl StartOutcome {
+    pub fn stage(&self) -> &'static str {
+        match self {
+            Self::Accepted => "command_accepted",
+            Self::Unchanged => "command_unchanged",
+            Self::Failed { kind, .. } => match kind {
+                StartFailure::Busy => "command_refused:busy",
+                StartFailure::FeatureOff => "command_refused:feature-off",
+                StartFailure::Unavailable => "command_refused:unavailable",
+                StartFailure::OtherRefusal => "command_refused:other",
+                StartFailure::ProtocolMismatch => "command_failed:protocol_mismatch",
+                StartFailure::Http(_) => "command_failed:http_status",
+                StartFailure::Timeout => "command_failed:timeout",
+                StartFailure::Malformed => "command_failed:malformed",
+                StartFailure::Transport => "command_failed:transport",
+            },
+        }
+    }
+
+    pub fn reported_protocol(&self) -> Option<u64> {
+        match self {
+            Self::Accepted | Self::Unchanged => Some(PROTOCOL),
+            Self::Failed {
+                error: HexError::Unsupported(detail),
+                ..
+            } => detail.reported_protocol,
+            _ => None,
+        }
+    }
+}
+
+enum ControlReadError {
+    Transport(HexError),
+    Http(u16),
+    Malformed(&'static str),
+}
+
+impl From<HexError> for ControlReadError {
+    fn from(error: HexError) -> Self {
+        Self::Transport(error)
+    }
+}
+
+impl From<ControlReadError> for HexError {
+    fn from(error: ControlReadError) -> Self {
+        match error {
+            ControlReadError::Transport(error) => error,
+            ControlReadError::Http(404) => Self::unsupported(CompatibilityReason::Http404),
+            ControlReadError::Http(504) => Self::Timeout,
+            ControlReadError::Http(_) => failed("control HTTP error; body suppressed"),
+            ControlReadError::Malformed(summary) => failed(summary),
+        }
+    }
+}
+
 fn failed(summary: &'static str) -> HexError {
     HexError::Failed {
         code: None,
@@ -214,7 +290,10 @@ fn remaining(deadline: Instant) -> Result<Duration> {
         .ok_or(HexError::Timeout)
 }
 // Each read uses the remaining total budget, so a trickling peer cannot extend the call forever.
-fn line(reader: &mut BufReader<TcpStream>, deadline: Instant) -> Result<String> {
+fn line(
+    reader: &mut BufReader<TcpStream>,
+    deadline: Instant,
+) -> std::result::Result<String, ControlReadError> {
     let mut bytes = Vec::new();
     loop {
         reader
@@ -223,12 +302,12 @@ fn line(reader: &mut BufReader<TcpStream>, deadline: Instant) -> Result<String> 
             .map_err(io_error)?;
         let buffer = reader.fill_buf().map_err(io_error)?;
         if buffer.is_empty() {
-            return Err(failed("truncated HTTP framing"));
+            return Err(ControlReadError::Malformed("truncated HTTP framing"));
         }
         let end = buffer.iter().position(|c| *c == b'\n');
         let len = end.map_or(buffer.len(), |i| i + 1);
         if bytes.len() + len > 8192 {
-            return Err(failed("HTTP line too large"));
+            return Err(ControlReadError::Malformed("HTTP line too large"));
         }
         bytes.extend_from_slice(&buffer[..len]);
         reader.consume(len);
@@ -236,16 +315,16 @@ fn line(reader: &mut BufReader<TcpStream>, deadline: Instant) -> Result<String> 
             break;
         }
     }
-    String::from_utf8(bytes).map_err(|_| failed("invalid HTTP framing"))
+    String::from_utf8(bytes).map_err(|_| ControlReadError::Malformed("invalid HTTP framing"))
 }
 fn read_bytes(
     reader: &mut BufReader<TcpStream>,
     mut len: usize,
     deadline: Instant,
     out: &mut Vec<u8>,
-) -> Result<()> {
+) -> std::result::Result<(), ControlReadError> {
     if len > LIMIT.saturating_sub(out.len()) {
-        return Err(failed("control reply too large"));
+        return Err(ControlReadError::Malformed("control reply too large"));
     }
     let mut buffer = [0; 8192];
     while len != 0 {
@@ -257,7 +336,7 @@ fn read_bytes(
             .read(&mut buffer[..len.min(8192)])
             .map_err(io_error)?;
         if n == 0 {
-            return Err(failed("truncated control reply"));
+            return Err(ControlReadError::Malformed("truncated control reply"));
         }
         out.extend_from_slice(&buffer[..n]);
         len -= n;
@@ -279,11 +358,22 @@ fn control_response(request: Value, timeout: Duration) -> Result<Value> {
     let d = discovery()?;
     control_response_at(request, &d, deadline)
 }
-fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> Result<Value> {
+fn control_response_at(request: Value, d: &Discovery, deadline: Instant) -> Result<Value> {
+    let response = read_control_reply(request, d, deadline)?;
+    check_control_error(&response)?;
+    Ok(response)
+}
+
+fn read_control_reply(
+    mut request: Value,
+    d: &Discovery,
+    deadline: Instant,
+) -> std::result::Result<Value, ControlReadError> {
+    use ControlReadError::Malformed;
     request["version"] = json!(PROTOCOL);
     let body = request.to_string();
     if body.len() > 64 * 1024 {
-        return Err(failed("control request too large"));
+        return Err(failed("control request too large").into());
     }
     let addr: SocketAddr = ([127, 0, 0, 1], d.port).into();
     let mut socket = TcpStream::connect_timeout(&addr, remaining(deadline)?).map_err(io_error)?;
@@ -301,7 +391,7 @@ fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> 
             .map_err(io_error)?;
         let n = socket.write(pending).map_err(io_error)?;
         if n == 0 {
-            return Err(failed("control request truncated"));
+            return Err(failed("control request truncated").into());
         }
         pending = &pending[n..];
     }
@@ -311,12 +401,9 @@ fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> 
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse().ok())
-        .ok_or_else(|| failed("invalid HTTP status"))?;
-    match status {
-        200 => (),
-        404 => return Err(HexError::unsupported(CompatibilityReason::Http404)),
-        504 => return Err(HexError::Timeout),
-        _ => return Err(failed("control HTTP error; body suppressed")),
+        .ok_or(Malformed("invalid HTTP status"))?;
+    if status != 200 {
+        return Err(ControlReadError::Http(status));
     }
     let mut length = None;
     let mut chunked = false;
@@ -325,7 +412,7 @@ fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> 
         let h = line(&mut reader, deadline)?;
         header_size += h.len();
         if header_size > 32768 {
-            return Err(failed("HTTP headers too large"));
+            return Err(Malformed("HTTP headers too large"));
         }
         if h == "\r\n" {
             break;
@@ -336,12 +423,12 @@ fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> 
                     value
                         .trim()
                         .parse::<usize>()
-                        .map_err(|_| failed("invalid content length"))?,
+                        .map_err(|_| Malformed("invalid content length"))?,
                 );
             }
             if key.eq_ignore_ascii_case("transfer-encoding") {
                 if !value.trim().eq_ignore_ascii_case("chunked") {
-                    return Err(failed("unsupported HTTP encoding"));
+                    return Err(Malformed("unsupported HTTP encoding"));
                 }
                 chunked = true;
             }
@@ -352,13 +439,13 @@ fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> 
         loop {
             let h = line(&mut reader, deadline)?;
             let size = usize::from_str_radix(h.trim().split(';').next().unwrap_or(""), 16)
-                .map_err(|_| failed("invalid chunk"))?;
+                .map_err(|_| Malformed("invalid chunk"))?;
             if size == 0 {
                 break;
             }
             read_bytes(&mut reader, size, deadline, &mut bytes)?;
             if line(&mut reader, deadline)? != "\r\n" {
-                return Err(failed("invalid chunk ending"));
+                return Err(Malformed("invalid chunk ending"));
             }
         }
     } else if let Some(n) = length {
@@ -375,27 +462,28 @@ fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> 
                 break;
             }
             if bytes.len() + n > LIMIT {
-                return Err(failed("control reply too large"));
+                return Err(Malformed("control reply too large"));
             }
             bytes.extend_from_slice(&buffer[..n]);
         }
     }
-    let response: Value = serde_json::from_slice(&bytes)
-        .map_err(|_| failed("invalid control JSON; body suppressed"))?;
+    serde_json::from_slice(&bytes).map_err(|_| Malformed("invalid control JSON; body suppressed"))
+}
+
+fn check_control_error(response: &Value) -> Result<()> {
     if response["status"] == "error" {
         let code = response["code"].as_str().unwrap_or("");
         return Err(match code {
             "not-running" => HexError::HexNotRunning,
             "unsupported" => {
-                CompatibilityDetail::from_reply(CompatibilityReason::ServerUnsupported, &response)
+                CompatibilityDetail::from_reply(CompatibilityReason::ServerUnsupported, response)
             }
-            "unknown-command" => CompatibilityDetail::from_reply(
-                CompatibilityReason::ServerUnknownCommand,
-                &response,
-            ),
+            "unknown-command" => {
+                CompatibilityDetail::from_reply(CompatibilityReason::ServerUnknownCommand, response)
+            }
             "version-mismatch" => CompatibilityDetail::from_reply(
                 CompatibilityReason::ServerVersionMismatch,
-                &response,
+                response,
             ),
             "control-timeout" => HexError::Timeout,
             _ => HexError::Failed {
@@ -409,7 +497,7 @@ fn control_response_at(mut request: Value, d: &Discovery, deadline: Instant) -> 
             },
         });
     }
-    Ok(response)
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -890,21 +978,66 @@ impl HexEngine {
     fn change(&self, feature: Feature, request: Value) -> Result<()> {
         self.call(feature, request, "done").map(|_| ())
     }
-    pub fn record_start(&self, title: Option<&str>, cached: &Capabilities) -> Result<()> {
+    pub fn record_start(&self, title: Option<&str>, cached: &Capabilities) -> StartOutcome {
+        use {StartFailure as Failure, StartOutcome as Outcome};
         let mut v = json!({"command":"meeting-record"});
         if let Some(title) = title {
             v["title"] = json!(title);
         }
         if cached.get(&Feature::RecordStart) != Some(&Support::Supported) {
-            return Err(HexError::unsupported(
-                CompatibilityReason::RecordStartCapability,
-            ));
+            return Outcome::Failed {
+                kind: Failure::Unavailable,
+                error: HexError::unsupported(CompatibilityReason::RecordStartCapability),
+            };
         }
-        let reply = control(v, CALL_TIMEOUT)?;
-        if reply["status"] != "done" {
-            return Err(failed("unexpected start reply; values suppressed"));
+        let deadline = Instant::now() + CALL_TIMEOUT;
+        let reply = match discovery()
+            .map_err(ControlReadError::from)
+            .and_then(|endpoint| read_control_reply(v, &endpoint, deadline))
+        {
+            Ok(reply) => reply,
+            Err(error) => {
+                let kind = match error {
+                    ControlReadError::Http(504)
+                    | ControlReadError::Transport(HexError::Timeout) => Failure::Timeout,
+                    ControlReadError::Http(status) => Failure::Http(status),
+                    ControlReadError::Malformed(_) => Failure::Malformed,
+                    ControlReadError::Transport(_) => Failure::Transport,
+                };
+                return Outcome::Failed {
+                    kind,
+                    error: error.into(),
+                };
+            }
+        };
+        if !supports_protocol(&reply["version"]) {
+            return Outcome::Failed {
+                kind: Failure::ProtocolMismatch,
+                error: CompatibilityDetail::from_reply(
+                    CompatibilityReason::ResponseVersion,
+                    &reply,
+                ),
+            };
         }
-        Ok(())
+        if let Err(error) = check_control_error(&reply) {
+            let kind = match (&error, reply["code"].as_str()) {
+                (HexError::Timeout, _) => Failure::Timeout,
+                (_, Some("version-mismatch")) => Failure::ProtocolMismatch,
+                (_, Some("busy")) => Failure::Busy,
+                (_, Some("feature-off")) => Failure::FeatureOff,
+                (_, Some("unavailable" | "not-running")) => Failure::Unavailable,
+                _ => Failure::OtherRefusal,
+            };
+            return Outcome::Failed { kind, error };
+        }
+        match (reply["status"].as_str(), reply["changed"].as_bool()) {
+            (Some("done"), Some(true)) => Outcome::Accepted,
+            (Some("done"), Some(false)) => Outcome::Unchanged,
+            _ => Outcome::Failed {
+                kind: Failure::Malformed,
+                error: failed("unexpected start reply; values suppressed"),
+            },
+        }
     }
     pub fn record_stop(&self, expected_id: &str, cached: &Capabilities) -> RecordStopResult {
         let mut observed = None;
