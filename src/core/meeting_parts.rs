@@ -139,7 +139,7 @@ pub fn retire_start(
     draft: Option<Draft>,
 ) -> io::Result<Option<Meeting>> {
     // A save to an empty meeting must finish before checking for its draft.
-    let _write = draft.map(|_| {
+    let _write = draft.as_ref().map(|_| {
         super::live::NOTES_WRITE_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner())
