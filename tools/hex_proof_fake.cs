@@ -38,6 +38,14 @@ static class HexProofFake {
     static int Main(string[] args) {
         var image = typeof(HexProofFake).Assembly.Location;
         switch (args[0]) {
+            case "/VERYSILENT":
+                string install = Path.Combine(Directory.GetParent(Environment.CurrentDirectory).FullName, "profile", "roaming", "hex");
+                if (Array.IndexOf(args, "/DIR=" + install) < 0 || Directory.Exists(install)) return 95;
+                Directory.CreateDirectory(install);
+                var staged = Path.Combine(install, "staged");
+                File.WriteAllText(staged, "fixture");
+                File.Move(staged, Path.Combine(install, "installed"));
+                goto case "inspect";
             case "inspect":
                 var record = new JavaScriptSerializer().Serialize(new {
                     image, args, directory = Environment.CurrentDirectory,

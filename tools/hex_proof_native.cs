@@ -58,6 +58,11 @@ public sealed class HexProofRunner : IDisposable
     [DllImport("kernel32", SetLastError=true)] static extern bool TerminateProcess(SafeFileHandle process, uint code);
     [DllImport("kernel32", SetLastError=true)] static extern uint WaitForSingleObject(SafeFileHandle process, uint ms);
     [DllImport("kernel32", SetLastError=true)] static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
+    [DllImport("kernel32", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] static extern bool CreateDirectoryW(string path, IntPtr security);
+    [DllImport("kernel32", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, int size, int flags);
+    [DllImport("kernel32", SetLastError=true)] static extern bool K32EnumProcesses([Out] uint[] ids, int size, out int written);
+    [DllImport("kernel32", SetLastError=true)] static extern SafeFileHandle OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] static extern bool QueryFullProcessImageNameW(SafeFileHandle process, int flags, StringBuilder path, ref int size);
 
     static void Check(bool success) { if (!success) throw new Win32Exception(Marshal.GetLastWin32Error()); }
     static SafeFileHandle Open(SafeFileHandle handle) { Check(!handle.IsInvalid); return handle; }
@@ -175,6 +180,43 @@ public sealed class HexProofRunner : IDisposable
     public static uint ExitCode(SafeFileHandle process) {
         Check(GetExitCodeProcess(process, out uint code));
         return code;
+    }
+
+    public static void CreateWorkspace(string path) => Check(CreateDirectoryW(path, IntPtr.Zero));
+
+    public static string CanonicalDirectory(string path) {
+        var security = new Security { Size = Marshal.SizeOf<Security>() };
+        // Brief metadata handle, with read/write/delete sharing. No directory lock.
+        using var directory = Open(CreateFileW(path, 0x80, 7, ref security, 3, 0x02000000, IntPtr.Zero));
+        var full = new StringBuilder(32768);
+        uint size = GetFinalPathNameByHandleW(directory, full, full.Capacity, 0);
+        Check(size != 0);
+        if (size >= full.Capacity || !full.ToString().StartsWith(@"\\?\", StringComparison.Ordinal))
+            throw new IOException("Cannot normalize the workspace directory.");
+        return full.ToString().Substring(4);
+    }
+
+    public uint[] FindEscapes(string root) {
+        var ids = new uint[1024];
+        int written;
+        while (true) {
+            Check(K32EnumProcesses(ids, ids.Length * sizeof(uint), out written));
+            if (written < ids.Length * sizeof(uint)) break;
+            Array.Resize(ref ids, ids.Length * 2);
+        }
+        var escaped = new List<uint>();
+        var prefix = root.TrimEnd('\\') + "\\";
+        var image = new StringBuilder(32768);
+        foreach (uint pid in ids.Take(written / sizeof(uint))) {
+            using var process = OpenProcess(0x101000, false, pid); // SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+            if (process.IsInvalid || Wait(process, 0)) continue;
+            int size = image.Capacity;
+            if (!QueryFullProcessImageNameW(process, 0, image, ref size) ||
+                !image.ToString().StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            Check(IsProcessInJob(process, Job, out bool member));
+            if (!member && !Wait(process, 0)) escaped.Add(pid);
+        }
+        return escaped.ToArray();
     }
 
     public sealed record Reply(uint Exit, string Output);
