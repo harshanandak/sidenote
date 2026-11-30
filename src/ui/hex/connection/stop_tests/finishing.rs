@@ -94,8 +94,10 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         } else {
             assert_eq!(receipt(), previous);
         }
-        if watcher_first {
-            state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+        let before_ack = watcher_first.then(|| command_status_sample(&state));
+        if let Some(sample) = &before_ack {
+            state.hex_apply(Msg::ObservedStatus(sample.clone()));
+            assert!(state.hex.record_busy && state.hex_stop_pending());
         }
         release.send(()).unwrap();
         let until = Instant::now() + Duration::from_secs(2);
@@ -114,6 +116,10 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             }
         };
         previous_reply = Some((recording, started, finished));
+        if let Some(sample) = before_ack {
+            state.hex_apply(Msg::ObservedStatus(sample));
+            assert!(!state.hex.record_busy && state.hex_stop_pending());
+        }
         let failed = generate.then(|| {
             assert!(state.hex_receipt_error().is_some());
             state.hex.pending_stop_receipts[0].clone()
@@ -134,11 +140,20 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             let mut recovered = failed.record.clone();
             recovered.stop.generation = future_generation + 1;
             assert_eq!(receipt(), Some(recovered));
+            state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
         } else {
             Fixture::stop_status(&mut state);
         }
-        assert!(!state.hex.record_busy && state.hex_stop_pending());
-        assert_eq!(recorder_start_block_reason(&state), Some(WAIT_FOR_STOP));
+        assert!(!state.hex.record_busy);
+        assert_eq!(state.hex_stop_pending(), omit_id);
+        assert_eq!(
+            recorder_start_block_reason(&state),
+            Some(if omit_id {
+                WAIT_FOR_STOP
+            } else {
+                stop::FINISHING
+            })
+        );
         let saved = receipt();
         if omit_id {
             assert!(saved.is_none());
@@ -150,7 +165,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             let wait = if generate {
                 Wait::TimedOut
             } else {
-                Wait::NeedsRecheck
+                Wait::Completed
             };
             assert_eq!(saved.wait, wait);
             assert!(previous.is_none_or(|earlier| saved.stop.generation > earlier.stop.generation));
@@ -176,8 +191,10 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         if notes == NotesIntent::Pause {
             std::fs::write(&manifest, r#"{"status":"complete"}"#).unwrap();
             api.data.lock().unwrap().meeting_state = None;
-            state.hex_check_stop();
-            Fixture::stop_status(&mut state);
+            state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+            if omit_id {
+                Fixture::stop_status(&mut state);
+            }
             assert!(!state.hex_stop_pending());
             assert_eq!(
                 receipt().map(|r| r.wait),
@@ -187,11 +204,10 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         } else {
             assert!(!state.hex_stop_tick(expired_at, &mut Tx::default()));
             state.hex_recheck_stop();
-            Fixture::stop_status(&mut state);
             let rechecked_at = Instant::now() + Duration::from_secs(31);
-            assert!(state.hex_stop_tick(rechecked_at, &mut Tx::default()));
+            assert!(!state.hex_stop_tick(rechecked_at, &mut Tx::default()));
             assert_eq!(receipt(), saved);
-            assert!(state.hex_stop_pending());
+            assert!(!state.hex_stop_pending());
         }
     }
     api.assert_stops(3);

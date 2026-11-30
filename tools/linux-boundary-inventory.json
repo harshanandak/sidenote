@@ -441,11 +441,11 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "35eee5cc00a79941480eb87048203902be3c7ea091aba69599c612d1d3752ea1",
+  "src/ui/hex.rs": "151989f9443cd8021ba9d45b97199aab63588b6a1e7fd6a5a3ad875d4eaef85a",
 
-  "src/ui/hex/connection/stop.rs": "b82bf2f7714cc246449907a43485f3730b57b0cdf65451a79b5d495999c6abce",
+  "src/ui/hex/connection/stop.rs": "6aba89881a60c1e16036b9da0d14af1cfd2a7046b48c8719149bf80d784f41c8",
 
-  "src/ui/hex/connection/stop_tests.rs": "94de7160b170ba1eb8bf2242f381a5c19af89fee2ca7748ab201bea6b45c1d65",
+  "src/ui/hex/connection/stop_tests.rs": "516d92614a582dbf5dc311e720226e99cb90b65274857e8ed8332eb4a5cce684",
 
   "src/ui/hex/connection/stop_tests/api.rs": "a51c92324acc7ef706ac75f67738d0a93d5431fca1d385341e6c2007f0287963",
 

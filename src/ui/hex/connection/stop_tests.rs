@@ -1040,17 +1040,21 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
 
     let stale_shutdown = sample_status(|| Err(HexError::HexNotRunning));
     api.data.lock().unwrap().stop_state = Some("transcribing");
+    let (arrived, release) = api.hold_stop();
     let personal_notes = "Synthetic personal notes before shutdown";
     state.live_notes = rune::TextEdit::new(personal_notes);
     state.meeting_generate();
     assert!(state.hex.record_busy && state.hex_stop_pending());
+    arrived.recv_timeout(Duration::from_secs(2)).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    release.send(()).unwrap();
     Fixture::finish(&mut state);
-    Fixture::stop_status(&mut state);
     state.live_tick();
     api.assert_stops(1);
     assert_eq!(state.hex.state().unwrap().meeting_state, "transcribing");
     fs::write(&manifest, r#"{"status":"transcribing","duration_ms":1000}"#).unwrap();
     assert!(state.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    Fixture::stop_status(&mut state);
     assert!(state.hex_stop_unconfirmed());
     assert_eq!(
         state.install_blocker(),
@@ -2800,13 +2804,13 @@ fn generate_after_stop_keeps_recording_meeting(beta_ended: bool) {
     assert!(ui.state.hex_stop_pending());
     Fixture::finish(&mut ui.state);
     Fixture::stop_status(&mut ui.state);
-    assert!(ui.state.hex_stop_pending());
+    assert!(!ui.state.hex_stop_pending());
+    assert!(ui.state.hex_has_finishing(alpha));
     ui.update(|state, tx| state.select(beta, tx));
 
     std::fs::write(hex.join(alpha).join("manifest.json"), manifest("complete")).unwrap();
     api.data.lock().unwrap().meeting_state = None;
-    ui.state.hex_check_stop();
-    Fixture::stop_status(&mut ui.state);
+    ui.update(|state, _| state.hex_apply(Msg::ObservedStatus(command_status_sample(state))));
     assert!(!ui.state.hex_stop_pending());
     assert_eq!(ui.state.selected.as_deref(), Some(beta));
     let saved = meeting_parts::read(&root, alpha).unwrap().unwrap();

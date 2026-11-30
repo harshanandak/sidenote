@@ -1523,6 +1523,8 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
     let h = &s.hex;
     if s.hex_stop_pending() {
         Some(WAIT_FOR_STOP)
+    } else if !h.finishing_stops.is_empty() && h.state().is_some_and(stop::transcribing) {
+        Some(stop::FINISHING)
     } else if h.connection.expired() {
         if h.record_busy {
             Some("Checking Hex before New meeting")
