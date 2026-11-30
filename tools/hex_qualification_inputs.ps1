@@ -44,7 +44,8 @@ function Assert-HexQualificationInstalledImages([string]$Directory) {
     }
 }
 
-function Save-HexQualificationDownload([string]$StageRoot, $Artifact, [scriptblock]$Verify, [hashtable]$Diagnostic = @{}) {
+function Save-HexQualificationDownload([string]$StageRoot, $Artifact, [scriptblock]$Verify, [hashtable]$Diagnostic = @{},
+    [switch]$AllowPublicSpeechRedirect) {
     if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
         throw 'Qualification acquisition requires hosted Windows preparation.'
     }
@@ -55,13 +56,13 @@ function Save-HexQualificationDownload([string]$StageRoot, $Artifact, [scriptblo
     if ([IO.Path]::IsPathRooted($relative) -or $relative -match '\A\.\.(?:[/\\]|\z)' -or $relative -eq '.') {
         throw 'Qualification staging requires a dedicated runner temp subdirectory.'
     }
-    $client = New-HexDownloadClient
+    $client = New-HexDownloadClient -DisableCookies:$AllowPublicSpeechRedirect
     try {
         $path = Join-Path $folder $Artifact.filename
         $null = Read-HexPinnedDownload $Artifact $path {
             param($request, $token)
             $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $token).GetAwaiter().GetResult()
-        } $Verify -Keep -Diagnostic $Diagnostic
+        } $Verify -Keep -Diagnostic $Diagnostic -AllowPublicSpeechRedirect:$AllowPublicSpeechRedirect
         $path
     } finally { $client.Dispose() }
 }
@@ -87,13 +88,13 @@ function Save-HexQualificationPublicArchive {
         Save-HexQualificationDownload $StageRoot @{
             target = 'public_speech'; kind = 'archive'; filename = 'fleurs-en-us-test.tar.gz'
             url = $speech.archive_url; bytes = $speech.archive_bytes; sha256 = $speech.archive_sha256
-        } -Diagnostic $diagnostic
+        } -Diagnostic $diagnostic -AllowPublicSpeechRedirect
     } catch {
         $predicate = $diagnostic.predicate
         if ($predicate -cin 'http_status', 'redirect_refused') {
             $status = if ($diagnostic.status -ge 100 -and $diagnostic.status -le 599) { $diagnostic.status } else { 'unknown' }
             $predicate = "$predicate ($status)"
-        } elseif ($predicate -cnotin 'pin_or_staging', 'url', 'transport', 'size', 'digest', 'retention') {
+        } elseif ($predicate -cnotin 'pin_or_staging', 'url', 'transport', 'size', 'digest', 'retention', 'redirect_host', 'redirect_count') {
             $predicate = 'pin_or_staging'
         }
         throw "Hex archive acquisition failed: $predicate."

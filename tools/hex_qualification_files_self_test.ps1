@@ -113,7 +113,10 @@ try {
             url { $reply.RequestMessage.RequestUri = [uri]'https://example.invalid/different' }
             http_status { $reply.StatusCode = [Net.HttpStatusCode]::ServiceUnavailable; $reply.ReasonPhrase = 'hex-proof-output-canary' }
             http_unknown { $reply.Dispose(); $reply = $null }
-            redirect_refused { $reply.StatusCode = [Net.HttpStatusCode]::Found; $reply.Headers.Location = [uri]'https://example.invalid/redirect' }
+            redirect_refused {
+                $reply.StatusCode = [Net.HttpStatusCode]::SeeOther
+                $reply.Headers.Location = [uri]'https://cdn.hf.co/archive'
+            }
             size { $reply.Content.Headers.ContentLength = $adapterTrace.ResponseBytes.Length + 1 }
         }
         $completion.SetResult($reply)
@@ -122,7 +125,11 @@ try {
     $adapterClient | Add-Member -MemberType ScriptMethod -Name SendAsync -Value $adapterSend
     $adapterClient | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposals++ }
     $overrides = @{
-        'New-HexDownloadClient' = { $adapterClient }
+        'New-HexDownloadClient' = {
+            param([switch]$DisableCookies)
+            $adapterTrace.CookiesDisabled = $DisableCookies.IsPresent
+            $adapterClient
+        }
         'Get-HexCandidate' = {
             param($version)
             if ($version -cne 'dev-1782') { throw 'Unexpected installer candidate.' }
@@ -213,7 +220,7 @@ try {
 
         $diagnostics = [ordered]@{
             pin_or_staging = 'pin_or_staging'; url = 'url'; transport = 'transport'
-            http_status = 'http_status (503)'; http_unknown = 'http_status (unknown)'; redirect_refused = 'redirect_refused (302)'
+            http_status = 'http_status (503)'; http_unknown = 'http_status (unknown)'; redirect_refused = 'redirect_refused (303)'
             size = 'size'; digest = 'digest'; retention = 'retention'
         }
         foreach ($name in $diagnostics.Keys) {
@@ -226,6 +233,94 @@ try {
                 throw "Archive diagnostic $name did not exercise the expected request and cleanup."
             }
         }
+        $adapterTrace.Diagnostic = ''
+        $cdn = [uri]'https://Us.AWS.CDN.HF.Co/archive?fixture=hex-proof-path-canary'
+        $rootCdn = [uri]'https://cdn.hf.co/archive?fixture=hex-proof-path-canary'
+        $redirectTrace = @{ Sent = [Collections.Generic.List[string]]::new() }
+        $sendRedirectFixture = {
+            param($request, $option, $token)
+            $redirectTrace.Sent.Add($request.RequestUri.AbsoluteUri)
+            $first = $redirectTrace.Sent.Count -eq 1
+            $replyUrl = if ($first) { $redirectTrace.Source } else { $redirectTrace.Location.AbsoluteUri }
+            if ($request.Method.Method -cne 'GET' -or $request.Headers.GetEnumerator().MoveNext() -or
+                $option -ne [Net.Http.HttpCompletionOption]::ResponseHeadersRead -or !$token.CanBeCanceled -or
+                $request.RequestUri.AbsoluteUri -cne $replyUrl -or $redirectTrace.Sent.Count -gt 2) {
+                throw 'Unexpected redirect fixture request.'
+            }
+            if ($first) { $redirectTrace.Token = $token }
+            elseif (!$token.Equals($redirectTrace.Token)) { throw 'Redirect request did not retain the deadline token.' }
+            $bytes = if ($first -or $redirectTrace.Name -ceq 'final_size') { [byte[]]@(1) } elseif ($redirectTrace.Name -ceq 'final_digest') {
+                $changedBytes
+            } else { $sampleBytes }
+            $reply = & $replyFactory $request $bytes
+            if ($first) {
+                $reply.StatusCode = [Net.HttpStatusCode]$redirectTrace.Status
+                $reply.Headers.Location = $redirectTrace.Location
+                if ($redirectTrace.Name -ceq 'wrong_source') { $reply.RequestMessage.RequestUri = $cdn }
+            } elseif ($redirectTrace.Name -ceq 'second_redirect') {
+                $reply.StatusCode = [Net.HttpStatusCode]::Found
+                $reply.Headers.Location = $rootCdn
+            } elseif ($redirectTrace.Name -ceq 'wrong_final') {
+                $reply.RequestMessage.RequestUri = $rootCdn
+            } elseif ($redirectTrace.Name -ceq 'final_status') {
+                $reply.StatusCode = [Net.HttpStatusCode]::ServiceUnavailable
+            }
+            $completion = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
+            $completion.SetResult($reply)
+            $completion.Task
+        }.GetNewClosure()
+        $adapterClient | Add-Member -MemberType ScriptMethod -Name SendAsync -Value $sendRedirectFixture -Force
+        foreach ($case in @(
+            @('one_hop_301', 301, $rootCdn, '', 2),
+            @('one_hop_302', 302, $cdn, '', 2),
+            @('one_hop_307', 307, $cdn, '', 2),
+            @('one_hop_308', 308, $cdn, '', 2),
+            @('second_redirect', 302, $cdn, 'redirect_count', 2),
+            @('http', 302, [uri]'http://cdn.hf.co/archive', 'redirect_host', 1),
+            @('suffix_attack', 302, [uri]'https://cdn.hf.co.evil.example/archive', 'redirect_host', 1),
+            @('prefix_attack', 302, [uri]'https://evilcdn.hf.co/archive', 'redirect_host', 1),
+            @('userinfo', 302, [uri]'https://fixture@cdn.hf.co/archive', 'redirect_host', 1),
+            @('empty_userinfo', 302, [uri]'https://@cdn.hf.co/archive', 'redirect_host', 1),
+            @('missing_location', 302, $null, 'redirect_host', 1),
+            @('relative', 302, [uri]::new('/archive', [UriKind]::Relative), 'redirect_host', 1),
+            @('port', 302, [uri]'https://cdn.hf.co:444/archive', 'redirect_host', 1),
+            @('wrong_source', 302, $cdn, 'url', 1),
+            @('wrong_final', 302, $cdn, 'url', 2),
+            @('final_status', 302, $cdn, 'http_status (503)', 2),
+            @('final_size', 302, $cdn, 'size', 2),
+            @('final_digest', 302, $cdn, 'digest', 2)
+        )) {
+            $name, $status, $location, $reason, $requests = $case
+            $redirectTrace.Name = $name
+            $redirectTrace.Status = $status
+            $redirectTrace.Location = $location
+            $redirectTrace.Source = $speechUrl
+            $redirectTrace.Sent.Clear()
+            if ($reason) {
+                $message = '\A' + [regex]::Escape("Hex archive acquisition failed: $reason.") + '\z'
+                Assert-QualificationFilesRefused "archive_redirect_$name" $message { Save-HexQualificationPublicArchive $fixtureStage }
+            } else {
+                $saved = Save-HexQualificationPublicArchive $fixtureStage
+                if ($saved -cne $archivePath) { throw 'Archive redirect did not return its staged file.' }
+                Assert-HexQualificationFile $fixtureStage $archiveName $fixtureArtifact
+                [IO.File]::Delete($archivePath)
+                "ok qualification.files.archive_redirect_$name"
+            }
+            if ($redirectTrace.Sent.Count -ne $requests -or !$adapterTrace.CookiesDisabled -or [IO.File]::Exists($archivePath)) {
+                throw "Archive redirect $name did not preserve its request or retention boundary."
+            }
+        }
+        $redirectTrace.Name = 'installer'
+        $redirectTrace.Status = 302
+        $redirectTrace.Location = $cdn
+        $redirectTrace.Source = $installerUrl
+        $redirectTrace.Sent.Clear()
+        Assert-QualificationFilesRefused installer_redirect_refused '\Awindows_x86_64\.installer requires HTTP 200 from its exact URL without redirects\.\z' {
+            Save-HexQualificationInstaller $fixtureStage
+        }
+        if ($redirectTrace.Sent.Count -ne 1 -or $adapterTrace.CookiesDisabled -or [IO.File]::Exists($installerPath) -or
+            $adapterTrace.Signatures -ne 2) { throw 'Installer redirect changed its original acquisition boundary.' }
+        'ok qualification.files.archive_redirects'
     } finally {
         foreach ($functionPath in $originalFunctions.Keys) {
             Set-Item -LiteralPath $functionPath -Value $originalFunctions[$functionPath]

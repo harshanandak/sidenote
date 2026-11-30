@@ -96,10 +96,24 @@ function Get-HexArtifacts($Manifest) {
     }
 }
 
-function New-HexDownloadClient {
+function New-HexDownloadClient([switch]$DisableCookies) {
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
+    if ($DisableCookies) { $handler.UseCookies = $false }
     [Net.Http.HttpClient]::new($handler)
+}
+
+function Assert-HexArchiveRedirectLocation([uri]$Location) {
+    # Uri.UserInfo is empty even when the authority contains a bare @.
+    if (!$Location -or !$Location.IsAbsoluteUri -or $Location.Scheme -cne 'https' -or
+        !$Location.IsDefaultPort -or $Location.UserInfo -or $Location.OriginalString -match '^\s*https:[/\\]{2}[^/\\?#]*@') {
+        throw 'Public speech archive redirect target refused.'
+    }
+    $hostName = $Location.IdnHost
+    if (![string]::Equals($hostName, 'cdn.hf.co', 'OrdinalIgnoreCase') -and
+        !$hostName.EndsWith('.cdn.hf.co', [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'Public speech archive redirect target refused.'
+    }
 }
 
 function Assert-HexDownloadDeadline([Diagnostics.Stopwatch]$Clock, [int]$TimeoutMs, [Threading.CancellationToken]$Token) {
@@ -116,7 +130,8 @@ function Open-HexDownloadStage([string]$Path, [bool]$Write, [Threading.Cancellat
 
 function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [scriptblock]$Verify,
     [switch]$Keep, [ValidateRange(1, 120000)][int]$TimeoutMs = 120000,
-    [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None, [hashtable]$Diagnostic = @{}) {
+    [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None, [hashtable]$Diagnostic = @{},
+    [switch]$AllowPublicSpeechRedirect) {
     $Diagnostic.predicate = 'pin_or_staging'
     $id = "$($Artifact.target).$($Artifact.kind)"
     $size = $Artifact.bytes
@@ -133,6 +148,8 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
         throw 'Require a canonical exact HTTPS download URL.'
     }
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $uri)
+    $redirectRequest = $null
+    $expectedUrl = $url
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $timeout = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($CancellationToken, [Threading.CancellationToken]::None)
     $token = $timeout.Token
@@ -148,12 +165,36 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
         try {
             $Diagnostic.predicate = 'http_status'
             $Diagnostic.status = [int]$reply.StatusCode
+            if ($AllowPublicSpeechRedirect -and $Artifact.target -ceq 'public_speech' -and $Artifact.kind -ceq 'archive' -and
+                $Diagnostic.status -in 301, 302, 307, 308) {
+                $Diagnostic.predicate = 'url'
+                if (![string]::Equals($reply.RequestMessage.RequestUri.AbsoluteUri, $url, 'Ordinal')) {
+                    throw 'Public speech archive redirect did not come from the pinned URL.'
+                }
+                $Diagnostic.predicate = 'redirect_host'
+                $location = $reply.Headers.Location
+                Assert-HexArchiveRedirectLocation $location
+                $expectedUrl = $location.AbsoluteUri
+                $redirectRequest = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $location)
+                $firstReply = $reply
+                $reply = $null
+                $firstReply.Dispose()
+                $Diagnostic.predicate = 'transport'
+                Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
+                $reply = & $Send $redirectRequest $token
+                $Diagnostic.predicate = 'http_status'
+                $Diagnostic.status = [int]$reply.StatusCode
+                if ($Diagnostic.status -ge 300 -and $Diagnostic.status -lt 400) {
+                    $Diagnostic.predicate = 'redirect_count'
+                    throw 'Public speech archive exceeded its redirect limit.'
+                }
+            }
             if ($Diagnostic.status -ge 300 -and $Diagnostic.status -lt 400) { $Diagnostic.predicate = 'redirect_refused' }
             if ($Diagnostic.status -ne 200) {
                 throw "$id requires HTTP 200 from its exact URL without redirects."
             }
             $Diagnostic.predicate = 'url'
-            if (![string]::Equals($reply.RequestMessage.RequestUri.AbsoluteUri, $url, 'Ordinal')) {
+            if (![string]::Equals($reply.RequestMessage.RequestUri.AbsoluteUri, $expectedUrl, 'Ordinal')) {
                 throw "$id requires HTTP 200 from its exact URL without redirects."
             }
             $Diagnostic.predicate = 'size'
@@ -202,13 +243,16 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
             if ($stagedSha -ine $sha) { throw "$id staged SHA-256 changed before verification." }
             Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
             if ($Verify) { $verification = & $Verify $path $timeout.Token }
-        } finally { $reply.Dispose() }
+        } finally { if ($null -ne $reply) { $reply.Dispose() } }
         $ready = $true
     } finally {
         try {
             try {
                 try { if ($null -ne $file) { $file.Dispose() } }
-                finally { $request.Dispose() }
+                finally {
+                    try { if ($null -ne $redirectRequest) { $redirectRequest.Dispose() } }
+                    finally { $request.Dispose() }
+                }
                 if ($ready -and !$Keep) {
                     [IO.File]::Delete($path)
                     $owned = $false
