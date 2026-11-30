@@ -328,11 +328,33 @@ try {
     foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', "'synthetic signature output'") {
         $start.ArgumentList.Add($arg)
     }
+    . (Join-Path $PSScriptRoot 'hex_proof_worker.ps1')
     $workerDeadline = [Threading.CancellationTokenSource]::new(1500)
     try {
         $result = Invoke-HexVerificationWorker $start $workerDeadline.Token
         if ($result.Trim() -cne 'synthetic signature output') { throw 'Unexpected signature worker output.' }
     } finally { $workerDeadline.Dispose() }
+    foreach ($stream in 'Out', 'Error') {
+        $cap = if ($stream -ceq 'Out') { 1MB } else { 64KB }
+        $workerDeadline = [Threading.CancellationTokenSource]::new(5000)
+        try {
+            $start.ArgumentList[$start.ArgumentList.Count - 1] = "[Console]::$stream.Write(('x' * $cap))"
+            $shown = Invoke-HexVerificationWorker $start $workerDeadline.Token
+            $expectedLength = if ($stream -ceq 'Out') { $cap } else { 0 }
+            if ($shown.Length -ne $expectedLength) { throw 'Signature worker did not preserve the exact stream boundary.' }
+        } finally { $workerDeadline.Dispose() }
+        $workerDeadline = [Threading.CancellationTokenSource]::new(5000)
+        try {
+            $start.ArgumentList[$start.ArgumentList.Count - 1] = @"
+[Console]::$stream.Write(('x' * $($cap + 1)))
+[Console]::$stream.Flush()
+[Threading.Thread]::Sleep([Threading.Timeout]::Infinite)
+"@
+            Assert-DownloadRefused "signature_worker_${stream}_cap" 'Hex signature worker failed' {
+                Invoke-HexVerificationWorker $start $workerDeadline.Token
+            }
+        } finally { $workerDeadline.Dispose() }
+    }
     $start.Environment['HEX_SIGNATURE_FIXTURE_READY'] = $readyPath
     $start.ArgumentList[$start.ArgumentList.Count - 1] = @'
 [Console]::WriteLine('{"status":"Valid","signer":"Synthetic signer","timestamped":true}')

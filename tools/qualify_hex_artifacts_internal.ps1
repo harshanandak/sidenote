@@ -205,37 +205,14 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
 }
 
 function Invoke-HexVerificationWorker([Diagnostics.ProcessStartInfo]$Start, [Threading.CancellationToken]$Token) {
-    $Token.ThrowIfCancellationRequested()
-    $process = [Diagnostics.Process]::Start($Start)
-    $stdout = $stderr = $null
-    $bytes = [IO.MemoryStream]::new()
     try {
-        $stdout = $process.StandardOutput
-        $stderr = $process.StandardError
-        $output = $stdout.BaseStream.CopyToAsync($bytes, $Token)
-        $errors = $stderr.BaseStream.CopyToAsync([IO.Stream]::Null, $Token)
-        $null = $process.WaitForExitAsync($Token).GetAwaiter().GetResult()
-        $null = [Threading.Tasks.Task]::WhenAll($output, $errors).WaitAsync($Token).GetAwaiter().GetResult()
-        if ($process.ExitCode -ne 0) { throw 'Hex signature worker failed.' }
         $Token.ThrowIfCancellationRequested()
-        [Text.Encoding]::UTF8.GetString($bytes.ToArray())
-    } finally {
-        try {
-            if (!$process.HasExited) {
-                try { $process.Kill() }
-                catch { if (!$process.HasExited) { throw } }
-                if (!$process.WaitForExit(1000)) { throw 'Hex signature worker did not exit after cancellation.' }
-            }
-        } finally {
-            try { if ($null -ne $stdout) { $stdout.Dispose() } }
-            finally {
-                try { if ($null -ne $stderr) { $stderr.Dispose() } }
-                finally {
-                    try { $bytes.Dispose() }
-                    finally { $process.Dispose() }
-                }
-            }
-        }
+        . (Join-Path $PSScriptRoot 'hex_proof_worker.ps1')
+        (Invoke-HexProofWorker $Start ([int]::MaxValue) 1MB 64KB $Token).Output
+    } catch {
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [OperationCanceledException]) { throw $cause }
+        throw 'Hex signature worker failed.'
     }
 }
 

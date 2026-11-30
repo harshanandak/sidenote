@@ -25,15 +25,19 @@ static class HexProofFake {
     [DllImport("kernel32")] static extern IntPtr GetStdHandle(int handle);
     [DllImport("kernel32")] static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
     [DllImport("kernel32")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-    static int StartExitChild(string image, uint flags) {
+    static int StartExitChild(string image, uint flags, string args = "exit 0") {
         var startup = new Startup { Size = Marshal.SizeOf(typeof(Startup)) };
-        var command = new StringBuilder("\"" + image + "\" exit 0");
+        var command = new StringBuilder("\"" + image + "\" " + args);
         ProcessInfo info;
         if (!CreateProcessW(image, command, IntPtr.Zero, IntPtr.Zero, false, flags | 0x08000000,
                 IntPtr.Zero, null, ref startup, out info)) return Marshal.GetLastWin32Error();
         CloseHandle(info.Thread);
         CloseHandle(info.Process);
         return 0;
+    }
+    static void MarkWorkerPid(string path) {
+        File.WriteAllText(path + ".tmp", Process.GetCurrentProcess().Id.ToString());
+        File.Move(path + ".tmp", path);
     }
     static int Main(string[] args) {
         var image = typeof(HexProofFake).Assembly.Location;
@@ -90,6 +94,22 @@ static class HexProofFake {
                 using (var child = Process.Start(new ProcessStartInfo(image, "hold " + args[1]) {
                     UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true })) {
                     while (!File.Exists("pipe-held") && !child.HasExited) Thread.Sleep(10);
+                    return child.HasExited ? 96 : 0;
+                }
+            case "worker-wait":
+                MarkWorkerPid("worker-child-pid");
+                Thread.Sleep(60000);
+                return 0;
+            case "worker-parent":
+                MarkWorkerPid("worker-parent-pid");
+                if (args[1] == "closed") {
+                    if (StartExitChild(image, 0, "worker-wait") != 0) return 96;
+                    while (!File.Exists("worker-child-pid")) Thread.Sleep(10);
+                    return 0;
+                }
+                using (var child = Process.Start(new ProcessStartInfo(image, "worker-wait") {
+                    UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true })) {
+                    while (!File.Exists("worker-child-pid") && !child.HasExited) Thread.Sleep(10);
                     return child.HasExited ? 96 : 0;
                 }
             case "status":
