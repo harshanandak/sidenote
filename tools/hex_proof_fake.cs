@@ -1,0 +1,69 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Web.Script.Serialization;
+
+static class HexProofFake {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Startup {
+        public int Size;
+        public IntPtr Reserved, Desktop, Title;
+        public int X, Y, Width, Height, Columns, Rows, Fill, Flags;
+        public short Show, ReservedLength;
+        public IntPtr ReservedData, Input, Output, Error;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo { public IntPtr Process, Thread; public uint Pid, Tid; }
+    [DllImport("kernel32", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+    static extern bool CreateProcessW(string image, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes,
+        bool inherit, uint flags, IntPtr environment, string directory, ref Startup startup, out ProcessInfo info);
+    [DllImport("kernel32")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32")] static extern uint GetFileType(IntPtr handle);
+    [DllImport("kernel32")] static extern IntPtr GetStdHandle(int handle);
+    [DllImport("kernel32")] static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
+    [DllImport("kernel32")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+    static int StartExitChild(string image, uint flags) {
+        var startup = new Startup { Size = Marshal.SizeOf(typeof(Startup)) };
+        var command = new StringBuilder("\"" + image + "\" exit 0");
+        ProcessInfo info;
+        if (!CreateProcessW(image, command, IntPtr.Zero, IntPtr.Zero, false, flags | 0x08000000,
+                IntPtr.Zero, null, ref startup, out info)) return Marshal.GetLastWin32Error();
+        CloseHandle(info.Thread);
+        CloseHandle(info.Process);
+        return 0;
+    }
+    static int Main(string[] args) {
+        var image = typeof(HexProofFake).Assembly.Location;
+        switch (args[0]) {
+            case "inspect":
+                var record = new JavaScriptSerializer().Serialize(new {
+                    image, args, directory = Environment.CurrentDirectory,
+                    environment = Environment.GetEnvironmentVariables(),
+                    handles = new[] { GetFileType(GetStdHandle(-10)), GetFileType(GetStdHandle(-11)), GetFileType(GetStdHandle(-12)) },
+                    inputEof = Console.OpenStandardInput().ReadByte() == -1
+                });
+                File.WriteAllText("inspect.json", record);
+                return 0;
+            case "sleep": Thread.Sleep(int.Parse(args[1])); return 0;
+            case "exit": return int.Parse(args[1]);
+            case "breakaway":
+                return StartExitChild(image, 0) == 0 && StartExitChild(image, 0x01000000) == 5 ? 0 : 97;
+            case "heartbeat":
+                for (var clock = Stopwatch.StartNew(); clock.ElapsedMilliseconds < 65000; Thread.Sleep(50))
+                    File.AppendAllText("heartbeat", ".");
+                return 0;
+            case "tree":
+            case "nested":
+                if (args[0] == "nested" && !AssignProcessToJobObject(CreateJobObjectW(IntPtr.Zero, IntPtr.Zero), Process.GetCurrentProcess().Handle))
+                    return 99;
+                using (Process.Start(new ProcessStartInfo(image, "heartbeat") { UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true })) {
+                    while (!File.Exists("heartbeat")) Thread.Sleep(10);
+                    return args[0] == "tree" ? 1 : 0;
+                }
+            default: return 98;
+        }
+    }
+}
