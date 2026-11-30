@@ -1,7 +1,6 @@
 //! Settings layout and destinations. Hex keys are routed, never renamed or migrated.
 use super::*;
 use crate::ui::{ai_notes, cards, icons, nav, tasks, widgets::ButtonDisabled};
-use rune_kit::SegmentedControl;
 use sidenote::core::{
     CHANNEL, Channel, Feature as AppFeature, TaskGrouping, TasksLayout, ThemeMode, UiPrefs, Who,
 };
@@ -2875,22 +2874,55 @@ fn privacy(s: &State, k: &Kit, p: Palette) -> El {
 }
 
 fn appearance_mode(s: &State, k: &Kit, p: Palette) -> El {
-    const MODES: [ThemeMode; 3] = [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System];
-    let selected = MODES.iter().position(|mode| *mode == s.theme_mode);
-    let control = SegmentedControl::new(&["Light", "Dark", "Match Windows"], selected)
+    const MODES: [(ThemeMode, &str); 3] = [
+        (ThemeMode::Light, "Light"),
+        (ThemeMode::Dark, "Dark"),
+        (ThemeMode::System, "Match Windows"),
+    ];
+    let control = row()
+        .key("sidenote-theme-options")
+        .role("radiogroup")
         .label("Sidenote theme mode")
-        .width(None)
-        .on_pick::<State>(|s, index, _| {
-            let mode = MODES[index];
-            s.hex.shell.theme_mode_save_failed =
-                UiPrefs::save_theme_mode(&s.store.root, mode).is_err();
-            if !s.hex.shell.theme_mode_save_failed {
-                s.theme_mode = mode;
-            }
-        })
-        .build(k)
-        .max_w(294.0)
-        .key("sidenote-theme-options");
+        .focus_group()
+        .self_start()
+        .radius(6.0)
+        .fill(k.c.layer_01)
+        .children(MODES.into_iter().enumerate().map(|(index, (mode, label))| {
+            let selected = s.theme_mode == mode;
+            let ink = if selected { k.c.text_base } else { k.c.text_muted };
+            row()
+                .key(format!("segment{index}"))
+                .role("radio")
+                .label(label)
+                .position_in_set(index + 1, MODES.len())
+                .focusable(true)
+                .focus_selected(selected)
+                .focus_ring(2.0, 1.0, k.c.border_focus)
+                .h(28.0)
+                .px(12.0)
+                .center()
+                .radius(6.0)
+                .fill(if selected {
+                    k.c.bg_base
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(k.c.hover)
+                .child(
+                    rune::text(label)
+                        .key("label")
+                        .font(k.ty.ui)
+                        .color(ink)
+                        .a11y_hidden(),
+                )
+                .on_press(move |s: &mut State| {
+                    s.hex.shell.theme_mode_save_failed =
+                        UiPrefs::save_theme_mode(&s.store.root, mode).is_err();
+                    if !s.hex.shell.theme_mode_save_failed {
+                        s.theme_mode = mode;
+                    }
+                })
+        }));
     card(
         "Sidenote appearance",
         col()
@@ -4516,7 +4548,9 @@ pub(super) mod tests {
         state
     }
 
-    fn assert_appearance(rt: &rune::Runtime<State>, dark: bool, selected: usize, docked: bool) {
+    fn assert_appearance(rt: &mut rune::Runtime<State>, dark: bool, selected: usize, docked: bool) {
+        rt.settle_all();
+        rt.frame(0.0);
         let palette = crate::ui::theme::palette(dark);
         let elements = rt.elements();
         let element = |key| {
@@ -4557,24 +4591,56 @@ pub(super) mod tests {
             let mut rt = settings_runtime(appearance_state(root.path()), size);
             rt.set_system_dark(os_dark);
             rt.frame(0.2);
-            assert_appearance(&rt, os_dark, 2, docked);
-            for (index, key, dark) in [
-                (0, "segment0", false),
-                (1, "segment1", true),
-                (2, "segment2", os_dark),
+            assert_appearance(&mut rt, os_dark, 2, docked);
+            for (index, key, mode, dark) in [
+                (0, "segment0", ThemeMode::Light, false),
+                (1, "segment1", ThemeMode::Dark, true),
+                (2, "segment2", ThemeMode::System, os_dark),
             ] {
                 tap_key(&mut rt, key);
-                assert_appearance(&rt, dark, index, docked);
+                assert_eq!(rt.state.theme_mode, mode);
+                assert_appearance(&mut rt, dark, index, docked);
                 rt = settings_runtime(appearance_state(root.path()), size);
                 rt.set_system_dark(!os_dark);
                 rt.frame(0.2);
-                assert_appearance(&rt, if index == 2 { !os_dark } else { dark }, index, docked);
+                assert_appearance(&mut rt, if index == 2 { !os_dark } else { dark }, index, docked);
                 rt.set_system_dark(os_dark);
                 rt.frame(0.2);
-                assert_appearance(&rt, dark, index, docked);
+                assert_appearance(&mut rt, dark, index, docked);
             }
             assert!(!rt.state.hex.running());
             assert!(!rt.state.hex.settings_status_pending);
+        }
+    }
+
+    #[test]
+    fn appearance_shows_each_full_theme_label_at_desktop_and_minimum_width() {
+        let root = tempfile::tempdir().unwrap();
+        let mut text = rune::text::TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter"),
+        );
+        for size in [(1280.0, 800.0), (360.0, 480.0)] {
+            let mut rt = settings_runtime(appearance_state(root.path()), size);
+            for dark in [false, true] {
+                rt.set_system_dark(dark);
+                rt.frame(0.2);
+                let elements = rt.elements();
+                for label in ["Light", "Dark", "Match Windows"] {
+                    let item = elements
+                        .iter()
+                        .find(|item| {
+                            item.key.as_deref() == Some("label")
+                                && item.text.as_deref() == Some(label)
+                        })
+                        .unwrap();
+                    let expected = text.measure(label, roles::CONTROL.style(), 1.0).0;
+                    assert!(
+                        item.visible[2] + 0.5 >= expected,
+                        "{label} clips at {size:?}, dark={dark}"
+                    );
+                }
+            }
         }
     }
 
@@ -4594,21 +4660,22 @@ pub(super) mod tests {
             rt.state.hex.shell.highlighted.as_ref().unwrap().0,
             "sidenote-theme-mode"
         );
-        let lock = root.path().join("local/ui.lock");
-        std::fs::remove_file(&lock).unwrap();
-        std::fs::create_dir(&lock).unwrap();
+        let file = root.path().join("local/ui.json");
+        let prior = std::fs::read(&file).unwrap();
+        std::fs::write(&file, b"{").unwrap();
         rt.update(|_, tx| tx.focus("segment0", true));
         rt.frame(0.0);
-        rt.key(Key::Enter.into());
+        rt.key(Key::Text(" ".into()).into());
         rt.frame(0.2);
         assert_eq!(rt.state.theme_mode, ThemeMode::Dark);
-        assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Dark);
+        assert_eq!(std::fs::read(&file).unwrap().as_slice(), b"{");
         assert!(rt.elements().iter().any(|item| {
             item.role == "alert"
                 && item.text.as_deref() == Some("Could not save the theme. Try again.")
         }));
-        std::fs::remove_dir(&lock).unwrap();
-        rt.key(Key::Enter.into());
+        std::fs::write(&file, prior).unwrap();
+        assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Dark);
+        rt.key(Key::Text(" ".into()).into());
         rt.frame(0.2);
         assert_eq!(rt.state.theme_mode, ThemeMode::Light);
         assert!(!rt.state.hex.shell.theme_mode_save_failed);
