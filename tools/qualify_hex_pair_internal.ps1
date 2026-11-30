@@ -13,8 +13,16 @@ function Assert-HexPairFolder([string]$Folder) {
     if (($entries -join ',') -cne 'hex.com,hex.exe') { throw 'Unexpected version folder contents.' }
 }
 
+function Get-HexPairResidentPid($Resident) {
+    [HexProofRunner]::GetProcessId($Resident)
+}
+
+function Get-HexPairInstallDeadline($Runner, [int]$Budget) {
+    $Runner.Deadline($Budget)
+}
+
 function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits,
-    [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N')) {
+    [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [switch]$Preparation) {
     $step = 'admit'
     $runner = $work = $failure = $null
     try {
@@ -25,11 +33,13 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
         $pin = $Candidate.manifest[$Target]
         $step = 'stage'
         $installer = Copy-ProofInput $work $Paths.Installer 'HexSetup.exe' $pin.installer.bytes $pin.installer.sha256
-        $sidenote = Copy-ProofInput $work $Paths.Sidenote 'sidenote.exe' 512MB $Hashes.Sidenote
-        $audio = Copy-ProofInput $work $Paths.Audio 'public-audio.wav' 512MB $Hashes.Audio
-        $probe = Copy-ProofInput $work $Paths.Probe 'public-probe.exe' 512MB $Hashes.Probe
+        if (!$Preparation) {
+            $sidenote = Copy-ProofInput $work $Paths.Sidenote 'sidenote.exe' 512MB $Hashes.Sidenote
+            $audio = Copy-ProofInput $work $Paths.Audio 'public-audio.wav' 512MB $Hashes.Audio
+            $probe = Copy-ProofInput $work $Paths.Probe 'public-probe.exe' 512MB $Hashes.Probe
+        }
         $step = 'install'
-        $until = $runner.Deadline($Limits.Install)
+        $until = Get-HexPairInstallDeadline $runner $Limits.Install
         $launch = Get-ProofLaunch $work $installer
         $setup = Start-ProofProcess $runner @launch -Argv @(Get-ProofInstallerArgs $work) -Until $until
         if ((Wait-ProofProcess $runner $setup $until) -ne 0) { throw 'Installer failed.' }
@@ -50,7 +60,7 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             $step = $turn
             $launch = Get-ProofLaunch $work $exe
             $resident = Start-ProofProcess $runner @launch -Argv @('app', '--hidden')
-            $residentPid = [HexProofRunner]::GetProcessId($resident)
+            $residentPid = Get-HexPairResidentPid $resident
             if (!$residentPid -or $residentPid -eq $firstPid) { throw 'Unexpected resident PID.' }
             if (!$firstPid) { $firstPid = $residentPid; $step = 'ready' }
             $launch = Get-ProofLaunch $work $console
@@ -61,7 +71,7 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             } -ValidateLaunch { Assert-ProofNamespace $work.Root }
             $status = Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid
             if ($turn -ceq 'start') { $before = $status }
-            else {
+            elseif (!$Preparation) {
                 $step = 'probe'
                 $launch = Get-ProofLaunch $work $probe -Probe
                 $reply = Invoke-ProofCommand $runner @launch -Argv @($sidenote, $console, $audio) -Limit $Limits.Probe -Step $step
@@ -87,7 +97,13 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
         }
         Assert-NoProofEscapes $runner $work
         if ($runner.Active -or !$runner.Remaining($runner.Overall)) { throw 'Proof job is not done.' }
-        $projection = New-HexPairProjection $evidence $Target $before $status $checks
+        $projection = if ($Preparation) {
+            [ordered]@{
+                mode = 'prepare'; status = 'prepared'; target = $Target
+                version = $evidence.version; source_commit = $evidence.source_commit; publish_run = $evidence.publish_run
+                artifacts = $evidence.artifacts; before = $before.snapshot; after = $status.snapshot; relaunch_new_pid = $true
+            }
+        } else { New-HexPairProjection $evidence $Target $before $status $checks }
     } catch { $failure = $step }
     finally {
         if ($runner) {
