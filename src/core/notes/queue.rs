@@ -1,5 +1,6 @@
 use super::{
     Engine, Helper, JobState, Language, NotesSettings, Request,
+    attempt::Generation,
     helper::{self, Failure, Run},
     language, prompt, schema, transcript, translation,
 };
@@ -40,6 +41,8 @@ pub(super) struct Job {
     pub routing_fallbacks: Vec<core::meeting_router::fallback::RoutingFallback>,
     #[serde(default)]
     pub input_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<Generation>,
     #[serde(default)]
     pub replace_summary: bool,
     #[serde(default)]
@@ -71,6 +74,7 @@ impl Job {
             transcript_revision: None,
             routing_fallbacks: Vec::new(),
             input_revision: None,
+            generation: None,
             replace_summary: false,
             translation: None,
         }
@@ -383,6 +387,7 @@ fn enqueue_request(
     if meeting_job::preserve_summary(&folder, sorting || replace_summary) {
         let mut preserved = Job::new(None, settings);
         preserved.input_revision = Some(revision);
+        preserved.generation = previous.and_then(|job| job.generation);
         preserved.state = JobState::Done {
             fallback: false,
             tasks_failed: !folder.join("tasks.json").is_file(),
@@ -412,6 +417,7 @@ fn enqueue_request(
         next.helper = previous.helper;
         next.model = previous.model;
     }
+    next.generation = Some(Generation::new()?);
     store_io::write(&job_path(root, id), &next)
 }
 
