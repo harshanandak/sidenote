@@ -439,7 +439,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "f88acd75ebbd4da17e282e7a8e2d62b8d747b10491f35a50c008eef45c9da7e5",
+  "src/ui/hex/connection/stop_tests/start.rs": "3ab5630e677ca4536f011c023666ba397a0b675610264124d0e19bc7232a3b16",
 
   "src/ui/hex/settings.rs": "75660cb542fdba6b719050ff8a10f5ec1c9e529452e5ff4df3bb6062be6634c2",
 
@@ -479,9 +479,9 @@
 
   "src/ui/theme.rs": "b1a5907573d892e311d82d609839bcf298e9f7e5b107daf571118ffffcd1f6b4",
 
-  "src/ui/updates.rs": "db6212e6729eb85617e2a1b7148c52a34cf77df87ba6a325882764d5faf4c722",
+  "src/ui/updates.rs": "94fecfb7d25ffe85d9dc4e53055c2f5be0f4d0bfe18e2f3504ac6315992c2645",
 
-  "src/ui/window.rs": "0062a19fbe54c3eb1dfb095cdefcbca1e5a2b91abc0e893729d99849dfda533e",
+  "src/ui/window.rs": "ea841d8f57ccb0978c74f2424c0db5cf6429b5504972b79f547d245c539c5026",
 
   "src/updates_windows.rs": "de6f0e3e48f5f50439fe7b2981e7d4300aff69526baf2f0a840cd705463af0d7",
 
@@ -489,7 +489,7 @@
 
   "src/updates_windows/auto_apply.rs": "62540b888dd3d63f9f4581a0cfae362d7bb638ed54131de7ee5f475a2b5e0daf",
 
-  "src/updates_windows/auto_apply_wiring_tests.rs": "2cc1bd8e56db2a5ba93ea0dadf179764d75406f81cd679739ce01946521a0938",
+  "src/updates_windows/auto_apply_wiring_tests.rs": "8d2eddb546f03357afc05a94a3a597d674237086a03e75a47b7f1bb9a78af293",
 
   "src/updates_windows/install_record.rs": "1c5ad14ef7d329f177938904d663d9af57f48ce00f708211dc4e00c8aa060538",
 
