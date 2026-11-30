@@ -35,6 +35,8 @@ try {
     $null = Save-HexQualificationPublicArchive $inputsDir
 
     $step = 'python'
+    $versionCheck = 'import sys; sys.exit(sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 11))'
+    $null = Invoke-HexPreparationTool $PythonExe @('-I', '-c', $versionCheck) $owned 15000
     $venv = Join-Path $owned 'venv'
     $null = Invoke-HexPreparationTool $PythonExe @('-I', '-m', 'venv', $venv) $owned 120000
     $python = Join-Path $venv 'Scripts\python.exe'
@@ -46,6 +48,8 @@ try {
     $step = 'speech'
     $normalizer = Join-Path $PSScriptRoot 'hex_prepare_speech.py'
     $null = Invoke-HexPreparationTool $python @('-I', $normalizer, $inputsDir) $owned 150000
+    $contract = Get-HexQualificationPins
+    Assert-HexQualificationFile $inputsDir 'public-audio.wav' $contract.public_speech
 
     $step = 'artifacts'
     $artifactProof = Join-Path $PSScriptRoot 'qualify_hex_artifacts.ps1'
@@ -56,7 +60,6 @@ try {
 
     $step = 'installer'
     $null = Save-HexQualificationInstaller $inputsDir
-    $contract = Get-HexQualificationPins
     $contract.mode = 'prepare'
     $contract.sidenote = @{ source_commit = $sha }
     $contractJson = $contract | ConvertTo-Json -Depth 8

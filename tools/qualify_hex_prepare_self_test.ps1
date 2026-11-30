@@ -5,7 +5,9 @@ $checkout = Join-Path $suite 'checkout'
 $root = Join-Path $suite 'runner'
 $tools = Join-Path $checkout 'tools'
 $traceFile = Join-Path $suite 'calls.txt'
+$pidFile = Join-Path $suite 'speech-pid.txt'
 $python = Join-Path $suite 'python.exe'
+$realPython = (Get-Command python -CommandType Application).Source
 $entry = Join-Path $tools 'qualify_hex_prepare.ps1'
 try {
     $null = [IO.Directory]::CreateDirectory($tools)
@@ -25,6 +27,12 @@ function Add-FixtureStep([string]$Name) {
 }
 Add-FixtureStep 'load'
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'loader_boundary') { throw 'hex-proof-path-canary' }
+. (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_qualification_inputs.ps1')
+$verifyFixtureFile = ${function:Assert-HexQualificationFile}
+function Assert-HexQualificationFile([string]$Directory, [string]$Name, $Identity) {
+    Add-FixtureStep 'wav'
+    & $verifyFixtureFile $Directory $Name $Identity
+}
 function Resolve-ProofWorkRoot([string]$Root) {
     if ($Root -cne $env:RUNNER_TEMP) { throw 'wrong stage root' }
     $Root
@@ -41,12 +49,15 @@ function Save-HexQualificationInstaller([string]$StageRoot) {
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'installer_refusal') { throw 'hex-proof-path-canary' }
     [IO.File]::WriteAllText((Join-Path $StageRoot 'HexSetup.exe'), 'installer')
 }
-function Get-HexQualificationPins { @{ target = 'windows_x86_64'; public_speech = @{ sha256 = 'pinned' } } }
+function Get-HexQualificationPins {
+    $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes('speech'))
+    @{ target = 'windows_x86_64'; public_speech = @{ bytes = 6; sha256 = [Convert]::ToHexString($digest).ToLowerInvariant() } }
+}
 function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirectory, [string]$ContractJson, [string]$SourceCommit) {
     Add-FixtureStep 'observe'
     $contract = $ContractJson | ConvertFrom-Json -AsHashtable
     if ($SourceCommit -cne $env:GITHUB_SHA -or $contract.sidenote.source_commit -cne $SourceCommit -or
-        $contract.mode -cne 'prepare' -or $contract.public_speech.sha256 -cne 'pinned' -or
+        $contract.mode -cne 'prepare' -or $contract.public_speech.sha256 -cne (Get-HexQualificationPins).public_speech.sha256 -or
         ![IO.Directory]::Exists($WorkRoot) -or $WorkRoot -ceq $InputDirectory -or
         [IO.File]::ReadAllText((Join-Path $InputDirectory 'evidence.json')) -cne '{"artifact":"verified"}' -or
         [IO.File]::ReadAllText((Join-Path $InputDirectory 'HexSetup.exe')) -cne 'installer' -or
@@ -57,11 +68,21 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
 '@)
     [IO.File]::WriteAllText((Join-Path $tools 'hex_prepare_entry_tools.ps1'), @'
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'tool_loader_boundary') { throw 'hex-proof-path-canary' }
+if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'speech_startup', 'speech_timeout') {
+    . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'qualify_hex_pair_internal.ps1')
+    . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_prepare_entry_tools.ps1')
+    $runFixtureChild = ${function:Invoke-HexPreparationTool}
+}
 function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string]$Directory, [int]$Limit) {
     if ($Limit -le 0 -or ![IO.Directory]::Exists($Directory)) { throw 'unbounded tool' }
     $venv = Join-Path $Directory 'venv'
     $venvPython = Join-Path $venv 'Scripts\python.exe'
-    if ($Arguments[2] -ceq 'venv') {
+    if ($Arguments[1] -ceq '-c') {
+        Add-FixtureStep 'python'
+        if ($Image -cne $env:HEX_ENTRY_FIXTURE_PYTHON -or $Arguments.Count -ne 3 -or $Arguments[0] -cne '-I' -or
+            !$Arguments[2].Contains('sys.version_info[:2] != (3, 11)')) { throw 'wrong version check' }
+        if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'python_version') { throw 'hex-proof-output-canary' }
+    } elseif ($Arguments[2] -ceq 'venv') {
         Add-FixtureStep 'venv'
         if ($Image -cne $env:HEX_ENTRY_FIXTURE_PYTHON -or
             ($Arguments -join '|') -cne "-I|-m|venv|$venv") { throw 'wrong venv invocation' }
@@ -77,7 +98,27 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
             $Arguments[1] -cne (Join-Path $PSScriptRoot 'hex_prepare_speech.py') -or
             [IO.File]::ReadAllText((Join-Path $Arguments[2] 'fleurs-en-us-test.tar.gz')) -cne 'archive') { throw 'wrong speech invocation' }
         if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'speech_refusal') { throw 'hex-proof-output-canary' }
-        [IO.File]::WriteAllText((Join-Path $Arguments[2] 'public-audio.wav'), 'speech')
+        $wav = Join-Path $Arguments[2] 'public-audio.wav'
+        if ($runFixtureChild) {
+            $code = @"
+import os, sys, time
+from pathlib import Path
+Path(sys.argv[1]).write_text("partial")
+Path(sys.argv[2]).write_text(str(os.getpid()))
+sys.stderr.write("hex-proof-output-canary\n")
+if sys.argv[3] == "speech_startup":
+    import hex_proof_intentionally_missing_module
+time.sleep(60)
+"@
+            $argsForChild = '-I', '-B', '-c', $code, $wav, $env:HEX_ENTRY_FIXTURE_PID, $env:HEX_ENTRY_FIXTURE_CASE
+            return & $runFixtureChild $env:HEX_ENTRY_FIXTURE_REAL_PYTHON $argsForChild $Directory 5000
+        }
+        $wavText = switch -CaseSensitive ($env:HEX_ENTRY_FIXTURE_CASE) {
+            'wav_size' { 'short' }
+            'wav_digest' { 'change' }
+            default { 'speech' }
+        }
+        [IO.File]::WriteAllText($wav, $wavText)
     } else {
         Add-FixtureStep 'artifacts'
         if ($Image -cne (Join-Path $PSHOME 'pwsh.exe') -or
@@ -91,7 +132,8 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
 }
 '@)
 
-    $allSteps = 'load archive venv pip speech artifacts installer observe'
+    $speechSteps = 'load archive python venv pip speech'
+    $allSteps = "$speechSteps wav artifacts installer observe"
     $cases = [ordered]@{
         protected_main = @('', $allSteps)
         release_excluded = @('input', '')
@@ -102,14 +144,20 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
         loader_boundary = @('load', 'load')
         tool_loader_boundary = @('load', 'load')
         archive_refusal = @('archive', 'load archive')
-        lock_refusal = @('python', 'load archive venv pip')
-        speech_refusal = @('speech', 'load archive venv pip speech')
-        artifact_refusal = @('artifacts', 'load archive venv pip speech artifacts')
-        installer_refusal = @('installer', 'load archive venv pip speech artifacts installer')
+        python_version = @('python', 'load archive python')
+        lock_refusal = @('python', 'load archive python venv pip')
+        speech_refusal = @('speech', $speechSteps)
+        speech_startup = @('speech', $speechSteps)
+        speech_timeout = @('speech', $speechSteps)
+        wav_size = @('speech', "$speechSteps wav")
+        wav_digest = @('speech', "$speechSteps wav")
+        artifact_refusal = @('artifacts', "$speechSteps wav artifacts")
+        installer_refusal = @('installer', "$speechSteps wav artifacts installer")
         sanitized_observation = @('verify-install', $allSteps)
     }
     foreach ($case in $cases.Keys) {
         [IO.File]::WriteAllText($traceFile, '')
+        [IO.File]::Delete($pidFile)
         $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
         $start.UseShellExecute = $false
         $start.RedirectStandardOutput = $true
@@ -130,17 +178,27 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
         $start.Environment['GITHUB_SHA'] = if ($case -ceq 'wrong_sha') { 'f' * 40 } else { $sha }
         $start.Environment['HEX_ENTRY_FIXTURE_TRACE'] = $traceFile
         $start.Environment['HEX_ENTRY_FIXTURE_PYTHON'] = $python
+        $start.Environment['HEX_ENTRY_FIXTURE_REAL_PYTHON'] = $realPython
+        $start.Environment['HEX_ENTRY_FIXTURE_TOOLS'] = $PSScriptRoot
+        $start.Environment['HEX_ENTRY_FIXTURE_PID'] = $pidFile
         $start.Environment['HEX_ENTRY_FIXTURE_CASE'] = $case
         $child = [Diagnostics.Process]::Start($start)
         try {
             $stdout = $child.StandardOutput.ReadToEndAsync()
             $stderr = $child.StandardError.ReadToEndAsync()
-            if (!$child.WaitForExit(20000)) { $child.Kill($true); throw "FAIL prepare.entry.$case timeout" }
+            if (!$child.WaitForExit(30000)) { $child.Kill($true); $child.WaitForExit(); throw "FAIL prepare.entry.$case timeout" }
             $out = $stdout.GetAwaiter().GetResult().Trim()
             $err = $stderr.GetAwaiter().GetResult().Trim()
             $expected, $steps = $cases[$case]
             if ([IO.File]::ReadAllText($traceFile).Trim() -cne $steps -or [IO.Directory]::GetFileSystemEntries($root).Length) {
                 throw "FAIL prepare.entry.$case ordering or cleanup"
+            }
+            if ($case -cin 'speech_startup', 'speech_timeout') {
+                [int]$childPid = 0
+                if (![IO.File]::Exists($pidFile) -or ![int]::TryParse([IO.File]::ReadAllText($pidFile), [ref]$childPid) -or
+                    $childPid -le 0 -or (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) {
+                    throw "FAIL prepare.entry.$case child did not start and exit"
+                }
             }
             if ($expected) {
                 if ($child.ExitCode -ne 1 -or $out -or $err -cne "Hex installer preparation failed: $expected.") {
