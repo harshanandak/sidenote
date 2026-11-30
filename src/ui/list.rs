@@ -252,7 +252,7 @@ fn home_row(
         .started
         .map(|t| t.format("%H:%M").to_string())
         .unwrap_or_default();
-    let (phase_label, notes_job) = super::notes_status::row_status(s, m);
+    let notes_job = super::notes_status::job(s, m);
     let failed = notes_job
         .as_ref()
         .is_some_and(|j| super::notes_status::is_failure(&j.state));
@@ -273,13 +273,13 @@ fn home_row(
         let tasks_only = matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
         match job.state {
             _ if tasks_only => super::notes_status::list_label(job),
+            JobState::Queued | JobState::Running => Some("Writing the summary now."),
             JobState::BackendError {
                 next_try_ms: None, ..
             } => Some("Summary failed."),
             _ => super::notes_status::list_label(job),
         }
     });
-    let status = phase_label.or(status);
     let mut text_col = col()
         .grow(1.0)
         .min_w(0.0)
@@ -1054,18 +1054,15 @@ mod tests {
     }
 
     #[test]
-    fn summary_rows_distinguish_queued_notes_from_an_interrupted_writer() {
-        for (raw, expected) in [
-            (r#"{"state":"running"}"#, "Notes didn't finish"),
-            (r#"{"state":"queued"}"#, "Summary queued"),
-        ] {
+    fn writing_summary_rows_read_writing_the_summary_now() {
+        for raw in [r#"{"state":"running"}"#, r#"{"state":"queued"}"#] {
             let rt = summary_job_home(raw);
             let elements = rt.elements();
-            assert_eq!(
-                rt.find("notes-list-action-1793955600000-1").is_some(),
-                expected == "Notes didn't finish"
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Writing the summary now."))
             );
-            assert!(elements.iter().any(|e| e.text.as_deref() == Some(expected)));
             assert!(
                 !elements
                     .iter()

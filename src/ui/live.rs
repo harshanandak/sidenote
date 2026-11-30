@@ -340,10 +340,6 @@ impl Drop for Live {
 }
 
 impl Live {
-    pub(super) fn notes_submitting(&self, id: &str) -> bool {
-        self.notes_request.strong_count() > 0 && self.meeting_id().as_deref() == Some(id)
-    }
-
     pub(super) fn pause_feed(&self) {
         let mut feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
         self.watching.store(false, Ordering::Relaxed);
@@ -2215,6 +2211,57 @@ mod writer_tests {
             assert!(answer.space + document_height(pane, document) <= pane + 0.1);
         }
     }
+    #[test]
+    fn pending_notes_status_survives_switching_live_meetings() {
+        use sidenote::core::meeting_parts;
+
+        const A: &str = "1800000000000-1";
+        const B: &str = "1800000000000-2";
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let session = meeting_parts::Meeting {
+                id: s.selected.clone().unwrap(),
+                phase: meeting_parts::Phase::Ended,
+                requested_parts: 1,
+                ..Default::default()
+            };
+            super::super::notes_status::multipart_banner(
+                s,
+                &session,
+                super::super::theme::palette(false),
+            )
+            .unwrap()
+        }
+        let submission = Arc::new(());
+        let mut state = State::new();
+        state.selected = Some(A.into());
+        let mut live = Live::scene(Phase::Making, None).scene_pending(A);
+        live.notes_request = Arc::downgrade(&submission);
+        state.live = Some(live);
+        state
+            .pending_notes_submissions
+            .insert(A.into(), (submission.clone(), 1));
+        let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
+        let preparing = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Preparing notes…"))
+        };
+        rt.frame(0.0);
+        assert!(preparing(&rt));
+        rt.update(|s, _| {
+            s.live = Some(Live::scene(Phase::Paused, None).scene_pending(B));
+            s.selected = Some(B.into());
+        });
+        rt.frame(0.0);
+        assert!(!preparing(&rt));
+        rt.update(|s, _| s.selected = Some(A.into()));
+        rt.frame(0.0);
+        assert!(preparing(&rt));
+        rt.update(|s, _| s.parts_notes_requested(A, &submission, false));
+        rt.frame(0.0);
+        assert!(!preparing(&rt));
+    }
+
     #[test]
     fn finishing_page_announces_transcript_progress_once() {
         fn view(s: &State, _: &mut rune::Cx<State>) -> El {

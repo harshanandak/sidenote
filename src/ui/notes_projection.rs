@@ -10,14 +10,11 @@ pub(super) enum Phase {
     Draft,
     Idle,
     Requested,
-    Interrupted,
-    Unavailable,
 }
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Evidence<'a> {
     pub job: Option<&'a JobState>,
-    pub writer: Option<bool>,
     pub submitting: bool,
     pub short: bool,
     pub off: bool,
@@ -29,11 +26,6 @@ pub(super) struct Evidence<'a> {
 impl Phase {
     pub fn from_evidence(e: Evidence<'_>) -> Self {
         match e.job {
-            Some(JobState::Running) => match e.writer {
-                Some(true) => Self::Job,
-                Some(false) => Self::Interrupted,
-                None => Self::Unavailable,
-            },
             Some(job) if e.summary || !matches!(job, JobState::NoHelper | JobState::NeedsClick) => {
                 Self::Job
             }
@@ -56,13 +48,7 @@ impl Phase {
             Self::Off => "Meeting summary is off",
             Self::Draft => "Draft notes",
             Self::Idle | Self::Requested => "Notes haven't started",
-            Self::Interrupted => "Notes didn't finish",
-            Self::Unavailable => "Notes status unavailable",
         })
-    }
-
-    pub fn can_retry(self) -> bool {
-        matches!(self, Self::Requested | Self::Interrupted)
     }
 }
 
@@ -87,12 +73,6 @@ mod tests {
         evidence.submitting = true;
         assert_eq!(project(evidence), Phase::Preparing);
         evidence.job = Some(&JobState::Running);
-        evidence.writer = Some(false);
-        assert_eq!(project(evidence), Phase::Interrupted);
-        evidence.writer = Some(true);
         assert_eq!(project(evidence), Phase::Job);
-        assert!(Phase::Requested.can_retry());
-        assert!(Phase::Interrupted.can_retry());
-        assert!(!Phase::Short.can_retry());
     }
 }

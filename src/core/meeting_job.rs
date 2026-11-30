@@ -5,17 +5,6 @@ use std::{io, path::Path, sync::OnceLock};
 
 pub mod checkpoint;
 
-/// The notes queue holds this per-meeting lock while executing a job.
-pub fn notes_writer_held(root: &Path, id: &str) -> Option<bool> {
-    if id.len() > 100
-        || !id.bytes().any(|b| b.is_ascii_digit())
-        || !id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-    {
-        return None;
-    }
-    super::meeting_delete::lock_busy(&root.join("local/notes-jobs").join(format!("{id}.lock"))).ok()
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -198,19 +187,6 @@ pub fn preserve_summary(folder: &Path, explicit_replay: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn notes_writer_requires_a_held_lock_for_this_meeting() {
-        let root = tempfile::tempdir().unwrap();
-        let locks = root.path().join("local/notes-jobs");
-        std::fs::create_dir_all(&locks).unwrap();
-        assert_eq!(notes_writer_held(root.path(), "42"), Some(false));
-        let writer = MeetingClaim::lock(&locks.join("42.lock")).unwrap();
-        assert_eq!(notes_writer_held(root.path(), "42"), Some(true));
-        assert_eq!(notes_writer_held(root.path(), "43"), Some(false));
-        drop(writer);
-        assert_eq!(notes_writer_held(root.path(), "42"), Some(false));
-    }
 
     #[cfg(windows)]
     #[test]
