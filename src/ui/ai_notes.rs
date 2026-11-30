@@ -251,7 +251,7 @@ pub enum Completion {
     /// A save or reset found another window's newer copy and wrote nothing.
     Conflict(usize, Option<instructions::Entry>, Retry),
     Tested(usize, Result<std::time::Duration, String>),
-    Requested(String),
+    Requested(String, notes::Submission),
 }
 enum Work {
     Load,
@@ -322,8 +322,8 @@ fn run(root: &Path, work: Work) -> Result<Completion, String> {
             notes::test_helper(HELPERS[index], &model),
         )),
         Work::Request(id, mode) => {
-            notes::request(&id, mode).map_err(|_| "Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".to_string())?;
-            Ok(Completion::Requested(id))
+            let submission = notes::submit(&id, mode).map_err(|_| "Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".to_string())?;
+            Ok(Completion::Requested(id, submission))
         }
     }
 }
@@ -520,16 +520,45 @@ impl State {
                 };
                 self.ai_notes.test_results.insert(index, text);
             }
-            Ok(Completion::Requested(id)) => {
-                self.ai_notes
-                    .jobs
-                    .insert(id.clone(), super::notes_status::Job::queued());
-                self.ai_notes.dismissed.remove(&id);
-                self.request_refresh();
-                if let Some(handle) = &self.scan_tx {
-                    handle.invalidate();
-                }
+            Ok(Completion::Requested(id, submission)) => {
+                self.apply_notes_admission(&id, submission);
             }
+        }
+    }
+    pub(super) fn apply_notes_admission(&mut self, id: &str, submission: notes::Submission) {
+        let expected = match &submission.admission {
+            notes::Admission::Queued(generation) => Some(generation),
+            notes::Admission::Existing(generation) => generation.as_ref(),
+            notes::Admission::Skipped => {
+                self.notes_admission_notice(id, "The meeting summary was not queued.");
+                return;
+            }
+        };
+        if let Some(job) = notes::status_record(&self.store.root, id)
+            && job.generation.as_ref() == expected
+        {
+            if submission.wake.is_err() && job.state == notes::JobState::Queued {
+                self.notes_admission_notice(
+                    id,
+                    "Summary queued. The notes worker could not start.",
+                );
+            }
+            self.ai_notes.jobs.insert(id.into(), job);
+            self.ai_notes.dismissed.remove(id);
+        }
+        self.request_refresh();
+        if let Some(handle) = &self.scan_tx {
+            handle.invalidate();
+        }
+    }
+    fn notes_admission_notice(&mut self, id: &str, message: &'static str) {
+        if self
+            .hex
+            .notes_error
+            .as_ref()
+            .is_none_or(|(meeting, _)| meeting == id)
+        {
+            self.hex.notes_error = Some((id.into(), message));
         }
     }
     fn notes_editor_loaded(

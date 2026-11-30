@@ -116,6 +116,8 @@ pub struct StatusDetail {
     #[serde(flatten)]
     pub state: JobState,
     #[serde(default)]
+    pub generation: Option<super::Generation>,
+    #[serde(default)]
     pub helper: Option<Helper>,
     #[serde(default)]
     pub updated_at: i64,
@@ -135,6 +137,7 @@ impl StatusDetail {
     pub fn queued() -> Self {
         Self {
             state: JobState::Queued,
+            generation: None,
             helper: None,
             updated_at: 0,
             request: None,

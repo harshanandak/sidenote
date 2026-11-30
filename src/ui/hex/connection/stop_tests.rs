@@ -7,6 +7,8 @@ mod finishing;
 mod recovery;
 #[cfg(windows)]
 mod start;
+#[cfg(windows)]
+mod summary_admission;
 use api::Fixture;
 #[cfg(all(windows, feature = "recorder-ready-proof"))]
 mod readiness;
@@ -1131,7 +1133,10 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
         .expect("notes submission result");
     assert!(matches!(
         &event,
-        Event::Hex(Msg::NotesRequested { result: Ok(()), .. })
+        Event::Hex(Msg::NotesRequested {
+            result: Ok(Some(_)),
+            ..
+        })
     ));
     state.apply_event(event);
     assert_eq!(notes::status(id), Some(notes::JobState::Queued));
@@ -1420,7 +1425,7 @@ fn pending_generate_allows_other_meetings_and_task_only_requests() {
         };
         match &reply {
             Event::AiNotes {
-                result: Ok(Completion::Requested(meeting)),
+                result: Ok(Completion::Requested(meeting, _)),
                 ..
             } => assert_eq!(meeting, id, "wrong meeting in {mode:?} reply"),
             Event::AiNotes {
@@ -1481,7 +1486,7 @@ fn refused_summary_preserves_another_meetings_error() {
         })
         .expect("Alpha Generate reply");
     assert!(
-        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(()), .. }) if id == alpha),
+        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(Some(_)), .. }) if id == alpha),
         "expected successful Alpha Generate reply, got {}",
         match &reply {
             Event::Hex(Msg::NotesRequested { id, result, .. }) => {

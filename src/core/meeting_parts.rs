@@ -65,6 +65,11 @@ pub fn pause_failed_submission(
         return Ok(None);
     };
     let _claim = meeting.claim(root)?;
+    let _job = match super::notes::queue::try_job_claim(root, id) {
+        Ok(claim) => claim,
+        Err(error) if super::meeting_delete::busy(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
     let path = path(root, id)?;
     let _lock = store_io::lock(&path.with_extension("lock"))?;
     let Some(mut saved) = read(root, id)? else {
@@ -76,6 +81,12 @@ pub fn pause_failed_submission(
         || saved.parts.len() != requested_parts
     {
         return Ok(None);
+    }
+    match super::notes::queue::accepted(root, &inputs(root), id) {
+        Ok(true) => return Ok(None),
+        Ok(false) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     saved.phase = Phase::Paused;
     store_io::write(&path, &saved)?;

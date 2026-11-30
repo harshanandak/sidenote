@@ -6417,7 +6417,8 @@ fn start_generated_notes(rt: &mut Runtime<State>) -> (std::path::PathBuf, serde_
         if let Event::Hex(hex::Msg::NotesRequested { result, .. }) =
             rt.state.events_rx.recv_timeout(wait).unwrap()
         {
-            break result.unwrap();
+            result.unwrap();
+            break;
         }
     }
     let root = core::state_dir();

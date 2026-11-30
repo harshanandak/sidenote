@@ -118,7 +118,7 @@ pub enum Msg {
     NotesRequested {
         id: String,
         request: std::sync::Arc<()>,
-        result: Result<(), HexError>,
+        result: Result<Option<sidenote::core::notes::Submission>, HexError>,
     },
     Meetings(Result<(Instant, EngineState), HexError>),
     Install(sidenote::hex_install::State),
@@ -614,7 +614,7 @@ impl State {
                 id,
                 request,
                 result,
-            } => self.parts_notes_requested(&id, &request, result.is_err()),
+            } => self.parts_notes_requested(&id, &request, result),
             Msg::RecheckResume((sent, result)) => {
                 self.hex.record_busy = false;
                 match result {
