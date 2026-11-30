@@ -128,18 +128,65 @@ pub enum Draft {
 
 /// Returns true when the pending record was removed or finished.
 pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> {
-    // A save to this folder must either finish before the notes check or retry via recovery.
     let _write = super::live::NOTES_WRITE_LOCK
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    let Some(mut m) = read(root, id)? else {
+    let record = path(root, id)?;
+    let _claim = super::meeting_delete::claim_write(root, id)?.ok_or(io::ErrorKind::NotFound)?;
+    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let Some(m) = read(root, id)? else {
         return Ok(false);
     };
     if !m.parts.is_empty() {
         return Ok(false);
     }
-    let _claim = m.claim(root)?;
-    let folder = inputs(root).join(id);
+    discard_empty_record(root, &record, m, draft)?;
+    Ok(true)
+}
+
+/// Retire only the saved attempt being retired by the UI. Return the current
+/// meeting when it has parts or the expected marker has already changed.
+pub fn retire_start(
+    root: &Path,
+    id: &str,
+    pending_ms: i64,
+    draft: Option<Draft>,
+) -> io::Result<Option<Meeting>> {
+    // A save to an empty meeting must finish before checking for its draft.
+    let _write = draft.as_ref().map(|_| {
+        super::live::NOTES_WRITE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    });
+    let record = path(root, id)?;
+    let Some(_claim) = super::meeting_delete::claim_write(root, id)? else {
+        return Ok(None);
+    };
+    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let Some(mut m) = read(root, id)? else {
+        return Ok(None);
+    };
+    if m.pending_start_ms != Some(pending_ms) {
+        return Ok(Some(m));
+    }
+    if let Some(draft) = draft
+        && m.parts.is_empty()
+    {
+        discard_empty_record(root, &record, m, draft)?;
+        return Ok(None);
+    }
+    m.pending_start_ms = None;
+    store_io::write(&record, &m)?;
+    Ok(Some(m))
+}
+
+fn discard_empty_record(
+    root: &Path,
+    record: &Path,
+    mut m: Meeting,
+    draft: Draft,
+) -> io::Result<()> {
+    let folder = inputs(root).join(&m.id);
     match (
         &draft,
         std::fs::metadata(folder.join(super::live::NOTES_FILE)),
@@ -147,9 +194,9 @@ pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> 
         (_, Ok(meta)) if meta.is_file() => {
             if m.pending_start_ms.take().is_some() || m.phase != Phase::Ended {
                 m.phase = Phase::Ended;
-                m.save_claimed(root)?;
+                store_io::write(record, &m)?;
             }
-            return Ok(true);
+            return Ok(());
         }
         (_, Err(error)) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         (Draft::Primary, _) => {
@@ -159,7 +206,7 @@ pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> 
             ));
         }
         // Remove the record first so a blocked inputs directory cannot restore this draft.
-        (Draft::Recovery, _) => std::fs::remove_file(path(root, id)?)?,
+        (Draft::Recovery, _) => std::fs::remove_file(record)?,
         _ => {}
     }
     if let Err(error) = std::fs::remove_dir_all(folder)
@@ -168,9 +215,9 @@ pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> 
         return Err(error);
     }
     if !matches!(draft, Draft::Recovery) {
-        std::fs::remove_file(path(root, id)?)?;
+        std::fs::remove_file(record)?;
     }
-    Ok(true)
+    Ok(())
 }
 
 fn generated_empty_manifest(path: &Path) -> io::Result<bool> {
@@ -336,6 +383,40 @@ impl Meeting {
         }
         store_io::write(&path, &next)
     }
+
+    /// Progress observations must keep the phase and pending attempt saved by the recorder.
+    pub fn save_progress(
+        &mut self,
+        root: &Path,
+        notes_ready: bool,
+        duration: Option<(&str, u64)>,
+    ) -> io::Result<()> {
+        let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let mut saved = read(root, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
+        let same_request = saved.requested_parts == self.requested_parts;
+        let mut changed = false;
+        if notes_ready && same_request && saved.notes_parts < saved.requested_parts {
+            saved.notes_parts = saved.requested_parts;
+            changed = true;
+        }
+        if let Some((id, elapsed)) = duration
+            && let Some(part) = saved.parts.iter_mut().find(|part| part.id == id)
+            && elapsed > part.duration_ms
+        {
+            part.duration_ms = elapsed;
+            changed = true;
+        }
+        if changed {
+            store_io::write(&record, &saved)?;
+        }
+        if same_request {
+            self.notes_parts = self.notes_parts.max(saved.notes_parts);
+        }
+        Ok(())
+    }
+
     pub fn pending(root: &Path, started_ms: i64) -> io::Result<Self> {
         let id = format!("{started_ms}-{}", std::process::id());
         let m = Self {
@@ -393,6 +474,36 @@ impl Meeting {
     }
     pub fn resume(&mut self, root: &Path, id: &str, started_ms: i64) -> io::Result<()> {
         path(root, id)?;
+        self.resume_part(id, started_ms);
+        self.save(root)
+    }
+    /// A status or listener notification cannot attach a part to a retired attempt.
+    pub fn confirm_pending(&mut self, root: &Path, id: &str, started_ms: i64) -> io::Result<bool> {
+        path(root, id)?;
+        let Some(expected) = self.pending_start_ms else {
+            return Ok(false);
+        };
+        let mut next = self.clone();
+        next.resume_part(id, started_ms);
+        let _claim = next.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let Some(mut saved) = read(root, &self.id)? else {
+            return Ok(false);
+        };
+        if saved.pending_start_ms != Some(expected) {
+            let attached = saved.parts.iter().any(|part| part.id == id);
+            if attached {
+                *self = saved;
+            }
+            return Ok(attached);
+        }
+        saved.resume_part(id, started_ms);
+        store_io::write(&record, &saved)?;
+        *self = saved;
+        Ok(true)
+    }
+    fn resume_part(&mut self, id: &str, started_ms: i64) {
         if !self.parts.iter().any(|p| p.id == id) {
             self.parts.push(Part {
                 id: id.into(),
@@ -402,7 +513,6 @@ impl Meeting {
         }
         self.phase = Phase::Recording;
         self.pending_start_ms = None;
-        self.save(root)
     }
     pub fn pause(&mut self, root: &Path) -> io::Result<()> {
         self.phase = Phase::Paused;
@@ -489,7 +599,9 @@ impl Meeting {
                 }
             }
             if found.len() == 1 {
-                self.resume(root, &found[0].0, found[0].1)?;
+                if !self.confirm_pending(root, &found[0].0, found[0].1)? {
+                    return read(root, &self.id)?.ok_or_else(|| io::ErrorKind::NotFound.into());
+                }
             } else if found.len() > 1 {
                 return Err(store_io::invalid(
                     "Could not identify the resumed recording",
@@ -533,8 +645,8 @@ pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
         if let Some(at) = v["created_at_ms"]
             .as_i64()
             .filter(|at| *at >= since && *at <= since.saturating_add(25_000))
+            && m.confirm_pending(root, id, at)?
         {
-            m.resume(root, id, at)?;
             return Ok(true);
         }
     }
