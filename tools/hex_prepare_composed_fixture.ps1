@@ -132,6 +132,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
         'composed_ready_reply_unknown' { 'seed_status_error' }
         'composed_ready_expired' { 'ready_timeout' }
         { $_ -clike 'composed_startup_*' } { $_.Substring('composed_'.Length) }
+        { $_ -clike 'composed_capture_*' } { $_.Substring('composed_'.Length) }
         default { 'composed_success' }
     }
     [IO.File]::WriteAllText((Join-Path $WorkRoot 'fake-scenario.json'), (ConvertTo-Json $scenario -Compress))
@@ -177,13 +178,18 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
     }
     try { & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit -ModelSeedPath $ModelSeedPath }
     finally {
-        if ($scenario -clike 'startup_*') {
-            $polls = @(Get-ChildItem -LiteralPath $WorkRoot -Filter startup-polls -File -Recurse)
+        if ($scenario -clike 'startup_*' -or $scenario -clike 'capture_*') {
+            $family = $scenario.Split('_')[0]
+            $polls = @(Get-ChildItem -LiteralPath $WorkRoot -Filter "$family-polls" -File -Recurse)
             if ($polls.Count -eq 1) {
                 $count = $polls[0].Length
-                if (($scenario -ceq 'startup_recovers' -and $count -eq 4) -or
-                    ($scenario -ceq 'startup_expires' -and $count -gt 1) -or
-                    ($scenario -cnotin 'startup_recovers', 'startup_expires' -and $count -eq 1)) { Add-FixtureStep 'startup_polls' }
+                $valid = switch -CaseSensitive ($scenario) {
+                    'startup_recovers' { $count -eq 4 }
+                    'capture_recovers' { $count -eq 5 }
+                    { $_ -cin 'startup_expires', 'capture_expires' } { $count -gt 1 }
+                    default { $count -eq 1 }
+                }
+                if ($valid) { Add-FixtureStep "${family}_polls" }
             }
         }
         if (($rejectSeedPath -or $fixtureCase -cin 'composed_evidence', 'composed_seed_identity') -and

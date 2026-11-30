@@ -84,10 +84,8 @@ function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$Re
     Assert-HexManifest (Get-HexJsonValue $root 'version' 'Number') $manifest.protocol 'version'
     Assert-HexManifest (Get-HexJsonValue $root 'app_version' 'String') $manifest.version 'app_version'
     Assert-HexManifest (Get-HexJsonValue $root 'pid' 'Number') $ResidentPid 'pid'
-    foreach ($section in 'meeting', 'capture') {
-        $activity = Get-HexJsonValue $root $section 'Object'
-        Assert-HexManifest (Get-HexJsonValue $activity 'state' 'String') 'idle' "$section.state"
-    }
+    $meeting = Get-HexJsonValue $root 'meeting' 'Object'
+    Assert-HexManifest (Get-HexJsonValue $meeting 'state' 'String') 'idle' 'meeting.state'
     $model = Get-HexJsonValue $root 'model' 'Object'
     $modelId = (Get-HexJsonValue $model 'id' 'String').GetString()
     $preparing = Get-HexJsonValue $model 'preparing' ('String', 'Null')
@@ -115,6 +113,13 @@ function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$Re
         [uint64]$downloaded = 0
         $status.downloaded_bytes = if ($model.TryGetProperty('downloaded_bytes', [ref]$byteField) -and
             $byteField.ValueKind -eq 'Number' -and $byteField.TryGetUInt64([ref]$downloaded)) { $downloaded }
+    }
+    $capture = Get-HexJsonValue $root 'capture' 'Object'
+    $captureState = Get-HexJsonValue $capture 'state' 'String'
+    if ([string]::Equals($captureState.GetString(), 'unknown', [StringComparison]::Ordinal)) {
+        $status.state = 'capture-unknown'
+    } else {
+        Assert-HexManifest $captureState 'idle' 'capture.state'
     }
     $status
 }
