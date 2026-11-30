@@ -208,6 +208,7 @@ pub struct HexState {
     vocab_error: Option<&'static str>,
     record_busy: bool,
     stop: Option<stop::Completion>,
+    pending_stop_receipts: Vec<sidenote::core::meeting_completion::Record>,
     notes_stop_recording: Option<u64>,
     vocab_busy: bool,
     model_busy: bool,
@@ -270,6 +271,7 @@ impl Default for HexState {
             vocab_error: None,
             record_busy: false,
             stop: None,
+            pending_stop_receipts: Vec::new(),
             notes_stop_recording: None,
             vocab_busy: false,
             model_busy: false,
@@ -746,6 +748,7 @@ impl State {
             self.hex.caps_loading,
             self.hex.data_loading,
             self.ask_settings.recording,
+            self.hex_receipt_error(),
         );
         // Keep capability retries, install detection and visibility handling on every sample.
         self.hex_status_at(r, sent);
@@ -762,10 +765,12 @@ impl State {
                     self.hex.caps_loading,
                     self.hex.data_loading,
                     self.ask_settings.recording,
+                    self.hex_receipt_error(),
                 )
     }
 
     fn hex_status_at(&mut self, r: Result<EngineState, HexError>, now: Instant) {
+        self.hex_retry_stop_receipts();
         let show_meetings_setup = !self.hex.meetings_setup_checked
             && r.as_ref()
                 .is_ok_and(|state| state.labs.state("meetings") == Some(false));
@@ -918,6 +923,9 @@ impl State {
             }
             _ => (None, false),
         };
+        let confirmed_part = sample
+            .as_ref()
+            .and_then(|(_, status)| status.as_ref().ok()?.recording.as_ref()?.id.clone());
         let checked = sample.is_some();
         let observed = sample.filter(|sample| self.hex_accept_status(sample));
         let applied = observed.is_some();
@@ -934,6 +942,7 @@ impl State {
                     Ok(()) => {
                         self.hex.error = None;
                         if let Action::Stop(recording, _) = action {
+                            self.hex_acknowledge_stop(confirmed_part.as_deref());
                             if notes_requested
                                 && let Some(live) = &mut self.live
                                 && live.recording_id == recording
@@ -1216,6 +1225,7 @@ impl State {
             return;
         }
         let pressed = Instant::now();
+        let pressed_at = chrono::Utc::now().timestamp_millis();
         // Notes typed on the live page reach the folder before the pipeline can start.
         self.live_flush();
         if !self.hex_recording() {
@@ -1249,6 +1259,7 @@ impl State {
             live.recording_id
         });
         self.hex_begin_stop(recording, pressed);
+        self.hex_bind_stop_input(&expected_id, pressed_at, generate_notes);
         let command = RecordCommand::Stop(recording);
         let failure = Msg::RecordDispatchFailed(command);
         let mut guard = super::edit_worker::CompletionGuard::new(self, Event::Hex, failure);
@@ -1569,7 +1580,10 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
 /// Why Record or Stop failed, with a Dismiss link. Not a dialog.
 pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     let recheck = s.hex_stop_unconfirmed() && !s.on_live();
-    let note = if recheck {
+    let receipt_error = s.hex_receipt_error();
+    let note = if let Some(error) = receipt_error {
+        error
+    } else if recheck {
         stop::UNCONFIRMED
     } else if let Some(error) = s.hex.error {
         error
@@ -1583,6 +1597,11 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
             .into_iter()
             .flatten()
             .find_map(|(id, error)| (meeting == Some(id)).then_some(*error))?
+    };
+    let action = if recheck || receipt_error.is_some() {
+        "Check again"
+    } else {
+        "Dismiss"
     };
     Some(
         row()
@@ -1600,11 +1619,13 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
                     .role("alert"),
             )
             .child(
-                crate::ui::widgets::action(if recheck { "Check again" } else { "Dismiss" }, p)
+                crate::ui::widgets::action(action, p)
                     .key("hex-error-dismiss")
                     .on_press(move |s: &mut State| {
                         if recheck {
                             s.hex_recheck_stop();
+                        } else if receipt_error.is_some() {
+                            s.hex_retry_stop_receipts();
                         } else if note == super::ai_notes::SUMMARY_STARTING {
                             s.hex.summary_refusal = None;
                         } else if s.hex.error.take().is_none() {
