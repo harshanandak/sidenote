@@ -204,9 +204,16 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
     $verification
 }
 
-function Invoke-HexVerificationWorker([Diagnostics.ProcessStartInfo]$Start, [Threading.CancellationToken]$Token) {
-    . (Join-Path $PSScriptRoot 'hex_bounded_worker.ps1')
-    [HexBoundedWorker]::Run($Start, 1MB, 64KB, $Token).GetAwaiter().GetResult().Output
+function Invoke-HexVerificationWorker([Diagnostics.ProcessStartInfo]$Start, [Threading.CancellationToken]$Token, [switch]$PortableFixture) {
+    try {
+        $Token.ThrowIfCancellationRequested()
+        . (Join-Path $PSScriptRoot 'hex_proof_worker.ps1')
+        (Invoke-HexProofWorker $Start ([int]::MaxValue) 1MB 64KB $Token -PortableFixture:$PortableFixture).Output
+    } catch {
+        $cause = $_.Exception.GetBaseException()
+        if ($cause -is [OperationCanceledException]) { throw $cause }
+        throw 'Hex signature worker failed.'
+    }
 }
 
 function Read-HexAuthenticode([string]$Path, [Threading.CancellationToken]$Token) {

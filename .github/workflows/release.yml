@@ -15,6 +15,7 @@ on:
       - tools/release_ci_select.py
       - tools/test_release_ci_select.py
       - tools/release_publish.sh
+      - tools/test_release_publish.sh
       - tools/release_update_proof.ps1
       - tools/release_version.ps1
       - tools/install_release.ps1
@@ -93,6 +94,33 @@ jobs:
         env:
           SELECTED_SHA: ${{ steps.select.outputs.sha }}
         run: test "$(git -C selected-ci-source rev-parse HEAD)" = "$SELECTED_SHA"
+      - name: Resolve manual Latest identity
+        id: manual
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CI_RUN_ID: ${{ steps.select.outputs.run_id }}
+          RELEASE_CI_ATTEMPT: ${{ steps.select.outputs.attempt }}
+          RELEASE_CI_RUN_NUMBER: ${{ steps.select.outputs.run_number }}
+          RELEASE_CI_SHA: ${{ steps.select.outputs.sha }}
+        run: |
+          $tags = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft == false) | .tag_name'
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list shipped releases.' }
+          $tags | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-tags')
+          ./tools/release_ci.ps1 -ValidateOnly -ManualLatestSource selected-ci-source
+      - name: Validate frozen manual Latest publisher context
+        env:
+          RELEASE_INTENT: manual-latest
+          DRY_RUN: '1'
+          RELEASE_CI_RUN_ID: ${{ steps.select.outputs.run_id }}
+          RELEASE_CI_ATTEMPT: ${{ steps.select.outputs.attempt }}
+          RELEASE_CI_RUN_NUMBER: ${{ steps.select.outputs.run_number }}
+          RELEASE_CI_SHA: ${{ steps.select.outputs.sha }}
+          RELEASE_LATEST_BASE: ${{ steps.manual.outputs.base }}
+          RELEASE_VERSION: ${{ steps.manual.outputs.version }}
+          RELEASE_SHA: ${{ steps.manual.outputs.sha }}
+          RELEASE_TAG: ${{ steps.manual.outputs.tag }}
+        run: bash tools/release_publish.sh --validate-manual-context
 
   package:
     name: Package Windows release artifacts

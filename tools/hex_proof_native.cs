@@ -222,18 +222,24 @@ public sealed class HexProofRunner : IDisposable
         return escaped.ToArray();
     }
 
-    public sealed record Reply(uint Exit, string Output);
+    public sealed record Reply(uint Exit, string Output, string Error = "");
 
-    public Reply Capture(string exe, string[] args, string dir, IDictionary environment, long deadline) {
+    public Reply Capture(string exe, string[] args, string dir, IDictionary environment, long deadline) =>
+        Capture(exe, args, dir, environment, deadline, CancellationToken.None, 1 << 20, 64 << 10, false);
+
+    public Reply Capture(string exe, string[] args, string dir, IDictionary environment, long deadline,
+        CancellationToken token, int stdoutCap, int stderrCap, bool retainError) {
+        token.ThrowIfCancellationRequested();
         AnonymousPipeServerStream stdout = null, stderr = null;
-        using var pending = new CancellationTokenSource();
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(token);
         try {
             stdout = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
             stderr = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
             var process = Start(exe, args, dir, environment, deadline, Job, stdout, stderr);
-            var output = Drain(stdout, 1 << 20, true, pending.Token);
-            var errors = Drain(stderr, 64 << 10, false, pending.Token);
+            var output = Drain(stdout, stdoutCap, true, pending.Token);
+            var errors = Drain(stderr, stderrCap, retainError, pending.Token);
             while (true) {
+                token.ThrowIfCancellationRequested();
                 if (output.IsFaulted) output.GetAwaiter().GetResult();
                 if (errors.IsFaulted) errors.GetAwaiter().GetResult();
                 int remaining = Remaining(deadline);
@@ -244,10 +250,11 @@ public sealed class HexProofRunner : IDisposable
                     Thread.Sleep(slice);
                 }
             }
-            errors.GetAwaiter().GetResult();
+            var error = errors.GetAwaiter().GetResult();
             var text = output.GetAwaiter().GetResult();
+            token.ThrowIfCancellationRequested();
             if (Remaining(deadline) == 0) throw new TimeoutException("Proof command timed out.");
-            return new Reply(ExitCode(process), text);
+            return new Reply(ExitCode(process), text, error);
         } catch {
             try { Stop(); } catch { /* Keep the original step failure. */ }
             throw;
@@ -258,12 +265,52 @@ public sealed class HexProofRunner : IDisposable
         }
     }
 
+    // Portable capture serves the offline artifact fixtures. Live verification uses the Windows job.
+    public static async Task<Reply> CapturePortable(ProcessStartInfo start, int budget, CancellationToken token,
+        int stdoutCap, int stderrCap, bool retainError) {
+        token.ThrowIfCancellationRequested();
+        if (!start.RedirectStandardOutput || !start.RedirectStandardError)
+            throw new ArgumentException("Both worker streams must be redirected.");
+        using var pending = CancellationTokenSource.CreateLinkedTokenSource(token);
+        pending.CancelAfter(budget);
+        using var process = Process.Start(start);
+        StreamReader stdout = null, stderr = null;
+        try {
+            stdout = process.StandardOutput;
+            stderr = process.StandardError;
+            var output = Drain(stdout.BaseStream, stdoutCap, true, pending.Token);
+            var errors = Drain(stderr.BaseStream, stderrCap, retainError, pending.Token);
+            var tasks = new HashSet<Task> { output, errors, process.WaitForExitAsync(pending.Token) };
+            while (tasks.Count != 0) {
+                var done = await Task.WhenAny(tasks).WaitAsync(pending.Token).ConfigureAwait(false);
+                tasks.Remove(done);
+                await done.ConfigureAwait(false);
+            }
+            pending.Token.ThrowIfCancellationRequested();
+            return new Reply((uint)process.ExitCode, output.Result, errors.Result);
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+            throw new OperationCanceledException(token);
+        } finally {
+            try {
+                pending.Cancel();
+                if (!process.HasExited) {
+                    try { process.Kill(true); }
+                    catch (InvalidOperationException) when (process.HasExited) { }
+                    if (!process.WaitForExit(1000)) throw new TimeoutException("Proof worker did not exit after termination.");
+                }
+            } finally {
+                try { stdout?.Dispose(); } finally { stderr?.Dispose(); }
+            }
+        }
+    }
+
     static void ClosePipe(AnonymousPipeServerStream pipe) {
         pipe?.DisposeLocalCopyOfClientHandle();
         pipe?.Dispose();
     }
 
     static async Task<string> Drain(Stream pipe, int cap, bool keep, CancellationToken token) {
+        if (cap < 0 || cap == int.MaxValue) throw new ArgumentOutOfRangeException(nameof(cap));
         var buffer = new byte[keep ? cap + 1 : 4096];
         int total = 0, count;
         while ((count = await pipe.ReadAsync(buffer, keep ? total : 0,
