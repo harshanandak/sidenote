@@ -225,11 +225,13 @@
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "75d3ffa2b2db1bfb4055637539878d4327ea4e4c636837477d4497e37d670d10",
+  "src/core/notes/queue.rs": "715f909ba9f337c949437d62b514ae356b68a893265044adaede1944b7718109",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 
-  "src/core/notes/tests.rs": "a183915fc6e6fde8f0680d220572a79ecb5b7ff9693eab7eac2e3e2496ea5e10",
+  "src/core/notes/tests.rs": "ead4f93adf0dfdfdd5d50f1a2ed73560ff140954fc2494dd61b8ac133e0c83f9",
+
+  "src/core/notes/tests/attempt.rs": "6866b11a46cea0576f6b6dfd5ca1ae9d87c29c1b578ce8cd2e8afa2b730ae5a9",
 
   "src/core/notes/tests/corruption.rs": "22bd6f4b4809efa5810b067bccd89e089ffb3adc5e8806c7d7b768b8aa6c5147",
 

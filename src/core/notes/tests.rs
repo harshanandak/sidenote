@@ -2,6 +2,7 @@ use super::{
     helper::{Failure, Run},
     *,
 };
+mod attempt;
 #[cfg(windows)]
 mod corruption;
 mod english_first;

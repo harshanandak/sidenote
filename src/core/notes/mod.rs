@@ -1,6 +1,7 @@
 //! Device-local meeting notes. Commands and consent are independent of editable runners.
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf, time::Duration};
+mod attempt;
 pub mod draft;
 pub(super) mod helper;
 #[cfg(feature = "idle-cpu-proof")]
