@@ -304,6 +304,11 @@ fn card_text(id: &str, recording: bool, raw: Option<&str>) -> String {
 }
 
 pub(crate) fn start(isolated: bool) {
+    #[cfg(test)]
+    assert!(
+        !crate::listener::overlay_startup_fixture(),
+        "listener startup attempted to launch the Sidenote overlay"
+    );
     let replay = isolated && std::env::args().any(|a| a == "--floating-icon-replay");
     if let Err(e) = std::thread::Builder::new()
         .name("meeting-icon".into())

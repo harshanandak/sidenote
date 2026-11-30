@@ -584,7 +584,7 @@ pub(crate) fn row_icon(key: &str) -> &'static rune::Icon {
         "feature-Hindi and Telugu engine" => &icons::CPU,
         "feature-Translation" => &icons::LANGUAGES,
         "feature-Other devices" => &icons::RADIO_TOWER,
-        "this-pc-name" | "meeting-icon-visibility" => &icons::MONITOR,
+        "this-pc-name" => &icons::MONITOR,
         "connect-Claude Code" => &icons::CONNECTED,
         "connect-Claude Desktop" => &icons::MONITOR,
         "connect-Codex" => &icons::APP_WINDOW,
@@ -1274,20 +1274,6 @@ fn app_index() -> Vec<Destination> {
         ),
     ]
 }
-const MEETING_ICON_CAPTURE: &str = "meeting-icon-capture";
-const MEETING_ICON_CAPTURE_LABEL: &str = "Show the meeting icon in screenshots and recordings";
-
-fn meeting_icon_capture_destination() -> Destination {
-    entry(
-        MEETING_ICON_CAPTURE,
-        MEETING_ICON_CAPTURE_LABEL,
-        "floating indicator capture",
-        Page::General,
-        0,
-        false,
-    )
-}
-
 fn index(s: &State) -> Vec<Destination> {
     index_for_channel(s, CHANNEL)
 }
@@ -1304,9 +1290,6 @@ fn index_for_channel(s: &State, channel: Channel) -> Vec<Destination> {
             false,
         )
     }));
-    if cfg!(windows) {
-        entries.push(meeting_icon_capture_destination());
-    }
     entries.push(entry(
         "relay-preview",
         "Relay sync (preview)",
@@ -2617,69 +2600,6 @@ fn knowledge_base(s: &State, k: &Kit, p: Palette) -> El {
     settings_card("Knowledge base", body, p).key("knowledge-base")
 }
 
-const MEETING_ICON_VISIBILITY_ERROR: &str = "Could not save whether to show the meeting icon.";
-
-fn meeting_icon_visibility(s: &State, k: &Kit, p: Palette) -> El {
-    let label = "Show the meeting icon";
-    let help = match s.feature_error.as_deref() {
-        Some(MEETING_ICON_VISIBILITY_ERROR) => MEETING_ICON_VISIBILITY_ERROR,
-        _ => "Show a small icon at the screen edge while a meeting records.",
-    };
-    setting_row(
-        s,
-        "meeting-icon-visibility",
-        label,
-        help,
-        Switch::new(sidenote::core::Config::meeting_icon_settings(&s.store.root).0)
-            .label(label)
-            .hide_label()
-            .on_toggle(|s: &mut State| {
-                match sidenote::core::Config::toggle_meeting_icon(&s.store.root) {
-                    Ok(config) => {
-                        s.config = config;
-                        s.feature_error = None;
-                    }
-                    Err(_) => s.feature_error = Some(MEETING_ICON_VISIBILITY_ERROR.into()),
-                }
-            })
-            .build(k)
-            .key("meeting-icon-visibility-toggle"),
-        true,
-        p,
-    )
-}
-
-fn meeting_icon_capture(s: &State, k: &Kit, p: Palette) -> El {
-    setting_row(
-        s,
-        MEETING_ICON_CAPTURE,
-        MEETING_ICON_CAPTURE_LABEL,
-        "The meeting icon and its card are hidden from screenshots by default to keep meetings private.",
-        Switch::new(sidenote::core::Config::meeting_icon_capture_allowed(
-            &s.store.root,
-        ))
-        .label(MEETING_ICON_CAPTURE_LABEL)
-        .hide_label()
-        .on_toggle(|s: &mut State| {
-            match sidenote::core::Config::toggle_meeting_icon_capture(&s.store.root) {
-                Ok(config) => {
-                    s.config = config;
-                    s.feature_error = None;
-                    s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
-                }
-                Err(_) => {
-                    s.feature_error =
-                        Some("Could not save the meeting icon setting. Try again.".into())
-                }
-            }
-        })
-        .build(k)
-        .key("meeting-icon-capture-toggle"),
-        true,
-        p,
-    )
-}
-
 const TASK_GROUPINGS: [TaskGrouping; 6] = [
     TaskGrouping::Due,
     TaskGrouping::Project,
@@ -2959,13 +2879,6 @@ fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: us
         (Page::General, _) => col()
             .w_full()
             .child(ai_notes::section(s, k, p, ai_notes::Part::Identity))
-            .child(card(
-                "Meeting icon",
-                col()
-                    .child(meeting_icon_visibility(s, k, p))
-                    .children(cfg!(windows).then(|| meeting_icon_capture(s, k, p))),
-                p,
-            ))
             .child(card(
                 "Sidebar features",
                 feature(s, k, AppFeature::Tasks, "Tasks", "Show Tasks in the sidebar.", p),
@@ -3316,9 +3229,7 @@ pub fn pane(
     if let Some(problem) = s.hex.settings_note {
         doc = doc.child(note(problem, p));
     }
-    if let Some(problem) = &s.feature_error
-        && (page != Page::General || problem != MEETING_ICON_VISIBILITY_ERROR)
-    {
+    if let Some(problem) = &s.feature_error {
         doc = doc.child(roles::SMALL.wrap(problem, p.warn).role("alert"));
     }
     // The section controls above always need their sections, so the body shows in every state.
@@ -4149,7 +4060,7 @@ pub(super) mod tests {
         ))
         .unwrap();
         let rows = map.as_array().unwrap();
-        assert_eq!(rows.len(), 50);
+        assert_eq!(rows.len(), 49);
         let fixture: Fixture =
             serde_json::from_str(include_str!("../../../tools/ui-fixtures/hex.json")).unwrap();
         let mut state = State::new();
@@ -4159,11 +4070,7 @@ pub(super) mod tests {
                 state.config.features.toggle(feature);
             }
         }
-        // The legacy map includes Dev destinations and the Windows capture setting.
-        let mut entries = index_for_channel(&state, Channel::Dev);
-        if !cfg!(windows) {
-            entries.push(meeting_icon_capture_destination());
-        }
+        let entries = index_for_channel(&state, Channel::Dev);
         for row in rows {
             let key = row["key"].as_str().unwrap();
             let alias = legacy_aliases()
@@ -4184,37 +4091,22 @@ pub(super) mod tests {
             );
         }
     }
-    #[cfg(windows)]
     #[test]
-    fn meeting_icon_capture_aliases_jump_to_general_settings() {
+    fn saved_overlay_preferences_have_no_settings_controls() {
+        crate::test_paths::isolate();
         let mut s = State::new();
-        for query in [
-            "screenshot",
-            "screenshots",
-            "screen recording",
-            "recording",
-            "screen share",
-            "sharing",
-            "nub",
-            "meeting icon",
-            "floating icon",
-            "hide icon",
-            "show icon",
-        ] {
-            navigate(&mut s, Page::Meetings, 0);
-            s.hex.filter = TextEdit::new(query);
-            let destination = results(&s)
-                .into_iter()
-                .find(|entry| entry.key == MEETING_ICON_CAPTURE)
-                .unwrap_or_else(|| panic!("Missing meeting icon result for {query}"));
-            jump(&mut s, destination);
-            assert_eq!(active(&s), (Page::General, 0), "{query}");
-            assert_eq!(
-                s.hex.shell.highlighted.as_ref().unwrap().0,
-                MEETING_ICON_CAPTURE
-            );
-            assert_eq!(s.pending_scroll.as_ref().unwrap().key, MEETING_ICON_CAPTURE);
-        }
+        s.config.meeting_icon_enabled = true;
+        s.config.meeting_icon_in_captures = true;
+        s.open_hex();
+        navigate(&mut s, Page::General, 0);
+        let rt = settings_runtime(s, (1280.0, 900.0));
+        assert!(rt.find("meeting-icon-visibility-toggle").is_none());
+        assert!(rt.find("meeting-icon-capture-toggle").is_none());
+        assert!(
+            index(&rt.state)
+                .iter()
+                .all(|entry| !entry.key.starts_with("meeting-icon-"))
+        );
     }
 
     #[test]

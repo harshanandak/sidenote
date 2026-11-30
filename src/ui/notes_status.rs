@@ -13,6 +13,10 @@ use sidenote::core::{
 };
 use std::{collections::BTreeMap, path::Path};
 
+#[path = "notes_projection.rs"]
+mod projection;
+use projection::{Evidence, Phase};
+
 pub use sidenote::core::notes::StatusDetail as Job;
 pub fn read(root: &Path, meetings: &[Meeting]) -> BTreeMap<String, Job> {
     core::notes::status_records(
@@ -137,10 +141,9 @@ pub fn visible_copy(
 
 pub fn label(state: &JobState) -> &'static str {
     match state {
-        JobState::NoHelper => "No summary yet",
-        JobState::NeedsClick => "Ready to write a summary",
+        JobState::NoHelper | JobState::NeedsClick => "Notes haven't started",
         JobState::Queued => "Summary queued",
-        JobState::Running => "Writing summary",
+        JobState::Running => "Writing notes",
         JobState::HelperUnavailableOnLinux => "Summaries not available on Linux yet",
         JobState::HelperMissing => "Summary tool not found",
         JobState::BackendError {
@@ -169,19 +172,25 @@ fn after_setup(state: JobState, configured: bool) -> JobState {
         state
     }
 }
+fn session(s: &State, id: &str) -> Option<core::meeting_parts::Meeting> {
+    core::meeting_parts::read(&s.store.root, id).ok().flatten()
+}
+
+fn before_notes(session: &core::meeting_parts::Meeting) -> bool {
+    session.phase != core::meeting_parts::Phase::Ended || session.parts.is_empty()
+}
+
 pub fn job(s: &State, m: &Meeting) -> Option<Job> {
-    if sidenote::core::meeting_parts::read(&sidenote::core::state_dir(), &m.id)
-        .ok()
-        .flatten()
-        .is_some_and(|session| {
-            session.phase != sidenote::core::meeting_parts::Phase::Ended || session.parts.is_empty()
-        })
-    {
+    if session(s, &m.id).as_ref().is_some_and(before_notes) {
         return None;
     }
     if m.device.is_some() || (!m.has_summary() && !m.draft_raw.is_empty()) {
         return None;
     }
+    local_job(s, m)
+}
+
+fn local_job(s: &State, m: &Meeting) -> Option<Job> {
     let configured = s
         .ai_notes
         .settings
@@ -212,6 +221,49 @@ pub fn job(s: &State, m: &Meeting) -> Option<Job> {
             job
         })
 }
+
+fn phase_for(
+    s: &State,
+    id: &str,
+    session: Option<&core::meeting_parts::Meeting>,
+    meeting: Option<&Meeting>,
+) -> Phase {
+    use core::recording_guard::Eligibility::{Short, Unknown};
+    let job = s.ai_notes.jobs.get(id).map(|j| &j.state);
+    let summary = meeting.is_some_and(Meeting::has_summary);
+    let receipt = |id: &str| core::recording_guard::receipt(&s.store.root, id);
+    Phase::from_evidence(Evidence {
+        job,
+        submitting: s.pending_notes_submissions.contains_key(id),
+        short: !summary
+            && matches!(job, None | Some(JobState::NoHelper | JobState::NeedsClick))
+            && match receipt(id) {
+                Short => true,
+                Unknown => session
+                    .is_some_and(|m| matches!(m.parts.as_slice(), [p] if receipt(&p.id) == Short)),
+                _ => false,
+            },
+        off: s
+            .ai_notes
+            .settings
+            .as_ref()
+            .or(s.config.notes.as_ref())
+            .is_some_and(|n| n.engine() == core::notes::Engine::Off),
+        draft: meeting.is_some_and(|m| super::meeting::draft_summary(m).is_some()),
+        requested: session.is_some_and(|m| m.requested_parts > 0),
+        summary,
+    })
+}
+
+fn meeting_phase(s: &State, m: &Meeting) -> Phase {
+    let session = session(s, &m.id);
+    if m.device.is_some() || session.as_ref().is_some_and(before_notes) {
+        Phase::Ready
+    } else {
+        phase_for(s, &m.id, session.as_ref(), Some(m))
+    }
+}
+
 pub fn list_label(job: &Job) -> Option<&'static str> {
     match job.state {
         JobState::Done { .. } => visible_copy(job, None, false).map(|(title, _)| title),
@@ -236,14 +288,64 @@ fn request_button(title: &str, id: &str, mode: Request, key: &str, s: &State, p:
         b.on_press(move |s: &mut State| s.request_notes(id.clone(), mode))
     }
 }
-pub fn banner(s: &State, m: &Meeting, p: Palette) -> Option<El> {
-    let job = job(s, m)?;
-    banner_for(s, &m.id, &job, p)
+fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<El> {
+    let title = phase.label()?;
+    if phase == Phase::Preparing {
+        return Some(progress(title, p));
+    }
+    let can_retry =
+        matches!(phase, Phase::Requested | Phase::Idle) && s.notes_request_problem().is_none();
+    let action = match phase {
+        Phase::Off => Some(
+            button("Meeting summary settings", "notes-state-settings", p)
+                .on_press(State::open_ai_notes),
+        ),
+        _ if can_retry => Some(request_button(
+            "Try again",
+            id,
+            Request::TryAgain,
+            "notes-state-retry",
+            s,
+            p,
+        )),
+        _ => None,
+    };
+    Some(
+        col()
+            .key("notes-state-banner")
+            .gap(8.0)
+            .child(roles::SMALL.wrap(title, p.soft).role("status"))
+            .children(action)
+            .children(
+                s.ai_notes
+                    .error
+                    .as_ref()
+                    .filter(|_| can_retry)
+                    .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
+            ),
+    )
+}
+
+pub(super) fn multipart_banner(
+    s: &State,
+    session: &core::meeting_parts::Meeting,
+    p: Palette,
+) -> Option<El> {
+    let id = &session.id;
+    let meeting = s.meetings.iter().find(|m| m.id == *id);
+    let phase = phase_for(s, id, Some(session), meeting);
+    if phase == Phase::Job {
+        return banner_with(s, id, s.ai_notes.jobs.get(id)?, p, true);
+    }
+    phase_banner(s, id, phase, p)
 }
 
 pub fn meeting_banner(s: &State, m: &Meeting, p: Palette) -> Option<El> {
-    let job = job(s, m)?;
-    banner_with(s, &m.id, &job, p, false)
+    match meeting_phase(s, m) {
+        Phase::Job | Phase::Idle => banner_with(s, &m.id, &local_job(s, m)?, p, false),
+        Phase::Draft => None,
+        phase => phase_banner(s, &m.id, phase, p),
+    }
 }
 
 pub fn meeting_engine_message(s: &State, m: &Meeting) -> Option<String> {
@@ -351,14 +453,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         BannerKind::Info
     };
     if matches!(job.state, JobState::Running | JobState::Queued) {
-        return Some(progress(
-            if job.state == JobState::Queued {
-                "Waiting to write notes"
-            } else {
-                "Writing notes"
-            },
-            p,
-        ));
+        return Some(progress(label(&job.state), p));
     }
     let mut c = widgets::banner(title, copy, kind, p).key("notes-state-banner");
     if show_engine && matches!(job.state, JobState::Done { fallback: true, .. }) {
@@ -393,18 +488,8 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
                 p,
             ))
         }
-        JobState::HelperMissing => {
-            buttons = buttons.child(
-                widgets::button(
-                    "Choose an AI tool",
-                    "notes-state-settings",
-                    ButtonRole::Secondary,
-                    p,
-                )
-                .on_press(|s: &mut State| s.open_ai_notes()),
-            )
-        }
-        JobState::BackendError { .. }
+        JobState::HelperMissing
+        | JobState::BackendError { .. }
         | JobState::HelperAuth { .. }
         | JobState::HelperLimit { .. } => {
             buttons = buttons
@@ -579,6 +664,55 @@ pub fn provenance(m: &Meeting, p: Palette) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_banner_only_offers_supported_retry() {
+        const ID: &str = "1800000000000-1";
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let session = core::meeting_parts::Meeting {
+                id: ID.into(),
+                phase: core::meeting_parts::Phase::Ended,
+                requested_parts: 1,
+                ..Default::default()
+            };
+            multipart_banner(s, &session, super::super::theme::palette(false)).unwrap()
+        }
+        let mut state = State::new();
+        state.ai_notes.settings = Some(core::notes::NotesSettings {
+            engine: "scripts".into(),
+            script: Some("synthetic.ps1".into()),
+            ..Default::default()
+        });
+        let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
+        rt.frame(0.0);
+        assert!(rt.find("notes-state-retry").is_none());
+        rt.update(|s, _| {
+            s.ai_notes.settings = Some(core::notes::NotesSettings {
+                helper: Some(Helper::Claude),
+                enabled_at_ms: Some(1),
+                ..Default::default()
+            });
+            s.ai_notes.error = Some("The notes request failed.".into());
+        });
+        rt.frame(0.0);
+        assert!(rt.find("notes-state-retry").is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("The notes request failed."))
+        );
+        rt.update(|s, _| {
+            s.ai_notes.jobs.insert(
+                ID.into(),
+                Job {
+                    state: JobState::HelperUnavailableOnLinux,
+                    ..Job::queued()
+                },
+            );
+        });
+        rt.frame(0.0);
+        assert!(rt.find("notes-state-retry").is_none());
+    }
 
     #[test]
     #[ignore = "requires queue-produced synthetic translation receipt"]
