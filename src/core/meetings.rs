@@ -1247,6 +1247,51 @@ mod diary_title_tests {
 pub(super) mod paused_delete_tests;
 
 #[cfg(test)]
+pub(crate) fn assert_delete_refusal_log_with_idle_fixture() {
+    use super::meeting_delete::{DeleteError, Eligibility};
+    let (root, meetings) = (state_dir(), meetings_dir());
+    let id = "100-1";
+    let folder = meetings.join(id);
+    let manifest = br#"{"status":"complete"}"#;
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("manifest.json"), manifest).unwrap();
+    let summary =
+        serde_json::json!({"title":"Synthetic", "todo":[{"task":"Agenda","owner":"Fixture"}]});
+    super::settle::Store::new(root.clone(), meetings)
+        .publish_summary(id, &summary, true)
+        .unwrap();
+    for entry in fs::read_dir(root.join("memory/settle-log")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.to_string_lossy().ends_with(".done.json") {
+            fs::remove_file(path).unwrap();
+        }
+    }
+    let meeting = Meeting::load(&folder).unwrap();
+    for lock in [false, true] {
+        let _held = lock.then(|| super::live::NOTES_WRITE_LOCK.lock().unwrap());
+        assert!(matches!(
+            recycle_meeting(&meeting, false),
+            Err(DeleteError::Refused(Eligibility::Processing))
+        ));
+    }
+    let log = fs::read_to_string(log_path()).unwrap();
+    let lines: Vec<_> = log
+        .lines()
+        .filter_map(|line| line.split_once("meeting_delete failed "))
+        .map(|(_, diagnostic)| diagnostic)
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "stage=eligibility kind=none os=none partial=false origin=core eligibility=processing cause=settle_pending target_scope=target",
+            "stage=eligibility kind=none os=none partial=false origin=core eligibility=processing cause=notes_lock_unavailable target_scope=global",
+        ]
+    );
+    assert_eq!(fs::read(folder.join("manifest.json")).unwrap(), manifest);
+    assert!(folder.join("english-summary.json").is_file());
+}
+
+#[cfg(test)]
 mod recycle_tests {
     use super::*;
     use crate::core::meeting_delete::{

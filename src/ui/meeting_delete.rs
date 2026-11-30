@@ -1242,7 +1242,7 @@ mod tests {
         assert!(notes_job.is_file());
     }
 
-    fn assert_refusal_log(id: &str, expected: &[(&str, &str, &str, &str)]) {
+    pub(super) fn assert_refusal_log(id: &str, expected: &[(&str, &str, &str, &str)]) {
         let log = fs::read_to_string(core::log_path()).unwrap();
         let lines: Vec<_> = log
             .lines()
