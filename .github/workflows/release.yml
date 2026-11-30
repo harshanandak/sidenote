@@ -104,9 +104,9 @@ jobs:
           RELEASE_CI_RUN_NUMBER: ${{ steps.select.outputs.run_number }}
           RELEASE_CI_SHA: ${{ steps.select.outputs.sha }}
         run: |
-          $tags = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft == false) | .tag_name'
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[] | {tag_name, draft, prerelease} | @json'
           if ($LASTEXITCODE -ne 0) { throw 'Could not list shipped releases.' }
-          $tags | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-tags')
+          $releases | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-releases.jsonl')
           ./tools/release_ci.ps1 -ValidateOnly -ManualLatestSource selected-ci-source
       - name: Validate frozen manual Latest publisher context
         env:
@@ -152,15 +152,15 @@ jobs:
         with:
           ref: ${{ env.RELEASE_SHA }}
           persist-credentials: false
-      - name: Snapshot shipped release tags
+      - name: Snapshot shipped release metadata
         if: github.event_name == 'workflow_run'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tags = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft == false) | .tag_name'
+          $releases = gh api "repos/$env:GITHUB_REPOSITORY/releases" --paginate --jq '.[] | {tag_name, draft, prerelease} | @json'
           if ($LASTEXITCODE -ne 0) { throw 'Could not list shipped releases.' }
-          $tags | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-tags')
+          $releases | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-releases.jsonl')
       - &identity
         name: Resolve release identity
         id: identity

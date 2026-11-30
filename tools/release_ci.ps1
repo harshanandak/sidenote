@@ -17,6 +17,18 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+function Get-ShippedReleaseTags {
+    param([string[]]$Snapshot)
+
+    $number = '(?:0|[1-9][0-9]*)'
+    $Snapshot | ForEach-Object { ConvertFrom-Json -InputObject $_ -AsHashtable } |
+        Where-Object {
+            $_.draft -is [bool] -and -not $_.draft -and
+                (($_.prerelease -is [bool] -and -not $_.prerelease) -or
+                    $_.tag_name -cmatch "\Av$number\.$number\.$number-dev\.$number\z")
+        } | ForEach-Object { $_.tag_name }
+}
+
 function Resolve-LatestBase {
     param([string[]]$ShippedTags)
 
@@ -232,6 +244,18 @@ function Invoke-SelfTest {
         }
     }
 
+    $shipped = Get-ShippedReleaseTags @(
+        '{"tag_name":"v0.10.0","draft":true,"prerelease":false}',
+        '{"tag_name":"v0.9.0","draft":false,"prerelease":true}',
+        '{"tag_name":"v0.8.0","draft":false,"prerelease":false}',
+        '{"tag_name":"v0.8.0-dev.2","draft":false,"prerelease":true}')
+    $mainFromListing = Resolve-ReleaseIdentity $stable workflow_run 'refs/heads/main' -RunNumber 7 -ShippedTags $shipped
+    $manualFromListing = Resolve-ManualLatestIdentity 123 2 7 $sha $sha $shipped
+    if ($mainFromListing.Version -cne '0.8.1-dev.0.main.7' -or $manualFromListing.Version -cne '0.8.1-dev.0.main.7') {
+        throw 'Both Latest paths must use the shipped Stable release instead of a newer draft or Stable-shaped prerelease.'
+    }
+    if ('v0.8.0-dev.2' -cnotin $shipped) { throw 'A published Dev prerelease must remain eligible for Latest.' }
+
     $temp = [IO.Directory]::CreateTempSubdirectory('sidenote-release-test-')
     try {
         $previousEvent, $previousTemp = $env:GITHUB_EVENT_NAME, $env:RUNNER_TEMP
@@ -334,7 +358,7 @@ if ($SelfTest) {
 if ($ManualLatestSource) {
     $sourceSha = git -C $ManualLatestSource rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the selected checkout.' }
-    $shippedTags = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-tags')
+    $shippedTags = Get-ShippedReleaseTags (Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-releases.jsonl'))
     $manual = Resolve-ManualLatestIdentity $env:RELEASE_CI_RUN_ID $env:RELEASE_CI_ATTEMPT $env:RELEASE_CI_RUN_NUMBER `
         $env:RELEASE_CI_SHA $sourceSha $shippedTags
     if ($env:GITHUB_OUTPUT) {
@@ -348,7 +372,7 @@ if ($ManualLatestSource) {
 $root = Split-Path -Parent $PSScriptRoot
 $manifest = Get-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Raw
 $shippedTags = if ($env:GITHUB_EVENT_NAME -ceq 'workflow_run') {
-    Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-tags')
+    Get-ShippedReleaseTags (Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-releases.jsonl'))
 }
 $build = Resolve-ReleaseIdentity $manifest $env:GITHUB_EVENT_NAME $env:GITHUB_REF $env:RELEASE_TAG $env:RELEASE_CHANNEL $env:GITHUB_RUN_NUMBER $shippedTags
 Write-Output "Validated $($build.Tag) for the $($build.Channel) channel."
