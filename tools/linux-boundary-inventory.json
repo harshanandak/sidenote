@@ -415,7 +415,7 @@
 
   "src/sync_owner/mcp.rs": "0f59d5b4431ac3b617b0621351e09005116e2d09492693abc47da3fbf614e724",
 
-  "src/ui/ai_notes.rs": "5fb717b95dfe6a3ba74e45ee2f3b75b7b3d4f4aae0f0ce9305659cf45875a710",
+  "src/ui/ai_notes.rs": "68a04a8349870dac6722aa228865a85a545f62721a9ec3d1279a3a83cccbab72",
 
   "src/ui/annotations.rs": "58fab5171f4334c8de20f8634ef416cea381b4bfd0f5152340008af0c953e7ae",
 
@@ -477,11 +477,11 @@
 
   "src/ui/memory/settled.rs": "43ebd8eddcd12106d0b09a7df66930eecef57199f4c58e3fb53a585d4d2daf25",
 
-  "src/ui/mod.rs": "0c055bdc10a49a3b9084904b11ab0b684482da213b7040f2d0b0fc2953664bb2",
+  "src/ui/mod.rs": "8486cf7ff5562274b4c38b54c14b76ae3366eaece2a32fbcdc1306fc126ad8cb",
 
   "src/ui/models.rs": "a06ea22500f03f1a84fa7282322a5a1aa8efba52d679f64e3aa155dab8f231b3",
 
-  "src/ui/notes_status.rs": "8ec8eafd29ce72054c45c842f8d967a68954d34866c8a561b2817a5da7709469",
+  "src/ui/notes_status.rs": "b709eb701d16bdcd285329215ab2da9803ce1b2409ca11c9da3aab8e5afe6ac7",
 
   "src/ui/project_merge.rs": "90932e67967138d3a7ab461d059a8c6fd0009ce728af4fb92cc381f170fafcd6",
 

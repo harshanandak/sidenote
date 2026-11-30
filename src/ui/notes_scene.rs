@@ -56,6 +56,7 @@ pub fn settings(s: &mut State, mode: &str) {
             s.ai_notes.jobs.insert(
                 "1800000000000-1".into(),
                 Job {
+                    generation: None,
                     state: state("backend-error"),
                     helper: Some(Helper::Claude),
                     updated_at: chrono::Utc::now().timestamp_millis() - 120_000,
@@ -243,6 +244,7 @@ pub fn meeting(s: &mut State, name: &str) {
     s.ai_notes.jobs.insert(
         m.id.clone(),
         Job {
+            generation: None,
             state: state(name),
             helper: Some(Helper::Claude),
             updated_at: chrono::Utc::now().timestamp_millis() - 120_000,
@@ -306,6 +308,7 @@ pub fn list(s: &mut State) {
             s.ai_notes.jobs.insert(
                 m.id.clone(),
                 Job {
+                    generation: None,
                     state: state(name),
                     helper: Some(Helper::Claude),
                     updated_at: chrono::Utc::now().timestamp_millis() - 120_000,

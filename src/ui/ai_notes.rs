@@ -1552,6 +1552,7 @@ mod tests {
         a.jobs.insert(
             id.clone(),
             super::super::notes_status::Job {
+                generation: None,
                 state: notes::JobState::HelperLimit { exit: Some(1) },
                 helper: Some(Helper::Claude),
                 updated_at: 0,
