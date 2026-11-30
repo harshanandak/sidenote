@@ -78,6 +78,13 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
     $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare' -or
+    $results -cnotcontains 'ok qualification.files.archive_diagnostic_pin_or_staging' -or
+    $results -cnotcontains 'ok qualification.files.archive_diagnostic_url' -or $results -cnotcontains 'ok qualification.files.archive_diagnostic_transport' -or
+    $results -cnotcontains 'ok qualification.files.archive_diagnostic_http_status' -or
+    $results -cnotcontains 'ok qualification.files.archive_diagnostic_http_unknown' -or
+    $results -cnotcontains 'ok qualification.files.archive_diagnostic_redirect_refused' -or
+    $results -cnotcontains 'ok qualification.files.archive_diagnostic_size' -or $results -cnotcontains 'ok qualification.files.archive_diagnostic_digest' -or
+    $results -cnotcontains 'ok qualification.files.archive_diagnostic_retention' -or
     $results -cnotcontains 'ok qualification.prepare.entry' -or $results -cnotcontains 'ok qualification.prepare.trusted_acquisition' -or
     $results -cnotcontains 'ok qualification.prepare.sanitized_evidence' -or $results -cnotcontains 'ok qualification.prepare.loader_boundary' -or
     $results -cnotcontains 'ok qualification.prepare.checkout_worker' -or $results -cnotcontains 'ok qualification.prepare.composed_acquisition' -or
