@@ -157,6 +157,12 @@ static class HexProofFake {
                 File.Copy(Path.Combine(root, swap ? "hex.exe" : "hex.com"), Path.Combine(folder, "hex.com"));
                 if (scenario == "exe_tampered" || scenario == "console_tampered")
                     File.AppendAllText(Path.Combine(folder, scenario == "exe_tampered" ? "hex.exe" : "hex.com"), "x");
+                if (scenario == "exe_digest" || scenario == "console_digest") {
+                    var tampered = Path.Combine(folder, scenario == "exe_digest" ? "hex.exe" : "hex.com");
+                    var imageBytes = File.ReadAllBytes(tampered);
+                    imageBytes[imageBytes.Length - 1] ^= 1;
+                    File.WriteAllBytes(tampered, imageBytes);
+                }
                 if (scenario != "pointer_missing") File.WriteAllText(pointer, scenario.StartsWith("pointer_") ?
                     (scenario == "pointer_crlf" ? version + "\r\n" : scenario == "pointer_no_lf" ? version : "other\n") : version + "\n");
                 if (scenario == "extra_file") File.WriteAllText(Path.Combine(folder, "extra.dll"), "");
@@ -182,8 +188,8 @@ static class HexProofFake {
                 using (Process.Start(new ProcessStartInfo(image, "heartbeat") { UseShellExecute = false, CreateNoWindow = true })) return 0;
             case "quit":
                 Console.Error.WriteLine("hex-proof-output-canary");
-                Console.WriteLine(scenario == "quit_reply" ? "{}" : "{\"status\":\"done\"}");
-                if (scenario != "quit_reply") File.WriteAllText("quit", "");
+                Console.WriteLine(scenario == "quit_reply" ? "{" : "{\"status\":\"done\"}");
+                File.WriteAllText("quit", "");
                 return 0;
             case "status":
                 if (File.Exists("stopped")) {

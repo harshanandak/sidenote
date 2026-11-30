@@ -12,7 +12,8 @@ $cases = [ordered]@{
 $prepareCases = [ordered]@{
     success = ''; invalid_provenance = 'input'; stale_source = 'input'; input_mismatch = 'input'; copy_missing = 'input'
     audio_mismatch = 'input'; evidence_missing = 'evidence'; evidence_changed = 'evidence'; install_exit = 'install'; install_stray = 'install'
-    binaries_swapped = 'verify-install'; pointer_crlf = 'verify-install'; status_pid = 'ready'; relaunch_pid = 'relaunch'
+    binaries_swapped = 'verify-install'; exe_digest = 'verify-install'; console_digest = 'verify-install'
+    pointer_crlf = 'verify-install'; status_pid = 'ready'; relaunch_pid = 'relaunch'
     quit_reply = 'quit'; not_stopped = 'stopped'
 }
 $ps = Join-Path $PSHOME 'pwsh.exe'
@@ -82,6 +83,8 @@ $trace = [Collections.Generic.List[string]]::new()
 $results = [Collections.Generic.List[object]]::new()
 $limits = @{ Overall = 30000; Install = 3000; Ready = 3000; Command = 10000; Quit = 3000; Probe = 6000 }
 $prepareSource = 'a' * 40
+$fixtureResidentPids = [Collections.Generic.List[int]]::new()
+$fixtureInstallDrain = @{}
 function Invoke-PreparationFixture {
     $stage = [IO.Directory]::CreateDirectory((Join-Path $root 'preparation-inputs')).FullName
     if ([IO.File]::Exists($paths.Installer)) { [IO.File]::Copy($paths.Installer, (Join-Path $stage 'HexSetup.exe')) }
@@ -107,6 +110,26 @@ function Invoke-PreparationFixture {
         $fixturePrepareCandidate
     }
     function Get-HexQualificationPins { $frozenFixturePins | ConvertFrom-Json -AsHashtable }
+    if ($Scenario -ceq 'relaunch_pid') {
+        $nativePidRead = ${function:Get-HexPairResidentPid}
+        function Get-HexPairResidentPid($Resident) {
+            $fixtureResidentPids.Add((& $nativePidRead $Resident))
+            $fixtureResidentPids[0]
+        }
+    }
+    if ($Scenario -ceq 'install_stray') {
+        $readInstallDeadline = ${function:Get-HexPairInstallDeadline}
+        $drainInstallerJob = ${function:Assert-HexPairEmpty}
+        function Get-HexPairInstallDeadline($Runner, [int]$Budget) {
+            $fixtureInstallDrain.Budget = $Budget
+            $fixtureInstallDrain.Expected = & $readInstallDeadline $Runner $Budget
+            $fixtureInstallDrain.Expected
+        }
+        function Assert-HexPairEmpty($Runner, [long]$Until) {
+            $fixtureInstallDrain.Actual = $Until
+            & $drainInstallerJob $Runner $Until
+        }
+    }
     Invoke-HexInstallerPreparation $workRoot $stage ($fixturePins | ConvertTo-Json -Depth 8) $prepareSource $limits $trace 'work'
 }
 $failure = ''
@@ -145,6 +168,25 @@ if ($step) {
         if ($Preparation) { 'ok qualification.prepare.cleanup' } else { 'ok pair.cleanup_order' }
     }
     if ($Preparation) {
+        if ($Scenario -ceq 'relaunch_pid') {
+            Assert ($fixtureResidentPids.Count -eq 2 -and $fixtureResidentPids[0] -gt 0 -and
+                $fixtureResidentPids[1] -gt 0 -and $fixtureResidentPids[0] -ne $fixtureResidentPids[1]) 'two distinct native PID reads'
+        }
+        if ($Scenario -ceq 'install_stray') {
+            Assert ($fixtureInstallDrain.Budget -eq $limits.Install -and $fixtureInstallDrain.Expected -gt 0 -and
+                $fixtureInstallDrain.Actual -eq $fixtureInstallDrain.Expected) 'installer drain must use the install deadline'
+        }
+        if ($Scenario -cin 'exe_digest', 'console_digest') {
+            Assert ($calls[0].args[0] -ceq '/VERYSILENT') 'only the installer should launch'
+            $installed = Join-Path $work "profile\roaming\hex\versions\$($manifest.version)"
+            foreach ($image in 'exe', 'console') {
+                $name = if ($image -ceq 'exe') { 'hex.exe' } else { 'hex.com' }
+                $path = Join-Path $installed $name
+                $matches = (Digest $path) -ceq $pin[$image].sha256
+                Assert ([IO.FileInfo]::new($path).Length -eq $pin[$image].bytes -and
+                    $matches -eq ($Scenario -cne "${image}_digest")) "independent installed digest for $name"
+            }
+        }
         if ($step -ceq 'input') { "ok qualification.prepare.frozen_inputs.$Scenario" }
         else { "ok qualification.prepare.$Scenario" }
         return

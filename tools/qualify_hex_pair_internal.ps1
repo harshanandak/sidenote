@@ -13,6 +13,14 @@ function Assert-HexPairFolder([string]$Folder) {
     if (($entries -join ',') -cne 'hex.com,hex.exe') { throw 'Unexpected version folder contents.' }
 }
 
+function Get-HexPairResidentPid($Resident) {
+    [HexProofRunner]::GetProcessId($Resident)
+}
+
+function Get-HexPairInstallDeadline($Runner, [int]$Budget) {
+    $Runner.Deadline($Budget)
+}
+
 function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits,
     [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [switch]$Preparation) {
     $step = 'admit'
@@ -31,7 +39,7 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             $probe = Copy-ProofInput $work $Paths.Probe 'public-probe.exe' 512MB $Hashes.Probe
         }
         $step = 'install'
-        $until = $runner.Deadline($Limits.Install)
+        $until = Get-HexPairInstallDeadline $runner $Limits.Install
         $launch = Get-ProofLaunch $work $installer
         $setup = Start-ProofProcess $runner @launch -Argv @(Get-ProofInstallerArgs $work) -Until $until
         if ((Wait-ProofProcess $runner $setup $until) -ne 0) { throw 'Installer failed.' }
@@ -52,7 +60,7 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             $step = $turn
             $launch = Get-ProofLaunch $work $exe
             $resident = Start-ProofProcess $runner @launch -Argv @('app', '--hidden')
-            $residentPid = [HexProofRunner]::GetProcessId($resident)
+            $residentPid = Get-HexPairResidentPid $resident
             if (!$residentPid -or $residentPid -eq $firstPid) { throw 'Unexpected resident PID.' }
             if (!$firstPid) { $firstPid = $residentPid; $step = 'ready' }
             $launch = Get-ProofLaunch $work $console
