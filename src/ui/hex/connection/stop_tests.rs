@@ -2452,12 +2452,13 @@ fn recorder_ready_new_meeting_logs_one_correlated_action_through_recheck() {
         .filter(|line| line.contains("hex new_meeting action "))
         .collect();
     assert_eq!(actions.len(), 4, "{actions:?}");
+    let accepted = "command_accepted protocol=6 app_version=unknown";
     for (line, stage) in actions
         .iter()
-        .zip(["entry", "recheck_done", "request_sent", "completed"])
+        .zip(["entry", "recheck_done", "request_sent", accepted])
     {
         assert!(
-            line.contains(&format!(
+            line.ends_with(&format!(
                 "seq=1 stage={stage} role=ui pid={}",
                 std::process::id()
             )),
