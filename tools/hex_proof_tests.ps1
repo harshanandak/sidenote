@@ -82,6 +82,13 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok model.reread_timeout' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
+    $results -cnotcontains 'ok seed.destination' -or $results -cnotcontains 'ok seed.reparse_refused' -or
+    $results -cnotcontains 'ok seed.changed_refused' -or $results -cnotcontains 'ok seed.settings_apply_bounded' -or
+    $results -cnotcontains 'ok seed.wrong_model_refused' -or $results -cnotcontains 'ok seed.bytes_not_network_proof' -or
+    $results -cnotcontains 'ok seed.relaunch_selection' -or $results -cnotcontains 'ok workspace.seed_destination_bounds' -or
+    $results -cnotcontains 'ok seed.case.seed_collision' -or $results -cnotcontains 'ok seed.case.seed_short' -or
+    $results -cnotcontains 'ok seed.case.seed_bad_image' -or $results -cnotcontains 'ok seed.case.seed_settings_bad' -or
+    $results -cnotcontains 'ok seed.case.seed_full_refused' -or
     $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare' -or
     $results -cnotcontains 'ok qualification.files.archive_diagnostic_pin_or_staging' -or
     $results -cnotcontains 'ok qualification.files.archive_diagnostic_url' -or $results -cnotcontains 'ok qualification.files.archive_diagnostic_transport' -or

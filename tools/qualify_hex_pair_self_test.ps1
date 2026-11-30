@@ -16,6 +16,12 @@ $prepareCases = [ordered]@{
     pointer_crlf = 'verify-install'; status_pid = 'ready.reply'; relaunch_pid = 'relaunch'
     quit_reply = 'quit'; not_stopped = 'stopped'
 }
+$seedCases = [ordered]@{
+    seed_success = ''; seed_full_refused = 'input'; seed_bad_image = 'verify-install'
+    seed_reparse = 'stage'; seed_collision = 'stage'; seed_changed = 'stage'; seed_short = 'stage'
+    seed_settings_bad = 'start'; seed_wrong_model = 'ready.reply'; seed_wrong_relaunch = 'relaunch'
+    seed_bytes_preparing = 'ready.expired (last=preparing)'
+}
 $ps = Join-Path $PSHOME 'pwsh.exe'
 $wrapper = Join-Path $PSScriptRoot 'qualify_hex_pair.ps1'
 function Assert($condition, $label) { if (!$condition) { throw "FAIL pair.$Scenario ($label)" } }
@@ -28,7 +34,7 @@ if (!$Scenario) {
             & $ps -NoProfile -File $PSCommandPath -Scenario $mode -FixtureRoot $FixtureRoot
             if ($LASTEXITCODE) { throw "FAIL pair.$mode (child exit=$LASTEXITCODE)" }
         }
-        foreach ($mode in $prepareCases.Keys) {
+        foreach ($mode in (@($prepareCases.Keys) + @($seedCases.Keys))) {
             & $ps -NoProfile -File $PSCommandPath -Scenario $mode -FixtureRoot $FixtureRoot -Preparation
             if ($LASTEXITCODE) { throw "FAIL qualification.prepare.$mode (child exit=$LASTEXITCODE)" }
         }
@@ -82,6 +88,40 @@ $limits = @{ Overall = 30000; Install = 3000; Ready = 3000; Command = 10000; Qui
 $prepareSource = 'a' * 40
 $fixtureResidentPids = [Collections.Generic.List[int]]::new()
 $fixtureInstallDrain = @{}
+$seeded = $seedCases.Contains($Scenario)
+$settingsCommand = @{ Calls = 0 }
+function Invoke-SeedFixture {
+    $sourceSeed = Join-Path $root 'source-model.gguf'
+    [IO.File]::WriteAllText($sourceSeed, 'pinned model')
+    $fixtureSeedPin = Get-HexQualificationModelPin
+    $fixtureSeedPin.bytes = [IO.FileInfo]::new($sourceSeed).Length
+    $fixtureSeedPin.sha256 = Digest $sourceSeed
+    function Get-HexQualificationModelPin { $fixtureSeedPin }
+    if ($Scenario -ceq 'seed_changed') { [IO.File]::WriteAllText($sourceSeed, 'changed seed') }
+    if ($Scenario -ceq 'seed_short') { [IO.File]::WriteAllText($sourceSeed, 'short') }
+    $seedLink = Join-Path $root 'linked-model.gguf'
+    $seedInput = $sourceSeed
+    if ($Scenario -ceq 'seed_reparse') {
+        $null = New-Item -ItemType SymbolicLink -Path $seedLink -Target $sourceSeed
+        $seedInput = $seedLink
+    }
+    $invokeSeedCommand = ${function:Invoke-ProofCommand}
+    function Invoke-ProofCommand($Runner, $Image, [string[]]$Argv, $Directory, $Environment, [int]$Limit, [string]$Step,
+        [long]$Until = $Runner.Overall) {
+        if ($Argv[0] -ceq 'settings') {
+            $settingsCommand.Calls++
+            $settingsCommand.Bounded = $Limit -eq $limits.Command -and $Until -eq $Runner.Overall
+            $settingsCommand.Stopped = $Runner.Active -eq 0
+        }
+        & $invokeSeedCommand @PSBoundParameters
+    }
+    try {
+        $seedOptions = @{ ModelSeedPath = $seedInput; Preparation = $Scenario -cne 'seed_full_refused' }
+        Invoke-HexPairQualification $workRoot $paths $null $candidate $target $limits $trace 'work' @seedOptions
+    } finally {
+        if ($Scenario -ceq 'seed_reparse') { [IO.File]::Delete($seedLink) }
+    }
+}
 function Invoke-PreparationFixture {
     $stage = [IO.Directory]::CreateDirectory((Join-Path $root 'preparation-inputs')).FullName
     if ([IO.File]::Exists($paths.Installer)) { [IO.File]::Copy($paths.Installer, (Join-Path $stage 'HexSetup.exe')) }
@@ -132,7 +172,8 @@ function Invoke-PreparationFixture {
 $failure = ''
 try {
     & {
-        if ($Preparation) { Invoke-PreparationFixture }
+        if ($seeded) { Invoke-SeedFixture }
+        elseif ($Preparation) { Invoke-PreparationFixture }
         else { Invoke-HexPairQualification $workRoot $paths $hashes $candidate $target $limits $trace 'work' }
     } | ForEach-Object { $results.Add($_) }
 }
@@ -143,7 +184,60 @@ $run = Join-Path $work 'run'
 $calls = @(if ([IO.File]::Exists((Join-Path $run 'calls.jsonl'))) {
     [IO.File]::ReadLines((Join-Path $run 'calls.jsonl')) | ForEach-Object { ConvertFrom-Json -AsHashtable $_ }
 })
-$step = if ($Preparation) { $prepareCases[$Scenario] } else { $cases[$Scenario] }
+$step = if ($seeded) { $seedCases[$Scenario] } elseif ($Preparation) { $prepareCases[$Scenario] } else { $cases[$Scenario] }
+if ($seeded) {
+    $models = Join-Path $work 'profile\roaming\hex\models'
+    $copiedSeed = Join-Path $models 'parakeet-unified-en-0.6b-Q8_0.gguf'
+    $settingsCalls = @($calls | Where-Object { $_.args[0] -ceq 'settings' })
+    if ($Scenario -cin 'seed_success', 'seed_settings_bad', 'seed_wrong_model', 'seed_wrong_relaunch', 'seed_bytes_preparing') {
+        Assert ($settingsCommand.Calls -eq 1 -and $settingsCommand.Bounded -and $settingsCommand.Stopped -and
+            $settingsCalls.Count -eq 2) 'one bounded stopped settings apply'
+        $console = Join-Path $work "profile\roaming\hex\versions\$($manifest.version)\hex.com"
+        $patchPath = Join-Path $work 'inputs\model-selection.json'
+        $expectedArgv = @('settings', 'apply', $patchPath, '--json') -join [char]0
+        Assert ($calls[0].args[0] -ceq '/VERYSILENT' -and $calls[1].image -ceq $console -and
+            ($calls[1].args -join [char]0) -ceq $expectedArgv) 'guarded console applied exact patch before first resident'
+    }
+    if ($step) {
+        Assert ($failure -ceq "Hex pair qualification failed: $step." -and !$results.Count) "expected=$step, failure length=$($failure.Length)"
+        switch -CaseSensitive ($Scenario) {
+            seed_full_refused { Assert (!$calls.Count) 'full mode refused the seed before launch' }
+            seed_bad_image { Assert ($calls.Count -eq 1 -and ![IO.Directory]::Exists($models)) 'image verification precedes seed staging' }
+            seed_collision { Assert ($calls.Count -eq 1 -and [IO.File]::ReadAllText($copiedSeed) -ceq 'existing model') 'collision preserved' }
+            seed_settings_bad { Assert ($calls.Count -eq 3) 'wrong settings protocol refused before launch' }
+            seed_wrong_model { Assert ($calls.Count -eq 6) 'wrong first selection refused before quit' }
+            seed_wrong_relaunch { Assert ($calls.Count -eq 13) 'wrong relaunch selection refused before second quit' }
+            seed_bytes_preparing {
+                Assert ($calls.Count -gt 6 -and !$($calls | Where-Object { $_.args[0] -ceq 'quit' })) 'full byte count stayed preparing'
+            }
+            default { Assert ($calls.Count -eq 1 -and !$settingsCalls.Count) 'invalid seed refused before selection and app launch' }
+        }
+        $witness = switch -CaseSensitive ($Scenario) {
+            seed_reparse { 'reparse_refused' }
+            seed_changed { 'changed_refused' }
+            seed_wrong_model { 'wrong_model_refused' }
+            seed_wrong_relaunch { 'relaunch_selection' }
+            seed_bytes_preparing { 'bytes_not_network_proof' }
+        }
+        if ($witness) { "ok seed.$witness" }
+    } else {
+        Assert (!$failure -and $results.Count -eq 1) "expected one seeded preparation result, failure length=$($failure.Length)"
+        $seedResult = $results[0]
+        $seedJson = $seedResult | ConvertTo-Json -Depth 8
+        Assert ($seedResult.seed_verified -ceq $true -and $seedResult.before.model_id -ceq 'parakeet_unified_en' -and
+            $seedResult.after.model_id -ceq 'parakeet_unified_en' -and
+            $seedJson -cnotmatch '"(?:downloaded_bytes|no_download|pid|probe)"|hex-proof-(path|output)-canary') 'seed proof reports only validated selection'
+        $residents = @($calls | Where-Object { $_.args[0] -ceq 'app' })
+        Assert ($calls.Count -eq 17 -and $residents.Count -eq 2 -and $residents[0].pid -ne $residents[1].pid -and
+            $seedResult.relaunch_new_pid -ceq $true) 'both seeded lifecycles ran with distinct native PIDs'
+        $onlySeed = [IO.Directory]::GetFileSystemEntries($models).Count -eq 1 -and [IO.File]::ReadAllText($copiedSeed) -ceq 'pinned model'
+        Assert ([IO.File]::ReadAllText((Join-Path $run 'seed-guards')) -ceq '..' -and $onlySeed) 'guarded seed at exact destination'
+        'ok seed.destination'
+        'ok seed.settings_apply_bounded'
+    }
+    "ok seed.case.$Scenario"
+    return
+}
 if ($step) {
     Assert ($failure -ceq "Hex pair qualification failed: $step." -and !$results.Count) "expected=$step, stderr length=$($failure.Length), output count=$($results.Count)"
     if ($step -cin 'input', 'admit', 'evidence', 'stage', 'verify-install') {

@@ -77,7 +77,8 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             $patchHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($patchBytes))
             $null = Open-ProofFile $work $patch $patchBytes.Length $patchHash -ExactSize
             $launch = Get-ProofLaunch $work $console
-            $reply = Invoke-ProofCommand $runner @launch -Argv @('settings', 'apply', $patch, '--json') -Limit $Limits.Command -Step $step -Until $runner.Overall
+            $settingsArgs = 'settings', 'apply', $patch, '--json'
+            $reply = Invoke-ProofCommand $runner @launch -Argv $settingsArgs -Limit $Limits.Command -Step $step -Until $runner.Overall
             Read-HexSettingsApplyReply $reply.Output $reply.Exit $Candidate.manifest.protocol
             if ($runner.Active) { throw 'Settings apply left a process running.' }
             $seedModelId = $modelPin.id

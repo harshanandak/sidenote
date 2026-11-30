@@ -104,6 +104,9 @@ try {
             Copy-ProofInput $work $image 'model.gguf' $size $imageDigest -Destination $outside -ExactSize
         }
         Assert (![IO.File]::Exists((Join-Path $outside 'model.gguf'))) 'outside destination was not written'
+        Reject 'Proof file size mismatch.' {
+            Copy-ProofInput $work $image 'short.gguf' ($size + 1) $imageDigest -Destination $work.Run -ExactSize
+        }
         $link = Join-Path $work.Run 'seed-junction'
         $null = New-Item -ItemType Junction -Path $link -Target $outside
         try {

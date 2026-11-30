@@ -207,6 +207,7 @@ static class HexProofFake {
                 bool swap = scenario == "binaries_swapped";
                 File.Copy(Path.Combine(root, swap ? "hex.com" : "hex.exe"), Path.Combine(folder, "hex.exe"));
                 File.Copy(Path.Combine(root, swap ? "hex.exe" : "hex.com"), Path.Combine(folder, "hex.com"));
+                if (scenario == "seed_bad_image") File.AppendAllText(Path.Combine(folder, "hex.exe"), "x");
                 if (scenario == "exe_tampered" || scenario == "console_tampered")
                     File.AppendAllText(Path.Combine(folder, scenario == "exe_tampered" ? "hex.exe" : "hex.com"), "x");
                 if (scenario == "exe_digest" || scenario == "console_digest") {

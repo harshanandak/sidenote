@@ -128,7 +128,10 @@ $seedPreparing = $seedStatus.Replace('"preparing":null', '"preparing":"parakeet_
 $maxStatus = Read-HexStatusReply ($seedPreparing.Replace('"downloaded_bytes":0', '"downloaded_bytes":18446744073709551615')) 0 $pin 123 $seedId
 $zeroStatus = Read-HexStatusReply $seedStatus 0 $pin 123 $seedId
 Assert-JsonFixture 'seed.byte_counts' ($maxStatus.state -ceq 'preparing' -and $maxStatus.downloaded_bytes -eq [uint64]::MaxValue -and
-    $zeroStatus.state -ceq 'ready' -and $zeroStatus.downloaded_bytes -eq 0) 'typed state is independent of byte counts'
+    $maxStatus.downloaded_bytes -is [uint64] -and $zeroStatus.state -ceq 'ready' -and
+    $zeroStatus.downloaded_bytes -is [uint64] -and $zeroStatus.downloaded_bytes -eq 0) 'typed state is independent of byte counts'
+$missingCount = Read-HexStatusReply ($seedPreparing.Replace(',"downloaded_bytes":0', '')) 0 $pin 123 $seedId
+Assert-JsonFixture 'seed.missing_byte_count' ($missingCount.state -ceq 'preparing' -and $null -eq $missingCount.downloaded_bytes) 'missing counter'
 foreach ($invalid in 'null', '"7"', '-1', '0.5', '18446744073709551616', '"hex-proof-output-canary"') {
     $unknown = Read-HexStatusReply ($seedPreparing.Replace('"downloaded_bytes":0', ('"downloaded_bytes":' + $invalid))) 0 $pin 123 $seedId
     Assert-JsonFixture 'seed.ignored_byte_count' ($unknown.state -ceq 'preparing' -and $null -eq $unknown.downloaded_bytes) 'invalid optional counter'
