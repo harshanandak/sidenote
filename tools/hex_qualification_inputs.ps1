@@ -45,26 +45,37 @@ function Assert-HexQualificationInstalledImages([string]$Directory) {
 }
 
 function Save-HexQualificationDownload([string]$StageRoot, $Artifact, [scriptblock]$Verify, [hashtable]$Diagnostic = @{},
-    [switch]$AllowPublicSpeechRedirect) {
+    [switch]$AllowPinnedCdnRedirect, [int]$TimeoutMs = 120000) {
     if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
         throw 'Qualification acquisition requires hosted Windows preparation.'
     }
-    if ($Artifact.filename -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9.-]*\z') { throw 'Invalid download filename.' }
+    if ($Artifact.filename -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z') { throw 'Invalid download filename.' }
     $runnerTemp = Get-HexStageRoot $env:RUNNER_TEMP
     $folder = Get-HexStageRoot $StageRoot
     $relative = [IO.Path]::GetRelativePath($runnerTemp, $folder)
     if ([IO.Path]::IsPathRooted($relative) -or $relative -match '\A\.\.(?:[/\\]|\z)' -or $relative -eq '.') {
         throw 'Qualification staging requires a dedicated runner temp subdirectory.'
     }
-    $client = New-HexDownloadClient -DisableCookies:$AllowPublicSpeechRedirect
+    $path = Join-Path $folder $Artifact.filename
+    $client = New-HexDownloadClient -DisableCookies:$AllowPinnedCdnRedirect
+    $downloaded = $false
     try {
-        $path = Join-Path $folder $Artifact.filename
-        $null = Read-HexPinnedDownload $Artifact $path {
-            param($request, $token)
-            $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $token).GetAwaiter().GetResult()
-        } $Verify -Keep -Diagnostic $Diagnostic -AllowPublicSpeechRedirect:$AllowPublicSpeechRedirect
-        $path
-    } finally { $client.Dispose() }
+        try {
+            $null = Read-HexPinnedDownload $Artifact $path {
+                param($request, $token)
+                $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $token).GetAwaiter().GetResult()
+            } $Verify -Keep -Diagnostic $Diagnostic -TimeoutMs $TimeoutMs -AllowPinnedCdnRedirect:$AllowPinnedCdnRedirect
+            $downloaded = $true
+        } finally { $client.Dispose() }
+    } catch {
+        # A verified file is owned here only after the downloader returns successfully.
+        if ($downloaded) {
+            $Diagnostic.predicate = 'retention'
+            [IO.File]::Delete($path)
+        }
+        throw
+    }
+    $path
 }
 
 function Save-HexQualificationInstaller([string]$StageRoot) {
@@ -78,6 +89,18 @@ function Save-HexQualificationInstaller([string]$StageRoot) {
     }
 }
 
+function Format-HexQualificationAcquisitionPredicate([hashtable]$Diagnostic) {
+    $predicate = $Diagnostic.predicate
+    if ([Array]::IndexOf(@('http_status', 'redirect_refused'), $predicate) -ge 0) {
+        $status = $Diagnostic.status
+        if ($status -isnot [int] -or $status -lt 100 -or $status -gt 599) { $status = 'unknown' }
+        return "$predicate ($status)"
+    }
+    $allowed = 'pin_or_staging', 'url', 'transport', 'size', 'digest', 'retention', 'redirect_host', 'redirect_count'
+    if ([Array]::IndexOf($allowed, $predicate) -ge 0) { return $predicate }
+    'pin_or_staging'
+}
+
 function Save-HexQualificationPublicArchive {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$StageRoot)
@@ -88,15 +111,21 @@ function Save-HexQualificationPublicArchive {
         Save-HexQualificationDownload $StageRoot @{
             target = 'public_speech'; kind = 'archive'; filename = 'fleurs-en-us-test.tar.gz'
             url = $speech.archive_url; bytes = $speech.archive_bytes; sha256 = $speech.archive_sha256
-        } -Diagnostic $diagnostic -AllowPublicSpeechRedirect
+        } -Diagnostic $diagnostic -AllowPinnedCdnRedirect
     } catch {
-        $predicate = $diagnostic.predicate
-        if ($predicate -cin 'http_status', 'redirect_refused') {
-            $status = if ($diagnostic.status -ge 100 -and $diagnostic.status -le 599) { $diagnostic.status } else { 'unknown' }
-            $predicate = "$predicate ($status)"
-        } elseif ($predicate -cnotin 'pin_or_staging', 'url', 'transport', 'size', 'digest', 'retention', 'redirect_host', 'redirect_count') {
-            $predicate = 'pin_or_staging'
-        }
-        throw "Hex archive acquisition failed: $predicate."
+        throw "Hex archive acquisition failed: $(Format-HexQualificationAcquisitionPredicate $diagnostic)."
+    }
+}
+
+function Save-HexQualificationModel {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$StageRoot)
+
+    $diagnostic = @{ predicate = 'pin_or_staging'; status = 0 }
+    try {
+        $model = Get-HexQualificationModelPin
+        $null = Save-HexQualificationDownload $StageRoot $model -Diagnostic $diagnostic -TimeoutMs 600000 -AllowPinnedCdnRedirect
+    } catch {
+        throw "Hex model acquisition failed: $(Format-HexQualificationAcquisitionPredicate $diagnostic)."
     }
 }

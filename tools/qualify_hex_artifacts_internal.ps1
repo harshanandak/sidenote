@@ -125,23 +125,28 @@ function Test-HexQualificationModelPin($Artifact) {
     $true
 }
 
-function New-HexDownloadClient([switch]$DisableCookies) {
+function New-HexDownloadHandler([switch]$DisableCookies) {
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     if ($DisableCookies) { $handler.UseCookies = $false }
-    [Net.Http.HttpClient]::new($handler)
+    $handler
 }
 
-function Assert-HexArchiveRedirectLocation([uri]$Location) {
+function New-HexDownloadClient([switch]$DisableCookies) {
+    [Net.Http.HttpClient]::new((New-HexDownloadHandler -DisableCookies:$DisableCookies))
+}
+
+function Assert-HexCdnRedirectLocation([uri]$Location) {
     # Uri.UserInfo is empty even when the authority contains a bare @.
     if (!$Location -or !$Location.IsAbsoluteUri -or $Location.Scheme -cne 'https' -or
-        !$Location.IsDefaultPort -or $Location.UserInfo -or $Location.OriginalString -match '^\s*https:[/\\]{2}[^/\\?#]*@') {
-        throw 'Public speech archive redirect target refused.'
+        !$Location.IsDefaultPort -or $Location.UserInfo -or $Location.Fragment -or
+        $Location.OriginalString -match '^\s*https:[/\\]{2}[^/\\?#]*@') {
+        throw 'Pinned download redirect target refused.'
     }
     $hostName = $Location.IdnHost
     if (![string]::Equals($hostName, 'cdn.hf.co', 'OrdinalIgnoreCase') -and
         !$hostName.EndsWith('.cdn.hf.co', [StringComparison]::OrdinalIgnoreCase)) {
-        throw 'Public speech archive redirect target refused.'
+        throw 'Pinned download redirect target refused.'
     }
 }
 
@@ -160,11 +165,13 @@ function Open-HexDownloadStage([string]$Path, [bool]$Write, [Threading.Cancellat
 function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [scriptblock]$Verify,
     [switch]$Keep, [ValidateRange(1, 600000)][int]$TimeoutMs = 120000,
     [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None, [hashtable]$Diagnostic = @{},
-    [switch]$AllowPublicSpeechRedirect) {
+    [switch]$AllowPinnedCdnRedirect) {
     $Diagnostic.predicate = 'pin_or_staging'
     $id = "$($Artifact.target).$($Artifact.kind)"
     $size = $Artifact.bytes
     $isPinnedModel = Test-HexQualificationModelPin $Artifact
+    $isPublicSpeech = [string]::Equals($Artifact.target, 'public_speech', [StringComparison]::Ordinal) -and
+        [string]::Equals($Artifact.kind, 'archive', [StringComparison]::Ordinal)
     if (($size -isnot [int] -and $size -isnot [long]) -or $size -lt 1 -or ($size -gt 512MB -and !$isPinnedModel)) {
         throw 'Require an integer download size from 1 byte through 512 MiB.'
     }
@@ -196,15 +203,15 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
         try {
             $Diagnostic.predicate = 'http_status'
             $Diagnostic.status = [int]$reply.StatusCode
-            if ($AllowPublicSpeechRedirect -and $Artifact.target -ceq 'public_speech' -and $Artifact.kind -ceq 'archive' -and
+            if ($AllowPinnedCdnRedirect -and ($isPublicSpeech -or $isPinnedModel) -and
                 $Diagnostic.status -in 301, 302, 307, 308) {
                 $Diagnostic.predicate = 'url'
                 if (![string]::Equals($reply.RequestMessage.RequestUri.AbsoluteUri, $url, 'Ordinal')) {
-                    throw 'Public speech archive redirect did not come from the pinned URL.'
+                    throw 'Download redirect did not come from the pinned URL.'
                 }
                 $Diagnostic.predicate = 'redirect_host'
                 $location = $reply.Headers.Location
-                Assert-HexArchiveRedirectLocation $location
+                Assert-HexCdnRedirectLocation $location
                 $expectedUrl = $location.AbsoluteUri
                 $redirectRequest = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $location)
                 $firstReply = $reply
@@ -217,7 +224,7 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
                 $Diagnostic.status = [int]$reply.StatusCode
                 if ($Diagnostic.status -ge 300 -and $Diagnostic.status -lt 400) {
                     $Diagnostic.predicate = 'redirect_count'
-                    throw 'Public speech archive exceeded its redirect limit.'
+                    throw 'Pinned download exceeded its redirect limit.'
                 }
             }
             if ($Diagnostic.status -ge 300 -and $Diagnostic.status -lt 400) { $Diagnostic.predicate = 'redirect_refused' }

@@ -91,9 +91,14 @@ try {
     $archiveName = 'fleurs-en-us-test.tar.gz'
     $archivePath = Join-Path $fixtureStage $archiveName
     $speechUrl = $pins.public_speech.archive_url
+    $fixtureModel = Get-HexQualificationModelPin
+    if ($fixtureModel.filename -cne 'parakeet-unified-en-0.6b-Q8_0.gguf') { throw 'Unexpected model filename for the adapter fixture.' }
+    $fixtureModel.bytes = $fixtureArtifact.bytes
+    $fixtureModel.sha256 = $fixtureArtifact.sha256
+    $modelPath = Join-Path $fixtureStage $fixtureModel.filename
     $requestUrls = @($installerUrl, $speechUrl, $speechUrl, $installerUrl)
     $adapterTrace = @{ Requests = 0; Signatures = 0; Token = $null; ResponseBytes = $sampleBytes; Diagnostic = '' }
-    $adapterClient = [pscustomobject]@{ Disposals = 0 }
+    $adapterClient = [pscustomobject]@{ Disposals = 0; DisposeFault = ''; RetainedBeforeDisposal = $false }
     $replyFactory = ${function:New-QualificationFixtureReply}
     $readFixturePins = ${function:Get-HexQualificationPins}
     $openFixtureStage = ${function:Open-HexDownloadStage}
@@ -123,7 +128,13 @@ try {
         $completion.Task
     }.GetNewClosure()
     $adapterClient | Add-Member -MemberType ScriptMethod -Name SendAsync -Value $adapterSend
-    $adapterClient | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposals++ }
+    $adapterClient | Add-Member -MemberType ScriptMethod -Name Dispose -Value {
+        $this.Disposals++
+        if ($this.DisposeFault) {
+            $this.RetainedBeforeDisposal = [IO.File]::Exists($this.DisposeFault)
+            throw 'hex-proof-path-canary'
+        }
+    }
     $overrides = @{
         'New-HexDownloadClient' = {
             param([switch]$DisableCookies)
@@ -142,9 +153,13 @@ try {
             if ($adapterTrace.Diagnostic -ceq 'pin_or_staging') { $pinSet.public_speech.archive_bytes = 0 }
             $pinSet
         }
+        'Get-HexQualificationModelPin' = { $fixtureModel }
         'Open-HexDownloadStage' = {
             param($stageFile, $writeStage, $stageToken)
-            if (!$writeStage -and $adapterTrace.Diagnostic -ceq 'retention') { throw 'hex-proof-path-canary' }
+            if (!$writeStage -and $adapterTrace.Diagnostic -ceq 'retention') {
+                $adapterTrace.RereadReached = [IO.File]::Exists($stageFile)
+                throw 'hex-proof-path-canary'
+            }
             & $openFixtureStage $stageFile $writeStage $stageToken
         }
         'Read-HexAuthenticode' = {
@@ -158,6 +173,10 @@ try {
         }
     }
     $originalFunctions = @{}
+    $handler = New-HexDownloadHandler -DisableCookies
+    try {
+        if ($handler.AllowAutoRedirect -or $handler.UseCookies) { throw 'CDN handler must disable automatic redirects and cookies.' }
+    } finally { $handler.Dispose() }
     try {
         foreach ($functionName in $overrides.Keys) {
             $functionPath = "Function:$functionName"
@@ -236,7 +255,7 @@ try {
         $adapterTrace.Diagnostic = ''
         $cdn = [uri]'https://Us.AWS.CDN.HF.Co/archive?fixture=hex-proof-path-canary'
         $rootCdn = [uri]'https://cdn.hf.co/archive?fixture=hex-proof-path-canary'
-        $redirectTrace = @{ Sent = [Collections.Generic.List[string]]::new() }
+        $redirectTrace = @{ Sent = [Collections.Generic.List[string]]::new(); PathCanary = 'C:\hex-proof-path-canary\model.gguf' }
         $sendRedirectFixture = {
             param($request, $option, $token)
             $redirectTrace.Sent.Add($request.RequestUri.AbsoluteUri)
@@ -247,8 +266,15 @@ try {
                 $request.RequestUri.AbsoluteUri -cne $replyUrl -or $redirectTrace.Sent.Count -gt 2) {
                 throw 'Unexpected redirect fixture request.'
             }
-            if ($first) { $redirectTrace.Token = $token }
-            elseif (!$token.Equals($redirectTrace.Token)) { throw 'Redirect request did not retain the deadline token.' }
+            if ($first) {
+                $redirectTrace.Token = $token
+                $redirectTrace.FirstRequest = $request
+            } elseif (!$token.Equals($redirectTrace.Token) -or [object]::ReferenceEquals($request, $redirectTrace.FirstRequest)) {
+                throw 'Redirect did not use a fresh request with the original deadline token.'
+            }
+            if (!$first -and $redirectTrace.Name -ceq 'transport_canary') {
+                throw "hex-proof-output-canary: $($request.RequestUri.AbsoluteUri) $($redirectTrace.PathCanary)"
+            }
             $bytes = if ($first -or $redirectTrace.Name -ceq 'final_size') { [byte[]]@(1) } elseif ($redirectTrace.Name -ceq 'final_digest') {
                 $changedBytes
             } else { $sampleBytes }
@@ -264,13 +290,16 @@ try {
                 $reply.RequestMessage.RequestUri = $rootCdn
             } elseif ($redirectTrace.Name -ceq 'final_status') {
                 $reply.StatusCode = [Net.HttpStatusCode]::ServiceUnavailable
+                $reply.ReasonPhrase = 'hex-proof-output-canary'
+            } elseif ($redirectTrace.Name -ceq 'final_partial') {
+                $reply.StatusCode = [Net.HttpStatusCode]::PartialContent
             }
             $completion = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
             $completion.SetResult($reply)
             $completion.Task
         }.GetNewClosure()
         $adapterClient | Add-Member -MemberType ScriptMethod -Name SendAsync -Value $sendRedirectFixture -Force
-        foreach ($case in @(
+        $redirectCases = @(
             @('one_hop_301', 301, $rootCdn, '', 2),
             @('one_hop_302', 302, $cdn, '', 2),
             @('one_hop_307', 307, $cdn, '', 2),
@@ -284,43 +313,164 @@ try {
             @('missing_location', 302, $null, 'redirect_host', 1),
             @('relative', 302, [uri]::new('/archive', [UriKind]::Relative), 'redirect_host', 1),
             @('port', 302, [uri]'https://cdn.hf.co:444/archive', 'redirect_host', 1),
+            @('fragment', 302, [uri]'https://cdn.hf.co/archive#fixture', 'redirect_host', 1),
             @('wrong_source', 302, $cdn, 'url', 1),
             @('wrong_final', 302, $cdn, 'url', 2),
             @('final_status', 302, $cdn, 'http_status (503)', 2),
             @('final_size', 302, $cdn, 'size', 2),
             @('final_digest', 302, $cdn, 'digest', 2)
-        )) {
-            $name, $status, $location, $reason, $requests = $case
-            $redirectTrace.Name = $name
-            $redirectTrace.Status = $status
-            $redirectTrace.Location = $location
-            $redirectTrace.Source = $speechUrl
-            $redirectTrace.Sent.Clear()
-            if ($reason) {
-                $message = '\A' + [regex]::Escape("Hex archive acquisition failed: $reason.") + '\z'
-                Assert-QualificationFilesRefused "archive_redirect_$name" $message { Save-HexQualificationPublicArchive $fixtureStage }
-            } else {
-                $saved = Save-HexQualificationPublicArchive $fixtureStage
-                if ($saved -cne $archivePath) { throw 'Archive redirect did not return its staged file.' }
-                Assert-HexQualificationFile $fixtureStage $archiveName $fixtureArtifact
-                [IO.File]::Delete($archivePath)
-                "ok qualification.files.archive_redirect_$name"
+        )
+        $redirectFamilies = @(
+            @{ Label = 'archive'; Source = $speechUrl; Path = $archivePath; Name = $archiveName
+                Save = { Save-HexQualificationPublicArchive $fixtureStage } },
+            @{ Label = 'model'; Source = $fixtureModel.url; Path = $modelPath; Name = $fixtureModel.filename
+                Save = { Save-HexQualificationModel $fixtureStage } }
+        )
+        $completedModelRedirects = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($family in $redirectFamilies) {
+            $familyCases = $redirectCases
+            if ($family.Label -ceq 'model') {
+                $familyCases += ,@('final_partial', 302, $cdn, 'http_status (206)', 2)
             }
-            if ($redirectTrace.Sent.Count -ne $requests -or !$adapterTrace.CookiesDisabled -or [IO.File]::Exists($archivePath)) {
-                throw "Archive redirect $name did not preserve its request or retention boundary."
+            foreach ($case in $familyCases) {
+                $name, $status, $location, $reason, $requests = $case
+                $redirectTrace.Name = $name
+                $redirectTrace.Status = $status
+                $redirectTrace.Location = $location
+                $redirectTrace.Source = $family.Source
+                $redirectTrace.Sent.Clear()
+                $fixtureName = "$($family.Label)_redirect_$name"
+                if ($reason) {
+                    $message = '\A' + [regex]::Escape("Hex $($family.Label) acquisition failed: $reason.") + '\z'
+                    Assert-QualificationFilesRefused $fixtureName $message $family.Save
+                } else {
+                    if ($family.Label -ceq 'model') {
+                        if (@(& $family.Save *>&1).Count) { throw 'Model acquisition emitted output on success.' }
+                    } else {
+                        $saved = & $family.Save
+                        if ($saved -cne $family.Path) { throw 'Unexpected redirect adapter output.' }
+                    }
+                    Assert-HexQualificationFile $fixtureStage $family.Name $fixtureArtifact
+                    [IO.File]::Delete($family.Path)
+                    "ok qualification.files.$fixtureName"
+                }
+                if ($redirectTrace.Sent.Count -ne $requests -or !$adapterTrace.CookiesDisabled -or [IO.File]::Exists($family.Path)) {
+                    throw "Redirect fixture $fixtureName did not preserve its request or retention boundary."
+                }
+                if ($family.Label -ceq 'model') { $null = $completedModelRedirects.Add($name) }
             }
         }
+        $requiredModelRedirects = 'one_hop_301', 'one_hop_302', 'one_hop_307', 'one_hop_308', 'second_redirect',
+            'http', 'suffix_attack', 'prefix_attack', 'userinfo', 'empty_userinfo', 'missing_location', 'relative', 'port', 'fragment'
+        foreach ($requiredCase in $requiredModelRedirects) {
+            if (!$completedModelRedirects.Contains($requiredCase)) { throw "Model redirect fixture did not complete $requiredCase." }
+        }
+        'ok model.one_hop'
+        'ok model.redirect_hosts_refused'
+        'ok model.second_hop_refused'
         $redirectTrace.Name = 'installer'
         $redirectTrace.Status = 302
         $redirectTrace.Location = $cdn
         $redirectTrace.Source = $installerUrl
         $redirectTrace.Sent.Clear()
-        Assert-QualificationFilesRefused installer_redirect_refused '\Awindows_x86_64\.installer requires HTTP 200 from its exact URL without redirects\.\z' {
+        $installerRefusal = '\Awindows_x86_64\.installer requires HTTP 200 from its exact URL without redirects\.\z'
+        Assert-QualificationFilesRefused installer_redirect_refused $installerRefusal {
             Save-HexQualificationInstaller $fixtureStage
         }
         if ($redirectTrace.Sent.Count -ne 1 -or $adapterTrace.CookiesDisabled -or [IO.File]::Exists($installerPath) -or
             $adapterTrace.Signatures -ne 2) { throw 'Installer redirect changed its original acquisition boundary.' }
         'ok qualification.files.archive_redirects'
+        $optedInstaller = Get-HexArtifacts $fixtureCandidate.manifest | Where-Object {
+            $_.target -ceq 'windows_x86_64' -and $_.kind -ceq 'installer'
+        }
+        $redirectTrace.Sent.Clear()
+        Assert-QualificationFilesRefused installer_redirect_opt_in_refused $installerRefusal {
+            Save-HexQualificationDownload $fixtureStage $optedInstaller -AllowPinnedCdnRedirect -Verify { $adapterTrace.Signatures++ }
+        }
+        if ($redirectTrace.Sent.Count -ne 1 -or [IO.File]::Exists($installerPath) -or $adapterTrace.Signatures -ne 2) {
+            throw 'Redirect opt-in changed the installer refusal.'
+        }
+        'ok model.installer_redirect_still_refused'
+
+        $redirectTrace.Source = $fixtureModel.url
+        $modelFilename = $fixtureModel.filename
+        try {
+            foreach ($invalidName in '_leading.gguf', '.leading.gguf', 'nested/model.gguf', 'nested\model.gguf') {
+                $fixtureModel.filename = $invalidName
+                $redirectTrace.Sent.Clear()
+                $null = Assert-QualificationFilesRefused model_invalid_filename '\AHex model acquisition failed: pin_or_staging\.\z' {
+                    Save-HexQualificationModel $fixtureStage
+                }
+                if ($redirectTrace.Sent.Count) { throw 'Invalid model filename reached the transport.' }
+            }
+        } finally { $fixtureModel.filename = $modelFilename }
+        'ok qualification.files.model_filename_guard'
+        $nearModel = $fixtureModel | ConvertTo-Json -Depth 4 | ConvertFrom-Json -AsHashtable
+        $nearModel.id = $fixtureModel.id.ToUpperInvariant()
+        foreach ($variant in @(
+            @{ Pin = $fixtureModel; OptIn = $false },
+            @{ Pin = $nearModel; OptIn = $true }
+        )) {
+            $redirectTrace.Sent.Clear()
+            Assert-QualificationFilesRefused model_redirect_admission '\Ahex_model\.gguf requires HTTP 200 from its exact URL without redirects\.\z' {
+                Save-HexQualificationDownload $fixtureStage $variant.Pin -AllowPinnedCdnRedirect:$variant.OptIn
+            }
+            if ($redirectTrace.Sent.Count -ne 1 -or [IO.File]::Exists($modelPath)) {
+                throw 'A model redirect outside the explicit pin and opt-in reached acquisition.'
+            }
+        }
+
+        $redirectTrace.Sent.Clear()
+        $runnerEnvironment = $env:RUNNER_ENVIRONMENT
+        try {
+            $env:RUNNER_ENVIRONMENT = 'self-hosted'
+            Assert-QualificationFilesRefused model_hosted_only '\AHex model acquisition failed: pin_or_staging\.\z' {
+                Save-HexQualificationModel $fixtureStage
+            }
+        } finally { $env:RUNNER_ENVIRONMENT = $runnerEnvironment }
+        Assert-QualificationFilesRefused model_requires_owned_stage '\AHex model acquisition failed: pin_or_staging\.\z' {
+            Save-HexQualificationModel $env:RUNNER_TEMP
+        }
+        if ($redirectTrace.Sent.Count -or [IO.File]::Exists($modelPath)) { throw 'Model staging refused after sending the request.' }
+
+        $redirectTrace.Name = 'transport_canary'
+        Assert-QualificationFilesRefused model_transport_canaries '\AHex model acquisition failed: transport\.\z' {
+            Save-HexQualificationModel $fixtureStage *>&1
+        }
+        if ($redirectTrace.Sent.Count -ne 2 -or [IO.File]::Exists($modelPath)) { throw 'Model transport fault missed the second request.' }
+        'ok model.public_error_canaries'
+
+        $redirectTrace.Name = 'retention'
+        foreach ($fault in 'reread', 'dispose') {
+            $redirectTrace.Sent.Clear()
+            $adapterTrace.RereadReached = $false
+            $adapterClient.RetainedBeforeDisposal = $false
+            if ($fault -ceq 'reread') { $adapterTrace.Diagnostic = 'retention' }
+            else { $adapterClient.DisposeFault = $modelPath }
+            try {
+                Assert-QualificationFilesRefused "model_retention_$fault" '\AHex model acquisition failed: retention\.\z' {
+                    Save-HexQualificationModel $fixtureStage *>&1
+                }
+            } finally {
+                $adapterTrace.Diagnostic = ''
+                $adapterClient.DisposeFault = ''
+            }
+            $reached = if ($fault -ceq 'reread') { $adapterTrace.RereadReached } else { $adapterClient.RetainedBeforeDisposal }
+            if (!$reached -or $redirectTrace.Sent.Count -ne 2 -or [IO.File]::Exists($modelPath)) {
+                throw "Model retention fixture $fault did not exercise deletion after staging."
+            }
+        }
+        'ok model.failed_retention_deleted'
+
+        $redirectTrace.Sent.Clear()
+        [IO.File]::WriteAllText($modelPath, 'already staged')
+        Assert-QualificationFilesRefused model_stage_collision '\AHex model acquisition failed: pin_or_staging\.\z' {
+            Save-HexQualificationModel $fixtureStage
+        }
+        if ($redirectTrace.Sent.Count -ne 2 -or [IO.File]::ReadAllText($modelPath) -cne 'already staged') {
+            throw 'Model acquisition did not preserve the pre-existing staged file.'
+        }
+        [IO.File]::Delete($modelPath)
     } finally {
         foreach ($functionPath in $originalFunctions.Keys) {
             Set-Item -LiteralPath $functionPath -Value $originalFunctions[$functionPath]
