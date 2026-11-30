@@ -13,7 +13,10 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     let _instance = if headless || offscreen_bench {
         None
     } else {
-        match platform::single_instance() {
+        match after_instance_lock(platform::single_instance(), || {
+            #[cfg(windows)]
+            crate::hex_reconcile::startup();
+        }) {
             Ok(Some(instance)) => Some(instance),
             Ok(None) => return,
             Err(_) => {
@@ -60,6 +63,13 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     std::process::exit(0);
 }
 
+fn after_instance_lock<T>(
+    acquisition: std::io::Result<Option<T>>,
+    start: impl FnOnce(),
+) -> std::io::Result<Option<T>> {
+    Ok(acquisition?.inspect(|_| start()))
+}
+
 fn headless_args(args: impl IntoIterator<Item = String>) -> bool {
     args.into_iter().any(|arg| {
         matches!(
@@ -78,7 +88,20 @@ fn headless_args(args: impl IntoIterator<Item = String>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::headless_args;
+    use super::{after_instance_lock, headless_args};
+
+    #[test]
+    fn reconciliation_requires_a_desktop_instance() {
+        let refused = after_instance_lock(Ok(None::<()>), || {
+            panic!("a refused desktop instance started reconciliation");
+        });
+        assert_eq!(refused.unwrap(), None);
+
+        let mut started = false;
+        let acquired = after_instance_lock(Ok(Some(())), || started = true);
+        assert_eq!(acquired.unwrap(), Some(()));
+        assert!(started);
+    }
 
     #[test]
     fn render_commands_bypass_interactive_locks() {
