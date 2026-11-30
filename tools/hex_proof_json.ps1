@@ -106,7 +106,9 @@ function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$Re
     if ($SeedModelId) {
         Assert-HexManifest (Get-HexJsonValue $model 'id' 'String') $SeedModelId 'model.id'
         Assert-HexManifest (Get-HexJsonValue $model 'language' 'String') 'en' 'model.language'
-        Assert-HexManifest (Get-HexJsonValue $model 'installed' ('True', 'False')) $true 'model.installed'
+        if (!(Get-HexJsonValue $model 'installed' ('True', 'False')).GetBoolean()) {
+            throw 'Candidate manifest mismatch: model.installed'
+        }
         $null = Get-HexJsonValue $model 'error' 'Null'
         if ($preparing.ValueKind -eq 'String') { Assert-HexManifest $preparing $SeedModelId 'model.preparing' }
         $byteField = [System.Text.Json.JsonElement]::new()
