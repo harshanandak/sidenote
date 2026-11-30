@@ -6,16 +6,34 @@ if ($workflow -notmatch '(?ms)^  gate:.*?^    needs: \[[^\n]*\btools-windows\b' 
 'ok runner.ci_gate'
 function Invoke-ProofSelfTest([string]$path) {
     if (![IO.File]::Exists($path)) { throw 'Missing Hex proof self-test.' }
-    $PSNativeCommandUseErrorActionPreference = $false
-    & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -File $path 2>&1 | ForEach-Object {
-        if ([string]$_ -cmatch 'hex-proof-(output|path)-canary') { throw 'FAIL runner.fixed_step_messages (a canary escaped)' }
-        $_
+    # Read text directly so a CLIXML marker on stderr cannot hide later diagnostics.
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.Environment['NO_COLOR'] = '1'
+    foreach ($argument in '-NoProfile', '-OutputFormat', 'Text', '-File', $path) {
+        $start.ArgumentList.Add($argument)
     }
-    if ($LASTEXITCODE -ne 0) { throw 'Hex proof self-test failed.' }
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $child.StandardOutput.ReadToEndAsync()
+        $stderr = $child.StandardError.ReadToEndAsync()
+        $child.WaitForExit()
+        foreach ($stream in $stdout, $stderr) {
+            foreach ($line in $stream.GetAwaiter().GetResult() -split '\r?\n') {
+                if ($line -cmatch 'hex-proof-(output|path)-canary') { throw 'FAIL runner.fixed_step_messages (a canary escaped)' }
+                if ($line.Length) { $line }
+            }
+        }
+        if ($child.ExitCode -ne 0) { throw 'Hex proof self-test failed.' }
+    } finally {
+        $child.Dispose()
+    }
 }
 
 $registration = [IO.Directory]::CreateDirectory((Join-Path $env:RUNNER_TEMP ([guid]::NewGuid()))).FullName
-$failing = Join-Path $registration 'failing.ps1'
+$failing = Join-Path $registration 'failing child.ps1'
 try {
     [IO.File]::WriteAllText($failing, 'exit 7')
     foreach ($case in @(
@@ -28,6 +46,20 @@ try {
         }
         throw "FAIL runner.test_registration (expected $($case.Expected))"
     }
+
+    [IO.File]::WriteAllText($failing, @'
+[Console]::Error.WriteLine('#< CLIXML')
+throw ('Proof driver fixture message ' + '591.')
+'@)
+    $lines = [Collections.Generic.List[string]]::new()
+    $failure = ''
+    try { Invoke-ProofSelfTest $failing | ForEach-Object { $lines.Add($_) } }
+    catch { $failure = $_.Exception.Message }
+    $matchesPlainText = ($lines -join "`n") -cmatch '(?m)^[^\n\x1b]*Proof driver fixture message 591\.[^\n\x1b]*$'
+    if ($failure -cne 'Hex proof self-test failed.' -or !$matchesPlainText) {
+        throw "FAIL runner.child_error_text (driver rejected child=$($failure -ceq 'Hex proof self-test failed.'), plain message seen=$matchesPlainText)"
+    }
+    'ok runner.child_error_text'
 } finally {
     [IO.File]::Delete($failing)
     [IO.Directory]::Delete($registration)
