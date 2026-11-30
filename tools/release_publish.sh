@@ -253,7 +253,7 @@ latest_file_proof() {
     for file; do
         checksum=$(sha256sum -- "$file") || exit 1
         printf '%s\tsha256:%s\n' "${file##*/}" "${checksum%% *}"
-    done | jq -Rn '[inputs | split("\t") | {name:.[0],digest:.[1]}] | sort_by(.name)'
+    done | jq -Rnc '[inputs | split("\t") | {name:.[0],digest:.[1]}] | sort_by(.name)'
 }
 
 verify_public_latest() {
@@ -334,12 +334,13 @@ capture_latest_baseline() {
         if [[ $name == "$delta" && -z $digest ]]; then continue; fi
         [[ -n $digest ]] || exit 1
         printf '%s\t%s\n' "$name" "$digest"
-    done | jq -Rn '[inputs | split("\t") | {name:.[0],digest:.[1]}] | sort_by(.name)') || return 1
+    done | jq -Rnc '[inputs | split("\t") | {name:.[0],digest:.[1]}] | sort_by(.name)') || return 1
     meta=$(latest_release_meta authenticated_latest_read "$proof" "$published_version" "$snapshot_notes") &&
         public_meta=$(verify_public_latest "$published_version" "${ref##* }" "$readback_dir/previous" "$proof" "$snapshot_notes" '' "$ref") &&
         end_meta=$(latest_release_meta authenticated_latest_read "$proof" "$published_version" "$snapshot_notes") &&
         end_ref=$(latest_ref authenticated_latest_read) &&
         [[ $meta == "$public_meta" && $meta == "$end_meta" && $ref == "$end_ref" ]] || return 1
+    # The timeout worker returns three lines, with one compact JSON value on each of the last two.
     printf '%s\n' "$ref" "$proof" "$meta"
 }
 
