@@ -243,7 +243,10 @@ mod tests {
         }
         let relay_settings: serde_json::Value = store_io::read(&relay).unwrap();
         assert_eq!(relay_settings, sharing);
-        assert_eq!(std::fs::read_dir(relay.parent().unwrap()).unwrap().count(), 1);
+        assert_eq!(
+            std::fs::read_dir(relay.parent().unwrap()).unwrap().count(),
+            1
+        );
 
         std::fs::remove_file(relay).unwrap();
         UiPrefs::save_theme_mode(root.path(), ThemeMode::Dark).unwrap();

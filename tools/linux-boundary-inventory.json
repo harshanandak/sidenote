@@ -331,7 +331,7 @@
 
   "src/core/tasks_v2.rs": "7aabfa827f1c65c59bcb7747221439e7ceba3fca27575ff29f3160781867e59a",
 
-  "src/core/ui_prefs.rs": "e1c1a9e96030bcbe20b3948c30a00d2d506b7dd05749400ec649203343262647",
+  "src/core/ui_prefs.rs": "abd2d71dab14fcf5df97779394ac43ef188890d6be876407548a310f7402ff31",
 
   "src/desktop/startup.rs": "1e5e0d9893e59322bc4aa931dde5c6bcbf958b154626e82b75c7dd92d3c76f5a",
 
@@ -449,7 +449,7 @@
 
   "src/ui/hex/connection/stop_tests/start.rs": "3ab5630e677ca4536f011c023666ba397a0b675610264124d0e19bc7232a3b16",
 
-  "src/ui/hex/settings.rs": "27cfe9dabc391a675afc773aeebf4d099fa65830f221120cdf92c3ed8a50466c",
+  "src/ui/hex/settings.rs": "ffaca346046c001b5f6880f605f4885f8ba399feb4faf796a0ee75109c322eb2",
 
   "src/ui/hex/setup.rs": "e7e35dcab6153b90efb30843e98d0298926cc4c25b0763abaf7f40433a879cc7",
 

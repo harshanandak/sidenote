@@ -4568,12 +4568,7 @@ pub(super) mod tests {
                 rt = settings_runtime(appearance_state(root.path()), size);
                 rt.set_system_dark(!os_dark);
                 rt.frame(0.2);
-                assert_appearance(
-                    &rt,
-                    if index == 2 { !os_dark } else { dark },
-                    index,
-                    docked,
-                );
+                assert_appearance(&rt, if index == 2 { !os_dark } else { dark }, index, docked);
                 rt.set_system_dark(os_dark);
                 rt.frame(0.2);
                 assert_appearance(&rt, dark, index, docked);
