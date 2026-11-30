@@ -217,10 +217,50 @@ impl Session {
 
     #[cfg(windows)]
     pub(crate) fn invalidate_ready(&self) -> io::Result<()> {
-        if self.journal.borrow().phase == Phase::Ready {
-            self.set_phase(Phase::Pending(Pending::AwaitExit))?;
+        let manifest = fingerprint();
+        let journal = self.journal.borrow();
+        if journal.phase != Phase::Ready && journal.manifest_fingerprint == manifest {
+            return Ok(());
         }
-        Ok(())
+        drop(journal);
+        self.save(|journal| {
+            journal.manifest_fingerprint = manifest;
+            if journal.phase == Phase::Ready {
+                journal.phase = Phase::Pending(Pending::AwaitExit);
+            }
+        })
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn applied(&self) -> bool {
+        self.journal.borrow().ownership.is_some()
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn witnessed(&self) -> bool {
+        self.journal.borrow().exit_after_apply.is_some()
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn witness_exit(&self) -> Result<Phase> {
+        let phase = Phase::Pending(Pending::AwaitLaunch);
+        self.save(|journal| {
+            journal.exit_after_apply = Some(journal.generation);
+            journal.phase = phase;
+        })
+        .map_err(|_| INVALID)?;
+        Ok(phase)
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn recover(&self, registry: &mut impl Backend) -> Result<bool> {
+        let result = apply_locked(self, registry, false);
+        if let Err(phase) = result
+            && self.journal.borrow().phase != Phase::Failed(Failed::RejectedInstall)
+        {
+            self.set_phase(phase).map_err(|_| INVALID)?;
+        }
+        result
     }
 
     fn save(&self, change: impl FnOnce(&mut Journal)) -> io::Result<()> {
@@ -371,14 +411,31 @@ pub(super) fn load_in(root: &Path) -> Result<Journal> {
 #[cfg(test)]
 pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journal> {
     let session = Session::open(root)?;
+    apply_locked(&session, registry, true)?;
+    Ok(session.journal.into_inner())
+}
+
+#[cfg(test)]
+pub(crate) fn apply_locked(
+    session: &Session,
+    registry: &mut impl Backend,
+    enroll: bool,
+) -> Result<bool> {
     let saved = session.journal.borrow().clone();
     if let Some(op) = &saved.operation {
         if op.direction == Direction::Reverse {
             if op.outcome == Outcome::Intent {
-                return Err(REVERSE_FINALIZE);
+                if enroll {
+                    return Err(REVERSE_FINALIZE);
+                }
+                match registry.read().map_err(|_| REVERSE_FINALIZE)? {
+                    value if value == op.replacement => {}
+                    value if value == op.expected => return Err(REVERSE_FINALIZE),
+                    _ => return Err(CONFLICT),
+                }
             }
             session.finish_reverse()?;
-            return Ok(session.journal.into_inner());
+            return Ok(true);
         }
         if op.outcome == Outcome::Intent {
             return Err(UNCERTAIN);
@@ -389,10 +446,10 @@ pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journ
         if saved.ownership.as_ref().is_some_and(Ownership::is_pending) {
             session.finish_apply().map_err(|_| APPLY_FINALIZE)?;
         }
-    } else {
+    } else if enroll {
         let mut backend = Journaled {
             backend: registry,
-            session: &session,
+            session,
         };
         let result = hex_policy::apply(&mut backend, &mut None, |record| match record {
             Some(record) if record.is_pending() => session.begin(Direction::Apply, record),
@@ -412,7 +469,7 @@ pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journ
             });
         }
     }
-    Ok(session.journal.into_inner())
+    Ok(false)
 }
 
 #[cfg(test)]
