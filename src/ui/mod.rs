@@ -2514,7 +2514,7 @@ fn page_header(
         .items_center()
         .children((!docked).then(|| nav::toggle(s, tools_p)))
         .children((!docked).then(|| nav::search(tools_p)))
-        .children(show_compact.then(nav::compact_mark));
+        .children(show_compact.then(|| nav::compact_mark(tools_p)));
     let h = TITLEBAR_H.max(caption_h);
     let mut header = row()
         .key("page-header")
