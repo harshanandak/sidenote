@@ -181,8 +181,8 @@ static class HexProofFake {
         const string version = "0.0.0-dev-1782";
         var folder = Path.Combine(install, "versions", version);
         var pointer = Path.Combine(install, "current-version");
-        bool seeded = scenario.StartsWith("seed_", StringComparison.Ordinal);
         var seedFile = Path.Combine(install, "models", "parakeet-unified-en-0.6b-Q8_0.gguf");
+        bool seeded = scenario.StartsWith("seed_", StringComparison.Ordinal) || File.Exists(seedFile);
         bool console = Path.GetExtension(image) == ".com";
         if (console && args[0] == "status" && !File.Exists("stopped"))
             while (!File.Exists("resident")) Thread.Sleep(10);
@@ -281,15 +281,16 @@ static class HexProofFake {
                 if (seeded) {
                     bool wrong = scenario == "seed_wrong_model" || (scenario == "seed_wrong_relaunch" && File.Exists("seed-relaunch"));
                     model = wrong ? "parakeet_v3" : "parakeet_unified_en";
-                    bool pending = scenario == "seed_bytes_preparing" || scenario == "seed_bytes_exact";
+                    bool pending = scenario == "seed_bytes_preparing" || scenario == "seed_bytes_exact" || scenario == "ready_timeout";
                     if (pending) preparing = "\"parakeet_unified_en\"";
                     var seedBytes = scenario == "seed_bytes_preparing" ? "18446744073709551615" :
                         new FileInfo(seedFile).Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     selection = ",\"language\":\"en\",\"installed\":true,\"error\":null,\"downloaded_bytes\":" + seedBytes;
                 }
+                bool listener = !seeded || scenario != "composed_success" || !File.Exists("composed-relaunch");
                 Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +
                     "\",\"pid\":" + (scenario == "status_pid" ? "-1" : File.ReadAllText("first-pid")) +
-                    ",\"meeting\":{\"state\":\"idle\"},\"capture\":{\"state\":\"idle\"},\"listener\":{\"running\":true}," +
+                    ",\"meeting\":{\"state\":\"idle\"},\"capture\":{\"state\":\"idle\"},\"listener\":{\"running\":" + (listener ? "true" : "false") + "}," +
                     "\"model\":{\"id\":\"" + model + "\",\"preparing\":" + preparing + selection + "}}");
                 return 0;
             default:

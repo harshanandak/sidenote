@@ -3,7 +3,7 @@ param([string]$PythonExe)
 
 $ErrorActionPreference = 'Stop'
 $step = 'input'
-$owned = $failure = $null
+$owned = $failure = $modelFailure = $null
 $evidenceJson = $null
 try {
     $sha = $env:GITHUB_SHA
@@ -67,6 +67,10 @@ try {
     $artifactJson = Invoke-HexPreparationTool $pwsh $arguments $owned 750000
     [IO.File]::WriteAllText((Join-Path $inputsDir 'evidence.json'), $artifactJson)
 
+    $step = 'model'
+    $null = Save-HexQualificationModel $inputsDir
+    $modelSeedPath = [IO.Path]::Combine($inputsDir, $contract.hex_model.filename)
+
     $step = 'installer'
     $null = Save-HexQualificationInstaller $inputsDir
     $contract.mode = 'prepare'
@@ -74,15 +78,20 @@ try {
     $contractJson = $contract | ConvertTo-Json -Depth 8
 
     $step = 'observe'
-    $result = Invoke-HexInstallerPreparation $proofRoot $inputsDir $contractJson $sha
-    if ($result.mode -cne 'prepare' -or $result.status -cne 'prepared') { throw 'Invalid preparation result.' }
+    $result = Invoke-HexInstallerPreparation $proofRoot $inputsDir $contractJson $sha -ModelSeedPath $modelSeedPath
+    if ($result.mode -cne 'prepare' -or $result.status -cne 'prepared' -or
+        $result.seed_verified -isnot [bool] -or !$result.seed_verified) { throw 'Invalid preparation result.' }
     $evidenceJson = $result | ConvertTo-Json -Depth 8
 } catch {
     $failure = $step
-    if ($step -ceq 'archive' -and $_.Exception.Message -cmatch (
-            '\AHex archive acquisition failed: (pin_or_staging|url|transport|size|digest|retention|redirect_host|redirect_count|' +
-            'http_status \((?:[1-5][0-9]{2}|unknown)\)|redirect_refused \(3[0-9]{2}\))\.\z')) {
-        $failure = "archive.$($Matches[1])"
+    if ($step -cin 'archive', 'model') {
+        $predicate = if ($_.Exception.Message -cmatch (
+                '\AHex (archive|model) acquisition failed: (pin_or_staging|url|transport|size|digest|retention|redirect_host|redirect_count|' +
+                'http_status \((?:[1-5][0-9]{2}|unknown)\)|redirect_refused \(3[0-9]{2}\))\.\z') -and $Matches[1] -ceq $step) { $Matches[2] }
+        if ($step -ceq 'model') {
+            if (!$predicate) { $predicate = 'pin_or_staging' }
+            $modelFailure = "Hex model acquisition failed: $predicate."
+        } elseif ($predicate) { $failure = "archive.$predicate" }
     }
     if ($step -ceq 'observe' -and $_.Exception.Message -cmatch (
             '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|cleanup|' +
@@ -96,7 +105,8 @@ try {
     }
 }
 if ($failure) {
-    [Console]::Error.WriteLine("Hex installer preparation failed: $failure.")
+    $message = if ($modelFailure) { $modelFailure } else { "Hex installer preparation failed: $failure." }
+    [Console]::Error.WriteLine($message)
     exit 1
 }
 $evidenceJson
