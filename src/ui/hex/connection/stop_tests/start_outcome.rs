@@ -76,7 +76,7 @@ fn record_start_delivers_and_logs_the_typed_http_outcome() {
                 .events_rx
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
                 .expect("Start result");
-            if let Event::Hex(Msg::StartDone(outcome)) = &event {
+            if let Event::Hex(Msg::StartDone(_, outcome)) = &event {
                 let actual = match outcome {
                     StartOutcome::Accepted => Ok(true),
                     StartOutcome::Unchanged => Ok(false),

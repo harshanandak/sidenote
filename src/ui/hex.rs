@@ -102,10 +102,17 @@ impl StopReply {
 
 #[derive(Clone, Copy)]
 pub enum RecordCommand {
-    Start,
+    Start(u64),
     RecheckStart,
     RecheckResume,
     Stop(u64),
+}
+
+struct StartCommand {
+    sequence: u64,
+    action: Option<u64>,
+    recording: Option<u64>,
+    retired: bool,
 }
 
 impl RecordCommand {
@@ -116,7 +123,7 @@ impl RecordCommand {
 
 pub enum Msg {
     RecordDispatchFailed(RecordCommand),
-    StartDone(StartOutcome),
+    StartDone(u64, StartOutcome),
     NotesRequested {
         id: String,
         request: std::sync::Arc<()>,
@@ -209,6 +216,8 @@ pub struct HexState {
     row_errors: HashMap<String, String>,
     vocab_error: Option<&'static str>,
     record_busy: bool,
+    start_command: Option<StartCommand>,
+    start_recheck_after: Option<Instant>,
     stop: Option<stop::Completion>,
     pending_stop_receipts: Vec<stop::ReceiptWrite>,
     finishing_stops: Vec<stop::ReceiptWrite>,
@@ -273,6 +282,8 @@ impl Default for HexState {
             row_errors: HashMap::new(),
             vocab_error: None,
             record_busy: false,
+            start_command: None,
+            start_recheck_after: None,
             stop: None,
             pending_stop_receipts: Vec::new(),
             finishing_stops: Vec::new(),
@@ -627,7 +638,7 @@ impl State {
                         if self.hex_recording() {
                             self.hex.error =
                                 Some("Hex is already recording. No new part was started.");
-                        } else {
+                        } else if self.hex_start_rechecked(sent) {
                             self.meeting_resume();
                         }
                     }
@@ -646,6 +657,9 @@ impl State {
                         if self.hex_recording() {
                             self.hex.error =
                                 Some("Hex is already recording. No new meeting was started.");
+                        } else if !self.hex_start_rechecked(sent) {
+                            self.hex.connection.finish_action();
+                            return;
                         } else if let Some(reason) = start_blocked(self) {
                             self.hex.error = Some(reason);
                         } else {
@@ -720,13 +734,21 @@ impl State {
                 }
             }
             Msg::Vocabulary(r) => self.hex_set_vocabulary(r),
-            Msg::StartDone(outcome) => {
+            Msg::StartDone(sequence, outcome) => {
+                let Some(command) = self.hex_take_start_command(sequence) else {
+                    return;
+                };
                 let status = self
                     .hex
                     .status
                     .as_ref()
                     .and_then(|status| status.as_ref().ok());
-                self.hex.connection.finish_start(&outcome, status);
+                connection::Connection::finish_start(command.action, &outcome, status);
+                if command.retired
+                    || command.recording != self.live.as_ref().map(|l| l.recording_id)
+                {
+                    return;
+                }
                 let result = match outcome {
                     StartOutcome::Accepted | StartOutcome::Unchanged => Ok(()),
                     StartOutcome::Failed { error, .. } => Err(error),
@@ -1122,6 +1144,61 @@ impl State {
         });
     }
 
+    pub(super) fn hex_start_needs_recheck(&self) -> bool {
+        self.hex.start_recheck_after.is_some()
+    }
+
+    fn hex_start_rechecked(&mut self, sent: Instant) -> bool {
+        let Some(after) = self.hex.start_recheck_after else {
+            return true;
+        };
+        if self.hex.start_command.is_some() {
+            self.hex.error =
+                Some("Hex has not answered the previous recording request. Try again.");
+            return false;
+        }
+        if sent < after
+            || self.hex.last_status_request.is_some_and(|last| sent < last)
+            || self.hex_status_unknown()
+        {
+            self.hex.error = Some("Could not get a fresh recording status from Hex. Try again.");
+            return false;
+        }
+        self.hex.start_recheck_after = None;
+        true
+    }
+
+    pub(super) fn hex_owns_live_start(&self) -> bool {
+        self.hex.start_command.as_ref().is_some_and(|command| {
+            !command.retired
+                && command.recording.is_some()
+                && command.recording == self.live.as_ref().map(|l| l.recording_id)
+        })
+    }
+
+    pub(super) fn hex_detach_start_command(&mut self) {
+        if self.hex_owns_live_start() {
+            self.hex.start_command.as_mut().unwrap().retired = true;
+            self.hex.start_recheck_after = Some(Instant::now());
+            self.hex.record_busy = false;
+            self.hex.error = Some("Hex didn't start recording. Try again.");
+        }
+    }
+
+    fn hex_take_start_command(&mut self, sequence: u64) -> Option<StartCommand> {
+        let command = self
+            .hex
+            .start_command
+            .take_if(|command| command.sequence == sequence)?;
+        if command.retired {
+            // An idle response sampled before the old command ended cannot admit a retry.
+            self.hex.start_recheck_after = Some(Instant::now());
+        } else {
+            self.hex.record_busy = false;
+        }
+        Some(command)
+    }
+
     pub fn hex_recording(&self) -> bool {
         self.hex.recording().is_some()
     }
@@ -1177,6 +1254,21 @@ impl State {
     }
 
     fn hex_record_dispatch_failed(&mut self, command: RecordCommand) {
+        if let RecordCommand::Start(sequence) = command {
+            let Some(command) = self.hex_take_start_command(sequence) else {
+                return;
+            };
+            if let Some(action) = command.action {
+                connection::Connection::log_action(action, "completed");
+            }
+            if !command.retired && command.recording == self.live.as_ref().map(|l| l.recording_id) {
+                self.hex.error = Some("Could not start the Hex recording command. Try again.");
+                if !self.hex_recording() {
+                    self.parts_start_failed();
+                }
+            }
+            return;
+        }
         self.hex.record_busy = false;
         if let RecordCommand::Stop(recording) = command {
             self.hex.stop = None;
@@ -1187,16 +1279,17 @@ impl State {
             }
         } else {
             self.hex.error = Some("Could not start the Hex recording command. Try again.");
-            if matches!(command, RecordCommand::Start) && !self.hex_recording() {
-                self.parts_start_failed();
-            }
-            if matches!(command, RecordCommand::Start | RecordCommand::RecheckStart) {
+            if matches!(command, RecordCommand::RecheckStart) {
                 self.hex.connection.finish_action();
             }
         }
     }
 
     pub fn hex_record_start(&mut self) {
+        if self.hex.start_command.is_some() || self.hex_start_needs_recheck() {
+            self.hex.connection.finish_action();
+            return;
+        }
         if !super::updates::listener_ready(self)
             || self.hex_record_busy()
             || self.hex.connection.slow(&self.hex.status)
@@ -1213,8 +1306,17 @@ impl State {
         }
         let cached = self.hex.caps.clone().unwrap_or_default();
         self.hex.connection.action_stage("request_sent");
-        self.hex_spawn_record_command(RecordCommand::Start, move |engine| {
-            Msg::StartDone(engine.record_start(None, &cached))
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        self.hex.start_command = Some(StartCommand {
+            sequence,
+            action: self.hex.connection.take_action(),
+            recording: self.live.as_ref().map(|l| l.recording_id),
+            retired: false,
+        });
+        self.hex_spawn_record_command(RecordCommand::Start(sequence), move |engine| {
+            Msg::StartDone(sequence, engine.record_start(None, &cached))
         });
     }
 
@@ -1535,7 +1637,7 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
     let h = &s.hex;
     if s.hex_stop_pending() {
         Some(WAIT_FOR_STOP)
-    } else if h.connection.expired() {
+    } else if h.connection.expired() || s.hex_start_needs_recheck() {
         if h.record_busy {
             Some("Checking Hex before New meeting")
         } else {
@@ -2555,10 +2657,18 @@ pub(super) mod notes_stop_tests {
     fn panicking_record_commands_release_start_and_stop_controls() {
         let mut state = recording_command_state(false);
         for command in [
-            RecordCommand::Start,
+            RecordCommand::Start(1),
             RecordCommand::RecheckStart,
             RecordCommand::RecheckResume,
         ] {
+            if let RecordCommand::Start(sequence) = command {
+                state.hex.start_command = Some(StartCommand {
+                    sequence,
+                    action: None,
+                    recording: None,
+                    retired: false,
+                });
+            }
             state.hex_spawn_record_command(command, |_| panic!("synthetic Hex command panic"));
             assert!(recorder_start_block_reason(&state).is_some());
             apply_hex_worker_event(&mut state);
