@@ -82,6 +82,7 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok qualification.prepare.sanitized_evidence' -or $results -cnotcontains 'ok qualification.prepare.loader_boundary' -or
     $results -cnotcontains 'ok qualification.prepare.checkout_worker' -or $results -cnotcontains 'ok qualification.prepare.composed_acquisition' -or
     $results -cnotcontains 'ok qualification.prepare.composed_projection' -or
+    $results -cnotcontains 'ok qualification.selection.refusal' -or
     $results -cnotcontains 'ok qualification.selection.protected_main' -or $results -cnotcontains 'ok qualification.selection.release_exclusion') {
     throw 'FAIL runner.test_registration (expected fixture reports were absent)'
 }
