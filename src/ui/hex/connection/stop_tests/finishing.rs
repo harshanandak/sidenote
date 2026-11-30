@@ -30,6 +30,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         .join(aggregate)
         .join(format!("completion-{active}.json"));
     let backup = receipt_path.with_extension("bak");
+    let future_generation = 1 << 62;
 
     let receipt = || meeting_completion::reopen(&root, aggregate, active).unwrap();
     for (notes, watcher_first, omit_id) in [
@@ -38,6 +39,18 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         (NotesIntent::Generate, false, false),
     ] {
         let generate = notes == NotesIntent::Generate;
+        if generate {
+            let mut earlier = receipt().unwrap();
+            earlier.stop.generation = future_generation;
+            meeting_completion::record_stop(
+                &root,
+                earlier.stop,
+                NotesIntent::Pause,
+                earlier.deadline_unix_ms,
+            )
+            .unwrap()
+            .unwrap();
+        }
         let previous = receipt();
         std::fs::write(&manifest, r#"{"status":"recording"}"#).unwrap();
         {
@@ -51,18 +64,20 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         api.data.lock().unwrap().omit_id = omit_id;
         let (arrived, release) = api.hold_stop();
         if generate {
+            std::fs::rename(&receipt_path, &backup).unwrap();
+            std::fs::create_dir(&receipt_path).unwrap();
+            assert!(meeting_completion::reopen(&root, aggregate, active).is_err());
             state.meeting_generate();
         } else {
             state.meeting_pause();
         }
         arrived.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(state.hex.record_busy && state.hex_stop_pending());
-        assert_eq!(receipt(), previous);
         let expired_at = Instant::now() + Duration::from_secs(31);
         if generate {
             assert!(state.hex_stop_tick(expired_at, &mut Tx::default()));
-            std::fs::rename(&receipt_path, &backup).unwrap();
-            std::fs::create_dir(&receipt_path).unwrap();
+        } else {
+            assert_eq!(receipt(), previous);
         }
         if watcher_first {
             state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
@@ -100,7 +115,9 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             std::fs::rename(&backup, &receipt_path).unwrap();
             state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
             assert!(state.hex_receipt_error().is_none());
-            assert_eq!(receipt().as_ref(), Some(failed));
+            let mut recovered = failed.record.clone();
+            recovered.stop.generation = future_generation + 1;
+            assert_eq!(receipt(), Some(recovered));
         } else {
             Fixture::stop_status(&mut state);
         }
@@ -153,9 +170,80 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             assert!(state.pending_notes_submissions.is_empty());
         } else {
             assert!(!state.hex_stop_tick(expired_at, &mut Tx::default()));
+            state.hex_recheck_stop();
+            Fixture::stop_status(&mut state);
+            let rechecked_at = Instant::now() + Duration::from_secs(31);
+            assert!(state.hex_stop_tick(rechecked_at, &mut Tx::default()));
             assert_eq!(receipt(), saved);
             assert!(state.hex_stop_pending());
         }
     }
     api.assert_stops(3);
+}
+
+#[test]
+fn newer_generate_wins_after_the_pre_ack_retry_of_an_unresolved_pause() {
+    if isolated_api_test(
+        "finishing::newer_generate_wins_after_the_pre_ack_retry_of_an_unresolved_pause",
+    ) {
+        return;
+    }
+    use std::fs;
+    let (api, mut state, _) = Fixture::start();
+    let root = core::state_dir();
+    let id = "100-1";
+    let input = core::meetings_dir().join(id);
+    fs::create_dir_all(&input).unwrap();
+    fs::write(input.join("manifest.json"), r#"{"status":"recording"}"#).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    let generation = 1 << 62;
+    meeting_completion::record_stop(
+        &root,
+        meeting_completion::Stop {
+            aggregate_id: id.into(),
+            part_id: id.into(),
+            generation,
+        },
+        NotesIntent::Pause,
+        1,
+    )
+    .unwrap()
+    .unwrap();
+    let path = meeting_parts::inputs(&root)
+        .join(id)
+        .join(format!("completion-{id}.json"));
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+
+    for generate in [false, true] {
+        api.data.lock().unwrap().id = Some(id);
+        state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+        if generate {
+            assert_eq!(state.hex.pending_stop_receipts.len(), 1);
+            fs::remove_dir(&path).unwrap();
+            fs::rename(&backup, &path).unwrap();
+            state.meeting_generate();
+        } else {
+            state.meeting_pause();
+        }
+        assert!(state.hex.record_busy);
+        let until = Instant::now() + Duration::from_secs(2);
+        while state.hex.record_busy {
+            let event = state
+                .events_rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if let Event::Hex(msg) = event {
+                state.hex_apply(msg);
+            }
+        }
+        Fixture::stop_status(&mut state);
+        assert!(!state.hex_stop_pending());
+    }
+    let saved = meeting_completion::reopen(&root, id, id).unwrap().unwrap();
+    assert_eq!(saved.notes, NotesIntent::Generate);
+    assert_eq!(saved.stop.generation, generation + 2);
+    assert!(state.hex.pending_stop_receipts.is_empty());
+    api.assert_stops(2);
 }

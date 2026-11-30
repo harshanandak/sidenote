@@ -19,12 +19,35 @@ pub(super) struct Completion {
 }
 
 enum Receipt {
-    Pending(Record),
-    Acknowledged(Record),
+    Pending(ReceiptWrite),
+    Acknowledged(ReceiptWrite),
 }
 
-fn save_receipt(record: &Record) -> bool {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ReceiptWrite {
+    pub(super) record: Record,
+    started: Instant,
+    resolve_generation: bool,
+}
+
+fn saved_generation(root: &std::path::Path, aggregate: &str, part: &str) -> std::io::Result<u64> {
+    Ok(meeting_completion::reopen(root, aggregate, part)?.map_or(0, |saved| saved.stop.generation))
+}
+
+fn save_receipt(write: &mut ReceiptWrite) -> bool {
     let root = core::state_dir();
+    let record = &mut write.record;
+    if write.resolve_generation {
+        let Ok(previous) = saved_generation(&root, &record.stop.aggregate_id, &record.stop.part_id)
+        else {
+            return false;
+        };
+        let Some(next) = previous.checked_add(1) else {
+            return false;
+        };
+        record.stop.generation = record.stop.generation.max(next);
+        write.resolve_generation = false;
+    }
     let Ok(saved) = meeting_completion::record_stop(
         &root,
         record.stop.clone(),
@@ -96,24 +119,20 @@ impl State {
         if meeting.parts.last().is_none_or(|part| part.id != part_id) {
             return;
         }
-        let previous = meeting_completion::reopen(&core::state_dir(), &meeting.id, part_id)
-            .ok()
-            .flatten();
-        let queued_generation = self
-            .hex
-            .pending_stop_receipts
-            .iter()
-            .filter(|record| {
-                record.stop.aggregate_id == meeting.id && record.stop.part_id == part_id
-            })
-            .map(|record| record.stop.generation)
-            .max()
-            .unwrap_or(0);
-        let previous_generation = previous.map_or(0, |saved| saved.stop.generation);
-        let Some(generation) = previous_generation.max(queued_generation).checked_add(1) else {
+        let previous = saved_generation(&core::state_dir(), &meeting.id, part_id);
+        let mut resolve_generation = previous.is_err();
+        let mut generation = previous.unwrap_or_default();
+        for write in self.hex.pending_stop_receipts.iter().filter(|write| {
+            write.record.stop.aggregate_id == meeting.id && write.record.stop.part_id == part_id
+        }) {
+            // An older retry can publish between binding and this command's acknowledgement.
+            resolve_generation |= write.resolve_generation;
+            generation = generation.max(write.record.stop.generation);
+        }
+        let Some(generation) = generation.checked_add(1) else {
             return;
         };
-        let receipt = Receipt::Pending(Record {
+        let record = Record {
             stop: Stop {
                 aggregate_id: meeting.id.clone(),
                 part_id: part_id.into(),
@@ -126,9 +145,13 @@ impl State {
             },
             deadline_unix_ms: pressed.saturating_add(WAIT.as_millis() as i64),
             wait: Wait::Waiting,
-        });
+        };
         if let Some(stop) = &mut self.hex.stop {
-            stop.receipt = Some(receipt);
+            stop.receipt = Some(Receipt::Pending(ReceiptWrite {
+                record,
+                started: stop.started,
+                resolve_generation,
+            }));
         }
     }
 
@@ -136,13 +159,13 @@ impl State {
         let Some(stop) = &mut self.hex.stop else {
             return;
         };
-        let Some(Receipt::Pending(record)) = stop.receipt.take() else {
+        let Some(Receipt::Pending(write)) = stop.receipt.take() else {
             return;
         };
-        if confirmed_id != Some(record.stop.part_id.as_str()) {
+        if confirmed_id != Some(write.record.stop.part_id.as_str()) {
             return;
         }
-        stop.receipt = Some(Receipt::Acknowledged(record));
+        stop.receipt = Some(Receipt::Acknowledged(write));
         let wait = if stop.deadline.is_none() {
             Wait::TimedOut
         } else {
@@ -152,7 +175,7 @@ impl State {
     }
 
     fn hex_save_stop_wait(&mut self, wait: Wait) {
-        let Some(Receipt::Acknowledged(record)) = self
+        let Some(Receipt::Acknowledged(write)) = self
             .hex
             .stop
             .as_mut()
@@ -160,21 +183,35 @@ impl State {
         else {
             return;
         };
-        if record.wait == Wait::Waiting {
-            record.wait = wait;
+        if write.record.wait == Wait::Waiting {
+            write.record.wait = wait;
         }
-        self.hex
-            .pending_stop_receipts
-            .retain(|pending| pending.stop != record.stop);
-        if !save_receipt(record) {
-            self.hex.pending_stop_receipts.push(record.clone());
+        let stop = &write.record.stop;
+        self.hex.pending_stop_receipts.retain(|pending| {
+            pending.record.stop.aggregate_id != stop.aggregate_id
+                || pending.record.stop.part_id != stop.part_id
+                || pending.started > write.started
+        });
+        if !save_receipt(write) {
+            self.hex.pending_stop_receipts.push(write.clone());
         }
     }
 
     pub(super) fn hex_retry_stop_receipts(&mut self) {
-        self.hex
-            .pending_stop_receipts
-            .retain(|record| !save_receipt(record));
+        let mut active = self
+            .hex
+            .stop
+            .as_mut()
+            .and_then(|stop| stop.receipt.as_mut());
+        self.hex.pending_stop_receipts.retain_mut(|write| {
+            let saved = save_receipt(write);
+            if let Some(Receipt::Acknowledged(current)) = active.as_deref_mut()
+                && current.started == write.started
+            {
+                *current = write.clone();
+            }
+            !saved
+        });
     }
 
     pub(super) fn hex_receipt_error(&self) -> Option<&'static str> {
