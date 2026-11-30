@@ -207,9 +207,9 @@
 
   "src/core/meeting_watch.rs": "c88c66190a6efe34793db0d85214018c37c9782a6b197e2329a257e26127ef28",
 
-  "src/core/meetings.rs": "9c0dd3dd94504bb8473adb3317080ba3947bc458018477b8e42863ab8d56411b",
+  "src/core/meetings.rs": "2a7dd32cbfd92db231e25ca92e01cca0167a4537a9004967dc5e869a12ffe9a6",
 
-  "src/core/meetings/paused_delete_tests.rs": "bf8b6a5841c6aca2737b396a494887d7ba6ac95ae6de14543374dab7b6f8bc8f",
+  "src/core/meetings/paused_delete_tests.rs": "8be811b9e41e2f62d9027608bb4338fa8d2fddd9a27f9dfe3b010f0c3075d109",
 
   "src/core/meetings/paused_recycle_races.rs": "47b7ff3ab357c41b88dc597137c119e8c96f54f1532afae9067c86283f62365c",
 
@@ -225,11 +225,13 @@
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "715f909ba9f337c949437d62b514ae356b68a893265044adaede1944b7718109",
+  "src/core/notes/queue.rs": "67df741e61d5dfd4736dc3af69eb6226886571e80b5fa4e3c7d859b6af5aae12",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 
-  "src/core/notes/tests.rs": "ead4f93adf0dfdfdd5d50f1a2ed73560ff140954fc2494dd61b8ac133e0c83f9",
+  "src/core/notes/tests.rs": "060be87f4166ac4f234382e94dbda6617b8eab8b57c8f8abe9619e8c2051d7b6",
+
+  "src/core/notes/tests/admission.rs": "f163ccb431198f607946c8daeb7bdf9d7d7888ed32a15b70612844bb4a0768de",
 
   "src/core/notes/tests/attempt.rs": "6866b11a46cea0576f6b6dfd5ca1ae9d87c29c1b578ce8cd2e8afa2b730ae5a9",
 
@@ -357,7 +359,7 @@
 
   "src/listener/status.rs": "e6c91367cc2d512c40533c4fb9bf32e3d8e78c4eb6bfe45d272a645d3596f380",
 
-  "src/listener/status/protocol_tests.rs": "1cced39503e17efb71a6e4dccd642b9964679554028d3f998543a1018999b8fb",
+  "src/listener/status/protocol_tests.rs": "49c0e9a08f9a51dfc19eb48f7c247fd4fae57ea5639dd180b3431c913b0ae4ad",
 
   "src/mcp/access.rs": "63a5df969d655db4d06a7d8e0bb21494a263614d597a6cf8138f238da4542df2",
 
@@ -439,9 +441,9 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "52f51f3f7111afd4c9a9a8b2ecbe9d86d7a088c06d3db4ceeb4d5d5a717dd5d2",
+  "src/ui/hex.rs": "35eee5cc00a79941480eb87048203902be3c7ea091aba69599c612d1d3752ea1",
 
-  "src/ui/hex/connection/stop.rs": "a0bdad979b9fced2c13bd6bac0090e53ed960103d32bc71e757a42cb212ec62f",
+  "src/ui/hex/connection/stop.rs": "b82bf2f7714cc246449907a43485f3730b57b0cdf65451a79b5d495999c6abce",
 
   "src/ui/hex/connection/stop_tests.rs": "94de7160b170ba1eb8bf2242f381a5c19af89fee2ca7748ab201bea6b45c1d65",
 
@@ -463,11 +465,13 @@
 
   "src/ui/live.rs": "fa8c7b606a48f3271e7e455e5c55a5f472d42f884444a21432b7113e73e4864c",
 
+  "src/ui/live/parts.rs": "eff25fe5dd33fb5b71ccf424f5e0f4e8847be4209425828ad55da33b7c9e5002",
+
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
-  "src/ui/meeting_delete.rs": "b7bf58d77dfed46d82098974e07906908ded6ed24fa61ca5fbb8f405d8be9335",
+  "src/ui/meeting_delete.rs": "262f50ed4845e386e69e55b19c44f270e5bdaa0bfd7e6f6a172c2b81b05c6c8f",
 
-  "src/ui/meeting_delete/paused_tests.rs": "f0651174616bf45e34808aac5ed5a82594aa7c094be89a6d78c6b29dd471d7a0",
+  "src/ui/meeting_delete/paused_tests.rs": "e5ce7d81fe12e5fbcd9fc58ff9e4167c46a6a902572a02071a8e36472e746251",
 
   "src/ui/memory.rs": "a92b0c83fa7999168954a46ea8555c150d45b8ba5fba96d70c9c8d6c62396dcc",
 
