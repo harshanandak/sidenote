@@ -1101,6 +1101,93 @@ fn failed_start_retry_keeps_controls(api: &Fixture, rt: &mut Runtime<State>) {
     assert!(!session.parts.is_empty(), "pause erased existing parts");
 }
 
+#[test]
+fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
+    if isolated_api_test("start::unconfirmed_starts_retire_and_retry_rejects_a_late_reply") {
+        return;
+    }
+    let refusal = |code| json!({"version":6,"status":"error","code":code}).to_string();
+    let done = |changed| json!({"version":6,"status":"done","changed":changed}).to_string();
+    let expired = "Hex didn't start recording.";
+    let cases = [
+        (200, refusal("busy"), "Hex is busy.", false),
+        (200, refusal("unavailable"), "Hex is unavailable.", false),
+        (200, done(false), expired, false),
+        (504, String::new(), "Hex did not answer in time.", false),
+        (200, done(true), expired, true),
+    ];
+    for (http, reply, message, wait) in cases {
+        let (api, mut rt) = fixture_runtime();
+        api.data.lock().unwrap().start_reply = Some((http, reply));
+        click_new(&mut rt);
+        let id = session(&rt).id;
+        let sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
+        finish_busy(&mut rt);
+        if wait {
+            assert_starting(&rt);
+            api.data.lock().unwrap().status_timeout = true;
+            let sample = sample_status(|| rt.state.hex.engine.status_for_command());
+            assert!(sample.1.is_err());
+            rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(sample)));
+            assert_starting(&rt);
+            expire_pending(&mut rt);
+            rt.update(|s, tx| {
+                s.hex_connection_tick(tx);
+            });
+            rt.frame(0.2);
+        }
+        let root = sidenote::core::state_dir();
+        assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+        assert!(rt.state.live.is_none());
+        assert_eq!(rt.state.hex.error, Some(message));
+        assert!(rt.find("hex-start-retry").is_some());
+        assert_no_finish_words(&rt);
+        assert_eq!(rt.state.install_blocker(), None);
+        let folder = sidenote::core::meetings_dir().join("200-2");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("manifest.json"), r#"{"status":"complete"}"#).unwrap();
+        let other = sidenote::core::Meeting::load_pending(&folder).unwrap();
+        assert_eq!(rt.state.live_delete_refusal(&other), None);
+        let mut restarted = State::new();
+        restarted.parts_sync();
+        assert!(restarted.live.is_none());
+
+        if wait {
+            api.data.lock().unwrap().status_timeout = false;
+            start_fixture(&api, "starting", Some("300-3"));
+            deliver_status(&mut rt);
+            assert!(rt.state.live.is_none());
+            assert!(rt.state.hex_status_unknown());
+            assert!(rt.find("hex-start-retry").is_some());
+        }
+
+        if message == "Hex is busy." {
+            let release = hold_start(&api, false, false, "idle");
+            tap(&mut rt, "hex-start-retry");
+            let newer = session(&rt).id;
+            let command = rt.state.hex.start_command.as_ref().unwrap();
+            assert_ne!(command.sequence, sequence);
+            rt.update(|s, _| s.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged)));
+            assert!(rt.state.hex_record_busy());
+            assert_eq!(session(&rt).id, newer);
+            assert!(session(&rt).pending_start_ms.is_some());
+            rt.update(|s, tx| {
+                let live = s.live.as_mut().unwrap();
+                live.age_past_start_timeout();
+                let recording = live.recording_id;
+                s.hex_begin_stop(recording, Instant::now());
+                s.hex_connection_tick(tx);
+            });
+            assert!(meeting_parts::read(&root, &newer).unwrap().is_none());
+            assert!(!rt.state.hex_stop_pending());
+            release.send(()).unwrap();
+            finish_busy(&mut rt);
+            assert_eq!(rt.state.hex.error, Some(expired));
+            assert_eq!(rt.state.install_blocker(), None);
+        }
+    }
+}
+
 macro_rules! matrix_case {
     ($module:ident, $name:ident, $size:expr, $dark:expr, $body:ident $(, $arg:expr)*) => {
         #[test]

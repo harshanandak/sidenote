@@ -327,7 +327,7 @@ pub struct Live {
     /// A render scene: nothing is read, and the bars hold still.
     scene: bool,
     pub close_failed: bool,
-    start_failed: bool,
+    pub(super) start_failed: bool,
     saves: Arc<Mutex<Vec<SaveResult>>>,
     queued: VecDeque<String>,
 }
@@ -834,8 +834,7 @@ impl State {
                 }
             }
             Err(_) => {
-                self.parts_start_failed();
-                self.hex.error = Some("Could not save meeting before recording.");
+                self.hex_retire_start("Could not save meeting before recording.");
                 self.hex.connection.finish_action();
                 return;
             }
@@ -847,7 +846,7 @@ impl State {
     /// Back to the live page: from the top-right pill, or the sidebar's status line.
     pub fn open_live(&mut self) {
         if self.live.is_none() {
-            if !self.hex_recording() || self.recording_is_deleted() {
+            if !self.hex_can_adopt_live() || self.recording_is_deleted() {
                 return;
             }
             self.live_begin(Phase::Recording, self.known_ids());
@@ -895,9 +894,33 @@ impl State {
             self.go_meetings();
         }
     }
+
+    pub(super) fn start_confirmation_left(&self) -> Option<Duration> {
+        let live = self.live.as_ref()?;
+        if live.scene || live.start_failed {
+            return None;
+        }
+        let pending = live
+            .session
+            .as_ref()
+            .and_then(|meeting| meeting.pending_start_ms)
+            .map(|start| {
+                let age = chrono::Utc::now().timestamp_millis().saturating_sub(start);
+                Duration::from_millis(age.max(0) as u64)
+            });
+        let starting =
+            (live.phase == Phase::Starting || pending.is_some()).then(|| live.began.elapsed());
+        let elapsed = starting.into_iter().chain(pending).max()?;
+        Some(START_WAIT.saturating_sub(elapsed))
+    }
+
     /// Called after each Hex sample and each scan: moves the page along its three phases.
     pub fn live_sync(&mut self) {
-        if self.hex_stop_pending() || self.live_delete_running() || self.recording_is_deleted() {
+        if self.hex_expire_start()
+            || self.hex_stop_pending()
+            || self.live_delete_running()
+            || self.recording_is_deleted()
+        {
             return;
         }
         if matches!(self.live.as_ref(), Some(live) if live.close_failed || live.source_lost) {
@@ -913,7 +936,7 @@ impl State {
         let busy = self.hex_record_busy();
         // A recording begun in Hex itself gets the same page and the same notes afterwards.
         if self.live.is_none() {
-            if recording {
+            if self.hex_can_adopt_live() {
                 self.live_begin(Phase::Recording, self.known_ids());
                 self.live_sync_start();
             }
@@ -937,33 +960,8 @@ impl State {
         if live.close_failed {
             return;
         }
-        let idle_or_stopped = self.hex.stopped()
-            || (running
-                && matches!(&self.hex.status, Some(Ok(status)) if hex::stop::terminal(status)));
-        let pending_expired = idle_or_stopped
-            && !busy
-            && live
-                .session
-                .as_ref()
-                .and_then(|m| m.pending_start_ms)
-                .is_some_and(|started| {
-                    chrono::Utc::now().timestamp_millis() - started > START_WAIT.as_millis() as i64
-                });
-        if pending_expired {
-            self.parts_start_failed();
-            return;
-        }
         match live.phase {
             Phase::Starting if confirmed => live.phase = Phase::Recording,
-            Phase::Starting
-                if idle_or_stopped
-                    && !busy
-                    && !recording
-                    && !live.start_failed
-                    && live.began.elapsed() > START_WAIT =>
-            {
-                self.parts_start_failed();
-            }
             Phase::Recording if running && !recording && !busy && !live.pause_save_pending => {
                 self.live_stopped();
             }

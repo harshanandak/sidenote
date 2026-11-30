@@ -326,14 +326,15 @@ impl State {
             }
             return;
         };
+        live.phase = Phase::Paused;
         if m.parts.is_empty() {
             live.start_failed = true;
+            self.live_open = false;
             self.live_flush();
             self.parts_drop_unstarted(false);
             return;
         }
         // A failed Resume returns the meeting to Paused with its parts intact.
-        live.phase = Phase::Paused;
         m.pending_start_ms = None;
         let _ = m.save(&core::state_dir());
     }
@@ -526,6 +527,7 @@ impl State {
             self.hex.error = Some("Could not save meeting before Resume.");
             return;
         }
+        live.began = Instant::now();
         if show_live {
             self.go_home();
             self.live_open = true;
