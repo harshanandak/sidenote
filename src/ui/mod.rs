@@ -2188,6 +2188,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         *now = clock;
     }
     let (mut changed, _) = apply_pending(s, headless, tx);
+    if let Some(handle) = &s.scan_tx {
+        handle.watch([s.selected.as_deref(), hex::recording_id(s).as_deref()]);
+    }
     if !headless && s.ask_key() != s.ask_settings.loaded_scope {
         s.load_saved();
         changed = true;

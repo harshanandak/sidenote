@@ -1,8 +1,8 @@
 use super::*;
 use sidenote::core::{
     self,
-    meeting_completion::{self, NotesIntent, Wait},
-    meeting_parts,
+    meeting_completion::{self, NotesIntent, Wait, reopen},
+    meeting_parts, notes,
 };
 
 #[test]
@@ -30,14 +30,28 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         .join(aggregate)
         .join(format!("completion-{active}.json"));
     let backup = receipt_path.with_extension("bak");
+    let future_generation = 1 << 62;
 
     let receipt = || meeting_completion::reopen(&root, aggregate, active).unwrap();
+    let mut previous_reply = None;
     for (notes, watcher_first, omit_id) in [
         (NotesIntent::Pause, false, true),
         (NotesIntent::Pause, true, false),
         (NotesIntent::Generate, false, false),
     ] {
         let generate = notes == NotesIntent::Generate;
+        if generate {
+            let mut earlier = receipt().unwrap();
+            earlier.stop.generation = future_generation;
+            meeting_completion::record_stop(
+                &root,
+                earlier.stop,
+                NotesIntent::Pause,
+                earlier.deadline_unix_ms,
+            )
+            .unwrap()
+            .unwrap();
+        }
         let previous = receipt();
         std::fs::write(&manifest, r#"{"status":"recording"}"#).unwrap();
         {
@@ -51,18 +65,34 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         api.data.lock().unwrap().omit_id = omit_id;
         let (arrived, release) = api.hold_stop();
         if generate {
+            std::fs::rename(&receipt_path, &backup).unwrap();
+            std::fs::create_dir(&receipt_path).unwrap();
+            assert!(meeting_completion::reopen(&root, aggregate, active).is_err());
             state.meeting_generate();
         } else {
             state.meeting_pause();
         }
         arrived.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(state.hex.record_busy && state.hex_stop_pending());
-        assert_eq!(receipt(), previous);
+        if let Some((recording, started, finished)) = previous_reply {
+            state.hex_apply(Msg::Done(
+                Action::Stop(
+                    recording,
+                    Box::new(StopReply {
+                        started,
+                        finished,
+                        sample: None,
+                    }),
+                ),
+                Ok(()),
+            ));
+            assert!(state.hex.record_busy && state.hex_stop_pending());
+        }
         let expired_at = Instant::now() + Duration::from_secs(31);
         if generate {
             assert!(state.hex_stop_tick(expired_at, &mut Tx::default()));
-            std::fs::rename(&receipt_path, &backup).unwrap();
-            std::fs::create_dir(&receipt_path).unwrap();
+        } else {
+            assert_eq!(receipt(), previous);
         }
         if watcher_first {
             state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
@@ -83,6 +113,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
                 break key;
             }
         };
+        previous_reply = Some((recording, started, finished));
         let failed = generate.then(|| {
             assert!(state.hex_receipt_error().is_some());
             state.hex.pending_stop_receipts[0].clone()
@@ -100,7 +131,9 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             std::fs::rename(&backup, &receipt_path).unwrap();
             state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
             assert!(state.hex_receipt_error().is_none());
-            assert_eq!(receipt().as_ref(), Some(failed));
+            let mut recovered = failed.record.clone();
+            recovered.stop.generation = future_generation + 1;
+            assert_eq!(receipt(), Some(recovered));
         } else {
             Fixture::stop_status(&mut state);
         }
@@ -153,9 +186,219 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             assert!(state.pending_notes_submissions.is_empty());
         } else {
             assert!(!state.hex_stop_tick(expired_at, &mut Tx::default()));
+            state.hex_recheck_stop();
+            Fixture::stop_status(&mut state);
+            let rechecked_at = Instant::now() + Duration::from_secs(31);
+            assert!(state.hex_stop_tick(rechecked_at, &mut Tx::default()));
             assert_eq!(receipt(), saved);
             assert!(state.hex_stop_pending());
         }
     }
     api.assert_stops(3);
+}
+
+#[test]
+fn newer_generate_wins_after_the_pre_ack_retry_of_an_unresolved_pause() {
+    if isolated_api_test(
+        "finishing::newer_generate_wins_after_the_pre_ack_retry_of_an_unresolved_pause",
+    ) {
+        return;
+    }
+    use std::fs;
+    let (api, mut state, _) = Fixture::start();
+    let root = core::state_dir();
+    let id = "100-1";
+    let input = core::meetings_dir().join(id);
+    fs::create_dir_all(&input).unwrap();
+    fs::write(input.join("manifest.json"), r#"{"status":"recording"}"#).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    let generation = 1 << 62;
+    meeting_completion::record_stop(
+        &root,
+        meeting_completion::Stop {
+            aggregate_id: id.into(),
+            part_id: id.into(),
+            generation,
+        },
+        NotesIntent::Pause,
+        1,
+    )
+    .unwrap()
+    .unwrap();
+    let path = meeting_parts::inputs(&root)
+        .join(id)
+        .join(format!("completion-{id}.json"));
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+
+    for generate in [false, true] {
+        api.data.lock().unwrap().id = Some(id);
+        state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+        if generate {
+            assert_eq!(state.hex.pending_stop_receipts.len(), 1);
+            fs::remove_dir(&path).unwrap();
+            fs::rename(&backup, &path).unwrap();
+            state.meeting_generate();
+        } else {
+            state.meeting_pause();
+        }
+        assert!(state.hex.record_busy);
+        let until = Instant::now() + Duration::from_secs(2);
+        while state.hex.record_busy {
+            let event = state
+                .events_rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if let Event::Hex(msg) = event {
+                state.hex_apply(msg);
+            }
+        }
+        Fixture::stop_status(&mut state);
+        assert!(!state.hex_stop_pending());
+    }
+    let saved = meeting_completion::reopen(&root, id, id).unwrap().unwrap();
+    assert_eq!(saved.notes, NotesIntent::Generate);
+    assert_eq!(saved.stop.generation, generation + 2);
+    assert!(state.hex.pending_stop_receipts.is_empty());
+    api.assert_stops(2);
+}
+
+#[test]
+fn stored_generate_waits_for_the_old_part_after_live_is_replaced() {
+    detached_stop(
+        "stored_generate_waits_for_the_old_part_after_live_is_replaced",
+        NotesIntent::Generate,
+    );
+}
+
+#[test]
+fn stored_pause_finishes_only_the_original_part() {
+    let test = "stored_pause_finishes_only_the_original_part";
+    detached_stop(test, NotesIntent::Pause);
+}
+
+fn detached_stop(name: &str, intent: NotesIntent) {
+    if isolated_api_test(&format!("finishing::{name}")) {
+        return;
+    }
+    use std::fs;
+    let generate = intent == NotesIntent::Generate;
+    let (api, mut state, _) = Fixture::start();
+    let (root, hex) = (core::state_dir(), core::meetings_dir());
+    let (old, new) = ("100-1", "200-2");
+    let input = hex.join(old);
+    fs::create_dir_all(&input).unwrap();
+    fs::write(input.join("manifest.json"), r#"{"status":"recording"}"#).unwrap();
+    fs::write(
+        root.join("config.json"),
+        r#"{"version":1,"features":{"indic_engine":false},"notes":{"engine":"app","auto":false}}"#,
+    )
+    .unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    api.data.lock().unwrap().stop_state = Some("transcribing");
+    if generate {
+        state.meeting_generate();
+    } else {
+        state.meeting_pause();
+    }
+    let until = Instant::now() + Duration::from_secs(2);
+    while state.hex.record_busy {
+        let event = state
+            .events_rx
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .expect("Stop acknowledgement");
+        if let Event::Hex(msg) = event {
+            state.hex_apply(msg);
+        }
+    }
+    Fixture::stop_status(&mut state);
+    let receipt = || reopen(&root, old, old).unwrap().unwrap();
+    assert_eq!(receipt().notes, intent);
+    let path = meeting_parts::inputs(&root)
+        .join(old)
+        .join(format!("completion-{old}.json"));
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+
+    let mut unrelated = meeting_parts::Meeting::begin(&root, new, 200).unwrap();
+    unrelated.pause(&root).unwrap();
+    state.selected = Some(new.into());
+    assert!(state.parts_select());
+    let token = state.live.as_ref().unwrap().recording_id;
+    state.live_notes = TextEdit::new("Other meeting notes");
+    let work = state.capture_live_work();
+    api.data.lock().unwrap().meeting_state = None;
+    state.hex_check_stop();
+    Fixture::stop_status(&mut state);
+    assert!(!state.hex_stop_pending());
+    assert!(state.hex_receipt_error().is_some());
+    assert!(work.try_recv().is_err());
+
+    fs::remove_dir(&path).unwrap();
+    fs::rename(&backup, &path).unwrap();
+    {
+        let mut data = api.data.lock().unwrap();
+        data.id = Some(new);
+        data.omit_elapsed = true;
+    }
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert_eq!(receipt().wait, Wait::Completed);
+    assert!(work.try_recv().is_err());
+    assert_eq!(
+        meeting_parts::read(&root, old).unwrap().unwrap().phase,
+        meeting_parts::Phase::Recording
+    );
+    let warning = state.hex.notes_error.as_ref().map(|(id, _)| id.as_str());
+    assert_eq!(warning, Some(old), "missing original input warning");
+    if generate {
+        let reason = start_blocked(&state).expect("Resume admission is blocked");
+        assert!(!state.hex_status_unknown());
+        state.selected = Some(old.into());
+        state.meeting_resume();
+        assert_eq!(state.hex.error, Some(reason));
+        assert_eq!(api.data.lock().unwrap().starts, 0);
+        state.selected = Some(new.into());
+    }
+    fs::write(
+        input.join("manifest.json"),
+        r#"{"status":"complete","duration_ms":1000}"#,
+    )
+    .unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(work.try_recv().is_err());
+    assert_eq!(
+        meeting_parts::read(&root, old).unwrap().unwrap().phase,
+        meeting_parts::Phase::Recording,
+        "manifest alone does not provide a transcript"
+    );
+
+    fs::write(
+        input.join("transcript.ndjson"),
+        r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic old part","source":"microphone"}"#,
+    )
+    .unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    if generate {
+        work.try_recv().expect("one Generate for the original")();
+        assert_eq!(notes::status(old), Some(notes::JobState::Queued));
+    } else {
+        assert_eq!(
+            meeting_parts::read(&root, old).unwrap().unwrap().phase,
+            meeting_parts::Phase::Paused
+        );
+        assert_eq!(notes::status(old), None);
+    }
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(work.try_recv().is_err());
+    assert_eq!(notes::status(new), None);
+    assert_eq!(state.selected.as_deref(), Some(new));
+    assert_eq!(state.live.as_ref().unwrap().recording_id, token);
+    assert_eq!(state.live_notes.text, "Other meeting notes");
+    assert_eq!(
+        serde_json::to_value(meeting_parts::read(&root, new).unwrap().unwrap()).unwrap(),
+        serde_json::to_value(unrelated).unwrap()
+    );
+    api.assert_stops(1);
 }

@@ -53,6 +53,69 @@ fn idle() -> EngineState {
 }
 
 #[test]
+fn reconcile_failure_message_uses_static_result_and_reason_codes() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut fake = Fake {
+        swap_pointer: true,
+        ..Fake::default()
+    };
+    for (outcome, result, reason) in [
+        (
+            reconcile_in(temp.path(), &mut fake),
+            "failed_phase",
+            "rejected_install",
+        ),
+        (Ok(INVALID), "failed_phase", "invalid_journal"),
+        (
+            Ok(Phase::Failed(Failed::PolicyConflict)),
+            "failed_phase",
+            "policy_conflict",
+        ),
+        (Err(REJECTED), "error", "rejected_install"),
+        (Err(INVALID), "error", "invalid_journal"),
+        (
+            Err(Phase::Failed(Failed::PolicyConflict)),
+            "error",
+            "policy_conflict",
+        ),
+    ] {
+        assert_eq!(
+            reconcile_failure_message(outcome),
+            Some(format!(
+                "hex_pin_reconcile_failed result={result} reason={reason}"
+            ))
+        );
+    }
+    for (pending, reason) in [
+        (Pending::Busy, "journal_busy"),
+        (Pending::PolicyUncertain, "policy_uncertain"),
+        (Pending::PolicyFinalize, "policy_finalize"),
+        (Pending::ReverseFinalize, "reverse_finalize"),
+        (Pending::Missing, "missing"),
+        (Pending::AwaitExit, "await_exit"),
+        (Pending::AwaitLaunch, "await_launch"),
+    ] {
+        let phase = Phase::Pending(pending);
+        assert_eq!(
+            reconcile_failure_message(Err(phase)),
+            Some(format!(
+                "hex_pin_reconcile_failed result=error reason={reason}"
+            ))
+        );
+        assert_eq!(reconcile_failure_message(Ok(phase)), None);
+    }
+    for (phase, reason) in [(Phase::Ready, "ready"), (Phase::Unmanaged, "unmanaged")] {
+        assert_eq!(
+            reconcile_failure_message(Err(phase)),
+            Some(format!(
+                "hex_pin_reconcile_failed result=error reason={reason}"
+            ))
+        );
+        assert_eq!(reconcile_failure_message(Ok(phase)), None);
+    }
+}
+
+#[test]
 fn enrollment_waits_for_exit_and_launch() {
     for (case, expected, launch_phase) in [
         ("normal", Ok(AWAIT_LAUNCH), Phase::Ready),

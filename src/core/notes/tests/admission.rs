@@ -1,0 +1,223 @@
+use super::*;
+
+#[test]
+fn worker_launch_failure_is_returned_with_durable_admission() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    let settings = settings_fixture();
+    let mut generation_at_launch = None;
+
+    let submission = submit_in(
+        &root.0,
+        meetings,
+        ID,
+        Request::MakeNotes,
+        false,
+        &settings,
+        || {
+            queue::start_worker_in(&root.0, meetings, i64::MAX, || {
+                let row = queue::read(&root.0, ID).unwrap().unwrap();
+                assert!(matches!(row.state, JobState::Queued));
+                generation_at_launch = row.generation;
+                Err(std::io::Error::other("fixture launch failure"))
+            })
+        },
+    )
+    .unwrap();
+
+    let Admission::Queued(generation) = submission.admission else {
+        panic!("expected a newly queued generation");
+    };
+    assert_eq!(generation_at_launch.as_ref(), Some(&generation));
+    assert_eq!(
+        submission.wake.unwrap_err().to_string(),
+        "fixture launch failure"
+    );
+    let row = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(row.generation, Some(generation));
+    assert!(matches!(row.state, JobState::Queued));
+}
+
+#[test]
+fn repeated_submission_identifies_the_existing_row_without_rewriting_it() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    let settings = settings_fixture();
+    let submit = || {
+        submit_in(
+            &root.0,
+            meetings,
+            ID,
+            Request::MakeNotes,
+            false,
+            &settings,
+            || Ok(()),
+        )
+    };
+    let path = root.0.join("local/notes-jobs").join(format!("{ID}.json"));
+    let Admission::Queued(generation) = submit().unwrap().admission else {
+        panic!("expected a newly queued generation");
+    };
+    let original = fs::read(&path).unwrap();
+    assert_eq!(
+        submit().unwrap().admission,
+        Admission::Existing(Some(generation))
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+
+    let mut legacy: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    legacy.as_object_mut().unwrap().remove("generation");
+    store_io::write(&path, &legacy).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert_eq!(submit().unwrap().admission, Admission::Existing(None));
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+#[test]
+fn preserved_summary_is_existing_until_regeneration_queues_a_new_generation() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    let settings = settings_fixture();
+    let summary_path = folder.join("english-summary.json");
+    let published = summary();
+    fs::write(&summary_path, &published).unwrap();
+    let submit = |mode, confirmed| {
+        submit_in(&root.0, meetings, ID, mode, confirmed, &settings, || Ok(())).unwrap()
+    };
+
+    assert_eq!(
+        submit(Request::MakeNotes, false).admission,
+        Admission::Existing(None)
+    );
+    let row = queue::read(&root.0, ID).unwrap().unwrap();
+    assert!(matches!(row.state, JobState::Done { .. }));
+
+    let Admission::Queued(generation) = submit(Request::TryAgain, true).admission else {
+        panic!("expected a newly queued generation");
+    };
+    let row = queue::read(&root.0, ID).unwrap().unwrap();
+    assert_eq!(row.generation, Some(generation));
+    assert!(matches!(row.state, JobState::Queued));
+    assert_eq!(fs::read_to_string(summary_path).unwrap(), published);
+}
+
+#[test]
+fn rejected_submission_leaves_no_queue_row_and_never_wakes_the_worker() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    let settings = settings_fixture();
+    fs::write(folder.join("manifest.json"), br#"{"status":"recording"}"#).unwrap();
+
+    let submission = submit_in(
+        &root.0,
+        meetings,
+        ID,
+        Request::MakeNotes,
+        false,
+        &settings,
+        || {
+            panic!("rejected submission tried to wake the worker");
+        },
+    );
+
+    assert!(submission.is_err());
+    assert!(queue::read(&root.0, ID).unwrap().is_none());
+}
+
+fn assert_skipped(root: &Path, meetings: &Path, mode: Option<Request>, settings: &NotesSettings) {
+    assert_eq!(
+        queue::enqueue_request(root, meetings, ID, mode, settings, false).unwrap(),
+        Admission::Skipped
+    );
+    assert!(queue::read(root, ID).unwrap().is_none());
+}
+
+#[test]
+fn suppressed_meeting_skips_admission() {
+    use crate::core::meeting_delete::{Eligibility, Storage, suppressed_ids};
+
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    let state = root.0.join("state");
+    fs::create_dir(&state).unwrap();
+    let storage = Storage::new(meetings, &state).unwrap();
+    storage
+        .delete(
+            ID,
+            "Synthetic meeting".into(),
+            1793946600000,
+            |_| Ok(Eligibility::Ready),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(suppressed_ids(&state).unwrap().contains(ID));
+    assert_skipped(
+        &state,
+        meetings,
+        Some(Request::MakeNotes),
+        &settings_fixture(),
+    );
+}
+
+#[test]
+fn held_physical_part_skips_admission() {
+    use crate::core::meeting_parts::Meeting;
+
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let mut session = Meeting::begin(&root.0, ID, 1793946600000).unwrap();
+    session.pause(&root.0).unwrap();
+    assert_skipped(
+        &root.0,
+        folder.parent().unwrap(),
+        Some(Request::MakeNotes),
+        &settings_fixture(),
+    );
+}
+
+#[test]
+fn notes_off_skips_automatic_admission() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    let settings = NotesSettings {
+        engine: "off".into(),
+        ..settings_fixture()
+    };
+    assert!(
+        queue::enqueue_request(
+            &root.0,
+            meetings,
+            ID,
+            Some(Request::MakeNotes),
+            &settings,
+            false
+        )
+        .is_err()
+    );
+    assert_skipped(&root.0, meetings, None, &settings);
+}
+
+#[test]
+fn short_recording_skips_automatic_admission() {
+    use crate::core::recording_guard::{Eligibility, eligibility};
+
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    fs::write(
+        folder.join("transcript.ndjson"),
+        r#"{"text":"Short call."}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        eligibility(&root.0, meetings, ID).unwrap(),
+        Eligibility::Short
+    );
+    assert_skipped(&root.0, meetings, None, &settings_fixture());
+}
