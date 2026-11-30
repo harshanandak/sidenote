@@ -97,8 +97,7 @@ function Read-HexArtifact($Artifact, [string]$Signer, [string]$Folder, [scriptbl
             $length = $reply.Content.Headers.ContentLength
             if ($null -ne $length -and $length -ne $Artifact.bytes) { throw "$id Content-Length mismatch." }
             $body = $reply.Content.ReadAsStreamAsync($timeout.Token).GetAwaiter().GetResult()
-            # Keep one handle through verification, allowing the verifier to read.
-            $file = [IO.File]::Open($path, 'CreateNew', 'Write', 'Read')
+            $file = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
             $hash = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
             try {
                 $buffer = [byte[]]::new(65536)
@@ -114,7 +113,13 @@ function Read-HexArtifact($Artifact, [string]$Signer, [string]$Folder, [scriptbl
                 $sha = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
             } finally { $hash.Dispose() }
             if ($sha -cne $Artifact.sha256) { throw "$id SHA-256 mismatch." }
-            $file.Flush()
+            $file.Dispose()
+            $file = [IO.File]::OpenRead($path)
+            if ($file.Length -ne $Artifact.bytes) { throw "$id staged size changed before verification." }
+            $digest = [Security.Cryptography.SHA256]::Create()
+            try { $stagedSha = [Convert]::ToHexString($digest.ComputeHash($file)) }
+            finally { $digest.Dispose() }
+            if ($stagedSha -ine $sha) { throw "$id staged SHA-256 changed before verification." }
             $signature = & $ReadSignature $path
             if ($signature.status -cne 'Valid' -or ![string]::Equals($signature.signer, $Signer) -or $signature.timestamped -ne $true) {
                 throw "$id requires a valid, timestamped signature from the expected signer."

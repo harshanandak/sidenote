@@ -7,11 +7,6 @@ $ast = [Management.Automation.Language.Parser]::ParseFile($wrapper, [ref]$null, 
 $verifier = $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -like '*Get-AuthenticodeSignature' }, $true)
 if ($verifier.GetCommandName() -cne 'Microsoft.PowerShell.Security\Get-AuthenticodeSignature') { throw 'The verifier must be module-qualified.' }
 . (Join-Path $PSScriptRoot 'qualify_hex_artifacts_internal.ps1')
-$artifactAst = (Get-Command Read-HexArtifact).ScriptBlock.Ast
-$fileOpens = $artifactAst.FindAll({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member.Value -eq 'Open' }, $true)
-if ($fileOpens.Count -ne 1 -or $fileOpens[0].Arguments[3].Value -cne 'Read') {
-    throw 'The staged artifact must keep its original read-sharing handle.'
-}
 $stage = if ($IsWindows) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
 
 function Assert-BlockedStage($Path) {
@@ -93,7 +88,8 @@ function Invoke-Fixture {
             param($path)
             $id = $calls[$calls.Count - 1]
             if ([IO.Path]::GetFileName($path) -cnotlike "$id.*") { throw 'Signer received the wrong fake artifact.' }
-            $reader = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+            if ($file.CanWrite -or !$file.CanRead) { throw 'Verification requires a held read-only handle.' }
+            $reader = [IO.File]::OpenRead($path)
             try { if ($reader.Length -ne $contents[$id].Length) { throw 'Signer could not see the complete file.' } }
             finally { $reader.Dispose() }
             try { [IO.File]::Open($path, 'Open', 'Write', 'None').Dispose(); throw 'The staged file was not held.' }
