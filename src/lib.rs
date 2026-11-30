@@ -13,6 +13,8 @@ mod hex_install_state;
 pub mod hex_labs;
 #[cfg(any(windows, test))]
 pub mod hex_policy;
+#[cfg(windows)]
+pub mod hex_reconcile;
 pub mod listener;
 pub mod mcp;
 #[cfg(all(windows, feature = "desktop"))]

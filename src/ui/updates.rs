@@ -37,7 +37,11 @@ impl Default for Updates {
     fn default() -> Self {
         Self {
             status: updates::load(),
-            channel: updates::channel(),
+            channel: if cfg!(test) && super::isolated() {
+                Channel::DEFAULT_UPDATE
+            } else {
+                updates::channel()
+            },
             listener: updates::listener_status(),
             listener_busy: false,
             listener_open: Cell::new(None),
@@ -325,7 +329,7 @@ impl State {
     fn install_update(&mut self) {
         let _ = self.install_update_with(|publish| updates::apply(true, Vec::new(), publish));
     }
-    fn install_update_with(
+    pub(super) fn install_update_with(
         &mut self,
         run: impl FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send + 'static,
     ) -> Option<std::thread::JoinHandle<()>> {

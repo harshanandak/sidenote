@@ -17,7 +17,7 @@ pub(super) fn before_save() -> io::Result<()> {
     Ok(())
 }
 
-fn fail_save<T>(nth: usize, run: impl FnOnce() -> T) -> T {
+pub(crate) fn fail_save<T>(nth: usize, run: impl FnOnce() -> T) -> T {
     FAIL_SAVE.set(nth);
     let result = run();
     assert_eq!(FAIL_SAVE.get(), 0, "fixture did not hit the save");
@@ -40,11 +40,11 @@ fn fail_write_at<T>(stage: WriteStage, run: impl FnOnce() -> T) -> T {
 }
 
 #[derive(Default)]
-struct Fake {
-    value: Option<RegistryValue>,
+pub(crate) struct Fake {
+    pub(crate) value: Option<RegistryValue>,
     reads: usize,
     attempts: usize,
-    writes: usize,
+    pub(crate) writes: usize,
     edit: Option<RegistryValue>,
     deny: bool,
 }
@@ -414,6 +414,40 @@ fn forward_refuses_a_saved_reverse_intent() {
         apply_in(root.path(), &mut registry),
         Err(REVERSE_FINALIZE)
     ));
+    assert_eq!(registry.attempts, 1);
+
+    #[cfg(windows)]
+    {
+        let session = Session::open(root.path()).unwrap();
+        assert_eq!(session.recover(&mut registry), Ok(true));
+        assert_eq!(session.journal.borrow().phase, Phase::Unmanaged);
+        assert_eq!(registry.attempts, 1);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn locked_recovery_never_enrolls_and_witness_follows_applied_ownership() {
+    let root = tempfile::tempdir().unwrap();
+    let mut registry = Fake::default();
+    let session = Session::open(root.path()).unwrap();
+    assert_eq!(session.recover(&mut registry), Ok(false));
+    assert_eq!(registry.attempts, 0);
+    assert!(!session.applied());
+    assert!(session.witness_exit().is_err());
+    drop(session);
+    let session = Session::open(root.path()).unwrap();
+    apply_locked(&session, &mut registry, true).unwrap();
+    assert!(session.applied());
+    assert!(!session.witnessed());
+    assert_eq!(
+        session.witness_exit(),
+        Ok(Phase::Pending(Pending::AwaitLaunch))
+    );
+    drop(session);
+    let session = Session::open(root.path()).unwrap();
+    assert!(session.witnessed());
+    assert_eq!(session.recover(&mut registry), Ok(false));
     assert_eq!(registry.attempts, 1);
 }
 

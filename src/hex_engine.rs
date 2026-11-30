@@ -573,6 +573,25 @@ impl HexEngine {
     pub fn status_for_command(&self) -> Result<EngineState> {
         self.status_with_budget(CALL_TIMEOUT)
     }
+    #[cfg(windows)]
+    pub(crate) fn status_for_maintenance(&self) -> Result<EngineState> {
+        self.parse_maintenance_status(control(json!({"command":"status"}), CALL_TIMEOUT)?)
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn parse_maintenance_status(&self, v: Value) -> Result<EngineState> {
+        if !v["meeting"]["state"].is_string()
+            || !v["capture"]["state"].is_string()
+            || !matches!(
+                v.pointer("/model/preparing"),
+                Some(Value::Null | Value::String(_))
+            )
+        {
+            return Err(failed("incomplete maintenance status"));
+        }
+        self.parse_status(v)
+    }
+
     fn status_with_budget(&self, budget: Duration) -> Result<EngineState> {
         let v = control(json!({"command":"status"}), budget)?;
         self.parse_status(v)
@@ -1363,3 +1382,6 @@ impl StatusWatcher {
 fn newest_cli() -> Result<PathBuf> {
     Err(failed(crate::platform::UNAVAILABLE))
 }
+
+#[cfg(test)]
+mod maintenance_tests;

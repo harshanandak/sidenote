@@ -71,7 +71,7 @@ fn protect_close(hwnd: isize, handle: &rune::AppHandle<State>) -> std::io::Resul
     })
 }
 
-fn request_close(state: &mut State, tx: &mut rune::Tx) -> bool {
+pub(super) fn request_close(state: &mut State, tx: &mut rune::Tx) -> bool {
     if CLOSE_ACCEPTED.get() {
         return true;
     }

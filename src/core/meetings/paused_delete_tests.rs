@@ -1,10 +1,13 @@
 use super::recycle_meeting_in;
+#[path = "paused_recycle_races.rs"]
+mod races;
 use crate::core::{
     meeting_delete::{DeleteError, Eligibility, Storage, suppressed_ids},
     meeting_parts::{self, Meeting, Phase},
     meeting_router::jobs,
     notes::{NotesSettings, Request, queue},
 };
+pub(in crate::core) use races::{Point, at};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, sync::Mutex};
 

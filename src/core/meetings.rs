@@ -1193,7 +1193,7 @@ mod diary_title_tests {
 
 #[cfg(test)]
 #[path = "meetings/paused_delete_tests.rs"]
-mod paused_delete_tests;
+pub(super) mod paused_delete_tests;
 
 #[cfg(test)]
 mod recycle_tests {

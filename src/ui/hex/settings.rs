@@ -248,6 +248,10 @@ fn active(s: &State) -> (Page, usize) {
     }
 }
 
+pub(super) fn ask_scroll(s: &State) -> Option<&'static str> {
+    (active(s).0 != Page::Prompts).then_some("hex-scroll")
+}
+
 pub(in crate::ui) fn section_visible(s: &State, section: Section) -> bool {
     let page = current(section).0;
     page.visible(CHANNEL) && page.shown(s)
@@ -3360,7 +3364,12 @@ pub fn pane(
                 .items_center()
                 .child(doc.grow(1.0).min_h(0.0).pb(16.0))
         } else {
-            scroll(col().w_full().items_center().child(doc), "hex-scroll").on_scroll_offset({
+            super::super::ask::page_scroll(
+                s,
+                col().w_full().items_center().child(doc),
+                "hex-scroll",
+            )
+            .chain_scroll_offset({
                 let offset = s.hex.shell.jump_offset.clone();
                 let max = s.hex.shell.jump_max.clone();
                 move |pos| {

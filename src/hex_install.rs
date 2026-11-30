@@ -1,11 +1,13 @@
 //! Explicit, per-user Hex setup. Constructing state and detecting files never use the network.
+use crate::core::hex_pin::{self, Failed, Phase, Session};
 use crate::hex_dependency::{self, Artifact, Asset, HexDependency};
 use std::{
     fs::{self, File, OpenOptions},
     io::{Read, Write},
-    os::windows::{fs::OpenOptionsExt, process::CommandExt},
+    os::windows::{fs::OpenOptionsExt, io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
 
@@ -25,7 +27,7 @@ fn valid_version(version: &str) -> bool {
         && version != ".."
 }
 
-pub fn detect_in(root: &Path) -> Installation {
+pub(crate) fn detect_raw(root: &Path) -> Installation {
     let pointer = root.join("current-version");
     if let Ok(version) = fs::read_to_string(&pointer) {
         let version = version.trim();
@@ -52,10 +54,144 @@ pub fn detect_in(root: &Path) -> Installation {
     }
 }
 
+pub(crate) fn install_root() -> Option<PathBuf> {
+    let home = crate::platform::data_home();
+    home.is_absolute().then(|| home.join("hex"))
+}
+
+static DETECTOR: LazyLock<Mutex<Detector>> = LazyLock::new(Mutex::default);
+
+pub(crate) fn verify_for_reconcile(root: &Path, install: &Installation) -> bool {
+    let Ok(mut detector) = DETECTOR.lock() else {
+        return false;
+    };
+    let cache = &mut detector.verified;
+    *cache = None;
+    let pin = hex_dependency::select_asset(hex_dependency::PACKAGED, std::env::consts::ARCH);
+    let checked =
+        pin.and_then(|pin| verify_installed(install, &pin, cache, || detect_raw(root), || Ok(())));
+    detector.rejected = checked.is_err();
+    !detector.rejected
+}
+
 pub fn detect() -> Installation {
-    std::env::var_os("APPDATA")
-        .map(|p| detect_in(&PathBuf::from(p).join("hex")))
-        .unwrap_or(Installation::Incomplete)
+    let (Some(root), Some(journal), Ok(mut detector)) =
+        (install_root(), hex_pin::root(), DETECTOR.try_lock())
+    else {
+        return Installation::Incomplete;
+    };
+    let pin = hex_dependency::select_asset(hex_dependency::PACKAGED, std::env::consts::ARCH);
+    detector.detect_in(&journal, pin.as_ref().ok(), || detect_raw(&root))
+}
+
+#[derive(Default)]
+struct Detector {
+    verified: Option<(Installation, [FileStamp; 2])>,
+    rejected: bool,
+}
+
+impl Detector {
+    fn detect_in(
+        &mut self,
+        root: &Path,
+        pin: Option<&HexDependency>,
+        raw: impl Fn() -> Installation,
+    ) -> Installation {
+        let Ok(journal) = Session::open(root) else {
+            return Installation::Incomplete;
+        };
+        if self.rejected || journal.refuses_detection() {
+            return Installation::Incomplete;
+        }
+        let installation = raw();
+        if installation == Installation::Missing {
+            self.verified = None;
+            if journal.invalidate_ready().is_ok() {
+                return installation;
+            }
+            return Installation::Incomplete;
+        }
+        if pin.is_some_and(|pin| {
+            verify_installed(&installation, pin, &mut self.verified, raw, || {
+                journal.invalidate_ready()
+            })
+            .is_ok()
+        }) {
+            return installation;
+        }
+        self.verified = None;
+        self.rejected = journal
+            .set_phase(Phase::Failed(Failed::RejectedInstall))
+            .is_err();
+        Installation::Incomplete
+    }
+}
+
+type FileStamp = (u32, u32, u32, u64, u64, u64);
+
+fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: the open file and writable output outlive the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let time = |t: windows_sys::Win32::Foundation::FILETIME| {
+        (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+    };
+    Ok((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+        time(info.ftCreationTime),
+        time(info.ftLastWriteTime),
+        (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
+    ))
+}
+
+fn verify_installed(
+    installation: &Installation,
+    pin: &HexDependency,
+    cached: &mut Option<(Installation, [FileStamp; 2])>,
+    redetect: impl FnOnce() -> Installation,
+    invalidate_ready: impl FnOnce() -> std::io::Result<()>,
+) -> Result<()> {
+    let Installation::Installed { version, exe } = installation else {
+        return Err("Hex setup finished, but Sidenote could not find Hex. Use the download page.");
+    };
+    if version != &pin.version {
+        return Err("Hex setup installed a different build than expected.");
+    }
+    let invalid = "An installed Hex file did not match the pinned dependency.";
+    let open = |path: &Path| OpenOptions::new().read(true).share_mode(1).open(path);
+    let mut console = open(&exe.with_file_name("hex.com")).map_err(|_| invalid)?;
+    let mut exe = open(exe).map_err(|_| invalid)?;
+    let stamps = [
+        file_stamp(&console).map_err(|_| invalid)?,
+        file_stamp(&exe).map_err(|_| invalid)?,
+    ];
+    if cached
+        .as_ref()
+        .is_some_and(|(path, files)| path == installation && *files == stamps)
+    {
+        return Ok(());
+    }
+    invalidate_ready().map_err(|_| "Could not invalidate Hex install health.")?;
+    for (file, artifact) in [
+        (&mut console, &pin.asset.console),
+        (&mut exe, &pin.asset.exe),
+    ] {
+        if !matches_file(file, artifact).unwrap_or(false) {
+            return Err(invalid);
+        }
+    }
+    if redetect() != *installation {
+        return Err("Hex changed while Sidenote was verifying it. Check again.");
+    }
+    *cached = Some((installation.clone(), stamps));
+    Ok(())
 }
 
 fn matches_file(file: &mut File, artifact: &Artifact) -> std::io::Result<bool> {
@@ -65,6 +201,9 @@ fn matches_file(file: &mut File, artifact: &Artifact) -> std::io::Result<bool> {
 
 trait Backend {
     fn detect(&self) -> Installation;
+    fn detect_raw(&self) -> Installation {
+        self.detect()
+    }
     fn check_allowed(&self) -> Result<()>;
     fn pinned(&mut self) -> Result<HexDependency>;
     fn download(
@@ -124,26 +263,13 @@ fn try_install(backend: &mut impl Backend, report: &mut dyn FnMut(State)) -> Res
     drop(pinned);
     dir.close()
         .map_err(|_| "Hex setup finished, but its temporary download could not be removed.")?;
-    let installation = backend.detect();
-    let Installation::Installed { version, exe } = &installation else {
-        return Err("Hex setup finished, but Sidenote could not find Hex. Use the download page.");
-    };
-    if version != &pin.version {
-        return Err("Hex setup installed a different build than expected.");
-    }
-    let console = exe.with_file_name("hex.com");
-    for (path, artifact) in [(&console, &pin.asset.console), (exe, &pin.asset.exe)] {
-        if !File::open(path)
-            .and_then(|mut file| matches_file(&mut file, artifact))
-            .unwrap_or(false)
-        {
-            return Err("An installed Hex file did not match the pinned dependency.");
-        }
-    }
-    if backend.detect() != installation {
-        return Err("Hex changed while Sidenote was verifying it. Check again.");
-    }
-    Ok(())
+    verify_installed(
+        &backend.detect_raw(),
+        &pin,
+        &mut None,
+        || backend.detect_raw(),
+        || Ok(()),
+    )
 }
 
 /// Must only be called by the UI worker started by an explicit Install Hex click.
@@ -243,6 +369,9 @@ fn wait_hidden(command: &mut Command, timeout: Duration) -> Result<i32> {
 impl Backend for WindowsBackend {
     fn detect(&self) -> Installation {
         detect()
+    }
+    fn detect_raw(&self) -> Installation {
+        install_root().map_or(Installation::Incomplete, |root| detect_raw(&root))
     }
     fn check_allowed(&self) -> Result<()> {
         unelevated()?;
@@ -372,18 +501,128 @@ mod tests {
         }
     }
 
+    fn verified_fixture(root: &Path) -> (HexDependency, PathBuf) {
+        let pin = select_asset(&fixture().to_string(), "x86_64").unwrap();
+        let version = root.join("versions").join(&pin.version);
+        fs::create_dir_all(&version).unwrap();
+        fs::write(root.join("current-version"), &pin.version).unwrap();
+        fs::write(version.join("hex.exe"), b"def").unwrap();
+        fs::write(version.join("hex.com"), b"ghi").unwrap();
+        (pin, version)
+    }
+
+    #[test]
+    fn detect_refuses_rejected_install() {
+        for failure in ["exe", "console", "version", "pointer", "save"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path().join("hex");
+            let journal = temp.path().join("journal");
+            let (pin, version) = verified_fixture(&root);
+            let raw = || detect_raw(&root);
+            let mut detector = Detector::default();
+            assert_eq!(detector.detect_in(&journal, Some(&pin), raw), raw());
+
+            let samples = Cell::new(0);
+            match failure {
+                "exe" | "save" => {
+                    // Keep the former file ID occupied while writing a same-length replacement.
+                    let exe = version.join("hex.exe");
+                    fs::rename(&exe, version.join("old.exe")).unwrap();
+                    fs::write(&exe, b"bad").unwrap();
+                }
+                "console" => fs::remove_file(version.join("hex.com")).unwrap(),
+                "version" => {
+                    fs::rename(&version, root.join("versions/1.2.3")).unwrap();
+                    fs::write(root.join("current-version"), "1.2.3").unwrap();
+                }
+                _ => detector.verified = None,
+            }
+            let mut detect = || {
+                detector.detect_in(&journal, Some(&pin), || {
+                    let second = samples.replace(samples.get() + 1) != 0;
+                    if failure == "pointer" && second {
+                        fs::write(root.join("current-version"), "1.2.3").unwrap();
+                    }
+                    raw()
+                })
+            };
+            assert_eq!(
+                if failure == "save" {
+                    hex_pin::fail_save(1, detect)
+                } else {
+                    detect()
+                },
+                Installation::Incomplete,
+                "{failure}"
+            );
+            verified_fixture(&root);
+            assert_eq!(
+                detector.detect_in(&journal, Some(&pin), raw),
+                Installation::Incomplete
+            );
+            assert_eq!(
+                Detector::default().detect_in(&journal, Some(&pin), raw),
+                if failure == "save" {
+                    raw()
+                } else {
+                    Installation::Incomplete
+                },
+                "{failure}"
+            );
+        }
+    }
+
+    #[test]
+    fn repair_revalidates_after_rejection_is_cleared() {
+        use crate::hex_reconcile::tests::reconcile_fixture;
+        use hex_pin::Pending::{AwaitExit, Missing};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("hex");
+        let journal = temp.path().join("journal");
+        let mut detector = Detector::default();
+        let raw = || detect_raw(&root);
+        let phase = reconcile_fixture(&journal, raw()).unwrap();
+        assert_eq!(phase, Phase::Pending(Missing));
+        let detected = detector.detect_in(&journal, None, raw);
+        assert_eq!(detected, Installation::Missing);
+        assert!(State::default().begin(&detected));
+        let versions = root.join("versions");
+        fs::create_dir_all(&versions).unwrap();
+        assert_eq!(
+            detector.detect_in(&journal, None, raw),
+            Installation::Incomplete
+        );
+        fs::remove_dir(versions).unwrap();
+        let phase = reconcile_fixture(&journal, raw()).unwrap();
+        let refused = Detector::default().detect_in(&journal, None, raw);
+        assert_eq!(refused, Installation::Incomplete);
+        assert!(!State::default().begin(&refused));
+        assert_eq!(phase, Phase::Failed(Failed::RejectedInstall));
+
+        let (pin, _) = verified_fixture(&root);
+        assert!(!State::default().begin(&detector.detect_in(&journal, Some(&pin), raw)));
+        let phase = reconcile_fixture(&journal, raw()).unwrap();
+        assert_eq!(phase, Phase::Pending(AwaitExit));
+        assert_eq!(detector.detect_in(&journal, Some(&pin), raw), raw());
+        let install = raw();
+        let sample = Cell::new(Some(install.clone()));
+        let cached = detector.detect_in(&journal, Some(&pin), || sample.take().unwrap());
+        assert_eq!(cached, install);
+    }
+
     #[test]
     fn detection_uses_current_pointer_and_never_directory_time() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        assert_eq!(detect_in(root), Installation::Missing);
+        assert_eq!(detect_raw(root), Installation::Missing);
         let current = root.join("versions/3.4.0");
         fs::create_dir_all(&current).unwrap();
         fs::write(current.join("hex.exe"), b"mock").unwrap();
-        assert_eq!(detect_in(root), Installation::Incomplete);
+        assert_eq!(detect_raw(root), Installation::Incomplete);
         fs::write(root.join("current-version"), "3.4.0\n").unwrap();
         assert_eq!(
-            detect_in(root),
+            detect_raw(root),
             Installation::Installed {
                 version: "3.4.0".into(),
                 exe: current.join("hex.exe")
@@ -392,7 +631,7 @@ mod tests {
         fs::create_dir_all(root.join("versions/9.9.9")).unwrap();
         fs::write(root.join("versions/9.9.9/hex.exe"), b"mock").unwrap();
         assert_eq!(
-            detect_in(root),
+            detect_raw(root),
             Installation::Installed {
                 version: "3.4.0".into(),
                 exe: current.join("hex.exe")
@@ -407,7 +646,7 @@ mod tests {
             "3.4.0/../../escape",
         ] {
             fs::write(root.join("current-version"), pointer).unwrap();
-            assert_eq!(detect_in(root), Installation::Incomplete, "{pointer}");
+            assert_eq!(detect_raw(root), Installation::Incomplete, "{pointer}");
         }
     }
 
@@ -415,10 +654,10 @@ mod tests {
     fn legacy_and_unreadable_installations_are_not_missing() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("hex.exe"), b"mock").unwrap();
-        assert_eq!(detect_in(dir.path()), Installation::Incomplete);
+        assert_eq!(detect_raw(dir.path()), Installation::Incomplete);
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("current-version")).unwrap();
-        assert_eq!(detect_in(dir.path()), Installation::Incomplete);
+        assert_eq!(detect_raw(dir.path()), Installation::Incomplete);
     }
 
     #[test]

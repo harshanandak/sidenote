@@ -30,7 +30,7 @@ pub struct Ownership {
     applied: bool,
 }
 
-#[cfg(test)]
+#[cfg(any(windows, test))]
 impl Ownership {
     pub(crate) fn previous(&self) -> Option<&RegistryValue> {
         self.previous.as_ref()

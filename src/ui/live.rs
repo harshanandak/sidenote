@@ -8,7 +8,7 @@ use super::{
     list::text_title,
     roles,
     theme::Palette,
-    widgets::{dot, hairline, label, link, quiet_button, scroll},
+    widgets::{dot, hairline, label, link, quiet_button},
 };
 use chrono::{DateTime, Local, TimeZone};
 use rune::{El, ScrollSpec, TextEdit, col, el, row};
@@ -1625,14 +1625,14 @@ fn transcript_panel(s: &State, p: Palette, cap: f32) -> El {
 }
 
 /// The bottom bar: the recording pill next to the Ask pill, with the transcript above.
-fn bar(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let cap = limits(s).transcript;
     let panel = s
         .live
         .as_ref()
         .filter(|l| l.panel_open && cap >= 44.0)
         .map(|_| transcript_panel(s, p, cap));
-    ask::overlay_with(s, k, p, narrow, layer, parts_control(s, p), panel)
+    ask::overlay_with(s, k, p, layer, parts_control(s, p), panel)
 }
 
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
@@ -2126,7 +2126,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .w_full()
         .fill(p.bg)
         .child(
-            scroll(col().w_full().items_center().child(doc), "live-scroll").min_h(
+            ask::page_scroll(s, col().w_full().items_center().child(doc), "live-scroll").min_h(
                 if phase == Phase::Making || stopping {
                     0.0
                 } else {
@@ -2136,7 +2136,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         );
     if !stopping && (phase != Phase::Making || s.live.as_ref().is_some_and(|l| l.session.is_some()))
     {
-        pane = pane.child(bar(s, k, p, narrow, layer));
+        pane = pane.child(bar(s, k, p, layer));
     }
     pane
 }

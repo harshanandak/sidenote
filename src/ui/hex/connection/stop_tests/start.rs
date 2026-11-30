@@ -2,6 +2,9 @@ use super::*;
 use crate::ui::{live::Phase, theme, view};
 use rune::{Env, Key, KeyEvent, Runtime, text::TextSystem};
 use sidenote::{core::meeting_parts, updates::ListenerStatus};
+#[path = "paused_lifecycle.rs"]
+mod paused_lifecycle;
+
 const WIDE: (f32, f32) = (1334.0, 900.0);
 const PHONE: (f32, f32) = (390.0, 844.0);
 fn runtime(state: State, size: (f32, f32), dark: bool) -> Runtime<State> {

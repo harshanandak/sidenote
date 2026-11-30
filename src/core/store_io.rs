@@ -107,7 +107,7 @@ pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> 
     decode(read_bounded(path, super::file_reads::SUMMARY_MAX))
 }
 
-#[cfg(test)]
+#[cfg(any(windows, test))]
 pub(super) fn read_fresh<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     let _read = super::idle_pass::Span::begin("store_reads");
     reject_reparse(path)?;
