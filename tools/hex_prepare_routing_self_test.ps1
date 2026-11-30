@@ -21,6 +21,25 @@ function Assert-JobGuard([string]$Job, [string]$Expected) {
     Assert-Route ($guard.Success -and (Normalize-Route $guard.Groups['value'].Value) -ceq (Normalize-Route $Expected)) $Job
 }
 
+function Get-JobSteps([string]$Job) {
+    $steps = [regex]::Match($jobs[$Job], '(?ms)^    steps:[ \t]*\n(?<items>.*?)(?=^    \S|\z)')
+    Assert-Route $steps.Success "${Job}_steps"
+    foreach ($step in [regex]::Matches($steps.Groups['items'].Value, '(?ms)^      -(?:[ \t]+[^\n]*)?\n.*?(?=^      -(?:[ \t]|\n)|\z)')) {
+        $step.Value
+    }
+}
+
+function Get-StepScript([string]$Step, [string]$Name) {
+    $run = [regex]::Match($Step, '(?m)^(?:      -[ \t]+|        )run: \|[ \t]*\n(?<script>(?:^          [^\n]*\n)+)')
+    Assert-Route $run.Success "${Name}_script"
+    $run.Groups['script'].Value -creplace '(?m)^ {10}', ''
+}
+
+function Assert-FatalStep([string]$Job, [string]$Step) {
+    Assert-Route ($jobs[$Job] -cnotmatch '(?m)^    ["'']?continue-on-error["'']?[ \t]*:' -and
+        $Step -cnotmatch '(?m)^(?:      -[ \t]+|        )["'']?(?:if|continue-on-error)["'']?[ \t]*:') "${Job}_fatal_step"
+}
+
 # Read the job guards without dispatching Actions or checking out a second ref.
 $modeInput = '(?m)^      hex_qualification:\n(?:^        [^\n]+\n)*^        type: choice\n' +
     '        options: \[none, prepare, full\]\n        default: none\n'
@@ -36,15 +55,21 @@ github.event_name == 'workflow_dispatch' && inputs.hex_qualification != 'none' &
 github.ref != 'refs/heads/main' || !github.ref_protected)
 '@
 $denial = $jobs['reject-hex-qualification']
-Assert-Route ($denial -cmatch '(?m)^    permissions: \{\}$' -and $denial -cmatch '(?m)^          exit 1$' -and
-    $denial.Contains("echo 'Hex preparation requires a protected main dispatch with prepare selected and published proof disabled.' >&2") -and
+$denialSteps = @(Get-JobSteps 'reject-hex-qualification')
+Assert-Route ($denialSteps.Count -eq 1) 'unsupported_dispatch_one_step'
+Assert-FatalStep 'reject-hex-qualification' $denialSteps[0]
+$denialScript = Get-StepScript $denialSteps[0] 'unsupported_dispatch'
+Assert-Route ($denial -cmatch '(?m)^    permissions: \{\}$' -and $denialScript -cmatch '(?m)^exit 1$' -and
+    $denialScript.Contains("echo 'Hex preparation requires a protected main dispatch with prepare selected and published proof disabled.' >&2") -and
     $denial -cnotmatch '(?m)^      - uses:') 'unsupported_dispatch_fails'
 $prepare = $jobs['hex-qualification-prepare']
-$preflight = [regex]::Match($prepare, '(?m)^      - name: Require the exact protected main ref\n' +
-    '        shell: pwsh\n        run: \|\n(?<script>(?:^          [^\n]*\n)+)')
-$checkout = $prepare.IndexOf('uses: actions/checkout@')
-Assert-Route ($preflight.Success -and $checkout -gt ($preflight.Index + $preflight.Length) -and
-    $prepare -cmatch '(?m)^          ref: \$\{\{ github\.sha \}\}\n          persist-credentials: false$') 'exact_ref_and_dispatch_sha'
+$prepareSteps = @(Get-JobSteps 'hex-qualification-prepare')
+Assert-Route ($prepareSteps.Count -eq 4 -and $prepareSteps[0] -cmatch '^      - name: Require the exact protected main ref\n' -and
+    $prepareSteps[0] -cmatch '(?m)^        shell: pwsh$' -and
+    $prepareSteps[1] -cmatch '^      - uses: actions/checkout@' -and
+    $prepareSteps[1] -cmatch '(?m)^          ref: \$\{\{ github\.sha \}\}\n          persist-credentials: false$') 'exact_ref_and_dispatch_sha'
+Assert-FatalStep 'hex-qualification-prepare' $prepareSteps[0]
+$source = Get-StepScript $prepareSteps[0] 'prepare_preflight'
 $pythonStep = '(?m)^      - uses: actions/setup-python@[0-9a-f]{40} [^\n]*\n        id: python\n        with:\n' +
     '          python-version: ''3\.11''\n          architecture: x64$'
 Assert-Route ($prepare -cmatch '(?m)^    runs-on: windows-latest$' -and
@@ -59,7 +84,6 @@ Assert-Route ($routes.Count -eq 1 -and $routes[0].Filename -ceq 'release.yml') '
 'ok qualification.selection.protected_main'
 
 . (Join-Path $PSScriptRoot 'hex_proof_runner.ps1')
-$source = $preflight.Groups['script'].Value -creplace '(?m)^ {10}', ''
 $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($source))
 $cases = [ordered]@{
     protected_main = @{}
@@ -133,3 +157,24 @@ needs.exact-package-proof.outputs.artifact-id != '' &&
 needs.exact-package-proof.outputs.artifact-id == needs.package.outputs.artifact-id
 '@
 'ok qualification.selection.release_exclusion'
+
+$downloadSteps = @(Get-JobSteps 'exact-package-proof' |
+    Where-Object { $_ -cmatch '^      - name: Download the published release\n' })
+Assert-Route ($downloadSteps.Count -eq 1 -and $downloadSteps[0] -cmatch '(?m)^        if: inputs\.prove_published$' -and
+    $downloadSteps[0] -cmatch '(?m)^        shell: pwsh$') 'published_download_step'
+$publishedSource = Get-StepScript $downloadSteps[0] 'published_download'
+& {
+    $ghCalls = [Collections.Generic.List[object]]::new()
+    function gh { $ghCalls.Add($args); throw 'Published download fixture received an unexpected gh call.' }
+    $oldTag = $env:RELEASE_TAG
+    $output = [Collections.Generic.List[object]]::new()
+    $message = ''
+    try {
+        $env:RELEASE_TAG = ''
+        & ([scriptblock]::Create($publishedSource)) | ForEach-Object { $output.Add($_) }
+    } catch {
+        $message = $_.Exception.Message
+    } finally { $env:RELEASE_TAG = $oldTag }
+    Assert-Route ($message -ceq 'Expected a versioned release tag.' -and !$ghCalls.Count -and !$output.Count) 'published_empty_tag'
+}
+'ok qualification.selection.published_empty_tag'
