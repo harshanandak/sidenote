@@ -51,6 +51,10 @@ mock_upload() {
             [[ $replace == --clobber ]] || return 1
             rm -- "$REMOTE_ASSETS/$name" || return 1
             after_write "${boundary}clobber:$name"
+            if [[ $boundary == restore- && -n ${RESTORE_HEADER:-} ]]; then
+                printf 'gh: %s: Bearer fixture-header-canary%s\n' "$RESTORE_HEADER" "${RESTORE_HEADER_STATUS:-}" >&2
+                return 1
+            fi
             if [[ $name == releases.latest.json && ${FAIL_FEED_UPLOAD:-0} == 1 ]]; then
                 echo 'gh: Simulated failed feed upload after deletion' >&2
                 return 1
@@ -112,7 +116,9 @@ curl() {
             if [[ $fault == download && $name == sidenote-latest-Setup.exe ]]; then return 1; fi
             if [[ $fault == stale && $name == releases.latest.json ]]; then cat "$STALE_FEED"; return; fi
             if [[ -n ${SNAPSHOT_CACHE:-} && ! -s $WRITE_LOG ]]; then cat -- "$SNAPSHOT_CACHE/$name"; return $?; fi
-            if [[ ${SNAPSHOT_ID_CHANGE:-0} == 1 && $name == SHA256SUMS ]]; then : > "$REMOTE_STATE/snapshot-read"; fi
+            if [[ $name == SHA256SUMS && ( ${SNAPSHOT_ID_CHANGE:-0} == 1 || ${SNAPSHOT_HANG:-0} == 1 ) ]]; then
+                : > "$REMOTE_STATE/snapshot-read"
+            fi
             cat -- "$REMOTE_ASSETS/$name" || return 1
             if [[ ${REFUSAL_CHANGE:-} == restore-read && $name == SHA256SUMS && -f $REMOTE_STATE/ref-refused ]]; then
                 printf 'mutation\n'
@@ -129,6 +135,10 @@ gh() {
     case "$1 $2" in
         'api repos/fixture/sidenote/releases/tags/latest-main'|'api repos/fixture/sidenote/git/ref/tags/latest-main'|'api repos/fixture/sidenote/git/tags/'*)
             [[ $# == 2 ]] || return 1
+            if [[ ${SNAPSHOT_HANG:-0} == 1 && ! -s $WRITE_LOG && -f $REMOTE_STATE/snapshot-read ]]; then
+                : > "$REMOTE_STATE/snapshot-hung"
+                sleep 20
+            fi
             MOCK_AUTHENTICATED=1 GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= \
                 curl --disable "https://api.github.com/$2" ;;
         "api repos/fixture/sidenote/compare/$RELEASE_SHA...heads/main?per_page=1") respond "$MAIN_STATUS" ;;
@@ -226,8 +236,9 @@ gh() {
             if [[ $3 == POST && ${TAG_RESPONSE:-} == absent && ! -s $REMOTE_STATE/tag-sha ]]; then
                 ref_args=(POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/tags/latest-main -f "sha=$RELEASE_SHA")
                 boundary=ref-post
-            fi
-            cmp -- <(printf '%s\0' "$@") <(printf '%s\0' api -X "${ref_args[@]}" --silent) || return 1
+                ref_args+=(--silent)
+            else ref_args+=(--silent --include); fi
+            cmp -- <(printf '%s\0' "$@") <(printf '%s\0' api -X "${ref_args[@]}") || return 1
             echo "$3" >> "$WRITE_LOG"
             if [[ ${FAIL_REF_UPDATE:-0} == 1 ]]; then
                 case ${REFUSAL_CHANGE:-} in
@@ -239,8 +250,13 @@ gh() {
                         ;;
                     transport|restore-read) : > "$REMOTE_STATE/ref-refused" ;;
                 esac
-                echo '{"message":"Resource not accessible by integration","extra":"fixture-body-canary"}'
+                case ${REFUSAL_CHANGE:-} in
+                    no-status) echo 'gh: transport failed' >&2; return 1 ;;
+                    message) printf 'HTTP/2 500 Internal Server Error\r\n\r\n'; echo 'HTTP 403' >&2; return 1 ;;
+                esac
+                printf 'HTTP/2 %s Refused\r\nX-Fixture: fixture-body-canary\r\n\r\n' "${REFUSAL_HTTP:-403}"
                 printf 'gh: Resource not accessible by integration %s (HTTP %s)\n' "$GH_TOKEN" "${REFUSAL_HTTP:-403}" >&2
+                if [[ ${REFUSAL_CHANGE:-} == conflict ]]; then echo 'gh: Server error (HTTP 500)' >&2; fi
                 echo 'gh: unrelated diagnostic fixture-stderr-canary' >&2
                 return 1
             fi
@@ -274,6 +290,13 @@ gh() {
     esac
 }
 export -f gh curl respond asset_inventory mock_upload after_write
+timeout() {
+    if [[ ${SNAPSHOT_HANG:-0} == 1 && $1 == -k && $2 == 1s && $3 == 25s ]]; then
+        shift 3
+        command timeout -k 1s 3s "$@"
+    else command timeout "$@"; fi
+}
+export -f timeout
 
 sort() {
     if [[ ${FAIL_RETENTION_SORT:-0} == 1 ]]; then
@@ -459,7 +482,7 @@ run_retention_attempt() {
         env "$@" bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
     if [[ $status != "$expected_exit" || $output != *"$expected_output"* || $(<"$log") != "$expected_writes" ||
         ( $output == *'Previous Latest generation restored and verified.'* && $expected_output != *'Previous Latest generation restored and verified.'* ) ||
-        $output == *fixture-*-canary* || ( $status != 0 && $output == *'Latest publish completed'* ) ]]; then
+        $output == *fixture-*-canary* || ${output,,} == *authorization:* || ( $status != 0 && $output == *'Latest publish completed'* ) ]]; then
         printf '%s failed (exit %s):\n%s\n' "$name" "$status" "${output//fixture-*-canary/[redacted]}" >&2
         cat "$log" >&2
         exit 1
@@ -620,7 +643,7 @@ read_public_asset() {
 }
 
 restore_cases() {
-    local name mode asset operation expected boundary previous="$tmp/retained-134"
+    local name mode asset operation expected boundary previous="$tmp/retained-134" start repair
     local refused="$writes"$'\nPATCH' attempted
     local -a refusal=(FAIL_REF_UPDATE=1 GH_TOKEN=fixture-redaction-canary ANNOTATED_REF=1)
     name=ref-update-403-restores-previous
@@ -631,7 +654,7 @@ restore_cases() {
     for asset in "$previous"/*; do read_public_asset "${asset##*/}" | cmp -- - "$asset"; done
     echo "Passed: $name"
 
-    for mode in unavailable stale identity ref release package transport restore-next restore-read uncertain; do
+    for mode in unavailable stale identity ref release package transport restore-next restore-read uncertain conflict message no-status snapshot-timeout; do
         local -a fault=()
         case $mode in
             unavailable) name=restore-refused-unverifiable-baseline ;;
@@ -644,6 +667,8 @@ restore_cases() {
             restore-next) name=release-changed-between-restore-writes; fault=(REFUSAL_CHANGE=restore-next) ;;
             restore-read) name=restore-public-readback-failed; fault=(REFUSAL_CHANGE=restore-read) ;;
             uncertain) name=uncertain-ref-update-does-not-restore; fault=(REFUSAL_HTTP=500) ;;
+            conflict|message|no-status) name="refusal-authority/$mode"; fault=(REFUSAL_CHANGE="$mode") ;;
+            snapshot-timeout) name=snapshot-timeout-keeps-forward-repair; fault=(SNAPSHOT_HANG=1) ;;
         esac
         seed_readback_case
         expected='Previous Latest generation could not be restored and verified.'
@@ -655,9 +680,12 @@ restore_cases() {
                 (cd "$remote" && sha256sum -- "$setup" "$feed" 'sidenote-0.1.1-dev.2.main.134-latest-full.nupkg') > "$remote/$sums"
                 ;;
             uncertain) expected='(HTTP 500)' ;;
+            conflict|message) expected='Update Latest tag ref failed.' ;;
+            no-status) expected='gh: transport failed' ;;
             restore-next) attempted+=$'\n'"upload $setup" ;;
             restore-read) attempted+=$'\n'"$retry" ;;
         esac
+        start=$SECONDS
         run_retention_attempt 1 "$expected" "$attempted" ASSET_DIR="$candidate" "${refusal[@]}" "${fault[@]}"
         case $mode in
             restore-read) matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha" ;;
@@ -668,10 +696,29 @@ restore_cases() {
             *) read_public_asset "$setup" | cmp -- - "$candidate/$setup" ;;
         esac
         [[ $(<"$state/tag-sha") == "$old_sha" && -f $remote/$oldest && -f $remote/$pending ]]
-        if [[ $mode == unavailable ]]; then
+        if [[ $mode == snapshot-timeout ]]; then [[ -f $state/snapshot-hung && $((SECONDS-start)) -lt 15 ]]; fi
+        if [[ $mode == unavailable || $mode == snapshot-timeout ]]; then
             run_retention_attempt 0 'Latest publish completed' $'PATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
             matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
         fi
+        echo "Passed: $name"
+    done
+
+    for mode in Authorization Proxy-Authorization; do
+        name="restore-header-redaction/$mode"
+        seed_readback_case
+        expected="Restore previous Latest $setup failed."$'\n[redacted header]'
+        local suffix=
+        if [[ $mode == Authorization ]]; then suffix=' (HTTP 422)'; fi
+        run_retention_attempt 1 "$expected$suffix" "$refused"$'\n'"upload $setup" \
+            ASSET_DIR="$candidate" "${refusal[@]}" RESTORE_HEADER="$mode" RESTORE_HEADER_STATUS="$suffix"
+        [[ ! -e $remote/$setup && -f $remote/$oldest && -f $remote/$pending ]]
+        if [[ $mode == Authorization ]]; then
+            run_retention_attempt 1 'Simulated failed checksum upload' "${retry%$'\n'*}" ASSET_DIR="$candidate" FAIL_CHECKSUM_UPLOAD=1
+            [[ -f $remote/$oldest && -f $remote/$pending ]]
+        fi
+        run_retention_attempt 0 'Latest publish completed' "${retry%$'\n'*}"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
+        matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
         echo "Passed: $name"
     done
 
@@ -698,8 +745,24 @@ restore_cases() {
             fi
             [[ $(<"$state/tag-sha") == "$old_sha" && -f $remote/$oldest && -f $remote/$pending ]]
             echo "Passed: $name"
+            repair=${retry%$'\n'*}
+            if [[ $asset == "$feed" ]]; then repair=$retry; fi
+            run_retention_attempt 0 'Latest publish completed' "$repair"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
+            matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
+            for file in "$candidate"/*; do read_public_asset "${file##*/}" | cmp -- - "$file"; done
+            echo "Passed: forward-repair-after-restore:$boundary"
         done
     done
+
+    name=forward-repair-after-restore/newer
+    seed_readback_case
+    run_retention_attempt 137 'Update Latest tag ref failed.' "$attempted" \
+        ASSET_DIR="$candidate" "${refusal[@]}" DEATH_AT="restore-clobber:$feed"
+    rm -- "$remote/$oldest" "$remote/sidenote-0.1.1-dev.2.main.133-latest-full.nupkg" "$remote/$pending"
+    run_retention_attempt 0 'Latest publish completed' "$newer_writes" ASSET_DIR="$tmp/newer" \
+        RELEASE_TAG="$newer_tag" RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98
+    matches_generation "$tmp/newer" "$newer_tag" fedcba9876543210fedcba9876543210fedcba98
+    echo "Passed: $name"
 }
 
 readback_cases() {

@@ -173,29 +173,38 @@ latest_asset_matches() {
 }
 
 latest_write() {
-    local operation=$1 line detail= status= secret
+    local operation=$1 line detail= status= code= secret response=/dev/null conflict=false
     local api_re='^(gh: [^[:cntrl:]]*) \(HTTP ([0-9]{3})\)$'
     local release_re='^(gh: )?HTTP ([0-9]{3})(: ([^[:cntrl:]]*))?( \(https?://[^[:space:]]+\))?$'
     shift
     if [[ $DRY_RUN == 1 ]]; then print_command "$@"; return; fi
-    if GH_DEBUG= "$@" >/dev/null 2>"$read_err"; then return 0; fi
+    if [[ $operation == 'Update Latest tag ref' ]]; then response=$lookup_out; fi
+    if GH_DEBUG= "$@" >"$response" 2>"$read_err"; then return 0; fi
     while IFS= read -r line || [[ -n $line ]]; do
         if [[ $line =~ $api_re ]]; then
-            detail=${BASH_REMATCH[1]} status=${BASH_REMATCH[2]}
-            break
+            code=${BASH_REMATCH[2]} line=${BASH_REMATCH[1]}
+        elif [[ $line =~ $release_re ]]; then
+            code=${BASH_REMATCH[2]} line=${BASH_REMATCH[4]:-GitHub API refused the request.}
+            line=${line%% \(http*}
+        else
+            if [[ -z $detail && $line == 'gh: '* && $line != *[[:cntrl:]]* ]]; then detail=$line; fi
+            continue
         fi
-        # Release commands include the request URL in their HTTP error.
-        if [[ $line =~ $release_re ]]; then
-            detail=${BASH_REMATCH[4]:-GitHub API refused the request.} status=${BASH_REMATCH[2]}
-            detail=${detail%% \(http*}
-            break
-        fi
-        if [[ -z $detail && $line == 'gh: '* && $line != *[[:cntrl:]]* ]]; then detail=$line; fi
+        if [[ -z $status ]]; then status=$code detail=$line
+        elif [[ $status != "$code" ]]; then conflict=true; fi
     done < "$read_err"
+    local authorization='(^|[^[:alnum:]])(proxy-)?authorization[[:blank:]]*:'
+    if [[ ${detail,,} =~ $authorization ]]; then detail='[redacted header]'; fi
     for secret in "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "${GH_ENTERPRISE_TOKEN:-}" "${GITHUB_ENTERPRISE_TOKEN:-}"; do
         [[ -z $secret ]] || detail=${detail//"$secret"/[redacted]}
     done
-    latest_failure_http=$status
+    if [[ $response == "$lookup_out" && $status == 403 && $conflict == false ]] &&
+        awk '{ sub(/\r$/, "") }
+             NR == 1 { refused = /^HTTP\/[0-9]+(\.[0-9]+)? 403( |$)/ }
+             /^HTTP\// { responses++ } /^$/ { complete = 1 }
+             END { exit !(refused && complete && responses == 1) }' "$response"; then
+        latest_failure_http=403
+    fi
     printf '%s failed.\n%s%s\n' "$operation" "${detail:0:240}" "${status:+ (HTTP $status)}" >&2
     return 1
 }
@@ -314,6 +323,10 @@ capture_latest_baseline() {
     local ref proof meta public_meta end_meta end_ref name digest
     local full="sidenote-$published_version-latest-full.nupkg" delta="sidenote-$published_version-latest-delta.nupkg"
     local snapshot_notes="$readback_dir/previous.notes"
+    local -A existing=()
+    while IFS=$'\t' read -r name digest; do
+        if [[ -n $name ]]; then existing[$name]=$digest; fi
+    done <<< "$inventory"
     ref=$(latest_ref authenticated_latest_read) || return 1
     { printf 'Latest build v%s from main commit %s.\n' "$published_version" "${ref##* }"; tail -n +2 "$notes_file"; } >"$snapshot_notes" || return 1
     proof=$(for name in releases.latest.json sidenote-latest-Setup.exe SHA256SUMS "$full" "$delta"; do
@@ -327,7 +340,7 @@ capture_latest_baseline() {
         end_meta=$(latest_release_meta authenticated_latest_read "$proof" "$published_version" "$snapshot_notes") &&
         end_ref=$(latest_ref authenticated_latest_read) &&
         [[ $meta == "$public_meta" && $meta == "$end_meta" && $ref == "$end_ref" ]] || return 1
-    baseline_ref=$ref baseline_proof=$proof baseline_meta=$meta
+    printf '%s\n' "$ref" "$proof" "$meta"
 }
 
 latest_package_identity() {
@@ -359,7 +372,7 @@ restore_latest_baseline() {
 finish_latest_release() {
     local latest_failure_http=
     if [[ $latest_tag_exists == true && $latest_status != identical ]]; then
-        if ! latest_write 'Update Latest tag ref' gh api -X PATCH "repos/$repo/git/refs/tags/latest-main" -f "sha=$sha" -F force=true --silent; then
+        if ! latest_write 'Update Latest tag ref' gh api -X PATCH "repos/$repo/git/refs/tags/latest-main" -f "sha=$sha" -F force=true --silent --include; then
             if [[ $latest_failure_http == 403 ]]; then
                 if restore_latest_baseline; then echo 'Previous Latest generation restored and verified.' >&2
                 else echo 'Previous Latest generation could not be restored and verified.' >&2; fi
@@ -411,7 +424,7 @@ cleanup_latest_assets() {
 
 refresh_latest_release() {
     local asset name digest inventory obsolete published_version published_cmp= published_notes
-    local feed_missing=false repair_feed=false feed="$asset_dir/releases.latest.json"
+    local feed_missing=false repair_feed=false repair_shared=false feed="$asset_dir/releases.latest.json"
     local full="$asset_dir/sidenote-${tag#v}-latest-full.nupkg"
     local -A existing=()
     local -a packages=() deferred_full=()
@@ -448,15 +461,22 @@ refresh_latest_release() {
         fi
     fi
     if [[ $latest_status == identical || $published_cmp == 0 ]]; then
-        # The feed is uploaded last, so a same-version repair must find the other proved files intact.
+        local interrupted=false
+        if [[ $published_cmp == 0 && $latest_status == ahead && $rolling_name == 'Sidenote latest v'* &&
+            $(version_cmp "$tag" "${rolling_name#Sidenote latest }" 5 "$latest") == 1 ]]; then interrupted=true; fi
         for asset in "${assets[@]}"; do
             if [[ $repair_feed == true && $asset == "$feed" ]]; then continue; fi
             if ! latest_asset_matches "$asset"; then
+                if [[ $interrupted == true && ${asset##*/} == @(sidenote-latest-Setup.exe|SHA256SUMS) ]]; then
+                    repair_shared=true
+                    continue
+                fi
                 echo "Latest asset ${asset##*/} is missing or differs from the proved package; refusing to resume." >&2
                 exit 1
             fi
         done
         obsolete=$(obsolete_latest_packages "$package_pattern" "${!existing[@]}") || exit 1
+        if [[ $repair_shared == true ]]; then latest_write 'Repair Latest shared assets' "${shared_upload[@]}"; fi
         if [[ $repair_feed == true ]]; then
             latest_write 'Repair Latest feed' gh release upload latest-main "$feed" --repo "$repo"
         elif [[ $latest_status == identical && $rolling_draft == false && $rolling_name == "Sidenote latest $tag" ]]; then
@@ -489,7 +509,17 @@ refresh_latest_release() {
     done
     if [[ $DRY_RUN == 0 && $latest_tag_exists == true && $published_cmp == 1 && $feed_missing == false &&
         $rolling_name == "Sidenote latest v$published_version" ]]; then
-        if ! capture_latest_baseline; then echo 'Previous Latest generation is unavailable for restoration.' >&2; fi
+        local baseline
+        if baseline=$(
+            export inventory published_version readback_dir notes_file public_api public_download
+            export -f capture_latest_baseline latest_ref latest_release_meta authenticated_latest_read \
+                verify_public_latest public_read latest_file_proof
+            timeout -k 1s 25s bash -O nullglob -euo pipefail -c capture_latest_baseline
+        ); then
+            { read -r baseline_ref; read -r baseline_proof; read -r baseline_meta; } <<< "$baseline"
+        else
+            echo 'Previous Latest generation is unavailable for restoration.' >&2
+        fi
     fi
     if [[ $feed_missing == true ]]; then
         # Keep the old recovery floor until the shared assets and deltas are ready.
