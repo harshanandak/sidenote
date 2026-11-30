@@ -22,6 +22,7 @@ impl ActivityKind {
     fn label(self) -> &'static str {
         match self {
             Self::Ask => "Ask",
+            Self::NotesCatchUp => "Notes catch-up",
             Self::NotesEnqueue => "Notes enqueue",
             Self::NotesWorker => "Notes worker",
             Self::RoutingEnqueue => "Routing enqueue",
@@ -35,6 +36,20 @@ impl ActivityKind {
         }
     }
 }
+
+const STAGES: [&str; 8] = [
+    "settings read",
+    "meeting scan",
+    "enqueue",
+    "readiness scan",
+    "worker launch",
+    "recovery",
+    "runner wait",
+    "cleanup",
+];
+#[cfg(test)]
+#[path = "activity/stage_tests.rs"]
+pub(super) mod stage_tests;
 
 const ROLES: [(&str, &str); 7] = [
     ("--listen", "the listener"),
@@ -76,6 +91,7 @@ fn report_failure() {
 enum Event {
     Hold(u64, ActivityKind, u64, Weak<()>),
     Retire(u64),
+    Stage(u64, ActivityKind, String),
     #[cfg(test)]
     Flush(mpsc::Sender<usize>),
 }
@@ -107,12 +123,13 @@ struct Registration {
     writer: Writer,
     id: u64,
     _live: Arc<()>,
+    kind: ActivityKind,
 }
 
 pub struct ActivityGuard {
     // The file closes before Registration enqueues retirement.
     _file: File,
-    _record: Option<Registration>,
+    record: Option<Registration>,
 }
 
 impl ActivityGuard {
@@ -126,11 +143,30 @@ impl ActivityGuard {
                 writer: writer.clone(),
                 id: sequence,
                 _live: live,
+                kind,
             }
         });
         Self {
             _file: file,
-            _record: record,
+            record,
+        }
+    }
+
+    pub(crate) fn notes_catch_up(&mut self) {
+        if let Some(registration) = &mut self.record {
+            registration.kind = ActivityKind::NotesCatchUp;
+        }
+    }
+
+    pub(crate) fn stage(&self, stage: &str) {
+        if let Some(registration) = &self.record {
+            registration.writer.enqueue(Event::Stage(
+                registration.id,
+                registration.kind,
+                stage.into(),
+            ));
+            #[cfg(test)]
+            stage_tests::checkpoint(stage);
         }
     }
 }
@@ -148,11 +184,11 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> i
         return;
     };
     let path = |id: u64| dir.join(format!("{pid}-{start}{id:020}.json"));
-    let mut live = BTreeMap::<u64, Weak<()>>::new();
+    let mut live = BTreeMap::<u64, (Weak<()>, Record)>::new();
     let mut sweep = Instant::now();
     loop {
         if Instant::now() >= sweep {
-            live.retain(|id, owner| {
+            live.retain(|id, (owner, _)| {
                 if owner.strong_count() != 0 {
                     return true;
                 }
@@ -164,7 +200,6 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> i
         }
         match rx.recv_timeout(sweep.saturating_duration_since(Instant::now())) {
             Ok(Event::Hold(id, kind, start_ms, owner)) if owner.strong_count() != 0 => {
-                live.insert(id, owner);
                 let record = Record {
                     kind,
                     role: process_role().into(),
@@ -174,6 +209,16 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> i
                     stage: String::new(),
                 };
                 let _ = write(&path(id), &record).inspect_err(|_| report_failure());
+                live.insert(id, (owner, record));
+            }
+            Ok(Event::Stage(id, kind, stage)) => {
+                if let Some((owner, record)) = live.get_mut(&id)
+                    && owner.strong_count() != 0
+                {
+                    record.kind = kind;
+                    record.stage = stage;
+                    let _ = write(&path(id), record).inspect_err(|_| report_failure());
+                }
             }
             Ok(Event::Retire(id)) => {
                 live.remove(&id);
@@ -247,7 +292,11 @@ fn refusal(root: &Path) -> String {
             .iter()
             .find(|(_, role)| record.role == *role)
             .map_or("Sidenote", |(_, role)| *role);
-        shown.push(format!("{} in {role} ({age})", record.kind.label()));
+        let stage = match record.stage.as_str() {
+            stage if STAGES.contains(&stage) => format!("{stage}, "),
+            _ => String::new(),
+        };
+        shown.push(format!("{} in {role} ({stage}{age})", record.kind.label()));
     }
     if live.len() > 3 {
         shown.push(format!("and {} more", live.len() - 3));

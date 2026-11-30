@@ -168,6 +168,19 @@ paused_test!(recycled_pause_stays_gone_after_catch_up_and_restart, {
 
     let root = core::state_dir();
     let hex = core::meetings_dir();
+    let original = hex.join(PART);
+    hex_complete(PART, paused.start_ms().unwrap(), 30_000);
+    let segment = serde_json::json!({
+        "start_ms": 0,
+        "end_ms": 30_000,
+        "source": "microphone",
+        "text": "These synthetic remarks describe a weekly planning meeting where the team reviews priorities, assigns owners, compares delivery dates, and agrees to check progress at the next scheduled session."
+    });
+    std::fs::write(original.join("transcript.ndjson"), format!("{segment}\n")).unwrap();
+    assert_eq!(
+        core::recording_guard::eligibility(&root, &hex, PART).unwrap(),
+        core::recording_guard::Eligibility::Eligible
+    );
     let storage = meeting_delete::Storage::new(&hex, &root).unwrap();
     storage
         .delete(
@@ -181,9 +194,10 @@ paused_test!(recycled_pause_stays_gone_after_catch_up_and_restart, {
             |_| Ok(()),
         )
         .unwrap();
-    assert!(hex.join(PART).is_dir());
+    assert!(original.is_dir());
+    assert!(!meeting_parts::held_in(&root, &hex, PART).unwrap());
     assert_eq!(notes::settings().unwrap().engine(), notes::Engine::App);
-    notes::queue::catch_up().unwrap();
+    notes::queue::catch_up(None).unwrap();
     let reopened = reopen();
     no_restored_page(&reopened);
     assert!(meeting_parts::read(&root, &paused.id).unwrap().is_none());
@@ -192,6 +206,19 @@ paused_test!(recycled_pause_stays_gone_after_catch_up_and_restart, {
         assert!(notes::status_record(&root, id).is_none());
         assert!(reopened.state.meetings.iter().all(|m| m.id != id));
     }
+
+    // Use catch-up's enqueue path for the control without starting a notes worker.
+    let control_id = "400-4";
+    let control = hex.join(control_id);
+    std::fs::create_dir(&control).unwrap();
+    for name in ["manifest.json", "transcript.ndjson"] {
+        std::fs::copy(original.join(name), control.join(name)).unwrap();
+    }
+    notes::queue::enqueue(control_id).unwrap();
+    assert_eq!(
+        notes::status_record(&root, control_id).unwrap().state,
+        notes::JobState::Queued
+    );
     assert_eq!(api.data.lock().unwrap().starts, 1);
     api.assert_stops(1);
 });
