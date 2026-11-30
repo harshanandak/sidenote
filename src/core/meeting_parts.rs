@@ -106,7 +106,6 @@ pub fn owner(root: &Path, part: &str) -> io::Result<Option<Meeting>> {
         .into_iter()
         .find(|m| m.parts.iter().any(|p| p.id == part)))
 }
-#[derive(Clone, Copy)]
 pub enum Draft {
     Empty,
     Primary,
@@ -370,6 +369,40 @@ impl Meeting {
         }
         store_io::write(&path, &next)
     }
+
+    /// Progress observations must keep the phase and pending attempt saved by the recorder.
+    pub fn save_progress(
+        &mut self,
+        root: &Path,
+        notes_ready: bool,
+        duration: Option<(&str, u64)>,
+    ) -> io::Result<()> {
+        let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let mut saved = read(root, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
+        let same_request = saved.requested_parts == self.requested_parts;
+        let mut changed = false;
+        if notes_ready && same_request && saved.notes_parts < saved.requested_parts {
+            saved.notes_parts = saved.requested_parts;
+            changed = true;
+        }
+        if let Some((id, elapsed)) = duration
+            && let Some(part) = saved.parts.iter_mut().find(|part| part.id == id)
+            && elapsed > part.duration_ms
+        {
+            part.duration_ms = elapsed;
+            changed = true;
+        }
+        if changed {
+            store_io::write(&record, &saved)?;
+        }
+        if same_request {
+            self.notes_parts = self.notes_parts.max(saved.notes_parts);
+        }
+        Ok(())
+    }
+
     pub fn pending(root: &Path, started_ms: i64) -> io::Result<Self> {
         let id = format!("{started_ms}-{}", std::process::id());
         let m = Self {

@@ -29,15 +29,6 @@ use std::{
 
 type Work = Box<dyn FnOnce() + Send>;
 
-#[derive(Clone)]
-pub(super) struct RetiringStart {
-    id: String,
-    pending_ms: i64,
-    recording: u64,
-    draft: Option<sidenote::core::meeting_parts::Draft>,
-    failed: bool,
-}
-
 pub(super) const NO_ID_COPY: &str = "Recording saved. Its summary will appear in Meetings.";
 pub(super) struct NoteWriter {
     tx: mpsc::Sender<Work>,
@@ -337,7 +328,8 @@ pub struct Live {
     /// A render scene: nothing is read, and the bars hold still.
     scene: bool,
     pub close_failed: bool,
-    pub(super) start_failed: bool,
+    start_failed: bool,
+    retirement_error: Option<i64>,
     saves: Arc<Mutex<Vec<SaveResult>>>,
     queued: VecDeque<String>,
 }
@@ -456,6 +448,7 @@ impl Live {
             scene: false,
             close_failed: false,
             start_failed: false,
+            retirement_error: None,
             saves: Arc::new(Mutex::new(Vec::new())),
             queued: VecDeque::new(),
         }
@@ -957,7 +950,9 @@ impl State {
                 .as_ref()
                 .and_then(|m| m.pending_start_ms)
                 .is_some_and(|started| {
-                    chrono::Utc::now().timestamp_millis() - started > START_WAIT.as_millis() as i64
+                    live.retirement_error != Some(started)
+                        && chrono::Utc::now().timestamp_millis() - started
+                            > START_WAIT.as_millis() as i64
                 });
         if pending_expired {
             self.parts_start_failed();
@@ -1111,8 +1106,7 @@ impl State {
         if let Some((id, folder)) = found {
             let timing_matched = live.folder.as_ref() == Some(&folder);
             if let Some(m) = self.live.as_mut().and_then(|l| l.session.as_mut()) {
-                m.notes_parts = m.requested_parts;
-                let _ = m.save(&sidenote::core::state_dir());
+                let _ = m.save_progress(&sidenote::core::state_dir(), true, None);
             }
             if !timing_matched && let Some(live) = &mut self.live {
                 super::response_time::unmatched(std::mem::take(&mut live.notes_response_time));

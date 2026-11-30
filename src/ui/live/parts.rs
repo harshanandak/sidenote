@@ -175,21 +175,25 @@ impl State {
             if !m.parts.is_empty() {
                 live.start_failed = false;
             }
-            if m.requested_parts > m.notes_parts && m.notes_ready(&root).unwrap_or(false) {
-                m.notes_parts = m.requested_parts;
-                let _ = m.save(&root);
-            }
+            let notes_ready =
+                m.requested_parts > m.notes_parts && m.notes_ready(&root).unwrap_or(false);
             let _ = m.refresh(&hex);
             if let Some(at) = first_part_start(m) {
                 live.wall_start = at;
                 live.exact = true;
             }
-            if let Some(part) = m.parts.last_mut()
-                && active_id.as_deref() == Some(&part.id)
+            let duration = if let Some(part) = m.parts.last_mut()
+                && let Some(id) = active_id.as_deref()
+                && id == part.id
                 && let Some(elapsed) = elapsed
             {
                 part.duration_ms = part.duration_ms.max(elapsed);
-                let _ = m.save(&root);
+                Some((id, part.duration_ms))
+            } else {
+                None
+            };
+            if notes_ready || duration.is_some() {
+                let _ = m.save_progress(&root, notes_ready, duration);
             }
             let lines = m.live_lines(&hex);
             let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
@@ -290,12 +294,6 @@ impl State {
         if !live.start_failed || !live.can_close(text) || (!closing && live.saved != text) {
             return false;
         }
-        let Some(m) = &live.session else {
-            return false;
-        };
-        let Some(pending_ms) = m.pending_start_ms else {
-            return false;
-        };
         let draft = if live.saved != text {
             Draft::Recovery
         } else if text.is_empty() {
@@ -303,97 +301,68 @@ impl State {
         } else {
             Draft::Primary
         };
-        let request = RetiringStart {
-            id: m.id.clone(),
-            pending_ms,
-            recording: live.recording_id,
-            draft: Some(draft),
-            failed: false,
-        };
-        self.parts_retire_start(request)
+        self.parts_retire_start(Some(draft))
     }
 
-    fn parts_retire_start(&mut self, request: RetiringStart) -> bool {
-        let retirements = &mut self.hex.start_retirements;
-        if retirements.iter().any(|old| {
-            old.id == request.id
-                && old.pending_ms == request.pending_ms
-                && old.recording == request.recording
-        }) {
+    fn parts_retire_start(&mut self, draft: Option<Draft>) -> bool {
+        let confirmed = self
+            .hex_confirmed_recording()
+            .then(|| hex::recording_id(self))
+            .flatten();
+        let stopped = self.hex_stop_confirmed() || self.hex.stopped();
+        let Some(live) = &mut self.live else {
             return false;
+        };
+        let Some(m) = &live.session else {
+            return false;
+        };
+        let Some(pending_ms) = m.pending_start_ms else {
+            return false;
+        };
+        match meeting_parts::retire_start(&core::state_dir(), &m.id, pending_ms, draft) {
+            Ok(Some(saved)) => {
+                if saved.pending_start_ms.is_none() && !saved.parts.is_empty() {
+                    if confirmed
+                        .as_deref()
+                        .is_some_and(|id| saved.parts.last().is_some_and(|p| p.id == id))
+                    {
+                        live.phase = Phase::Recording;
+                    } else if stopped {
+                        live.phase = Phase::Paused;
+                    }
+                }
+                live.session = Some(saved);
+                live.start_failed = false;
+                live.retirement_error = None;
+                true
+            }
+            Ok(None) => {
+                self.live = None;
+                self.live_open = false;
+                self.request_refresh();
+                true
+            }
+            Err(_) => {
+                live.retirement_error = Some(pending_ms);
+                false
+            }
         }
-        let index = retirements.len();
-        retirements.push(request);
-        self.parts_spawn_retirement(index);
-        true
-    }
-
-    fn parts_spawn_retirement(&mut self, index: usize) {
-        let RetiringStart {
-            id,
-            pending_ms,
-            recording,
-            draft,
-            ..
-        } = self.hex.start_retirements[index].clone();
-        let started = self.hex_spawn(move |_| {
-            let result = meeting_parts::retire_start(&core::state_dir(), &id, pending_ms, draft)
-                .map_err(|_| ());
-            hex::Msg::StartRetired(id, pending_ms, recording, result)
-        });
-        self.hex.start_retirements[index].failed = !started;
     }
 
     pub(in crate::ui) fn parts_has_failed_retirement(&self) -> bool {
-        self.hex
-            .start_retirements
-            .iter()
-            .any(|request| request.failed)
+        self.live.as_ref().is_some_and(|live| {
+            live.retirement_error.is_some()
+                && live.session.as_ref().is_some_and(|m| {
+                    m.pending_start_ms == live.retirement_error
+                        && self.selected.as_ref().is_none_or(|id| id == &m.id)
+                })
+        })
     }
 
     pub(in crate::ui) fn parts_retry_start_retirement(&mut self) {
-        for index in 0..self.hex.start_retirements.len() {
-            if self.hex.start_retirements[index].failed {
-                self.parts_spawn_retirement(index);
-            }
+        if self.parts_has_failed_retirement() {
+            self.parts_start_failed();
         }
-    }
-
-    pub(in crate::ui) fn parts_start_retired(
-        &mut self,
-        id: &str,
-        pending_ms: i64,
-        recording: u64,
-        result: Result<Option<Meeting>, ()>,
-    ) {
-        let Some(index) = self.hex.start_retirements.iter().position(|request| {
-            request.id == id && request.pending_ms == pending_ms && request.recording == recording
-        }) else {
-            return;
-        };
-        let Ok(saved) = result else {
-            self.hex.start_retirements[index].failed = true;
-            return;
-        };
-        self.hex.start_retirements.remove(index);
-        if let Some(live) = &mut self.live
-            && live.recording_id == recording
-            && live
-                .session
-                .as_ref()
-                .is_some_and(|m| m.id == id && m.pending_start_ms == Some(pending_ms))
-        {
-            if let Some(saved) =
-                saved.filter(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
-            {
-                live.session = Some(saved);
-                live.start_failed = false;
-            } else {
-                self.live = None;
-                self.live_open = false;
-            }
-        }
-        self.request_refresh();
     }
 
     pub(in crate::ui) fn parts_start_failed(&mut self) {
@@ -407,25 +376,17 @@ impl State {
             }
             return;
         };
-        let Some(pending_ms) = m.pending_start_ms else {
-            return;
-        };
-        live.phase = Phase::Paused;
-        if m.parts.is_empty() {
-            live.start_failed = true;
-            self.live_open = false;
-            self.live_flush();
-            self.parts_drop_unstarted(false);
+        if m.pending_start_ms.is_none() {
             return;
         }
-        let request = RetiringStart {
-            id: m.id.clone(),
-            pending_ms,
-            recording: live.recording_id,
-            draft: None,
-            failed: false,
-        };
-        self.parts_retire_start(request);
+        if m.parts.is_empty() {
+            live.start_failed = true;
+            self.live_flush();
+            self.parts_drop_unstarted(false);
+        } else {
+            live.phase = Phase::Paused;
+            self.parts_retire_start(None);
+        }
     }
     pub(in crate::ui) fn parts_paused(&mut self) {
         let Some(live) = &mut self.live else {

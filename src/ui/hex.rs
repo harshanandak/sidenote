@@ -117,12 +117,6 @@ impl RecordCommand {
 pub enum Msg {
     RecordDispatchFailed(RecordCommand),
     StartDone(StartOutcome),
-    StartRetired(
-        String,
-        i64,
-        u64,
-        Result<Option<sidenote::core::meeting_parts::Meeting>, ()>,
-    ),
     NotesRequested {
         id: String,
         request: std::sync::Arc<()>,
@@ -215,7 +209,6 @@ pub struct HexState {
     row_errors: HashMap<String, String>,
     vocab_error: Option<&'static str>,
     record_busy: bool,
-    pub(super) start_retirements: Vec<super::live::RetiringStart>,
     stop: Option<stop::Completion>,
     pending_stop_receipts: Vec<stop::ReceiptWrite>,
     finishing_stops: Vec<stop::ReceiptWrite>,
@@ -280,7 +273,6 @@ impl Default for HexState {
             row_errors: HashMap::new(),
             vocab_error: None,
             record_busy: false,
-            start_retirements: Vec::new(),
             stop: None,
             pending_stop_receipts: Vec::new(),
             finishing_stops: Vec::new(),
@@ -490,7 +482,7 @@ impl State {
     }
 
     /// Runs `work` on its own thread and delivers the result to the UI.
-    pub(super) fn hex_spawn(&self, work: impl FnOnce(HexEngine) -> Msg + Send + 'static) -> bool {
+    fn hex_spawn(&self, work: impl FnOnce(HexEngine) -> Msg + Send + 'static) -> bool {
         let engine = self.hex.engine.clone();
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
@@ -627,9 +619,6 @@ impl State {
                 request,
                 result,
             } => self.parts_notes_requested(&id, &request, result.is_err()),
-            Msg::StartRetired(id, pending_ms, recording, result) => {
-                self.parts_start_retired(&id, pending_ms, recording, result)
-            }
             Msg::RecheckResume((sent, result)) => {
                 self.hex.record_busy = false;
                 match result {
@@ -1147,7 +1136,6 @@ impl State {
     pub(super) fn pending_recording_start(&self) -> bool {
         self.live
             .as_ref()
-            .filter(|live| !live.start_failed)
             .and_then(|live| live.session.as_ref())
             .is_some_and(|m| m.pending_start_ms.is_some())
     }

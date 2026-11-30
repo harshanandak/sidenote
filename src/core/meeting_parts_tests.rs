@@ -35,6 +35,39 @@ fn retirement_only_clears_its_saved_attempt_and_retains_saved_parts() {
     assert_eq!(stored.parts[1].id, "400-1");
     assert!(inputs(root).join(&saved.id).is_dir());
 }
+
+#[test]
+fn stale_progress_keeps_the_saved_start_marker_and_phase() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut saved = Meeting::begin(root, "100-1", 100).unwrap();
+    saved.requested_parts = 1;
+    saved.pending_start_ms = Some(200);
+    saved.save(root).unwrap();
+    let mut stale = saved.clone();
+
+    saved.pending_start_ms = Some(300);
+    saved.pause(root).unwrap();
+    stale
+        .save_progress(root, true, Some(("100-1", 90)))
+        .unwrap();
+    let current = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(current.pending_start_ms, Some(300));
+    assert_eq!(current.phase, Phase::Paused);
+    assert_eq!(current.notes_parts, 1);
+    assert_eq!(current.parts[0].duration_ms, 90);
+
+    retire_start(root, &saved.id, 300, None).unwrap();
+    stale
+        .save_progress(root, true, Some(("100-1", 120)))
+        .unwrap();
+    let current = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(current.pending_start_ms, None);
+    assert_eq!(current.phase, Phase::Paused);
+    assert_eq!(current.notes_parts, 1);
+    assert_eq!(current.parts[0].duration_ms, 120);
+}
+
 #[test]
 fn restart_paused_and_crashed_part_stay_joined() {
     let root = tempfile::tempdir().unwrap();

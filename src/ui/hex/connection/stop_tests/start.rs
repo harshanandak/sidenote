@@ -231,22 +231,6 @@ fn expire_pending(rt: &mut Runtime<State>) {
     });
 }
 
-fn finish_start_retirement(rt: &mut Runtime<State>) {
-    let until = Instant::now() + Duration::from_secs(2);
-    loop {
-        let event = rt
-            .state
-            .events_rx
-            .recv_timeout(until.saturating_duration_since(Instant::now()))
-            .expect("Start retirement result");
-        let done = matches!(&event, Event::Hex(Msg::StartRetired(..)));
-        rt.update(|state, _| state.apply_event(event));
-        if done {
-            break;
-        }
-    }
-    rt.frame(0.2);
-}
 #[test]
 fn recording_without_id_keeps_safety_stop() {
     if isolated_api_test("start::recording_without_id_keeps_safety_stop") {
@@ -349,7 +333,6 @@ fn pending_resume_expires_after_fresh_idle() {
     assert!(session(&rt).pending_start_ms.is_some());
     expire_pending(&mut rt);
     deliver_status(&mut rt);
-    finish_start_retirement(&mut rt);
     let after = session(&rt);
     assert_eq!(after.id, meeting_id);
     assert_eq!(after.pending_start_ms, None);
@@ -378,16 +361,6 @@ fn failed_resume_retirement_keeps_the_saved_marker_until_retry() {
     std::fs::create_dir(&lock).unwrap();
     release.send(()).unwrap();
     finish_busy(&mut rt);
-    finish_start_retirement(&mut rt);
-    let recording = rt.state.live.as_ref().unwrap().recording_id;
-    rt.update(|s, _| {
-        s.hex_apply(Msg::StartRetired(
-            id.clone(),
-            pending - 1,
-            recording,
-            Ok(None),
-        ));
-    });
     assert_eq!(session(&rt).pending_start_ms, Some(pending));
     assert_eq!(
         meeting_parts::read(&root, &id)
@@ -401,7 +374,6 @@ fn failed_resume_retirement_keeps_the_saved_marker_until_retry() {
 
     std::fs::remove_dir(&lock).unwrap();
     tap(&mut rt, "hex-retirement-retry");
-    finish_start_retirement(&mut rt);
     let saved = meeting_parts::read(&root, &id).unwrap().unwrap();
     assert_eq!(saved.pending_start_ms, None);
     assert_eq!(
@@ -892,7 +864,6 @@ fn resume_matrix(api: &Fixture, rt: &mut Runtime<State>) {
     deliver_status(rt);
     expire_pending(rt);
     deliver_status(rt);
-    finish_start_retirement(rt);
     let after = session(rt);
     assert_eq!(
         (after.id.as_str(), after.pending_start_ms, after.parts.len()),
@@ -1005,14 +976,7 @@ fn wait_for_retirement(rt: &mut Runtime<State>, path: &std::path::Path) {
             Instant::now() < until,
             "failed draft with notes at {path:?} was not retired"
         );
-        rt.update_if(|s, _| {
-            let mut applied = false;
-            while let Ok(event) = s.events_rx.try_recv() {
-                s.apply_event(event);
-                applied = true;
-            }
-            s.live_tick() || applied
-        });
+        rt.update_if(|s, _| s.live_tick());
         std::thread::sleep(Duration::from_millis(10));
     }
     rt.frame(0.2);
