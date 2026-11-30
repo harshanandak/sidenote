@@ -94,7 +94,9 @@ foreach ($mode in 'prepare', 'full') {
     }
 }
 Assert-ContractRefused prepare_as_full 'qualification.mode' {
-    Read-HexQualificationContract $prepare 'full' $source $expectedProducers
+    $wrongMode = $prepare | ConvertFrom-Json
+    $wrongMode.PSObject.Properties.Remove('hex_model')
+    Read-HexQualificationContract ($wrongMode | ConvertTo-Json -Depth 8) 'full' $source $expectedProducers
 }
 Assert-ContractRefused missing_expected_producers 'independent producer expectations' {
     Read-HexQualificationContract $full 'full' $source
