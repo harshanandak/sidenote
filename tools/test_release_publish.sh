@@ -269,7 +269,9 @@ gh() {
                     no-status) echo 'gh: transport failed' >&2; return 1 ;;
                     message) printf 'HTTP/2 500 Internal Server Error\r\n\r\n'; echo 'HTTP 403' >&2; return 1 ;;
                 esac
-                printf 'HTTP/2 %s Refused\r\nX-Fixture: fixture-body-canary\r\n\r\n' "${REFUSAL_HTTP:-403}"
+                printf 'HTTP/2 %s Refused\r\nAuthorization: Bearer fixture-header-canary\r\nX-Fixture: fixture-extra-canary\r\n' \
+                    "${REFUSAL_HTTP:-403}"
+                printf '%s\r\nX-GitHub-Request-Id: AA:BB:CC:DD\r\nfixture-body-canary\r\n' "${REFUSAL_HEADERS:-}"
                 printf 'gh: Resource not accessible by integration %s (HTTP %s)\n' "$GH_TOKEN" "${REFUSAL_HTTP:-403}" >&2
                 if [[ ${REFUSAL_CHANGE:-} == conflict ]]; then echo 'gh: Server error (HTTP 500)' >&2; fi
                 echo 'gh: unrelated diagnostic fixture-stderr-canary' >&2
@@ -548,6 +550,7 @@ run_retention_attempt() {
         ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" \
         env "$@" bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
     if [[ $status != "$expected_exit" || $output != *"$expected_output"* || $(<"$log") != "$expected_writes" ||
+        ( ${expected_ref_headers+x} && $(grep -i '^x-' <<< "$output") != "$expected_ref_headers" ) ||
         ( $output == *'Previous Latest generation restored and verified.'* && $expected_output != *'Previous Latest generation restored and verified.'* ) ||
         $output == *fixture-*-canary* || ${output,,} == *authorization:* || ( $status != 0 && $output == *'Latest publish completed'* ) ]]; then
         printf '%s failed (exit %s):\n%s\n' "$name" "$status" "${output//fixture-*-canary/[redacted]}" >&2
@@ -855,6 +858,28 @@ readback_cases() {
         ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 GH_TOKEN=fixture-redaction-canary
     [[ $(<"$state/tag-sha") == "$old_sha" && -f $remote/$oldest ]]
     echo "Passed: $name"
+
+    (
+        local expected_ref_headers headers
+        export GH_TOKEN=fixture-redaction-canary
+        name=ref-update-403-allowlisted-headers
+        seed_readback_case
+        rm -- "$remote/$setup"
+        expected_ref_headers=$'X-GitHub-Request-Id: D6F1:517AA:1EEA9:30DFE:67ABC234\n'\
+$'X-Accepted-GitHub-Permissions: contents=write; contents=write, workflows=write'
+        headers=$'x-github-request-id: D6F1:517AA:1EEA9:30DFE:67ABC234\r\n'\
+$'x-accepted-github-permissions: contents=write; contents=write, workflows=write\r\n'
+        run_retention_attempt 1 '(HTTP 403)' "$writes"$'\nPATCH' ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_HEADERS="$headers"
+        echo "Passed: $name"
+        name=ref-update-403-malformed-headers
+        seed_readback_case
+        rm -- "$remote/$setup"
+        expected_ref_headers=
+        headers=$'X-GitHub-Request-Id: AB:ZZ\r\nX-Accepted-GitHub-Permissions: contents=owner\r\n'
+        run_retention_attempt 1 '(HTTP 403)' "$writes"$'\nPATCH' ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_HEADERS="$headers"
+        echo "Passed: $name"
+    )
+
     name=forward-repair/after-checksum-failure
     seed_readback_case
     run_retention_attempt 1 'Simulated failed checksum upload after deletion' \
