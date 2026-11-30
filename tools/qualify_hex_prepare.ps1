@@ -1,0 +1,84 @@
+#Requires -Version 7.2
+param([string]$PythonExe)
+
+$ErrorActionPreference = 'Stop'
+$step = 'input'
+$owned = $failure = $null
+$evidenceJson = $null
+try {
+    $sha = $env:GITHUB_SHA
+    if ($MyInvocation.InvocationName -eq '.' -or !$IsWindows -or
+        $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+        $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or $env:GITHUB_REF -cne 'refs/heads/main' -or
+        $env:GITHUB_REF_PROTECTED -cne 'true' -or $sha -cnotmatch '\A(?!0{40})[0-9a-f]{40}\z' -or
+        [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64' -or
+        !$PythonExe -or ![IO.Path]::IsPathFullyQualified($PythonExe) -or ![IO.File]::Exists($PythonExe)) {
+        throw 'Invalid preparation invocation.'
+    }
+    $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+    $commit = @(& git -C $checkout rev-parse --verify HEAD 2>&1)
+    if ($LASTEXITCODE -ne 0 -or $commit.Count -ne 1 -or $commit[0] -cne $sha) {
+        throw 'Checkout does not match the dispatch commit.'
+    }
+
+    $step = 'load'
+    . (Join-Path $PSScriptRoot 'qualify_hex_prepare_internal.ps1') *> $null
+    . (Join-Path $PSScriptRoot 'hex_prepare_entry_tools.ps1') *> $null
+
+    $step = 'stage'
+    $runnerTemp = Resolve-ProofWorkRoot $env:RUNNER_TEMP
+    $owned = [IO.Directory]::CreateDirectory((Join-Path $runnerTemp ('hex-prepare-' + [guid]::NewGuid().ToString('N')))).FullName
+    $inputsDir = [IO.Directory]::CreateDirectory((Join-Path $owned 'inputs')).FullName
+    $proofRoot = [IO.Directory]::CreateDirectory((Join-Path $owned 'proof')).FullName
+
+    $step = 'archive'
+    $null = Save-HexQualificationPublicArchive $inputsDir
+
+    $step = 'python'
+    $venv = Join-Path $owned 'venv'
+    $null = Invoke-HexPreparationTool $PythonExe @('-I', '-m', 'venv', $venv) $owned 120000
+    $python = Join-Path $venv 'Scripts\python.exe'
+    $lock = Join-Path $PSScriptRoot 'hex_prepare_speech_requirements.txt'
+    $arguments = '-I', '-m', 'pip', '--isolated', 'install', '--quiet', '--no-input', '--disable-pip-version-check',
+        '--index-url', 'https://pypi.org/simple', '--require-hashes', '--only-binary', ':all:', '-r', $lock
+    $null = Invoke-HexPreparationTool $python $arguments $owned 180000
+
+    $step = 'speech'
+    $normalizer = Join-Path $PSScriptRoot 'hex_prepare_speech.py'
+    $null = Invoke-HexPreparationTool $python @('-I', $normalizer, $inputsDir) $owned 150000
+
+    $step = 'artifacts'
+    $artifactProof = Join-Path $PSScriptRoot 'qualify_hex_artifacts.ps1'
+    $pwsh = Join-Path $PSHOME 'pwsh.exe'
+    $arguments = '-NoProfile', '-NonInteractive', '-File', $artifactProof, '-Candidate', 'dev-1782', '-StageRoot', $inputsDir
+    $artifactJson = Invoke-HexPreparationTool $pwsh $arguments $owned 750000
+    [IO.File]::WriteAllText((Join-Path $inputsDir 'evidence.json'), $artifactJson)
+
+    $step = 'installer'
+    $null = Save-HexQualificationInstaller $inputsDir
+    $contract = Get-HexQualificationPins
+    $contract.mode = 'prepare'
+    $contract.sidenote = @{ source_commit = $sha }
+    $contractJson = $contract | ConvertTo-Json -Depth 8
+
+    $step = 'observe'
+    $result = Invoke-HexInstallerPreparation $proofRoot $inputsDir $contractJson $sha
+    if ($result.mode -cne 'prepare' -or $result.status -cne 'prepared') { throw 'Invalid preparation result.' }
+    $evidenceJson = $result | ConvertTo-Json -Depth 8
+} catch {
+    $failure = $step
+    if ($step -ceq 'observe' -and $_.Exception.Message -cmatch (
+            '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|cleanup)\.\z')) {
+        $failure = $Matches[1]
+    }
+} finally {
+    if ($owned) {
+        try { [IO.Directory]::Delete($owned, $true) }
+        catch { if (!$failure) { $failure = 'cleanup' } }
+    }
+}
+if ($failure) {
+    [Console]::Error.WriteLine("Hex installer preparation failed: $failure.")
+    exit 1
+}
+$evidenceJson
