@@ -228,6 +228,7 @@ function Invoke-SelfTest {
     Assert-Rejected 'requires complete CI selection' { Resolve-ManualLatestIdentity 123 2 7 'abc' $sha }
     Assert-Rejected 'source does not match' { Resolve-ManualLatestIdentity 123 2 7 $sha ('b' * 40) }
     Assert-Rejected 'Release tag must match' { Resolve-ReleaseIdentity $stable push 'refs/heads/v0.1.0' }
+    Assert-Rejected 'Requested tag must match' { Resolve-ReleaseIdentity $dev workflow_dispatch 'refs/heads/main' '' dev }
     Assert-Rejected 'Requested tag must match' { Resolve-ReleaseIdentity $dev workflow_dispatch 'refs/heads/main' 'v0.1.1' dev }
     Assert-Rejected 'Selected tag ref must match' {
         Resolve-ReleaseIdentity $dev workflow_dispatch 'refs/tags/v0.1.1-dev.1' 'v0.1.1-dev.2' dev
