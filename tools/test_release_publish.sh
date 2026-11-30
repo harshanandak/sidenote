@@ -19,13 +19,14 @@ respond() {
 }
 
 asset_inventory() {
-    local asset digest id=0
+    local asset digest id
     for asset; do
         digest=$(sha256sum -- "$asset") || return 1
         if [[ $RELEASE_STATE == bad-digest && $asset == *.nupkg ]]; then
             digest=$(printf '%064d' 0)
         fi
-        jq -cn --arg name "${asset##*/}" --arg digest "sha256:${digest%% *}" --argjson id "$((++id))" '{$name,$digest,$id}' || return 1
+        id=$(stat -c %i -- "$asset") || return 1
+        jq -cn --arg name "${asset##*/}" --arg digest "sha256:${digest%% *}" --argjson id "$id" '{$name,$digest,$id}' || return 1
     done | jq -s '{assets: .}'
 }
 
@@ -34,10 +35,13 @@ after_write() {
 }
 
 mock_upload() {
-    local asset name replace=${*: -1}
+    local asset name boundary replace=${*: -1}
+    [[ $1 != */previous/* || $# == 4 ]] || return 1
     while [[ $1 != --repo ]]; do
         asset=$1
         name=${asset##*/}
+        boundary=
+        if [[ $asset == */previous/* ]]; then boundary=restore-; fi
         printf 'upload %s\n' "$name" >> "$WRITE_LOG"
         if [[ $name == "${FAIL_UPLOAD_NAME:-}" ]]; then
             echo "gh: Simulated failed upload of $name" >&2
@@ -46,7 +50,7 @@ mock_upload() {
         if [[ -e $REMOTE_ASSETS/$name ]]; then
             [[ $replace == --clobber ]] || return 1
             rm -- "$REMOTE_ASSETS/$name" || return 1
-            after_write "clobber:$name"
+            after_write "${boundary}clobber:$name"
             if [[ $name == releases.latest.json && ${FAIL_FEED_UPLOAD:-0} == 1 ]]; then
                 echo 'gh: Simulated failed feed upload after deletion' >&2
                 return 1
@@ -57,7 +61,8 @@ mock_upload() {
             fi
         fi
         cp -- "$asset" "$REMOTE_ASSETS/" || return 1
-        after_write "upload:$name"
+        after_write "${boundary}upload:$name"
+        if [[ $boundary == restore- && ${REFUSAL_CHANGE:-} == restore-next ]]; then echo 2 > "$REMOTE_STATE/release-id"; fi
         shift
     done
 }
@@ -67,11 +72,13 @@ curl() {
         $* != *Authorization:* ]] || return 1
     local url=${*: -1} name title="Sidenote latest $RELEASE_TAG" target=$RELEASE_SHA
     name=${url##*/}
-    local notes="$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" fault= inventory
+    local notes="$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" fault= inventory release_id=1 tag_id=1111111111111111111111111111111111111111
     if [[ -n ${REMOTE_STATE:-} ]]; then
         title=$(<"$REMOTE_STATE/title")
         target=$(<"$REMOTE_STATE/tag-sha")
         notes="$REMOTE_STATE/notes"
+        [[ ! -f $REMOTE_STATE/release-id ]] || release_id=$(<"$REMOTE_STATE/release-id")
+        [[ ! -f $REMOTE_STATE/tag-object ]] || tag_id=$(<"$REMOTE_STATE/tag-object")
     fi
     if [[ $target == "$RELEASE_SHA" ]]; then fault=${READBACK_FAULT:-}; fi
     case $url in
@@ -84,22 +91,32 @@ curl() {
             elif [[ $fault == asset-replaced && -f $REMOTE_STATE/readback-setup ]]; then
                 inventory=$(jq -c '(.assets[]|select(.name=="sidenote-latest-Setup.exe").id) += 10000' <<< "$inventory") || return 1
             fi
-            jq -cn --arg title "$title" --rawfile notes "$notes" --argjson inventory "$inventory" \
-                '{id:1,name:$title,body:$notes,tag_name:"latest-main",draft:false,prerelease:true} + $inventory' || return 1
+            if [[ ${SNAPSHOT_ID_CHANGE:-0} == 1 && ${MOCK_AUTHENTICATED:-0} == 1 && -f $REMOTE_STATE/snapshot-read ]]; then
+                inventory=$(jq -c '(.assets[]|select(.name=="SHA256SUMS").id) += 10000' <<< "$inventory") || return 1
+            fi
+            jq -cn --arg title "$title" --argjson id "$release_id" --rawfile notes "$notes" --argjson inventory "$inventory" \
+                '{$id,name:$title,body:$notes,tag_name:"latest-main",draft:false,prerelease:true} + $inventory' || return 1
+            if [[ ${MOCK_AUTHENTICATED:-0} == 1 && ${REFUSAL_CHANGE:-} == transport && -f $REMOTE_STATE/ref-refused ]]; then return 1; fi
             [[ $fault != metadata-transport || ! -f $REMOTE_STATE/readback-setup ]] ;;
         https://api.github.com/repos/fixture/sidenote/git/ref/tags/latest-main)
             if [[ $fault == tag ]]; then target=abcdef0123456789abcdef0123456789abcdef01; fi
             if [[ ${ANNOTATED_REF:-0} == 1 ]]; then
-                echo '{"object":{"sha":"1111111111111111111111111111111111111111","type":"tag"}}'
-                return
+                jq -cn --arg sha "$tag_id" '{object:{$sha,type:"tag"}}'
+                return $?
             fi
             jq -cn --arg sha "$target" '{object:{sha:$sha,type:"commit"}}' ;;
-        https://api.github.com/repos/fixture/sidenote/git/tags/1111111111111111111111111111111111111111)
+        https://api.github.com/repos/fixture/sidenote/git/tags/1111111111111111111111111111111111111111|\
+        https://api.github.com/repos/fixture/sidenote/git/tags/2222222222222222222222222222222222222222)
             jq -cn --arg sha "$target" '{object:{sha:$sha,type:"commit"}}' ;;
         https://github.com/fixture/sidenote/releases/download/latest-main/*)
             if [[ $fault == download && $name == sidenote-latest-Setup.exe ]]; then return 1; fi
             if [[ $fault == stale && $name == releases.latest.json ]]; then cat "$STALE_FEED"; return; fi
+            if [[ -n ${SNAPSHOT_CACHE:-} && ! -s $WRITE_LOG ]]; then cat -- "$SNAPSHOT_CACHE/$name"; return $?; fi
+            if [[ ${SNAPSHOT_ID_CHANGE:-0} == 1 && $name == SHA256SUMS ]]; then : > "$REMOTE_STATE/snapshot-read"; fi
             cat -- "$REMOTE_ASSETS/$name" || return 1
+            if [[ ${REFUSAL_CHANGE:-} == restore-read && $name == SHA256SUMS && -f $REMOTE_STATE/ref-refused ]]; then
+                printf 'mutation\n'
+            fi
             if [[ $name == sidenote-latest-Setup.exe && $fault == @(asset-replaced|metadata-transport) ]]; then
                 : > "$REMOTE_STATE/readback-setup"
             fi
@@ -110,6 +127,10 @@ curl() {
 
 gh() {
     case "$1 $2" in
+        'api repos/fixture/sidenote/releases/tags/latest-main'|'api repos/fixture/sidenote/git/ref/tags/latest-main'|'api repos/fixture/sidenote/git/tags/'*)
+            [[ $# == 2 ]] || return 1
+            MOCK_AUTHENTICATED=1 GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= \
+                curl --disable "https://api.github.com/$2" ;;
         "api repos/fixture/sidenote/compare/$RELEASE_SHA...heads/main?per_page=1") respond "$MAIN_STATUS" ;;
         'api repos/fixture/sidenote/git/matching-refs/tags/latest-main')
             case $TAG_RESPONSE in
@@ -209,8 +230,17 @@ gh() {
             cmp -- <(printf '%s\0' "$@") <(printf '%s\0' api -X "${ref_args[@]}" --silent) || return 1
             echo "$3" >> "$WRITE_LOG"
             if [[ ${FAIL_REF_UPDATE:-0} == 1 ]]; then
+                case ${REFUSAL_CHANGE:-} in
+                    ref) echo 2222222222222222222222222222222222222222 > "$REMOTE_STATE/tag-object" ;;
+                    release) echo 2 > "$REMOTE_STATE/release-id" ;;
+                    package)
+                        local retained="$REMOTE_ASSETS/sidenote-0.1.1-dev.2.main.134-latest-full.nupkg"
+                        cp -- "$retained" "$REMOTE_STATE/replacement" && mv -f -- "$REMOTE_STATE/replacement" "$retained" || return 1
+                        ;;
+                    transport|restore-read) : > "$REMOTE_STATE/ref-refused" ;;
+                esac
                 echo '{"message":"Resource not accessible by integration","extra":"fixture-body-canary"}'
-                printf 'gh: Resource not accessible by integration %s (HTTP 403)\n' "$GH_TOKEN" >&2
+                printf 'gh: Resource not accessible by integration %s (HTTP %s)\n' "$GH_TOKEN" "${REFUSAL_HTTP:-403}" >&2
                 echo 'gh: unrelated diagnostic fixture-stderr-canary' >&2
                 return 1
             fi
@@ -428,6 +458,7 @@ run_retention_attempt() {
         ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" \
         env "$@" bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
     if [[ $status != "$expected_exit" || $output != *"$expected_output"* || $(<"$log") != "$expected_writes" ||
+        ( $output == *'Previous Latest generation restored and verified.'* && $expected_output != *'Previous Latest generation restored and verified.'* ) ||
         $output == *fixture-*-canary* || ( $status != 0 && $output == *'Latest publish completed'* ) ]]; then
         printf '%s failed (exit %s):\n%s\n' "$name" "$status" "${output//fixture-*-canary/[redacted]}" >&2
         cat "$log" >&2
@@ -588,6 +619,89 @@ read_public_asset() {
         curl --disable "https://github.com/fixture/sidenote/releases/download/latest-main/$1" 2>/dev/null
 }
 
+restore_cases() {
+    local name mode asset operation expected boundary previous="$tmp/retained-134"
+    local refused="$writes"$'\nPATCH' attempted
+    local -a refusal=(FAIL_REF_UPDATE=1 GH_TOKEN=fixture-redaction-canary ANNOTATED_REF=1)
+    name=ref-update-403-restores-previous
+    seed_readback_case
+    run_retention_attempt 1 'Previous Latest generation restored and verified.' "$refused"$'\n'"$retry" \
+        ASSET_DIR="$candidate" "${refusal[@]}"
+    matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha"
+    for asset in "$previous"/*; do read_public_asset "${asset##*/}" | cmp -- - "$asset"; done
+    echo "Passed: $name"
+
+    for mode in unavailable stale identity ref release package transport restore-next restore-read uncertain; do
+        local -a fault=()
+        case $mode in
+            unavailable) name=restore-refused-unverifiable-baseline ;;
+            stale) name=stale-snapshot-rejected; fault=(SNAPSHOT_CACHE="$previous") ;;
+            identity) name=snapshot-identity-changed; fault=(SNAPSHOT_ID_CHANGE=1) ;;
+            ref) name=ref-changed-before-restore; fault=(REFUSAL_CHANGE=ref) ;;
+            release) name=release-changed-before-restore; fault=(REFUSAL_CHANGE=release) ;;
+            package) name=package-changed-before-restore; fault=(REFUSAL_CHANGE=package) ;;
+            transport) name=restore-guard-transport-failure; fault=(REFUSAL_CHANGE=transport) ;;
+            restore-next) name=release-changed-between-restore-writes; fault=(REFUSAL_CHANGE=restore-next) ;;
+            restore-read) name=restore-public-readback-failed; fault=(REFUSAL_CHANGE=restore-read) ;;
+            uncertain) name=uncertain-ref-update-does-not-restore; fault=(REFUSAL_HTTP=500) ;;
+        esac
+        seed_readback_case
+        expected='Previous Latest generation could not be restored and verified.'
+        attempted=$refused
+        case $mode in
+            unavailable) rm -- "$remote/$setup" ;;
+            stale)
+                echo 'different Setup bytes in the authenticated inventory' > "$remote/$setup"
+                (cd "$remote" && sha256sum -- "$setup" "$feed" 'sidenote-0.1.1-dev.2.main.134-latest-full.nupkg') > "$remote/$sums"
+                ;;
+            uncertain) expected='(HTTP 500)' ;;
+            restore-next) attempted+=$'\n'"upload $setup" ;;
+            restore-read) attempted+=$'\n'"$retry" ;;
+        esac
+        run_retention_attempt 1 "$expected" "$attempted" ASSET_DIR="$candidate" "${refusal[@]}" "${fault[@]}"
+        case $mode in
+            restore-read) matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha" ;;
+            restore-next)
+                read_public_asset "$setup" | cmp -- - "$previous/$setup"
+                read_public_asset "$feed" | cmp -- - "$candidate/$feed"
+                ;;
+            *) read_public_asset "$setup" | cmp -- - "$candidate/$setup" ;;
+        esac
+        [[ $(<"$state/tag-sha") == "$old_sha" && -f $remote/$oldest && -f $remote/$pending ]]
+        if [[ $mode == unavailable ]]; then
+            run_retention_attempt 0 'Latest publish completed' $'PATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
+            matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
+        fi
+        echo "Passed: $name"
+    done
+
+    attempted=$refused
+    for asset in "$setup" "$sums" "$feed"; do
+        attempted+=$'\n'"upload $asset"
+        for operation in clobber upload; do
+            boundary="$operation:$asset"
+            name="death-after-each-restore-write:$boundary"
+            seed_readback_case
+            run_retention_attempt 137 'Update Latest tag ref failed.' "$attempted" \
+                ASSET_DIR="$candidate" "${refusal[@]}" DEATH_AT="restore-$boundary"
+            if [[ $operation == clobber ]]; then
+                if read_public_asset "$asset" >/dev/null; then
+                    echo "$name left the deleted asset available." >&2; return 1
+                fi
+            else
+                read_public_asset "$asset" | cmp -- - "$previous/$asset"
+            fi
+            if [[ $boundary == "upload:$feed" ]]; then
+                matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha"
+            elif matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha"; then
+                echo "$name recorded a complete generation too early." >&2; return 1
+            fi
+            [[ $(<"$state/tag-sha") == "$old_sha" && -f $remote/$oldest && -f $remote/$pending ]]
+            echo "Passed: $name"
+        done
+    done
+}
+
 readback_cases() {
     local name=ref-update-403-diagnostics old_sha=abcdef0123456789abcdef0123456789abcdef01
     local remote state log candidate="$tmp/readback-candidate" observed= boundary generation operation fault failure retry cleanup
@@ -599,6 +713,7 @@ readback_cases() {
     cleanup=$'\n'"delete-asset $oldest"$'\n'"delete-asset $pending"
     retry=$(printf 'upload %s\n' "$setup" "$sums" "$feed")
     seed_readback_case
+    rm -- "$remote/$setup"
     run_retention_attempt 1 \
         $'Update Latest tag ref failed.\ngh: Resource not accessible by integration [redacted] (HTTP 403)' "$writes"$'\nPATCH' \
         ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 GH_TOKEN=fixture-redaction-canary
@@ -695,6 +810,7 @@ delete:$oldest|new|delete-asset $oldest
 delete:$pending|new|delete-asset $pending
 ref-post|partial|POST
 BOUNDARIES
+    restore_cases
 }
 
 readback_cases
