@@ -213,7 +213,7 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
         if s.delete_available() {
             menu = menu
                 .child(menu_separator(p))
-                .child(super::meeting_delete::menu_row(m, &trigger_key, p));
+                .child(super::meeting_delete::menu_row(&m.id, &trigger_key, p));
         }
         if scope == "meeting" {
             menu = super::meeting::reading::menu_items(s, m, menu, p);
@@ -228,4 +228,37 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
         );
     }
     trigger
+}
+
+pub(super) fn live_delete_menu(
+    s: &State,
+    k: &Kit,
+    id: &str,
+    p: Palette,
+    layer: &mut Vec<El>,
+) -> El {
+    let key = format!("more-live-{id}");
+    let trigger_key = format!("{key}-button");
+    let open = s.more_menu.as_deref() == Some(key.as_str());
+    if open {
+        menu_surface(
+            k,
+            p,
+            layer,
+            col().child(super::meeting_delete::menu_row(id, &trigger_key, p)),
+            (&key, &trigger_key, Side::Bottom, Align::End, 240.0),
+            |s| s.more_menu = None,
+        );
+    }
+    let button = super::widgets::icon_button(
+        &super::icons::MORE,
+        "More actions",
+        &trigger_key,
+        super::widgets::ButtonRole::Ghost,
+        p,
+    );
+    menu_trigger(button, open, p, move |s| {
+        let same = s.more_menu.as_deref() == Some(key.as_str());
+        s.more_menu = (!same).then(|| key.clone());
+    })
 }

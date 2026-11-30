@@ -40,6 +40,7 @@ pub(crate) enum RecycleResult {
 
 struct Pending {
     label: &'static str,
+    target: Option<String>,
     position: Option<Position>,
     result: Option<RecycleResult>,
 }
@@ -217,13 +218,26 @@ impl State {
             return;
         }
         self.delete_ui.error = None;
-        if let Some(m) = self.meetings.iter().find(|m| m.id == id) {
+        if let Some(m) = self.delete_target(id) {
             self.delete_ui.dialog = Some(Dialog::Confirm {
                 id: id.into(),
                 title: m.title.clone(),
                 trigger: trigger.into(),
             });
         }
+    }
+
+    fn delete_target(&self, id: &str) -> Option<Cow<'_, Meeting>> {
+        let cached = self.meetings.iter().find(|m| m.id == id);
+        if cached.is_some() || self.paused_delete_id() != Some(id) {
+            return cached.map(Cow::Borrowed);
+        }
+        let folder = core::meeting_parts::inputs(&self.store.root).join(id);
+        Meeting::load_pending(&folder).ok().map(Cow::Owned)
+    }
+
+    pub(super) fn deleting_meeting(&self) -> Option<&str> {
+        self.delete_ui.pending.as_ref()?.target.as_deref()
     }
 
     fn delete_refusal(&self, meeting: &Meeting) -> Option<Cow<'static, str>> {
@@ -241,20 +255,22 @@ impl State {
         let Some(Dialog::Confirm { id, title, .. }) = &self.delete_ui.dialog else {
             return;
         };
-        let Some(meeting) = self
-            .meetings
-            .iter()
-            .find(|m| m.id == *id && m.title == *title)
-        else {
+        let Some(meeting) = self.delete_target(id).filter(|m| m.title == *title) else {
             self.delete_ui.error =
                 Some("This meeting changed. Close this dialog and try again.".into());
             return;
         };
-        if let Some(refusal) = self.delete_refusal(meeting) {
+        if let Some(refusal) = self.delete_refusal(&meeting) {
             self.delete_ui.error = Some(refusal);
             return;
         }
-        let meeting = meeting.clone();
+        let meeting = meeting.into_owned();
+        if !self.flush_paused_notes_for_delete(&meeting.id) {
+            self.delete_ui.error = Some(
+                "Could not save your latest notes. Try again to save them before deleting.".into(),
+            );
+            return;
+        }
         let root = self.store.root.clone();
         self.start_recycle(true, move || {
             match std::fs::create_dir_all(root)
@@ -297,6 +313,10 @@ impl State {
             } else {
                 RESTORING
             },
+            target: match &self.delete_ui.dialog {
+                Some(Dialog::Confirm { id, .. }) if deleting => Some(id.clone()),
+                _ => None,
+            },
             position: Some(self.recycle_position()),
             result: None,
         });
@@ -337,6 +357,7 @@ impl State {
         };
         let result = pending.result.take().unwrap();
         let position = pending.position.take();
+        let pending_target = pending.target.take();
         self.delete_ui.pending = None;
         let current = position.as_ref() == Some(&self.recycle_position());
         if !current {
@@ -344,6 +365,11 @@ impl State {
         }
         match result {
             RecycleResult::Deleted(id) => {
+                let ids = storage(&self.store.root)
+                    .and_then(|store| store.receipt(&id))
+                    .map(|receipt| receipt.ids)
+                    .unwrap_or_else(|_| pending_target.into_iter().collect());
+                self.clear_deleted_live(&ids);
                 self.leave_delete_view();
                 self.remove_deleted_from_catalog(current);
                 if current {
@@ -482,8 +508,8 @@ impl State {
     }
 }
 
-pub(super) fn menu_row(m: &Meeting, trigger: &str, p: Palette) -> El {
-    let (id, trigger) = (m.id.clone(), trigger.to_owned());
+pub(super) fn menu_row(id: &str, trigger: &str, p: Palette) -> El {
+    let (id, trigger) = (id.to_owned(), trigger.to_owned());
     let p = Palette { ink: p.danger, ..p };
     widgets::menu_row("Delete meeting", p, None, None, None)
         .key("delete-meeting")
@@ -591,6 +617,9 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
 }
 
 #[cfg(test)]
+mod paused_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::{Event, live, refresh, theme, view};
@@ -608,14 +637,14 @@ mod tests {
     const TITLE: &str = "Synthetic workshop";
     const FLAG: &str = "SIDENOTE_DELETE_UI_CASE";
 
-    fn in_parent(name: &str) -> bool {
+    pub(super) fn in_parent(name: &str) -> bool {
         if std::env::var(FLAG).ok().as_deref() == Some(name) {
             return false;
         }
         let out = Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                &format!("ui::meeting_delete::tests::{name}"),
+                std::thread::current().name().unwrap(),
                 "--nocapture",
             ])
             .env(FLAG, name)
@@ -630,7 +659,7 @@ mod tests {
         true
     }
 
-    fn write(path: &Path, value: serde_json::Value) {
+    pub(super) fn write(path: &Path, value: serde_json::Value) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, value.to_string()).unwrap();
     }
@@ -662,7 +691,7 @@ mod tests {
         id
     }
 
-    fn runtime(mut state: State) -> Runtime<State> {
+    pub(super) fn runtime(mut state: State) -> Runtime<State> {
         state.go_meetings();
         state.delete_ui.enabled_in_fixture = true;
         wait_tasks(&mut state);
@@ -719,14 +748,14 @@ mod tests {
         );
     }
 
-    fn wait_recycle(rt: &mut Runtime<State>) {
+    pub(super) fn wait_recycle(rt: &mut Runtime<State>) {
         if rt.state.delete_ui.pending.is_some() {
             let event = next_recycle_event(&mut rt.state);
             apply_recycle_event(rt, event);
         }
     }
 
-    fn tap(rt: &mut Runtime<State>, key: &str) {
+    pub(super) fn tap(rt: &mut Runtime<State>, key: &str) {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
@@ -753,7 +782,7 @@ mod tests {
     }
 
     // One status reply per confirm, on an OS-assigned port under this test process's roots.
-    fn hex_status(status: &str, id: &str) -> JoinHandle<()> {
+    pub(super) fn hex_status(status: &str, id: &str) -> JoinHandle<()> {
         hex_status_with(status, id, || {})
     }
 
@@ -761,6 +790,15 @@ mod tests {
         status: &str,
         id: &str,
         before_reply: impl FnOnce() + Send + 'static,
+    ) -> JoinHandle<()> {
+        let body = json!({"status": "status", "version": sidenote::hex_engine::PROTOCOL,
+            "meeting": {"state": status, "id": id}});
+        hex_replies([("status", body)], before_reply)
+    }
+
+    pub(super) fn hex_replies<F: FnOnce() + Send + 'static>(
+        replies: impl IntoIterator<Item = (&'static str, serde_json::Value)> + Send + 'static,
+        before_reply: F,
     ) -> JoinHandle<()> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         write(
@@ -772,10 +810,7 @@ mod tests {
                 "port": listener.local_addr().unwrap().port(), "token": "fixture"
             }),
         );
-        let body =
-            json!({"status": "status", "version": sidenote::hex_engine::PROTOCOL, "meeting": {"state": status, "id": id}})
-                .to_string();
-        thread::spawn(move || {
+        let reply = move |command: &str, body: serde_json::Value, before_reply: Option<F>| {
             let (mut stream, _) = listener.accept().unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_millis(750)))
@@ -796,15 +831,24 @@ mod tests {
             request.read_exact(&mut body_bytes).unwrap();
             assert_eq!(
                 serde_json::from_slice::<serde_json::Value>(&body_bytes).unwrap()["command"],
-                "status"
+                command
             );
-            before_reply();
+            if let Some(before_reply) = before_reply {
+                before_reply();
+            }
+            let body = body.to_string();
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
             )
             .unwrap();
+        };
+        thread::spawn(move || {
+            let mut before_reply = Some(before_reply);
+            for (command, body) in replies {
+                reply(command, body, before_reply.take());
+            }
         })
     }
 

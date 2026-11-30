@@ -459,11 +459,13 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "d4253d5c35fee6e78d8efca36f6b64c20b3bc2626a19a023ade65c0ca81b9316",
+  "src/ui/live.rs": "6b086a48a1ee24cbde59146299a10dd0fd7d01e314ff07a9a1da342ea7e66191",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
-  "src/ui/meeting_delete.rs": "3a6967223fa6c07d6ff56bad1ba024a6601b0fa816bfc220773a6fdb2e8f1483",
+  "src/ui/meeting_delete.rs": "222f52fbe7e2abd8f4e842bc3225c43708e565bef441b4aac63d8c824443524b",
+
+  "src/ui/meeting_delete/paused_tests.rs": "f64b38c80a8621d742f1926edf0213f6e49cd5701cea7b379a100146a6762027",
 
   "src/ui/memory.rs": "a92b0c83fa7999168954a46ea8555c150d45b8ba5fba96d70c9c8d6c62396dcc",
 

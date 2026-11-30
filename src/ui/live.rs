@@ -16,7 +16,7 @@ use rune_kit::Kit;
 use sidenote::core::live::{self as feed_io, LiveLine, Read};
 use sidenote::core::{Meeting as CatalogMeeting, meeting_delete};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeSet, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -480,6 +480,12 @@ impl Live {
         meeting.device.is_none() && self.meeting_id().is_some_and(|id| meeting.id == id)
     }
 
+    fn matches_delete_id(&self, id: &str) -> bool {
+        self.session.as_ref().is_some_and(|session| {
+            session.id == id || session.parts.iter().any(|part| part.id == id)
+        }) || !self.known.contains(id) && self.meeting_id().as_deref() == Some(id)
+    }
+
     pub fn scene_pending(mut self, id: &str) -> Self {
         self.folder = Some(PathBuf::from(id));
         self
@@ -664,12 +670,14 @@ impl State {
             if live.phase == Phase::Starting {
                 return Some(Eligibility::Recording);
             }
-            let matched = live.matches_meeting(meeting) && !live.known.contains(&meeting.id)
-                || live.session.as_ref().is_some_and(|session| {
-                    session.id == meeting.id
-                        || session.parts.iter().any(|part| part.id == meeting.id)
-                });
-            if matched {
+            if live.matches_delete_id(&meeting.id) {
+                if live.phase == Phase::Paused && live.session.is_some() {
+                    if self.hex_record_busy() || self.pending_recording_start() {
+                        return Some(Eligibility::Recording);
+                    }
+                    return (live.pause_save_pending || live.notes_request.strong_count() > 0)
+                        .then_some(Eligibility::Processing);
+                }
                 if live.needs_save(&self.live_notes.text)
                     || !live.queued.is_empty()
                     || matches!(live.saving, Saving::Pending | Saving::Failed(_))
@@ -690,6 +698,60 @@ impl State {
             Some(Transcript::Finishing | Transcript::Interrupted)
         )
         .then_some(Eligibility::Processing)
+    }
+
+    pub(super) fn paused_delete_id(&self) -> Option<&str> {
+        let live = self.live.as_ref()?;
+        let id = live.session.as_ref()?.id.as_str();
+        (live.phase == Phase::Paused).then_some(id)
+    }
+
+    pub(super) fn flush_paused_notes_for_delete(&mut self, id: &str) -> bool {
+        if !self.live.as_ref().is_some_and(|live| {
+            live.phase == Phase::Paused && live.session.is_some() && live.matches_delete_id(id)
+        }) {
+            return true;
+        }
+        self.live_saved();
+        self.live_flush();
+        let live = self.live.as_ref().unwrap();
+        let drained = live.queued.is_empty()
+            || self
+                .live_writer
+                .as_ref()
+                .is_some_and(|w| w.drain(CLOSE_WAIT));
+        self.live_saved();
+        let live = self.live.as_ref().unwrap();
+        drained && live.queued.is_empty() && !live.needs_save(&self.live_notes.text)
+    }
+
+    pub(super) fn clear_deleted_live(&mut self, ids: &BTreeSet<String>) {
+        self.pending_notes_submissions
+            .retain(|id, _| !ids.contains(id));
+        self.hex.summary_refusal.take_if(|(id, _)| ids.contains(id));
+        self.hex.notes_error.take_if(|(id, _)| ids.contains(id));
+        self.live_ready.take_if(|id| ids.contains(id));
+        if self
+            .live
+            .as_ref()
+            .is_some_and(|live| ids.iter().any(|id| live.matches_delete_id(id)))
+        {
+            self.live = None;
+            self.live_open = false;
+            self.live_notes = TextEdit::default();
+        }
+    }
+
+    fn live_delete_running(&self) -> bool {
+        self.deleting_meeting()
+            .zip(self.live.as_ref())
+            .is_some_and(|(id, live)| live.matches_delete_id(id))
+    }
+
+    fn recording_is_deleted(&self) -> bool {
+        hex::recording_id(self).is_some_and(|id| {
+            !meeting_delete::suppressed_ids(&self.store.root).is_ok_and(|ids| !ids.contains(&id))
+        })
     }
 
     pub fn on_live(&self) -> bool {
@@ -785,7 +847,7 @@ impl State {
     /// Back to the live page: from the top-right pill, or the sidebar's status line.
     pub fn open_live(&mut self) {
         if self.live.is_none() {
-            if !self.hex_recording() {
+            if !self.hex_recording() || self.recording_is_deleted() {
                 return;
             }
             self.live_begin(Phase::Recording, self.known_ids());
@@ -835,7 +897,7 @@ impl State {
     }
     /// Called after each Hex sample and each scan: moves the page along its three phases.
     pub fn live_sync(&mut self) {
-        if self.hex_stop_pending() {
+        if self.hex_stop_pending() || self.live_delete_running() || self.recording_is_deleted() {
             return;
         }
         if matches!(self.live.as_ref(), Some(live) if live.close_failed || live.source_lost) {
@@ -1198,6 +1260,9 @@ impl State {
     /// Called on every poll. Hands the reader thread its hint and whether to read, adopts the
     /// meeting folder, and saves the notes 2 s after the last key. True when the page changed.
     pub fn live_tick(&mut self) -> bool {
+        if self.live_delete_running() {
+            return false;
+        }
         if self.live.as_ref().is_some_and(|l| {
             !l.scene
                 && !(l.close_failed || l.source_lost)
@@ -1290,7 +1355,7 @@ impl State {
 
     /// Writes the notes now. True when the page's state changed.
     fn live_save(&mut self) -> bool {
-        if self.updates.applying {
+        if self.updates.applying || self.live_delete_running() {
             return false;
         }
         let text = self.live_notes.text.clone();
@@ -1571,7 +1636,14 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 }
 
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
-fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, starting: bool) -> El {
+fn notes_view(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    narrow: bool,
+    starting: bool,
+    more: Option<El>,
+) -> El {
     let saving = s.live.as_ref().map(|l| l.saving.clone());
     let close_failed = s.live.as_ref().is_some_and(|live| live.close_failed);
     let status = match &saving {
@@ -1594,6 +1666,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, starting: bool) -> E
                 .pb(6.0),
         );
     }
+    head = head.children(more);
     let hint = if starting {
         "Starting the recording. You can start writing now."
     } else {
@@ -1607,7 +1680,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, starting: bool) -> E
         .placeholder("\u{2009}Write notes\u{2026}", p.faint)
         .caret(p.ink, k.selection())
         .label("Your notes");
-    let field = if s.updates.applying {
+    let field = if s.updates.applying || s.live_delete_running() {
         field.read_only(true)
     } else {
         field
@@ -2004,16 +2077,17 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let phase = s.live.as_ref().map_or(Phase::Recording, |l| l.phase);
     let stopping = s.hex_stop_pending();
     let body = if s.live.as_ref().is_some_and(|l| l.close_failed) {
-        notes_view(s, k, p, narrow, phase == Phase::Starting)
+        notes_view(s, k, p, narrow, phase == Phase::Starting, None)
     } else if stopping {
         stopping_view(s, p, narrow, s.hex_stop_unconfirmed())
+    } else if phase == Phase::Making {
+        making_view(s, p, narrow)
     } else {
-        match phase {
-            Phase::Making => making_view(s, p, narrow),
-            Phase::Paused => notes_view(s, k, p, narrow, false),
-            Phase::Starting => notes_view(s, k, p, narrow, true),
-            Phase::Recording => notes_view(s, k, p, narrow, false),
-        }
+        let more = s
+            .paused_delete_id()
+            .filter(|_| s.delete_available())
+            .map(|id| super::more::live_delete_menu(s, k, id, p, layer));
+        notes_view(s, k, p, narrow, phase == Phase::Starting, more)
     };
     let lost = !stopping && phase == Phase::Recording && !s.hex_running();
     let unknown = RecordingStatus::for_phase(s, Some(phase)) == RecordingStatus::Unknown;
