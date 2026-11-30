@@ -186,6 +186,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
                 $valid = switch -CaseSensitive ($scenario) {
                     'startup_recovers' { $count -eq 4 }
                     'capture_recovers' { $count -eq 5 }
+                    'capture_unknown_then_recording' { $count -eq 2 }
                     { $_ -cin 'startup_expires', 'capture_expires' } { $count -gt 1 }
                     default { $count -eq 1 }
                 }

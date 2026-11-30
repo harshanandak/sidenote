@@ -95,6 +95,8 @@ foreach ($case in @(
     @('wrong_pid', '"pid":123', '"pid":124', 'Candidate manifest mismatch: pid'),
     @('meeting', '"meeting":{"state":"idle"}', '"meeting":{"state":"recording"}', 'Candidate manifest mismatch: meeting.state'),
     @('capture', '"capture":{"state":"idle"}', '"capture":{"state":"active"}', 'Candidate manifest mismatch: capture.state'),
+    @('capture_uppercase', '"capture":{"state":"idle"}', '"capture":{"state":"UNKNOWN"}', 'Candidate manifest mismatch: capture.state'),
+    @('capture_trailing_space', '"capture":{"state":"idle"}', '"capture":{"state":"unknown "}', 'Candidate manifest mismatch: capture.state'),
     @('long_model', 'parakeet_unified_en', ('a' * 129), 'Invalid Hex model ID.'),
     @('model_space', 'parakeet_unified_en', 'model 1', 'Invalid Hex model ID.'),
     @('missing_preparing', ',"preparing":null', '', 'Invalid Hex reply property: preparing'),

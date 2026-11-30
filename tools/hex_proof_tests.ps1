@@ -158,6 +158,7 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok prepare.entry.ready_unlisted_code' -or
     $results -cnotcontains 'ok prepare.entry.composed_capture_recovers' -or $results -cnotcontains 'ok prepare.entry.composed_capture_expires' -or
     $results -cnotcontains 'ok prepare.entry.composed_capture_recording' -or $results -cnotcontains 'ok prepare.entry.composed_capture_transcribing' -or
+    $results -cnotcontains 'ok prepare.entry.composed_capture_unknown_then_recording' -or
     $results -cnotcontains 'ok prepare.entry.composed_capture_unlisted' -or $results -cnotcontains 'ok prepare.entry.composed_capture_pid' -or
     $results -cnotcontains 'ok prepare.entry.composed_capture_model_error' -or $results -cnotcontains 'ok prepare.entry.ready_unlisted_capture_state' -or
     $results -cnotcontains 'ok prepare.entry.ready_exit_overflow' -or $results -cnotcontains 'ok prepare.entry.ready_exit_three' -or

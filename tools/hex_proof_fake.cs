@@ -314,6 +314,9 @@ static class HexProofFake {
                             break;
                         case "capture_expires": capturePreparing = true; break;
                         case "capture_recording": capture = "recording"; break;
+                        case "capture_unknown_then_recording":
+                            if (new FileInfo("capture-polls").Length > 1) capture = "recording";
+                            break;
                         case "capture_transcribing": capture = "transcribing"; break;
                         case "capture_unlisted": capture = "unknown\\u0000"; break;
                     }
