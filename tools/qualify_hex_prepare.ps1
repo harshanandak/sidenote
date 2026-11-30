@@ -79,6 +79,11 @@ try {
     $evidenceJson = $result | ConvertTo-Json -Depth 8
 } catch {
     $failure = $step
+    if ($step -ceq 'archive' -and $_.Exception.Message -cmatch (
+            '\AHex archive acquisition failed: (pin_or_staging|url|transport|size|digest|retention|' +
+            'http_status \((?:[1-5][0-9]{2}|unknown)\)|redirect_refused \(3[0-9]{2}\))\.\z')) {
+        $failure = "archive.$($Matches[1])"
+    }
     if ($step -ceq 'observe' -and $_.Exception.Message -cmatch (
             '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|cleanup)\.\z')) {
         $failure = $Matches[1]

@@ -116,7 +116,8 @@ function Open-HexDownloadStage([string]$Path, [bool]$Write, [Threading.Cancellat
 
 function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [scriptblock]$Verify,
     [switch]$Keep, [ValidateRange(1, 120000)][int]$TimeoutMs = 120000,
-    [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None) {
+    [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None, [hashtable]$Diagnostic = @{}) {
+    $Diagnostic.predicate = 'pin_or_staging'
     $id = "$($Artifact.target).$($Artifact.kind)"
     $size = $Artifact.bytes
     if (($size -isnot [int] -and $size -isnot [long]) -or $size -lt 1 -or $size -gt 512MB) {
@@ -124,6 +125,7 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
     }
     $expectedSha = $Artifact.sha256
     if ($expectedSha -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Require a pinned download SHA-256.' }
+    $Diagnostic.predicate = 'url'
     $url = $Artifact.url
     [uri]$uri = $null
     if ($url -isnot [string] -or ![uri]::TryCreate($url, 'Absolute', [ref]$uri) -or
@@ -140,15 +142,26 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
     $retained = $false
     $verification = $null
     try {
+        $Diagnostic.predicate = 'transport'
         Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
         $reply = & $Send $request $timeout.Token
         try {
-            if ([int]$reply.StatusCode -ne 200 -or ![string]::Equals($reply.RequestMessage.RequestUri.AbsoluteUri, $url, 'Ordinal')) {
+            $Diagnostic.predicate = 'http_status'
+            $Diagnostic.status = [int]$reply.StatusCode
+            if ($Diagnostic.status -ge 300 -and $Diagnostic.status -lt 400) { $Diagnostic.predicate = 'redirect_refused' }
+            if ($Diagnostic.status -ne 200) {
                 throw "$id requires HTTP 200 from its exact URL without redirects."
             }
+            $Diagnostic.predicate = 'url'
+            if (![string]::Equals($reply.RequestMessage.RequestUri.AbsoluteUri, $url, 'Ordinal')) {
+                throw "$id requires HTTP 200 from its exact URL without redirects."
+            }
+            $Diagnostic.predicate = 'size'
             $length = $reply.Content.Headers.ContentLength
             if ($null -ne $length -and $length -ne $size) { throw "$id Content-Length mismatch." }
+            $Diagnostic.predicate = 'transport'
             $body = $reply.Content.ReadAsStreamAsync($timeout.Token).GetAwaiter().GetResult()
+            $Diagnostic.predicate = 'pin_or_staging'
             $file = Open-HexDownloadStage $path $true $token
             $owned = $true
             $hash = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
@@ -156,18 +169,27 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
                 $buffer = [byte[]]::new(65536)
                 while ($true) {
                     $limit = [int][Math]::Min($buffer.Length, $size - $file.Length + 1)
+                    $Diagnostic.predicate = 'transport'
                     $read = $body.ReadAsync($buffer, 0, $limit, $timeout.Token).GetAwaiter().GetResult()
                     if ($read -eq 0) { break }
+                    $Diagnostic.predicate = 'size'
                     if ($file.Length + $read -gt $size) { throw "$id body is larger than expected." }
+                    $Diagnostic.predicate = 'transport'
                     Assert-HexDownloadDeadline $clock $TimeoutMs $token
+                    $Diagnostic.predicate = 'pin_or_staging'
                     $null = $file.WriteAsync($buffer, 0, $read, $token).GetAwaiter().GetResult()
                     $hash.AppendData($buffer, 0, $read)
                 }
+                $Diagnostic.predicate = 'size'
                 if ($file.Length -ne $size) { throw "$id body is truncated." }
+                $Diagnostic.predicate = 'pin_or_staging'
                 $sha = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
             } finally { $hash.Dispose() }
+            $Diagnostic.predicate = 'transport'
             Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
+            $Diagnostic.predicate = 'digest'
             if ($sha -cne $expectedSha) { throw "$id SHA-256 mismatch." }
+            $Diagnostic.predicate = 'retention'
             $null = $file.FlushAsync($token).GetAwaiter().GetResult()
             $writer = $file
             $file = $null

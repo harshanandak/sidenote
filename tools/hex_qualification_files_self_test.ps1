@@ -92,20 +92,31 @@ try {
     $archivePath = Join-Path $fixtureStage $archiveName
     $speechUrl = $pins.public_speech.archive_url
     $requestUrls = @($installerUrl, $speechUrl, $speechUrl, $installerUrl)
-    $adapterTrace = @{ Requests = 0; Signatures = 0; Token = $null; ResponseBytes = $sampleBytes }
+    $adapterTrace = @{ Requests = 0; Signatures = 0; Token = $null; ResponseBytes = $sampleBytes; Diagnostic = '' }
     $adapterClient = [pscustomobject]@{ Disposals = 0 }
     $replyFactory = ${function:New-QualificationFixtureReply}
     $readFixturePins = ${function:Get-HexQualificationPins}
+    $openFixtureStage = ${function:Open-HexDownloadStage}
     $adapterSend = {
         param($request, $option, $token)
+        $expectedUrl = if ($adapterTrace.Diagnostic) { $speechUrl } else { $requestUrls[$adapterTrace.Requests] }
         if ($request.Method.Method -cne 'GET' -or $option -ne [Net.Http.HttpCompletionOption]::ResponseHeadersRead -or
-            !$token.CanBeCanceled -or $request.RequestUri.AbsoluteUri -cne $requestUrls[$adapterTrace.Requests]) {
+            !$token.CanBeCanceled -or $request.RequestUri.AbsoluteUri -cne $expectedUrl) {
             throw 'Unexpected adapter request.'
         }
         $adapterTrace.Requests++
         $adapterTrace.Token = $token
+        if ($adapterTrace.Diagnostic -ceq 'transport') { throw 'hex-proof-output-canary' }
         $completion = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
-        $completion.SetResult((& $replyFactory $request $adapterTrace.ResponseBytes))
+        $reply = & $replyFactory $request $adapterTrace.ResponseBytes
+        switch ($adapterTrace.Diagnostic) {
+            url { $reply.RequestMessage.RequestUri = [uri]'https://example.invalid/different' }
+            http_status { $reply.StatusCode = [Net.HttpStatusCode]::ServiceUnavailable; $reply.ReasonPhrase = 'hex-proof-output-canary' }
+            http_unknown { $reply.Dispose(); $reply = $null }
+            redirect_refused { $reply.StatusCode = [Net.HttpStatusCode]::Found; $reply.Headers.Location = [uri]'https://example.invalid/redirect' }
+            size { $reply.Content.Headers.ContentLength = $adapterTrace.ResponseBytes.Length + 1 }
+        }
+        $completion.SetResult($reply)
         $completion.Task
     }.GetNewClosure()
     $adapterClient | Add-Member -MemberType ScriptMethod -Name SendAsync -Value $adapterSend
@@ -121,7 +132,13 @@ try {
             $pinSet = & $readFixturePins
             $pinSet.public_speech.archive_bytes = $fixtureArtifact.bytes
             $pinSet.public_speech.archive_sha256 = $fixtureArtifact.sha256
+            if ($adapterTrace.Diagnostic -ceq 'pin_or_staging') { $pinSet.public_speech.archive_bytes = 0 }
             $pinSet
+        }
+        'Open-HexDownloadStage' = {
+            param($stageFile, $writeStage, $stageToken)
+            if (!$writeStage -and $adapterTrace.Diagnostic -ceq 'retention') { throw 'hex-proof-path-canary' }
+            & $openFixtureStage $stageFile $writeStage $stageToken
         }
         'Read-HexAuthenticode' = {
             param($verificationPath, $verificationToken)
@@ -179,7 +196,7 @@ try {
             Read-HexQualificationContract ($replacementRecord | ConvertTo-Json -Depth 8) 'prepare' $source
         }
         $adapterTrace.ResponseBytes = $changedBytes
-        Assert-QualificationFilesRefused adapter_archive_wrong_body 'SHA-256 mismatch' {
+        Assert-QualificationFilesRefused adapter_archive_wrong_body '\AHex archive acquisition failed: digest\.\z' {
             Save-HexQualificationPublicArchive $fixtureStage
         }
         if ([IO.File]::Exists($archivePath)) { throw 'Archive adapter retained bytes that failed the frozen digest.' }
@@ -192,6 +209,22 @@ try {
         if ([IO.File]::Exists($installerPath) -or $adapterTrace.Requests -ne 4 -or
             $adapterTrace.Signatures -ne 2 -or $adapterClient.Disposals -ne 4) {
             throw 'Adapter requests, signer callbacks or refusal cleanup did not match.'
+        }
+
+        $diagnostics = [ordered]@{
+            pin_or_staging = 'pin_or_staging'; url = 'url'; transport = 'transport'
+            http_status = 'http_status (503)'; http_unknown = 'http_status (unknown)'; redirect_refused = 'redirect_refused (302)'
+            size = 'size'; digest = 'digest'; retention = 'retention'
+        }
+        foreach ($name in $diagnostics.Keys) {
+            $adapterTrace.Diagnostic = $name
+            $adapterTrace.ResponseBytes = if ($name -ceq 'digest') { $changedBytes } else { $sampleBytes }
+            $before = $adapterTrace.Requests
+            $expected = '\A' + [regex]::Escape("Hex archive acquisition failed: $($diagnostics[$name]).") + '\z'
+            Assert-QualificationFilesRefused "archive_diagnostic_$name" $expected { Save-HexQualificationPublicArchive $fixtureStage }
+            if ([IO.File]::Exists($archivePath) -or $adapterTrace.Requests -ne ($before + [int]($name -cne 'pin_or_staging'))) {
+                throw "Archive diagnostic $name did not exercise the expected request and cleanup."
+            }
         }
     } finally {
         foreach ($functionPath in $originalFunctions.Keys) {
