@@ -131,7 +131,7 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "897842550f58e485517b0025361589160f4a1c8c125635532853d3dd9d06a1b7",
 
-  "src/core/meeting_parts.rs": "46b6c39c1da259093df964285ef8fb58423205e5165fcf71ad937d33dce4a624",
+  "src/core/meeting_parts.rs": "3f716e23602db4c9c0eebdc5b0f17ee905030aa5063349050f2f217e23d9ab85",
 
   "src/core/meeting_parts_input.rs": "25ab02118db84a893541c3de4ec9a79ae02ef865922b82235c891e2ad789f6b6",
 
@@ -225,13 +225,13 @@
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "67df741e61d5dfd4736dc3af69eb6226886571e80b5fa4e3c7d859b6af5aae12",
+  "src/core/notes/queue.rs": "c2c8d1132508e525f69438eb4bb82481aa9bbc49bdcc79e61534e1f58d0a548b",
 
   "src/core/notes/status_detail.rs": "b5481a2ab77e58f22c39b85d825e9e401926a7d9dafa30169efd03da182f00f8",
 
   "src/core/notes/tests.rs": "060be87f4166ac4f234382e94dbda6617b8eab8b57c8f8abe9619e8c2051d7b6",
 
-  "src/core/notes/tests/admission.rs": "f163ccb431198f607946c8daeb7bdf9d7d7888ed32a15b70612844bb4a0768de",
+  "src/core/notes/tests/admission.rs": "3d83844a5fc3957798d9e572b52fd90324b9932ef9f5c94008a068ec3e557943",
 
   "src/core/notes/tests/attempt.rs": "6866b11a46cea0576f6b6dfd5ca1ae9d87c29c1b578ce8cd2e8afa2b730ae5a9",
 
@@ -349,7 +349,7 @@
 
   "src/hex_reconcile.rs": "d7543a9e94e8eb8c63ed913b0e41a4598c0f0f6b00820ae8a8f2da73e2faa9d0",
 
-  "src/listener.rs": "fab3145209f2df36714bc6e3c89c7d8a66d927f2e3da449b273e60bcd70e798e",
+  "src/listener.rs": "b8bcf7917fd0a64126e45c5edff027b585de663dd55bb22e5d95e1310227c166",
 
   "src/listener/completion.rs": "ed9ba2b329051ded8dc962dc150c7643fbf3f75723ee6faa6eebf95a1bf1e3a2",
 
@@ -429,7 +429,7 @@
 
   "src/ui/ask_settings.rs": "1311d9f29750268ddc3234ff27bbab30bd70440b77d76cd6762687cbef082df2",
 
-  "src/ui/ask_switch_tests.rs": "683736e84465e4435d113420e7482b16ea2d7078ec6a83ea587ce1e70c6cec31",
+  "src/ui/ask_switch_tests.rs": "b3dbdb666f8f7798ec61ea14fecf04c1dcfad969cd1b090a106a798a2c39c353",
 
   "src/ui/benchmark.rs": "3eea004745d87db3e40f407a7d320827a47772f1185355a0c6397be3df15e9ff",
 
@@ -441,11 +441,11 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "35eee5cc00a79941480eb87048203902be3c7ea091aba69599c612d1d3752ea1",
+  "src/ui/hex.rs": "07f76b976ea1eb443cf1e4a7a51d405eb301838cf425795070c6e19837760a2e",
 
   "src/ui/hex/connection/stop.rs": "b82bf2f7714cc246449907a43485f3730b57b0cdf65451a79b5d495999c6abce",
 
-  "src/ui/hex/connection/stop_tests.rs": "4a4e63b6465be15ec0acc77f407f1c4ba9adf843991ef580cdc36a5a88e1c6b7",
+  "src/ui/hex/connection/stop_tests.rs": "3e951ff41724b854c200f72a88ed231956f4b09baef4e00a3b616aea93940e37",
 
   "src/ui/hex/connection/stop_tests/api.rs": "a51c92324acc7ef706ac75f67738d0a93d5431fca1d385341e6c2007f0287963",
 
@@ -453,7 +453,7 @@
 
   "src/ui/hex/connection/stop_tests/start.rs": "3ab5630e677ca4536f011c023666ba397a0b675610264124d0e19bc7232a3b16",
 
-  "src/ui/hex/connection/stop_tests/summary_admission.rs": "dfcc7520e86c1224404751820eeaf6b3a4a5679b15b8386ea80d88dfd4cbf36f",
+  "src/ui/hex/connection/stop_tests/summary_admission.rs": "3fc7b086bf0bdc73063a7e5bfc015e984e680176abbdc87bd0ea151fb0834378",
 
   "src/ui/hex/settings.rs": "6120ca012ad0403bf94808df0f8d3b1b2e1dc0c246cff628898dab8172d7c7d0",
 
@@ -465,9 +465,9 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "6b086a48a1ee24cbde59146299a10dd0fd7d01e314ff07a9a1da342ea7e66191",
+  "src/ui/live.rs": "878df906746ad2eb1977cd505903ee2565660508c02251bb26936df5ef785b61",
 
-  "src/ui/live/parts.rs": "eff25fe5dd33fb5b71ccf424f5e0f4e8847be4209425828ad55da33b7c9e5002",
+  "src/ui/live/parts.rs": "ac4a22526b968194def9653636716a11a5b6e19bdfa7e872184bc48d0aa62c52",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
@@ -479,7 +479,7 @@
 
   "src/ui/memory/settled.rs": "43ebd8eddcd12106d0b09a7df66930eecef57199f4c58e3fb53a585d4d2daf25",
 
-  "src/ui/mod.rs": "8486cf7ff5562274b4c38b54c14b76ae3366eaece2a32fbcdc1306fc126ad8cb",
+  "src/ui/mod.rs": "20828d76a30df0227bb46a4f3ce9b5036633ac085f07c795094c5ef142e06450",
 
   "src/ui/models.rs": "a06ea22500f03f1a84fa7282322a5a1aa8efba52d679f64e3aa155dab8f231b3",
 

@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::ai_notes::Completion;
+use crate::ui::{ai_notes::Completion, live::Phase};
 use sidenote::core::{
     self, meeting_parts,
     notes::{self, Admission, JobState, Request, Submission},
@@ -225,4 +225,161 @@ fn catalog_acknowledgement_shows_worker_wake_failure_for_its_meeting() {
             "Summary queued. The notes worker could not start."
         ))
     );
+}
+
+#[test]
+fn old_generate_failure_keeps_a_later_catalog_admission() {
+    if isolated_api_test("summary_admission::old_generate_failure_keeps_a_later_catalog_admission")
+    {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    capture_summary(&mut state, ID)();
+    let failure = receive_summary_failure(&state, ID);
+    let claim = hold_job_claim();
+    state.apply_event(failure);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+    let (_, _, due) = state.deferred_notes_failures[ID];
+    drop(claim);
+
+    let mut other = State::new();
+    enable_app_notes(&mut other);
+    let replacement = catalog_request(&mut other, Request::TryAgain);
+    assert!(matches!(admission(&replacement), Admission::Queued(_)));
+    other.apply_event(replacement);
+    assert!(!state.reconcile_failed_notes(due, &mut Tx::default()));
+    assert!(state.deferred_notes_failures.is_empty());
+
+    let saved = meeting_parts::read(&core::state_dir(), ID)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+    assert!(state.hex.notes_error.is_none());
+    assert_eq!(notes::status(ID), Some(JobState::Queued));
+}
+
+#[test]
+fn generate_keeps_the_summary_queued_when_worker_wake_fails() {
+    if isolated_api_test(
+        "summary_admission::generate_keeps_the_summary_queued_when_worker_wake_fails",
+    ) {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    enable_app_notes(&mut state);
+    capture_summary(&mut state, ID)();
+    let mut reply = state
+        .events_rx
+        .try_iter()
+        .find(|event| matches!(event, Event::Hex(Msg::NotesRequested { .. })))
+        .expect("Generate admission result");
+    let Event::Hex(Msg::NotesRequested {
+        result:
+            Ok(Some(Submission {
+                admission: Admission::Queued(generation),
+                wake,
+            })),
+        ..
+    }) = &mut reply
+    else {
+        panic!("expected a queued Generate receipt");
+    };
+    let generation = generation.clone();
+    *wake = Err(io::Error::other("synthetic wake failure"));
+
+    state.apply_event(reply);
+
+    assert_eq!(state.ai_notes.jobs[ID].generation, Some(generation));
+    assert_eq!(state.ai_notes.jobs[ID].state, JobState::Queued);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+    assert_eq!(
+        state.hex.notes_error,
+        Some((
+            ID.into(),
+            "Summary queued. The notes worker could not start."
+        ))
+    );
+}
+
+#[test]
+fn busy_generate_failure_is_reconciled_after_the_claim_releases() {
+    if isolated_api_test(
+        "summary_admission::busy_generate_failure_is_reconciled_after_the_claim_releases",
+    ) {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    capture_summary(&mut state, ID)();
+    let failure = receive_summary_failure(&state, ID);
+    let root = core::state_dir();
+    let claim = hold_job_claim();
+
+    state.apply_event(failure);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+    assert!(state.hex.notes_error.is_none());
+    let (_, _, due) = state.deferred_notes_failures[ID];
+    drop(claim);
+
+    assert!(state.reconcile_failed_notes(due, &mut Tx::default()));
+    assert!(state.deferred_notes_failures.is_empty());
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+    assert_eq!(
+        meeting_parts::read(&root, ID).unwrap().unwrap().phase,
+        meeting_parts::Phase::Paused
+    );
+    assert_eq!(notes::status(ID), None);
+}
+
+fn hold_job_claim() -> fs::File {
+    let directory = core::state_dir().join("local/notes-jobs");
+    fs::create_dir_all(&directory).unwrap();
+    let claim = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(directory.join(format!("{ID}.lock")))
+        .unwrap();
+    claim.lock().unwrap();
+    claim
+}
+
+#[test]
+fn skipped_generate_does_not_restore_a_suppressed_meeting() {
+    if isolated_api_test(
+        "summary_admission::skipped_generate_does_not_restore_a_suppressed_meeting",
+    ) {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    enable_app_notes(&mut state);
+    let submit = capture_summary(&mut state, ID);
+    suppress_meeting();
+    submit();
+    let reply = state
+        .events_rx
+        .try_iter()
+        .find(|event| matches!(event, Event::Hex(Msg::NotesRequested { .. })))
+        .unwrap();
+    assert!(matches!(
+        &reply,
+        Event::Hex(Msg::NotesRequested {
+            result: Ok(Some(Submission {
+                admission: Admission::Skipped,
+                ..
+            })),
+            ..
+        })
+    ));
+    state.apply_event(reply);
+    assert!(!state.pending_notes_submissions.contains_key(ID));
+    assert!(state.hex.notes_error.is_none());
+    assert!(
+        meeting_parts::read(&core::state_dir(), ID)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(notes::status(ID), None);
+    assert!(!state.ai_notes.jobs.contains_key(ID));
 }

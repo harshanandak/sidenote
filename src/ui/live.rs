@@ -728,6 +728,8 @@ impl State {
     pub(super) fn clear_deleted_live(&mut self, ids: &BTreeSet<String>) {
         self.pending_notes_submissions
             .retain(|id, _| !ids.contains(id));
+        self.deferred_notes_failures
+            .retain(|id, _| !ids.contains(id));
         self.hex.summary_refusal.take_if(|(id, _)| ids.contains(id));
         self.hex.notes_error.take_if(|(id, _)| ids.contains(id));
         self.live_ready.take_if(|id| ids.contains(id));

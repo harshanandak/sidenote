@@ -356,6 +356,7 @@ pub struct State {
     live_writer: Option<live::NoteWriter>,
     live_notes_requests: Vec<std::sync::Weak<()>>,
     pending_notes_submissions: HashMap<String, (std::sync::Arc<()>, usize)>,
+    deferred_notes_failures: HashMap<String, (usize, &'static str, Instant)>,
     /// A finished meeting to open the next time the UI can scroll.
     live_ready: Option<String>,
     /// The home list's keyboard cursor is showing (arrow keys were used).
@@ -611,6 +612,7 @@ impl State {
             live_writer: None,
             live_notes_requests: Vec::new(),
             pending_notes_submissions: HashMap::new(),
+            deferred_notes_failures: HashMap::new(),
             live_ready: None,
             keyboard: false,
             project_menu: None,
@@ -2237,6 +2239,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     if !headless && s.asks.values().any(|r| r.live) {
         changed = true;
     }
+    changed |= s.reconcile_failed_notes(Instant::now(), tx);
     changed |= s.live_tick();
     changed |= hex::settings_tick(s, tx);
     changed |= prompt_library::tick(s, tx);

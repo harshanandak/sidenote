@@ -227,10 +227,22 @@ fn scheduled_job(root: &Path, id: &str) -> io::Result<Option<Arc<Job>>> {
     }
     Ok(job)
 }
-#[cfg(any(windows, test))]
 pub(crate) fn accepted(root: &Path, meetings: &Path, id: &str) -> io::Result<bool> {
     let revision = core::recording_source::revision::input(&meetings.join(id))?;
     Ok(read(root, id)?.is_some_and(|job| job.input_revision.as_ref() == Some(&revision)))
+}
+
+pub(in crate::core) fn try_job_claim(
+    root: &Path,
+    id: &str,
+) -> io::Result<core::meeting_delete::MeetingClaim> {
+    core::meeting_delete::MeetingClaim::try_lock(&jobs(root).join(format!("{id}.lock")))
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static ON_ADMISSION_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -> io::Result<()> {
     job.state = state;
@@ -344,6 +356,10 @@ pub(super) fn enqueue_request(
         return Ok(Admission::Existing(job.generation));
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
+    #[cfg(test)]
+    if let Some(checkpoint) = ON_ADMISSION_LOCK.take() {
+        checkpoint();
+    }
     let previous = read(root, id)?;
     if let Some(job) = previous.as_ref().filter(|job| keep(job)) {
         return Ok(Admission::Existing(job.generation.clone()));

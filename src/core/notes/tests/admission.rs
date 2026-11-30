@@ -221,3 +221,42 @@ fn short_recording_skips_automatic_admission() {
     );
     assert_skipped(&root.0, meetings, None, &settings_fixture());
 }
+
+#[test]
+fn failed_enqueue_leaves_a_contended_generate_failure_retryable() {
+    use crate::core::meeting_parts::{self, Meeting, Phase};
+    use std::{io, sync::mpsc, thread};
+
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let mut session = Meeting::begin(&root.0, ID, 1793946600000).unwrap();
+    session
+        .prepare_notes(&root.0, folder.parent().unwrap())
+        .unwrap();
+    let retry = || meeting_parts::pause_failed_submission(&root.0, ID, 1);
+    thread::scope(|scope| {
+        let (claimed, held) = mpsc::channel();
+        let (release, proceed) = mpsc::channel();
+        let state = &root.0;
+        let submit = scope.spawn(move || {
+            queue::ON_ADMISSION_LOCK.set(Some(Box::new(move || {
+                claimed.send(()).unwrap();
+                proceed.recv().unwrap();
+            })));
+            queue::enqueue_request(
+                state,
+                &meeting_parts::inputs(state),
+                ID,
+                Some(Request::RedoTasks),
+                &settings_fixture(),
+                false,
+            )
+        });
+        held.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(retry().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        release.send(()).unwrap();
+        assert!(submit.join().unwrap().is_err());
+    });
+    assert!(queue::read(&root.0, ID).unwrap().is_none());
+    assert_eq!(retry().unwrap().unwrap().phase, Phase::Paused);
+}
