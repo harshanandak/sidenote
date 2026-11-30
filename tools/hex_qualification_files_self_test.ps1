@@ -1,0 +1,290 @@
+#Requires -Version 7.2
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'hex_qualification_inputs.ps1')
+
+function Assert-QualificationFilesRefused([string]$Name, [string]$Expected, [scriptblock]$Action) {
+    try { $null = & $Action }
+    catch {
+        if ($_.Exception.Message -cnotmatch $Expected) { throw "FAIL qualification.files.$Name (wrong refusal): $_" }
+        return "ok qualification.files.$Name"
+    }
+    throw "FAIL qualification.files.$Name (accepted)"
+}
+
+function Get-QualificationFixtureIdentity([byte[]]$Bytes) {
+    $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+    @{ bytes = $Bytes.Length; sha256 = $sha }
+}
+
+function New-QualificationFixtureReply($Request, [byte[]]$Bytes) {
+    $reply = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
+    $reply.RequestMessage = $Request
+    $reply.Content = [Net.Http.ByteArrayContent]::new($Bytes)
+    $reply
+}
+
+function Write-QualificationFixture([string]$Name, [string]$Content) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Content)
+    [IO.File]::WriteAllBytes((Join-Path $fixtureStage $Name), $bytes)
+    Get-QualificationFixtureIdentity $bytes
+}
+
+$source = 'a' * 40
+$pins = Get-HexQualificationPins
+$pins.mode = 'prepare'
+$pins.sidenote = @{ source_commit = $source }
+$prepare = $pins | ConvertTo-Json -Depth 8
+
+$fixtureRoot = [IO.Directory]::CreateDirectory((Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))).FullName
+$fixtureParent = [IO.Directory]::CreateDirectory((Join-Path $fixtureRoot 'regular')).FullName
+$fixtureStage = [IO.Directory]::CreateDirectory((Join-Path $fixtureParent 'stage')).FullName
+$downloadPath = Join-Path $fixtureStage 'synthetic'
+$sampleBytes = [Text.Encoding]::UTF8.GetBytes('sample')
+$fixtureArtifact = Get-QualificationFixtureIdentity $sampleBytes
+$fixtureArtifact.target = 'fixture'
+$fixtureArtifact.kind = 'bytes'
+$fixtureArtifact.url = 'https://example.invalid/frozen'
+try {
+    Assert-QualificationFilesRefused missing_file 'Missing qualification file: HexSetup.exe' {
+        Assert-HexQualificationInputs $prepare 'prepare' $source $fixtureStage
+    }
+    $sendFixtureReply = {
+        param($request, $token)
+        if ($request.RequestUri.AbsoluteUri -cne $fixtureArtifact.url -or !$token.CanBeCanceled) { throw 'Invalid request fixture.' }
+        if ($fixtureFault -eq 'timeout') {
+            if (!$token.WaitHandle.WaitOne(1000)) { throw 'Download timer did not fire.' }
+            $token.ThrowIfCancellationRequested()
+        }
+        [byte[]]$responseBytes = if ($fixtureFault -eq 'hash') { [Text.Encoding]::UTF8.GetBytes('change') } else { $sampleBytes }
+        $reply = New-QualificationFixtureReply $request $responseBytes
+        switch ($fixtureFault) {
+            'redirect' { $reply.StatusCode = [Net.HttpStatusCode]::Found; $reply.Headers.Location = [uri]'https://example.invalid/other' }
+            'wrong_url' { $request.RequestUri = [uri]'https://example.invalid/other' }
+            'size' { $reply.Content.Headers.ContentLength = $fixtureArtifact.bytes + 1 }
+        }
+        $reply
+    }
+    foreach ($case in @(
+        @('redirect', 'exact URL'), @('wrong_url', 'exact URL'), @('size', 'Content-Length mismatch'),
+        @('hash', 'SHA-256 mismatch'), @('timeout', 'canceled')
+    )) {
+        $fixtureFault, $reason = $case
+        $deadline = if ($fixtureFault -eq 'timeout') { 250 } else { 120000 }
+        Assert-QualificationFilesRefused "download_$fixtureFault" $reason {
+            Read-HexPinnedDownload $fixtureArtifact $downloadPath $sendFixtureReply {
+                throw 'Unverified content reached its consumer.'
+            } -Keep -TimeoutMs $deadline
+        }
+        if ([IO.File]::Exists($downloadPath)) { throw "FAIL qualification.files.download_$fixtureFault (partial file retained)" }
+    }
+    $fixtureFault = ''
+    Read-HexPinnedDownload $fixtureArtifact $downloadPath $sendFixtureReply -Keep
+    Assert-HexQualificationFile $fixtureStage 'synthetic' $fixtureArtifact
+    [IO.File]::WriteAllText($downloadPath, 'too long')
+    Assert-QualificationFilesRefused file_size 'Qualification file size mismatch' {
+        Assert-HexQualificationFile $fixtureStage 'synthetic' $fixtureArtifact
+    }
+    [IO.File]::WriteAllText($downloadPath, 'change')
+    Assert-QualificationFilesRefused file_hash 'Qualification file SHA-256 mismatch' {
+        Assert-HexQualificationFile $fixtureStage 'synthetic' $fixtureArtifact
+    }
+
+    $fixtureCandidate = Get-HexCandidate 'dev-1782'
+    $fixtureSigner = 'Synthetic signer'
+    $fixtureCandidate.manifest.signer = $fixtureSigner
+    $fixtureCandidate.manifest.windows_x86_64.installer = Get-QualificationFixtureIdentity $sampleBytes
+    $installerUrl = "https://anoma.ly/release/hex/files/$($fixtureArtifact.sha256)/HexSetup.exe"
+    $fixtureCandidate.manifest.windows_x86_64.installer_url = $installerUrl
+    $installerPath = Join-Path $fixtureStage 'HexSetup.exe'
+    $archiveName = 'fleurs-en-us-test.tar.gz'
+    $archivePath = Join-Path $fixtureStage $archiveName
+    $requestUrls = @($installerUrl, $pins.public_speech.archive_url, $installerUrl)
+    $adapterTrace = @{ Requests = 0; Signatures = 0; Token = $null }
+    $adapterClient = [pscustomobject]@{ Disposals = 0 }
+    $replyFactory = ${function:New-QualificationFixtureReply}
+    $adapterSend = {
+        param($request, $option, $token)
+        if ($request.Method.Method -cne 'GET' -or $option -ne [Net.Http.HttpCompletionOption]::ResponseHeadersRead -or
+            !$token.CanBeCanceled -or $request.RequestUri.AbsoluteUri -cne $requestUrls[$adapterTrace.Requests]) {
+            throw 'Unexpected adapter request.'
+        }
+        $adapterTrace.Requests++
+        $adapterTrace.Token = $token
+        $completion = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
+        $completion.SetResult((& $replyFactory $request $sampleBytes))
+        $completion.Task
+    }.GetNewClosure()
+    $adapterClient | Add-Member -MemberType ScriptMethod -Name SendAsync -Value $adapterSend
+    $adapterClient | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposals++ }
+    $overrides = @{
+        'New-HexDownloadClient' = { $adapterClient }
+        'Get-HexCandidate' = {
+            param($version)
+            if ($version -cne 'dev-1782') { throw 'Unexpected installer candidate.' }
+            $fixtureCandidate
+        }
+        'Read-HexAuthenticode' = {
+            param($verificationPath, $verificationToken)
+            if ($verificationPath -cne $installerPath -or $verificationToken -ne $adapterTrace.Token) {
+                throw 'Unexpected installer verification path or cancellation token.'
+            }
+            Assert-HexQualificationFile $fixtureStage 'HexSetup.exe' $fixtureArtifact
+            $adapterTrace.Signatures++
+            @{ status = 'Valid'; signer = $fixtureSigner; timestamped = $true }
+        }
+    }
+    $originalFunctions = @{}
+    try {
+        foreach ($functionName in $overrides.Keys) {
+            $functionPath = "Function:$functionName"
+            $originalFunctions[$functionPath] = (Get-Item -LiteralPath $functionPath).ScriptBlock
+            Set-Item -LiteralPath $functionPath -Value $overrides[$functionName]
+        }
+        $savedInstaller = Save-HexQualificationInstaller $fixtureStage
+        if ($savedInstaller -cne $installerPath -or $adapterTrace.Signatures -ne 1) {
+            throw 'Installer adapter did not return its verified path.'
+        }
+        Assert-HexQualificationFile $fixtureStage 'HexSetup.exe' $fixtureArtifact
+        'ok qualification.files.adapter_installer_retained'
+        [IO.File]::Delete($installerPath)
+
+        $savedArchive = Save-HexQualificationPublicArchive $fixtureStage $fixtureArtifact.bytes $fixtureArtifact.sha256
+        if ($savedArchive -cne $archivePath -or $adapterTrace.Signatures -ne 1) {
+            throw 'Archive adapter returned an unexpected path or invoked the signer.'
+        }
+        Assert-HexQualificationFile $fixtureStage $archiveName $fixtureArtifact
+        'ok qualification.files.adapter_archive_retained'
+
+        $fixtureSigner = 'Unexpected signer'
+        Assert-QualificationFilesRefused adapter_signer_refusal 'requires a valid, timestamped signature from the expected signer' {
+            Save-HexQualificationInstaller $fixtureStage
+        }
+        if ([IO.File]::Exists($installerPath) -or $adapterTrace.Requests -ne 3 -or
+            $adapterTrace.Signatures -ne 2 -or $adapterClient.Disposals -ne 3) {
+            throw 'Adapter requests, signer callbacks or refusal cleanup did not match.'
+        }
+    } finally {
+        foreach ($functionPath in $originalFunctions.Keys) {
+            Set-Item -LiteralPath $functionPath -Value $originalFunctions[$functionPath]
+        }
+    }
+
+    $filePins = Get-HexQualificationPins
+    foreach ($name in @($filePins.hex_files.Keys)) {
+        $filePins.hex_files[$name] = Write-QualificationFixture $name $name
+    }
+    $audio = Write-QualificationFixture 'public-audio.wav' 'synthetic speech fixture'
+    $filePins.public_speech.bytes = $audio.bytes
+    $filePins.public_speech.sha256 = $audio.sha256
+    $localPinsJson = $filePins | ConvertTo-Json -Depth 8
+    function Get-HexQualificationPins { $localPinsJson | ConvertFrom-Json -AsHashtable }
+    $stagedPrepare = $prepare | ConvertFrom-Json -AsHashtable
+    $stagedPrepare.hex_files = $filePins.hex_files
+    $stagedPrepare.public_speech = $filePins.public_speech
+    $prepareJson = $stagedPrepare | ConvertTo-Json -Depth 8
+    $null = Assert-HexQualificationInputs $prepareJson 'prepare' $source $fixtureStage
+    'ok qualification.files.inputs_prepare_pass'
+
+    $audioPath = Join-Path $fixtureStage 'public-audio.wav'
+    $audioBytes = [IO.File]::ReadAllBytes($audioPath)
+    [IO.File]::WriteAllText($audioPath, 'short')
+    try {
+        Assert-QualificationFilesRefused short_public_audio 'size mismatch: public-audio.wav' {
+            Assert-HexQualificationInputs $prepareJson 'prepare' $source $fixtureStage
+        }
+    } finally { [IO.File]::WriteAllBytes($audioPath, $audioBytes) }
+
+    $externalAudioPath = Join-Path $fixtureRoot 'external-audio.wav'
+    [IO.File]::Move($audioPath, $externalAudioPath)
+    try {
+        $null = New-Item -ItemType SymbolicLink -Path $audioPath -Target $externalAudioPath
+        Assert-QualificationFilesRefused linked_audio_leaf 'Reparse point in qualification path' {
+            Assert-HexQualificationInputs $prepareJson 'prepare' $source $fixtureStage
+        }
+    } finally {
+        [IO.File]::Delete($audioPath)
+        [IO.File]::Move($externalAudioPath, $audioPath)
+    }
+
+    $stagedFull = $prepareJson | ConvertFrom-Json -AsHashtable
+    $stagedFull.mode = 'full'
+    $stagedFull.sidenote = @{ source_commit = $source; toolchain = '1.95.0-x86_64-pc-windows-gnu'; features = @('dev', 'asr-runtime')
+        artifact_id = 1 }
+    $stagedFull.probe = @{ source_commit = 'c' * 40; toolchain = '10.0.100'; features = @(); artifact_id = 2 }
+    $stagedFull.required_capabilities = @{ public_input = $true; listener = $true; reconciliation = 'pre_adoption_safe_rejection'
+        network_control = $true; update_suppression_witness = $true }
+    foreach ($producer in @(@('sidenote', 'sidenote.exe'), @('probe', 'public-probe.exe'))) {
+        $name, $fileName = $producer
+        $identity = Write-QualificationFixture $fileName $name
+        $stagedFull[$name].bytes = $identity.bytes
+        $stagedFull[$name].sha256 = $identity.sha256
+    }
+    $frozenFiles = @{ sidenote = $stagedFull.sidenote; probe = $stagedFull.probe } | ConvertTo-Json -Depth 8
+    $stagedJson = $stagedFull | ConvertTo-Json -Depth 8
+    $null = Assert-HexQualificationInputs $stagedJson 'full' $source $fixtureStage $frozenFiles
+    'ok qualification.files.inputs_full_pass'
+    Assert-HexQualificationInstalledImages $fixtureStage
+    'ok qualification.files.installed_images_pass'
+
+    foreach ($directoryCase in 'relative', 'empty') {
+        $invalidDirectory = if ($directoryCase -eq 'relative') { 'stage' } else { '' }
+        Assert-QualificationFilesRefused "inputs_${directoryCase}_directory" 'Qualification directory must be fully qualified' {
+            Assert-HexQualificationInputs $prepareJson 'prepare' $source $invalidDirectory
+        }
+        Assert-QualificationFilesRefused "images_${directoryCase}_directory" 'Qualification directory must be fully qualified' {
+            Assert-HexQualificationInstalledImages $invalidDirectory
+        }
+    }
+
+    $junctionPath = Join-Path $fixtureRoot 'ancestor-junction'
+    $null = New-Item -ItemType Junction -Path $junctionPath -Target $fixtureParent
+    try {
+        Assert-QualificationFilesRefused junction_in_image_ancestors 'Reparse point in qualification path' {
+            Assert-HexQualificationInstalledImages (Join-Path $junctionPath 'stage')
+        }
+    } finally { [IO.Directory]::Delete($junctionPath) }
+
+    $exe = Join-Path $fixtureStage 'hex.exe'
+    $console = Join-Path $fixtureStage 'hex.com'
+    $exeBytes = [IO.File]::ReadAllBytes($exe)
+    $consoleBytes = [IO.File]::ReadAllBytes($console)
+    try {
+        [IO.File]::WriteAllBytes($console, $exeBytes)
+        Assert-QualificationFilesRefused installed_console_digest 'SHA-256 mismatch: hex.com' {
+            Assert-HexQualificationInstalledImages $fixtureStage
+        }
+        [IO.File]::Delete($console)
+        Assert-QualificationFilesRefused installed_console_missing 'Missing qualification file: hex.com' {
+            Assert-HexQualificationInstalledImages $fixtureStage
+        }
+        [IO.File]::WriteAllBytes($console, $exeBytes)
+        [IO.File]::WriteAllBytes($exe, $consoleBytes)
+        Assert-QualificationFilesRefused installed_images_swapped 'SHA-256 mismatch: hex.exe' {
+            Assert-HexQualificationInstalledImages $fixtureStage
+        }
+    } finally {
+        [IO.File]::WriteAllBytes($exe, $exeBytes)
+        [IO.File]::WriteAllBytes($console, $consoleBytes)
+    }
+
+    [IO.File]::Delete((Join-Path $fixtureStage 'public-probe.exe'))
+    Assert-QualificationFilesRefused producer_file_missing 'Missing qualification file: public-probe.exe' {
+        Assert-HexQualificationInputs $stagedJson 'full' $source $fixtureStage $frozenFiles
+    }
+    $null = Write-QualificationFixture 'public-probe.exe' 'probe'
+    $replacement = Write-QualificationFixture 'sidenote.exe' 'replaced'
+    Assert-QualificationFilesRefused producer_file_mismatch 'SHA-256 mismatch: sidenote.exe' {
+        Assert-HexQualificationInputs $stagedJson 'full' $source $fixtureStage $frozenFiles
+    }
+    $stagedFull.sidenote.sha256 = $replacement.sha256
+    Assert-QualificationFilesRefused producer_replacement_with_matching_file 'qualification.sidenote.sha256' {
+        Assert-HexQualificationInputs ($stagedFull | ConvertTo-Json -Depth 8) 'full' $source $fixtureStage $frozenFiles
+    }
+} finally {
+    foreach ($file in [IO.Directory]::GetFiles($fixtureStage)) { [IO.File]::Delete($file) }
+    [IO.Directory]::Delete($fixtureStage)
+    [IO.Directory]::Delete($fixtureParent)
+    [IO.Directory]::Delete($fixtureRoot)
+}
+
+'ok qualification.files'
