@@ -225,11 +225,13 @@
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "715f909ba9f337c949437d62b514ae356b68a893265044adaede1944b7718109",
+  "src/core/notes/queue.rs": "67df741e61d5dfd4736dc3af69eb6226886571e80b5fa4e3c7d859b6af5aae12",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 
-  "src/core/notes/tests.rs": "ead4f93adf0dfdfdd5d50f1a2ed73560ff140954fc2494dd61b8ac133e0c83f9",
+  "src/core/notes/tests.rs": "060be87f4166ac4f234382e94dbda6617b8eab8b57c8f8abe9619e8c2051d7b6",
+
+  "src/core/notes/tests/admission.rs": "f163ccb431198f607946c8daeb7bdf9d7d7888ed32a15b70612844bb4a0768de",
 
   "src/core/notes/tests/attempt.rs": "6866b11a46cea0576f6b6dfd5ca1ae9d87c29c1b578ce8cd2e8afa2b730ae5a9",
 
