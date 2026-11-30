@@ -240,12 +240,6 @@ impl State {
             .any(|write| write.record.stop.aggregate_id == id)
     }
 
-    pub(in crate::ui) fn hex_cancel_finishing(&mut self, id: &str) {
-        self.hex
-            .finishing_stops
-            .retain(|write| write.record.stop.aggregate_id != id);
-    }
-
     pub(super) fn hex_receipt_error(&self) -> Option<&'static str> {
         (!self.hex.pending_stop_receipts.is_empty()
             && self.hex.error.is_none_or(|error| error == FINISHING))

@@ -1,8 +1,8 @@
 use super::*;
 use sidenote::core::{
     self,
-    meeting_completion::{self, NotesIntent, Wait},
-    meeting_parts,
+    meeting_completion::{self, NotesIntent, Wait, reopen},
+    meeting_parts, notes,
 };
 
 #[test]
@@ -268,23 +268,24 @@ fn newer_generate_wins_after_the_pre_ack_retry_of_an_unresolved_pause() {
 fn stored_generate_waits_for_the_old_part_after_live_is_replaced() {
     detached_stop(
         "stored_generate_waits_for_the_old_part_after_live_is_replaced",
-        true,
+        NotesIntent::Generate,
     );
 }
 
 #[test]
 fn stored_pause_finishes_only_the_original_part() {
-    detached_stop("stored_pause_finishes_only_the_original_part", false);
+    let test = "stored_pause_finishes_only_the_original_part";
+    detached_stop(test, NotesIntent::Pause);
 }
 
-fn detached_stop(name: &str, generate: bool) {
+fn detached_stop(name: &str, intent: NotesIntent) {
     if isolated_api_test(&format!("finishing::{name}")) {
         return;
     }
     use std::fs;
+    let generate = intent == NotesIntent::Generate;
     let (api, mut state, _) = Fixture::start();
-    let root = core::state_dir();
-    let hex = core::meetings_dir();
+    let (root, hex) = (core::state_dir(), core::meetings_dir());
     let (old, new) = ("100-1", "200-2");
     let input = hex.join(old);
     fs::create_dir_all(&input).unwrap();
@@ -312,12 +313,7 @@ fn detached_stop(name: &str, generate: bool) {
         }
     }
     Fixture::stop_status(&mut state);
-    let receipt = || meeting_completion::reopen(&root, old, old).unwrap().unwrap();
-    let intent = if generate {
-        NotesIntent::Generate
-    } else {
-        NotesIntent::Pause
-    };
+    let receipt = || reopen(&root, old, old).unwrap().unwrap();
     assert_eq!(receipt().notes, intent);
     let path = meeting_parts::inputs(&root)
         .join(old)
@@ -331,7 +327,7 @@ fn detached_stop(name: &str, generate: bool) {
     state.selected = Some(new.into());
     assert!(state.parts_select());
     let token = state.live.as_ref().unwrap().recording_id;
-    state.live_notes = TextEdit::new("Synthetic notes for the other meeting");
+    state.live_notes = TextEdit::new("Other meeting notes");
     let work = state.capture_live_work();
     api.data.lock().unwrap().meeting_state = None;
     state.hex_check_stop();
@@ -354,11 +350,17 @@ fn detached_stop(name: &str, generate: bool) {
         meeting_parts::read(&root, old).unwrap().unwrap().phase,
         meeting_parts::Phase::Recording
     );
-    let warned = state
-        .hex
-        .notes_error
-        .as_ref()
-        .is_some_and(|(id, _)| id == old);
+    let warning = state.hex.notes_error.as_ref().map(|(id, _)| id.as_str());
+    assert_eq!(warning, Some(old), "missing original input warning");
+    if generate {
+        let reason = start_blocked(&state).expect("Resume admission is blocked");
+        assert!(!state.hex_status_unknown());
+        state.selected = Some(old.into());
+        state.meeting_resume();
+        assert_eq!(state.hex.error, Some(reason));
+        assert_eq!(api.data.lock().unwrap().starts, 0);
+        state.selected = Some(new.into());
+    }
     fs::write(
         input.join("manifest.json"),
         r#"{"status":"complete","duration_ms":1000}"#,
@@ -379,22 +381,21 @@ fn detached_stop(name: &str, generate: bool) {
     .unwrap();
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     if generate {
-        work.try_recv().expect("one Generate for the original meeting")();
-        assert_eq!(core::notes::status(old), Some(core::notes::JobState::Queued));
+        work.try_recv().expect("one Generate for the original")();
+        assert_eq!(notes::status(old), Some(notes::JobState::Queued));
     } else {
         assert_eq!(
             meeting_parts::read(&root, old).unwrap().unwrap().phase,
             meeting_parts::Phase::Paused
         );
-        assert_eq!(core::notes::status(old), None);
+        assert_eq!(notes::status(old), None);
     }
-    assert!(warned, "incomplete input needs a warning for the original meeting");
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     assert!(work.try_recv().is_err());
-    assert_eq!(core::notes::status(new), None);
+    assert_eq!(notes::status(new), None);
     assert_eq!(state.selected.as_deref(), Some(new));
     assert_eq!(state.live.as_ref().unwrap().recording_id, token);
-    assert_eq!(state.live_notes.text, "Synthetic notes for the other meeting");
+    assert_eq!(state.live_notes.text, "Other meeting notes");
     assert_eq!(
         serde_json::to_value(meeting_parts::read(&root, new).unwrap().unwrap()).unwrap(),
         serde_json::to_value(unrelated).unwrap()

@@ -131,6 +131,8 @@ impl State {
             && saved.parts.len() > m.parts.len()
         {
             *m = saved;
+            live.generate_after_pause = false;
+            live.pause_save_pending = false;
             if active_id.is_none() {
                 let _ = m.pause(&root);
                 live.phase = Phase::Paused;
@@ -158,9 +160,14 @@ impl State {
                 && let Some(m) = &mut live.session
                 && m.pending_start_ms.is_some()
                 && !m.parts.iter().any(|p| p.id == id)
-                && m.resume(&root, &id, start).is_ok()
             {
-                live.phase = Phase::Recording;
+                let mut resumed = m.clone();
+                if resumed.resume(&root, &id, start).is_ok() {
+                    *m = resumed;
+                    live.generate_after_pause = false;
+                    live.pause_save_pending = false;
+                    live.phase = Phase::Recording;
+                }
             }
         }
         live.parts_checked = Some(Instant::now());
@@ -337,6 +344,9 @@ impl State {
         let Some(m) = &mut live.session else {
             return;
         };
+        if m.pending_start_ms.is_some() {
+            return;
+        }
         let _ = m.refresh(&core::meetings_dir());
         live.pause_save_pending = m.pause(&core::state_dir()).is_err();
         if live.pause_save_pending {
@@ -356,7 +366,7 @@ impl State {
                 && !l.pause_save_pending
                 && l.session
                     .as_ref()
-                    .is_none_or(|m| !self.hex_has_finishing(&m.id))
+                    .is_none_or(|m| m.pending_start_ms.is_none() && !self.hex_has_finishing(&m.id))
         }) {
             self.generate_live_notes();
         }
@@ -382,21 +392,13 @@ impl State {
             Ok(None) => return true,
             Err(_) => return false,
         };
-        let newer_live = self
-            .live
-            .as_ref()
-            .and_then(|live| live.session.as_ref())
-            .is_some_and(|current| {
-                current.id == *id
-                    && (current.pending_start_ms.is_some()
-                        || current.parts.last().is_none_or(|last| last.id != *part))
-            });
-        if meeting.pending_start_ms.is_some()
-            || meeting.parts.last().is_none_or(|last| last.id != *part)
+        if meeting.parts.last().is_none_or(|last| last.id != *part)
             || meeting.phase == SavedPhase::Ended
-            || newer_live
         {
             return true;
+        }
+        if meeting.pending_start_ms.is_some() {
+            return false;
         }
         let hex = core::meetings_dir();
         let input = hex.join(part);
@@ -413,7 +415,11 @@ impl State {
         if saved.notes == NotesIntent::Generate {
             return self.generate_meeting_notes(meeting, false);
         }
-        if meeting.refresh(&hex).and_then(|()| meeting.pause(&root)).is_err() {
+        if meeting
+            .refresh(&hex)
+            .and_then(|()| meeting.pause(&root))
+            .is_err()
+        {
             self.hex.notes_error = Some((id.clone(), "Could not save paused meeting."));
             return false;
         }
@@ -490,15 +496,6 @@ impl State {
     pub(in crate::ui) fn meeting_resume(&mut self) {
         if self.updates.applying || self.hex_stop_pending() {
             return;
-        }
-        let mut target = self.selected.clone();
-        if let Some(live) = &mut self.live {
-            live.generate_after_pause = false;
-            live.pause_save_pending = false;
-            target = target.or_else(|| live.session.as_ref().map(|meeting| meeting.id.clone()));
-        }
-        if let Some(id) = target {
-            self.hex_cancel_finishing(&id);
         }
         if self.hex_status_unknown() {
             self.hex_recheck_resume();

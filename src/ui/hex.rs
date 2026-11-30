@@ -2840,8 +2840,8 @@ pub(super) mod notes_stop_tests {
     }
 
     #[test]
-    fn resume_cancels_deferred_generate() {
-        let Some(mut state) = fixture("resume_cancels_deferred_generate") else {
+    fn refused_resume_preserves_deferred_generate() {
+        let Some(mut state) = fixture("refused_resume_preserves_deferred_generate") else {
             return;
         };
         let busy = busy_notes_job();
@@ -2851,10 +2851,11 @@ pub(super) mod notes_stop_tests {
         finish_stop(&mut state);
         assert!(state.live.as_ref().unwrap().generate_after_pause);
         state.meeting_resume();
-        assert!(!state.live.as_ref().unwrap().generate_after_pause);
+        assert!(state.live.as_ref().unwrap().generate_after_pause);
         fs::remove_file(busy).unwrap();
-        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(status(true)))));
-        pause_without_notes(&mut state);
+        state.live_sync();
+        work.try_recv().expect("retained Generate")();
+        assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
     }
 
     #[test]
