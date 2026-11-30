@@ -94,7 +94,7 @@ function Open-ProofFile($Work, [string]$Path, [long]$Cap, [string]$Expected) {
 
 function Copy-ProofInput($Work, [string]$Source, [string]$Name, [long]$Cap, [string]$Expected) {
     if ($Name -cne [IO.Path]::GetFileName($Name) -or !$Name -or $Cap -lt 0) { throw 'Invalid proof input.' }
-    $path = Join-Path $Work.Inputs $Name
+    $path = [IO.Path]::Combine($Work.Inputs, $Name)
     Assert-ProofPathSyntax $path
     Assert-ProofChain $Work.Inputs
     $inputFile = [IO.File]::OpenRead($Source)

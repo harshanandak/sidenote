@@ -58,6 +58,7 @@ public sealed class HexProofRunner : IDisposable
     [DllImport("kernel32", SetLastError=true)] static extern bool TerminateProcess(SafeFileHandle process, uint code);
     [DllImport("kernel32", SetLastError=true)] static extern uint WaitForSingleObject(SafeFileHandle process, uint ms);
     [DllImport("kernel32", SetLastError=true)] static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
+    [DllImport("kernel32")] public static extern uint GetProcessId(SafeFileHandle process);
     [DllImport("kernel32", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] static extern bool CreateDirectoryW(string path, IntPtr security);
     [DllImport("kernel32", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, int size, int flags);
     [DllImport("kernel32", SetLastError=true)] static extern bool K32EnumProcesses([Out] uint[] ids, int size, out int written);
@@ -117,6 +118,8 @@ public sealed class HexProofRunner : IDisposable
             Job.Dispose();
         }
     }
+
+    public void CloseProcesses() => processes.ForEach(process => process.Dispose());
 
     public SafeFileHandle Start(string exe, string[] args, string dir, IDictionary environment,
         long deadline, SafeFileHandle assignment) =>

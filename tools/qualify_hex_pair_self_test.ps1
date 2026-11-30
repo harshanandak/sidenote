@@ -1,0 +1,158 @@
+param([string]$Scenario, [string]$FixtureRoot)
+$ErrorActionPreference = 'Stop'
+$cases = [ordered]@{
+    success = ''; input_mismatch = 'stage'; copy_missing = 'stage'; admit_missing = 'admit'; evidence_missing = 'evidence'
+    install_exit = 'install'; install_stray = 'install'; exe_tampered = 'verify-install'; console_tampered = 'verify-install'
+    binaries_swapped = 'verify-install'; pointer_missing = 'verify-install'; pointer_crlf = 'verify-install'
+    pointer_no_lf = 'verify-install'; pointer_other = 'verify-install'; extra_file = 'verify-install'
+    ready_timeout = 'ready'; late_ready = 'ready'; status_pid = 'ready'; status_oversize = 'ready'; malformed_preparing = 'ready'
+    quit_reply = 'quit'; resident_exit = 'quit'; stray_after_quit = 'quit'; not_stopped = 'stopped'
+    relaunch_pid = 'relaunch'; probe_failed = 'probe'; probe_exit = 'probe'
+}
+$ps = Join-Path $PSHOME 'pwsh.exe'
+$wrapper = Join-Path $PSScriptRoot 'qualify_hex_pair.ps1'
+function Assert($condition, $label) { if (!$condition) { throw "FAIL pair.$Scenario ($label)" } }
+if (!$Scenario) {
+    $FixtureRoot = [IO.Directory]::CreateDirectory((Join-Path $env:RUNNER_TEMP ('hex-proof-path-canary-' + [guid]::NewGuid()))).FullName
+    $source = Join-Path $PSScriptRoot 'hex_proof_fake.cs'
+    $fake = Join-Path $FixtureRoot 'fake.exe'
+    $compile = "Add-Type -Path '$($source.Replace("'", "''"))' -OutputAssembly '$($fake.Replace("'", "''"))' -OutputType ConsoleApplication -ReferencedAssemblies System.dll,System.Web.Extensions.dll -ErrorAction Stop"
+    try {
+        & powershell.exe -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($compile)))
+        if ($LASTEXITCODE) { throw 'Pair fake compile failed.' }
+        foreach ($mode in $cases.Keys) {
+            & $ps -NoProfile -File $PSCommandPath -Scenario $mode -FixtureRoot $FixtureRoot
+            if ($LASTEXITCODE) { throw "FAIL pair.$mode (child exit=$LASTEXITCODE)" }
+        }
+        'ok pair.fixed_messages'
+    } finally { [IO.Directory]::Delete($FixtureRoot, $true) }
+    return
+}
+
+. (Join-Path $PSScriptRoot 'qualify_hex_pair_internal.ps1')
+$root = [IO.Directory]::CreateDirectory((Join-Path $FixtureRoot $Scenario)).FullName
+$root = [HexProofRunner]::CanonicalDirectory($root)
+$null = [IO.File]::WriteAllText((Join-Path $root 'fake-scenario.json'), (ConvertTo-Json $Scenario -Compress))
+$fake = Join-Path $FixtureRoot 'fake.exe'
+$bytes = [IO.File]::ReadAllBytes($fake)
+$paths = @{ Evidence = Join-Path $root 'evidence.json'; Installer = Join-Path $root 'installer.exe'; Sidenote = $fake; Audio = $fake; Probe = $fake }
+[IO.File]::WriteAllBytes($paths.Installer, $bytes)
+$sourceExe = Join-Path $root 'hex.exe'
+$sourceConsole = Join-Path $root 'hex.com'
+[IO.File]::WriteAllBytes($sourceExe, [byte[]]($bytes + 1))
+[IO.File]::WriteAllBytes($sourceConsole, [byte[]]($bytes + 2))
+function Digest($path) {
+    $file = [IO.File]::OpenRead($path)
+    try { [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($file)).ToLowerInvariant() }
+    finally { $file.Dispose() }
+}
+$candidate = Get-HexCandidate 'dev-1782'
+$target = 'windows_x86_64'
+$manifest = $candidate.manifest
+$pin = $manifest[$target]
+$pin.installer = @{ bytes = $bytes.Length; sha256 = Digest $paths.Installer }
+$pin.exe = @{ bytes = $bytes.Length + 1; sha256 = Digest $sourceExe }
+$pin.console = @{ bytes = $bytes.Length + 1; sha256 = Digest $sourceConsole }
+$hashes = @{ Sidenote = Digest $paths.Sidenote; Audio = Digest $paths.Audio; Probe = Digest $paths.Probe }
+$evidence = [ordered]@{ version = $manifest.version; source_commit = $manifest.source_commit; protocol = 6; publish_run = $candidate.publish_run
+    artifacts = @(Get-HexArtifacts $manifest | ForEach-Object {
+        @{ target = $_.target; kind = $_.kind; url = $_.url; bytes = $_.bytes; sha256 = $_.sha256
+            signature = @{ status = 'Valid'; signer = $manifest.signer; timestamped = $true } }
+    }) }
+if ($Scenario -cne 'evidence_missing') { [IO.File]::WriteAllText($paths.Evidence, ($evidence | ConvertTo-Json -Depth 8)) }
+if ($Scenario -ceq 'input_mismatch') { $bytes[0] = 0; [IO.File]::WriteAllBytes($paths.Installer, $bytes) }
+if ($Scenario -ceq 'copy_missing') { [IO.File]::Delete($paths.Installer) }
+$workRoot = if ($Scenario -ceq 'admit_missing') { Join-Path $root 'missing' } else { $root }
+$trace = [Collections.Generic.List[string]]::new()
+$results = [Collections.Generic.List[object]]::new()
+$limits = @{ Overall = 30000; Install = 3000; Ready = 3000; Command = 10000; Quit = 3000; Probe = 6000 }
+$failure = ''
+try { Invoke-HexPairQualification $workRoot $paths $hashes $candidate $target $limits $trace 'work' | ForEach-Object { $results.Add($_) } }
+catch { $failure = $_.Exception.Message }
+$finished = [DateTime]::UtcNow.Ticks
+$work = Join-Path $root 'work'
+$run = Join-Path $work 'run'
+$calls = @(if ([IO.File]::Exists((Join-Path $run 'calls.jsonl'))) {
+    [IO.File]::ReadLines((Join-Path $run 'calls.jsonl')) | ForEach-Object { ConvertFrom-Json -AsHashtable $_ }
+})
+$step = $cases[$Scenario]
+if ($step) {
+    Assert ($failure -ceq "Hex pair qualification failed: $step." -and !$results.Count) "expected=$step, stderr length=$($failure.Length), output count=$($results.Count)"
+    if ($step -cin 'admit', 'evidence', 'stage', 'verify-install') {
+        Assert ($calls.Count -eq [int]($step -ceq 'verify-install')) "unexpected launch count=$($calls.Count)"
+    }
+    if ($Scenario -cin 'late_ready', 'status_oversize') {
+        $limit = if ($Scenario -ceq 'late_ready') { 3900 } else { 2500 }
+        $elapsed = ($finished - $calls[-1].ticks) / 10000
+        Assert ($calls[-1].args[0] -ceq 'status' -and $elapsed -lt $limit) "status elapsed=$elapsed ms, limit=$limit"
+    }
+    if ($Scenario -ceq 'ready_timeout') { Assert ($calls.Count -gt 4) "valid preparation did not retry (calls=$($calls.Count))" }
+    if ($Scenario -ceq 'malformed_preparing') { Assert ($calls.Count -eq 4) "malformed reply retried (calls=$($calls.Count))" }
+    if ($Scenario -ceq 'install_stray') {
+        $beat = Join-Path $run 'heartbeat'
+        $length = [IO.FileInfo]::new($beat).Length
+        Start-Sleep -Milliseconds 200
+        Assert (($trace -join ',') -ceq 'terminate,empty,close-process,release-files,close-job' -and
+            $length -gt 0 -and [IO.FileInfo]::new($beat).Length -eq $length) "cleanup trace=$($trace -join ','), heartbeat=$length"
+        'ok pair.cleanup_order'
+    }
+    "ok pair.$($Scenario -creplace '^pointer_(crlf|no_lf|other)$', 'pointer_bytes/$1')"
+    return
+}
+Assert (!$failure -and $results.Count -eq 1) "success stderr length=$($failure.Length), output count=$($results.Count)"
+$install = Join-Path $work 'profile\roaming\hex'
+$exe = Join-Path $install "versions\$($manifest.version)\hex.exe"
+$console = Join-Path $install "versions\$($manifest.version)\hex.com"
+$images = @{ i = Join-Path $work 'inputs\HexSetup.exe'; x = $exe; c = $console; p = Join-Path $work 'inputs\public-probe.exe' }
+$steps = 'i/install', 'x/app', 'c/status', 'x/status', 'c/quit', 'x/quit', 'c/status', 'x/status', 'x/app',
+    'c/status', 'x/status', 'p/probe', 'c/quit', 'x/quit', 'c/status', 'x/status'
+Assert ($calls.Count -eq $steps.Count) "launch count=$($calls.Count), expected=$($steps.Count)"
+for ($i = 0; $i -lt $steps.Count; $i++) {
+    $key, $verb = $steps[$i].Split('/')
+    $argv = switch ($verb) {
+        install { '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=$install", "/LOG=$(Join-Path $work 'logs\setup.log')" }
+        app { 'app', '--hidden' }
+        probe { (Join-Path $work 'inputs\sidenote.exe'), $console, (Join-Path $work 'inputs\public-audio.wav') }
+        default { $verb, '--json' }
+    }
+    Assert ($calls[$i].image -ceq $images[$key] -and $calls[$i].directory -ceq $run -and $calls[$i].updates -ceq '1' -and
+        $calls[$i].profile -ceq (Join-Path $work 'profile') -and ($calls[$i].args -join [char]0) -ceq ($argv -join [char]0)) "launch $i ($verb, argc=$($calls[$i].args.Count))"
+}
+$json = $results[0] | ConvertTo-Json -Depth 8
+Assert ($calls[1].pid -ne $calls[8].pid -and $results[0].relaunch_new_pid -ceq $true -and
+    ($results[0].Keys -join ',') -ceq 'target,version,source_commit,publish_run,artifacts,before,after,relaunch_new_pid,probe' -and
+    $json -cnotmatch 'hex-proof-path-canary|"pid"') "projection keys=$($results[0].Count), distinct PID=$($calls[1].pid -ne $calls[8].pid)"
+Assert (([IO.File]::ReadAllText((Join-Path $run 'guards'))) -ceq '3') 'resident writes must be refused by all three guards'
+$writer = [IO.File]::Open($console, 'Open', 'Write', 'ReadWrite, Delete')
+$writer.Dispose()
+'ok pair.guards_hold'
+'ok pair.success'
+$inputs = '-WorkRoot', $root, '-ArtifactEvidence', $paths.Evidence, '-Installer', $paths.Installer,
+    '-Sidenote', $paths.Sidenote, '-PublicAudio', $paths.Audio, '-PublicProbe', $paths.Probe,
+    '-SidenoteSha256', $hashes.Sidenote, '-PublicAudioSha256', $hashes.Audio, '-PublicProbeSha256', $hashes.Probe
+$runnerKind = $env:RUNNER_ENVIRONMENT
+try {
+    foreach ($mode in 'dot', 'missing', 'version', 'self-hosted') {
+        $command = switch ($mode) {
+            dot { '-Command', ". '$($wrapper.Replace("'", "''"))'" }
+            missing { '-File', $wrapper }
+            version { ('-File', $wrapper, '-Candidate', 'unapproved') + $inputs }
+            default { $env:RUNNER_ENVIRONMENT = 'self-hosted'; ('-File', $wrapper) + $inputs }
+        }
+        $result = @(& $ps -NoProfile @command 2>&1)
+        Assert ($LASTEXITCODE -eq 1 -and ($result -join [char]10) -ceq 'Hex pair qualification failed: input.') "wrapper refusal $mode (exit=$LASTEXITCODE, lines=$($result.Count))"
+    }
+} finally { $env:RUNNER_ENVIRONMENT = $runnerKind }
+'ok pair.wrapper_refusals'
+foreach ($file in 'qualify_hex_pair_internal.ps1', 'hex_proof_workspace.ps1') {
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $file), [ref]$null, [ref]$null)
+    $hashing = if ($file -clike '*workspace*') {
+        $ast.FindAll({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -cin 'Copy-ProofInput', 'Open-ProofFile' }, $true)
+    } else { $ast }
+    foreach ($scope in $hashing) {
+        $bad = $scope.Find({ param($node) $node -is [Management.Automation.Language.CommandAst] -and
+            $node.GetCommandName() -in 'Get-FileHash', 'Get-Item', 'Get-Content', 'Resolve-Path', 'Join-Path' }, $true)
+        Assert (!$bad) "integrity cmdlet in $file"
+    }
+}
+'ok pair.no_cmdlets'

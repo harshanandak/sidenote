@@ -1,0 +1,108 @@
+. ([IO.Path]::Combine($PSScriptRoot, 'hex_proof_workspace.ps1'))
+. ([IO.Path]::Combine($PSScriptRoot, 'hex_proof_json.ps1'))
+
+function Assert-HexPairEmpty($Runner, [long]$Until) {
+    while ($Runner.Active -and $Runner.Remaining($Until)) {
+        Start-Sleep -Milliseconds ([Math]::Min(50, $Runner.Remaining($Until)))
+    }
+    if (!$Runner.Remaining($Until) -or $Runner.Active) { throw 'Proof job did not exit naturally.' }
+}
+
+function Assert-HexPairFolder([string]$Folder) {
+    $entries = [IO.Directory]::GetFileSystemEntries($Folder) | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object
+    if (($entries -join ',') -cne 'hex.com,hex.exe') { throw 'Unexpected version folder contents.' }
+}
+
+function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits,
+    [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N')) {
+    $step = 'admit'
+    $runner = $work = $failure = $null
+    try {
+        $runner = [HexProofRunner]::new($Limits.Overall)
+        $work = Open-ProofWorkspace $WorkRoot $Leaf
+        $step = 'evidence'
+        $evidence = Assert-HexPairEvidence $Paths.Evidence $Candidate
+        $pin = $Candidate.manifest[$Target]
+        $step = 'stage'
+        $installer = Copy-ProofInput $work $Paths.Installer 'HexSetup.exe' $pin.installer.bytes $pin.installer.sha256
+        $sidenote = Copy-ProofInput $work $Paths.Sidenote 'sidenote.exe' 512MB $Hashes.Sidenote
+        $audio = Copy-ProofInput $work $Paths.Audio 'public-audio.wav' 512MB $Hashes.Audio
+        $probe = Copy-ProofInput $work $Paths.Probe 'public-probe.exe' 512MB $Hashes.Probe
+        $step = 'install'
+        $until = $runner.Deadline($Limits.Install)
+        $launch = Get-ProofLaunch $work $installer
+        $setup = Start-ProofProcess $runner @launch -Argv @(Get-ProofInstallerArgs $work) -Until $until
+        if ((Wait-ProofProcess $runner $setup $until) -ne 0) { throw 'Installer failed.' }
+        Assert-HexPairEmpty $runner $until
+        $step = 'verify-install'
+        Assert-ProofNamespace $work.Root
+        $versionFolder = [IO.Path]::Combine($work.Install, 'versions', $evidence.version)
+        Assert-HexPairFolder $versionFolder
+        $pointer = [IO.Path]::Combine($work.Install, 'current-version')
+        $pointerBytes = [Text.Encoding]::UTF8.GetBytes($evidence.version + [char]10)
+        $pointerHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($pointerBytes))
+        $null = Open-ProofFile $work $pointer $pointerBytes.Length $pointerHash
+        $exe = Open-ProofFile $work ([IO.Path]::Combine($versionFolder, 'hex.exe')) $pin.exe.bytes $pin.exe.sha256
+        $console = Open-ProofFile $work ([IO.Path]::Combine($versionFolder, 'hex.com')) $pin.console.bytes $pin.console.sha256
+
+        $firstPid = 0
+        foreach ($turn in 'start', 'relaunch') {
+            $step = $turn
+            $launch = Get-ProofLaunch $work $exe
+            $resident = Start-ProofProcess $runner @launch -Argv @('app', '--hidden')
+            $residentPid = [HexProofRunner]::GetProcessId($resident)
+            if (!$residentPid -or $residentPid -eq $firstPid) { throw 'Unexpected resident PID.' }
+            if (!$firstPid) { $firstPid = $residentPid; $step = 'ready' }
+            $launch = Get-ProofLaunch $work $console
+            $reply = Wait-ProofReady $runner @launch -Limit $Limits.Ready -CommandLimit $Limits.Command -Classify {
+                param($reply)
+                if ($reply.Exit -eq 3) { Read-HexNotRunningReply $reply.Output $reply.Exit; return 'not-running' }
+                (Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid).state
+            } -ValidateLaunch { Assert-ProofNamespace $work.Root }
+            $status = Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid
+            if ($turn -ceq 'start') { $before = $status }
+            else {
+                $step = 'probe'
+                $launch = Get-ProofLaunch $work $probe -Probe
+                $reply = Invoke-ProofCommand $runner @launch -Argv @($sidenote, $console, $audio) -Limit $Limits.Probe -Step $step
+                $checks = Read-HexProbeReply $reply.Output $reply.Exit
+            }
+            $step = 'quit'
+            $until = $runner.Deadline($Limits.Quit)
+            $launch = Get-ProofLaunch $work $console
+            $reply = Invoke-ProofCommand $runner @launch -Argv @('quit', '--json') -Limit $Limits.Command -Step $step -Until $until
+            Read-HexQuitReply $reply.Output $reply.Exit
+            if ((Wait-ProofProcess $runner $resident $until) -ne 0) { throw 'Resident exited unsuccessfully.' }
+            Assert-HexPairEmpty $runner $until
+            $step = 'stopped'
+            $launch = Get-ProofLaunch $work $console
+            $reply = Invoke-ProofCommand $runner @launch -Argv @('status', '--json') -Limit $Limits.Command -Step $step
+            Read-HexNotRunningReply $reply.Output $reply.Exit
+        }
+        $step = 'final'
+        Assert-ProofNamespace $work.Root
+        Assert-HexPairFolder $versionFolder
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($pointer)) -cne [Convert]::ToBase64String($pointerBytes)) {
+            throw 'Version pointer changed.'
+        }
+        Assert-NoProofEscapes $runner $work
+        if ($runner.Active -or !$runner.Remaining($runner.Overall)) { throw 'Proof job is not done.' }
+        $projection = New-HexPairProjection $evidence $Target $before $status $checks
+    } catch { $failure = $step }
+    finally {
+        if ($runner) {
+            try {
+                $runner.Stop()
+                $runner.CloseProcesses(); $runner.Trace.Add('close-process')
+                if ($work) { Close-ProofWorkspace $work; $runner.Trace.Add('release-files') }
+            } catch { if (!$failure) { $failure = 'cleanup' } }
+            finally {
+                $runner.Job.Dispose()
+                $runner.Trace.Add('close-job')
+                if ($null -ne $Trace) { $Trace.AddRange($runner.Trace) }
+            }
+        }
+    }
+    if ($failure) { Throw-ProofFailure $failure }
+    $projection
+}

@@ -37,6 +37,9 @@ static class HexProofFake {
     }
     static int Main(string[] args) {
         var image = typeof(HexProofFake).Assembly.Location;
+        var scenario = Path.GetFullPath(Path.Combine("..", "..", "fake-scenario.json"));
+        if (args[0] != "heartbeat" && File.Exists(scenario))
+            return Pair(image, args, Path.GetDirectoryName(scenario), new JavaScriptSerializer().Deserialize<string>(File.ReadAllText(scenario)));
         switch (args[0]) {
             case "/VERYSILENT":
                 string install = Path.Combine(Directory.GetParent(Environment.CurrentDirectory).FullName, "profile", "roaming", "hex");
@@ -121,6 +124,86 @@ static class HexProofFake {
                     return args[0] == "tree" ? 1 : 0;
                 }
             default: return 98;
+        }
+    }
+
+    static int Pair(string image, string[] args, string root, string scenario) {
+        var install = Environment.GetEnvironmentVariable("HEX_APPLICATION_SUPPORT_DIR");
+        const string version = "0.0.0-dev-1782";
+        var folder = Path.Combine(install, "versions", version);
+        var pointer = Path.Combine(install, "current-version");
+        bool console = Path.GetExtension(image) == ".com";
+        if (console && args[0] == "status" && !File.Exists("stopped"))
+            while (!File.Exists("resident")) Thread.Sleep(10);
+        var call = new JavaScriptSerializer().Serialize(new { image, args, directory = Environment.CurrentDirectory,
+            pid = Process.GetCurrentProcess().Id, ticks = DateTime.UtcNow.Ticks, profile = Environment.GetEnvironmentVariable("USERPROFILE"),
+            updates = Environment.GetEnvironmentVariable("HEX_DISABLE_UPDATES") });
+        File.AppendAllText("calls.jsonl", call + "\n");
+        if (console) {
+            using (var child = Process.Start(new ProcessStartInfo(Path.Combine(folder, "hex.exe"), string.Join(" ", args)) {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) {
+                child.StandardOutput.BaseStream.CopyTo(Console.OpenStandardOutput());
+                child.WaitForExit();
+                return child.ExitCode;
+            }
+        }
+        switch (args[0]) {
+            case "/VERYSILENT":
+                if (Array.IndexOf(args, "/DIR=" + install) < 0 || Directory.Exists(install)) return 95;
+                if (scenario == "install_exit") return 1;
+                Directory.CreateDirectory(folder);
+                bool swap = scenario == "binaries_swapped";
+                File.Copy(Path.Combine(root, swap ? "hex.com" : "hex.exe"), Path.Combine(folder, "hex.exe"));
+                File.Copy(Path.Combine(root, swap ? "hex.exe" : "hex.com"), Path.Combine(folder, "hex.com"));
+                if (scenario == "exe_tampered" || scenario == "console_tampered")
+                    File.AppendAllText(Path.Combine(folder, scenario == "exe_tampered" ? "hex.exe" : "hex.com"), "x");
+                if (scenario != "pointer_missing") File.WriteAllText(pointer, scenario.StartsWith("pointer_") ?
+                    (scenario == "pointer_crlf" ? version + "\r\n" : scenario == "pointer_no_lf" ? version : "other\n") : version + "\n");
+                if (scenario == "extra_file") File.WriteAllText(Path.Combine(folder, "extra.dll"), "");
+                if (scenario == "install_stray") goto case "stray";
+                return 0;
+            case "app":
+                int denied = 0;
+                foreach (var file in new[] { pointer, Path.Combine(folder, "hex.com"), Path.Combine(folder, "hex.exe") }) {
+                    try { using (File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) {} }
+                    catch (IOException ex) { if ((ex.HResult & 65535) != 32) throw; denied++; }
+                }
+                File.WriteAllText("guards", denied.ToString());
+                string pid = Process.GetCurrentProcess().Id.ToString();
+                if (scenario == "relaunch_pid" && File.Exists("first-pid")) pid = File.ReadAllText("first-pid");
+                File.WriteAllText("first-pid", pid);
+                File.WriteAllText("resident", "");
+                while (!File.Exists("quit")) Thread.Sleep(10);
+                File.Delete("quit");
+                File.Move("resident", "stopped");
+                if (scenario == "stray_after_quit") goto case "stray";
+                return scenario == "resident_exit" ? 1 : 0;
+            case "stray":
+                using (Process.Start(new ProcessStartInfo(image, "heartbeat") { UseShellExecute = false, CreateNoWindow = true })) return 0;
+            case "quit":
+                Console.Error.WriteLine("hex-proof-output-canary");
+                Console.WriteLine(scenario == "quit_reply" ? "{}" : "{\"status\":\"done\"}");
+                if (scenario != "quit_reply") File.WriteAllText("quit", "");
+                return 0;
+            case "status":
+                if (File.Exists("stopped")) {
+                    File.Delete("stopped");
+                    if (scenario == "not_stopped") { Console.WriteLine("{}"); return 0; }
+                    Console.WriteLine("{\"status\":\"error\",\"code\":\"not-running\"}"); return 3;
+                }
+                if (scenario == "late_ready") Thread.Sleep(4000);
+                if (scenario == "status_oversize") { Console.Write(new string('x', (1 << 20) + 1)); Thread.Sleep(60000); }
+                string preparing = scenario == "ready_timeout" ? "\"parakeet_v2\"" : scenario == "malformed_preparing" ? "true" : "null";
+                Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +
+                    "\",\"pid\":" + (scenario == "status_pid" ? "-1" : File.ReadAllText("first-pid")) +
+                    ",\"meeting\":{\"state\":\"idle\"},\"capture\":{\"state\":\"idle\"},\"listener\":{\"running\":true}," +
+                    "\"model\":{\"id\":\"parakeet_v3\",\"preparing\":" + preparing + "}}");
+                return 0;
+            default:
+                if (args.Length != 3 || !File.Exists(args[0]) || !File.Exists(args[1]) || !File.Exists(args[2])) return 94;
+                Console.WriteLine("{\"status\":\"passed\",\"capture\":true,\"stop\":true,\"transcript\":true,\"reconciliation\":true,\"listener\":" +
+                    (scenario == "probe_failed" ? "\"true\"" : "true") + "}");
+                return scenario == "probe_exit" ? 1 : 0;
         }
     }
 }

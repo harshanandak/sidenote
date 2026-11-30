@@ -31,9 +31,10 @@ function Invoke-ProofCommand($Runner, $Image, [string[]]$Argv, $Directory, $Envi
 
 # The classifier validates the typed reply before returning one of the three states.
 function Wait-ProofReady($Runner, $Image, $Directory, $Environment, [int]$Limit, [int]$CommandLimit,
-    [scriptblock]$Classify) {
+    [scriptblock]$Classify, [scriptblock]$ValidateLaunch) {
     $until = $Runner.Deadline($Limit)
     while ($Runner.Remaining($until)) {
+        if ($ValidateLaunch) { & $ValidateLaunch }
         $reply = Invoke-ProofCommand $Runner $Image @('status', '--json') $Directory $Environment $CommandLimit 'ready' $until
         try { $state = & $Classify $reply } catch { break }
         if ($state -isnot [string]) { break }
