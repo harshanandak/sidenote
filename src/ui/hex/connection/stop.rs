@@ -165,6 +165,7 @@ impl State {
         if confirmed_id != Some(write.record.stop.part_id.as_str()) {
             return;
         }
+        self.hex.finishing_stops.push(write.clone());
         stop.receipt = Some(Receipt::Acknowledged(write));
         let wait = if stop.deadline.is_none() {
             Wait::TimedOut
@@ -195,6 +196,7 @@ impl State {
         if !save_receipt(write) {
             self.hex.pending_stop_receipts.push(write.clone());
         }
+        sync_finishing(&mut self.hex.finishing_stops, write);
     }
 
     pub(super) fn hex_retry_stop_receipts(&mut self) {
@@ -203,6 +205,7 @@ impl State {
             .stop
             .as_mut()
             .and_then(|stop| stop.receipt.as_mut());
+        let finishing = &mut self.hex.finishing_stops;
         self.hex.pending_stop_receipts.retain_mut(|write| {
             let saved = save_receipt(write);
             if let Some(Receipt::Acknowledged(current)) = active.as_deref_mut()
@@ -210,8 +213,31 @@ impl State {
             {
                 *current = write.clone();
             }
+            sync_finishing(finishing, write);
             !saved
         });
+    }
+
+    pub(in crate::ui) fn hex_finish_stops(&mut self) {
+        self.hex_retry_stop_receipts();
+        for write in std::mem::take(&mut self.hex.finishing_stops) {
+            if self
+                .hex
+                .pending_stop_receipts
+                .iter()
+                .any(|pending| pending.started == write.started)
+                || !self.parts_finish_stored_stop(&write.record)
+            {
+                self.hex.finishing_stops.push(write);
+            }
+        }
+    }
+
+    pub(in crate::ui) fn hex_has_finishing(&self, id: &str) -> bool {
+        self.hex
+            .finishing_stops
+            .iter()
+            .any(|write| write.record.stop.aggregate_id == id)
     }
 
     pub(super) fn hex_receipt_error(&self) -> Option<&'static str> {
@@ -341,11 +367,19 @@ impl State {
     }
 
     pub(super) fn hex_complete_stop(&mut self, recording: u64) {
+        let finalized = self.hex.stop.as_ref().is_some_and(|stop| {
+            matches!(stop.receipt, Some(Receipt::Acknowledged(_)))
+                && !self
+                    .hex
+                    .finishing_stops
+                    .iter()
+                    .any(|write| write.started == stop.started)
+        });
         self.hex.error = None;
         // This marks the foreground wait, independent of final input readiness.
         self.hex_save_stop_wait(Wait::Completed);
         self.hex.stop = None;
-        if self.live.as_ref().map(|l| l.recording_id) == Some(recording) {
+        if !finalized && self.live.as_ref().map(|l| l.recording_id) == Some(recording) {
             self.live_stopped();
             self.live_sync();
         } else {
@@ -366,5 +400,12 @@ impl State {
             self.hex_save_stop_wait(Wait::TimedOut);
         }
         expired
+    }
+}
+
+fn sync_finishing(finishing: &mut [ReceiptWrite], write: &ReceiptWrite) {
+    let started = write.started;
+    if let Some(current) = finishing.iter_mut().find(|item| item.started == started) {
+        *current = write.clone();
     }
 }
