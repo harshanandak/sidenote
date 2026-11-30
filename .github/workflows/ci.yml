@@ -166,6 +166,7 @@ jobs:
         run: ./tools/dependency_notices_proof.ps1
       - shell: pwsh
         run: ./tools/idle_soak_proof.ps1
+      - run: pwsh -NoProfile -File tools/qualify_hex_artifacts_self_test.ps1
 
   windows:
     needs: changes
