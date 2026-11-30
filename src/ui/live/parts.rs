@@ -2,6 +2,7 @@ use super::*;
 use crate::ui::Event;
 use sidenote::core::{
     self,
+    meeting_completion::{self, NotesIntent, Record},
     meeting_parts::{self, Draft, Meeting, Phase as SavedPhase},
 };
 
@@ -47,6 +48,7 @@ impl State {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
             return;
         }
+        self.hex_finish_stops();
         let root = core::state_dir();
         let hex = core::meetings_dir();
         if self.live.is_none() && !self.hex.parts_restore_checked {
@@ -129,6 +131,8 @@ impl State {
             && saved.parts.len() > m.parts.len()
         {
             *m = saved;
+            live.generate_after_pause = false;
+            live.pause_save_pending = false;
             if active_id.is_none() {
                 let _ = m.pause(&root);
                 live.phase = Phase::Paused;
@@ -156,9 +160,14 @@ impl State {
                 && let Some(m) = &mut live.session
                 && m.pending_start_ms.is_some()
                 && !m.parts.iter().any(|p| p.id == id)
-                && m.resume(&root, &id, start).is_ok()
             {
-                live.phase = Phase::Recording;
+                let mut resumed = m.clone();
+                if resumed.resume(&root, &id, start).is_ok() {
+                    *m = resumed;
+                    live.generate_after_pause = false;
+                    live.pause_save_pending = false;
+                    live.phase = Phase::Recording;
+                }
             }
         }
         live.parts_checked = Some(Instant::now());
@@ -335,6 +344,9 @@ impl State {
         let Some(m) = &mut live.session else {
             return;
         };
+        if m.pending_start_ms.is_some() {
+            return;
+        }
         let _ = m.refresh(&core::meetings_dir());
         live.pause_save_pending = m.pause(&core::state_dir()).is_err();
         if live.pause_save_pending {
@@ -349,13 +361,80 @@ impl State {
         if self.live.as_ref().is_some_and(|l| l.pause_save_pending) {
             self.parts_paused();
         }
-        if self
-            .live
-            .as_ref()
-            .is_some_and(|l| l.phase == Phase::Paused && !l.pause_save_pending)
-        {
+        if self.live.as_ref().is_some_and(|l| {
+            l.phase == Phase::Paused
+                && !l.pause_save_pending
+                && l.session
+                    .as_ref()
+                    .is_none_or(|m| m.pending_start_ms.is_none() && !self.hex_has_finishing(&m.id))
+        }) {
             self.generate_live_notes();
         }
+    }
+
+    pub(in crate::ui) fn parts_finish_stored_stop(&mut self, record: &Record) -> bool {
+        let root = core::state_dir();
+        let id = &record.stop.aggregate_id;
+        let part = &record.stop.part_id;
+        let saved = match meeting_completion::reopen(&root, id, part) {
+            Ok(Some(saved))
+                if saved.stop == record.stop
+                    && saved.notes == record.notes
+                    && saved.deadline_unix_ms == record.deadline_unix_ms =>
+            {
+                saved
+            }
+            Ok(_) => return true,
+            Err(_) => return false,
+        };
+        let mut meeting = match meeting_parts::read(&root, id) {
+            Ok(Some(meeting)) => meeting,
+            Ok(None) => return true,
+            Err(_) => return false,
+        };
+        if meeting.parts.last().is_none_or(|last| last.id != *part)
+            || meeting.phase == SavedPhase::Ended
+        {
+            return true;
+        }
+        if meeting.pending_start_ms.is_some() {
+            return false;
+        }
+        let hex = core::meetings_dir();
+        let input = hex.join(part);
+        let complete = core::file_reads::read(&input.join("manifest.json"), 1024 * 1024)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+            .is_some_and(|manifest| manifest["status"] == "complete")
+            && core::file_reads::checked_metadata(&input.join("transcript.ndjson"))
+                .is_ok_and(|metadata| metadata.is_file());
+        if !complete {
+            self.hex.notes_error = Some((id.clone(), "Wait for Hex to finish the stopped part."));
+            return false;
+        }
+        if saved.notes == NotesIntent::Generate {
+            return !self.pending_notes_submissions.contains_key(id)
+                && self.generate_meeting_notes(meeting, false);
+        }
+        if meeting
+            .refresh(&hex)
+            .and_then(|()| meeting.pause(&root))
+            .is_err()
+        {
+            self.hex.notes_error = Some((id.clone(), "Could not save paused meeting."));
+            return false;
+        }
+        if let Some(live) = &mut self.live
+            && live.session.as_ref().is_some_and(|m| m.id == *id)
+        {
+            live.session = Some(meeting);
+            live.phase = Phase::Paused;
+            live.pause_save_pending = false;
+            live.stopped = Some(Instant::now());
+        }
+        self.hex.notes_error.take_if(|(meeting, _)| meeting == id);
+        self.request_refresh();
+        true
     }
     pub(in crate::ui) fn meeting_pause(&mut self) {
         self.pause_meeting(false);
@@ -419,10 +498,6 @@ impl State {
         if self.updates.applying || self.hex_stop_pending() {
             return;
         }
-        if let Some(live) = &mut self.live {
-            live.generate_after_pause = false;
-            live.pause_save_pending = false;
-        }
         if self.hex_status_unknown() {
             self.hex_recheck_resume();
             return;
@@ -479,35 +554,45 @@ impl State {
     }
 
     fn generate_live_notes(&mut self) {
-        if self.updates.applying {
-            return;
-        }
-        let Some(live) = &mut self.live else {
+        let Some(live) = &self.live else {
             return;
         };
-        let Some(m) = &mut live.session else {
+        let Some(m) = &live.session else {
             return;
         };
         if live.notes_request.strong_count() > 0 {
             return;
         }
+        self.generate_meeting_notes(m.clone(), live.generate_after_pause);
+    }
+
+    fn generate_meeting_notes(&mut self, mut prepared: Meeting, retry: bool) -> bool {
+        if self.updates.applying {
+            return false;
+        }
         let root = core::state_dir();
-        let mut prepared = m.clone();
-        let preparation = if m.phase != SavedPhase::Ended {
+        let id = prepared.id.clone();
+        let preparation = if prepared.phase != SavedPhase::Ended {
             prepared.prepare_notes(&root, &core::meetings_dir())
-        } else if live.generate_after_pause {
+        } else if retry {
             // Retry submitting input that this request already prepared.
-            Ok(meeting_parts::inputs(&root).join(&m.id))
+            Ok(meeting_parts::inputs(&root).join(&id))
         } else {
-            return;
+            return false;
         };
+        let owns_live = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|meeting| meeting.id == id);
         match preparation {
             Ok(folder) => {
-                *m = prepared;
-                live.folder = Some(folder);
-                let id = m.id.clone();
-                let requested_parts = m.requested_parts;
-                self.live_flush();
+                let requested_parts = prepared.requested_parts;
+                if let Some(live) = self.live.as_mut().filter(|_| owns_live) {
+                    live.session = Some(prepared);
+                    live.folder = Some(folder);
+                    self.live_flush();
+                }
                 let events = self.events_tx.clone();
                 let wake = self.waker.clone();
                 let request = Arc::new(());
@@ -538,24 +623,31 @@ impl State {
                         requested_parts,
                         "Could not start notes. Try Generate notes again.",
                     );
-                    return;
+                    return false;
                 }
                 self.track_notes_request(&pending);
-                if let Some(live) = &mut self.live {
+                if let Some(live) = self.live.as_mut().filter(|_| owns_live) {
                     live.phase = Phase::Making;
                     live.notes_request = pending;
                     live.generate_after_pause = false;
+                    self.hex.error = None;
                 }
-                self.hex.error = None;
                 self.hex.notes_error.take_if(|(meeting, _)| meeting == &id);
                 self.request_refresh();
+                true
             }
             Err(error) => {
-                self.hex.error = Some(if error.kind() == std::io::ErrorKind::WouldBlock {
+                let message = if error.kind() == std::io::ErrorKind::WouldBlock {
                     "Notes are still being written. Update them when they finish."
                 } else {
                     "Wait for Hex to finish all parts, then Generate notes again."
-                })
+                };
+                if owns_live {
+                    self.hex.error = Some(message);
+                } else {
+                    self.hex.notes_error = Some((id, message));
+                }
+                false
             }
         }
     }

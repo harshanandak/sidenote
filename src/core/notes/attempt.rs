@@ -19,7 +19,7 @@ thread_local! {
 /// Durable identity of a newly queued request, independent of the input revision.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]
-pub(super) struct Generation(String);
+pub struct Generation(String);
 
 impl Generation {
     pub(super) fn new() -> io::Result<Self> {

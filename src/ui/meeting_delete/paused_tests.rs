@@ -1,5 +1,8 @@
 use super::{
-    tests::{hex_replies, hex_status, in_parent, runtime, tap, wait_recycle, write},
+    tests::{
+        apply_recycle_event, hex_replies, hex_status, in_parent, next_recycle_event, runtime, tap,
+        wait_recycle, write,
+    },
     *,
 };
 use crate::ui::{hex::Msg, live, updates};
@@ -7,9 +10,9 @@ use rune::{Runtime, TextEdit};
 use serde_json::{Value, json};
 use sidenote::{
     core::meeting_parts,
-    hex_engine::{Capabilities, Feature, HexEngine, PROTOCOL, Support, sample_status},
+    hex_engine::{Capabilities, Feature, HexEngine, HexError, PROTOCOL, Support, sample_status},
 };
-use std::{fs, time::Instant};
+use std::{fs, sync::Arc, time::Instant};
 
 const PART: &str = "100-1";
 const DRAFT: &str = "Synthetic agenda with the latest edit.";
@@ -110,6 +113,10 @@ fn paused_page_saves_before_recycle_and_undo_restores_session() {
     assert!(rt.find("meeting-delete-error").is_some());
     assert!(rt.state.delete_ui.pending.is_none());
     assert_eq!(rt.state.live_notes.text, DRAFT);
+    tests::assert_refusal_log(
+        id,
+        &[("ui", "unsaved_notes", "paused_notes_flush", "target")],
+    );
     fs::remove_dir(&file).unwrap();
 
     let active = hex_status("recording", PART);
@@ -153,4 +160,77 @@ fn paused_page_saves_before_recycle_and_undo_restores_session() {
     reopened.parts_sync();
     assert!(reopened.on_live());
     assert_eq!(reopened.live_notes.text, latest);
+}
+
+#[test]
+fn list_delete_after_switch_keeps_the_other_paused_meeting() {
+    if in_parent("list_delete_after_switch_keeps_the_other_paused_meeting") {
+        return;
+    }
+    let (mut rt, meeting) = paused();
+    let root = core::state_dir();
+    let start = meeting.start_ms().unwrap() - 60_000;
+    let mut other = meeting_parts::Meeting::begin(&root, "200-2", start).unwrap();
+    other.pause(&root).unwrap();
+    let other_notes = "Synthetic notes from the other meeting.";
+    let inputs = meeting_parts::inputs(&root);
+    fs::write(inputs.join(&other.id).join("notes.md"), other_notes).unwrap();
+    rt.state.meetings = core::scan_catalog(&root, &core::meetings_dir(), &core::peers_dir()).0;
+    rt.state.live_notes = TextEdit::new(DRAFT);
+    rt.update(|s, _| s.go_meetings());
+    rt.settle_all();
+    rt.frame(0.0);
+    tap(&mut rt, &format!("more-row-{}-button", meeting.id));
+    tap(&mut rt, "delete-meeting");
+
+    // These summary submissions have finished their work and still have UI replies pending.
+    let request = Arc::new(());
+    rt.state
+        .pending_notes_submissions
+        .insert(meeting.id.clone(), (request.clone(), 1));
+    rt.state
+        .pending_notes_submissions
+        .insert(other.id.clone(), (Arc::new(()), 1));
+    let api = hex_status("idle", PART);
+    tap(&mut rt, "delete-confirm");
+    assert!(rt.state.delete_ui.pending.is_some());
+    // Wait for the real completion, then switch pages before letting the UI apply it.
+    let completed = next_recycle_event(&mut rt.state);
+    api.join().unwrap();
+    let Event::MeetingRecycle {
+        result: RecycleResult::Deleted(transaction),
+        ..
+    } = &completed
+    else {
+        panic!("list deletion did not recycle the paused meeting");
+    };
+    let transaction = transaction.clone();
+    rt.update(|s, tx| {
+        s.select(&other.id, tx);
+        assert!(s.parts_select());
+        s.open_live();
+    });
+    apply_recycle_event(&mut rt, completed);
+
+    assert!(!rt.state.pending_notes_submissions.contains_key(&meeting.id));
+    rt.state.apply_event(Event::Hex(Msg::NotesRequested {
+        id: meeting.id.clone(),
+        request,
+        result: Err(HexError::Timeout),
+    }));
+    assert!(rt.state.pending_notes_submissions.contains_key(&other.id));
+    assert!(meeting_parts::read(&root, &meeting.id).unwrap().is_none());
+    let live = rt.state.live.as_ref().unwrap();
+    assert_eq!(live.session.as_ref().unwrap().id, other.id);
+    assert_eq!(live.phase, live::Phase::Paused);
+    assert_eq!(rt.state.live_notes.text, other_notes);
+    assert!(rt.state.on_live());
+    assert!(rt.find("meeting-resume").is_some());
+
+    rt.update(|s, _| s.restore_deleted(&transaction));
+    wait_recycle(&mut rt);
+    assert_eq!(
+        fs::read_to_string(inputs.join(&meeting.id).join("notes.md")).unwrap(),
+        DRAFT
+    );
 }

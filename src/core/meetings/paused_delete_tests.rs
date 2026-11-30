@@ -67,11 +67,11 @@ impl Fixture {
         recycle_meeting_in(
             &self.state,
             &self.hex,
-            FIRST,
-            "Synthetic meeting".into(),
+            (FIRST, "Synthetic meeting".into()),
             unsaved,
             &self.notes_lock,
             || Some(status()),
+            &mut None,
         )
     }
 
