@@ -249,3 +249,61 @@ fn catalog_acknowledgement_shows_worker_wake_failure_for_its_meeting() {
         ))
     );
 }
+
+#[test]
+fn catalog_admission_clears_wake_warning_on_retry() {
+    if isolated_api_test("summary_admission::catalog_admission_clears_wake_warning_on_retry") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    prepare();
+    enable_app_notes(&mut state);
+    let mut failure = catalog_request(&mut state, Request::MakeNotes);
+    let Event::AiNotes {
+        result: Ok(Completion::Requested(_, submission)),
+        ..
+    } = &mut failure
+    else {
+        panic!("expected a catalog admission receipt");
+    };
+    submission.wake = Err(io::Error::other("synthetic wake failure"));
+    state.apply_event(failure);
+    assert_eq!(
+        state.hex.notes_error,
+        Some((
+            ID.into(),
+            "Summary queued. The notes worker could not start."
+        ))
+    );
+
+    let retry = catalog_request(&mut state, Request::TryAgain);
+    let expected = Admission::Existing(state.ai_notes.jobs[ID].generation.clone());
+    assert_eq!(admission(&retry), &expected);
+    assert!(matches!(
+        &retry,
+        Event::AiNotes {
+            result: Ok(Completion::Requested(_, Submission { wake: Ok(()), .. })),
+            ..
+        }
+    ));
+    state.apply_event(retry);
+    assert_eq!(state.hex.notes_error, None);
+}
+
+#[test]
+fn catalog_admission_preserves_paused_save_warning() {
+    if isolated_api_test("summary_admission::catalog_admission_preserves_paused_save_warning") {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    prepare();
+    enable_app_notes(&mut state);
+    let reply = catalog_request(&mut state, Request::MakeNotes);
+    let warning = Some((ID.into(), "Could not save paused meeting."));
+    state.hex.notes_error = warning.clone();
+
+    state.apply_event(reply);
+
+    assert_eq!(state.ai_notes.jobs[ID].state, JobState::Queued);
+    assert_eq!(state.hex.notes_error, warning);
+}

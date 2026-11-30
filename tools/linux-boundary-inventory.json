@@ -417,7 +417,7 @@
 
   "src/sync_owner/mcp.rs": "0f59d5b4431ac3b617b0621351e09005116e2d09492693abc47da3fbf614e724",
 
-  "src/ui/ai_notes.rs": "c368548a5346d51f278d0edcbba860a2bd03578af862f6271cb3439ae47d14a4",
+  "src/ui/ai_notes.rs": "e72e111ea254feee403c4e22613da174df985e73f2443eccb215d8e15dc8a299",
 
   "src/ui/annotations.rs": "58fab5171f4334c8de20f8634ef416cea381b4bfd0f5152340008af0c953e7ae",
 
@@ -455,7 +455,7 @@
 
   "src/ui/hex/connection/stop_tests/start.rs": "3ab5630e677ca4536f011c023666ba397a0b675610264124d0e19bc7232a3b16",
 
-  "src/ui/hex/connection/stop_tests/summary_admission.rs": "cc9ce236c50ba63f9b638852cd924c41718788883a71ab312495fc0862421e00",
+  "src/ui/hex/connection/stop_tests/summary_admission.rs": "419425770c1608667a28d2e101b7dea4cae412b239aaa6ee068bcde3e8c76afb",
 
   "src/ui/hex/settings.rs": "a11e8d750894149c242375242b8c79354c9e0184f5f578bb661442009a8b9e53",
 
