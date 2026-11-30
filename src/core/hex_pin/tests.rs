@@ -17,7 +17,7 @@ pub(super) fn before_save() -> io::Result<()> {
     Ok(())
 }
 
-fn fail_save<T>(nth: usize, run: impl FnOnce() -> T) -> T {
+pub(crate) fn fail_save<T>(nth: usize, run: impl FnOnce() -> T) -> T {
     FAIL_SAVE.set(nth);
     let result = run();
     assert_eq!(FAIL_SAVE.get(), 0, "fixture did not hit the save");

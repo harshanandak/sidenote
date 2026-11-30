@@ -1,5 +1,7 @@
 use super::{file_reads, store_io};
-use crate::hex_policy::{self, Backend, Error, Ownership, RegistryValue, disabled_value};
+#[cfg(test)]
+use crate::hex_policy::{self, Backend, Error};
+use crate::hex_policy::{Ownership, RegistryValue, disabled_value};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
@@ -9,7 +11,7 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(super) enum Phase {
+pub(crate) enum Phase {
     Pending(Pending),
     Ready,
     Failed(Failed),
@@ -17,7 +19,7 @@ pub(super) enum Phase {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(super) enum Pending {
+pub(crate) enum Pending {
     Missing,
     AwaitExit,
     AwaitLaunch,
@@ -28,7 +30,7 @@ pub(super) enum Pending {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
-pub(super) enum Failed {
+pub(crate) enum Failed {
     RejectedInstall,
     PolicyConflict,
     InvalidJournal,
@@ -131,6 +133,7 @@ impl Journal {
             }
     }
 
+    #[cfg(test)]
     fn clear_policy(&mut self) {
         self.phase = Phase::Unmanaged;
         self.ownership = None;
@@ -141,21 +144,26 @@ impl Journal {
 
 type Result<T> = std::result::Result<T, Phase>;
 const INVALID: Phase = Phase::Failed(Failed::InvalidJournal);
+#[cfg(test)]
 const CONFLICT: Phase = Phase::Failed(Failed::PolicyConflict);
+#[cfg(test)]
 const UNCERTAIN: Phase = Phase::Pending(Pending::PolicyUncertain);
+#[cfg(test)]
 const APPLY_FINALIZE: Phase = Phase::Pending(Pending::PolicyFinalize);
+#[cfg(test)]
 const REVERSE_FINALIZE: Phase = Phase::Pending(Pending::ReverseFinalize);
 
-struct Session {
+pub(crate) struct Session {
     _lock: File,
     path: PathBuf,
     journal: RefCell<Journal>,
+    #[cfg(test)]
     replaced: Cell<bool>,
     write_failed: Cell<bool>,
 }
 
 impl Session {
-    fn open(root: &Path) -> Result<Self> {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
         let lock = store_io::try_lock(&root.join("journal.lock")).map_err(|error| {
             if error.kind() == io::ErrorKind::WouldBlock
                 || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
@@ -174,9 +182,45 @@ impl Session {
             _lock: lock,
             path,
             journal: RefCell::new(journal),
+            #[cfg(test)]
             replaced: Cell::new(false),
             write_failed: Cell::new(false),
         })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn refuses_detection(&self) -> bool {
+        let journal = self.journal.borrow();
+        matches!(
+            journal.phase,
+            Phase::Failed(Failed::RejectedInstall | Failed::InvalidJournal)
+                | Phase::Pending(
+                    Pending::PolicyUncertain | Pending::PolicyFinalize | Pending::ReverseFinalize
+                )
+        ) || journal
+            .operation
+            .as_ref()
+            .is_some_and(|op| op.direction == Direction::Reverse)
+            || journal
+                .ownership
+                .as_ref()
+                .is_some_and(Ownership::is_pending)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn set_phase(&self, phase: Phase) -> io::Result<()> {
+        if self.journal.borrow().phase == phase {
+            return Ok(());
+        }
+        self.save(|journal| journal.phase = phase)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn invalidate_ready(&self) -> io::Result<()> {
+        if self.journal.borrow().phase == Phase::Ready {
+            self.set_phase(Phase::Pending(Pending::AwaitExit))?;
+        }
+        Ok(())
     }
 
     fn save(&self, change: impl FnOnce(&mut Journal)) -> io::Result<()> {
@@ -195,6 +239,10 @@ impl Session {
             ));
         }
         // The file may already have been published when the write returns an error.
+        #[cfg(not(test))]
+        store_io::atomic_write_checked(&self.path, &bytes, |_| Ok(()))
+            .inspect_err(|_| self.write_failed.set(true))?;
+        #[cfg(test)]
         tests::before_save()
             .and_then(|()| {
                 store_io::atomic_write_checked(&self.path, &bytes, tests::check_write_stage)
@@ -204,6 +252,7 @@ impl Session {
         Ok(())
     }
 
+    #[cfg(test)]
     fn begin(&self, direction: Direction, ownership: &Ownership) -> io::Result<()> {
         let generation = self
             .journal
@@ -235,6 +284,7 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     fn finish_apply(&self) -> io::Result<()> {
         self.save(|journal| {
             journal.ownership.as_mut().unwrap().mark_applied();
@@ -242,6 +292,7 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     fn receipt(&self) -> io::Result<()> {
         self.save(|journal| {
             let operation = journal.operation.as_mut().unwrap();
@@ -252,17 +303,49 @@ impl Session {
         })
     }
 
+    #[cfg(test)]
     fn finish_reverse(&self) -> Result<()> {
         self.save(Journal::clear_policy)
             .map_err(|_| REVERSE_FINALIZE)
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn root() -> Option<PathBuf> {
+    if let Some(path) = super::paths::data() {
+        let normalized = |path: &Path| {
+            PathBuf::from(
+                path.to_string_lossy()
+                    .trim_start_matches(r"\\?\")
+                    .replace('/', "\\")
+                    .to_lowercase(),
+            )
+        };
+        let roaming = crate::platform::data_home();
+        if !path.is_absolute()
+            || !roaming.is_absolute()
+            || path
+                .components()
+                .any(|part| matches!(part, std::path::Component::ParentDir))
+            || normalized(&path).starts_with(normalized(&roaming))
+        {
+            return None;
+        }
+        return Some(path.join("local/hex-pin"));
+    }
+    let local = crate::platform::local_home();
+    local
+        .is_absolute()
+        .then(|| local.join("Sidenote/updates/hex-pin"))
+}
+
+#[cfg(test)]
 struct Journaled<'a, B> {
     backend: &'a mut B,
     session: &'a Session,
 }
 
+#[cfg(test)]
 impl<B: Backend> Backend for Journaled<'_, B> {
     fn read(&mut self) -> io::Result<Option<RegistryValue>> {
         self.backend.read()
@@ -280,10 +363,12 @@ impl<B: Backend> Backend for Journaled<'_, B> {
     }
 }
 
+#[cfg(test)]
 pub(super) fn load_in(root: &Path) -> Result<Journal> {
     Ok(Session::open(root)?.journal.into_inner())
 }
 
+#[cfg(test)]
 pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journal> {
     let session = Session::open(root)?;
     let saved = session.journal.borrow().clone();
@@ -330,6 +415,7 @@ pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journ
     Ok(session.journal.into_inner())
 }
 
+#[cfg(test)]
 pub(super) fn unmanage_in(root: &Path, registry: &mut impl Backend) -> Result<Journal> {
     let session = Session::open(root)?;
     let saved = session.journal.borrow().clone();
@@ -380,3 +466,6 @@ pub(super) fn unmanage_in(root: &Path, registry: &mut impl Backend) -> Result<Jo
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(windows, test))]
+pub(crate) use tests::fail_save;
