@@ -9,6 +9,9 @@ function Assert-HexQualificationPathChain([string]$Path) {
 }
 
 function Assert-HexQualificationFile([string]$Directory, [string]$Name, $Identity) {
+    if ([string]::IsNullOrWhiteSpace($Directory) -or ![IO.Path]::IsPathFullyQualified($Directory)) {
+        throw 'Qualification directory must be fully qualified.'
+    }
     $path = [IO.Path]::GetFullPath((Join-Path $Directory $Name))
     if (![IO.File]::Exists($path)) { throw "Missing qualification file: $Name" }
     Assert-HexQualificationPathChain $path

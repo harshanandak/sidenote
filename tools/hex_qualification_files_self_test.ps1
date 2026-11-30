@@ -16,6 +16,13 @@ function Get-QualificationFixtureIdentity([byte[]]$Bytes) {
     @{ bytes = $Bytes.Length; sha256 = $sha }
 }
 
+function New-QualificationFixtureReply($Request, [byte[]]$Bytes) {
+    $reply = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
+    $reply.RequestMessage = $Request
+    $reply.Content = [Net.Http.ByteArrayContent]::new($Bytes)
+    $reply
+}
+
 function Write-QualificationFixture([string]$Name, [string]$Content) {
     $bytes = [Text.Encoding]::UTF8.GetBytes($Content)
     [IO.File]::WriteAllBytes((Join-Path $fixtureStage $Name), $bytes)
@@ -48,10 +55,8 @@ try {
             if (!$token.WaitHandle.WaitOne(1000)) { throw 'Download timer did not fire.' }
             $token.ThrowIfCancellationRequested()
         }
-        $reply = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
-        $reply.RequestMessage = $request
         [byte[]]$responseBytes = if ($fixtureFault -eq 'hash') { [Text.Encoding]::UTF8.GetBytes('change') } else { $sampleBytes }
-        $reply.Content = [Net.Http.ByteArrayContent]::new($responseBytes)
+        $reply = New-QualificationFixtureReply $request $responseBytes
         switch ($fixtureFault) {
             'redirect' { $reply.StatusCode = [Net.HttpStatusCode]::Found; $reply.Headers.Location = [uri]'https://example.invalid/other' }
             'wrong_url' { $request.RequestUri = [uri]'https://example.invalid/other' }
@@ -82,6 +87,86 @@ try {
     [IO.File]::WriteAllText($downloadPath, 'change')
     Assert-QualificationFilesRefused file_hash 'Qualification file SHA-256 mismatch' {
         Assert-HexQualificationFile $fixtureStage 'synthetic' $fixtureArtifact
+    }
+
+    $fixtureCandidate = Get-HexCandidate 'dev-1782'
+    $fixtureSigner = 'Synthetic signer'
+    $fixtureCandidate.manifest.signer = $fixtureSigner
+    $fixtureCandidate.manifest.windows_x86_64.installer = Get-QualificationFixtureIdentity $sampleBytes
+    $installerUrl = "https://anoma.ly/release/hex/files/$($fixtureArtifact.sha256)/HexSetup.exe"
+    $fixtureCandidate.manifest.windows_x86_64.installer_url = $installerUrl
+    $installerPath = Join-Path $fixtureStage 'HexSetup.exe'
+    $archiveName = 'fleurs-en-us-test.tar.gz'
+    $archivePath = Join-Path $fixtureStage $archiveName
+    $requestUrls = @($installerUrl, $pins.public_speech.archive_url, $installerUrl)
+    $adapterTrace = @{ Requests = 0; Signatures = 0; Token = $null }
+    $adapterClient = [pscustomobject]@{ Disposals = 0 }
+    $replyFactory = ${function:New-QualificationFixtureReply}
+    $adapterSend = {
+        param($request, $option, $token)
+        if ($request.Method.Method -cne 'GET' -or $option -ne [Net.Http.HttpCompletionOption]::ResponseHeadersRead -or
+            !$token.CanBeCanceled -or $request.RequestUri.AbsoluteUri -cne $requestUrls[$adapterTrace.Requests]) {
+            throw 'Unexpected adapter request.'
+        }
+        $adapterTrace.Requests++
+        $adapterTrace.Token = $token
+        $completion = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
+        $completion.SetResult((& $replyFactory $request $sampleBytes))
+        $completion.Task
+    }.GetNewClosure()
+    $adapterClient | Add-Member -MemberType ScriptMethod -Name SendAsync -Value $adapterSend
+    $adapterClient | Add-Member -MemberType ScriptMethod -Name Dispose -Value { $this.Disposals++ }
+    $overrides = @{
+        'New-HexDownloadClient' = { $adapterClient }
+        'Get-HexCandidate' = {
+            param($version)
+            if ($version -cne 'dev-1782') { throw 'Unexpected installer candidate.' }
+            $fixtureCandidate
+        }
+        'Read-HexAuthenticode' = {
+            param($verificationPath, $verificationToken)
+            if ($verificationPath -cne $installerPath -or $verificationToken -ne $adapterTrace.Token) {
+                throw 'Unexpected installer verification path or cancellation token.'
+            }
+            Assert-HexQualificationFile $fixtureStage 'HexSetup.exe' $fixtureArtifact
+            $adapterTrace.Signatures++
+            @{ status = 'Valid'; signer = $fixtureSigner; timestamped = $true }
+        }
+    }
+    $originalFunctions = @{}
+    try {
+        foreach ($functionName in $overrides.Keys) {
+            $functionPath = "Function:$functionName"
+            $originalFunctions[$functionPath] = (Get-Item -LiteralPath $functionPath).ScriptBlock
+            Set-Item -LiteralPath $functionPath -Value $overrides[$functionName]
+        }
+        $savedInstaller = Save-HexQualificationInstaller $fixtureStage
+        if ($savedInstaller -cne $installerPath -or $adapterTrace.Signatures -ne 1) {
+            throw 'Installer adapter did not return its verified path.'
+        }
+        Assert-HexQualificationFile $fixtureStage 'HexSetup.exe' $fixtureArtifact
+        'ok qualification.files.adapter_installer_retained'
+        [IO.File]::Delete($installerPath)
+
+        $savedArchive = Save-HexQualificationPublicArchive $fixtureStage $fixtureArtifact.bytes $fixtureArtifact.sha256
+        if ($savedArchive -cne $archivePath -or $adapterTrace.Signatures -ne 1) {
+            throw 'Archive adapter returned an unexpected path or invoked the signer.'
+        }
+        Assert-HexQualificationFile $fixtureStage $archiveName $fixtureArtifact
+        'ok qualification.files.adapter_archive_retained'
+
+        $fixtureSigner = 'Unexpected signer'
+        Assert-QualificationFilesRefused adapter_signer_refusal 'requires a valid, timestamped signature from the expected signer' {
+            Save-HexQualificationInstaller $fixtureStage
+        }
+        if ([IO.File]::Exists($installerPath) -or $adapterTrace.Requests -ne 3 -or
+            $adapterTrace.Signatures -ne 2 -or $adapterClient.Disposals -ne 3) {
+            throw 'Adapter requests, signer callbacks or refusal cleanup did not match.'
+        }
+    } finally {
+        foreach ($functionPath in $originalFunctions.Keys) {
+            Set-Item -LiteralPath $functionPath -Value $originalFunctions[$functionPath]
+        }
     }
 
     $filePins = Get-HexQualificationPins
@@ -140,6 +225,16 @@ try {
     'ok qualification.files.inputs_full_pass'
     Assert-HexQualificationInstalledImages $fixtureStage
     'ok qualification.files.installed_images_pass'
+
+    foreach ($directoryCase in 'relative', 'empty') {
+        $invalidDirectory = if ($directoryCase -eq 'relative') { 'stage' } else { '' }
+        Assert-QualificationFilesRefused "inputs_${directoryCase}_directory" 'Qualification directory must be fully qualified' {
+            Assert-HexQualificationInputs $prepareJson 'prepare' $source $invalidDirectory
+        }
+        Assert-QualificationFilesRefused "images_${directoryCase}_directory" 'Qualification directory must be fully qualified' {
+            Assert-HexQualificationInstalledImages $invalidDirectory
+        }
+    }
 
     $junctionPath = Join-Path $fixtureRoot 'ancestor-junction'
     $null = New-Item -ItemType Junction -Path $junctionPath -Target $fixtureParent
