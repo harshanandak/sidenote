@@ -12,6 +12,8 @@ on:
     paths:
       - .github/workflows/release.yml
       - tools/release_ci.ps1
+      - tools/release_ci_select.py
+      - tools/test_release_ci_select.py
       - tools/release_publish.sh
       - tools/release_update_proof.ps1
       - tools/release_version.ps1

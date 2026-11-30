@@ -111,6 +111,8 @@ def select(get, repository, repo_id):
     jobs = collect(get, f"{attempt_path}/jobs?per_page=100", "jobs")
     verify_jobs(jobs, run_id, attempt, sha)
     main_sha = verify_ancestry(get, repo, sha)
+    run = get(run_path)
+    require(green(run) and run_identity(run) == identity, "selected CI run or attempt changed or is not green")
     return dict(run_id=run_id, attempt=attempt, run_number=run_number, sha=sha, main_sha=main_sha)
 
 

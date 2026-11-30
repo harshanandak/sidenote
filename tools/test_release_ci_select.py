@@ -119,6 +119,42 @@ class ReleaseCISelector(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "selected CI run or attempt"):
                     api.select()
 
+    def test_rerun_starts_during_verification(self):
+        api = API()
+
+        def get(endpoint, *, paginate=False):
+            result = api(endpoint, paginate=paginate)
+            if endpoint == REF:
+                api.routes[RUN, False].update(run_attempt=2, status="in_progress", conclusion=None)
+            return result
+
+        with self.assertRaisesRegex(ValueError, "selected CI run or attempt"):
+            select(get, REPOSITORY, 11)
+        self.assertEqual(api.calls[-1], (RUN, False))
+
+    def test_successful_rerun_uses_only_attempt_two(self):
+        attempt_two = f"{RUN}/attempts/2"
+        jobs_two = f"{attempt_two}/jobs?per_page=100"
+        for reverse_pages in (False, True):
+            with self.subTest(reverse_pages=reverse_pages):
+                api = API()
+                pages = api.routes[QUERY, True]
+                pages[1]["workflow_runs"][0]["run_attempt"] = 2
+                if reverse_pages:
+                    pages.reverse()
+                api.routes[RUN, False]["run_attempt"] = 2
+                api.routes[attempt_two, False] = deepcopy(api.routes[RUN, False])
+                api.routes[jobs_two, True] = deepcopy(api.routes[JOBS, True])
+                for page in api.routes[jobs_two, True]:
+                    for job in page["jobs"]:
+                        job["run_attempt"] = 2
+                api.routes[ATTEMPT, False]["conclusion"] = "failure"
+                next(job for job in api.jobs() if job["name"] == "CI Gate")["conclusion"] = "failure"
+                self.assertEqual(api.select()["attempt"], 2)
+                self.assertEqual(api.calls[2:5], [(RUN, False), (attempt_two, False), (jobs_two, True)])
+                self.assertNotIn((ATTEMPT, False), api.calls)
+                self.assertNotIn((JOBS, True), api.calls)
+
     def test_removed_ancestry(self):
         api = API()
         api.routes[REF, False]["object"]["sha"] = MAIN
