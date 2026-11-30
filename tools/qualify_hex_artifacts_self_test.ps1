@@ -1,6 +1,31 @@
 #Requires -Version 7.2
 $ErrorActionPreference = 'Stop'
-. (Join-Path $PSScriptRoot 'qualify_hex_artifacts.ps1')
+$wrapper = Join-Path $PSScriptRoot 'qualify_hex_artifacts.ps1'
+try { . $wrapper; throw 'The wrapper accepted dot-sourcing.' }
+catch { if ($_.Exception.Message -cne 'Run the qualification tool with -File.') { throw } }
+$ast = [Management.Automation.Language.Parser]::ParseFile($wrapper, [ref]$null, [ref]$null)
+$verifier = $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -like '*Get-AuthenticodeSignature' }, $true)
+if ($verifier.GetCommandName() -cne 'Microsoft.PowerShell.Security\Get-AuthenticodeSignature') { throw 'The verifier must be module-qualified.' }
+. (Join-Path $PSScriptRoot 'qualify_hex_artifacts_internal.ps1')
+$artifactAst = (Get-Command Read-HexArtifact).ScriptBlock.Ast
+$fileOpens = $artifactAst.FindAll({ param($n) $n -is [Management.Automation.Language.InvokeMemberExpressionAst] -and $n.Member.Value -eq 'Open' }, $true)
+if ($fileOpens.Count -ne 1 -or $fileOpens[0].Arguments[3].Value -cne 'Read') {
+    throw 'The staged artifact must keep its original read-sharing handle.'
+}
+$stage = if ($IsWindows) { $env:RUNNER_TEMP } else { [IO.Path]::GetTempPath() }
+
+function Assert-BlockedStage($Path) {
+    try { $null = Get-HexStageRoot $Path; throw 'The staging directory was accepted.' }
+    catch { if ($_.Exception.Message -cne 'Staging must be outside the checkout and protected user directories.') { throw } }
+}
+Assert-BlockedStage $PSScriptRoot
+Assert-BlockedStage $HOME
+if (!$IsWindows) {
+    $link = Join-Path $stage ("hex-stage-test-" + [guid]::NewGuid().ToString('N'))
+    $null = New-Item -ItemType SymbolicLink -Path $link -Target (Split-Path $PSScriptRoot)
+    try { Assert-BlockedStage (Join-Path $link 'tools') }
+    finally { [IO.Directory]::Delete($link) }
+}
 
 # Give every target different synthetic bytes, including targets with the same filename.
 $fixturePin = Get-HexCandidate 'dev-1782'
@@ -32,6 +57,7 @@ function Invoke-Fixture {
     )
     $calls = [Collections.Generic.List[string]]::new()
     $evidence = [Collections.Generic.List[object]]::new()
+    $collisions = [Collections.Generic.List[string]]::new()
     $errorText = $null
     try {
         Invoke-HexArtifactQualification $Json $fixturePin {
@@ -54,6 +80,8 @@ function Invoke-Fixture {
                         $reply.StatusCode = [Net.HttpStatusCode]::Found
                         $reply.Headers.Location = [uri]'https://example.invalid/redirect'
                     }
+                    'wrong_uri' { $request.RequestUri = [uri]'https://example.invalid/redirect' }
+                    'collision' { [IO.File]::WriteAllText($path, 'pre-existing'); $collisions.Add($path) }
                     'truncated' { $bytes = $bytes[0..($bytes.Length - 2)] }
                     'larger' { $bytes += [byte]0 }
                 }
@@ -65,13 +93,27 @@ function Invoke-Fixture {
             param($path)
             $id = $calls[$calls.Count - 1]
             if ([IO.Path]::GetFileName($path) -cnotlike "$id.*") { throw 'Signer received the wrong fake artifact.' }
+            $reader = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+            try { if ($reader.Length -ne $contents[$id].Length) { throw 'Signer could not see the complete file.' } }
+            finally { $reader.Dispose() }
+            try { [IO.File]::Open($path, 'Open', 'Write', 'None').Dispose(); throw 'The staged file was not held.' }
+            catch [IO.IOException] {}
             @{
                 status = 'Valid'; timestamped = $true
                 signer = if ($id -ceq $Target -and $Fault -eq 'signer') { 'Unexpected signer' } else { $manifest.signer }
             }
-        } | ForEach-Object { $evidence.Add($_) }
+        } $stage | ForEach-Object { $evidence.Add($_) }
     } catch { $errorText = $_.Exception.Message }
     if ($calls.Count -ne $ExpectedRequests) { throw "Expected $ExpectedRequests fake GETs, got $($calls.Count): $errorText" }
+    if ($Fault -eq 'collision') {
+        $existing = $collisions[0]
+        if (!$errorText -or $evidence.Count -ne 0 -or [IO.File]::ReadAllText($existing) -cne 'pre-existing') {
+            throw 'Cleanup must preserve the file that CreateNew refused.'
+        }
+        [IO.File]::Delete($existing)
+        [IO.Directory]::Delete((Split-Path $existing))
+        return
+    }
     if ($ExpectedError) {
         if ($errorText -cne $ExpectedError -or $evidence.Count -ne 0) {
             throw "Expected refusal '$ExpectedError' with no evidence, got '$errorText'."
@@ -98,6 +140,7 @@ for ($i = 0; $i -lt $artifacts.Count; $i++) {
     }
     Invoke-Fixture -Fault size -Target $id -ExpectedError "$id Content-Length mismatch." -ExpectedRequests ($i + 1)
     Invoke-Fixture -Fault hash -Target $id -ExpectedError "$id SHA-256 mismatch." -ExpectedRequests ($i + 1)
+    Invoke-Fixture -Fault truncated -Target $id -ExpectedError "$id body is truncated." -ExpectedRequests ($i + 1)
     foreach ($field in 'bytes', 'sha256') {
         $changed = $manifestJson | ConvertFrom-Json -AsHashtable
         $changed[$item.target][$item.kind][$field] = if ($field -eq 'bytes') { $item.bytes + 1 } else { 'a' * 64 }
@@ -120,7 +163,8 @@ Invoke-Fixture -Json $duplicate -ExpectedError 'Unexpected or duplicate property
 
 $first = 'windows_x86_64.installer'
 Invoke-Fixture -Fault redirect -Target $first -ExpectedError "$first requires HTTP 200 from its exact URL without redirects." -ExpectedRequests 1
-Invoke-Fixture -Fault truncated -Target $first -ExpectedError "$first body is truncated." -ExpectedRequests 1
+Invoke-Fixture -Fault wrong_uri -Target $first -ExpectedError "$first requires HTTP 200 from its exact URL without redirects." -ExpectedRequests 1
+Invoke-Fixture -Fault collision -Target $first -ExpectedRequests 1
 Invoke-Fixture -Fault larger -Target $first -ExpectedError "$first body is larger than expected." -ExpectedRequests 1
 $last = 'windows_aarch64.console'
 Invoke-Fixture -Fault signer -Target $last -ExpectedError "$last requires a valid, timestamped signature from the expected signer."

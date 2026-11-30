@@ -1,168 +1,14 @@
 #Requires -Version 7.2
 param(
     [ValidateSet('dev-1782', 'dev-1779')][string]$Candidate = 'dev-1782',
-    [string]$ManifestPath
+    [string]$ManifestPath,
+    [string]$StageRoot = $env:RUNNER_TEMP
 )
 
-function Get-HexCandidate([string]$Version) {
-    # Release publish logs: 46347918963/141631650450 and 46340478673/141599346251.
-    # Each row is a frozen Windows release artifact, in installer/exe/console order.
-    switch -CaseSensitive ($Version) {
-        'dev-1782' {
-            $source = '0f5b97329592a8adcf970ae94d4b5f56ca3cf4ac'
-            $run = 46347918963
-            $rows = @(
-                @(26710088, '3188084d83b556b9374f318b9a4156d7870141762e6fe6ae04414d67fbb3245e'),
-                @(103257528, 'e33de704f098a655c8e2e76060cabff1e5fb33a178ceef89e66522f19b3ce267'),
-                @(358328, '7275e3db34320bd24dcde90466215adcac7348f4d31974584d55a9e9614e6573'),
-                @(23644760, 'dd56e96356dd545a5f903c1548470e5f3ed6aa5fc4a8e4af56e6290bcf3a3cbf'),
-                @(80714680, '01b9090ca582d9922632b923eb1d5021569a36d097dea5c077d404e970c7820d'),
-                @(343992, 'daa41fecee047ded9fcef9f0ae0f57e993dff5fac9646d590c291f3921b061d1')
-            )
-        }
-        'dev-1779' {
-            $source = 'e99f0046cae7a9bd46178426eafbca25fc0a3fbc'
-            $run = 46340478673
-            $rows = @(
-                @(26742640, 'adc62a4386094a2bdb05469ad31a3bdfd151e00d01441354b10a008b42b33aab'),
-                @(103287736, '67a1bcc552cce35b7aa566b3ecac0df4b883e71e25018d4fe8034630a88448ca'),
-                @(358328, '28ec7eab1e2256035c76becad3027a0b77ffc6c33b83e14163efd48f9f226ca1'),
-                @(23615352, '10d64b51262b88b148b48b8df74b8531ae3839ee4f6895f78db754e1edd08b1f'),
-                @(80708536, '827b577ac33dab089b45cd50e665b383cf2186848d43d561ca7869ecf564d3d4'),
-                @(343992, 'ce9339f4374b219464a9a55f68668933e53494b1ba4706ecee4a766de5af0dae')
-            )
-        }
-        default { throw 'Unapproved Hex candidate.' }
-    }
-    $manifest = [ordered]@{
-        version = "0.0.0-$Version"; source_commit = $source; protocol = 6
-        signer = 'Anomaly Innovations, Inc https://anoma.ly/'
-    }
-    $index = 0
-    foreach ($arch in 'windows_x86_64', 'windows_aarch64') {
-        $target = [ordered]@{}
-        foreach ($kind in 'installer', 'exe', 'console') {
-            $bytes, $sha = $rows[$index++]
-            $target[$kind] = [ordered]@{ bytes = $bytes; sha256 = $sha }
-        }
-        $target.installer_url = "https://anoma.ly/release/hex/files/$($target.installer.sha256)/HexSetup.exe"
-        $manifest[$arch] = $target
-    }
-    @{ manifest = $manifest; publish_run = $run }
-}
-
-function Assert-HexManifest([System.Text.Json.JsonElement]$Actual, $Expected, [string]$Field) {
-    if ($Expected -is [System.Collections.IDictionary]) {
-        if ($Actual.ValueKind -ne 'Object') { throw "Invalid manifest object: $Field" }
-        $keys = [Collections.Generic.HashSet[string]]::new([string[]]@($Expected.Keys), [StringComparer]::Ordinal)
-        foreach ($property in $Actual.EnumerateObject()) {
-            if (!$keys.Remove($property.Name)) {
-                throw "Unexpected or duplicate property in manifest: $Field"
-            }
-            Assert-HexManifest $property.Value $Expected[$property.Name] "$Field.$($property.Name)"
-        }
-        if ($keys.Count -ne 0) { throw "Missing manifest property: $Field" }
-    } elseif ($Expected -is [string]) {
-        if ($Actual.ValueKind -ne 'String' -or ![string]::Equals($Actual.GetString(), $Expected)) {
-            throw "Candidate manifest mismatch: $Field"
-        }
-    } else {
-        [long]$number = 0
-        if ($Actual.ValueKind -ne 'Number' -or !$Actual.TryGetInt64([ref]$number) -or $number -ne $Expected) {
-            throw "Candidate manifest mismatch: $Field"
-        }
-    }
-}
-
-function Get-HexArtifacts($Manifest) {
-    $names = [ordered]@{ installer = 'HexSetup.exe'; exe = 'hex.exe'; console = 'hex.com' }
-    foreach ($arch in 'windows_x86_64', 'windows_aarch64') {
-        foreach ($kind in $names.Keys) {
-            $ref = $Manifest[$arch][$kind]
-            [pscustomobject]@{
-                target = $arch; kind = $kind; filename = $names[$kind]
-                bytes = $ref.bytes; sha256 = $ref.sha256
-                url = "https://anoma.ly/release/hex/files/$($ref.sha256)/$($names[$kind])"
-            }
-        }
-    }
-}
-
-function Read-HexArtifact($Artifact, [string]$Signer, [string]$Folder, [scriptblock]$Send, [scriptblock]$ReadSignature) {
-    $id = "$($Artifact.target).$($Artifact.kind)"
-    $path = Join-Path $Folder "$id.$($Artifact.filename)"
-    $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $Artifact.url)
-    $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(2))
-    try {
-        $reply = & $Send $request $timeout.Token
-        try {
-            if ([int]$reply.StatusCode -ne 200 -or $reply.RequestMessage.RequestUri.AbsoluteUri -cne $Artifact.url) {
-                throw "$id requires HTTP 200 from its exact URL without redirects."
-            }
-            $length = $reply.Content.Headers.ContentLength
-            if ($null -ne $length -and $length -ne $Artifact.bytes) { throw "$id Content-Length mismatch." }
-            $body = $reply.Content.ReadAsStreamAsync($timeout.Token).GetAwaiter().GetResult()
-            $file = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
-            try {
-                $buffer = [byte[]]::new(65536)
-                while ($true) {
-                    $limit = [int][Math]::Min($buffer.Length, $Artifact.bytes - $file.Length + 1)
-                    $read = $body.ReadAsync($buffer, 0, $limit, $timeout.Token).GetAwaiter().GetResult()
-                    if ($read -eq 0) { break }
-                    if ($file.Length + $read -gt $Artifact.bytes) { throw "$id body is larger than expected." }
-                    $file.Write($buffer, 0, $read)
-                }
-                if ($file.Length -ne $Artifact.bytes) { throw "$id body is truncated." }
-            } finally { $file.Dispose() }
-            # Deny writes and deletion while Windows verifies the same bytes by path.
-            $file = [IO.File]::Open($path, 'Open', 'Read', 'Read')
-            try {
-                if ($file.Length -ne $Artifact.bytes) { throw "$id size changed before verification." }
-                $hasher = [Security.Cryptography.SHA256]::Create()
-                try { $digest = $hasher.ComputeHash($file) }
-                finally { $hasher.Dispose() }
-                $sha = [Convert]::ToHexString($digest).ToLowerInvariant()
-                if ($sha -cne $Artifact.sha256) { throw "$id SHA-256 mismatch." }
-                $signature = & $ReadSignature $path
-                if ($signature.status -cne 'Valid' -or ![string]::Equals($signature.signer, $Signer) -or $signature.timestamped -ne $true) {
-                    throw "$id requires a valid, timestamped signature from the expected signer."
-                }
-                [ordered]@{
-                    target = $Artifact.target; kind = $Artifact.kind; url = $Artifact.url
-                    bytes = $file.Length; sha256 = $sha; signature = $signature
-                }
-            } finally { $file.Dispose() }
-        } finally { $reply.Dispose() }
-    } finally {
-        $timeout.Dispose()
-        $request.Dispose()
-        [IO.File]::Delete($path)
-    }
-}
-
-function Invoke-HexArtifactQualification([string]$ManifestJson, $Candidate, [scriptblock]$Send, [scriptblock]$ReadSignature) {
-    $expected = $Candidate.manifest
-    $json = [System.Text.Json.JsonDocument]::Parse($ManifestJson)
-    try { Assert-HexManifest $json.RootElement $expected 'manifest' }
-    finally { $json.Dispose() }
-
-    $folder = Join-Path ([IO.Path]::GetTempPath()) ("hex-qualification-" + [guid]::NewGuid().ToString('N'))
-    $null = [IO.Directory]::CreateDirectory($folder)
-    try {
-        $artifacts = @(foreach ($artifact in Get-HexArtifacts $expected) {
-            Read-HexArtifact $artifact $expected.signer $folder $Send $ReadSignature
-        })
-        [ordered]@{
-            version = $expected.version; source_commit = $expected.source_commit
-            publish_run = $Candidate.publish_run; protocol = $expected.protocol
-            artifacts = $artifacts
-        }
-    } finally { [IO.Directory]::Delete($folder) }
-}
-
-if ($MyInvocation.InvocationName -eq '.') { return }
+if ($MyInvocation.InvocationName -eq '.') { throw 'Run the qualification tool with -File.' }
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Live Hex signature verification requires hosted Windows.' }
+. (Join-Path $PSScriptRoot 'qualify_hex_artifacts_internal.ps1')
 $approved = Get-HexCandidate $Candidate
 $manifestJson = if ($ManifestPath) { Get-Content -Raw -LiteralPath $ManifestPath }
 else { $approved.manifest | ConvertTo-Json -Depth 8 }
@@ -175,7 +21,7 @@ try {
         $client.SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $token).GetAwaiter().GetResult()
     } {
         param($path)
-        $signature = Get-AuthenticodeSignature -LiteralPath $path
+        $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $path
         @{
             status = [string]$signature.Status
             signer = if ($signature.SignerCertificate) {
@@ -183,5 +29,5 @@ try {
             }
             timestamped = $null -ne $signature.TimeStamperCertificate
         }
-    } | ConvertTo-Json -Depth 8
+    } $StageRoot | ConvertTo-Json -Depth 8
 } finally { $client.Dispose() }
