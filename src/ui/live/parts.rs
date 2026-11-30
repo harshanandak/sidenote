@@ -413,7 +413,8 @@ impl State {
             return false;
         }
         if saved.notes == NotesIntent::Generate {
-            return self.generate_meeting_notes(meeting, false);
+            return !self.pending_notes_submissions.contains_key(id)
+                && self.generate_meeting_notes(meeting, false);
         }
         if meeting
             .refresh(&hex)
@@ -566,7 +567,7 @@ impl State {
     }
 
     fn generate_meeting_notes(&mut self, mut prepared: Meeting, retry: bool) -> bool {
-        if self.updates.applying || self.pending_notes_submissions.contains_key(&prepared.id) {
+        if self.updates.applying {
             return false;
         }
         let root = core::state_dir();

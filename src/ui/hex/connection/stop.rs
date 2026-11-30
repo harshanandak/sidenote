@@ -404,10 +404,8 @@ impl State {
 }
 
 fn sync_finishing(finishing: &mut [ReceiptWrite], write: &ReceiptWrite) {
-    if let Some(current) = finishing
-        .iter_mut()
-        .find(|current| current.started == write.started)
-    {
+    let started = write.started;
+    if let Some(current) = finishing.iter_mut().find(|item| item.started == started) {
         *current = write.clone();
     }
 }
