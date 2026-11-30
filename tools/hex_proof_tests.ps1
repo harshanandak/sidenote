@@ -66,12 +66,12 @@ throw ('Proof driver fixture message ' + '591.')
 }
 
 'hex_proof_runner_self_test.ps1', 'hex_proof_capture_self_test.ps1', 'hex_proof_workspace_self_test.ps1',
-'hex_proof_json_self_test.ps1', 'qualify_hex_pair_self_test.ps1' | ForEach-Object {
+'hex_proof_json_self_test.ps1', 'qualify_hex_pair_self_test.ps1', 'hex_qualification_contract_self_test.ps1' | ForEach-Object {
     Invoke-ProofSelfTest (Join-Path $PSScriptRoot $_)
 } | Tee-Object -Variable results
 if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains 'ok runner.fixed_step_messages' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
-    $results -cnotcontains 'ok pair.fixed_messages') {
+    $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract') {
     throw 'FAIL runner.test_registration (expected fixture reports were absent)'
 }
 'ok runner.test_registration'
