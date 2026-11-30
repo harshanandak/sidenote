@@ -1,5 +1,10 @@
 #Requires -Version 7.2
 $ErrorActionPreference = 'Stop'
+if (!$env:pythonLocation -or ![IO.Path]::IsPathFullyQualified($env:pythonLocation)) {
+    throw 'FAIL prepare.entry.fixture_python_location'
+}
+$realPython = Join-Path $env:pythonLocation 'python.exe'
+if (![IO.File]::Exists($realPython)) { throw 'FAIL prepare.entry.fixture_python_missing' }
 $suite = [IO.Directory]::CreateDirectory((Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))).FullName
 $checkout = Join-Path $suite 'checkout'
 $root = Join-Path $suite 'runner'
@@ -7,7 +12,6 @@ $tools = Join-Path $checkout 'tools'
 $traceFile = Join-Path $suite 'calls.txt'
 $pidFile = Join-Path $suite 'speech-pid.txt'
 $python = Join-Path $suite 'python.exe'
-$realPython = (Get-Command python -CommandType Application).Source
 $entry = Join-Path $tools 'qualify_hex_prepare.ps1'
 try {
     $null = [IO.Directory]::CreateDirectory($tools)
