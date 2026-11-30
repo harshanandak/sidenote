@@ -49,7 +49,7 @@ function Save-HexQualificationDownload([string]$StageRoot, $Artifact, [scriptblo
     if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted') {
         throw 'Qualification acquisition requires hosted Windows preparation.'
     }
-    if ($Artifact.filename -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9.-]*\z') { throw 'Invalid download filename.' }
+    if ($Artifact.filename -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9._-]*\z') { throw 'Invalid download filename.' }
     $runnerTemp = Get-HexStageRoot $env:RUNNER_TEMP
     $folder = Get-HexStageRoot $StageRoot
     $relative = [IO.Path]::GetRelativePath($runnerTemp, $folder)

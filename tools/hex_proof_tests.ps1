@@ -4,6 +4,21 @@ if ($workflow -notmatch '(?ms)^  gate:.*?^    needs: \[[^\n]*\btools-windows\b' 
     $workflow -notmatch 'TOOLS_WINDOWS: \$\{\{ needs\.tools-windows\.result \}\}/\$\{\{ needs\.changes\.outputs\.tools \}\}' -or
     $workflow -notmatch 'for job in [A-Z_ ]+\bTOOLS_WINDOWS\b.*; do') { throw 'FAIL runner.ci_gate' }
 'ok runner.ci_gate'
+$filesWitnesses = @(
+    'missing_file', 'download_(?:redirect|wrong_url|size|hash|timeout)', 'file_(?:size|hash)',
+    'adapter_(?:installer_retained|archive_retained|archive_wrong_body|signer_refusal)',
+    'archive_(?:single_positional_override|positional_override|named_override_(?:Bytes|Sha256)|replacement_pin|redirects)',
+    'archive_diagnostic_(?:pin_or_staging|url|transport|http_status|http_unknown|redirect_refused|size|digest|retention)',
+    '(?:archive|model)_redirect_(?:one_hop_(?:301|302|307|308)|second_redirect|http|suffix_attack|prefix_attack|userinfo|empty_userinfo)',
+    '(?:archive|model)_redirect_(?:missing_location|relative|port|fragment|wrong_source|wrong_final|final_status|final_size|final_digest)',
+    'installer_redirect_(?:refused|opt_in_refused)', 'model_redirect_(?:admission|final_partial)',
+    'model_(?:filename_guard|hosted_only|requires_owned_stage|transport_canaries|retention_(?:reread|dispose)|stage_collision)',
+    'inputs_(?:prepare_pass|full_pass)', 'short_public_audio', 'linked_audio_leaf', 'installed_images_(?:pass|swapped)',
+    '(?:inputs|images)_(?:relative|empty)_directory', 'junction_in_image_ancestors', 'installed_console_(?:digest|missing)',
+    'producer_(?:file_missing|file_mismatch|replacement_with_matching_file)'
+) -join '|'
+$modelWitnesses = 'one_hop|redirect_hosts_refused|second_hop_refused|installer_redirect_still_refused|failed_retention_deleted|public_error_canaries'
+$filesOutput = "\A(?:ok (?:qualification\.files(?:\.(?:$filesWitnesses))?|model\.(?:$modelWitnesses))\r?\n)+\z"
 function Invoke-ProofSelfTest([string]$path) {
     if (![IO.File]::Exists($path)) { throw 'Missing Hex proof self-test.' }
     # Read text directly so a CLIXML marker on stderr cannot hide later diagnostics.
@@ -20,6 +35,10 @@ function Invoke-ProofSelfTest([string]$path) {
         $stdout = $child.StandardOutput.ReadToEndAsync()
         $stderr = $child.StandardError.ReadToEndAsync()
         $child.WaitForExit()
+        if ([IO.Path]::GetFileName($path) -ceq 'hex_qualification_files_self_test.ps1' -and $child.ExitCode -eq 0 -and
+            ($stderr.GetAwaiter().GetResult().Length -ne 0 -or $stdout.GetAwaiter().GetResult() -cnotmatch $filesOutput)) {
+            throw 'FAIL qualification.files.fixed_output'
+        }
         foreach ($stream in $stdout, $stderr) {
             foreach ($line in $stream.GetAwaiter().GetResult() -split '\r?\n') {
                 if ($line -cmatch 'hex-proof-(output|path)-canary') { throw 'FAIL runner.fixed_step_messages (a canary escaped)' }
@@ -83,6 +102,8 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok model.one_hop' -or $results -cnotcontains 'ok model.redirect_hosts_refused' -or
     $results -cnotcontains 'ok model.second_hop_refused' -or $results -cnotcontains 'ok model.installer_redirect_still_refused' -or
     $results -cnotcontains 'ok model.failed_retention_deleted' -or $results -cnotcontains 'ok model.public_error_canaries' -or
+    $results -cnotcontains 'ok qualification.files.model_filename_guard' -or
+    $results -cnotcontains 'ok qualification.files.installer_redirect_opt_in_refused' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
     $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare' -or

@@ -125,11 +125,15 @@ function Test-HexQualificationModelPin($Artifact) {
     $true
 }
 
-function New-HexDownloadClient([switch]$DisableCookies) {
+function New-HexDownloadHandler([switch]$DisableCookies) {
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     if ($DisableCookies) { $handler.UseCookies = $false }
-    [Net.Http.HttpClient]::new($handler)
+    $handler
+}
+
+function New-HexDownloadClient([switch]$DisableCookies) {
+    [Net.Http.HttpClient]::new((New-HexDownloadHandler -DisableCookies:$DisableCookies))
 }
 
 function Assert-HexCdnRedirectLocation([uri]$Location) {

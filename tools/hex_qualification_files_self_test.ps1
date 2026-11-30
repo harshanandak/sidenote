@@ -92,6 +92,7 @@ try {
     $archivePath = Join-Path $fixtureStage $archiveName
     $speechUrl = $pins.public_speech.archive_url
     $fixtureModel = Get-HexQualificationModelPin
+    if ($fixtureModel.filename -cne 'parakeet-unified-en-0.6b-Q8_0.gguf') { throw 'Unexpected model filename for the adapter fixture.' }
     $fixtureModel.bytes = $fixtureArtifact.bytes
     $fixtureModel.sha256 = $fixtureArtifact.sha256
     $modelPath = Join-Path $fixtureStage $fixtureModel.filename
@@ -172,6 +173,10 @@ try {
         }
     }
     $originalFunctions = @{}
+    $handler = New-HexDownloadHandler -DisableCookies
+    try {
+        if ($handler.AllowAutoRedirect -or $handler.UseCookies) { throw 'CDN handler must disable automatic redirects and cookies.' }
+    } finally { $handler.Dispose() }
     try {
         foreach ($functionName in $overrides.Keys) {
             $functionPath = "Function:$functionName"
@@ -321,6 +326,7 @@ try {
             @{ Label = 'model'; Source = $fixtureModel.url; Path = $modelPath; Name = $fixtureModel.filename
                 Save = { Save-HexQualificationModel $fixtureStage } }
         )
+        $completedModelRedirects = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($family in $redirectFamilies) {
             $familyCases = $redirectCases
             if ($family.Label -ceq 'model') {
@@ -338,9 +344,12 @@ try {
                     $message = '\A' + [regex]::Escape("Hex $($family.Label) acquisition failed: $reason.") + '\z'
                     Assert-QualificationFilesRefused $fixtureName $message $family.Save
                 } else {
-                    $saved = & $family.Save
-                    $expectedOutput = if ($family.Label -ceq 'archive') { $family.Path }
-                    if ($saved -cne $expectedOutput) { throw 'Unexpected redirect adapter output.' }
+                    if ($family.Label -ceq 'model') {
+                        if (@(& $family.Save *>&1).Count) { throw 'Model acquisition emitted output on success.' }
+                    } else {
+                        $saved = & $family.Save
+                        if ($saved -cne $family.Path) { throw 'Unexpected redirect adapter output.' }
+                    }
                     Assert-HexQualificationFile $fixtureStage $family.Name $fixtureArtifact
                     [IO.File]::Delete($family.Path)
                     "ok qualification.files.$fixtureName"
@@ -348,7 +357,13 @@ try {
                 if ($redirectTrace.Sent.Count -ne $requests -or !$adapterTrace.CookiesDisabled -or [IO.File]::Exists($family.Path)) {
                     throw "Redirect fixture $fixtureName did not preserve its request or retention boundary."
                 }
+                if ($family.Label -ceq 'model') { $null = $completedModelRedirects.Add($name) }
             }
+        }
+        $requiredModelRedirects = 'one_hop_301', 'one_hop_302', 'one_hop_307', 'one_hop_308', 'second_redirect',
+            'http', 'suffix_attack', 'prefix_attack', 'userinfo', 'empty_userinfo', 'missing_location', 'relative', 'port', 'fragment'
+        foreach ($requiredCase in $requiredModelRedirects) {
+            if (!$completedModelRedirects.Contains($requiredCase)) { throw "Model redirect fixture did not complete $requiredCase." }
         }
         'ok model.one_hop'
         'ok model.redirect_hosts_refused'
@@ -358,15 +373,38 @@ try {
         $redirectTrace.Location = $cdn
         $redirectTrace.Source = $installerUrl
         $redirectTrace.Sent.Clear()
-        Assert-QualificationFilesRefused installer_redirect_refused '\Awindows_x86_64\.installer requires HTTP 200 from its exact URL without redirects\.\z' {
+        $installerRefusal = '\Awindows_x86_64\.installer requires HTTP 200 from its exact URL without redirects\.\z'
+        Assert-QualificationFilesRefused installer_redirect_refused $installerRefusal {
             Save-HexQualificationInstaller $fixtureStage
         }
         if ($redirectTrace.Sent.Count -ne 1 -or $adapterTrace.CookiesDisabled -or [IO.File]::Exists($installerPath) -or
             $adapterTrace.Signatures -ne 2) { throw 'Installer redirect changed its original acquisition boundary.' }
         'ok qualification.files.archive_redirects'
+        $optedInstaller = Get-HexArtifacts $fixtureCandidate.manifest | Where-Object {
+            $_.target -ceq 'windows_x86_64' -and $_.kind -ceq 'installer'
+        }
+        $redirectTrace.Sent.Clear()
+        Assert-QualificationFilesRefused installer_redirect_opt_in_refused $installerRefusal {
+            Save-HexQualificationDownload $fixtureStage $optedInstaller -AllowPinnedCdnRedirect -Verify { $adapterTrace.Signatures++ }
+        }
+        if ($redirectTrace.Sent.Count -ne 1 -or [IO.File]::Exists($installerPath) -or $adapterTrace.Signatures -ne 2) {
+            throw 'Redirect opt-in changed the installer refusal.'
+        }
         'ok model.installer_redirect_still_refused'
 
         $redirectTrace.Source = $fixtureModel.url
+        $modelFilename = $fixtureModel.filename
+        try {
+            foreach ($invalidName in '_leading.gguf', '.leading.gguf', 'nested/model.gguf', 'nested\model.gguf') {
+                $fixtureModel.filename = $invalidName
+                $redirectTrace.Sent.Clear()
+                $null = Assert-QualificationFilesRefused model_invalid_filename '\AHex model acquisition failed: pin_or_staging\.\z' {
+                    Save-HexQualificationModel $fixtureStage
+                }
+                if ($redirectTrace.Sent.Count) { throw 'Invalid model filename reached the transport.' }
+            }
+        } finally { $fixtureModel.filename = $modelFilename }
+        'ok qualification.files.model_filename_guard'
         $nearModel = $fixtureModel | ConvertTo-Json -Depth 4 | ConvertFrom-Json -AsHashtable
         $nearModel.id = $fixtureModel.id.ToUpperInvariant()
         foreach ($variant in @(
