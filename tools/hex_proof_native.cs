@@ -4,11 +4,13 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 public sealed class HexProofRunner : IDisposable
@@ -111,8 +113,12 @@ public sealed class HexProofRunner : IDisposable
         }
     }
 
-    public unsafe SafeFileHandle Start(string exe, string[] args, string dir, IDictionary environment,
-        long deadline, SafeFileHandle assignment) {
+    public SafeFileHandle Start(string exe, string[] args, string dir, IDictionary environment,
+        long deadline, SafeFileHandle assignment) =>
+        Start(exe, args, dir, environment, deadline, assignment, null, null);
+
+    unsafe SafeFileHandle Start(string exe, string[] args, string dir, IDictionary environment, long deadline,
+        SafeFileHandle assignment, AnonymousPipeServerStream stdout, AnonymousPipeServerStream stderr) {
         if (!Path.IsPathFullyQualified(exe) || !Path.IsPathFullyQualified(dir)) throw new ArgumentException("Absolute paths required.");
         var command = new StringBuilder(string.Join(" ", new[] { exe }.Concat(args).Select(Quote)));
         var entries = environment.Keys.Cast<string>().OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
@@ -122,6 +128,8 @@ public sealed class HexProofRunner : IDisposable
         var security = new Security { Size = Marshal.SizeOf<Security>(), Inherit = 1 };
         using var nul = Open(CreateFileW("NUL", 0xc0000000, 3, ref security, 3, 0, IntPtr.Zero));
         var sink = nul.DangerousGetHandle();
+        var handles = stackalloc IntPtr[3] { sink, stdout?.ClientSafePipeHandle.DangerousGetHandle() ?? sink,
+            stderr?.ClientSafePipeHandle.DangerousGetHandle() ?? sink };
         var assigned = assignment.DangerousGetHandle();
         UIntPtr size = UIntPtr.Zero;
         InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref size);
@@ -129,11 +137,10 @@ public sealed class HexProofRunner : IDisposable
         try {
             Check(InitializeProcThreadAttributeList(list, 2, 0, ref size));
             try {
-                // All three standard handles refer to the same NUL handle.
-                AddAttribute(list, 0x20002, (IntPtr)(&sink), 1);
+                AddAttribute(list, 0x20002, (IntPtr)handles, stdout == null ? 1u : 3u);
                 AddAttribute(list, 0x2000D, (IntPtr)(&assigned), 1);
                 var startup = new Startup { Size = Marshal.SizeOf<Startup>(), Flags = 0x100,
-                    Input = sink, Output = sink, Error = sink, Attributes = list };
+                    Input = handles[0], Output = handles[1], Error = handles[2], Attributes = list };
                 if (Remaining(deadline) == 0) throw new TimeoutException("Proof deadline elapsed.");
                 fixed (char* env = block) {
                     Check(CreateProcessW(exe, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080404,
@@ -142,6 +149,8 @@ public sealed class HexProofRunner : IDisposable
                     var process = new SafeFileHandle(info.Process, true);
                     processes.Add(process);
                     try {
+                        stdout?.DisposeLocalCopyOfClientHandle();
+                        stderr?.DisposeLocalCopyOfClientHandle();
                         Check(IsProcessInJob(process, Job, out bool member));
                         if (!member) throw new InvalidOperationException("Child is outside the proof job.");
                         if (Remaining(deadline) == 0) throw new TimeoutException("Proof deadline elapsed.");
@@ -166,5 +175,59 @@ public sealed class HexProofRunner : IDisposable
     public static uint ExitCode(SafeFileHandle process) {
         Check(GetExitCodeProcess(process, out uint code));
         return code;
+    }
+
+    public sealed record Reply(uint Exit, string Output);
+
+    public Reply Capture(string exe, string[] args, string dir, IDictionary environment, long deadline) {
+        AnonymousPipeServerStream stdout = null, stderr = null;
+        using var pending = new CancellationTokenSource();
+        try {
+            stdout = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+            stderr = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable);
+            var process = Start(exe, args, dir, environment, deadline, Job, stdout, stderr);
+            var output = Drain(stdout, 1 << 20, true, pending.Token);
+            var errors = Drain(stderr, 64 << 10, false, pending.Token);
+            while (true) {
+                if (output.IsFaulted) output.GetAwaiter().GetResult();
+                if (errors.IsFaulted) errors.GetAwaiter().GetResult();
+                int remaining = Remaining(deadline);
+                if (remaining == 0) throw new TimeoutException("Proof command timed out.");
+                int slice = Math.Min(20, remaining);
+                if (Wait(process, slice)) {
+                    if (output.IsCompleted && errors.IsCompleted) break;
+                    Thread.Sleep(slice);
+                }
+            }
+            errors.GetAwaiter().GetResult();
+            var text = output.GetAwaiter().GetResult();
+            if (Remaining(deadline) == 0) throw new TimeoutException("Proof command timed out.");
+            return new Reply(ExitCode(process), text);
+        } catch {
+            try { Stop(); } catch { /* Keep the original step failure. */ }
+            throw;
+        } finally {
+            pending.Cancel();
+            ClosePipe(stderr);
+            ClosePipe(stdout);
+        }
+    }
+
+    static void ClosePipe(AnonymousPipeServerStream pipe) {
+        pipe?.DisposeLocalCopyOfClientHandle();
+        pipe?.Dispose();
+    }
+
+    static async Task<string> Drain(Stream pipe, int cap, bool keep, CancellationToken token) {
+        var buffer = new byte[keep ? cap + 1 : 4096];
+        int total = 0, count;
+        while ((count = await pipe.ReadAsync(buffer, keep ? total : 0,
+            Math.Min(buffer.Length, cap + 1 - total), token).ConfigureAwait(false)) != 0) {
+            total += count;
+            if (total > cap) throw new IOException("Proof stream limit exceeded.");
+        }
+        var text = keep ? new UTF8Encoding(false, true).GetString(buffer, 0, total) : "";
+        if (text.StartsWith("\ufeff", StringComparison.Ordinal)) throw new IOException("Unexpected UTF-8 BOM.");
+        return text;
     }
 }
