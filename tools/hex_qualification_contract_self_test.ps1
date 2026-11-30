@@ -17,6 +17,7 @@ $pins.mode = 'prepare'
 $pins.sidenote = @{ source_commit = $source }
 $prepare = $pins | ConvertTo-Json -Depth 8
 $pins.mode = 'full'
+$null = $pins.Remove('hex_model')
 $pins.sidenote += @{ toolchain = '1.95.0-x86_64-pc-windows-gnu'; features = @('dev', 'asr-runtime')
     artifact_id = 1; bytes = 5; sha256 = 'b' * 64 }
 $pins.probe = @{ source_commit = 'c' * 40; toolchain = '10.0.100'; features = @()
@@ -39,8 +40,13 @@ $expectedModel = [ordered]@{
     url = 'https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/' +
         '7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf'
 }
-foreach ($record in $ready, $pair) {
-    Assert-HexManifest (Read-ProofJson (ConvertTo-Json -InputObject $record.hex_model -Depth 4)) $expectedModel 'hex_model'
+Assert-HexManifest (Read-ProofJson (ConvertTo-Json -InputObject $ready.hex_model -Depth 4)) $expectedModel 'hex_model'
+$fullKeys = 'candidate,target,installer_url,hex_files,public_speech,mode,sidenote,probe,required_capabilities'
+if (($pair.Keys -join ',') -cne $fullKeys) { throw 'FAIL qualification.contract.full_model_less_shape' }
+$withModel = $full | ConvertFrom-Json -AsHashtable
+$withModel.hex_model = $expectedModel
+Assert-ContractRefused full_unexpected_model '\AUnexpected or duplicate property in manifest: qualification\z' {
+    Read-HexQualificationContract ($withModel | ConvertTo-Json -Depth 8) 'full' $source $expectedProducers
 }
 foreach ($key in $expectedModel.Keys) {
     $edited = $prepare | ConvertFrom-Json -AsHashtable

@@ -112,14 +112,15 @@ function Get-HexQualificationModelPin {
 }
 
 function Test-HexQualificationModelPin($Artifact) {
-    if ($Artifact.target -cne 'hex_model' -or $Artifact.kind -cne 'gguf') { return $false }
+    if (![string]::Equals($Artifact.target, 'hex_model', [StringComparison]::Ordinal) -or
+        ![string]::Equals($Artifact.kind, 'gguf', [StringComparison]::Ordinal)) { return $false }
     $pin = Get-HexQualificationModelPin
     $size = $Artifact.bytes
     if (($size -isnot [int] -and $size -isnot [long]) -or $size -ne $pin.bytes) { return $false }
     foreach ($key in $pin.Keys) {
         if ($key -ceq 'bytes') { continue }
         $value = $Artifact.$key
-        if ($value -isnot [string] -or $value -cne $pin[$key]) { return $false }
+        if ($value -isnot [string] -or ![string]::Equals($value, $pin[$key], [StringComparison]::Ordinal)) { return $false }
     }
     $true
 }

@@ -255,6 +255,7 @@ public sealed class HexModelBodyFixture : MemoryStream
 
 $folder = [IO.Directory]::CreateDirectory((Join-Path (Get-HexStageRoot $stage) ([guid]::NewGuid()))).FullName
 $path = Join-Path $folder 'pinned.bin'
+$modelPath = Join-Path $folder 'model-fixture.gguf'
 $readyPath = Join-Path $folder 'worker.ready'
 $cancel = [Threading.CancellationTokenSource]::new()
 $workerCancel = [Threading.CancellationTokenSource]::new()
@@ -270,7 +271,6 @@ try {
         $publishedModel = @{}
         $publishedRecord = Get-HexQualificationModelPin
         foreach ($key in $publishedRecord.Keys) { $publishedModel[$key] = $publishedRecord[$key] }
-        $modelPath = Join-Path $folder $publishedModel.filename
         $sizeFailure = '\ARequire an integer download size from 1 byte through 512 MiB\.\z'
         $budgetFailure = '\AExtended download deadline requires the exact frozen Hex model pin\.\z'
         $sent = '\ASynthetic policy request was admitted\.\z'
@@ -297,6 +297,14 @@ try {
             }
             $changed
         }
+        function Assert-ModelLookalikes($Model, [int]$Budget, [string]$Reason) {
+            $nulTarget = $Model.Clone()
+            $nulTarget.target = "hex_$([char]0)model"
+            Assert-ModelPolicy $nulTarget $Budget $Reason
+            $caseId = $Model.Clone()
+            $caseId.id = $Model.id.ToUpperInvariant()
+            Assert-ModelPolicy $caseId $Budget $Reason
+        }
         $ordinary = @($artifacts) + [pscustomobject]@{ target = 'public_speech'; kind = 'archive' }
         foreach ($item in $ordinary) {
             $other = $publishedModel.Clone()
@@ -311,6 +319,7 @@ try {
         foreach ($key in $publishedModel.Keys) {
             Assert-ModelPolicy (Get-ModelNearMiss $publishedModel $key) 120000 $sizeFailure
         }
+        Assert-ModelLookalikes $publishedModel 120000 $sizeFailure
         $stringSize = $publishedModel.Clone()
         $stringSize.bytes = [string]$stringSize.bytes
         Assert-ModelPolicy $stringSize 120000 $sizeFailure
@@ -327,6 +336,7 @@ try {
         foreach ($key in $fixtureModelPin.Keys) {
             Assert-ModelPolicy (Get-ModelNearMiss $fixtureModelPin $key) 120001 $budgetFailure
         }
+        Assert-ModelLookalikes $fixtureModelPin 120001 $budgetFailure
         'ok model.extended_timeout_scoped'
 
         $modelTrace = @{ body = $null; reread = $null; verified = $false; token = $null }
@@ -352,8 +362,9 @@ try {
         $modelFault = ''
         function Open-HexDownloadStage($Path, $Write, $Token) {
             if (!$Write) {
-                if ($modelFault -ceq 'reread_cancelled') {
-                    $modelTrace.reread = [HexStageFaultFixture]::new($Path, 'reread', $Token, $rereadCancel)
+                if ($modelFault -cin 'reread_timeout', 'reread_cancelled') {
+                    $cancelRead = if ($modelFault -ceq 'reread_cancelled') { $rereadCancel }
+                    $modelTrace.reread = [HexStageFaultFixture]::new($Path, 'reread', $Token, $cancelRead)
                     return $modelTrace.reread
                 }
                 if ($modelFault -ceq 'changed_stage') { [IO.File]::WriteAllBytes($Path, $wrongDigest) }
@@ -380,20 +391,25 @@ try {
                 }
             }
             'ok model.digest_refused'
-            $modelFault = 'reread_cancelled'
             $bodyBytes = $sample
-            $rereadLimits = @{ TimeoutMs = 600000; CancellationToken = $rereadCancel.Token }
-            $null = Assert-DownloadRefused model_reread_cancelled '\AModel reread cancellation observed\.\z' {
-                try { Read-HexPinnedDownload $fixtureModelPin $modelPath $sendModelBytes $verifyModelBytes -Keep @rereadLimits }
-                catch {
-                    $cause = $_.Exception.GetBaseException()
-                    if ($cause -isnot [OperationCanceledException] -or !$cause.CancellationToken.Equals($modelTrace.token)) { throw }
-                    throw 'Model reread cancellation observed.'
+            foreach ($modelFault in 'reread_timeout', 'reread_cancelled') {
+                $callerCancels = $modelFault -ceq 'reread_cancelled'
+                $rereadLimits = if ($callerCancels) { @{ TimeoutMs = 600000; CancellationToken = $rereadCancel.Token } }
+                    else { @{ TimeoutMs = 750 } }
+                $modelTrace.reread = $null
+                $null = Assert-DownloadRefused $modelFault '\AModel reread cancellation observed\.\z' {
+                    try { Read-HexPinnedDownload $fixtureModelPin $modelPath $sendModelBytes $verifyModelBytes -Keep @rereadLimits }
+                    catch {
+                        $cause = $_.Exception.GetBaseException()
+                        if ($cause -isnot [OperationCanceledException] -or !$cause.CancellationToken.Equals($modelTrace.token)) { throw }
+                        throw 'Model reread cancellation observed.'
+                    }
                 }
+                if (!$modelTrace.reread.Reached -or !$modelTrace.token.IsCancellationRequested -or
+                    $rereadCancel.IsCancellationRequested -ne $callerCancels -or
+                    [IO.File]::Exists($modelPath) -or $modelTrace.verified) { throw 'Canceled staged model reached acceptance.' }
+                "ok model.$modelFault"
             }
-            if (!$modelTrace.reread.Reached -or !$rereadCancel.IsCancellationRequested -or
-                [IO.File]::Exists($modelPath) -or $modelTrace.verified) { throw 'Canceled staged model reached acceptance.' }
-            'ok model.reread_cancelled'
 
             $modelFault = ''
             $result = Read-HexPinnedDownload $fixtureModelPin $modelPath $sendModelBytes $verifyModelBytes -Keep -TimeoutMs 600000
@@ -414,7 +430,6 @@ try {
             }
         } finally {
             $rereadCancel.Dispose()
-            [IO.File]::Delete($modelPath)
         }
     }
 
@@ -566,7 +581,7 @@ $ready = $env:HEX_SIGNATURE_FIXTURE_READY
     if ($signal) { $null = $signal.GetAwaiter().GetResult() }
     $workerCancel.Dispose()
     $cancel.Dispose()
-    foreach ($testFile in $path, $readyPath, "$readyPath.tmp") {
+    foreach ($testFile in $path, $modelPath, $readyPath, "$readyPath.tmp") {
         [IO.File]::Delete($testFile)
     }
     [IO.Directory]::Delete($folder)
