@@ -170,11 +170,19 @@ static class HexProofFake {
         }
     }
 
+    static bool IsReadGuarded(string path) {
+        try { using (File.Open(path, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) {} }
+        catch (IOException ex) { return (ex.HResult & 65535) == 32; }
+        return false;
+    }
+
     static int Pair(string image, string[] args, string root, string scenario) {
         var install = Environment.GetEnvironmentVariable("HEX_APPLICATION_SUPPORT_DIR");
         const string version = "0.0.0-dev-1782";
         var folder = Path.Combine(install, "versions", version);
         var pointer = Path.Combine(install, "current-version");
+        bool seeded = scenario.StartsWith("seed_", StringComparison.Ordinal);
+        var seedFile = Path.Combine(install, "models", "parakeet-unified-en-0.6b-Q8_0.gguf");
         bool console = Path.GetExtension(image) == ".com";
         if (console && args[0] == "status" && !File.Exists("stopped"))
             while (!File.Exists("resident")) Thread.Sleep(10);
@@ -183,7 +191,8 @@ static class HexProofFake {
             updates = Environment.GetEnvironmentVariable("HEX_DISABLE_UPDATES") });
         File.AppendAllText("calls.jsonl", call + "\n");
         if (console) {
-            using (var child = Process.Start(new ProcessStartInfo(Path.Combine(folder, "hex.exe"), string.Join(" ", args)) {
+            var forwarded = args[0] == "settings" ? Array.ConvertAll(args, arg => "\"" + arg + "\"") : args;
+            using (var child = Process.Start(new ProcessStartInfo(Path.Combine(folder, "hex.exe"), string.Join(" ", forwarded)) {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })) {
                 child.StandardOutput.BaseStream.CopyTo(Console.OpenStandardOutput());
                 child.WaitForExit();
@@ -198,6 +207,7 @@ static class HexProofFake {
                 bool swap = scenario == "binaries_swapped";
                 File.Copy(Path.Combine(root, swap ? "hex.com" : "hex.exe"), Path.Combine(folder, "hex.exe"));
                 File.Copy(Path.Combine(root, swap ? "hex.exe" : "hex.com"), Path.Combine(folder, "hex.com"));
+                if (scenario == "seed_bad_image") File.AppendAllText(Path.Combine(folder, "hex.exe"), "x");
                 if (scenario == "exe_tampered" || scenario == "console_tampered")
                     File.AppendAllText(Path.Combine(folder, scenario == "exe_tampered" ? "hex.exe" : "hex.com"), "x");
                 if (scenario == "exe_digest" || scenario == "console_digest") {
@@ -209,9 +219,26 @@ static class HexProofFake {
                 if (scenario != "pointer_missing") File.WriteAllText(pointer, scenario.StartsWith("pointer_") ?
                     (scenario == "pointer_crlf" ? version + "\r\n" : scenario == "pointer_no_lf" ? version : "other\n") : version + "\n");
                 if (scenario == "extra_file") File.WriteAllText(Path.Combine(folder, "extra.dll"), "");
+                if (scenario == "seed_collision") {
+                    Directory.CreateDirectory(Path.GetDirectoryName(seedFile));
+                    File.WriteAllText(seedFile, "existing model");
+                }
                 if (scenario == "install_stray") goto case "stray";
                 return 0;
+            case "settings":
+                if (!seeded || args.Length != 4 || args[1] != "apply" || args[3] != "--json" || File.Exists("resident")) return 96;
+                if (File.ReadAllText(args[2]) != "{\"transcription.model\":\"parakeet_unified_en\",\"transcription.language\":\"en\"}" ||
+                    !IsReadGuarded(args[2])) return 96;
+                File.WriteAllText("seed-selection", "");
+                var replyVersion = scenario == "seed_settings_bad" ? 7 : 6;
+                Console.WriteLine("{\"version\":" + replyVersion + ",\"status\":\"done\",\"message\":\"fixture\",\"changed\":true}");
+                return 0;
             case "app":
+                if (seeded) {
+                    if (!File.Exists("seed-selection") || File.ReadAllText(seedFile) != "pinned model" || !IsReadGuarded(seedFile)) return 96;
+                    if (File.Exists("first-pid")) File.WriteAllText("seed-relaunch", "");
+                    File.AppendAllText("seed-guards", ".");
+                }
                 int denied = 0;
                 foreach (var file in new[] { pointer, Path.Combine(folder, "hex.com"), Path.Combine(folder, "hex.exe") }) {
                     try { using (File.Open(file, FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) {} }
@@ -250,10 +277,20 @@ static class HexProofFake {
                 if (scenario == "status_oversize") { Console.Write(new string('x', (1 << 20) + 1)); Thread.Sleep(60000); }
                 string preparing = scenario == "ready_timeout" ? "\"parakeet_v2\"" : scenario == "malformed_preparing" ? "true" : "null";
                 string model = scenario == "composed_success" && File.Exists("composed-relaunch") ? "parakeet_v2" : "parakeet_v3";
+                string selection = "";
+                if (seeded) {
+                    bool wrong = scenario == "seed_wrong_model" || (scenario == "seed_wrong_relaunch" && File.Exists("seed-relaunch"));
+                    model = wrong ? "parakeet_v3" : "parakeet_unified_en";
+                    bool pending = scenario == "seed_bytes_preparing" || scenario == "seed_bytes_exact";
+                    if (pending) preparing = "\"parakeet_unified_en\"";
+                    var seedBytes = scenario == "seed_bytes_preparing" ? "18446744073709551615" :
+                        new FileInfo(seedFile).Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    selection = ",\"language\":\"en\",\"installed\":true,\"error\":null,\"downloaded_bytes\":" + seedBytes;
+                }
                 Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +
                     "\",\"pid\":" + (scenario == "status_pid" ? "-1" : File.ReadAllText("first-pid")) +
                     ",\"meeting\":{\"state\":\"idle\"},\"capture\":{\"state\":\"idle\"},\"listener\":{\"running\":true}," +
-                    "\"model\":{\"id\":\"" + model + "\",\"preparing\":" + preparing + "}}");
+                    "\"model\":{\"id\":\"" + model + "\",\"preparing\":" + preparing + selection + "}}");
                 return 0;
             default:
                 if (args.Length != 3 || !File.Exists(args[0]) || !File.Exists(args[1]) || !File.Exists(args[2])) return 94;

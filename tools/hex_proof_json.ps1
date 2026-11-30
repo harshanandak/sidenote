@@ -76,7 +76,7 @@ function Test-HexProofModelId([string]$Id) {
     [Array]::IndexOf($catalog, $Id) -ge 0 -or $Id -cmatch '\Acustom-[0-9a-f]{16}\z'
 }
 
-function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid) {
+function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid, [string]$SeedModelId) {
     if ($ExitCode -ne 0) { throw 'Hex status exited unsuccessfully.' }
     $root = Read-ProofJson $Text
     $manifest = $Candidate.manifest
@@ -96,13 +96,36 @@ function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$Re
         throw 'Invalid Hex model ID.'
     }
     $listener = Get-HexJsonValue $root 'listener' 'Object'
-    @{
+    $status = @{
         state = if ($preparing.ValueKind -eq 'Null') { 'ready' } else { 'preparing' }
         snapshot = [ordered]@{
             app_version = $manifest.version; protocol = $manifest.protocol; model_id = $modelId
             listener_running = (Get-HexJsonValue $listener 'running' ('True', 'False')).GetBoolean()
         }
     }
+    if ($SeedModelId) {
+        Assert-HexManifest (Get-HexJsonValue $model 'id' 'String') $SeedModelId 'model.id'
+        Assert-HexManifest (Get-HexJsonValue $model 'language' 'String') 'en' 'model.language'
+        if (!(Get-HexJsonValue $model 'installed' ('True', 'False')).GetBoolean()) {
+            throw 'Candidate manifest mismatch: model.installed'
+        }
+        $null = Get-HexJsonValue $model 'error' 'Null'
+        if ($preparing.ValueKind -eq 'String') { Assert-HexManifest $preparing $SeedModelId 'model.preparing' }
+        $byteField = [System.Text.Json.JsonElement]::new()
+        [uint64]$downloaded = 0
+        $status.downloaded_bytes = if ($model.TryGetProperty('downloaded_bytes', [ref]$byteField) -and
+            $byteField.ValueKind -eq 'Number' -and $byteField.TryGetUInt64([ref]$downloaded)) { $downloaded }
+    }
+    $status
+}
+
+function Read-HexSettingsApplyReply([string]$Text, [int]$ExitCode, [int]$Protocol) {
+    if ($ExitCode -ne 0) { throw 'Hex settings apply exited unsuccessfully.' }
+    $root = Read-ProofJson $Text
+    Assert-HexManifest (Get-HexJsonValue $root 'version' 'Number') $Protocol 'version'
+    Assert-HexManifest (Get-HexJsonValue $root 'status' 'String') 'done' 'status'
+    $null = Get-HexJsonValue $root 'message' 'String'
+    $null = Get-HexJsonValue $root 'changed' ('True', 'False')
 }
 
 function Read-HexNotRunningReply([string]$Text, [int]$ExitCode) {
