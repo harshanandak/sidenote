@@ -29,7 +29,11 @@ WINDOWS_SHARDS = {
     "admission-stress": ("routing", "stress_lib", "stress_bin", "no_asr"),
     "baseline-pipeline": ("boundary", "desktop"),
 }
-WINDOWS_ARTIFACT_PREFIX = "test-inventory-windows-shard-"
+SHARDS = {
+    "windows": WINDOWS_SHARDS,
+    "linux": {"stable-asr": ("stable",), "dev-asr": ("dev",),
+              "baseline": ("boundary", "boundary_asr", "desktop")},
+}
 # Windows argument vectors from the unsharded #585 artifact, run 46429579882.
 # SHA-256 of each ordered array as compact, ASCII-escaped JSON without a newline.
 WINDOWS_ARGUMENT_FINGERPRINTS = {
@@ -42,6 +46,15 @@ WINDOWS_ARGUMENT_FINGERPRINTS = {
     "stress_bin": "07986abd9e5c10900a5393294dba173399bcecbe944f36107e549223c40de8f2",
     "stress_lib": "0638851ef0dd507882ced30a06cc6e26a72617fdabd2e34c8773f4bdc01a1507",
 }
+# Linux argument vectors from the same run's unsharded Linux artifact.
+LINUX_ARGUMENT_FINGERPRINTS = {
+    "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
+    "boundary_asr": "dcf434bf00e58fadbd5ac8103595064422014b8790b90c6780c141f9c5968102",
+    "desktop": "14dc89cd147fed91f7afef8060f697b123339062cae1437c2e97aa127c8e8294",
+    "dev": "74307c5eb041190d368d0bbc9dc3afe9ed38dcfc2a4873e7d022078c838146ad",
+    "stable": "a06d7a076b1458570d3fa32bc5bf3973dd04ba47eb1175698971a102d5bb8a2e",
+}
+ARGUMENT_FINGERPRINTS = {"windows": WINDOWS_ARGUMENT_FINGERPRINTS, "linux": LINUX_ARGUMENT_FINGERPRINTS}
 DOCTESTS = {"stable": {"meetings_domain", "sidenote", "sidenote_sync"}, "dev": {"sidenote"}}
 SUMMARY = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
                      r"(\d+) ignored; (\d+) measured; (\d+) filtered out", re.M)
@@ -72,11 +85,11 @@ def outcomes(output, native_log=None):
             for line in native_log.splitlines()]
 
 
-def verify_windows_arguments(report):
+def verify_shard_arguments(report, job):
     command = report["command"]
     canonical = json.dumps(report["args"], ensure_ascii=True, separators=(",", ":")).encode("ascii")
-    require(sha256(canonical).hexdigest() == WINDOWS_ARGUMENT_FINGERPRINTS.get(command),
-            f"{command}: arguments differ from the original Windows command")
+    require(sha256(canonical).hexdigest() == ARGUMENT_FINGERPRINTS[job].get(command),
+            f"{command}: arguments differ from the original {job.title()} command")
 
 
 def verify(reports, commands):
@@ -104,12 +117,13 @@ def verify(reports, commands):
                     f"{context}: missing or inconsistent libtest summary")
 
 
-def verify_windows_shards(shards):
-    require(shards.keys() == WINDOWS_SHARDS.keys(), "missing or unexpected Windows shard artifact")
+def verify_shards(shards, job):
+    expected = SHARDS[job]
+    require(shards.keys() == expected.keys(), f"missing or unexpected {job.title()} shard artifact")
     for shard, reports in shards.items():
-        require(Counter(report["command"] for report in reports) == Counter(WINDOWS_SHARDS[shard]),
-                f"{shard}: missing, duplicate or misplaced Windows command")
-    verify([report for reports in shards.values() for report in reports], COMMANDS["windows"])
+        require(Counter(report["command"] for report in reports) == Counter(expected[shard]),
+                f"{shard}: missing, duplicate or misplaced {job.title()} command")
+    verify([report for reports in shards.values() for report in reports], COMMANDS[job])
 
 
 def capture(command, env):
@@ -246,12 +260,12 @@ def run(command, args, directory):
     return status
 
 
-def read_reports(directory, target, *, windows_shard=False):
+def read_reports(directory, target, *, shard_job=None):
     reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("*.json"))]
     require(all(report["target"] == target for report in reports), "wrong Cargo build target")
-    if windows_shard:
+    if shard_job is not None:
         for report in reports:
-            verify_windows_arguments(report)
+            verify_shard_arguments(report, shard_job)
     return reports
 
 
@@ -265,19 +279,21 @@ def main():
     if mode == "run":
         return run(args[0], args[1:], directory)
     target = os.environ["CARGO_BUILD_TARGET"]
-    if mode == "verify-windows":
-        artifacts = temp / "windows-inventories"
-        shards = {path.name.removeprefix(WINDOWS_ARTIFACT_PREFIX): read_reports(path, target, windows_shard=True)
-                  for path in artifacts.glob(f"{WINDOWS_ARTIFACT_PREFIX}*") if path.is_dir()}
-        verify_windows_shards(shards)
-        print(f"Verified all {len(shards)} Windows shard inventories")
+    if mode in {"verify-linux", "verify-windows"}:
+        job = mode.removeprefix("verify-")
+        artifacts = temp / f"{job}-inventories"
+        prefix = f"test-inventory-{job}-shard-"
+        shards = {path.name.removeprefix(prefix): read_reports(path, target, shard_job=job)
+                  for path in artifacts.glob(f"{prefix}*") if path.is_dir()}
+        verify_shards(shards, job)
+        print(f"Verified all {len(shards)} {job.title()} shard inventories")
         return 0
     require(mode == "verify", f"unknown inventory operation: {mode}")
     job = os.environ["GITHUB_JOB"]
     commands = COMMANDS[job]
-    if job == "windows":
-        commands = {name: commands[name] for name in WINDOWS_SHARDS[os.environ["CI_TEST_SHARD"]]}
-    reports = read_reports(directory, target, windows_shard=job == "windows")
+    if job in SHARDS:
+        commands = {name: commands[name] for name in SHARDS[job][os.environ["CI_TEST_SHARD"]]}
+    reports = read_reports(directory, target, shard_job=job if job in SHARDS else None)
     verify(reports, commands)
     print(f"Verified {len(reports)} Cargo test command reports")
     return 0

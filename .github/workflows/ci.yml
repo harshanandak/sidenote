@@ -37,18 +37,25 @@ jobs:
           python3 -I .github/ci_changes.py
 
   linux:
+    name: linux (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.linux == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [stable-asr, dev-asr, baseline]
     runs-on: ${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 35
     env:
       RUSTUP_TOOLCHAIN: stable
       CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+      CI_TEST_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Check Linux process and filesystem boundaries
+        if: matrix.shard == 'stable-asr'
         run: python3 -I tools/prove_linux_boundaries.py . --self-test
       - name: Install native build dependencies
         run: |
@@ -59,7 +66,8 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - run: cargo fmt --all -- --check
+      - if: matrix.shard == 'stable-asr'
+        run: cargo fmt --all -- --check
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
         with:
@@ -72,10 +80,11 @@ jobs:
             !target/debug/incremental
           key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
       - name: Clippy on Stable and Dev ASR test targets
+        if: matrix.shard == 'stable-asr'
         run: |
           cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings
           cargo clippy --workspace --locked --all-targets --features dev,asr-runtime -- -D warnings
-      - name: Test Stable and Dev
+      - name: Run Linux shard tests
         shell: bash
         run: |
           umask 077
@@ -104,29 +113,47 @@ jobs:
                 --skip=service::speech::proofs::locking::job_creation_keeps_intake_ownership_until_processing_is_locked
                 --skip=tests::server_role_exposes_only_scoped_host_probe)
           inventory() { python3 -I tools/ci_test_inventory.py "$@"; }
-          inventory run stable --locked --workspace --no-fail-fast --features asr-runtime -- "${skip[@]}"
-          inventory run dev --locked -p sidenote --no-fail-fast --features dev,asr-runtime -- "${skip[@]}"
-          inventory run boundary --locked -p sidenote --no-default-features --test channel_boundary
-          inventory run boundary_asr --locked -p sidenote --no-default-features --features asr-runtime --test channel_boundary
-          inventory run desktop --locked -p sidenote --lib --bin sidenote -- \
-            core::agent_tools:: core::ask_options:: core::meeting_watch:: \
-            ui::ask_switch_tests::a_fallback_answer_through_the_real_ask_names_the_helper_that_answered_and_survives_reload
+          case "$CI_TEST_SHARD" in
+            stable-asr)
+              inventory run stable --locked --workspace --no-fail-fast --features asr-runtime -- "${skip[@]}"
+              ;;
+            dev-asr)
+              inventory run dev --locked -p sidenote --no-fail-fast --features dev,asr-runtime -- "${skip[@]}"
+              ;;
+            baseline)
+              inventory run boundary --locked -p sidenote --no-default-features --test channel_boundary
+              inventory run boundary_asr --locked -p sidenote --no-default-features --features asr-runtime --test channel_boundary
+              inventory run desktop --locked -p sidenote --lib --bin sidenote -- \
+                core::agent_tools:: core::ask_options:: core::meeting_watch:: \
+                ui::ask_switch_tests::a_fallback_answer_through_the_real_ask_names_the_helper_that_answered_and_survives_reload
+              ;;
+            *) echo "Unknown Linux shard: $CI_TEST_SHARD"; exit 1 ;;
+          esac
           inventory verify
-      - &upload-test-inventory
-        name: Publish test inventory
+      - name: Publish Linux shard inventory
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: test-inventory-${{ github.job }}
+          name: test-inventory-linux-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-inventory/*.json
           if-no-files-found: error
-      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        if: >-
-          success() && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          steps.cargo-cache.outputs.cache-hit != 'true'
+
+  linux-coverage:
+    needs: [changes, linux]
+    if: always() && needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          path: *cargo-cache-paths
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: test-inventory-linux-shard-*
+          path: ${{ runner.temp }}/linux-inventories
+      - name: Verify all Linux shard inventories
+        run: python3 -I tools/ci_test_inventory.py verify-linux
 
   relay:
     needs: changes
@@ -562,7 +589,12 @@ jobs:
             inventory run sync --locked -p sidenote-sync --lib -- worker::tests::
           inventory run integration --locked --features dev,asr-runtime -p sidenote --test idle_cpu --test relay_preview --test meeting_delete_storage --test meeting_delete_visibility
           inventory verify
-      - *upload-test-inventory
+      - name: Publish test inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-inventory-${{ github.job }}
+          path: ${{ runner.temp }}/test-inventory/*.json
+          if-no-files-found: error
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: >-
           success() && github.event_name == 'push' &&
@@ -587,7 +619,7 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [changes, linux, relay, tools, tools-windows, windows, windows-coverage, windows-checks, windows-integration, docs]
+    needs: [changes, linux, linux-coverage, relay, tools, tools-windows, windows, windows-coverage, windows-checks, windows-integration, docs]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
@@ -595,6 +627,7 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           LINUX: ${{ needs.linux.result }}/${{ needs.changes.outputs.linux }}
+          LINUX_COVERAGE: ${{ needs.linux-coverage.result }}/${{ needs.changes.outputs.linux }}
           WINDOWS: ${{ needs.windows.result }}/${{ needs.changes.outputs.windows }}
           WINDOWS_COVERAGE: ${{ needs.windows-coverage.result }}/${{ needs.changes.outputs.windows }}
           WINDOWS_CHECKS: ${{ needs.windows-checks.result }}/${{ needs.changes.outputs.windows }}
@@ -607,7 +640,7 @@ jobs:
         run: |
           [[ "$CHANGES" == success ]] || { echo "changes: expected success, got $CHANGES"; exit 1; }
           failed=0
-          for job in LINUX WINDOWS WINDOWS_COVERAGE WINDOWS_CHECKS WINDOWS_INTEGRATION RELAY TOOLS TOOLS_WINDOWS; do
+          for job in LINUX LINUX_COVERAGE WINDOWS WINDOWS_COVERAGE WINDOWS_CHECKS WINDOWS_INTEGRATION RELAY TOOLS TOOLS_WINDOWS; do
             case "${!job}" in
               success/true|skipped/false) ;;
               *) echo "$job: unexpected result/required flag ${!job}"; failed=1 ;;

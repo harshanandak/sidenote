@@ -9,8 +9,8 @@ MODULE = runpy.run_path(str(Path(__file__).with_name("ci_test_inventory.py")))
 verify = MODULE["verify"]
 outcomes = MODULE["outcomes"]
 listed = MODULE["listed"]
-verify_windows_shards = MODULE["verify_windows_shards"]
-verify_windows_arguments = MODULE["verify_windows_arguments"]
+verify_shards = MODULE["verify_shards"]
+verify_shard_arguments = MODULE["verify_shard_arguments"]
 
 
 def suite(key, selected, ignored=()):
@@ -21,12 +21,12 @@ def suite(key, selected, ignored=()):
     }
 
 
-def windows_shards():
+def shard_reports(job):
     shards = {}
-    for role, names in MODULE["WINDOWS_SHARDS"].items():
+    for role, names in MODULE["SHARDS"][job].items():
         reports = []
         for name in names:
-            features = MODULE["COMMANDS"]["windows"][name]
+            features = MODULE["COMMANDS"][job][name]
             args = ["--no-default-features"] if features.startswith("!") else []
             if features.lstrip("!"):
                 args.extend(["--features", features.lstrip("!")])
@@ -120,20 +120,20 @@ class InventoryContract(unittest.TestCase):
                          [("src/lib.rs - example (line 3)", "ok")])
 
     def test_windows_shards_complete(self):
-        verify_windows_shards(windows_shards())
+        verify_shards(shard_reports("windows"), "windows")
 
     def test_missing_windows_shard(self):
-        shards = windows_shards()
+        shards = shard_reports("windows")
         del shards["ui-asr"]
         with self.assertRaisesRegex(ValueError, "Windows shard artifact"):
-            verify_windows_shards(shards)
+            verify_shards(shards, "windows")
 
     def test_misplaced_windows_command(self):
-        shards = windows_shards()
+        shards = shard_reports("windows")
         shards["library-asr"].extend(shards["ui-asr"])
         shards["ui-asr"] = []
         with self.assertRaisesRegex(ValueError, "misplaced Windows command"):
-            verify_windows_shards(shards)
+            verify_shards(shards, "windows")
 
     def test_windows_filter_change_with_consistent_outcomes(self):
         name = "core::meeting_evidence::speech_host_tests::speech_host_without_runtime_does_not_consume_a_local_attempt"
@@ -141,13 +141,37 @@ class InventoryContract(unittest.TestCase):
         commands = {"no_asr": "dev"}
         key = ["sidenote", "lib", "sidenote", "dev"]
         report = dict(command="no_asr", args=args, status=0, expected=[key], suites=[suite(key, [name])])
-        verify_windows_arguments(report)
+        verify_shard_arguments(report, "windows")
         for replacement, selected in (("unit::other", ["unit::other"]), (name + "_typo", [])):
             with self.subTest(selected=selected):
                 report.update(args=[*args[:-1], replacement], suites=[suite(key, selected)])
                 verify([report], commands)
                 with self.assertRaisesRegex(ValueError, "arguments differ"):
-                    verify_windows_arguments(report)
+                    verify_shard_arguments(report, "windows")
+
+    def test_linux_shards_complete(self):
+        verify_shards(shard_reports("linux"), "linux")
+
+    def test_linux_shards_reject_missing_or_misplaced_commands(self):
+        shards = shard_reports("linux")
+        with self.assertRaisesRegex(ValueError, "Linux shard artifact"):
+            verify_shards({name: reports for name, reports in shards.items() if name != "dev-asr"}, "linux")
+        shards["baseline"].extend(shards["dev-asr"])
+        shards["dev-asr"] = []
+        with self.assertRaisesRegex(ValueError, "misplaced Linux command"):
+            verify_shards(shards, "linux")
+
+    def test_linux_filter_change_with_consistent_outcomes(self):
+        name = "ui::ask_switch_tests::a_fallback_answer_through_the_real_ask_names_the_helper_that_answered_and_survives_reload"
+        args = ["--locked", "-p", "sidenote", "--lib", "--bin", "sidenote", "--", "core::agent_tools::",
+                "core::ask_options::", "core::meeting_watch::", name]
+        key = ["sidenote", "bin", "sidenote", "default"]
+        report = dict(command="desktop", args=args, status=0, expected=[key], suites=[suite(key, [name])])
+        verify_shard_arguments(report, "linux")
+        report.update(args=[*args[:args.index("--") + 1], name + "_typo"], suites=[suite(key, [])])
+        verify([report], {"desktop": ""})
+        with self.assertRaisesRegex(ValueError, "arguments differ"):
+            verify_shard_arguments(report, "linux")
 
 
 if __name__ == "__main__":
