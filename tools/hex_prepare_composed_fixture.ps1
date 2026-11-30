@@ -7,6 +7,7 @@ $fixtureBinary = [IO.File]::ReadAllBytes((Join-Path $fixtureHome 'fake.exe'))
 $bodies = @{ installer = $fixtureBinary; exe = [byte[]]($fixtureBinary + 1); console = [byte[]]($fixtureBinary + 2) }
 $fixtureCandidate = Get-HexCandidate 'dev-1782'
 $fixtureManifest = $fixtureCandidate.manifest
+$fixtureManifest.signer = 'Fixture https://example.invalid/?sig=hex-proof-output-canary C:\hex-proof-path-canary\seed.gguf'
 foreach ($target in 'windows_x86_64', 'windows_aarch64') {
     foreach ($kind in $bodies.Keys) {
         $fixtureManifest[$target][$kind] = Get-QualificationFixtureIdentity $bodies[$kind]
@@ -27,12 +28,20 @@ $fixturePins.public_speech.archive_bytes = $archiveIdentity.bytes
 $fixturePins.public_speech.archive_sha256 = $archiveIdentity.sha256
 $fixturePins.public_speech.bytes = $waveIdentity.bytes
 $fixturePins.public_speech.sha256 = $waveIdentity.sha256
+$seedBytes = [Text.Encoding]::ASCII.GetBytes('pinned model')
+$seedIdentity = Get-QualificationFixtureIdentity $seedBytes
+$fixtureModel = $fixturePins.hex_model
+$fixtureModel.bytes = $seedIdentity.bytes
+$fixtureModel.sha256 = $seedIdentity.sha256
+function Get-HexQualificationModelPin { $fixtureModel }
 $pinsJson = $fixturePins | ConvertTo-Json -Depth 8
 function Get-HexQualificationPins { $pinsJson | ConvertFrom-Json -AsHashtable }
 
 $archiveUrl = $fixturePins.public_speech.archive_url
-$responses = @{ $archiveUrl = $archive }
+$modelUrl = $fixtureModel.url
+$responses = @{ $archiveUrl = $archive; $modelUrl = $seedBytes }
 if ($fixtureCase -ceq 'composed_archive') { $responses[$archiveUrl] = [Text.Encoding]::ASCII.GetBytes('change') }
+if ($fixtureCase -ceq 'composed_model') { $responses[$modelUrl] = [Text.Encoding]::ASCII.GetBytes('changed seed') }
 $items = @(Get-HexArtifacts $fixtureManifest)
 foreach ($item in $items) { $responses[$item.url] = $bodies[$item.kind] }
 $replyFactory = ${function:New-QualificationFixtureReply}
@@ -42,7 +51,7 @@ $sendComposedReply = {
     $url = $request.RequestUri.AbsoluteUri
     if (!$responses.ContainsKey($url) -or $request.Method.Method -cne 'GET' -or !$token.CanBeCanceled -or
         $option -ne [Net.Http.HttpCompletionOption]::ResponseHeadersRead) { throw 'Invalid composed request.' }
-    & $recordCall $(if ($url -ceq $archiveUrl) { 'archive_http' } else { 'hex_http' })
+    & $recordCall $(if ($url -ceq $archiveUrl) { 'archive_http' } elseif ($url -ceq $modelUrl) { 'model_http' } else { 'hex_http' })
     $completion = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
     $completion.SetResult((& $replyFactory $request $responses[$url]))
     $completion.Task
@@ -83,8 +92,15 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
 }
 
 $observeFixture = ${function:Invoke-HexInstallerPreparation}
-function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJson, $SourceCommit) {
+function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJson, $SourceCommit, [string]$ModelSeedPath) {
     Add-FixtureStep 'observe'
+    if ($ModelSeedPath -cne (Join-Path $InputDirectory $fixtureModel.filename)) { throw 'Missing staged model handoff.' }
+    Assert-HexQualificationFile $InputDirectory $fixtureModel.filename $seedIdentity
+    if ($fixtureCase -ceq 'composed_seed_identity') {
+        $changedContract = $ContractJson | ConvertFrom-Json -AsHashtable
+        $changedContract.hex_model.sha256 = 'f' * 64
+        $ContractJson = $changedContract | ConvertTo-Json -Depth 8
+    }
     [IO.File]::WriteAllBytes((Join-Path $WorkRoot 'hex.exe'), $bodies.exe)
     [IO.File]::WriteAllBytes((Join-Path $WorkRoot 'hex.com'), $bodies.console)
     $scenario = switch -CaseSensitive ($fixtureCase) {
@@ -108,26 +124,40 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
             }
         }
     }
-    $limits = @{ Overall = 20000; Install = 5000; Command = 5000; Ready = 5000; Quit = 5000 }
-    try { & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit $limits }
+    $runFixturePair = ${function:Invoke-HexPairQualification}
+    function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits, $Trace, $Leaf,
+        [switch]$Preparation, [string]$ModelSeedPath) {
+        $expected = @{ Overall = 1200000; Install = 300000; Command = 20000; Ready = 20000; Quit = 20000 }
+        if (!$Preparation -or $ModelSeedPath -cne (Join-Path (Split-Path $Paths.Evidence -Parent) $fixtureModel.filename) -or
+            $Limits.Count -ne $expected.Count) { throw 'Wrong seeded preparation handoff.' }
+        foreach ($name in $expected.Keys) {
+            if ($Limits[$name] -ne $expected[$name]) { throw 'A preparation limit changed.' }
+        }
+        Add-FixtureStep 'limits'
+        # Check the production arguments first, then keep the synthetic negative cases short.
+        $PSBoundParameters.Limits = @{ Overall = 20000; Install = 5000; Command = 5000; Ready = 5000; Quit = 5000 }
+        & $runFixturePair @PSBoundParameters
+    }
+    try { & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit -ModelSeedPath $ModelSeedPath }
     finally {
-        if ($fixtureCase -ceq 'composed_evidence' -and (Get-ChildItem -LiteralPath $WorkRoot -Filter calls.jsonl -File -Recurse)) {
+        if ($fixtureCase -cin 'composed_evidence', 'composed_seed_identity' -and
+            (Get-ChildItem -LiteralPath $WorkRoot -Filter calls.jsonl -File -Recurse)) {
             Add-FixtureStep 'unexpected_native_launch'
         }
     }
 }
 
-$signature = @{ status = 'Valid'; signer = $fixtureManifest.signer; timestamped = $true }
-$before = @{ app_version = $fixtureManifest.version; protocol = 6; model_id = 'parakeet_v3'; listener_running = $true }
+$signature = @{ status = 'Valid'; timestamped = $true }
+$before = @{ app_version = $fixtureManifest.version; protocol = 6; model_id = 'parakeet_unified_en'; listener_running = $true }
 $after = $before.Clone()
-$after.model_id = 'parakeet_v2'
+$after.listener_running = $false
 $expectedProjection = @{
     mode = 'prepare'; status = 'prepared'; target = 'windows_x86_64'; version = $fixtureManifest.version
     source_commit = $fixtureManifest.source_commit; publish_run = $fixtureCandidate.publish_run
-    before = $before; after = $after; relaunch_new_pid = $true
+    before = $before; after = $after; relaunch_new_pid = $true; seed_verified = $true
     sidenote_source_commit = $env:GITHUB_SHA; public_audio_sha256 = $waveIdentity.sha256
     artifacts = @(foreach ($item in $items) {
-        @{ target = $item.target; kind = $item.kind; url = $item.url; bytes = $item.bytes; sha256 = $item.sha256; signature = $signature }
+        @{ target = $item.target; kind = $item.kind; bytes = $item.bytes; sha256 = $item.sha256; signature = $signature }
     })
 }
 [IO.File]::WriteAllText((Join-Path $fixtureHome 'projection.json'), ($expectedProjection | ConvertTo-Json -Depth 8))

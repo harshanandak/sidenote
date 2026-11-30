@@ -129,6 +129,11 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok qualification.prepare.sanitized_evidence' -or $results -cnotcontains 'ok qualification.prepare.loader_boundary' -or
     $results -cnotcontains 'ok qualification.prepare.checkout_worker' -or $results -cnotcontains 'ok qualification.prepare.composed_acquisition' -or
     $results -cnotcontains 'ok qualification.prepare.composed_projection' -or
+    $results -cnotcontains 'ok prepare.model_acquisition_order' -or $results -cnotcontains 'ok prepare.model_failure_no_launch' -or
+    $results -cnotcontains 'ok prepare.seeded_composed_success' -or $results -cnotcontains 'ok prepare.seeded_expired' -or
+    $results -cnotcontains 'ok prepare.seeded_cleanup' -or $results -cnotcontains 'ok prepare.readiness_limits_unchanged' -or
+    $results -cnotcontains 'ok prepare.entry.model_failure_canaries' -or $results -cnotcontains 'ok prepare.entry.composed_seed_identity' -or
+    $results -cnotcontains 'ok prepare.entry.unverified_seed' -or
     $results -cnotcontains 'ok prepare.entry.composed_ready_launch_setup' -or $results -cnotcontains 'ok prepare.entry.composed_ready_launch' -or
     $results -cnotcontains 'ok prepare.entry.composed_ready_status_exit' -or $results -cnotcontains 'ok prepare.entry.composed_ready_status_unknown' -or
     $results -cnotcontains 'ok prepare.entry.composed_ready_reply' -or $results -cnotcontains 'ok prepare.entry.composed_ready_expired' -or
