@@ -127,3 +127,97 @@ fn rejected_submission_leaves_no_queue_row_and_never_wakes_the_worker() {
     assert!(submission.is_err());
     assert!(queue::read(&root.0, ID).unwrap().is_none());
 }
+
+fn assert_skipped(root: &Path, meetings: &Path, mode: Option<Request>, settings: &NotesSettings) {
+    assert_eq!(
+        queue::enqueue_request(root, meetings, ID, mode, settings, false).unwrap(),
+        Admission::Skipped
+    );
+    assert!(queue::read(root, ID).unwrap().is_none());
+}
+
+#[test]
+fn suppressed_meeting_skips_admission() {
+    use crate::core::meeting_delete::{Eligibility, Storage, suppressed_ids};
+
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    let state = root.0.join("state");
+    fs::create_dir(&state).unwrap();
+    let storage = Storage::new(meetings, &state).unwrap();
+    storage
+        .delete(
+            ID,
+            "Synthetic meeting".into(),
+            1793946600000,
+            |_| Ok(Eligibility::Ready),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(suppressed_ids(&state).unwrap().contains(ID));
+    assert_skipped(
+        &state,
+        meetings,
+        Some(Request::MakeNotes),
+        &settings_fixture(),
+    );
+}
+
+#[test]
+fn held_physical_part_skips_admission() {
+    use crate::core::meeting_parts::Meeting;
+
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let mut session = Meeting::begin(&root.0, ID, 1793946600000).unwrap();
+    session.pause(&root.0).unwrap();
+    assert_skipped(
+        &root.0,
+        folder.parent().unwrap(),
+        Some(Request::MakeNotes),
+        &settings_fixture(),
+    );
+}
+
+#[test]
+fn notes_off_skips_automatic_admission() {
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    let settings = NotesSettings {
+        engine: "off".into(),
+        ..settings_fixture()
+    };
+    assert!(
+        queue::enqueue_request(
+            &root.0,
+            meetings,
+            ID,
+            Some(Request::MakeNotes),
+            &settings,
+            false
+        )
+        .is_err()
+    );
+    assert_skipped(&root.0, meetings, None, &settings);
+}
+
+#[test]
+fn short_recording_skips_automatic_admission() {
+    use crate::core::recording_guard::{Eligibility, eligibility};
+
+    let root = Temp::new();
+    let folder = meeting(&root.0, PRIVATE);
+    let meetings = folder.parent().unwrap();
+    fs::write(
+        folder.join("transcript.ndjson"),
+        r#"{"text":"Short call."}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        eligibility(&root.0, meetings, ID).unwrap(),
+        Eligibility::Short
+    );
+    assert_skipped(&root.0, meetings, None, &settings_fixture());
+}
