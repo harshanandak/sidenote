@@ -293,7 +293,8 @@ gh() {
                 esac
                 printf 'HTTP/2 %s Refused\r\nAuthorization: Bearer fixture-header-canary\r\nX-Fixture: fixture-extra-canary\r\n' \
                     "${REFUSAL_HTTP:-403}"
-                printf '%s\r\nX-GitHub-Request-Id: AA:BB:CC:DD\r\nfixture-body-canary\r\n' "${REFUSAL_HEADERS:-}"
+                printf '%s\r\nX-GitHub-Request-Id: AA:BB:CC:DD\r\n\r\n' "${REFUSAL_HEADERS:-}"
+                printf 'X-Accepted-GitHub-Permissions: contents=write\r\nfixture-body-canary\r\n'
                 printf 'gh: Resource not accessible by integration %s (HTTP %s)\n' "$GH_TOKEN" "${REFUSAL_HTTP:-403}" >&2
                 if [[ ${REFUSAL_CHANGE:-} == conflict ]]; then echo 'gh: Server error (HTTP 500)' >&2; fi
                 echo 'gh: unrelated diagnostic fixture-stderr-canary' >&2
@@ -910,6 +911,40 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
         headers=$'X-GitHub-Request-Id: AB:ZZ\r\nX-Accepted-GitHub-Permissions: contents=owner\r\n'
         run_retention_attempt 1 '(HTTP 403)' "$writes"$'\nPATCH' ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_HEADERS="$headers"
         echo "Passed: $name"
+
+        local mode token request_id_header='X-GitHub-Request-Id: AB:CD'
+        local permissions_header='X-Accepted-GitHub-Permissions: contents=write' crlf=$'\r\n'
+        for mode in repeated-request-id repeated-permissions body-boundary overlength token-in-header colonless folded; do
+            name="ref-update-403-$mode"
+            seed_readback_case
+            rm -- "$remote/$setup"
+            headers=
+            expected_ref_headers=
+            token=$GH_TOKEN
+            case $mode in
+                repeated-request-id)
+                    headers="$request_id_header$crlf"$'x-github-request-id: EF:01\r\n'"$permissions_header$crlf"
+                    expected_ref_headers=$permissions_header
+                    ;;
+                repeated-permissions)
+                    headers="$permissions_header$crlf"$'x-accepted-github-permissions: actions=read\r\n'"$request_id_header$crlf"
+                    expected_ref_headers=$request_id_header
+                    ;;
+                body-boundary) ;;
+                overlength)
+                    printf -v headers 'X-GitHub-Request-Id: %079d:A\r\nX-Accepted-GitHub-Permissions: p%0251d=read\r\n' 0 0
+                    ;;
+                token-in-header)
+                    token=AB:CD
+                    headers=$'X-GitHub-Request-Id: 12:AB:CD:34\r\n'
+                    ;;
+                colonless) headers="$permissions_header$crlf"$'malformed-field\r\n'"$request_id_header$crlf" ;;
+                folded) headers="$permissions_header$crlf"$'\tcontinuation: value\r\n'"$request_id_header$crlf" ;;
+            esac
+            run_retention_attempt 1 '(HTTP 403)' "$writes"$'\nPATCH' ASSET_DIR="$candidate" \
+                FAIL_REF_UPDATE=1 GH_TOKEN="$token" REFUSAL_HEADERS="$headers"
+            echo "Passed: $name"
+        done
     )
 
     name=forward-repair/after-checksum-failure

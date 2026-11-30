@@ -220,20 +220,20 @@ print_latest_ref_failure_headers() {
             next
         }
         /^$/ {
-            if (length(id) <= 80 && id ~ /^[0-9A-Fa-f]+(:[0-9A-Fa-f]+)+$/) print "X-GitHub-Request-Id: " id
+            if (id_count == 1 && length(id) <= 80 && id ~ /^[0-9A-Fa-f]+(:[0-9A-Fa-f]+)+$/) print "X-GitHub-Request-Id: " id
             permission = "[a-z][a-z0-9_]*=(read|write|admin)"
-            if (length(permissions) <= 256 && permissions ~ ("^" permission "([,;] *" permission ")*$"))
+            if (permissions_count == 1 && length(permissions) <= 256 && permissions ~ ("^" permission "([,;] *" permission ")*$"))
                 print "X-Accepted-GitHub-Permissions: " permissions
             exit
         }
-        {
+        /./ {
             colon = index($0, ":")
-            if (!colon) next
+            if (!colon || $0 ~ /^[ \t]/) exit
             key = tolower(substr($0, 1, colon - 1))
             value = substr($0, colon + 1)
             sub(/^[ \t]+/, "", value)
-            if (key == "x-github-request-id") id = value
-            if (key == "x-accepted-github-permissions") permissions = value
+            if (key == "x-github-request-id") { ++id_count; id = value }
+            if (key == "x-accepted-github-permissions") { ++permissions_count; permissions = value }
         }' "$1" | while IFS= read -r line; do
         for secret in "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}" "${GH_ENTERPRISE_TOKEN:-}" "${GITHUB_ENTERPRISE_TOKEN:-}"; do
             if [[ -n $secret && $line == *"$secret"* ]]; then continue 2; fi
