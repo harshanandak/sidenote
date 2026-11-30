@@ -131,11 +131,11 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "897842550f58e485517b0025361589160f4a1c8c125635532853d3dd9d06a1b7",
 
-  "src/core/meeting_parts.rs": "46b6c39c1da259093df964285ef8fb58423205e5165fcf71ad937d33dce4a624",
+  "src/core/meeting_parts.rs": "628e816906f2044f29f98d0ed7d0c57ce1d259a07507fe3f9a1e1d1729b7731d",
 
   "src/core/meeting_parts_input.rs": "25ab02118db84a893541c3de4ec9a79ae02ef865922b82235c891e2ad789f6b6",
 
-  "src/core/meeting_parts_tests.rs": "23ac095423592010040d7548ec2f5ddb2ae79897bf6e986f61b246e5f4fbac08",
+  "src/core/meeting_parts_tests.rs": "b0453c6237cf4bf224a48b62beea9b39cf5e5d15d7c2a190b0e2a90ccb1fc8bf",
 
   "src/core/meeting_router/batches.rs": "5a3dd1bc1ceb86b607122f628f3fd860738142440b85c28e57a482810694aa62",
 
@@ -443,7 +443,7 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "1d09eff7cc18d7dd3fd37aa52a6959036d2f8b7610cb2ef9f0794476e8751789",
+  "src/ui/hex.rs": "e4626828f6417cfe6bf5d40c4d4b4ce8d4ae04b9a8691f4651883326efba7339",
 
   "src/ui/hex/connection/stop.rs": "6aba89881a60c1e16036b9da0d14af1cfd2a7046b48c8719149bf80d784f41c8",
 
@@ -453,7 +453,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "4eb1383dd3b3af3e62ebebe326193bb713b1683d7de59b124af422dd5beef6b6",
+  "src/ui/hex/connection/stop_tests/start.rs": "9044319a519a5787e397a1a36db4ac7f2e4fc5471aa35143f1a7756fc6ed539a",
 
   "src/ui/hex/connection/stop_tests/start_outcome.rs": "e552b448cf7e7b732e011d83e8d55e8ecfd0502d106860e8d67a7204a1dfbe1e",
 
@@ -467,9 +467,9 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "08f0df0c5cc060459250dd9715f1b7111755bd1ac396c9812b146013d430ba26",
+  "src/ui/live.rs": "72d2c99b1f8afe12ae5866ea49590d0a7162370979ebdb5986f99f53f1c3f484",
 
-  "src/ui/live/parts.rs": "eff25fe5dd33fb5b71ccf424f5e0f4e8847be4209425828ad55da33b7c9e5002",
+  "src/ui/live/parts.rs": "93284d7a938159a0c1a576e2ba4430ef8a248f19445ca4a5813da27681ae1ae7",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 

@@ -1606,10 +1606,13 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
 pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     let recheck = s.hex_stop_unconfirmed() && !s.on_live();
     let receipt_error = s.hex_receipt_error();
+    let retirement_error = receipt_error.is_none() && !recheck && s.parts_has_failed_retirement();
     let note = if let Some(error) = receipt_error {
         error
     } else if recheck {
         stop::UNCONFIRMED
+    } else if retirement_error {
+        "Could not save the end of the failed recording attempt."
     } else if let Some(error) = s.hex.error {
         error
     } else {
@@ -1625,6 +1628,8 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     };
     let action = if recheck || receipt_error.is_some() {
         "Check again"
+    } else if retirement_error {
+        "Try again"
     } else {
         "Dismiss"
     };
@@ -1645,12 +1650,18 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
             )
             .child(
                 crate::ui::widgets::action(action, p)
-                    .key("hex-error-dismiss")
+                    .key(if retirement_error {
+                        "hex-retirement-retry"
+                    } else {
+                        "hex-error-dismiss"
+                    })
                     .on_press(move |s: &mut State| {
                         if recheck {
                             s.hex_recheck_stop();
                         } else if receipt_error.is_some() {
                             s.hex_retry_stop_receipts();
+                        } else if retirement_error {
+                            s.parts_retry_start_retirement();
                         } else if note == super::ai_notes::SUMMARY_STARTING {
                             s.hex.summary_refusal = None;
                         } else if s.hex.error.take().is_none() {
