@@ -16,6 +16,9 @@ pub(super) fn first_frame() {
     FIRST_FRAME.store(true, Ordering::Release);
 }
 const EVERY: Duration = Duration::from_secs(10);
+const MEETINGS_EVERY: Duration = Duration::from_secs(1);
+const RECENT_MEETINGS: usize = 8;
+type Watched = [Option<String>; 2];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Options {
     pub check_date: Option<chrono::NaiveDate>,
@@ -214,24 +217,24 @@ fn retain_catalog_in(
     incoming.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
     true
 }
-#[derive(PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 pub(super) struct Metadata {
     files: Vec<(PathBuf, u64, Option<SystemTime>)>,
     pub skipped: usize,
     temporary: bool,
     relay_revision: Option<String>,
 }
-fn walk(path: &Path, out: &mut Metadata, depth: usize) {
+fn walk(path: &Path, out: &mut Metadata, watched: Option<&Watched>) {
     if !core::file_reads::directory(path) {
         if path.exists() {
             out.skipped += 1;
         }
         return;
     }
-    walk_checked(path, out, depth);
+    walk_checked(path, out, 0, watched);
 }
 // Roots are checked above; every child is checked in its parent's enumeration.
-fn walk_checked(path: &Path, out: &mut Metadata, depth: usize) {
+fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&Watched>) {
     #[cfg(windows)]
     use std::os::windows::fs::MetadataExt;
     if depth > 8 {
@@ -246,6 +249,7 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize) {
             return;
         }
     };
+    let mut recent = Vec::new();
     for (n, e) in entries.enumerate() {
         if n >= core::file_reads::ENTRIES_MAX {
             out.skipped += 1;
@@ -279,7 +283,19 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize) {
                 out.skipped += 1;
                 continue;
             }
-            walk_checked(&path, out, depth + 1);
+            if let Some(watched) = watched {
+                let modified = m.modified().ok();
+                out.files.push((path.clone(), 0, modified));
+                if !watched
+                    .iter()
+                    .flatten()
+                    .any(|id| path.file_name() == Some(std::ffi::OsStr::new(id)))
+                {
+                    recent.push((modified, path));
+                    continue;
+                }
+            }
+            walk_checked(&path, out, depth + 1, None);
         } else if core::file_reads::regular(&m)
             && path
                 .extension()
@@ -290,32 +306,46 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize) {
             out.skipped += 1;
         }
     }
+    recent.sort_unstable();
+    for (_, folder) in recent.into_iter().rev().take(RECENT_MEETINGS) {
+        walk_checked(&folder, out, depth + 1, None);
+    }
 }
-pub(super) fn metadata() -> Metadata {
-    let mut out = Metadata {
-        files: Vec::new(),
-        skipped: 0,
-        temporary: false,
-        relay_revision: core::relay_preview::revision(&core::state_dir())
-            .ok()
-            .flatten(),
-    };
+fn meeting_metadata(watched: &Watched) -> Metadata {
     let root = core::state_dir();
+    let mut out = Metadata::default();
     let suppression = root.join("local/deleted-meeting-ids.json");
     if let Ok(m) = core::file_reads::checked_metadata(&suppression) {
         out.files.push((suppression, m.len(), m.modified().ok()));
     }
     for folder in [
-        root.join("state"),
-        root.join("memory"),
-        root.join("checks"),
+        root.join("local/meeting-inputs"),
+        root.join("local/meeting-parts"),
         root.join("local/notes-jobs"),
         root.join("local/draft-summaries"),
         root.join("local/recording-guard"),
-        core::meetings_dir(),
-        core::peers_dir(),
     ] {
-        walk(&folder, &mut out, 0);
+        walk(&folder, &mut out, None);
+    }
+    walk(&core::meetings_dir(), &mut out, Some(watched));
+    out.files.sort();
+    out
+}
+
+fn background_metadata() -> Metadata {
+    let root = core::state_dir();
+    let mut out = Metadata {
+        relay_revision: core::relay_preview::revision(&root).ok().flatten(),
+        ..Metadata::default()
+    };
+    for folder in [
+        root.join("state"),
+        root.join("memory"),
+        root.join("checks"),
+        core::peers_dir(),
+        core::meetings_dir(),
+    ] {
+        walk(&folder, &mut out, None);
     }
     if let Ok(entries) = core::file_reads::entries(&root) {
         for e in entries {
@@ -331,14 +361,29 @@ pub(super) fn metadata() -> Metadata {
     out.files.sort();
     out
 }
+
+#[cfg(all(windows, test))]
+pub(super) fn metadata() -> (Metadata, Metadata) {
+    (meeting_metadata(&Watched::default()), background_metadata())
+}
 #[derive(Clone)]
 pub(super) struct Handle {
     tx: Arc<SyncSender<()>>,
     options: Arc<Mutex<Options>>,
     slot: Arc<Mutex<Option<Result>>>,
     dirty: Arc<AtomicBool>,
+    watched: Arc<Mutex<Watched>>,
 }
 impl Handle {
+    pub(super) fn watch(&self, ids: [Option<&str>; 2]) {
+        let mut watched = self.watched.lock().unwrap();
+        for (current, id) in watched.iter_mut().zip(ids) {
+            if current.as_deref() != id {
+                *current = id.map(str::to_owned);
+            }
+        }
+    }
+
     #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
     pub(super) fn unchanged_snapshot_ready(&self) -> bool {
         self.slot
@@ -457,6 +502,12 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
     }
 }
 pub(super) fn start(waker: Waker, initial: Options) -> Handle {
+    start_when(waker, initial, || {
+        FIRST_FRAME.load(Ordering::Acquire) && visible()
+    })
+}
+
+fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 'static) -> Handle {
     let (tx, rx) = mpsc::sync_channel(1);
     let tx = Arc::new(tx);
     let options = Arc::new(Mutex::new(initial));
@@ -465,32 +516,52 @@ pub(super) fn start(waker: Waker, initial: Options) -> Handle {
     let worker_slot = slot.clone();
     let dirty = Arc::new(AtomicBool::new(true));
     let worker_dirty = dirty.clone();
+    let watched = Arc::new(Mutex::new(Watched::default()));
+    let worker_watched = watched.clone();
     std::thread::spawn(move || {
-        let mut previous = None;
+        let mut previous_meetings = None;
+        let mut previous_background = None;
         let mut retry = Retry::default();
         let mut next = Instant::now();
+        let mut next_background = next;
         loop {
-            if let Err(mpsc::RecvTimeoutError::Disconnected) =
-                rx.recv_timeout(next.saturating_duration_since(Instant::now()))
-            {
-                break;
-            }
-            next = Instant::now() + EVERY;
-            if !FIRST_FRAME.load(Ordering::Acquire) || !visible() {
+            let requested = match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                Ok(()) => true,
+                Err(mpsc::RecvTimeoutError::Timeout) => false,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+            let now = Instant::now();
+            if !ready() {
+                next = now + EVERY;
                 continue;
             }
+            next = now + MEETINGS_EVERY;
             let generation = core::mutation_generation();
             let options = *worker_options.lock().unwrap();
-            let changed = metadata();
             let force = worker_dirty.swap(false, Ordering::AcqRel);
-            let data = if refresh_needed(force, previous.as_ref() != Some(&changed), &retry) {
+            let watched = worker_watched.lock().unwrap().clone();
+            let meetings = meeting_metadata(&watched);
+            let mut changed = previous_meetings.as_ref() != Some(&meetings);
+            let mut temporary = meetings.temporary;
+            previous_meetings = Some(meetings);
+            let background_due = force || now >= next_background;
+            if background_due {
+                let background = background_metadata();
+                changed |= previous_background.as_ref() != Some(&background);
+                temporary |= background.temporary;
+                previous_background = Some(background);
+                next_background = now + EVERY;
+            }
+            let data = if refresh_needed(force, changed, &retry) {
                 let (data, panicked) = read_caught(options);
-                retry.complete(panicked || changed.temporary || data.temporary);
+                retry.complete(panicked || temporary || data.temporary);
                 Some(Box::new(data))
             } else {
                 None
             };
-            previous = Some(changed);
+            if data.is_none() && !requested && !background_due {
+                continue;
+            }
             let result = Result {
                 generation,
                 options,
@@ -513,6 +584,7 @@ pub(super) fn start(waker: Waker, initial: Options) -> Handle {
         options,
         slot,
         dirty,
+        watched,
     }
 }
 
@@ -526,6 +598,7 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             options: Arc::new(Mutex::new(Options::default())),
             slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),
+            watched: Default::default(),
         },
         dirty,
     )
@@ -534,6 +607,10 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
 #[cfg(test)]
 #[path = "final_refresh_proofs.rs"]
 mod final_refresh_proofs;
+
+#[cfg(test)]
+#[path = "refresh_delivery_tests.rs"]
+mod delivery_tests;
 
 #[cfg(test)]
 mod recycle_tests {
