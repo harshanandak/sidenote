@@ -1140,8 +1140,17 @@ pub fn enqueue(id: &str) -> io::Result<()> {
         &settings,
     )
 }
-pub fn catch_up() -> io::Result<()> {
+pub fn catch_up(mut activity: Option<&mut crate::updates::ActivityGuard>) -> io::Result<()> {
     let _stage = core::idle_pass::Span::begin("notes_catch_up");
+    if let Some(activity) = activity.as_mut() {
+        activity.notes_catch_up();
+    }
+    let stage = |stage: &str| {
+        if let Some(activity) = activity.as_ref() {
+            activity.stage(stage);
+        }
+    };
+    stage("settings read");
     let Some(settings) = store_io::defer_busy(super::settings()).at(Stage::NotesSettingsRead)?
     else {
         return Ok(());
@@ -1149,6 +1158,7 @@ pub fn catch_up() -> io::Result<()> {
     if settings.engine() != Engine::App {
         return Ok(());
     }
+    stage("meeting scan");
     #[cfg(windows)]
     let delivered =
         core::recording_source::delivered(&core::state_dir().join("local/recording-source.json"))
@@ -1182,24 +1192,32 @@ pub fn catch_up() -> io::Result<()> {
         {
             continue;
         }
-        if valid_id(&id)
-            && let Err(error) = enqueue_in(
+        if valid_id(&id) {
+            stage("enqueue");
+            let queued = enqueue_in(
                 &core::state_dir(),
                 &core::meetings_dir(),
                 &id,
                 None,
                 &settings,
             )
-            .at(Stage::CatchUpEnqueue)
-        {
-            failure.get_or_insert(error);
+            .at(Stage::CatchUpEnqueue);
+            stage("meeting scan");
+            if let Err(error) = queued {
+                failure.get_or_insert(error);
+            }
         }
     }
-    start_worker()?;
+    start_worker_with(stage)?;
     failure.map_or(Ok(()), Err)
 }
 pub fn start_worker() -> io::Result<()> {
+    start_worker_with(|_| {})
+}
+
+fn start_worker_with(stage: impl Fn(&str)) -> io::Result<()> {
     let _stage = core::idle_pass::Span::begin("notes_queue");
+    stage("settings read");
     let Some(settings) = store_io::defer_busy(super::settings()).at(Stage::NotesSettingsRead)?
     else {
         return Ok(());
@@ -1209,7 +1227,11 @@ pub fn start_worker() -> io::Result<()> {
     }
     let root = core::state_dir();
     let meetings = core::meetings_dir();
-    start_worker_in(&root, &meetings, now(), launch_worker)
+    stage("readiness scan");
+    start_worker_in(&root, &meetings, now(), || {
+        stage("worker launch");
+        launch_worker()
+    })
 }
 
 pub(super) fn start_worker_in(
@@ -1248,6 +1270,11 @@ pub(super) fn start_worker_in(
 }
 
 fn launch_worker() -> io::Result<()> {
+    #[cfg(all(test, windows))]
+    if core::runner_process::fixture_active() {
+        // The fixture enters run_pending itself so it can observe the worker's checkpoints.
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     if crate::service::active() {
         return crate::service::workers::start("notes", || {
@@ -1285,17 +1312,24 @@ pub fn run_pending() -> io::Result<()> {
         }
         Err(e) => return Err(e),
     };
-    let _activity = match crate::updates::activity(crate::updates::ActivityKind::NotesWorker) {
+    let activity = match crate::updates::activity(crate::updates::ActivityKind::NotesWorker) {
         Ok(activity) => activity,
         Err(error) if core::meeting_delete::busy(&error) => return Ok(()),
         Err(error) => return Err(error),
     };
+    if let Some(activity) = &activity {
+        activity.stage("recovery");
+    }
     core::settle::Store::default().recover()?;
+    if let Some(activity) = &activity {
+        activity.stage("");
+    }
     drain_locked(
         &root,
         &meetings,
         &mut helper::Cli {
             root: Some(root.clone()),
+            activity: activity.as_ref(),
         },
         super::settings,
     )

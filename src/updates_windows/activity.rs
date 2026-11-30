@@ -1,4 +1,4 @@
-use super::{ActivityKind, log_writer};
+use super::{ActivityKind, exclusive_at, log_writer};
 use crate::platform::update_processes::live_creation_time;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,6 +16,41 @@ use std::{
 };
 
 const RECORDS: &str = "update-activity.d";
+const LOCK: &str = "update-activity.lock";
+const WAITING: &str = "Wait for Ask, routing and notes jobs to finish before installing.";
+impl ActivityKind {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ask => "Ask",
+            Self::NotesCatchUp => "Notes catch-up",
+            Self::NotesEnqueue => "Notes enqueue",
+            Self::NotesWorker => "Notes worker",
+            Self::RoutingEnqueue => "Routing enqueue",
+            Self::RoutingWorker => "Routing worker",
+            Self::ListenerCatchUp => "Listener catch-up",
+            Self::ListenerPipeline => "Listener pipeline",
+            Self::AgentMemoryProposal => "Agent memory proposal",
+            Self::DailyCheck => "Daily check",
+            Self::Runner => "Runner",
+            Self::HelperCommand => "Helper command",
+        }
+    }
+}
+
+const STAGES: [&str; 8] = [
+    "settings read",
+    "meeting scan",
+    "enqueue",
+    "readiness scan",
+    "worker launch",
+    "recovery",
+    "runner wait",
+    "cleanup",
+];
+#[cfg(test)]
+#[path = "activity/stage_tests.rs"]
+pub(super) mod stage_tests;
+
 const ROLES: [(&str, &str); 7] = [
     ("--listen", "the listener"),
     ("--notes-pending", "the notes helper"),
@@ -56,6 +91,7 @@ fn report_failure() {
 enum Event {
     Hold(u64, ActivityKind, u64, Weak<()>),
     Retire(u64),
+    Stage(u64, ActivityKind, String),
     #[cfg(test)]
     Flush(mpsc::Sender<usize>),
 }
@@ -87,12 +123,13 @@ struct Registration {
     writer: Writer,
     id: u64,
     _live: Arc<()>,
+    kind: ActivityKind,
 }
 
 pub struct ActivityGuard {
     // The file closes before Registration enqueues retirement.
     _file: File,
-    _record: Option<Registration>,
+    record: Option<Registration>,
 }
 
 impl ActivityGuard {
@@ -106,11 +143,30 @@ impl ActivityGuard {
                 writer: writer.clone(),
                 id: sequence,
                 _live: live,
+                kind,
             }
         });
         Self {
             _file: file,
-            _record: record,
+            record,
+        }
+    }
+
+    pub(crate) fn notes_catch_up(&mut self) {
+        if let Some(registration) = &mut self.record {
+            registration.kind = ActivityKind::NotesCatchUp;
+        }
+    }
+
+    pub(crate) fn stage(&self, stage: &str) {
+        if let Some(registration) = &self.record {
+            registration.writer.enqueue(Event::Stage(
+                registration.id,
+                registration.kind,
+                stage.into(),
+            ));
+            #[cfg(test)]
+            stage_tests::checkpoint(stage);
         }
     }
 }
@@ -128,11 +184,11 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> i
         return;
     };
     let path = |id: u64| dir.join(format!("{pid}-{start}{id:020}.json"));
-    let mut live = BTreeMap::<u64, Weak<()>>::new();
+    let mut live = BTreeMap::<u64, (Weak<()>, Record)>::new();
     let mut sweep = Instant::now();
     loop {
         if Instant::now() >= sweep {
-            live.retain(|id, owner| {
+            live.retain(|id, (owner, _)| {
                 if owner.strong_count() != 0 {
                     return true;
                 }
@@ -144,7 +200,6 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> i
         }
         match rx.recv_timeout(sweep.saturating_duration_since(Instant::now())) {
             Ok(Event::Hold(id, kind, start_ms, owner)) if owner.strong_count() != 0 => {
-                live.insert(id, owner);
                 let record = Record {
                     kind,
                     role: process_role().into(),
@@ -154,6 +209,16 @@ fn maintain(dir: PathBuf, rx: mpsc::Receiver<Event>, unlink: impl Fn(&Path) -> i
                     stage: String::new(),
                 };
                 let _ = write(&path(id), &record).inspect_err(|_| report_failure());
+                live.insert(id, (owner, record));
+            }
+            Ok(Event::Stage(id, kind, stage)) => {
+                if let Some((owner, record)) = live.get_mut(&id)
+                    && owner.strong_count() != 0
+                {
+                    record.kind = kind;
+                    record.stage = stage;
+                    let _ = write(&path(id), record).inspect_err(|_| report_failure());
+                }
             }
             Ok(Event::Retire(id)) => {
                 live.remove(&id);
@@ -186,6 +251,10 @@ fn write(path: &Path, record: &Record) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) fn admit(root: &Path) -> Result<File, String> {
+    exclusive_at(&root.join(LOCK)).map_err(|_| refusal(root))
+}
+
 fn live_record(path: PathBuf) -> Option<Record> {
     if path.extension()? != "json" {
         return None;
@@ -206,6 +275,44 @@ fn scan(dir: &Path) -> impl Iterator<Item = Record> {
         .filter_map(|entry| live_record(entry.path()))
 }
 
+fn refusal(root: &Path) -> String {
+    let mut live: Vec<_> = scan(&root.join(RECORDS)).collect();
+    live.sort_by_key(|record| record.start_ms);
+
+    let now = now_ms();
+    let mut shown = Vec::new();
+    for record in live.iter().take(3) {
+        let age = now.saturating_sub(record.start_ms) / 1000;
+        let age = if age < 60 {
+            format!("{age} s")
+        } else {
+            format!("{} min", age / 60)
+        };
+        let role = ROLES
+            .iter()
+            .find(|(_, role)| record.role == *role)
+            .map_or("Sidenote", |(_, role)| *role);
+        let stage = match record.stage.as_str() {
+            stage if STAGES.contains(&stage) => format!("{stage}, "),
+            _ => String::new(),
+        };
+        shown.push(format!("{} in {role} ({stage}{age})", record.kind.label()));
+    }
+    if live.len() > 3 {
+        shown.push(format!("and {} more", live.len() - 3));
+    }
+    let message = match shown.as_slice() {
+        [] => WAITING.into(),
+        _ => format!("Waiting for {}.", shown.join("; ")),
+    };
+    let pids: Vec<_> = live.iter().take(3).map(|record| record.pid).collect();
+    log_writer::record(
+        format!("phase=activity_refused {message} pids={pids:?}\n"),
+        false,
+    );
+    message
+}
+
 #[cfg(test)]
 impl Writer {
     pub(super) fn flush(&self) -> usize {
@@ -221,6 +328,40 @@ impl Writer {
 mod tests {
     use super::super::activity_at;
     use super::*;
+
+    #[test]
+    fn install_reports_live_holders_and_falls_back_when_records_are_unavailable() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let writer = Writer::start(root).unwrap();
+        let scan = activity_at(root, ActivityKind::ListenerPipeline, Some(&writer)).unwrap();
+        let worker = activity_at(root, ActivityKind::NotesWorker, Some(&writer)).unwrap();
+        writer.flush();
+        let error = admit(root).unwrap_err();
+        assert!(error.contains("Listener pipeline in Sidenote"), "{error}");
+        assert!(error.contains("Notes worker in Sidenote"), "{error}");
+
+        let directory = root.join(RECORDS);
+        let mut stale = super::scan(&directory).next().unwrap();
+        stale.process_start -= 1;
+        drop((scan, worker));
+        writer.flush();
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 0);
+        let exclusive = admit(root).unwrap();
+        let stale_path = directory.join("stale.json");
+        write(&stale_path, &stale).unwrap();
+        assert_eq!(admit(root).unwrap_err(), WAITING);
+        assert!(!stale_path.exists());
+        drop(exclusive);
+
+        fs::remove_dir(&directory).unwrap();
+        fs::write(directory, b"synthetic obstruction").unwrap();
+        let worker = activity_at(root, ActivityKind::NotesWorker, Some(&writer)).unwrap();
+        writer.flush();
+        assert_eq!(admit(root).unwrap_err(), WAITING);
+        drop(worker);
+        assert!(admit(root).is_ok());
+    }
 
     #[test]
     fn failed_removals_do_not_retain_retired_holders() {

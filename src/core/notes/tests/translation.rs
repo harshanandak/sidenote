@@ -265,7 +265,7 @@ fn boundary(root: &Path) -> Boundary {
 // Keep the real translation subprocess and run the notes helper directly.
 struct FixtureNotes {
     root: PathBuf,
-    cli: helper::Cli,
+    cli: helper::Cli<'static>,
 }
 
 impl Run for FixtureNotes {
@@ -311,9 +311,7 @@ fn process_in(root: &Path, meetings: &Path, settings: &NotesSettings) {
     let _boundary = boundary(root);
     let mut run = FixtureNotes {
         root: root.to_owned(),
-        cli: helper::Cli {
-            root: Some(root.to_owned()),
-        },
+        cli: helper::Cli::new(Some(root.to_owned())),
     };
     queue::drain(root, meetings, &mut run, || Ok(settings.clone())).unwrap();
 }

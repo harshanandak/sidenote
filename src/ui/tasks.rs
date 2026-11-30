@@ -6,7 +6,7 @@ use super::{
     list::text_title,
     roles,
     theme::Palette,
-    widgets::{hairline, label, pressable, scroll, spaced_caps},
+    widgets::{hairline, label, pressable, spaced_caps},
 };
 use chrono::{Duration, Local, NaiveDate};
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, row, text};
@@ -3723,7 +3723,12 @@ fn panel(s: &State, k: &Kit, p: Palette, overlay: bool, layer: &mut Vec<El>) -> 
             .min_h(0.0)
             .fill(p.card)
             .child(panel_top(title, overlay, p))
-            .child(scroll(body, "tasks-panel-scroll"))
+            .child(super::ask::detail_scroll(
+                s,
+                body,
+                "tasks-panel-scroll",
+                overlay,
+            ))
             .child(hairline(p))
             .child(foot),
     )
@@ -3775,7 +3780,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     }
     pane = pane.child(super::diary::return_link(s, p));
     let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
-    let body = match panel(s, k, p, overlay, layer) {
+    let panel = panel(s, k, p, overlay, layer);
+    let scroll = if overlay && panel.is_some() {
+        "tasks-panel-scroll"
+    } else {
+        "tasks-scroll"
+    };
+    let body = match panel {
         None => body.child(list_column(s, k, p, narrow, list_w, layer)),
         Some(panel) if overlay => body.child(panel.grow(1.0)),
         Some(panel) => body
@@ -3784,7 +3795,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .child(panel.w(panel_w)),
     };
     pane.child(body)
-        .child(super::ask::overlay(s, k, p, narrow, layer))
+        .child(super::ask::overlay(s, k, p, scroll, layer))
 }
 
 fn list_column(
@@ -3889,10 +3900,9 @@ fn list_column(
     if !narrow && t.panel.is_none() {
         doc = doc.child(key_hints(board_mode, p));
     }
-    col().grow(1.0).min_w(0.0).min_h(0.0).child(scroll(
-        col().w_full().items_center().child(doc),
-        "tasks-scroll",
-    ))
+    let viewport =
+        super::ask::page_scroll(s, col().w_full().items_center().child(doc), "tasks-scroll");
+    col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
 fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>) -> El {

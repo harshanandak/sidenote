@@ -787,7 +787,7 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
 }
 
 /// A panel's frame: top strip, scrolling body, hairline, footer.
-pub fn panel_frame(key: &str, top: El, body: El, foot: El, p: Palette) -> El {
+pub fn panel_frame(key: &str, top: El, viewport: El, foot: El, p: Palette) -> El {
     col()
         .key(key.to_string())
         .h_full()
@@ -795,7 +795,7 @@ pub fn panel_frame(key: &str, top: El, body: El, foot: El, p: Palette) -> El {
         .min_h(0.0)
         .fill(p.card)
         .child(top)
-        .child(scroll(body, &format!("{key}-scroll")))
+        .child(viewport)
         .child(hairline(p))
         .child(foot)
 }

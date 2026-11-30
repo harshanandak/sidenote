@@ -62,7 +62,7 @@ fn old_queued_short_jobs_are_skipped_by_both_worker_processes() {
     ])
     .unwrap();
     sidenote::core::Config::load_in(&state).expect("synthetic config must load");
-    sidenote::core::notes::queue::catch_up().unwrap();
+    sidenote::core::notes::queue::catch_up(None).unwrap();
     for id in [short_id, unknown_id] {
         assert!(
             !state

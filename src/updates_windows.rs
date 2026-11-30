@@ -686,6 +686,10 @@ pub fn init_activity() {
 
 /// Shared readers represent work. Apply needs an exclusive writer of the same file.
 pub fn activity(kind: ActivityKind) -> io::Result<Option<ActivityGuard>> {
+    #[cfg(test)]
+    if let Some(rooted) = activity::stage_tests::acquire(kind) {
+        return rooted.map(Some);
+    }
     if !installed() {
         return Ok(None);
     }
@@ -2079,8 +2083,7 @@ fn apply_installed(
                 .map_err(|_| "Close the Sidenote window before using the update command.")?,
         )
     };
-    let _gate = exclusive_at(&directory.join("update-activity.lock"))
-        .map_err(|_| "Wait for Ask, routing and notes jobs to finish before installing.")?;
+    let _gate = activity::admit(directory)?;
     let guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
     let _listener = LISTENER_CHECK.lock().unwrap_or_else(|e| e.into_inner());
     if listener_stopping() {
