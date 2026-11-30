@@ -2252,12 +2252,15 @@ mod writer_tests {
             s.live = Some(Live::scene(Phase::Paused, None).scene_pending(B));
             s.selected = Some(B.into());
         });
+        rt.settle_all();
         rt.frame(0.0);
         assert!(!preparing(&rt));
         rt.update(|s, _| s.selected = Some(A.into()));
+        rt.settle_all();
         rt.frame(0.0);
         assert!(preparing(&rt));
         rt.update(|s, _| s.parts_notes_requested(A, &submission, false));
+        rt.settle_all();
         rt.frame(0.0);
         assert!(!preparing(&rt));
     }
