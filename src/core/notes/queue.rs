@@ -1,5 +1,6 @@
 use super::{
-    Engine, Helper, JobState, Language, NotesSettings, Request,
+    Admission, Engine, Helper, JobState, Language, NotesSettings, Request,
+    attempt::Generation,
     helper::{self, Failure, Run},
     language, prompt, schema, transcript, translation,
 };
@@ -40,6 +41,8 @@ pub(super) struct Job {
     pub routing_fallbacks: Vec<core::meeting_router::fallback::RoutingFallback>,
     #[serde(default)]
     pub input_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<Generation>,
     #[serde(default)]
     pub replace_summary: bool,
     #[serde(default)]
@@ -71,6 +74,7 @@ impl Job {
             transcript_revision: None,
             routing_fallbacks: Vec::new(),
             input_revision: None,
+            generation: None,
             replace_summary: false,
             translation: None,
         }
@@ -268,13 +272,14 @@ fn complete(folder: &Path) -> bool {
     manifest(folder).is_ok_and(|m| m["status"] == "complete")
 }
 
+#[cfg(test)]
 pub(super) fn regenerate_in(
     root: &Path,
     meetings: &Path,
     id: &str,
     settings: &NotesSettings,
 ) -> io::Result<()> {
-    enqueue_request(root, meetings, id, Some(Request::TryAgain), settings, true)
+    enqueue_request(root, meetings, id, Some(Request::TryAgain), settings, true).map(|_| ())
 }
 
 pub(crate) fn enqueue_in(
@@ -284,25 +289,25 @@ pub(crate) fn enqueue_in(
     mode: Option<Request>,
     settings: &NotesSettings,
 ) -> io::Result<()> {
-    enqueue_request(root, meetings, id, mode, settings, false)
+    enqueue_request(root, meetings, id, mode, settings, false).map(|_| ())
 }
 
-fn enqueue_request(
+pub(super) fn enqueue_request(
     root: &Path,
     meetings: &Path,
     id: &str,
     mode: Option<Request>,
     settings: &NotesSettings,
     confirmed_regeneration: bool,
-) -> io::Result<()> {
+) -> io::Result<Admission> {
     let _update_activity = crate::updates::activity(crate::updates::ActivityKind::NotesEnqueue)?;
     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
-        return Ok(());
+        return Ok(Admission::Skipped);
     };
     if core::meeting_parts::held_in(root, meetings, id)?
         && meetings != core::meeting_parts::inputs(root)
     {
-        return Ok(());
+        return Ok(Admission::Skipped);
     }
     if !valid_id(id) {
         return Err(store_io::invalid("Invalid meeting id"));
@@ -313,13 +318,13 @@ fn enqueue_request(
                 "Turn on built-in Meeting summary in Settings first",
             ));
         }
-        return Ok(());
+        return Ok(Admission::Skipped);
     }
     if mode.is_none()
         && core::recording_guard::eligibility(root, meetings, id)?
             != core::recording_guard::Eligibility::Eligible
     {
-        return Ok(());
+        return Ok(Admission::Skipped);
     }
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
@@ -331,19 +336,17 @@ fn enqueue_request(
     };
     // A running job holds the job lock for its whole run. An existing job that needs no
     // change answers without taking that lock, so enqueue never waits on or fails at it.
-    if read(root, id)?.is_some_and(|job| {
-        (mode.is_none() && unchanged(&job))
+    let keep = |job: &Job| {
+        (mode.is_none() && unchanged(job))
             || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
-    }) {
-        return Ok(());
+    };
+    if let Some(job) = read(root, id)?.filter(keep) {
+        return Ok(Admission::Existing(job.generation));
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
     let previous = read(root, id)?;
-    if previous.as_ref().is_some_and(|job| {
-        (mode.is_none() && unchanged(job))
-            || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
-    }) {
-        return Ok(());
+    if let Some(job) = previous.as_ref().filter(|job| keep(job)) {
+        return Ok(Admission::Existing(job.generation.clone()));
     }
     let recovery = mode == Some(Request::UseCodex);
     let mode = if recovery {
@@ -383,12 +386,13 @@ fn enqueue_request(
     if meeting_job::preserve_summary(&folder, sorting || replace_summary) {
         let mut preserved = Job::new(None, settings);
         preserved.input_revision = Some(revision);
+        preserved.generation = previous.and_then(|job| job.generation);
         preserved.state = JobState::Done {
             fallback: false,
             tasks_failed: !folder.join("tasks.json").is_file(),
         };
         store_io::write(&job_path(root, id), &preserved)?;
-        return Ok(());
+        return Ok(Admission::Existing(preserved.generation));
     }
     if sorting && !folder.join("english-summary.json").is_file() {
         return Err(store_io::invalid("Make notes before sorting tasks"));
@@ -412,7 +416,10 @@ fn enqueue_request(
         next.helper = previous.helper;
         next.model = previous.model;
     }
-    store_io::write(&job_path(root, id), &next)
+    let generation = Generation::new()?;
+    next.generation = Some(generation.clone());
+    store_io::write(&job_path(root, id), &next)?;
+    Ok(Admission::Queued(generation))
 }
 
 fn failure(root: &Path, id: &str, job: &mut Job, error: Failure) -> io::Result<()> {

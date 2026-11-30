@@ -2,6 +2,8 @@ use super::{
     helper::{Failure, Run},
     *,
 };
+mod admission;
+mod attempt;
 #[cfg(windows)]
 mod corruption;
 mod english_first;
