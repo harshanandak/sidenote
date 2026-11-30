@@ -169,6 +169,9 @@ try {
 
         $changedBytes = [Text.Encoding]::UTF8.GetBytes('change')
         $replacementArchive = Get-QualificationFixtureIdentity $changedBytes
+        Assert-QualificationFilesRefused archive_single_positional_override 'positional parameter' {
+            Save-HexQualificationPublicArchive $fixtureStage ($fixtureArtifact.bytes + 1)
+        }
         Assert-QualificationFilesRefused archive_positional_override 'positional parameter' {
             Save-HexQualificationPublicArchive $fixtureStage $replacementArchive.bytes $replacementArchive.sha256
         }

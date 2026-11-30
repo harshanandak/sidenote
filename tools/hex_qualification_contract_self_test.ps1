@@ -160,9 +160,12 @@ try {
         @('string_size', 'property: archive_bytes', { $badBaseline.archive_bytes = '6' }),
         @('fractional_size', 'Invalid frozen speech archive size', { $badBaseline.archive_bytes = 6.5 }),
         @('zero_size', 'Invalid frozen speech archive size', { $badBaseline.archive_bytes = 0 }),
+        @('one_byte_over_cap', 'Invalid frozen speech archive size', { $badBaseline.archive_bytes = 512MB + 1 }),
         @('oversize', 'Invalid frozen speech archive size', { $badBaseline.archive_bytes = 513MB }),
         @('missing_digest', 'property: archive_sha256', { $null = $badBaseline.Remove('archive_sha256') }),
+        @('null_digest', 'property: archive_sha256', { $badBaseline.archive_sha256 = $null }),
         @('malformed_digest', 'Invalid frozen speech archive SHA-256', { $badBaseline.archive_sha256 = 'latest' }),
+        @('uppercase_digest', 'Invalid frozen speech archive SHA-256', { $badBaseline.archive_sha256 = 'A' * 64 }),
         @('zero_digest', 'Invalid frozen speech archive SHA-256', { $badBaseline.archive_sha256 = '0' * 64 })
     )) {
         $name, $reason, $edit = $case
