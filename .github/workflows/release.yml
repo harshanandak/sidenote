@@ -55,6 +55,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof') }}
 
 jobs:
+  select-green-ci:
+    name: Dry-run green main CI selection
+    if: >-
+      github.event_name == 'pull_request' &&
+      !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run_id: ${{ steps.select.outputs.run_id }}
+      attempt: ${{ steps.select.outputs.attempt }}
+      run_number: ${{ steps.select.outputs.run_number }}
+      sha: ${{ steps.select.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Test the CI run selector
+        run: python3 -I tools/test_release_ci_select.py
+      - name: Select a verified green main push
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I tools/release_ci_select.py
+      - name: Check out the selected commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ steps.select.outputs.sha }}
+          path: selected-ci-source
+          persist-credentials: false
+      - name: Verify the checkout is pinned
+        env:
+          SELECTED_SHA: ${{ steps.select.outputs.sha }}
+        run: test "$(git -C selected-ci-source rev-parse HEAD)" = "$SELECTED_SHA"
+
   package:
     name: Package Windows release artifacts
     if: >-
