@@ -2889,7 +2889,11 @@ fn appearance_mode(s: &State, k: &Kit, p: Palette) -> El {
         .fill(k.c.layer_01)
         .children(MODES.into_iter().enumerate().map(|(index, (mode, label))| {
             let selected = s.theme_mode == mode;
-            let ink = if selected { k.c.text_base } else { k.c.text_muted };
+            let ink = if selected {
+                k.c.text_base
+            } else {
+                k.c.text_muted
+            };
             row()
                 .key(format!("segment{index}"))
                 .role("radio")
@@ -4603,7 +4607,12 @@ pub(super) mod tests {
                 rt = settings_runtime(appearance_state(root.path()), size);
                 rt.set_system_dark(!os_dark);
                 rt.frame(0.2);
-                assert_appearance(&mut rt, if index == 2 { !os_dark } else { dark }, index, docked);
+                assert_appearance(
+                    &mut rt,
+                    if index == 2 { !os_dark } else { dark },
+                    index,
+                    docked,
+                );
                 rt.set_system_dark(os_dark);
                 rt.frame(0.2);
                 assert_appearance(&mut rt, dark, index, docked);
