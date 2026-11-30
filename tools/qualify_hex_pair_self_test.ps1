@@ -21,12 +21,9 @@ $wrapper = Join-Path $PSScriptRoot 'qualify_hex_pair.ps1'
 function Assert($condition, $label) { if (!$condition) { throw "FAIL pair.$Scenario ($label)" } }
 if (!$Scenario) {
     $FixtureRoot = [IO.Directory]::CreateDirectory((Join-Path $env:RUNNER_TEMP ('hex-proof-path-canary-' + [guid]::NewGuid()))).FullName
-    $source = Join-Path $PSScriptRoot 'hex_proof_fake.cs'
-    $fake = Join-Path $FixtureRoot 'fake.exe'
-    $compile = "Add-Type -Path '$($source.Replace("'", "''"))' -OutputAssembly '$($fake.Replace("'", "''"))' -OutputType ConsoleApplication -ReferencedAssemblies System.dll,System.Web.Extensions.dll -ErrorAction Stop"
+    . (Join-Path $PSScriptRoot 'hex_qualification_fixture_helpers.ps1')
     try {
-        & powershell.exe -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($compile)))
-        if ($LASTEXITCODE) { throw 'Pair fake compile failed.' }
+        New-HexProofFixtureBinary (Join-Path $FixtureRoot 'fake.exe')
         foreach ($mode in $cases.Keys) {
             & $ps -NoProfile -File $PSCommandPath -Scenario $mode -FixtureRoot $FixtureRoot
             if ($LASTEXITCODE) { throw "FAIL pair.$mode (child exit=$LASTEXITCODE)" }

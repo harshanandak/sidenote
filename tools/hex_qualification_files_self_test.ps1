@@ -1,6 +1,7 @@
 #Requires -Version 7.2
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'hex_qualification_inputs.ps1')
+. (Join-Path $PSScriptRoot 'hex_qualification_fixture_helpers.ps1')
 
 function Assert-QualificationFilesRefused([string]$Name, [string]$Expected, [scriptblock]$Action) {
     $emitted = [Collections.Generic.List[object]]::new()
@@ -12,18 +13,6 @@ function Assert-QualificationFilesRefused([string]$Name, [string]$Expected, [scr
         return "ok qualification.files.$Name"
     }
     throw "FAIL qualification.files.$Name (accepted)"
-}
-
-function Get-QualificationFixtureIdentity([byte[]]$Bytes) {
-    $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
-    @{ bytes = $Bytes.Length; sha256 = $sha }
-}
-
-function New-QualificationFixtureReply($Request, [byte[]]$Bytes) {
-    $reply = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
-    $reply.RequestMessage = $Request
-    $reply.Content = [Net.Http.ByteArrayContent]::new($Bytes)
-    $reply
 }
 
 function Write-QualificationFixture([string]$Name, [string]$Content) {

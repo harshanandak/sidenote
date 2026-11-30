@@ -1,5 +1,12 @@
 #Requires -Version 7.2
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'hex_qualification_fixture_helpers.ps1')
+. (Join-Path $PSScriptRoot 'hex_proof_json.ps1')
+if (!$env:pythonLocation -or ![IO.Path]::IsPathFullyQualified($env:pythonLocation)) {
+    throw 'FAIL prepare.entry.fixture_python_location'
+}
+$realPython = Join-Path $env:pythonLocation 'python.exe'
+if (![IO.File]::Exists($realPython)) { throw 'FAIL prepare.entry.fixture_python_missing' }
 $suite = [IO.Directory]::CreateDirectory((Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))).FullName
 $checkout = Join-Path $suite 'checkout'
 $root = Join-Path $suite 'runner'
@@ -7,13 +14,17 @@ $tools = Join-Path $checkout 'tools'
 $traceFile = Join-Path $suite 'calls.txt'
 $pidFile = Join-Path $suite 'speech-pid.txt'
 $python = Join-Path $suite 'python.exe'
-$realPython = (Get-Command python -CommandType Application).Source
 $entry = Join-Path $tools 'qualify_hex_prepare.ps1'
 try {
     $null = [IO.Directory]::CreateDirectory($tools)
     $null = [IO.Directory]::CreateDirectory($root)
     [IO.File]::WriteAllText($python, 'fixture')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify_hex_prepare.ps1') -Destination $entry
+    foreach ($name in 'hex_proof_worker.ps1', 'hex_proof_native.cs') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $tools
+    }
+    New-HexProofFixtureBinary (Join-Path $suite 'fake.exe')
+    [IO.File]::Copy((Join-Path $suite 'fake.exe'), (Join-Path $suite 'git.exe'))
     $null = & git -C $checkout init -q
     if ($LASTEXITCODE -ne 0) { throw 'FAIL prepare.entry.fixture_checkout' }
     $null = & git -C $checkout -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m fixture
@@ -27,6 +38,10 @@ function Add-FixtureStep([string]$Name) {
 }
 Add-FixtureStep 'load'
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'loader_boundary') { throw 'hex-proof-path-canary' }
+if ($env:HEX_ENTRY_FIXTURE_CASE -clike 'composed_*') {
+    . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_prepare_composed_fixture.ps1')
+    return
+}
 . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_qualification_inputs.ps1')
 $verifyFixtureFile = ${function:Assert-HexQualificationFile}
 function Assert-HexQualificationFile([string]$Directory, [string]$Name, $Identity) {
@@ -50,7 +65,8 @@ function Save-HexQualificationInstaller([string]$StageRoot) {
     [IO.File]::WriteAllText((Join-Path $StageRoot 'HexSetup.exe'), 'installer')
 }
 function Get-HexQualificationPins {
-    $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes('speech'))
+    $body = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wav_size') { 'short' } else { 'speech' }
+    $digest = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($body))
     @{ target = 'windows_x86_64'; public_speech = @{ bytes = 6; sha256 = [Convert]::ToHexString($digest).ToLowerInvariant() } }
 }
 function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirectory, [string]$ContractJson, [string]$SourceCommit) {
@@ -63,11 +79,14 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
         [IO.File]::ReadAllText((Join-Path $InputDirectory 'HexSetup.exe')) -cne 'installer' -or
         [IO.File]::ReadAllText((Join-Path $InputDirectory 'public-audio.wav')) -cne 'speech') { throw 'wrong contract or file' }
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'sanitized_observation') { throw 'Hex pair qualification failed: verify-install.' }
-    @{ mode = 'prepare'; status = 'prepared'; sidenote_source_commit = $SourceCommit }
+    $mode = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_mode') { 'full' } else { 'prepare' }
+    $status = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_status') { 'qualified' } else { 'prepared' }
+    @{ mode = $mode; status = $status; sidenote_source_commit = $SourceCommit }
 }
 '@)
     [IO.File]::WriteAllText((Join-Path $tools 'hex_prepare_entry_tools.ps1'), @'
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'tool_loader_boundary') { throw 'hex-proof-path-canary' }
+if ($env:HEX_ENTRY_FIXTURE_CASE -clike 'composed_*') { return }
 if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'speech_startup', 'speech_timeout') {
     . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'qualify_hex_pair_internal.ps1')
     . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_prepare_entry_tools.ps1')
@@ -79,8 +98,9 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
     $venvPython = Join-Path $venv 'Scripts\python.exe'
     if ($Arguments[1] -ceq '-c') {
         Add-FixtureStep 'python'
+        $expectedVersion = 'import sys; sys.exit(sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 11))'
         if ($Image -cne $env:HEX_ENTRY_FIXTURE_PYTHON -or $Arguments.Count -ne 3 -or $Arguments[0] -cne '-I' -or
-            !$Arguments[2].Contains('sys.version_info[:2] != (3, 11)')) { throw 'wrong version check' }
+            $Arguments[2] -cne $expectedVersion) { throw 'wrong version check' }
         if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'python_version') { throw 'hex-proof-output-canary' }
     } elseif ($Arguments[2] -ceq 'venv') {
         Add-FixtureStep 'venv'
@@ -88,9 +108,10 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
             ($Arguments -join '|') -cne "-I|-m|venv|$venv") { throw 'wrong venv invocation' }
     } elseif ($Arguments[2] -ceq 'pip') {
         Add-FixtureStep 'pip'
-        if ($Image -cne $venvPython -or $Arguments[0] -cne '-I' -or
-            $Arguments -cnotcontains '--require-hashes' -or $Arguments -cnotcontains '--only-binary' -or
-            $Arguments[-1] -cne (Join-Path $PSScriptRoot 'hex_prepare_speech_requirements.txt')) { throw 'wrong lock invocation' }
+        $expectedPip = '-I', '-m', 'pip', '--isolated', 'install', '--quiet', '--no-input', '--disable-pip-version-check',
+            '--index-url', 'https://pypi.org/simple', '--require-hashes', '--only-binary', ':all:',
+            '-r', (Join-Path $PSScriptRoot 'hex_prepare_speech_requirements.txt')
+        if ($Image -cne $venvPython -or ($Arguments -join '|') -cne ($expectedPip -join '|')) { throw 'wrong lock invocation' }
         if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'lock_refusal') { throw 'hex-proof-output-canary' }
     } elseif ($Arguments[0] -ceq '-I') {
         Add-FixtureStep 'speech'
@@ -100,6 +121,7 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
         if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'speech_refusal') { throw 'hex-proof-output-canary' }
         $wav = Join-Path $Arguments[2] 'public-audio.wav'
         if ($runFixtureChild) {
+            if ($Limit -ne 150000) { throw 'wrong speech deadline' }
             $code = @"
 import os, sys, time
 from pathlib import Path
@@ -134,13 +156,20 @@ time.sleep(60)
 
     $speechSteps = 'load archive python venv pip speech'
     $allSteps = "$speechSteps wav artifacts installer observe"
+    $composedSteps = 'load archive_http' + (' hex_http' * 7) + ' installer_signature'
     $cases = [ordered]@{
         protected_main = @('', $allSteps)
         release_excluded = @('input', '')
         pull_request_excluded = @('input', '')
+        absent_actions = @('input', '')
+        self_hosted = @('input', '')
         unprotected_main = @('input', '')
         other_ref = @('input', '')
         wrong_sha = @('input', '')
+        checkout_timeout = @('input', '')
+        checkout_stdout = @('input', '')
+        checkout_stderr = @('input', '')
+        checkout_malformed = @('input', '')
         loader_boundary = @('load', 'load')
         tool_loader_boundary = @('load', 'load')
         archive_refusal = @('archive', 'load archive')
@@ -154,6 +183,12 @@ time.sleep(60)
         artifact_refusal = @('artifacts', "$speechSteps wav artifacts")
         installer_refusal = @('installer', "$speechSteps wav artifacts installer")
         sanitized_observation = @('verify-install', $allSteps)
+        wrong_mode = @('observe', $allSteps)
+        wrong_status = @('observe', $allSteps)
+        composed_archive = @('archive', 'load archive_http')
+        composed_installer = @('installer', $composedSteps)
+        composed_evidence = @('evidence', "$composedSteps observe")
+        composed_success = @('', "$composedSteps observe")
     }
     foreach ($case in $cases.Keys) {
         [IO.File]::WriteAllText($traceFile, '')
@@ -167,7 +202,8 @@ time.sleep(60)
         }
         $start.Environment['RUNNER_TEMP'] = $root
         $start.Environment['GITHUB_ACTIONS'] = 'true'
-        $start.Environment['RUNNER_ENVIRONMENT'] = 'github-hosted'
+        if ($case -ceq 'absent_actions') { $null = $start.Environment.Remove('GITHUB_ACTIONS') }
+        $start.Environment['RUNNER_ENVIRONMENT'] = if ($case -ceq 'self_hosted') { 'self-hosted' } else { 'github-hosted' }
         $start.Environment['GITHUB_EVENT_NAME'] = switch -CaseSensitive ($case) {
             'release_excluded' { 'push' }
             'pull_request_excluded' { 'pull_request' }
@@ -182,6 +218,7 @@ time.sleep(60)
         $start.Environment['HEX_ENTRY_FIXTURE_TOOLS'] = $PSScriptRoot
         $start.Environment['HEX_ENTRY_FIXTURE_PID'] = $pidFile
         $start.Environment['HEX_ENTRY_FIXTURE_CASE'] = $case
+        if ($case -clike 'checkout_*') { $start.Environment['PATH'] = "$suite;$env:PATH" }
         $child = [Diagnostics.Process]::Start($start)
         try {
             $stdout = $child.StandardOutput.ReadToEndAsync()
@@ -193,12 +230,17 @@ time.sleep(60)
             if ([IO.File]::ReadAllText($traceFile).Trim() -cne $steps -or [IO.Directory]::GetFileSystemEntries($root).Length) {
                 throw "FAIL prepare.entry.$case ordering or cleanup"
             }
-            if ($case -cin 'speech_startup', 'speech_timeout') {
+            if ($case -clike 'checkout_*' -or $case -cin 'speech_startup', 'speech_timeout') {
                 [int]$childPid = 0
                 if (![IO.File]::Exists($pidFile) -or ![int]::TryParse([IO.File]::ReadAllText($pidFile), [ref]$childPid) -or
                     $childPid -le 0 -or (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) {
                     throw "FAIL prepare.entry.$case child did not start and exit"
                 }
+            }
+            if ($case -clike 'checkout_*') {
+                $maximum = if ($case -ceq 'checkout_timeout') { 6500 } else { 3500 }
+                $elapsed = ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($pidFile)).TotalMilliseconds
+                if ($elapsed -gt $maximum) { throw "FAIL prepare.entry.$case worker bound" }
             }
             if ($expected) {
                 if ($child.ExitCode -ne 1 -or $out -or $err -cne "Hex installer preparation failed: $expected.") {
@@ -206,9 +248,14 @@ time.sleep(60)
                 }
             } else {
                 if ($child.ExitCode -ne 0 -or $err) { throw "FAIL prepare.entry.$case result" }
-                $record = $out | ConvertFrom-Json -AsHashtable
-                if ($record.Count -ne 3 -or $record.mode -cne 'prepare' -or $record.status -cne 'prepared' -or
-                    $record.sidenote_source_commit -cne $sha) { throw "FAIL prepare.entry.$case projection" }
+                if ($case -ceq 'composed_success') {
+                    $projection = [IO.File]::ReadAllText((Join-Path $suite 'projection.json')) | ConvertFrom-Json -AsHashtable
+                    Assert-HexManifest (Read-ProofJson $out) $projection 'preparation projection'
+                } else {
+                    $record = $out | ConvertFrom-Json -AsHashtable
+                    if ($record.Count -ne 3 -or $record.mode -cne 'prepare' -or $record.status -cne 'prepared' -or
+                        $record.sidenote_source_commit -cne $sha) { throw "FAIL prepare.entry.$case projection" }
+                }
             }
             "ok prepare.entry.$case"
         } finally { $child.Dispose() }
@@ -216,12 +263,36 @@ time.sleep(60)
 
     . (Join-Path $PSScriptRoot 'qualify_hex_pair_internal.ps1')
     . (Join-Path $PSScriptRoot 'hex_prepare_entry_tools.ps1')
-    $command = 'if ($env:GITHUB_ACTIONS) { exit 1 }; [Console]::Write("captured")'
-    $reply = Invoke-HexPreparationTool (Join-Path $PSHOME 'pwsh.exe') @('-NoProfile', '-NonInteractive', '-Command', $command) $root 15000
+    $inputs = [IO.Directory]::CreateDirectory((Join-Path $root 'inputs')).FullName
+    $probe = Join-Path $tools 'verify-stage.ps1'
+    [IO.File]::WriteAllText($probe, @'
+param($Helper, $StageRoot)
+$ErrorActionPreference = 'Stop'
+. $Helper
+if ($env:GITHUB_ACTIONS -or $env:PIP_CONFIG_FILE -cne 'nul' -or
+    $env:APPDATA -ine (Join-Path $HOME 'AppData\Roaming') -or $env:LOCALAPPDATA -ine (Join-Path $HOME 'AppData\Local') -or
+    (Get-HexStageRoot $StageRoot) -ine $StageRoot) { exit 1 }
+[Console]::Write('captured')
+'@)
+    $helper = Join-Path $PSScriptRoot 'qualify_hex_artifacts_internal.ps1'
+    $arguments = '-NoProfile', '-NonInteractive', '-File', $probe, $helper, $inputs
+    $reply = Invoke-HexPreparationTool (Join-Path $PSHOME 'pwsh.exe') $arguments $root 15000
     if ($reply -cne 'captured') { throw 'FAIL prepare.entry.bounded_child' }
     'ok prepare.entry.bounded_child'
-} finally { [IO.Directory]::Delete($suite, $true) }
+} catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    throw
+} finally {
+    $objects = Join-Path $checkout '.git\objects'
+    if ([IO.Directory]::Exists($objects)) {
+        Get-ChildItem -LiteralPath $objects -File -Force -Recurse | Where-Object IsReadOnly | ForEach-Object { $_.IsReadOnly = $false }
+    }
+    [IO.Directory]::Delete($suite, $true)
+}
 'ok qualification.prepare.trusted_acquisition'
 'ok qualification.prepare.sanitized_evidence'
 'ok qualification.prepare.loader_boundary'
+'ok qualification.prepare.checkout_worker'
+'ok qualification.prepare.composed_acquisition'
+'ok qualification.prepare.composed_projection'
 'ok qualification.prepare.entry'

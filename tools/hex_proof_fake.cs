@@ -25,9 +25,9 @@ static class HexProofFake {
     [DllImport("kernel32")] static extern IntPtr GetStdHandle(int handle);
     [DllImport("kernel32")] static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
     [DllImport("kernel32")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
-    static int StartExitChild(string image, uint flags) {
+    static int StartExitChild(string image, uint flags, string args = "exit 0") {
         var startup = new Startup { Size = Marshal.SizeOf(typeof(Startup)) };
-        var command = new StringBuilder("\"" + image + "\" exit 0");
+        var command = new StringBuilder("\"" + image + "\" " + args);
         ProcessInfo info;
         if (!CreateProcessW(image, command, IntPtr.Zero, IntPtr.Zero, false, flags | 0x08000000,
                 IntPtr.Zero, null, ref startup, out info)) return Marshal.GetLastWin32Error();
@@ -35,7 +35,25 @@ static class HexProofFake {
         CloseHandle(info.Process);
         return 0;
     }
+    static void MarkWorkerPid(string path) {
+        File.WriteAllText(path + ".tmp", Process.GetCurrentProcess().Id.ToString());
+        File.Move(path + ".tmp", path);
+    }
     static int Main(string[] args) {
+        if (args[0] == "-C") {
+            if (args.Length != 5 || args[2] != "rev-parse" || args[3] != "--verify" || args[4] != "HEAD") return 97;
+            File.WriteAllText(Environment.GetEnvironmentVariable("HEX_ENTRY_FIXTURE_PID"), Process.GetCurrentProcess().Id.ToString());
+            var mode = Environment.GetEnvironmentVariable("HEX_ENTRY_FIXTURE_CASE");
+            if (mode == "checkout_malformed") {
+                Console.WriteLine(Environment.GetEnvironmentVariable("GITHUB_SHA"));
+                Console.WriteLine("unexpected extra line");
+                return 0;
+            }
+            if (mode == "checkout_stdout") Console.Write(new string('x', 4097));
+            if (mode == "checkout_stderr") Console.Error.Write(new string('x', 4097));
+            Thread.Sleep(60000);
+            return 0;
+        }
         var image = typeof(HexProofFake).Assembly.Location;
         var scenario = Path.GetFullPath(Path.Combine("..", "..", "fake-scenario.json"));
         if (args[0] != "heartbeat" && File.Exists(scenario))
@@ -68,17 +86,25 @@ static class HexProofFake {
                 return 0;
             case "stdout":
             case "stderr":
+            case "stdout-utf8":
+            case "stderr-utf8":
                 int size = int.Parse(args[1]);
                 var bytes = new byte[size];
-                Encoding.ASCII.GetBytes("hex-proof-output-canary").CopyTo(bytes, 0);
-                var stream = args[0] == "stdout" ? Console.OpenStandardOutput() : Console.OpenStandardError();
+                var prefix = Encoding.ASCII.GetBytes("hex-proof-output-canary");
+                prefix.CopyTo(bytes, 0);
+                bool utf8 = args[0].EndsWith("-utf8");
+                if (utf8) {
+                    for (int i = prefix.Length; i + 1 < size; i += 2) { bytes[i] = 0xc3; bytes[i+1] = 0xa9; }
+                    if ((size - prefix.Length) % 2 != 0) bytes[size - 1] = 0x78;
+                }
+                var stream = args[0].StartsWith("stdout") ? Console.OpenStandardOutput() : Console.OpenStandardError();
                 if (args.Length == 2) {
                     stream.Write(bytes, 0, bytes.Length);
                     return 0;
                 }
                 stream.Write(bytes, 0, bytes.Length - 1);
                 File.WriteAllText("at-cap", args[0]);
-                stream.WriteByte(0x78);
+                stream.WriteByte(utf8 ? bytes[size - 1] : (byte)0x78);
                 Thread.Sleep(60000);
                 return 0;
             case "hold":
@@ -90,6 +116,23 @@ static class HexProofFake {
                 using (var child = Process.Start(new ProcessStartInfo(image, "hold " + args[1]) {
                     UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true })) {
                     while (!File.Exists("pipe-held") && !child.HasExited) Thread.Sleep(10);
+                    return child.HasExited ? 96 : 0;
+                }
+            case "worker-wait":
+                if (args.Length == 2 && (GetFileType(GetStdHandle(-11)) != 3 || GetFileType(GetStdHandle(-12)) != 3)) return 96;
+                MarkWorkerPid("worker-child-pid");
+                Thread.Sleep(60000);
+                return 0;
+            case "worker-parent":
+                MarkWorkerPid("worker-parent-pid");
+                if (args[1] == "closed") {
+                    if (StartExitChild(image, 0, "worker-wait") != 0) return 96;
+                    while (!File.Exists("worker-child-pid")) Thread.Sleep(10);
+                    return 0;
+                }
+                using (var child = Process.Start(new ProcessStartInfo(image, "worker-wait pipes") {
+                    UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true })) {
+                    while (!File.Exists("worker-child-pid") && !child.HasExited) Thread.Sleep(10);
                     return child.HasExited ? 96 : 0;
                 }
             case "status":
@@ -176,6 +219,7 @@ static class HexProofFake {
                 }
                 File.WriteAllText("guards", denied.ToString());
                 string pid = Process.GetCurrentProcess().Id.ToString();
+                if (scenario == "composed_success" && File.Exists("first-pid")) File.WriteAllText("composed-relaunch", "");
                 if (scenario == "relaunch_pid" && File.Exists("first-pid")) pid = File.ReadAllText("first-pid");
                 File.WriteAllText("first-pid", pid);
                 File.WriteAllText("resident", "");
@@ -200,10 +244,11 @@ static class HexProofFake {
                 if (scenario == "late_ready") Thread.Sleep(4000);
                 if (scenario == "status_oversize") { Console.Write(new string('x', (1 << 20) + 1)); Thread.Sleep(60000); }
                 string preparing = scenario == "ready_timeout" ? "\"parakeet_v2\"" : scenario == "malformed_preparing" ? "true" : "null";
+                string model = scenario == "composed_success" && File.Exists("composed-relaunch") ? "parakeet_v2" : "parakeet_v3";
                 Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +
                     "\",\"pid\":" + (scenario == "status_pid" ? "-1" : File.ReadAllText("first-pid")) +
                     ",\"meeting\":{\"state\":\"idle\"},\"capture\":{\"state\":\"idle\"},\"listener\":{\"running\":true}," +
-                    "\"model\":{\"id\":\"parakeet_v3\",\"preparing\":" + preparing + "}}");
+                    "\"model\":{\"id\":\"" + model + "\",\"preparing\":" + preparing + "}}");
                 return 0;
             default:
                 if (args.Length != 3 || !File.Exists(args[0]) || !File.Exists(args[1]) || !File.Exists(args[2])) return 94;

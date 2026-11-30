@@ -67,15 +67,21 @@ throw ('Proof driver fixture message ' + '591.')
 
 'hex_proof_runner_self_test.ps1', 'hex_proof_capture_self_test.ps1', 'hex_proof_workspace_self_test.ps1',
 'hex_proof_json_self_test.ps1', 'qualify_hex_pair_self_test.ps1', 'hex_qualification_contract_self_test.ps1',
-'hex_qualification_files_self_test.ps1', 'qualify_hex_prepare_self_test.ps1', 'hex_prepare_routing_self_test.ps1' | ForEach-Object {
+'hex_qualification_files_self_test.ps1', 'qualify_hex_prepare_self_test.ps1', 'qualify_hex_artifacts_self_test.ps1',
+'hex_prepare_routing_self_test.ps1' | ForEach-Object {
     Invoke-ProofSelfTest (Join-Path $PSScriptRoot $_)
 } | Tee-Object -Variable results
 if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains 'ok runner.fixed_step_messages' -or
+    $results -cnotcontains 'ok runner.worker_pipe_descendant' -or $results -cnotcontains 'ok runner.worker_success_descendant' -or
+    $results -cnotcontains 'ok runner.worker_stream_caps' -or $results -cnotcontains 'ok runner.worker_cancellation' -or
+    $results -cnotcontains 'ok runner.worker_cleanup_deadline' -or $results -cnotcontains 'Hex artifact qualification self-test passed.' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
     $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare' -or
     $results -cnotcontains 'ok qualification.prepare.entry' -or $results -cnotcontains 'ok qualification.prepare.trusted_acquisition' -or
     $results -cnotcontains 'ok qualification.prepare.sanitized_evidence' -or $results -cnotcontains 'ok qualification.prepare.loader_boundary' -or
+    $results -cnotcontains 'ok qualification.prepare.checkout_worker' -or $results -cnotcontains 'ok qualification.prepare.composed_acquisition' -or
+    $results -cnotcontains 'ok qualification.prepare.composed_projection' -or
     $results -cnotcontains 'ok qualification.selection.protected_main' -or $results -cnotcontains 'ok qualification.selection.release_exclusion') {
     throw 'FAIL runner.test_registration (expected fixture reports were absent)'
 }
