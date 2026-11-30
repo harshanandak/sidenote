@@ -1,5 +1,4 @@
 use super::{file_reads, store_io};
-#[cfg(test)]
 use crate::hex_policy::{self, Backend, Error};
 use crate::hex_policy::{Ownership, RegistryValue, disabled_value};
 use serde::{Deserialize, Serialize};
@@ -133,7 +132,6 @@ impl Journal {
             }
     }
 
-    #[cfg(test)]
     fn clear_policy(&mut self) {
         self.phase = Phase::Unmanaged;
         self.ownership = None;
@@ -144,20 +142,15 @@ impl Journal {
 
 type Result<T> = std::result::Result<T, Phase>;
 const INVALID: Phase = Phase::Failed(Failed::InvalidJournal);
-#[cfg(test)]
 const CONFLICT: Phase = Phase::Failed(Failed::PolicyConflict);
-#[cfg(test)]
 const UNCERTAIN: Phase = Phase::Pending(Pending::PolicyUncertain);
-#[cfg(test)]
 const APPLY_FINALIZE: Phase = Phase::Pending(Pending::PolicyFinalize);
-#[cfg(test)]
 const REVERSE_FINALIZE: Phase = Phase::Pending(Pending::ReverseFinalize);
 
 pub(crate) struct Session {
     _lock: File,
     path: PathBuf,
     journal: RefCell<Journal>,
-    #[cfg(test)]
     replaced: Cell<bool>,
     write_failed: Cell<bool>,
 }
@@ -182,7 +175,6 @@ impl Session {
             _lock: lock,
             path,
             journal: RefCell::new(journal),
-            #[cfg(test)]
             replaced: Cell::new(false),
             write_failed: Cell::new(false),
         })
@@ -205,6 +197,11 @@ impl Session {
                 .ownership
                 .as_ref()
                 .is_some_and(Ownership::is_pending)
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn phase(&self) -> Phase {
+        self.journal.borrow().phase
     }
 
     #[cfg(windows)]
@@ -231,17 +228,17 @@ impl Session {
         })
     }
 
-    #[cfg(all(windows, test))]
+    #[cfg(windows)]
     pub(crate) fn applied(&self) -> bool {
         self.journal.borrow().ownership.is_some()
     }
 
-    #[cfg(all(windows, test))]
+    #[cfg(windows)]
     pub(crate) fn witnessed(&self) -> bool {
         self.journal.borrow().exit_after_apply.is_some()
     }
 
-    #[cfg(all(windows, test))]
+    #[cfg(windows)]
     pub(crate) fn witness_exit(&self) -> Result<Phase> {
         let phase = Phase::Pending(Pending::AwaitLaunch);
         self.save(|journal| {
@@ -252,7 +249,7 @@ impl Session {
         Ok(phase)
     }
 
-    #[cfg(all(windows, test))]
+    #[cfg(windows)]
     pub(crate) fn recover(&self, registry: &mut impl Backend) -> Result<bool> {
         let result = apply_locked(self, registry, false);
         if let Err(phase) = result
@@ -292,7 +289,6 @@ impl Session {
         Ok(())
     }
 
-    #[cfg(test)]
     fn begin(&self, direction: Direction, ownership: &Ownership) -> io::Result<()> {
         let generation = self
             .journal
@@ -324,7 +320,6 @@ impl Session {
         })
     }
 
-    #[cfg(test)]
     fn finish_apply(&self) -> io::Result<()> {
         self.save(|journal| {
             journal.ownership.as_mut().unwrap().mark_applied();
@@ -332,7 +327,6 @@ impl Session {
         })
     }
 
-    #[cfg(test)]
     fn receipt(&self) -> io::Result<()> {
         self.save(|journal| {
             let operation = journal.operation.as_mut().unwrap();
@@ -343,7 +337,6 @@ impl Session {
         })
     }
 
-    #[cfg(test)]
     fn finish_reverse(&self) -> Result<()> {
         self.save(Journal::clear_policy)
             .map_err(|_| REVERSE_FINALIZE)
@@ -379,13 +372,11 @@ pub(crate) fn root() -> Option<PathBuf> {
         .then(|| local.join("Sidenote/updates/hex-pin"))
 }
 
-#[cfg(test)]
 struct Journaled<'a, B> {
     backend: &'a mut B,
     session: &'a Session,
 }
 
-#[cfg(test)]
 impl<B: Backend> Backend for Journaled<'_, B> {
     fn read(&mut self) -> io::Result<Option<RegistryValue>> {
         self.backend.read()
@@ -415,7 +406,6 @@ pub(super) fn apply_in(root: &Path, registry: &mut impl Backend) -> Result<Journ
     Ok(session.journal.into_inner())
 }
 
-#[cfg(test)]
 pub(crate) fn apply_locked(
     session: &Session,
     registry: &mut impl Backend,
@@ -525,4 +515,4 @@ pub(super) fn unmanage_in(root: &Path, registry: &mut impl Backend) -> Result<Jo
 mod tests;
 
 #[cfg(all(windows, test))]
-pub(crate) use tests::fail_save;
+pub(crate) use tests::{Fake as FakeRegistry, fail_save};

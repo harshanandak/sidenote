@@ -40,11 +40,11 @@ fn fail_write_at<T>(stage: WriteStage, run: impl FnOnce() -> T) -> T {
 }
 
 #[derive(Default)]
-struct Fake {
-    value: Option<RegistryValue>,
+pub(crate) struct Fake {
+    pub(crate) value: Option<RegistryValue>,
     reads: usize,
     attempts: usize,
-    writes: usize,
+    pub(crate) writes: usize,
     edit: Option<RegistryValue>,
     deny: bool,
 }
