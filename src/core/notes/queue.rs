@@ -1,6 +1,6 @@
 use super::{
     Engine, Helper, JobState, Language, NotesSettings, Request,
-    attempt::Generation,
+    attempt::{self, Generation},
     helper::{self, Failure, Run},
     language, prompt, schema, transcript, translation,
 };
@@ -43,6 +43,8 @@ pub(super) struct Job {
     pub input_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<Generation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_attempt: Option<attempt::Identity>,
     #[serde(default)]
     pub replace_summary: bool,
     #[serde(default)]
@@ -75,6 +77,7 @@ impl Job {
             routing_fallbacks: Vec::new(),
             input_revision: None,
             generation: None,
+            active_attempt: None,
             replace_summary: false,
             translation: None,
         }
@@ -157,6 +160,16 @@ fn jobs(root: &Path) -> PathBuf {
 fn job_path(root: &Path, id: &str) -> PathBuf {
     jobs(root).join(format!("{id}.json"))
 }
+pub(super) fn job_owned(root: &Path, id: &str) -> io::Result<bool> {
+    let path = jobs(root).join(format!("{id}.lock"));
+    if !path.try_exists()? {
+        return Ok(false);
+    }
+    match core::meeting_delete::MeetingClaim::try_lock(&path) {
+        Err(error) if core::meeting_delete::busy(&error) => Ok(true),
+        result => result.map(|_| false),
+    }
+}
 pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 100
@@ -233,6 +246,9 @@ pub(crate) fn accepted(root: &Path, meetings: &Path, id: &str) -> io::Result<boo
     Ok(read(root, id)?.is_some_and(|job| job.input_revision.as_ref() == Some(&revision)))
 }
 fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -> io::Result<()> {
+    if state != JobState::Running {
+        job.active_attempt = None;
+    }
     job.state = state;
     job.updated_at = now();
     job.message = message.into();
@@ -586,6 +602,8 @@ fn process(
     pinned.helper = Some(helper);
     pinned.model = job.model.clone();
     let settings = &pinned;
+    let attempt = attempt::Attempt::start(root, id, job)?;
+    job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
     let (routed, saved) = match input {
         Input::Original => (
@@ -1130,6 +1148,7 @@ pub(super) fn drain_locked(
             };
             input = saved;
         }
+        job.active_attempt = None;
         let mut before = job.clone();
         let result = process(root, meetings, &id, &mut job, &settings, run, input);
         if matches!(&result, Err(e) if e.kind() == io::ErrorKind::WouldBlock) {

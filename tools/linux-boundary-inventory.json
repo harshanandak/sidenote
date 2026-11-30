@@ -221,17 +221,19 @@
 
   "src/core/model_catalog.rs": "871f26ea5f51c7bfa844ceaa6f3db0a9316e162a2fbd6a6f0c276ba0512a3d09",
 
+  "src/core/notes/attempt.rs": "5c155d242ad6826a5dfd33668bcc9c337bceb245fda24860043a3e70d61cd223",
+
   "src/core/notes/draft.rs": "37dae7f773b0f47a10633b4a8ae6fe1bc3d9b16632b4093d6c1c6a539eabfb49",
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "715f909ba9f337c949437d62b514ae356b68a893265044adaede1944b7718109",
+  "src/core/notes/queue.rs": "8d1cbb034b1bb00ab882b2b25f23d2d36609b2c7ccc649dc117144e8d481a457",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 
   "src/core/notes/tests.rs": "ead4f93adf0dfdfdd5d50f1a2ed73560ff140954fc2494dd61b8ac133e0c83f9",
 
-  "src/core/notes/tests/attempt.rs": "6866b11a46cea0576f6b6dfd5ca1ae9d87c29c1b578ce8cd2e8afa2b730ae5a9",
+  "src/core/notes/tests/attempt.rs": "42f88b1b7ff1f782b70dc5800e64f4ce3d3e68bfb0c92f17dc02425cdd57d0cd",
 
   "src/core/notes/tests/corruption.rs": "22bd6f4b4809efa5810b067bccd89e089ffb3adc5e8806c7d7b768b8aa6c5147",
 
