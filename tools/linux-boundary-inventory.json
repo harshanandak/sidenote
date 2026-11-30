@@ -221,11 +221,13 @@
 
   "src/core/model_catalog.rs": "871f26ea5f51c7bfa844ceaa6f3db0a9316e162a2fbd6a6f0c276ba0512a3d09",
 
+  "src/core/notes/attempt.rs": "d20e29ab72bebc59450c817d0c86fa6e56b98cd737e1397a16dd0efadf590bd8",
+
   "src/core/notes/draft.rs": "37dae7f773b0f47a10633b4a8ae6fe1bc3d9b16632b4093d6c1c6a539eabfb49",
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "67df741e61d5dfd4736dc3af69eb6226886571e80b5fa4e3c7d859b6af5aae12",
+  "src/core/notes/queue.rs": "c8b00599f5dc06b8bd38625e4b12b844ed43a4fc9b86b77e36363ecb0416dd44",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 
@@ -233,7 +235,7 @@
 
   "src/core/notes/tests/admission.rs": "f163ccb431198f607946c8daeb7bdf9d7d7888ed32a15b70612844bb4a0768de",
 
-  "src/core/notes/tests/attempt.rs": "6866b11a46cea0576f6b6dfd5ca1ae9d87c29c1b578ce8cd2e8afa2b730ae5a9",
+  "src/core/notes/tests/attempt.rs": "ba48a7d6534e06b86333f4b5f0d2223ce91d4014f0009367506867a531a58cf4",
 
   "src/core/notes/tests/corruption.rs": "22bd6f4b4809efa5810b067bccd89e089ffb3adc5e8806c7d7b768b8aa6c5147",
 
