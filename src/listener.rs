@@ -626,6 +626,18 @@ pub(crate) fn log_lock_exit(error: &io::Error) {
         log(&format!("exit reason=lock-error kind={:?}", error.kind()));
     }
 }
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+fn launch_meeting_overlay(ui_allowed: bool, launch: impl FnOnce()) {
+    const SIDENOTE_RECORDING_OVERLAY: bool = false;
+    if !SIDENOTE_RECORDING_OVERLAY {
+        return;
+    }
+    if ui_allowed {
+        launch();
+    }
+}
+
 pub fn run() -> ! {
     let _instance = match acquire_lock() {
         Ok(lock) => lock,
@@ -642,9 +654,9 @@ pub fn run() -> ! {
     let isolated = std::env::args().any(|a| a == "--listener-isolated")
         && std::env::args().any(|a| a == "--data-dir");
     #[cfg(all(windows, feature = "desktop"))]
-    if crate::service::ui_allowed() {
+    launch_meeting_overlay(crate::service::ui_allowed(), || {
         crate::meeting_icon::start(isolated);
-    }
+    });
     if isolated && !std::env::args().any(|a| a == "--floating-icon-replay") {
         loop {
             if let Some(source) = crate::updates::listener_stop_source() {
@@ -744,6 +756,17 @@ pub(crate) fn service_background() -> Background {
 #[cfg(test)]
 mod pipeline_tests {
     use super::*;
+    #[test]
+    fn saved_enabled_meeting_overlay_does_not_launch() {
+        let config: crate::core::Config =
+            serde_json::from_str(r#"{"version":1,"features":{},"meeting_icon_enabled":true}"#)
+                .unwrap();
+        assert!(config.meeting_icon_enabled);
+        launch_meeting_overlay(true, || {
+            panic!("saved overlay preference must not launch Sidenote's overlay")
+        });
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn discovery_does_not_open_inputs_before_the_queue_captures_them() {
