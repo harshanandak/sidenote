@@ -711,7 +711,6 @@ fn recycle_meeting_in(
                 }
                 Some("starting") => Eligibility::Recording,
                 Some("recording") if selected => Eligibility::Recording,
-                Some("paused") if selected => Eligibility::Paused,
                 Some("finishing" | "stopping" | "transcribing") if selected => {
                     Eligibility::Processing
                 }
@@ -728,16 +727,14 @@ fn recycle_meeting_in(
                 if session.pending_start_ms.is_some() {
                     return Ok(Eligibility::Recording);
                 }
-                if ids.contains(&session.id) {
-                    match session.phase {
-                        super::meeting_parts::Phase::Recording => {
-                            return Ok(Eligibility::Recording);
-                        }
-                        super::meeting_parts::Phase::Paused => return Ok(Eligibility::Paused),
-                        super::meeting_parts::Phase::Ended => {}
-                    }
+                if ids.contains(&session.id)
+                    && session.phase == super::meeting_parts::Phase::Recording
+                {
+                    return Ok(Eligibility::Recording);
                 }
             }
+            // Storage holds the exclusive claims through suppression and the move. Queue writers
+            // take a shared claim before locking a job, so a new job cannot start after these probes.
             for id in ids {
                 if super::notes::queue::recycle_busy(state, id)?
                     || super::meeting_router::jobs::recycle_busy(state, id)?
@@ -1195,6 +1192,10 @@ mod diary_title_tests {
 }
 
 #[cfg(test)]
+#[path = "meetings/paused_delete_tests.rs"]
+mod paused_delete_tests;
+
+#[cfg(test)]
 mod recycle_tests {
     use super::*;
     use crate::core::meeting_delete::{
@@ -1309,12 +1310,8 @@ mod recycle_tests {
         }
         let pending = state.join("local/router-queue/100-1.json");
         fs::create_dir_all(pending.parent().unwrap()).unwrap();
-        fs::write(&pending, b"{}").unwrap();
-        assert!(matches!(
-            attempt(),
-            Err(DeleteError::Refused(Eligibility::Processing))
-        ));
-        fs::remove_file(pending).unwrap();
+        let request = br#"{"id":"100-1","generation":1}"#;
+        fs::write(&pending, request).unwrap();
         fs::write(source.join("final.pending"), b"").unwrap();
         assert!(matches!(
             attempt(),
@@ -1364,6 +1361,7 @@ mod recycle_tests {
             .unwrap()
             .restore(&txn)
             .unwrap();
+        assert_eq!(fs::read(pending).unwrap(), request);
         assert_eq!(
             fs::read(source.join("transcript.ndjson")).unwrap(),
             b"synthetic"

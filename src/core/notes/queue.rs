@@ -966,6 +966,7 @@ pub(super) fn drain(
     };
     drain_locked(root, meetings, run, load)
 }
+
 pub(super) fn drain_locked(
     root: &Path,
     meetings: &Path,
@@ -1464,8 +1465,9 @@ pub(crate) fn recycle_busy(
     id: &str,
 ) -> Result<bool, core::meeting_delete::DeleteError> {
     use core::meeting_delete::{DeleteStage::JobState, check_recycle_busy};
+    // Keep read failures visible. A readable row's state does not establish ownership.
     check_recycle_busy(
-        active(root, id),
+        read(root, id).map(|_| false),
         &jobs(root).join(format!("{id}.lock")),
         JobState,
     )

@@ -1065,49 +1065,13 @@ mod tests {
             assert!(rt.state.live.is_some());
         }
         rt.state.live = None;
-        for status in ["recording", "paused", "finishing"] {
+        for status in ["recording", "finishing"] {
             let hex = hex_status(status, &id);
             tap(&mut rt, "delete-confirm");
             wait_recycle(&mut rt);
             assert!(rt.find("meeting-delete-error").is_some());
             hex.join().unwrap();
         }
-        let queued = rt
-            .state
-            .store
-            .root
-            .join(format!("local/router-queue/{id}.json"));
-        write(&queued, json!({}));
-        let hex = hex_status("idle", &id);
-        tap(&mut rt, "delete-confirm");
-        wait_recycle(&mut rt);
-        assert_eq!(
-            rt.state.delete_ui.error,
-            Some(reason(DeleteError::Refused(Eligibility::Processing)))
-        );
-        hex.join().unwrap();
-        fs::remove_file(queued).unwrap();
-        let notes_job = rt
-            .state
-            .store
-            .root
-            .join(format!("local/notes-jobs/{id}.json"));
-        write(
-            &notes_job,
-            json!({
-                "state": "running", "attempts": 0, "model": "", "instructions": "",
-                "updated_at": Utc::now().timestamp_millis(), "message": ""
-            }),
-        );
-        let hex = hex_status("idle", &id);
-        tap(&mut rt, "delete-confirm");
-        wait_recycle(&mut rt);
-        assert_eq!(
-            rt.state.delete_ui.error,
-            Some(reason(DeleteError::Refused(Eligibility::Processing)))
-        );
-        hex.join().unwrap();
-        fs::remove_file(notes_job).unwrap();
         rt.state.meetings[0].device = Some("Synthetic peer".into());
         tap(&mut rt, "delete-confirm");
         wait_recycle(&mut rt);
@@ -1123,6 +1087,36 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        rt.state.meetings[0].device = None;
+        let queued = rt
+            .state
+            .store
+            .root
+            .join(format!("local/router-queue/{id}.json"));
+        write(&queued, json!({"id": id, "generation": 1}));
+        let notes_job = rt
+            .state
+            .store
+            .root
+            .join(format!("local/notes-jobs/{id}.json"));
+        write(
+            &notes_job,
+            json!({
+                "state": "running", "attempts": 0, "model": "", "instructions": "",
+                "updated_at": Utc::now().timestamp_millis(), "message": ""
+            }),
+        );
+        let hex = hex_status("paused", &id);
+        tap(&mut rt, "delete-confirm");
+        wait_recycle(&mut rt);
+        hex.join().unwrap();
+        assert!(rt.state.delete_ui.undo.is_some());
+        assert!(!queued.exists());
+        assert!(!notes_job.exists());
+        tap(&mut rt, "delete-undo");
+        wait_recycle(&mut rt);
+        assert!(queued.is_file());
+        assert!(notes_job.is_file());
     }
 
     #[test]
