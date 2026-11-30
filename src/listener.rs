@@ -626,8 +626,25 @@ pub(crate) fn log_lock_exit(error: &io::Error) {
         log(&format!("exit reason=lock-error kind={:?}", error.kind()));
     }
 }
-pub fn run() -> ! {
-    let _instance = match acquire_lock() {
+
+#[cfg(all(windows, feature = "desktop"))]
+fn launch_meeting_overlay(ui_allowed: bool, launch: impl FnOnce()) {
+    const SIDENOTE_RECORDING_OVERLAY: bool = false;
+    if !SIDENOTE_RECORDING_OVERLAY {
+        return;
+    }
+    if ui_allowed {
+        launch();
+    }
+}
+
+#[cfg(all(windows, feature = "desktop", test))]
+pub(crate) fn overlay_startup_fixture() -> bool {
+    std::env::var_os("SIDENOTE_TEST_OVERLAY_STARTUP").is_some()
+}
+
+fn listener_startup() -> (Option<fs::File>, bool) {
+    let instance = match acquire_lock() {
         Ok(lock) => lock,
         Err(error) => {
             log_lock_exit(&error);
@@ -642,10 +659,15 @@ pub fn run() -> ! {
     let isolated = std::env::args().any(|a| a == "--listener-isolated")
         && std::env::args().any(|a| a == "--data-dir");
     #[cfg(all(windows, feature = "desktop"))]
-    if crate::service::ui_allowed() {
+    launch_meeting_overlay(crate::service::ui_allowed(), || {
         crate::meeting_icon::start(isolated);
-    }
-    if isolated && !std::env::args().any(|a| a == "--floating-icon-replay") {
+    });
+    (instance, isolated)
+}
+
+pub fn run() -> ! {
+    let (_instance, isolated) = listener_startup();
+    if isolated {
         loop {
             if let Some(source) = crate::updates::listener_stop_source() {
                 log(&format!("exit reason=stop source=isolated/{source}"));
@@ -744,6 +766,47 @@ pub(crate) fn service_background() -> Background {
 #[cfg(test)]
 mod pipeline_tests {
     use super::*;
+    #[cfg(all(windows, feature = "desktop"))]
+    #[test]
+    fn saved_enabled_meeting_overlay_does_not_launch() {
+        if !overlay_startup_fixture() {
+            let app_data = tempfile::tempdir().unwrap();
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "listener::pipeline_tests::saved_enabled_meeting_overlay_does_not_launch",
+                ])
+                .env("SIDENOTE_TEST_OVERLAY_STARTUP", "1")
+                .env("LOCALAPPDATA", app_data.path())
+                .output()
+                .unwrap();
+            let output = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && output.contains("1 passed"),
+                "{output}"
+            );
+            return;
+        }
+        let state = crate::core::state_dir();
+        assert!(state.starts_with(crate::test_home()));
+        fs::create_dir_all(&state).unwrap();
+        let path = state.join("config.json");
+        let config = br#"{"version":1,"features":{},"meeting_icon_enabled":true,"meeting_icon_in_captures":true}"#;
+        fs::write(&path, config).unwrap();
+        assert_eq!(
+            crate::core::Config::meeting_icon_settings(&state),
+            (true, true)
+        );
+        assert!(crate::service::ui_allowed());
+        let _startup = listener_startup();
+        assert!(state.join("local/recorder-heartbeat.json").is_file());
+        assert_eq!(
+            crate::core::Config::meeting_icon_settings(&state),
+            (true, true)
+        );
+        assert_eq!(fs::read(&path).unwrap(), config);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn discovery_does_not_open_inputs_before_the_queue_captures_them() {
