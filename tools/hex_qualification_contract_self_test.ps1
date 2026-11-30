@@ -17,6 +17,7 @@ $pins.mode = 'prepare'
 $pins.sidenote = @{ source_commit = $source }
 $prepare = $pins | ConvertTo-Json -Depth 8
 $pins.mode = 'full'
+$null = $pins.Remove('hex_model')
 $pins.sidenote += @{ toolchain = '1.95.0-x86_64-pc-windows-gnu'; features = @('dev', 'asr-runtime')
     artifact_id = 1; bytes = 5; sha256 = 'b' * 64 }
 $pins.probe = @{ source_commit = 'c' * 40; toolchain = '10.0.100'; features = @()
@@ -30,6 +31,36 @@ $pair = Read-HexQualificationContract $full 'full' $source $expectedProducers
 if ($ready.Contains('probe') -or $pair.probe.artifact_id -ne 2 -or $pair.public_speech.license -cne 'CC-BY-4.0') {
     throw 'FAIL qualification.contract.accepted_shape'
 }
+$expectedModel = [ordered]@{
+    target = 'hex_model'; kind = 'gguf'; id = 'parakeet_unified_en'
+    filename = 'parakeet-unified-en-0.6b-Q8_0.gguf'; bytes = 731357568L
+    sha256 = '4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795'
+    repository = 'handy-computer/parakeet-unified-en-0.6b-gguf'
+    revision = '7e948f21b7bdbac698d3318db9d350f1096f3b6c'
+    url = 'https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/resolve/' +
+        '7e948f21b7bdbac698d3318db9d350f1096f3b6c/parakeet-unified-en-0.6b-Q8_0.gguf'
+}
+Assert-HexManifest (Read-ProofJson (ConvertTo-Json -InputObject $ready.hex_model -Depth 4)) $expectedModel 'hex_model'
+$fullKeys = 'candidate,target,installer_url,hex_files,public_speech,mode,sidenote,probe,required_capabilities'
+if (($pair.Keys -join ',') -cne $fullKeys) { throw 'FAIL qualification.contract.full_model_less_shape' }
+$withModel = $full | ConvertFrom-Json -AsHashtable
+$withModel.hex_model = $expectedModel
+Assert-ContractRefused full_unexpected_model '\AUnexpected or duplicate property in manifest: qualification\z' {
+    Read-HexQualificationContract ($withModel | ConvertTo-Json -Depth 8) 'full' $source $expectedProducers
+}
+foreach ($key in $expectedModel.Keys) {
+    $edited = $prepare | ConvertFrom-Json -AsHashtable
+    $edited.hex_model[$key] = if ($key -ceq 'bytes') { $expectedModel.bytes + 1 } else { $expectedModel[$key] + '-changed' }
+    Assert-ContractRefused "model_changed_$key" ("\A" + [regex]::Escape("Candidate manifest mismatch: qualification.hex_model.$key") + "\z") {
+        Read-HexQualificationContract ($edited | ConvertTo-Json -Depth 8) 'prepare' $source
+    }
+}
+$edited = $prepare | ConvertFrom-Json -AsHashtable
+$null = $edited.Remove('hex_model')
+Assert-ContractRefused model_missing '\AMissing manifest property: qualification\z' {
+    Read-HexQualificationContract ($edited | ConvertTo-Json -Depth 8) 'prepare' $source
+}
+'ok model.pin_exact'
 $baselineSource = Join-Path $PSScriptRoot '../src/core/meeting_router/production/fleurs_english_baseline.json'
 $published = Get-Content -LiteralPath $baselineSource -Raw | ConvertFrom-Json -AsHashtable
 foreach ($record in $ready, $pair) {
@@ -63,7 +94,9 @@ foreach ($mode in 'prepare', 'full') {
     }
 }
 Assert-ContractRefused prepare_as_full 'qualification.mode' {
-    Read-HexQualificationContract $prepare 'full' $source $expectedProducers
+    $wrongMode = $prepare | ConvertFrom-Json
+    $wrongMode.PSObject.Properties.Remove('hex_model')
+    Read-HexQualificationContract ($wrongMode | ConvertTo-Json -Depth 8) 'full' $source $expectedProducers
 }
 Assert-ContractRefused missing_expected_producers 'independent producer expectations' {
     Read-HexQualificationContract $full 'full' $source

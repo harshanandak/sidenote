@@ -76,6 +76,10 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok runner.worker_stream_caps' -or $results -cnotcontains 'ok runner.worker_cancellation' -or
     $results -cnotcontains 'ok runner.worker_cleanup_deadline' -or $results -cnotcontains 'Hex artifact qualification self-test passed.' -or
     $results -cnotcontains 'ok runner.ready_deadline_diagnostic' -or
+    $results -cnotcontains 'ok model.pin_exact' -or $results -cnotcontains 'ok model.other_kind_cap' -or
+    $results -cnotcontains 'ok model.extended_timeout_scoped' -or $results -cnotcontains 'ok model.stream_overrun' -or
+    $results -cnotcontains 'ok model.digest_refused' -or $results -cnotcontains 'ok model.reread_cancelled' -or
+    $results -cnotcontains 'ok model.reread_timeout' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
     $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare' -or

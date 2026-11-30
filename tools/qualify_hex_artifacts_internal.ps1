@@ -96,6 +96,35 @@ function Get-HexArtifacts($Manifest) {
     }
 }
 
+function Get-HexQualificationModelPin {
+    $model = [ordered]@{
+        target = 'hex_model'
+        kind = 'gguf'
+        id = 'parakeet_unified_en'
+        filename = 'parakeet-unified-en-0.6b-Q8_0.gguf'
+        bytes = 731357568L
+        sha256 = '4b50b6dd862bf6e346929aaf4f5eaacec003bfa3f56462d6c874b41ef2f38795'
+        repository = 'handy-computer/parakeet-unified-en-0.6b-gguf'
+        revision = '7e948f21b7bdbac698d3318db9d350f1096f3b6c'
+    }
+    $model.url = "https://huggingface.co/$($model.repository)/resolve/$($model.revision)/$($model.filename)"
+    $model
+}
+
+function Test-HexQualificationModelPin($Artifact) {
+    if (![string]::Equals($Artifact.target, 'hex_model', [StringComparison]::Ordinal) -or
+        ![string]::Equals($Artifact.kind, 'gguf', [StringComparison]::Ordinal)) { return $false }
+    $pin = Get-HexQualificationModelPin
+    $size = $Artifact.bytes
+    if (($size -isnot [int] -and $size -isnot [long]) -or $size -ne $pin.bytes) { return $false }
+    foreach ($key in $pin.Keys) {
+        if ($key -ceq 'bytes') { continue }
+        $value = $Artifact.$key
+        if ($value -isnot [string] -or ![string]::Equals($value, $pin[$key], [StringComparison]::Ordinal)) { return $false }
+    }
+    $true
+}
+
 function New-HexDownloadClient([switch]$DisableCookies) {
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
@@ -129,15 +158,17 @@ function Open-HexDownloadStage([string]$Path, [bool]$Write, [Threading.Cancellat
 }
 
 function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [scriptblock]$Verify,
-    [switch]$Keep, [ValidateRange(1, 120000)][int]$TimeoutMs = 120000,
+    [switch]$Keep, [ValidateRange(1, 600000)][int]$TimeoutMs = 120000,
     [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None, [hashtable]$Diagnostic = @{},
     [switch]$AllowPublicSpeechRedirect) {
     $Diagnostic.predicate = 'pin_or_staging'
     $id = "$($Artifact.target).$($Artifact.kind)"
     $size = $Artifact.bytes
-    if (($size -isnot [int] -and $size -isnot [long]) -or $size -lt 1 -or $size -gt 512MB) {
+    $isPinnedModel = Test-HexQualificationModelPin $Artifact
+    if (($size -isnot [int] -and $size -isnot [long]) -or $size -lt 1 -or ($size -gt 512MB -and !$isPinnedModel)) {
         throw 'Require an integer download size from 1 byte through 512 MiB.'
     }
+    if ($TimeoutMs -gt 120000 -and !$isPinnedModel) { throw 'Extended download deadline requires the exact frozen Hex model pin.' }
     $expectedSha = $Artifact.sha256
     if ($expectedSha -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Require a pinned download SHA-256.' }
     $Diagnostic.predicate = 'url'

@@ -44,6 +44,7 @@ function Get-HexQualificationPins {
         installer_url = $target.installer_url
         hex_files = [ordered]@{ 'HexSetup.exe' = $target.installer; 'hex.exe' = $target.exe; 'hex.com' = $target.console }
         public_speech = Read-HexQualificationSpeech $baselinePath
+        hex_model = Get-HexQualificationModelPin
     }
 }
 
@@ -88,6 +89,7 @@ function Read-HexQualificationContract([string]$Json, [string]$Mode, [string]$So
     if ($Mode -ceq 'prepare') {
         $expected.sidenote = [ordered]@{ source_commit = $SourceCommit }
     } else {
+        $null = $expected.Remove('hex_model')
         if ([string]::IsNullOrWhiteSpace($ExpectedProducersJson) -or $ExpectedProducersJson.Length -gt 16KB) {
             throw 'Full mode requires bounded independent producer expectations.'
         }
