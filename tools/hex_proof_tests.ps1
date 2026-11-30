@@ -80,6 +80,9 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok model.extended_timeout_scoped' -or $results -cnotcontains 'ok model.stream_overrun' -or
     $results -cnotcontains 'ok model.digest_refused' -or $results -cnotcontains 'ok model.reread_cancelled' -or
     $results -cnotcontains 'ok model.reread_timeout' -or
+    $results -cnotcontains 'ok model.one_hop' -or $results -cnotcontains 'ok model.redirect_hosts_refused' -or
+    $results -cnotcontains 'ok model.second_hop_refused' -or $results -cnotcontains 'ok model.installer_redirect_still_refused' -or
+    $results -cnotcontains 'ok model.failed_retention_deleted' -or $results -cnotcontains 'ok model.public_error_canaries' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
     $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare' -or
