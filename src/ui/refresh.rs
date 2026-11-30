@@ -17,6 +17,8 @@ pub(super) fn first_frame() {
 }
 const EVERY: Duration = Duration::from_secs(10);
 const MEETINGS_EVERY: Duration = Duration::from_secs(1);
+const RECENT_MEETINGS: usize = 8;
+type Watched = [Option<String>; 2];
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Options {
     pub check_date: Option<chrono::NaiveDate>,
@@ -222,17 +224,17 @@ pub(super) struct Metadata {
     temporary: bool,
     relay_revision: Option<String>,
 }
-fn walk(path: &Path, out: &mut Metadata, depth: usize) {
+fn walk(path: &Path, out: &mut Metadata, watched: Option<&Watched>) {
     if !core::file_reads::directory(path) {
         if path.exists() {
             out.skipped += 1;
         }
         return;
     }
-    walk_checked(path, out, depth);
+    walk_checked(path, out, 0, watched);
 }
 // Roots are checked above; every child is checked in its parent's enumeration.
-fn walk_checked(path: &Path, out: &mut Metadata, depth: usize) {
+fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&Watched>) {
     #[cfg(windows)]
     use std::os::windows::fs::MetadataExt;
     if depth > 8 {
@@ -247,6 +249,7 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize) {
             return;
         }
     };
+    let mut recent = Vec::new();
     for (n, e) in entries.enumerate() {
         if n >= core::file_reads::ENTRIES_MAX {
             out.skipped += 1;
@@ -280,7 +283,19 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize) {
                 out.skipped += 1;
                 continue;
             }
-            walk_checked(&path, out, depth + 1);
+            if let Some(watched) = watched {
+                let modified = m.modified().ok();
+                out.files.push((path.clone(), 0, modified));
+                if !watched
+                    .iter()
+                    .flatten()
+                    .any(|id| path.file_name() == Some(std::ffi::OsStr::new(id)))
+                {
+                    recent.push((modified, path));
+                    continue;
+                }
+            }
+            walk_checked(&path, out, depth + 1, None);
         } else if core::file_reads::regular(&m)
             && path
                 .extension()
@@ -291,8 +306,12 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize) {
             out.skipped += 1;
         }
     }
+    recent.sort_unstable();
+    for (_, folder) in recent.into_iter().rev().take(RECENT_MEETINGS) {
+        walk_checked(&folder, out, depth + 1, None);
+    }
 }
-fn meeting_metadata() -> Metadata {
+fn meeting_metadata(watched: &Watched) -> Metadata {
     let root = core::state_dir();
     let mut out = Metadata::default();
     let suppression = root.join("local/deleted-meeting-ids.json");
@@ -305,10 +324,10 @@ fn meeting_metadata() -> Metadata {
         root.join("local/notes-jobs"),
         root.join("local/draft-summaries"),
         root.join("local/recording-guard"),
-        core::meetings_dir(),
     ] {
-        walk(&folder, &mut out, 0);
+        walk(&folder, &mut out, None);
     }
+    walk(&core::meetings_dir(), &mut out, Some(watched));
     out.files.sort();
     out
 }
@@ -324,8 +343,9 @@ fn background_metadata() -> Metadata {
         root.join("memory"),
         root.join("checks"),
         core::peers_dir(),
+        core::meetings_dir(),
     ] {
-        walk(&folder, &mut out, 0);
+        walk(&folder, &mut out, None);
     }
     if let Ok(entries) = core::file_reads::entries(&root) {
         for e in entries {
@@ -344,7 +364,7 @@ fn background_metadata() -> Metadata {
 
 #[cfg(all(windows, test))]
 pub(super) fn metadata() -> (Metadata, Metadata) {
-    (meeting_metadata(), background_metadata())
+    (meeting_metadata(&Watched::default()), background_metadata())
 }
 #[derive(Clone)]
 pub(super) struct Handle {
@@ -352,8 +372,18 @@ pub(super) struct Handle {
     options: Arc<Mutex<Options>>,
     slot: Arc<Mutex<Option<Result>>>,
     dirty: Arc<AtomicBool>,
+    watched: Arc<Mutex<Watched>>,
 }
 impl Handle {
+    pub(super) fn watch(&self, ids: [Option<&str>; 2]) {
+        let mut watched = self.watched.lock().unwrap();
+        for (current, id) in watched.iter_mut().zip(ids) {
+            if current.as_deref() != id {
+                *current = id.map(str::to_owned);
+            }
+        }
+    }
+
     #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
     pub(super) fn unchanged_snapshot_ready(&self) -> bool {
         self.slot
@@ -472,17 +502,12 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
     }
 }
 pub(super) fn start(waker: Waker, initial: Options) -> Handle {
-    start_when(waker, initial, MEETINGS_EVERY, || {
+    start_when(waker, initial, || {
         FIRST_FRAME.load(Ordering::Acquire) && visible()
     })
 }
 
-fn start_when(
-    waker: Waker,
-    initial: Options,
-    interval: Duration,
-    ready: impl Fn() -> bool + Send + 'static,
-) -> Handle {
+fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 'static) -> Handle {
     let (tx, rx) = mpsc::sync_channel(1);
     let tx = Arc::new(tx);
     let options = Arc::new(Mutex::new(initial));
@@ -491,6 +516,8 @@ fn start_when(
     let worker_slot = slot.clone();
     let dirty = Arc::new(AtomicBool::new(true));
     let worker_dirty = dirty.clone();
+    let watched = Arc::new(Mutex::new(Watched::default()));
+    let worker_watched = watched.clone();
     std::thread::spawn(move || {
         let mut previous_meetings = None;
         let mut previous_background = None;
@@ -508,11 +535,12 @@ fn start_when(
                 next = now + EVERY;
                 continue;
             }
-            next = now + interval;
+            next = now + MEETINGS_EVERY;
             let generation = core::mutation_generation();
             let options = *worker_options.lock().unwrap();
             let force = worker_dirty.swap(false, Ordering::AcqRel);
-            let meetings = meeting_metadata();
+            let watched = worker_watched.lock().unwrap().clone();
+            let meetings = meeting_metadata(&watched);
             let mut changed = previous_meetings.as_ref() != Some(&meetings);
             let mut temporary = meetings.temporary;
             previous_meetings = Some(meetings);
@@ -556,6 +584,7 @@ fn start_when(
         options,
         slot,
         dirty,
+        watched,
     }
 }
 
@@ -569,6 +598,7 @@ pub(super) fn observing_handle() -> (Handle, Arc<AtomicBool>) {
             options: Arc::new(Mutex::new(Options::default())),
             slot: Arc::new(Mutex::new(None)),
             dirty: dirty.clone(),
+            watched: Default::default(),
         },
         dirty,
     )

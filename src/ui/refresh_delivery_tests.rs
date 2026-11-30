@@ -4,9 +4,38 @@ use rune::{Env, Runtime, TextEdit, row};
 use serde_json::json;
 use std::fs;
 
+#[test]
+fn fast_walk_checks_eight_recent_folders_plus_the_watched_folders() {
+    let root = tempfile::tempdir().unwrap();
+    let names: Vec<_> = (0..RECENT_MEETINGS + 2).map(|i| i.to_string()).collect();
+    for name in &names {
+        let folder = root.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("manifest.json"), "{}").unwrap();
+    }
+    let mut limited = Metadata::default();
+    walk(root.path(), &mut limited, Some(&Watched::default()));
+    let mut omitted = names.iter().filter(|name| {
+        let marker = root.path().join(name).join("manifest.json");
+        !limited.files.iter().any(|(path, _, _)| *path == marker)
+    });
+    let watched = [omitted.next().cloned(), omitted.next().cloned()];
+    assert!(watched.iter().all(Option::is_some));
+    assert!(omitted.next().is_none());
+    let mut open = Metadata::default();
+    walk(root.path(), &mut open, Some(&watched));
+    assert_eq!(open.files.len(), names.len() * 2);
+}
+
 fn snapshot(handle: &Handle, wake: &mpsc::Receiver<()>) -> Result {
-    wake.recv_timeout(Duration::from_secs(2)).unwrap();
-    handle.take().unwrap()
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("no automatic data snapshot within two seconds");
+        if let Some(result) = handle.take().filter(|result| result.data.is_some()) {
+            return result;
+        }
+    }
 }
 
 fn assert_views(state: State, title: &str, decision: &str) -> State {
@@ -120,28 +149,21 @@ fn multipart_publication_reaches_open_meeting_list_and_home() {
             let _ = send.send(());
         }),
         options,
-        EVERY,
         || true,
     );
     state.scan_tx = Some(handle.clone());
-    state.apply_event(Event::Refreshed(snapshot(&handle, &wake)));
-    let poll = || {
-        handle.request(options);
-        snapshot(&handle, &wake)
-    };
+    let poll = || snapshot(&handle, &wake);
+    state.apply_event(Event::Refreshed(poll()));
+    let before = meeting_metadata(&Watched::default());
     fs::create_dir_all(root.join("memory")).unwrap();
     fs::write(root.join("memory/test-change.json"), "{}").unwrap();
     assert!(
-        poll().data.is_none(),
-        "a meeting poll walked the background stores"
+        before == meeting_metadata(&Watched::default()),
+        "a background store changed the meeting fingerprint"
     );
 
     fs::write(&title, br#"{"title":"Updated multipart title"}"#).unwrap();
     let mut stale = poll();
-    assert!(
-        stale.data.is_some(),
-        "the title-only write did not wake the scan"
-    );
     stale.generation = stale.generation.wrapping_sub(1);
     state.apply_event(Event::Refreshed(stale));
     assert_eq!(state.current().unwrap().title, "First draft title");

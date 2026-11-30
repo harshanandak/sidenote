@@ -471,7 +471,7 @@
 
   "src/ui/memory/settled.rs": "43ebd8eddcd12106d0b09a7df66930eecef57199f4c58e3fb53a585d4d2daf25",
 
-  "src/ui/mod.rs": "0c055bdc10a49a3b9084904b11ab0b684482da213b7040f2d0b0fc2953664bb2",
+  "src/ui/mod.rs": "ab3218129b57fcb867f694784824c3cfdc7890b22f860240561ac90db88c4bd7",
 
   "src/ui/models.rs": "a06ea22500f03f1a84fa7282322a5a1aa8efba52d679f64e3aa155dab8f231b3",
 
@@ -481,9 +481,9 @@
 
   "src/ui/recording_state_tests.rs": "f9075a1f16e7ff10dee930ebdf9992127aa6dcd5e314f324f2499f863568cb6b",
 
-  "src/ui/refresh.rs": "c2b1bf54378fe2348dd93bfc4dc5ef90875d1612f3dcf168bc3d871597ab33de",
+  "src/ui/refresh.rs": "d395b53b5c94fdbd6e987f12954f8e56f66fb0ca4e881740bf67b424893fd9de",
 
-  "src/ui/refresh_delivery_tests.rs": "11c0612cbed046cd21026848852813cab2ae69c29f413f588b4bbff0dadb8b8a",
+  "src/ui/refresh_delivery_tests.rs": "ff46b02c68deef11228a3bf8963fcbc51b95ab0958368b8e8f7528183f2b0a8e",
 
   "src/ui/relay.rs": "661d261d0e621e417a27f04cb4c6d75c23d9bf00aa74432a3c4714e243a83658",
 
