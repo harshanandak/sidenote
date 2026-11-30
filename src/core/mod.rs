@@ -84,6 +84,8 @@ pub use ask::{ask, ask_with_progress};
 pub use grouping::*;
 pub use meetings::*;
 pub use persistence::*;
+#[cfg(all(test, windows))]
+pub(crate) use runner_process::TEST_CHILD;
 pub use runner_process::run_runner;
 pub use runners::{AskProgress, Runner, last_used_runner, list_runners};
 pub use search::*;

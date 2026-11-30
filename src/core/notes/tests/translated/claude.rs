@@ -124,7 +124,7 @@ fn hold_pipes(mut command: Command) {
 }
 
 struct Fixture {
-    cli: helper::Cli,
+    cli: helper::Cli<'static>,
     notes: Fake,
 }
 impl Run for Fixture {
@@ -198,9 +198,7 @@ fn run_claude(mode: &'static str) -> (Temp, String, Fake) {
     }
     let _boundary = ChildBoundary;
     let mut run = Fixture {
-        cli: helper::Cli {
-            root: Some(root.0.clone()),
-        },
+        cli: helper::Cli::new(Some(root.0.clone())),
         notes: Fake::new(vec![Ok(summary()), Ok(sorted())]),
     };
     // Keep the same deadline from batch dispatch through cleanup and expire it at the observed phase.
