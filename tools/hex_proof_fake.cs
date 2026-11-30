@@ -281,10 +281,11 @@ static class HexProofFake {
                 if (seeded) {
                     bool wrong = scenario == "seed_wrong_model" || (scenario == "seed_wrong_relaunch" && File.Exists("seed-relaunch"));
                     model = wrong ? "parakeet_v3" : "parakeet_unified_en";
-                    bool pending = scenario == "seed_bytes_preparing";
+                    bool pending = scenario == "seed_bytes_preparing" || scenario == "seed_bytes_exact";
                     if (pending) preparing = "\"parakeet_unified_en\"";
-                    selection = ",\"language\":\"en\",\"installed\":true,\"error\":null,\"downloaded_bytes\":" +
-                        (pending ? "18446744073709551615" : "0");
+                    var seedBytes = scenario == "seed_bytes_preparing" ? "18446744073709551615" :
+                        new FileInfo(seedFile).Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    selection = ",\"language\":\"en\",\"installed\":true,\"error\":null,\"downloaded_bytes\":" + seedBytes;
                 }
                 Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +
                     "\",\"pid\":" + (scenario == "status_pid" ? "-1" : File.ReadAllText("first-pid")) +

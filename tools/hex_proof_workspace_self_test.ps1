@@ -94,6 +94,9 @@ try {
         $size = [IO.FileInfo]::new($image).Length
         Reject 'Proof input exceeds its size cap.' { Copy-ProofInput $work $image 'over.exe' ($size - 1) $imageDigest }
         Reject 'Proof file digest mismatch.' { Copy-ProofInput $work $image 'wrong.exe' $size ('0' * 64) }
+        foreach ($rejected in 'over.exe', 'wrong.exe') {
+            Assert (![IO.File]::Exists((Join-Path $work.Inputs $rejected))) 'rejected copy left no leaf'
+        }
         $exe = Stage-Image
         Assert ($work.Guards.Count -eq 1 -and $work.Guards[$exe].Length -eq $size -and $exe -ine $image) "exact-size guarded copy (bytes=$($work.Guards[$exe].Length), expected=$size)"
     }
@@ -107,6 +110,7 @@ try {
         Reject 'Proof file size mismatch.' {
             Copy-ProofInput $work $image 'short.gguf' ($size + 1) $imageDigest -Destination $work.Run -ExactSize
         }
+        Assert (![IO.File]::Exists((Join-Path $work.Run 'short.gguf'))) 'short copy left no leaf'
         $link = Join-Path $work.Run 'seed-junction'
         $null = New-Item -ItemType Junction -Path $link -Target $outside
         try {
@@ -115,6 +119,14 @@ try {
             }
             Assert (![IO.File]::Exists((Join-Path $outside 'model.gguf'))) 'junction target was not written'
         } finally { [IO.Directory]::Delete($link) }
+    }
+    Case seed_file_collision {
+        $existing = Join-Path $work.Run 'model.gguf'
+        [IO.File]::WriteAllText($existing, 'existing model')
+        Reject @(80, 183) {
+            Copy-ProofInput $work $image 'model.gguf' ([IO.FileInfo]::new($image).Length) $imageDigest -Destination $work.Run -ExactSize
+        }
+        Assert ([IO.File]::ReadAllText($existing) -ceq 'existing model' -and !$work.Guards.Count) 'CreateNew preserved the unguarded leaf'
     }
     Case file_guard {
         $exe = Stage-Image

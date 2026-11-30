@@ -21,6 +21,7 @@ $seedCases = [ordered]@{
     seed_reparse = 'stage'; seed_collision = 'stage'; seed_changed = 'stage'; seed_short = 'stage'
     seed_settings_bad = 'start'; seed_wrong_model = 'ready.reply'; seed_wrong_relaunch = 'relaunch'
     seed_bytes_preparing = 'ready.expired (last=preparing)'
+    seed_bytes_exact = 'ready.expired (last=preparing)'
 }
 $ps = Join-Path $PSHOME 'pwsh.exe'
 $wrapper = Join-Path $PSScriptRoot 'qualify_hex_pair.ps1'
@@ -98,7 +99,10 @@ function Invoke-SeedFixture {
     $fixtureSeedPin.sha256 = Digest $sourceSeed
     function Get-HexQualificationModelPin { $fixtureSeedPin }
     if ($Scenario -ceq 'seed_changed') { [IO.File]::WriteAllText($sourceSeed, 'changed seed') }
-    if ($Scenario -ceq 'seed_short') { [IO.File]::WriteAllText($sourceSeed, 'short') }
+    if ($Scenario -ceq 'seed_short') {
+        [IO.File]::WriteAllText($sourceSeed, 'short')
+        $fixtureSeedPin.sha256 = Digest $sourceSeed
+    }
     $seedLink = Join-Path $root 'linked-model.gguf'
     $seedInput = $sourceSeed
     if ($Scenario -ceq 'seed_reparse') {
@@ -189,7 +193,7 @@ if ($seeded) {
     $models = Join-Path $work 'profile\roaming\hex\models'
     $copiedSeed = Join-Path $models 'parakeet-unified-en-0.6b-Q8_0.gguf'
     $settingsCalls = @($calls | Where-Object { $_.args[0] -ceq 'settings' })
-    if ($Scenario -cin 'seed_success', 'seed_settings_bad', 'seed_wrong_model', 'seed_wrong_relaunch', 'seed_bytes_preparing') {
+    if ($Scenario -cin 'seed_success', 'seed_settings_bad', 'seed_wrong_model', 'seed_wrong_relaunch', 'seed_bytes_preparing', 'seed_bytes_exact') {
         Assert ($settingsCommand.Calls -eq 1 -and $settingsCommand.Bounded -and $settingsCommand.Stopped -and
             $settingsCalls.Count -eq 2) 'one bounded stopped settings apply'
         $console = Join-Path $work "profile\roaming\hex\versions\$($manifest.version)\hex.com"
@@ -207,10 +211,13 @@ if ($seeded) {
             seed_settings_bad { Assert ($calls.Count -eq 3) 'wrong settings protocol refused before launch' }
             seed_wrong_model { Assert ($calls.Count -eq 6) 'wrong first selection refused before quit' }
             seed_wrong_relaunch { Assert ($calls.Count -eq 13) 'wrong relaunch selection refused before second quit' }
-            seed_bytes_preparing {
+            { $_ -cin 'seed_bytes_preparing', 'seed_bytes_exact' } {
                 Assert ($calls.Count -gt 6 -and !$($calls | Where-Object { $_.args[0] -ceq 'quit' })) 'full byte count stayed preparing'
             }
             default { Assert ($calls.Count -eq 1 -and !$settingsCalls.Count) 'invalid seed refused before selection and app launch' }
+        }
+        if ($Scenario -cin 'seed_short', 'seed_changed') {
+            Assert (![IO.File]::Exists($copiedSeed)) 'rejected seed left no leaf'
         }
         $witness = switch -CaseSensitive ($Scenario) {
             seed_reparse { 'reparse_refused' }
@@ -227,6 +234,9 @@ if ($seeded) {
         Assert ($seedResult.seed_verified -ceq $true -and $seedResult.before.model_id -ceq 'parakeet_unified_en' -and
             $seedResult.after.model_id -ceq 'parakeet_unified_en' -and
             $seedJson -cnotmatch '"(?:downloaded_bytes|no_download|pid|probe)"|hex-proof-(path|output)-canary') 'seed proof reports only validated selection'
+        foreach ($record in $seedResult, $seedResult.before, $seedResult.after) {
+            Assert (!$record.Contains('downloaded_bytes')) 'positive counter did not enter evidence'
+        }
         $residents = @($calls | Where-Object { $_.args[0] -ceq 'app' })
         Assert ($calls.Count -eq 17 -and $residents.Count -eq 2 -and $residents[0].pid -ne $residents[1].pid -and
             $seedResult.relaunch_new_pid -ceq $true) 'both seeded lifecycles ran with distinct native PIDs'

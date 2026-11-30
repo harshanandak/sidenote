@@ -142,6 +142,15 @@ Assert-JsonRefused 'seed.settings_reply_exit' 'Hex settings apply exited unsucce
 Assert-JsonRefused 'seed.settings_reply_type' 'Invalid Hex reply property: changed' {
     Read-HexSettingsApplyReply ($settingsReply.Replace('false', '"false"')) 0 6
 }
+Assert-JsonRefused 'seed.settings_reply_status' 'Candidate manifest mismatch: status' {
+    Read-HexSettingsApplyReply ($settingsReply.Replace('"status":"done"', '"status":"error"')) 0 6
+}
+foreach ($case in @(@('missing', ''), @('non_string', ',"message":true'))) {
+    $name, $message = $case
+    Assert-JsonRefused "seed.settings_reply_message_$name" 'Invalid Hex reply property: message' {
+        Read-HexSettingsApplyReply ($settingsReply.Replace(',"message":"hex-proof-output-canary"', $message)) 0 6
+    }
+}
 
 # Frozen Hex's complete as_str() catalog plus a representative imported model.
 foreach ($id in 'parakeet_unified_en', 'parakeet_v2', 'parakeet_v3', 'orukeet', 'fluid_speech_pro',

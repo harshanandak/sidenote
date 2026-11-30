@@ -101,18 +101,25 @@ function Copy-ProofInput($Work, [string]$Source, [string]$Name, [long]$Cap, [str
     $path = [IO.Path]::Combine($Destination, $Name)
     Assert-ProofPathSyntax $path
     Assert-ProofChain $Destination
-    $inputFile = [IO.File]::OpenRead($Source)
+    $created = $false
     try {
-        $outputFile = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
+        $inputFile = [IO.File]::OpenRead($Source)
         try {
-            $buffer = [byte[]]::new(65536)
-            while (($read = $inputFile.Read($buffer, 0, $buffer.Length))) {
-                if ($outputFile.Position + $read -gt $Cap) { throw 'Proof input exceeds its size cap.' }
-                $outputFile.Write($buffer, 0, $read)
-            }
-        } finally { $outputFile.Dispose() }
-    } finally { $inputFile.Dispose() }
-    Open-ProofFile $Work $path $Cap $Expected -ExactSize:$ExactSize
+            $outputFile = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
+            $created = $true
+            try {
+                $buffer = [byte[]]::new(65536)
+                while (($read = $inputFile.Read($buffer, 0, $buffer.Length))) {
+                    if ($outputFile.Position + $read -gt $Cap) { throw 'Proof input exceeds its size cap.' }
+                    $outputFile.Write($buffer, 0, $read)
+                }
+            } finally { $outputFile.Dispose() }
+        } finally { $inputFile.Dispose() }
+        Open-ProofFile $Work $path $Cap $Expected -ExactSize:$ExactSize
+    } catch {
+        if ($created) { [IO.File]::Delete($path) }
+        throw
+    }
 }
 
 function Close-ProofWorkspace($Work) {
