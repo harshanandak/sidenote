@@ -125,7 +125,7 @@
 
   "src/core/meeting_evidence/speech_host_tests.rs": "e9c6c885ffae4026ea94bfc8bebc158258a2e31d729e0196108c9554655feba5",
 
-  "src/core/meeting_job.rs": "051875165ea3c4c186dc8c2c025f404e51f8003e8ac89069a02deb31f5d648fa",
+  "src/core/meeting_job.rs": "eae2597ca4b241d0af86897c05664ce61f9ed201c3db2af961e5e18208180638",
 
   "src/core/meeting_job/checkpoint.rs": "dbb2bb1fa4be94c38b21b58460827ce1e2990cb45bb40b574c93c89784b517bb",
 
@@ -461,7 +461,7 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "6b086a48a1ee24cbde59146299a10dd0fd7d01e314ff07a9a1da342ea7e66191",
+  "src/ui/live.rs": "fa8c7b606a48f3271e7e455e5c55a5f472d42f884444a21432b7113e73e4864c",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
@@ -477,7 +477,7 @@
 
   "src/ui/models.rs": "a06ea22500f03f1a84fa7282322a5a1aa8efba52d679f64e3aa155dab8f231b3",
 
-  "src/ui/notes_status.rs": "8ec8eafd29ce72054c45c842f8d967a68954d34866c8a561b2817a5da7709469",
+  "src/ui/notes_status.rs": "fa4015e8a1b11b72724349b81ccd17d6bfb7838894c6cb22e4b5c2132d733ff1",
 
   "src/ui/project_merge.rs": "90932e67967138d3a7ab461d059a8c6fd0009ce728af4fb92cc381f170fafcd6",
 

@@ -340,6 +340,10 @@ impl Drop for Live {
 }
 
 impl Live {
+    pub(super) fn notes_submitting(&self, id: &str) -> bool {
+        self.notes_request.strong_count() > 0 && self.meeting_id().as_deref() == Some(id)
+    }
+
     pub(super) fn pause_feed(&self) {
         let mut feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
         self.watching.store(false, Ordering::Relaxed);
@@ -1795,36 +1799,12 @@ fn heading(s: &State) -> String {
 }
 
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
-    if s.live.as_ref().is_some_and(|live| live.session.is_some()) {
-        let failure = s
-            .live
-            .as_ref()
-            .and_then(|live| live.session.as_ref())
-            .and_then(|session| {
-                let job = s.ai_notes.jobs.get(&session.id)?;
-                if matches!(
-                    job.state,
-                    sidenote::core::notes::JobState::Queued
-                        | sidenote::core::notes::JobState::Running
-                        | sidenote::core::notes::JobState::Done { .. }
-                ) {
-                    return None;
-                }
-                s.meetings
-                    .iter()
-                    .find(|m| m.id == session.id)
-                    .and_then(|m| crate::ui::notes_status::banner(s, m, p))
-            });
+    if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
         return col()
             .w_full()
             .gap(16.0)
             .child(text_title(&heading(s), if narrow { 28.0 } else { 36.0 }, p))
-            .child(failure.unwrap_or_else(|| {
-                roles::READ
-                    .wrap("Writing notes", p.soft)
-                    .key("meeting-writing-notes")
-                    .role("status")
-            }))
+            .children(super::notes_status::multipart_banner(s, session, p))
             .children((!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)));
     }
 
