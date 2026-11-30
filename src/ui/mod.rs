@@ -274,6 +274,7 @@ pub struct State {
     pub relay_ui: relay::RelayUi,
     button_sheet: bool,
     row_sheet: bool,
+    theme_mode: core::ThemeMode,
     pub annotations: annotations::Annotations,
     pub meeting_ui: meeting::ReadingUi,
     pub people: people::PeopleUi,
@@ -502,6 +503,10 @@ impl State {
     }
 
     fn new_with_delete_maintenance(delete_enabled: bool) -> Self {
+        Self::new_in(None, delete_enabled)
+    }
+
+    fn new_in(store: Option<StateStore>, delete_enabled: bool) -> Self {
         #[cfg(test)]
         crate::test_paths::isolate();
         let settle_recovery_error = core::settle::Store::default().recover().err();
@@ -509,7 +514,7 @@ impl State {
             delete_enabled && meeting_delete::maintain(&core::state_dir()).is_err();
         let (meetings, scan_errors) = core::scan();
         let (events_tx, events_rx) = mpsc::channel();
-        let store = StateStore::default();
+        let store = store.unwrap_or_default();
         let (runners, runner_error) = match ask_runners() {
             Ok(r) => (r, None),
             Err(e) => (Vec::new(), Some(e)),
@@ -544,6 +549,7 @@ impl State {
             relay_ui: relay::RelayUi::default(),
             button_sheet: false,
             row_sheet: false,
+            theme_mode: prefs.theme_mode,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
             meeting_ui: meeting::ReadingUi::new(&store.root, &prefs),
             people,
@@ -2542,7 +2548,8 @@ fn page_header(
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let p = theme::palette(cx.system_dark());
+    let dark = s.theme_mode.is_dark(cx.system_dark());
+    let p = theme::palette(dark);
     if s.row_sheet {
         return rows::scene(s, cx, p);
     }
@@ -2550,7 +2557,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return widgets::button_sheet(p).fill(p.bg).w_full().h_full();
     }
     let k = theme::kit(&p);
-    let sidebar = theme::sidebar_palette(cx.system_dark(), p);
+    let sidebar = theme::sidebar_palette(dark, p);
     let sidebar_k = theme::kit(&sidebar);
     s.ask_settings.reduced_motion.set(cx.is_reduced_motion());
     cx.caption_color(p.ink);
