@@ -203,15 +203,34 @@ function Invoke-PreparationFixture {
     }
     Invoke-HexInstallerPreparation $workRoot $stage ($fixturePins | ConvertTo-Json -Depth 8) $prepareSource $limits $trace 'work'
 }
+$quitTrace = @{ Exit = 'unknown' }
+$invokeFixtureCommand = ${function:Invoke-ProofCommand}
+function Invoke-ProofCommand($Runner, $Image, [string[]]$Argv, $Directory, $Environment, [int]$Limit, [string]$Step,
+    [long]$Until = $Runner.Overall) {
+    if ($Step -cne 'quit') { return & $invokeFixtureCommand @PSBoundParameters }
+    $quitTrace.Until = $Until
+    $quitTrace.Exit = 'unknown'
+    $quitReply = & $invokeFixtureCommand @PSBoundParameters
+    if ($quitReply.Exit -is [uint32]) { $quitTrace.Exit = $quitReply.Exit }
+    $quitReply
+}
 $stopWitness = @{}
-if ($Scenario -ceq 'stop_failure') {
-    function Stop-HexPairJob($Runner) {
-        $stopWitness.job = $Runner.Job
-        # Drain the synthetic processes before injecting the stop failure.
-        $Runner.Stop()
-        $Runner.Trace.Add('stop-threw')
-        throw 'Synthetic stop failure.'
+$stopFixtureJob = ${function:Stop-HexPairJob}
+function Stop-HexPairJob($Runner) {
+    if ($step -ceq 'quit') {
+        # Sample the resident before final job cleanup can terminate it.
+        if ($quitTrace.Until -ne $until) { $quitTrace.Exit = 'unknown' }
+        $quitTrace.Expired = $Runner.Clock.ElapsedMilliseconds -ge $until
+        try {
+            $quitTrace.Resident = if ([HexProofRunner]::Wait($resident, 0)) { [HexProofRunner]::ExitCode($resident) } else { 'running' }
+        } catch { $quitTrace.Resident = 'unknown' }
     }
+    if ($Scenario -cne 'stop_failure') { return & $stopFixtureJob $Runner }
+    $stopWitness.job = $Runner.Job
+    # Drain the synthetic processes before injecting the stop failure.
+    $Runner.Stop()
+    $Runner.Trace.Add('stop-threw')
+    throw 'Synthetic stop failure.'
 }
 $failure = ''
 try {
@@ -223,6 +242,16 @@ try {
 }
 catch { $failure = $_.Exception.Message }
 $finished = [DateTime]::UtcNow.Ticks
+$fixedSteps = 'input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|probe|final|cleanup'
+$states = 'ready|preparing|not-running|not-ready|capture-unknown'
+$status = 'status_command \((?:unknown|[0-9]{1,10}; code=(?:transport|version-mismatch|not-ready|json|unknown))\)'
+$ready = "(?:launch|expired|$status)(?: \(last=(?:$states)\))?|reply \(field=(?:$(Get-ProofStatusFieldPattern)); last=(?:$states|unknown)\)"
+$fixedFailure = if ($failure -cmatch "\AHex pair qualification failed: (?:$fixedSteps|ready\.(?:$ready))\.\z") { $failure }
+    elseif ($failure) { 'unrecognized' } else { 'none' }
+$failureLabel = "failure=$fixedFailure, output count=$($results.Count)"
+if ($quitTrace.ContainsKey('Expired')) {
+    $failureLabel += ", quit exit=$($quitTrace.Exit), resident exit=$($quitTrace.Resident), quit expired=$($quitTrace.Expired)"
+}
 $work = Join-Path $root 'work'
 $run = Join-Path $work 'run'
 $calls = @(if ([IO.File]::Exists((Join-Path $run 'calls.jsonl'))) {
@@ -244,7 +273,7 @@ if ($seeded) {
             ($calls[1].args -join [char]0) -ceq $expectedArgv) 'guarded console applied exact patch before first resident'
     }
     if ($step) {
-        Assert ($failure -ceq "Hex pair qualification failed: $step." -and !$results.Count) "expected=$step, failure length=$($failure.Length)"
+        Assert ($failure -ceq "Hex pair qualification failed: $step." -and !$results.Count) "expected=$step, $failureLabel"
         switch -CaseSensitive ($Scenario) {
             seed_full_refused { Assert (!$calls.Count) 'full mode refused the seed before launch' }
             seed_bad_image { Assert ($calls.Count -eq 1 -and ![IO.Directory]::Exists($models)) 'image verification precedes seed staging' }
@@ -273,7 +302,7 @@ if ($seeded) {
         }
         if ($witness) { "ok seed.$witness" }
     } else {
-        Assert (!$failure -and $results.Count -eq 1) "expected one seeded preparation result, failure length=$($failure.Length)"
+        Assert (!$failure -and $results.Count -eq 1) "expected one seeded preparation result, $failureLabel"
         $seedResult = $results[0]
         $seedJson = $seedResult | ConvertTo-Json -Depth 8
         Assert ($seedResult.seed_verified -ceq $true -and $seedResult.before.model_id -ceq 'parakeet_unified_en' -and
@@ -297,7 +326,10 @@ if ($seeded) {
     return
 }
 if ($step) {
-    Assert ($failure -ceq "Hex pair qualification failed: $step." -and !$results.Count) "expected=$step, stderr length=$($failure.Length), output count=$($results.Count)"
+    Assert ($failure -ceq "Hex pair qualification failed: $step." -and !$results.Count) "expected=$step, $failureLabel"
+    if ($Scenario -ceq 'resident_exit') {
+        Assert ($quitTrace.Exit -eq 0 -and $quitTrace.Resident -eq 1 -and $quitTrace.Expired -is [bool]) 'quit trace captured resident exit'
+    }
     if ($step -cin 'input', 'admit', 'evidence', 'stage', 'verify-install') {
         Assert ($calls.Count -eq [int]($step -ceq 'verify-install')) "unexpected launch count=$($calls.Count)"
     }
@@ -351,7 +383,7 @@ if ($step) {
     "ok pair.$($Scenario -creplace '^pointer_(crlf|no_lf|other)$', 'pointer_bytes/$1')"
     return
 }
-Assert (!$failure -and $results.Count -eq 1) "success stderr length=$($failure.Length), output count=$($results.Count)"
+Assert (!$failure -and $results.Count -eq 1) "expected one successful result, $failureLabel"
 $install = Join-Path $work 'profile\roaming\hex'
 $exe = Join-Path $install "versions\$($manifest.version)\hex.exe"
 $console = Join-Path $install "versions\$($manifest.version)\hex.com"

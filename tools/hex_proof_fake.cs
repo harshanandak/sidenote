@@ -265,7 +265,9 @@ static class HexProofFake {
                     File.WriteAllText("seed-final-quit-guard", ".");
                 Console.Error.WriteLine("hex-proof-output-canary");
                 Console.WriteLine(scenario == "quit_reply" ? "{" : "{\"status\":\"done\"}");
-                File.WriteAllText("quit", "");
+                // The resident may delete the marker as soon as it appears.
+                File.WriteAllText("quit.tmp", "");
+                File.Move("quit.tmp", "quit");
                 return 0;
             case "status":
                 if (File.Exists("stopped")) {
