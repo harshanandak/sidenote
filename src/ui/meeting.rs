@@ -857,7 +857,7 @@ fn transcript_panel(
 
 // ---- the page ----------------------------------------------------------------------------
 
-fn draft_summary(m: &Meeting) -> Option<core::Summary> {
+pub(super) fn draft_summary(m: &Meeting) -> Option<core::Summary> {
     if m.has_summary() {
         None
     } else {
@@ -865,7 +865,7 @@ fn draft_summary(m: &Meeting) -> Option<core::Summary> {
     }
 }
 
-const DRAFT_NOTICE: &str = "Draft from the English transcript. Improving with Telugu and Hindi.";
+const DRAFT_NOTICE: &str = "Draft notes";
 
 fn summary_sections(s: &State, m: &Meeting, p: Palette, mut body: El) -> El {
     let draft = draft_summary(m);

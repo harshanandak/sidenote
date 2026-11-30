@@ -328,10 +328,7 @@ fn home_row(
     // placement changes.
     let mut action: Option<El> = None;
     if problem && let Some(job) = &notes_job {
-        let setup = matches!(
-            job.state,
-            core::notes::JobState::NoHelper | core::notes::JobState::HelperMissing
-        );
+        let setup = job.state == JobState::NoHelper;
         let id = m.id.clone();
         let request = if matches!(
             job.state,
