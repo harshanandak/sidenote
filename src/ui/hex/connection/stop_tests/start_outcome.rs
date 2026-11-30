@@ -112,5 +112,8 @@ fn record_start_delivers_and_logs_the_typed_http_outcome() {
         assert!(!log.contains(&format!("{sequence} stage=completed")));
         assert!(!log.contains("Synthetic title") && !log.contains("synthetic-private-code"));
         rt.update(|state, _| state.parts_start_failed());
+        if !rt.state.hex.start_retirements.is_empty() {
+            finish_start_retirement(&mut rt);
+        }
     }
 }

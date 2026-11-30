@@ -379,6 +379,15 @@ fn failed_resume_retirement_keeps_the_saved_marker_until_retry() {
     release.send(()).unwrap();
     finish_busy(&mut rt);
     finish_start_retirement(&mut rt);
+    let recording = rt.state.live.as_ref().unwrap().recording_id;
+    rt.update(|s, _| {
+        s.hex_apply(Msg::StartRetired(
+            id.clone(),
+            pending - 1,
+            recording,
+            Ok(None),
+        ));
+    });
     assert_eq!(session(&rt).pending_start_ms, Some(pending));
     assert_eq!(
         meeting_parts::read(&root, &id)
