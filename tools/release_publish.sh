@@ -309,22 +309,32 @@ latest_file_proof() {
     done | jq -Rnc '[inputs | split("\t") | {name:.[0],digest:.[1]}] | sort_by(.name)'
 }
 
+record_latest_readback_failure() {
+    # The bounded candidate worker leaves its diagnosis readable after timeout kills it.
+    [[ -n ${observation_failure_file:-} ]] || return 0
+    printf '%s\n' "$1" > "$observation_failure_file.tmp" &&
+        mv -- "$observation_failure_file.tmp" "$observation_failure_file"
+}
+
 check_public_latest_identity() {
     local -n observed_meta=$1 observed_ref=$2
     local proof=$3 version=$4 notes=$5 target=$6 expected_ref=$7 observation failed
-    readback_step='release metadata'
+    local prefix=${8:-}
+    readback_step="${prefix}release metadata"
     if observation=$(latest_release_observation public_read "$proof" "$version" "$notes"); then
         failed=$(jq -r '.failed | join(", ")' <<< "$observation") || return 1
         observed_meta=$(jq -c '.identity' <<< "$observation") || return 1
     else
         failed='release metadata'
     fi
+    if [[ -n $failed ]]; then record_latest_readback_failure "$prefix$failed"; fi
     if ! observed_ref=$(latest_ref public_read) ||
         [[ $observed_ref != *" $target" || $observed_ref != "${expected_ref:-$observed_ref}" ]]; then
         failed="${failed:+$failed, }tag ref"
     fi
     if [[ -n $failed ]]; then
-        readback_step=$failed
+        readback_step="$prefix$failed"
+        record_latest_readback_failure "$readback_step"
         return 1
     fi
 }
@@ -356,9 +366,12 @@ verify_public_latest() {
     for name in "${!seen[@]}"; do
         if ! actual=$(sha256sum -- "$dest/$name") || [[ ${actual%% *} != "${seen[$name]}" ]]; then
             failed="${failed:+$failed, }asset digest $name"
+            record_latest_readback_failure "$failed"
         fi
     done
     if [[ -n $failed ]]; then readback_step=$failed; return 1; fi
+    readback_step='SHA256SUMS contents'
+    (cd "$dest" && sha256sum --strict --status -c SHA256SUMS) || return 1
     readback_step='feed package identities'
     packages=$(for kind in Full Delta; do
         name="sidenote-$version-latest-${kind,,}.nupkg"
@@ -375,7 +388,10 @@ verify_public_latest() {
         (( ${#seen[@]} + 1 == ${#expected_files[@]} )) || return 1
         for file in "${expected_files[@]}"; do
             name=${file##*/}
-            if ! cmp -s -- "$file" "$dest/$name"; then failed="${failed:+$failed, }asset digest $name"; fi
+            if ! cmp -s -- "$file" "$dest/$name"; then
+                failed="${failed:+$failed, }asset digest $name"
+                record_latest_readback_failure "$failed"
+            fi
         done
         if [[ -n $failed ]]; then readback_step=$failed; return 1; fi
     else
@@ -383,10 +399,7 @@ verify_public_latest() {
         local downloaded
         downloaded=$(latest_file_proof "$dest"/*) && [[ $downloaded == "$proof" ]] || return 1
     fi
-    if ! check_public_latest_identity final_meta final_ref "$proof" "$version" "$notes" "$target" "$ref"; then
-        readback_step="final $readback_step"
-        return 1
-    fi
+    check_public_latest_identity final_meta final_ref "$proof" "$version" "$notes" "$target" "$ref" 'final ' || return 1
     if [[ $final_meta != "$meta" ]]; then
         readback_step='final asset inventory'
         if [[ $(jq -r '.id' <<< "$final_meta") != "$(jq -r '.id' <<< "$meta")" ]]; then
@@ -401,12 +414,12 @@ readonly LATEST_READBACK_ATTEMPTS=4 LATEST_READBACK_DEADLINE=60 LATEST_READBACK_
 
 observe_latest_candidate() {
     local proof=$1 attempt readback_step
+    local observation_failure_file="$readback_dir/last-failure"
     for ((attempt=1; attempt<=LATEST_READBACK_ATTEMPTS; attempt++)); do
         if verify_public_latest "${tag#v}" "$sha" "$readback_dir/candidate-$attempt" "$proof" "$notes_file" "$asset_dir" >/dev/null; then
             return 0
         fi
-        printf '%s\n' "$readback_step" > "$readback_dir/observation-failure"
-        mv -- "$readback_dir/observation-failure" "$readback_dir/last-failure"
+        record_latest_readback_failure "$readback_step"
         printf 'Public Latest observation %d/%d failed at %s.\n' "$attempt" "$LATEST_READBACK_ATTEMPTS" "$readback_step" >&2
         if (( attempt < LATEST_READBACK_ATTEMPTS )); then sleep "$LATEST_READBACK_PAUSE"; fi
     done
@@ -420,7 +433,7 @@ verify_latest_candidate() {
     export tag sha readback_dir notes_file asset_dir public_api public_download
     export LATEST_READBACK_ATTEMPTS LATEST_READBACK_PAUSE
     export -f observe_latest_candidate verify_public_latest check_public_latest_identity latest_release_observation \
-        latest_ref public_read latest_file_proof
+        record_latest_readback_failure latest_ref public_read latest_file_proof
     timeout -k 1s "${LATEST_READBACK_DEADLINE}s" bash -O nullglob -euo pipefail -c 'observe_latest_candidate "$1"' bash "$proof" || status=$?
     if (( status != 0 )); then
         if [[ -f $readback_dir/last-failure ]]; then failure=$(<"$readback_dir/last-failure"); fi
@@ -630,7 +643,7 @@ refresh_latest_release() {
         if baseline=$(
             export inventory published_version readback_dir notes_file public_api public_download
             export -f capture_latest_baseline latest_ref latest_release_meta latest_release_observation authenticated_latest_read \
-                verify_public_latest check_public_latest_identity public_read latest_file_proof
+                verify_public_latest check_public_latest_identity record_latest_readback_failure public_read latest_file_proof
             timeout -k 1s 25s bash -O nullglob -euo pipefail -c capture_latest_baseline
         ); then
             { read -r baseline_ref; read -r baseline_proof; read -r baseline_meta; } <<< "$baseline"
