@@ -15,6 +15,7 @@ import time
 BASELINE = Path(__file__).resolve().parents[1] / "src/core/meeting_router/production/fleurs_english_baseline.json"
 ARCHIVE_NAME = "fleurs-en-us-test.tar.gz"
 WAV_NAME = "public-audio.wav"
+FROZEN_WAV_BYTES = 397484
 MAX_ARCHIVE_BYTES = 512 * 1024**2
 MAX_UNPACKED_BYTES = 1024**3
 MAX_MEMBER_BYTES = 4 * 1024**2
@@ -127,6 +128,8 @@ def prepare_speech(stage, pins):
         raw = read_archive_member(source, member, deadline)
 
     wav = normalize_wav(raw)
+    if len(wav) != FROZEN_WAV_BYTES:
+        raise ValueError("Normalized speech WAV size mismatch.")
     if hashlib.sha256(wav).hexdigest() != wav_sha:
         raise ValueError("Normalized speech WAV SHA-256 mismatch.")
     check_deadline(deadline)
