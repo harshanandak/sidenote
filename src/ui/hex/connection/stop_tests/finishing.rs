@@ -94,8 +94,10 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         } else {
             assert_eq!(receipt(), previous);
         }
-        if watcher_first {
-            state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+        let before_ack = watcher_first.then(|| command_status_sample(&state));
+        if let Some(sample) = &before_ack {
+            state.hex_apply(Msg::ObservedStatus(sample.clone()));
+            assert!(state.hex.record_busy && state.hex_stop_pending());
         }
         release.send(()).unwrap();
         let until = Instant::now() + Duration::from_secs(2);
@@ -114,6 +116,10 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             }
         };
         previous_reply = Some((recording, started, finished));
+        if let Some(sample) = before_ack {
+            state.hex_apply(Msg::ObservedStatus(sample));
+            assert!(!state.hex.record_busy && state.hex_stop_pending());
+        }
         let failed = generate.then(|| {
             assert!(state.hex_receipt_error().is_some());
             state.hex.pending_stop_receipts[0].clone()
@@ -134,11 +140,20 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             let mut recovered = failed.record.clone();
             recovered.stop.generation = future_generation + 1;
             assert_eq!(receipt(), Some(recovered));
+            state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
         } else {
             Fixture::stop_status(&mut state);
         }
-        assert!(!state.hex.record_busy && state.hex_stop_pending());
-        assert_eq!(recorder_start_block_reason(&state), Some(WAIT_FOR_STOP));
+        assert!(!state.hex.record_busy);
+        assert_eq!(state.hex_stop_pending(), omit_id);
+        assert_eq!(
+            recorder_start_block_reason(&state),
+            Some(if omit_id {
+                WAIT_FOR_STOP
+            } else {
+                stop::FINISHING
+            })
+        );
         let saved = receipt();
         if omit_id {
             assert!(saved.is_none());
@@ -150,7 +165,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             let wait = if generate {
                 Wait::TimedOut
             } else {
-                Wait::NeedsRecheck
+                Wait::Completed
             };
             assert_eq!(saved.wait, wait);
             assert!(previous.is_none_or(|earlier| saved.stop.generation > earlier.stop.generation));
@@ -176,8 +191,10 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         if notes == NotesIntent::Pause {
             std::fs::write(&manifest, r#"{"status":"complete"}"#).unwrap();
             api.data.lock().unwrap().meeting_state = None;
-            state.hex_check_stop();
-            Fixture::stop_status(&mut state);
+            state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+            if omit_id {
+                Fixture::stop_status(&mut state);
+            }
             assert!(!state.hex_stop_pending());
             assert_eq!(
                 receipt().map(|r| r.wait),
@@ -187,11 +204,10 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         } else {
             assert!(!state.hex_stop_tick(expired_at, &mut Tx::default()));
             state.hex_recheck_stop();
-            Fixture::stop_status(&mut state);
             let rechecked_at = Instant::now() + Duration::from_secs(31);
-            assert!(state.hex_stop_tick(rechecked_at, &mut Tx::default()));
+            assert!(!state.hex_stop_tick(rechecked_at, &mut Tx::default()));
             assert_eq!(receipt(), saved);
-            assert!(state.hex_stop_pending());
+            assert!(!state.hex_stop_pending());
         }
     }
     api.assert_stops(3);
@@ -265,6 +281,66 @@ fn newer_generate_wins_after_the_pre_ack_retry_of_an_unresolved_pause() {
 }
 
 #[test]
+fn terminal_pause_status_replaces_the_transcribing_warning() {
+    if isolated_api_test("finishing::terminal_pause_status_replaces_the_transcribing_warning") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let id = "100-1";
+    let input = core::meetings_dir().join(id);
+    std::fs::create_dir_all(&input).unwrap();
+    let manifest = input.join("manifest.json");
+    std::fs::write(&manifest, r#"{"status":"recording"}"#).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    api.data.lock().unwrap().stop_state = Some("transcribing");
+    state.meeting_pause();
+    Fixture::finish(&mut state);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(!state.hex_stop_pending() && state.hex_has_finishing(id));
+
+    let meeting_error = "Could not save the notes for this meeting.";
+    state.selected = Some(id.into());
+    state.hex.summary_refusal = Some((id.into(), meeting_error));
+    let mut rt = rune::Runtime::new(
+        state,
+        |s, _| {
+            rune_kit::root(
+                rune::row().children(error_bar(s, crate::ui::theme::palette(false))),
+                Vec::new(),
+            )
+        },
+        (900.0, 160.0),
+        rune::Env::default(),
+    );
+    let shows = |rt: &rune::Runtime<State>, text| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(text))
+    };
+    rt.frame(0.0);
+    assert!(shows(&rt, stop::FINISHING));
+    assert!(!shows(&rt, meeting_error));
+
+    std::fs::write(&manifest, r#"{"status":"complete"}"#).unwrap();
+    std::fs::write(input.join("transcript.ndjson"), "").unwrap();
+    api.data.lock().unwrap().meeting_state = Some("idle");
+    rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(command_status_sample(s))));
+    rt.frame(0.0);
+    assert!(!shows(&rt, stop::FINISHING));
+    assert!(shows(&rt, meeting_error));
+    assert!(rt.state.hex.error.is_none());
+    assert!(!rt.state.hex_has_finishing(id));
+
+    let connection_error = "Something else went wrong with Hex.";
+    rt.update(|s, _| {
+        s.hex.error = Some(connection_error);
+        s.hex_apply(Msg::ObservedStatus(command_status_sample(s)));
+    });
+    assert_eq!(rt.state.hex.error, Some(connection_error));
+    api.assert_stops(1);
+}
+
+#[test]
 fn stored_generate_waits_for_the_old_part_after_live_is_replaced() {
     detached_stop(
         "stored_generate_waits_for_the_old_part_after_live_is_replaced",
@@ -297,11 +373,15 @@ fn detached_stop(name: &str, intent: NotesIntent) {
     .unwrap();
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     api.data.lock().unwrap().stop_state = Some("transcribing");
+    let (arrived, release) = api.hold_stop();
     if generate {
         state.meeting_generate();
     } else {
         state.meeting_pause();
     }
+    arrived.recv_timeout(Duration::from_secs(2)).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    release.send(()).unwrap();
     let until = Instant::now() + Duration::from_secs(2);
     while state.hex.record_busy {
         let event = state
@@ -312,7 +392,7 @@ fn detached_stop(name: &str, intent: NotesIntent) {
             state.hex_apply(msg);
         }
     }
-    Fixture::stop_status(&mut state);
+    assert!(state.hex_stop_pending());
     let receipt = || reopen(&root, old, old).unwrap().unwrap();
     assert_eq!(receipt().notes, intent);
     let path = meeting_parts::inputs(&root)
@@ -329,10 +409,9 @@ fn detached_stop(name: &str, intent: NotesIntent) {
     let token = state.live.as_ref().unwrap().recording_id;
     state.live_notes = TextEdit::new("Other meeting notes");
     let work = state.capture_live_work();
-    api.data.lock().unwrap().meeting_state = None;
-    state.hex_check_stop();
-    Fixture::stop_status(&mut state);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     assert!(!state.hex_stop_pending());
+    assert!(state.hex_has_finishing(old));
     assert!(state.hex_receipt_error().is_some());
     assert!(work.try_recv().is_err());
 
@@ -341,6 +420,7 @@ fn detached_stop(name: &str, intent: NotesIntent) {
     {
         let mut data = api.data.lock().unwrap();
         data.id = Some(new);
+        data.meeting_state = None;
         data.omit_elapsed = true;
     }
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
