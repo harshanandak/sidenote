@@ -120,19 +120,16 @@ impl State {
             return;
         }
         let previous = saved_generation(&core::state_dir(), &meeting.id, part_id);
-        let resolve_generation = previous.is_err();
-        let queued_generation = self
-            .hex
-            .pending_stop_receipts
-            .iter()
-            .filter(|write| {
-                write.record.stop.aggregate_id == meeting.id && write.record.stop.part_id == part_id
-            })
-            .map(|write| write.record.stop.generation)
-            .max()
-            .unwrap_or(0);
-        let previous_generation = previous.unwrap_or_default();
-        let Some(generation) = previous_generation.max(queued_generation).checked_add(1) else {
+        let mut resolve_generation = previous.is_err();
+        let mut generation = previous.unwrap_or_default();
+        for write in self.hex.pending_stop_receipts.iter().filter(|write| {
+            write.record.stop.aggregate_id == meeting.id && write.record.stop.part_id == part_id
+        }) {
+            // An older retry can publish between binding and this command's acknowledgement.
+            resolve_generation |= write.resolve_generation;
+            generation = generation.max(write.record.stop.generation);
+        }
+        let Some(generation) = generation.checked_add(1) else {
             return;
         };
         let record = Record {

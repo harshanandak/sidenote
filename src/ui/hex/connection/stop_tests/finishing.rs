@@ -180,3 +180,70 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
     }
     api.assert_stops(3);
 }
+
+#[test]
+fn newer_generate_wins_after_the_pre_ack_retry_of_an_unresolved_pause() {
+    if isolated_api_test(
+        "finishing::newer_generate_wins_after_the_pre_ack_retry_of_an_unresolved_pause",
+    ) {
+        return;
+    }
+    use std::fs;
+    let (api, mut state, _) = Fixture::start();
+    let root = core::state_dir();
+    let id = "100-1";
+    let input = core::meetings_dir().join(id);
+    fs::create_dir_all(&input).unwrap();
+    fs::write(input.join("manifest.json"), r#"{"status":"recording"}"#).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    let generation = 1 << 62;
+    meeting_completion::record_stop(
+        &root,
+        meeting_completion::Stop {
+            aggregate_id: id.into(),
+            part_id: id.into(),
+            generation,
+        },
+        NotesIntent::Pause,
+        1,
+    )
+    .unwrap()
+    .unwrap();
+    let path = meeting_parts::inputs(&root)
+        .join(id)
+        .join(format!("completion-{id}.json"));
+    let backup = path.with_extension("bak");
+    fs::rename(&path, &backup).unwrap();
+    fs::create_dir(&path).unwrap();
+
+    for generate in [false, true] {
+        api.data.lock().unwrap().id = Some(id);
+        state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+        if generate {
+            assert_eq!(state.hex.pending_stop_receipts.len(), 1);
+            fs::remove_dir(&path).unwrap();
+            fs::rename(&backup, &path).unwrap();
+            state.meeting_generate();
+        } else {
+            state.meeting_pause();
+        }
+        assert!(state.hex.record_busy);
+        let until = Instant::now() + Duration::from_secs(2);
+        while state.hex.record_busy {
+            let event = state
+                .events_rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .unwrap();
+            if let Event::Hex(msg) = event {
+                state.hex_apply(msg);
+            }
+        }
+        Fixture::stop_status(&mut state);
+        assert!(!state.hex_stop_pending());
+    }
+    let saved = meeting_completion::reopen(&root, id, id).unwrap().unwrap();
+    assert_eq!(saved.notes, NotesIntent::Generate);
+    assert_eq!(saved.stop.generation, generation + 2);
+    assert!(state.hex.pending_stop_receipts.is_empty());
+    api.assert_stops(2);
+}
