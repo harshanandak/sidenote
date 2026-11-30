@@ -335,7 +335,7 @@
 
   "src/core/tasks_v2.rs": "7aabfa827f1c65c59bcb7747221439e7ceba3fca27575ff29f3160781867e59a",
 
-  "src/core/ui_prefs.rs": "26870e51eebbc5f4a8a405b1dd81b680140ae8191d9bbf626f4ce708d91c4203",
+  "src/core/ui_prefs.rs": "553fa90dae656ec215461a985550405497dc335bad9296756899ec9bf73ea6cc",
 
   "src/desktop/startup.rs": "1e5e0d9893e59322bc4aa931dde5c6bcbf958b154626e82b75c7dd92d3c76f5a",
 
@@ -455,7 +455,7 @@
 
   "src/ui/hex/connection/stop_tests/summary_admission.rs": "dfcc7520e86c1224404751820eeaf6b3a4a5679b15b8386ea80d88dfd4cbf36f",
 
-  "src/ui/hex/settings.rs": "6120ca012ad0403bf94808df0f8d3b1b2e1dc0c246cff628898dab8172d7c7d0",
+  "src/ui/hex/settings.rs": "5284b5b8cd6e454267bc9f5d0231b8599340a39657b6a4ff55483d28f5b971f4",
 
   "src/ui/hex/setup.rs": "e7e35dcab6153b90efb30843e98d0298926cc4c25b0763abaf7f40433a879cc7",
 
@@ -479,7 +479,7 @@
 
   "src/ui/memory/settled.rs": "43ebd8eddcd12106d0b09a7df66930eecef57199f4c58e3fb53a585d4d2daf25",
 
-  "src/ui/mod.rs": "bc86e481d1873541600a280cfaea5e186af2050ee09787acf39164e470773abb",
+  "src/ui/mod.rs": "76594fb4b6efd9c5382ea2a04dbeb81b4e99577c660c6ae9dbef36ada1e02645",
 
   "src/ui/models.rs": "a06ea22500f03f1a84fa7282322a5a1aa8efba52d679f64e3aa155dab8f231b3",
 
