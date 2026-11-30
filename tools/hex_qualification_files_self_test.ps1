@@ -366,6 +366,7 @@ try {
 
     $stagedFull = $prepareJson | ConvertFrom-Json -AsHashtable
     $stagedFull.mode = 'full'
+    $null = $stagedFull.Remove('hex_model')
     $stagedFull.sidenote = @{ source_commit = $source; toolchain = '1.95.0-x86_64-pc-windows-gnu'; features = @('dev', 'asr-runtime')
         artifact_id = 1 }
     $stagedFull.probe = @{ source_commit = 'c' * 40; toolchain = '10.0.100'; features = @(); artifact_id = 2 }
