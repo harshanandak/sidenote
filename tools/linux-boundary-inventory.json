@@ -129,7 +129,7 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "897842550f58e485517b0025361589160f4a1c8c125635532853d3dd9d06a1b7",
 
-  "src/core/meeting_parts.rs": "568f1b5b023cc3163789ffedc16bb5ea29e14b7cad8d55fa823e64e01ecaae1b",
+  "src/core/meeting_parts.rs": "46b6c39c1da259093df964285ef8fb58423205e5165fcf71ad937d33dce4a624",
 
   "src/core/meeting_parts_input.rs": "25ab02118db84a893541c3de4ec9a79ae02ef865922b82235c891e2ad789f6b6",
 
@@ -161,7 +161,7 @@
 
   "src/core/meeting_router/inputs.rs": "55786ba90896a6d2007a765f2572df4ab87d48ce0e63546573c33065b44251f8",
 
-  "src/core/meeting_router/jobs.rs": "126dc6b0f3c0b251c4a28fdd1c747dce9f5896f02ef77c23771982b931dd8006",
+  "src/core/meeting_router/jobs.rs": "62bc5b32f89619782ab2281837f16e8b89e250d755b8e9361c9f8d8418c65804",
 
   "src/core/meeting_router/jobs/handoff.rs": "7a82e947294aeba570433d9425bf892da2f6bc98324e02eff0cd06aa31bfd798",
 
@@ -205,9 +205,11 @@
 
   "src/core/meeting_watch.rs": "c88c66190a6efe34793db0d85214018c37c9782a6b197e2329a257e26127ef28",
 
-  "src/core/meetings.rs": "94dbd3e7700d37cf594b502aad75c87b65a0fbbc7184a0e594120d71197cd8ba",
+  "src/core/meetings.rs": "9c0dd3dd94504bb8473adb3317080ba3947bc458018477b8e42863ab8d56411b",
 
-  "src/core/meetings/paused_delete_tests.rs": "034778d69e5af7c6475061c245c8a766cd9baebc7df7ac6e4e109e97686644fa",
+  "src/core/meetings/paused_delete_tests.rs": "bf8b6a5841c6aca2737b396a494887d7ba6ac95ae6de14543374dab7b6f8bc8f",
+
+  "src/core/meetings/paused_recycle_races.rs": "bec99300ba83f507c2c6e91c52dd5d80aadab88032fd55ab2552cfeaff95b9fd",
 
   "src/core/memory.rs": "910bd5ad44d4c80c3ed8cd45e3d78ea141d4d599a3ec78e53c4d15e7b114b23e",
 
@@ -221,7 +223,7 @@
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "2ecf0425b05a47cb71b69faee5dfa98e44258c4cc8d36bf5f9ce353619508c12",
+  "src/core/notes/queue.rs": "75d3ffa2b2db1bfb4055637539878d4327ea4e4c636837477d4497e37d670d10",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 

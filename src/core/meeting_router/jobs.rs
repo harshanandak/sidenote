@@ -864,6 +864,22 @@ pub(crate) fn run_pending_with(worker: impl FnMut(&Job, &Path) -> Result<Command
     run_pending_in(root, &meetings, &args, automatic, worker, &mut watch)
 }
 
+#[cfg(test)]
+pub(crate) fn drain_fake_route(
+    root: &Path,
+    meetings: &Path,
+    worker: impl FnMut(&Job, &Path) -> Result<Command>,
+) -> Result<()> {
+    run_pending_in(
+        root.to_owned(),
+        meetings,
+        &[],
+        false,
+        worker,
+        &mut RecordingWatch::default(),
+    )
+}
+
 fn run_pending_in(
     root: PathBuf,
     meetings: &Path,
@@ -913,6 +929,10 @@ fn run_pending_in(
             if !attempted.insert((pending.id.clone(), pending.generation)) {
                 continue;
             }
+            #[cfg(test)]
+            crate::core::meetings::paused_delete_tests::at(
+                crate::core::meetings::paused_delete_tests::Point::RouterAdmitting,
+            );
             let Some(_recycle) = super::super::meeting_delete::claim_write(&root, &pending.id)?
             else {
                 continue;
