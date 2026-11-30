@@ -1,0 +1,170 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Microsoft.Win32.SafeHandles;
+
+public sealed class HexProofRunner : IDisposable
+{
+    [StructLayout(LayoutKind.Sequential)]
+    struct Startup {
+        public int Size;
+        public IntPtr Reserved, Desktop, Title;
+        public int X, Y, Width, Height, Columns, Rows, Fill, Flags;
+        public short Show, ReservedLength;
+        public IntPtr ReservedData, Input, Output, Error, Attributes;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ProcessInfo { public IntPtr Process, Thread; public uint Pid, Tid; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Limits {
+        public long ProcessTime, JobTime;
+        public uint Flags;
+        public UIntPtr Min, Max;
+        public uint Active;
+        public UIntPtr Affinity;
+        public uint Priority, Scheduling;
+        public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcess, PeakJob;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Accounting {
+        public long User, Kernel, PeriodUser, PeriodKernel;
+        public uint Faults, Total, Active, Terminated;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct Security { public int Size; public IntPtr Descriptor; public int Inherit; }
+    [DllImport("kernel32", SetLastError=true)] static extern SafeFileHandle CreateJobObjectW(IntPtr attributes, IntPtr name);
+    [DllImport("kernel32", SetLastError=true)] static extern bool SetInformationJobObject(SafeFileHandle job, int kind, ref Limits data, int size);
+    [DllImport("kernel32", SetLastError=true)] static extern bool QueryInformationJobObject(SafeFileHandle job, int kind, out Accounting data, int size, IntPtr length);
+    [DllImport("kernel32", SetLastError=true)] static extern bool QueryInformationJobObject(SafeFileHandle job, int kind, out Limits data, int size, IntPtr length);
+    [DllImport("kernel32", SetLastError=true)] static extern bool TerminateJobObject(SafeFileHandle job, uint code);
+    [DllImport("kernel32", SetLastError=true)] static extern bool InitializeProcThreadAttributeList(IntPtr list, int count, int flags, ref UIntPtr size);
+    [DllImport("kernel32", SetLastError=true)] static extern bool UpdateProcThreadAttribute(IntPtr list, int flags, IntPtr key, IntPtr value, UIntPtr size, IntPtr previous, IntPtr length);
+    [DllImport("kernel32")] static extern void DeleteProcThreadAttributeList(IntPtr list);
+    [DllImport("kernel32", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] static extern bool CreateProcessW(string exe, StringBuilder command, IntPtr processAttributes, IntPtr threadAttributes, bool inherit, uint flags, IntPtr environment, string dir, ref Startup startup, out ProcessInfo info);
+    [DllImport("kernel32", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)] static extern SafeFileHandle CreateFileW(string path, uint access, int share, ref Security security, int disposition, int flags, IntPtr template);
+    [DllImport("kernel32", SetLastError=true)] static extern bool IsProcessInJob(SafeFileHandle process, SafeFileHandle job, out bool member);
+    [DllImport("kernel32", SetLastError=true)] static extern uint ResumeThread(SafeFileHandle thread);
+    [DllImport("kernel32", SetLastError=true)] static extern bool TerminateProcess(SafeFileHandle process, uint code);
+    [DllImport("kernel32", SetLastError=true)] static extern uint WaitForSingleObject(SafeFileHandle process, uint ms);
+    [DllImport("kernel32", SetLastError=true)] static extern bool GetExitCodeProcess(SafeFileHandle process, out uint code);
+
+    static void Check(bool success) { if (!success) throw new Win32Exception(Marshal.GetLastWin32Error()); }
+    static SafeFileHandle Open(SafeFileHandle handle) { Check(!handle.IsInvalid); return handle; }
+    static string Quote(string value) {
+        if (value.Contains('\0')) throw new ArgumentException("NUL argument.");
+        return "\"" + Regex.Replace(value, @"(\\*)(""|\z)", m =>
+            m.Groups[1].Value + (m.Groups[2].Length == 0 ? "" : "\\") + m.Value) + "\"";
+    }
+
+    public SafeFileHandle Job { get; }
+    public Stopwatch Clock { get; } = Stopwatch.StartNew();
+    public long Overall { get; }
+    public List<string> Trace { get; } = new List<string>();
+    readonly List<SafeFileHandle> processes = new List<SafeFileHandle>();
+    public HexProofRunner(int budget) {
+        Overall = budget;
+        Job = Open(CreateJobObjectW(IntPtr.Zero, IntPtr.Zero));
+        var limits = new Limits { Flags = 0x2000 }; // KILL_ON_JOB_CLOSE
+        try { Check(SetInformationJobObject(Job, 9, ref limits, Marshal.SizeOf<Limits>())); }
+        catch { Job.Dispose(); throw; }
+    }
+    public long Deadline(int limit) => Clock.ElapsedMilliseconds + limit;
+    public int Remaining(long deadline) => (int)Math.Max(0, Math.Min(Overall, deadline) - Clock.ElapsedMilliseconds);
+    public uint LimitFlags {
+        get {
+            Check(QueryInformationJobObject(Job, 9, out Limits limits, Marshal.SizeOf<Limits>(), IntPtr.Zero));
+            return limits.Flags;
+        }
+    }
+    public uint Active {
+        get {
+            Check(QueryInformationJobObject(Job, 1, out Accounting counts, Marshal.SizeOf<Accounting>(), IntPtr.Zero));
+            return counts.Active;
+        }
+    }
+    public void Stop() {
+        if (Active != 0) {
+            Check(TerminateJobObject(Job, 1));
+            Trace.Add("terminate");
+        }
+        var cleanup = Stopwatch.StartNew();
+        while (Active != 0) {
+            if (cleanup.ElapsedMilliseconds >= 30000) throw new TimeoutException("Proof job did not empty.");
+            Thread.Sleep(50);
+        }
+        Trace.Add("empty");
+    }
+    public void Dispose() {
+        try { Stop(); }
+        finally {
+            foreach (var process in processes) process.Dispose();
+            Job.Dispose();
+        }
+    }
+
+    public unsafe SafeFileHandle Start(string exe, string[] args, string dir, IDictionary environment,
+        long deadline, SafeFileHandle assignment) {
+        if (!Path.IsPathFullyQualified(exe) || !Path.IsPathFullyQualified(dir)) throw new ArgumentException("Absolute paths required.");
+        var command = new StringBuilder(string.Join(" ", new[] { exe }.Concat(args).Select(Quote)));
+        var entries = environment.Keys.Cast<string>().OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+            .Select(key => key + "=" + environment[key]).ToArray();
+        if (entries.Any(entry => entry.Contains('\0'))) throw new ArgumentException("NUL environment entry.");
+        var block = string.Join("\0", entries) + "\0\0";
+        var security = new Security { Size = Marshal.SizeOf<Security>(), Inherit = 1 };
+        using var nul = Open(CreateFileW("NUL", 0xc0000000, 3, ref security, 3, 0, IntPtr.Zero));
+        var sink = nul.DangerousGetHandle();
+        var assigned = assignment.DangerousGetHandle();
+        UIntPtr size = UIntPtr.Zero;
+        InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref size);
+        var list = Marshal.AllocHGlobal((IntPtr)size);
+        try {
+            Check(InitializeProcThreadAttributeList(list, 2, 0, ref size));
+            try {
+                // All three standard handles refer to the same NUL handle.
+                AddAttribute(list, 0x20002, (IntPtr)(&sink), 1);
+                AddAttribute(list, 0x2000D, (IntPtr)(&assigned), 1);
+                var startup = new Startup { Size = Marshal.SizeOf<Startup>(), Flags = 0x100,
+                    Input = sink, Output = sink, Error = sink, Attributes = list };
+                if (Remaining(deadline) == 0) throw new TimeoutException("Proof deadline elapsed.");
+                fixed (char* env = block) {
+                    Check(CreateProcessW(exe, command, IntPtr.Zero, IntPtr.Zero, true, 0x08080404,
+                        (IntPtr)env, dir, ref startup, out var info));
+                    using var thread = new SafeFileHandle(info.Thread, true);
+                    var process = new SafeFileHandle(info.Process, true);
+                    processes.Add(process);
+                    try {
+                        Check(IsProcessInJob(process, Job, out bool member));
+                        if (!member) throw new InvalidOperationException("Child is outside the proof job.");
+                        if (Remaining(deadline) == 0) throw new TimeoutException("Proof deadline elapsed.");
+                        Check(ResumeThread(thread) == 1);
+                        return process;
+                    } catch {
+                        Check(TerminateProcess(process, 1));
+                        if (!Wait(process, 30000)) throw new TimeoutException("Suspended child did not exit.");
+                        throw;
+                    }
+                }
+            } finally { DeleteProcThreadAttributeList(list); }
+        } finally { Marshal.FreeHGlobal(list); }
+    }
+    static void AddAttribute(IntPtr list, int key, IntPtr value, uint count) =>
+        Check(UpdateProcThreadAttribute(list, 0, (IntPtr)key, value, (UIntPtr)(count * IntPtr.Size), IntPtr.Zero, IntPtr.Zero));
+    public static bool Wait(SafeFileHandle process, int ms) {
+        uint result = WaitForSingleObject(process, (uint)ms);
+        Check(result == 0 || result == 258);
+        return result == 0;
+    }
+    public static uint ExitCode(SafeFileHandle process) {
+        Check(GetExitCodeProcess(process, out uint code));
+        return code;
+    }
+}
