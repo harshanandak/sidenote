@@ -441,7 +441,7 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "c5a55ebca1617fa62aae3106a86bcc39e8cd161608630d7c89f7542619790c6a",
+  "src/ui/hex.rs": "dc0d7d27f6771b399ded6344a854f7837cbdec85f016f839cd7defff0b7ba7aa",
 
   "src/ui/hex/connection/stop.rs": "b82bf2f7714cc246449907a43485f3730b57b0cdf65451a79b5d495999c6abce",
 
@@ -451,7 +451,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "61030a51ede188829b979b66c0b2c11344555d011ccf6116c6b8e8ba92b71134",
+  "src/ui/hex/connection/stop_tests/start.rs": "8bd4ef1de8fadc55039d3d82fcbb589505534e3a6170f032eabb8c6bdda9b0e2",
 
   "src/ui/hex/connection/stop_tests/start_outcome.rs": "d7e79c299529076b7b4b3a13d6595e559cb6dd8f1a49c0a2b3094f069196bb97",
 
@@ -465,7 +465,7 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "779891897b4c2a140685368c1853fd82cb3ee7352196037364046d6a5f89a76a",
+  "src/ui/live.rs": "4525e3bf7cd5493628b2bc0401bc51f0140a66a2c8927b6c13ad34ad60d19fb4",
 
   "src/ui/live/parts.rs": "ef86182a7f37c78b333d28b8130ac56e7add080ad407dc44444f73a446a4b131",
 
@@ -499,7 +499,7 @@
 
   "src/ui/theme.rs": "b1a5907573d892e311d82d609839bcf298e9f7e5b107daf571118ffffcd1f6b4",
 
-  "src/ui/updates.rs": "94fecfb7d25ffe85d9dc4e53055c2f5be0f4d0bfe18e2f3504ac6315992c2645",
+  "src/ui/updates.rs": "095dd877d5bccf5e6b958fd2c523a0c49ca8d8422841a76e5f79ba1c6f533ada",
 
   "src/ui/window.rs": "ea841d8f57ccb0978c74f2424c0db5cf6429b5504972b79f547d245c539c5026",
 

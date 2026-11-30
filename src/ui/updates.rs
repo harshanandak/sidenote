@@ -348,7 +348,7 @@ impl State {
     pub(super) fn install_blocker(&self) -> Option<&'static str> {
         if self.updates.applying {
             Some("Sidenote is getting the update ready to install.")
-        } else if self.hex_record_busy() {
+        } else if self.hex_record_busy() || self.hex_start_unresolved(None) {
             Some("Waiting for the Hex recording command.")
         } else if self.hex_recording() {
             Some("Stop the recording before installing.")

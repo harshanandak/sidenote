@@ -112,6 +112,7 @@ struct StartCommand {
     sequence: u64,
     action: Option<u64>,
     recording: Option<u64>,
+    meeting: Option<String>,
     retired: bool,
 }
 
@@ -136,7 +137,7 @@ pub enum Msg {
     WatcherStopped,
     StopStatus(Instant, StatusSample),
     RecheckStart(StatusSample),
-    RecheckResume(StatusSample),
+    RecheckResume(Option<String>, String, StatusSample),
     SettingsStatus(StatusSample),
     Caps(String, Result<Capabilities, HexError>),
     Data {
@@ -630,7 +631,7 @@ impl State {
                 request,
                 result,
             } => self.parts_notes_requested(&id, &request, result.is_err()),
-            Msg::RecheckResume((sent, result)) => {
+            Msg::RecheckResume(selected, meeting, (sent, result)) => {
                 self.hex.record_busy = false;
                 match result {
                     Ok(status) => {
@@ -638,7 +639,10 @@ impl State {
                         if self.hex_recording() {
                             self.hex.error =
                                 Some("Hex is already recording. No new part was started.");
-                        } else if self.hex_start_rechecked(sent) {
+                        } else if self.selected == selected
+                            && self.hex_resume_target() == Some(meeting.as_str())
+                            && self.hex_start_rechecked(sent)
+                        {
                             self.meeting_resume();
                         }
                     }
@@ -1130,12 +1134,25 @@ impl State {
         }
         self.hex.connection.tick(tx) | self.hex_stop_tick(now, tx)
     }
+    fn hex_live_meeting_id(&self) -> Option<&str> {
+        Some(self.live.as_ref()?.session.as_ref()?.id.as_str())
+    }
+
+    fn hex_resume_target(&self) -> Option<&str> {
+        self.selected.as_deref().or(self.hex_live_meeting_id())
+    }
+
     pub(super) fn hex_recheck_resume(&mut self) {
         if self.hex.record_busy {
             return;
         }
-        self.hex_spawn_record_command(RecordCommand::RecheckResume, |engine| {
-            Msg::RecheckResume(sample_status(|| engine.status_for_command()))
+        let Some(meeting) = self.hex_resume_target().map(str::to_owned) else {
+            return;
+        };
+        let selected = self.selected.clone();
+        self.hex_spawn_record_command(RecordCommand::RecheckResume, move |engine| {
+            let sample = sample_status(|| engine.status_for_command());
+            Msg::RecheckResume(selected, meeting, sample)
         });
     }
     pub(super) fn hex_recheck_start(&mut self) {
@@ -1159,7 +1176,7 @@ impl State {
         }
         if sent < after
             || self.hex.last_status_request.is_some_and(|last| sent < last)
-            || self.hex_status_unknown()
+            || !self.hex_stop_confirmed()
         {
             self.hex.error = Some("Could not get a fresh recording status from Hex. Try again.");
             return false;
@@ -1227,6 +1244,13 @@ impl State {
 
     pub fn hex_record_busy(&self) -> bool {
         self.hex.record_busy || self.hex_stop_pending()
+    }
+
+    pub(super) fn hex_start_unresolved(&self, meeting: Option<&str>) -> bool {
+        self.hex
+            .start_command
+            .as_ref()
+            .is_some_and(|command| meeting.is_none_or(|id| command.meeting.as_deref() == Some(id)))
     }
 
     fn hex_queue_record_command(
@@ -1313,6 +1337,7 @@ impl State {
             sequence,
             action: self.hex.connection.take_action(),
             recording: self.live.as_ref().map(|l| l.recording_id),
+            meeting: self.hex_live_meeting_id().map(str::to_owned),
             retired: false,
         });
         self.hex_spawn_record_command(RecordCommand::Start(sequence), move |engine| {
@@ -2666,6 +2691,7 @@ pub(super) mod notes_stop_tests {
                     sequence,
                     action: None,
                     recording: None,
+                    meeting: None,
                     retired: false,
                 });
             }

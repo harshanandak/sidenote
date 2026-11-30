@@ -666,6 +666,9 @@ impl State {
         if meeting.device.is_some() {
             return Some(Eligibility::Peer);
         }
+        if self.hex_start_unresolved(Some(&meeting.id)) {
+            return Some(Eligibility::Recording);
+        }
         if let Some(live) = &self.live {
             if live.phase == Phase::Starting {
                 return Some(Eligibility::Recording);
