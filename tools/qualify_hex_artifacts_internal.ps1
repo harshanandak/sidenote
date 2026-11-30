@@ -1,4 +1,4 @@
-function Get-HexCandidate([string]$Version) {
+﻿function Get-HexCandidate([string]$Version) {
     # Release publish logs: 46347918963/141631650450 and 46340478673/141599346251.
     # Each row is a frozen Windows release artifact, in installer/exe/console order.
     switch -CaseSensitive ($Version) {
@@ -96,57 +96,142 @@ function Get-HexArtifacts($Manifest) {
     }
 }
 
-function Read-HexArtifact($Artifact, [string]$Signer, [string]$Folder, [scriptblock]$Send, [scriptblock]$ReadSignature) {
+function New-HexDownloadClient {
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    [Net.Http.HttpClient]::new($handler)
+}
+
+function Assert-HexDownloadDeadline([Diagnostics.Stopwatch]$Clock, [int]$TimeoutMs, [Threading.CancellationToken]$Token) {
+    if ($Token.IsCancellationRequested -or $Clock.ElapsedMilliseconds -ge $TimeoutMs) {
+        throw [OperationCanceledException]::new('Hex download deadline expired.')
+    }
+}
+
+function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [scriptblock]$Verify,
+    [switch]$Keep, [ValidateRange(1, 120000)][int]$TimeoutMs = 120000,
+    [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None) {
     $id = "$($Artifact.target).$($Artifact.kind)"
-    $path = Join-Path $Folder "$id.$($Artifact.filename)"
-    $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $Artifact.url)
-    $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(2))
+    $size = $Artifact.bytes
+    if (($size -isnot [int] -and $size -isnot [long]) -or $size -lt 1 -or $size -gt 512MB) {
+        throw 'Require an integer download size from 1 byte through 512 MiB.'
+    }
+    if ($Artifact.sha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Require a pinned download SHA-256.' }
+    [uri]$uri = $null
+    if ($Artifact.url -isnot [string] -or ![uri]::TryCreate($Artifact.url, 'Absolute', [ref]$uri) -or
+        $uri.Scheme -cne 'https' -or $uri.AbsoluteUri -cne $Artifact.url -or $uri.UserInfo -or $uri.Fragment) {
+        throw 'Require a canonical exact HTTPS download URL.'
+    }
+    $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $uri)
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $timeout = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($CancellationToken, [Threading.CancellationToken]::None)
+    $timeout.CancelAfter($TimeoutMs)
     $file = $null
+    $retained = $false
+    $verification = $null
     try {
+        Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
         $reply = & $Send $request $timeout.Token
         try {
             if ([int]$reply.StatusCode -ne 200 -or $reply.RequestMessage.RequestUri.AbsoluteUri -cne $Artifact.url) {
                 throw "$id requires HTTP 200 from its exact URL without redirects."
             }
             $length = $reply.Content.Headers.ContentLength
-            if ($null -ne $length -and $length -ne $Artifact.bytes) { throw "$id Content-Length mismatch." }
+            if ($null -ne $length -and $length -ne $size) { throw "$id Content-Length mismatch." }
             $body = $reply.Content.ReadAsStreamAsync($timeout.Token).GetAwaiter().GetResult()
             $file = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
             $hash = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
             try {
                 $buffer = [byte[]]::new(65536)
                 while ($true) {
-                    $limit = [int][Math]::Min($buffer.Length, $Artifact.bytes - $file.Length + 1)
+                    $limit = [int][Math]::Min($buffer.Length, $size - $file.Length + 1)
                     $read = $body.ReadAsync($buffer, 0, $limit, $timeout.Token).GetAwaiter().GetResult()
                     if ($read -eq 0) { break }
-                    if ($file.Length + $read -gt $Artifact.bytes) { throw "$id body is larger than expected." }
+                    if ($file.Length + $read -gt $size) { throw "$id body is larger than expected." }
                     $file.Write($buffer, 0, $read)
                     $hash.AppendData($buffer, 0, $read)
                 }
-                if ($file.Length -ne $Artifact.bytes) { throw "$id body is truncated." }
+                if ($file.Length -ne $size) { throw "$id body is truncated." }
                 $sha = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
             } finally { $hash.Dispose() }
+            Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
             if ($sha -cne $Artifact.sha256) { throw "$id SHA-256 mismatch." }
             $file.Dispose()
             $file = [IO.File]::OpenRead($path)
-            if ($file.Length -ne $Artifact.bytes) { throw "$id staged size changed before verification." }
+            if ($file.Length -ne $size) { throw "$id staged size changed before verification." }
             $digest = [Security.Cryptography.SHA256]::Create()
-            try { $stagedSha = [Convert]::ToHexString($digest.ComputeHash($file)) }
+            try { $stagedSha = [Convert]::ToHexString($digest.ComputeHashAsync($file, $timeout.Token).GetAwaiter().GetResult()) }
             finally { $digest.Dispose() }
             if ($stagedSha -ine $sha) { throw "$id staged SHA-256 changed before verification." }
-            $signature = & $ReadSignature $path
-            if ($signature.status -cne 'Valid' -or ![string]::Equals($signature.signer, $Signer) -or $signature.timestamped -ne $true) {
-                throw "$id requires a valid, timestamped signature from the expected signer."
-            }
-            [ordered]@{
-                target = $Artifact.target; kind = $Artifact.kind; url = $Artifact.url
-                bytes = $file.Length; sha256 = $sha; signature = $signature
-            }
+            Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
+            if ($Verify) { $verification = & $Verify $path $timeout.Token }
         } finally { $reply.Dispose() }
+        Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
+        $retained = $Keep.IsPresent
     } finally {
         $timeout.Dispose()
         $request.Dispose()
-        if ($null -ne $file) { $file.Dispose(); [IO.File]::Delete($path) }
+        if ($null -ne $file) {
+            $file.Dispose()
+            if (!$retained) { [IO.File]::Delete($path) }
+        }
+    }
+    $verification
+}
+
+function Invoke-HexVerificationWorker([Diagnostics.ProcessStartInfo]$Start, [Threading.CancellationToken]$Token) {
+    $Token.ThrowIfCancellationRequested()
+    $process = [Diagnostics.Process]::Start($Start)
+    try {
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errors = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, $Token)
+        $null = $process.WaitForExitAsync($Token).GetAwaiter().GetResult()
+        $null = $errors.WaitAsync($Token).GetAwaiter().GetResult()
+        $text = $output.WaitAsync($Token).GetAwaiter().GetResult()
+        if ($process.ExitCode -ne 0) { throw 'Hex signature worker failed.' }
+        $Token.ThrowIfCancellationRequested()
+        $text
+    } finally {
+        try {
+            if (!$process.HasExited) {
+                try { $process.Kill() }
+                catch { if (!$process.HasExited) { throw } }
+                if (!$process.WaitForExit(1000)) { throw 'Hex signature worker did not exit after cancellation.' }
+            }
+        } finally { $process.Dispose() }
+    }
+}
+
+function Read-HexAuthenticode([string]$Path, [Threading.CancellationToken]$Token) {
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $worker = Join-Path $PSScriptRoot 'qualify_hex_artifact_signature.ps1'
+    foreach ($arg in '-NoProfile', '-NonInteractive', '-File', $worker, $Path) { $start.ArgumentList.Add($arg) }
+    Invoke-HexVerificationWorker $start $Token | ConvertFrom-Json -ErrorAction Stop
+}
+
+function Read-HexArtifactSignature([string]$Path, [string]$Signer, $Artifact, [scriptblock]$ReadSignature,
+    [Threading.CancellationToken]$Token) {
+    $signature = & $ReadSignature $Path $Token
+    if ($signature.status -cne 'Valid' -or ![string]::Equals($signature.signer, $Signer) -or $signature.timestamped -ne $true) {
+        throw "$($Artifact.target).$($Artifact.kind) requires a valid, timestamped signature from the expected signer."
+    }
+    $signature
+}
+
+function Read-HexArtifact($Artifact, [string]$Signer, [string]$Folder, [scriptblock]$Send, [scriptblock]$ReadSignature) {
+    $path = Join-Path $Folder "$($Artifact.target).$($Artifact.kind).$($Artifact.filename)"
+    Read-HexPinnedDownload $Artifact $path $Send {
+        param($path, $token)
+        [ordered]@{
+            target = $Artifact.target; kind = $Artifact.kind; url = $Artifact.url
+            bytes = $Artifact.bytes; sha256 = $Artifact.sha256
+            signature = Read-HexArtifactSignature $path $Signer $Artifact $ReadSignature $token
+        }
     }
 }
 

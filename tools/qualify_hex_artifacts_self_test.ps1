@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $wrapper = Join-Path $PSScriptRoot 'qualify_hex_artifacts.ps1'
 try { . $wrapper; throw 'The wrapper accepted dot-sourcing.' }
 catch { if ($_.Exception.Message -cne 'Run the qualification tool with -File.') { throw } }
-$ast = [Management.Automation.Language.Parser]::ParseFile($wrapper, [ref]$null, [ref]$null)
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PSScriptRoot 'qualify_hex_artifact_signature.ps1'), [ref]$null, [ref]$null)
 $verifier = $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -like '*Get-AuthenticodeSignature' }, $true)
 if ($verifier.GetCommandName() -cne 'Microsoft.PowerShell.Security\Get-AuthenticodeSignature') { throw 'The verifier must be module-qualified.' }
 . (Join-Path $PSScriptRoot 'qualify_hex_artifacts_internal.ps1')
@@ -174,5 +175,93 @@ $fixturePin = $fallback
 $result = Invoke-Fixture -Json ($fallback.manifest | ConvertTo-Json -Depth 8)
 if ($result.version -cne '0.0.0-dev-1779' -or $result.publish_run -ne 46340478673 -or $result.artifacts.Count -ne 6) {
     throw 'Evidence does not bind the explicitly selected fallback.'
+}
+function Assert-DownloadRefused([string]$Name, [string]$Expected, [scriptblock]$Run) {
+    $output = [Collections.Generic.List[object]]::new()
+    try { & $Run | ForEach-Object { $output.Add($_) } }
+    catch {
+        if ($_.Exception.Message -cnotmatch $Expected -or $output.Count -ne 0) {
+            throw "FAIL artifacts.$Name (wrong refusal or emitted a result): $_"
+        }
+        return "ok artifacts.$Name"
+    }
+    throw "FAIL artifacts.$Name (accepted)"
+}
+
+$folder = [IO.Directory]::CreateDirectory((Join-Path (Get-HexStageRoot $stage) ([guid]::NewGuid()))).FullName
+$path = Join-Path $folder 'pinned.bin'
+$sample = [Text.Encoding]::UTF8.GetBytes('sample')
+$artifact = @{
+    target = 'fixture'; kind = 'bytes'; url = 'https://example.invalid/frozen'
+    bytes = $sample.Length
+    sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sample)).ToLowerInvariant()
+}
+try {
+    foreach ($case in @(
+        @('download_size_string', 'integer download size', 'bytes', '1073741824'),
+        @('download_size_fractional', 'integer download size', 'bytes', 6.5),
+        @('download_size_zero', 'integer download size', 'bytes', 0),
+        @('download_size_over_cap', 'integer download size', 'bytes', 513MB),
+        @('download_noncanonical_url', 'canonical exact HTTPS', 'url', 'https://example.invalid/original/../other'),
+        @('download_non_https', 'canonical exact HTTPS', 'url', 'http://example.invalid/frozen')
+    )) {
+        $name, $reason, $field, $value = $case
+        $bad = $artifact.Clone()
+        $bad[$field] = $value
+        Assert-DownloadRefused $name $reason {
+            Read-HexPinnedDownload $bad $path { throw 'Unexpected send.' } -Keep
+        }
+    }
+
+    $send = {
+        param($request, $token)
+        if ($request.RequestUri.AbsoluteUri -cne $artifact.url -or !$token.CanBeCanceled) { throw 'Invalid fake request.' }
+        $reply = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
+        $reply.RequestMessage = $request
+        $reply.Content = [Net.Http.ByteArrayContent]::new($sample)
+        $reply
+    }
+    $cancel = [Threading.CancellationTokenSource]::new()
+    try {
+        Assert-DownloadRefused download_late_verifier 'Hex download deadline expired' {
+            Read-HexPinnedDownload $artifact $path $send {
+                param($staged, $token)
+                if (![IO.File]::Exists($staged) -or !$token.CanBeCanceled) { throw 'Verifier did not receive its guarded input.' }
+                $cancel.Cancel()
+                'verification must not escape'
+            } -Keep -CancellationToken $cancel.Token
+        }
+        if ([IO.File]::Exists($path)) { throw 'Late verification retained an input file.' }
+    } finally { $cancel.Dispose() }
+
+    $result = Read-HexPinnedDownload $artifact $path $send { 'verified' } -Keep
+    if ($result -cne 'verified' -or [IO.File]::ReadAllText($path) -cne 'sample') {
+        throw 'Verified download was not retained.'
+    }
+    'ok artifacts.download_keep_verified'
+} finally {
+    [IO.File]::Delete($path)
+    [IO.Directory]::Delete($folder)
+}
+
+$binary = if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' }
+$start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME $binary))
+$start.UseShellExecute = $false
+$start.CreateNoWindow = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
+foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', "'synthetic signature output'") {
+    $start.ArgumentList.Add($arg)
+}
+$workerDeadline = [Threading.CancellationTokenSource]::new(1500)
+try {
+    $result = Invoke-HexVerificationWorker $start $workerDeadline.Token
+    if ($result.Trim() -cne 'synthetic signature output') { throw 'Unexpected signature worker output.' }
+} finally { $workerDeadline.Dispose() }
+$start.ArgumentList[$start.ArgumentList.Count - 1] = '[Threading.Thread]::Sleep([Threading.Timeout]::Infinite)'
+Assert-DownloadRefused download_signature_worker_deadline 'cancel' {
+    $cancel = [Threading.CancellationTokenSource]::new(500)
+    try { Invoke-HexVerificationWorker $start $cancel.Token }
+    finally { $cancel.Dispose() }
 }
 Write-Output 'Hex artifact qualification self-test passed.'
