@@ -80,7 +80,7 @@ try {
 } catch {
     $failure = $step
     if ($step -ceq 'archive' -and $_.Exception.Message -cmatch (
-            '\AHex archive acquisition failed: (pin_or_staging|url|transport|size|digest|retention|' +
+            '\AHex archive acquisition failed: (pin_or_staging|url|transport|size|digest|retention|redirect_host|redirect_count|' +
             'http_status \((?:[1-5][0-9]{2}|unknown)\)|redirect_refused \(3[0-9]{2}\))\.\z')) {
         $failure = "archive.$($Matches[1])"
     }

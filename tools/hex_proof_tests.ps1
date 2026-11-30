@@ -85,6 +85,7 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok qualification.files.archive_diagnostic_redirect_refused' -or
     $results -cnotcontains 'ok qualification.files.archive_diagnostic_size' -or $results -cnotcontains 'ok qualification.files.archive_diagnostic_digest' -or
     $results -cnotcontains 'ok qualification.files.archive_diagnostic_retention' -or
+    $results -cnotcontains 'ok qualification.files.archive_redirects' -or $results -cnotcontains 'ok qualification.files.installer_redirect_refused' -or
     $results -cnotcontains 'ok qualification.prepare.entry' -or $results -cnotcontains 'ok qualification.prepare.trusted_acquisition' -or
     $results -cnotcontains 'ok qualification.prepare.sanitized_evidence' -or $results -cnotcontains 'ok qualification.prepare.loader_boundary' -or
     $results -cnotcontains 'ok qualification.prepare.checkout_worker' -or $results -cnotcontains 'ok qualification.prepare.composed_acquisition' -or
