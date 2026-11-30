@@ -1,5 +1,6 @@
 //! Shared desktop launch policy; screens and native window hooks are supplied separately.
 use crate::platform;
+use std::io;
 
 pub mod startup;
 
@@ -10,24 +11,27 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     }
     let headless = headless_args(std::env::args().skip(1));
     let offscreen_bench = crate::env_var("SIDENOTE_BENCH_OFFSCREEN").is_some();
-    let _instance = if headless || offscreen_bench {
-        None
-    } else {
-        match after_instance_lock(platform::single_instance(), || {
+    #[cfg(windows)]
+    let reconcile = crate::hex_reconcile::startup;
+    #[cfg(not(windows))]
+    let reconcile = || {};
+    let _instance = match launch_instance(
+        headless,
+        offscreen_bench,
+        platform::single_instance,
+        reconcile,
+    ) {
+        Ok(DesktopInstance::Bypassed) => None,
+        Ok(DesktopInstance::Refused) => return,
+        Ok(DesktopInstance::Acquired(instance)) => Some(instance),
+        Err(_) => {
             #[cfg(windows)]
-            crate::hex_reconcile::startup();
-        }) {
-            Ok(Some(instance)) => Some(instance),
-            Ok(None) => return,
-            Err(_) => {
-                #[cfg(windows)]
-                platform::show_error(
-                    "Sidenote could not check whether it is already open. Reopen Sidenote to try again. If this continues, restart Windows.",
-                );
-                #[cfg(not(windows))]
-                platform::show_error("Sidenote could not acquire its desktop instance lock.");
-                return;
-            }
+            platform::show_error(
+                "Sidenote could not check whether it is already open. Reopen Sidenote to try again. If this continues, restart Windows.",
+            );
+            #[cfg(not(windows))]
+            platform::show_error("Sidenote could not acquire its desktop instance lock.");
+            return;
         }
     };
     #[cfg(windows)]
@@ -63,11 +67,28 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     std::process::exit(0);
 }
 
-fn after_instance_lock<T>(
-    acquisition: std::io::Result<Option<T>>,
-    start: impl FnOnce(),
-) -> std::io::Result<Option<T>> {
-    Ok(acquisition?.inspect(|_| start()))
+enum DesktopInstance<T> {
+    Bypassed,
+    Refused,
+    Acquired(T),
+}
+
+fn launch_instance<T>(
+    headless: bool,
+    offscreen: bool,
+    lock: impl FnOnce() -> io::Result<Option<T>>,
+    reconcile: impl FnOnce(),
+) -> io::Result<DesktopInstance<T>> {
+    if headless || offscreen {
+        return Ok(DesktopInstance::Bypassed);
+    }
+    match lock()? {
+        Some(instance) => {
+            reconcile();
+            Ok(DesktopInstance::Acquired(instance))
+        }
+        None => Ok(DesktopInstance::Refused),
+    }
 }
 
 fn headless_args(args: impl IntoIterator<Item = String>) -> bool {
@@ -88,19 +109,59 @@ fn headless_args(args: impl IntoIterator<Item = String>) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{after_instance_lock, headless_args};
+    use super::{DesktopInstance, headless_args, launch_instance};
+    use std::{cell::RefCell, io};
 
     #[test]
-    fn reconciliation_requires_a_desktop_instance() {
-        let refused = after_instance_lock(Ok(None::<()>), || {
-            panic!("a refused desktop instance started reconciliation");
-        });
-        assert_eq!(refused.unwrap(), None);
+    fn headless_and_offscreen_skip_lock_and_reconciliation() {
+        for (headless, offscreen) in [(true, false), (false, true)] {
+            let result = launch_instance::<()>(
+                headless,
+                offscreen,
+                || panic!("non-interactive launch attempted the desktop lock"),
+                || panic!("non-interactive launch started reconciliation"),
+            );
+            assert!(matches!(result, Ok(DesktopInstance::Bypassed)));
+        }
+    }
 
-        let mut started = false;
-        let acquired = after_instance_lock(Ok(Some(())), || started = true);
-        assert_eq!(acquired.unwrap(), Some(()));
-        assert!(started);
+    #[test]
+    fn refused_or_failed_lock_skips_reconciliation() {
+        let reconcile = || panic!("a launch without the desktop lock started reconciliation");
+        let refused = launch_instance::<()>(false, false, || Ok(None), reconcile);
+        assert!(matches!(refused, Ok(DesktopInstance::Refused)));
+
+        let failed = launch_instance::<()>(
+            false,
+            false,
+            || Err(io::ErrorKind::PermissionDenied.into()),
+            reconcile,
+        );
+        assert!(matches!(failed, Err(error) if error.kind() == io::ErrorKind::PermissionDenied));
+    }
+
+    #[test]
+    fn reconciliation_runs_once_after_acquiring_the_lock() {
+        let calls = RefCell::new(Vec::new());
+        let result = launch_instance(
+            false,
+            false,
+            || {
+                calls.borrow_mut().push("lock");
+                Ok(Some(()))
+            },
+            || calls.borrow_mut().push("reconcile"),
+        );
+        assert!(matches!(result, Ok(DesktopInstance::Acquired(()))));
+        assert_eq!(calls.into_inner(), ["lock", "reconcile"]);
+    }
+
+    #[test]
+    fn reconciliation_is_absent_from_main() {
+        assert!(
+            !include_str!("main.rs").contains("hex_reconcile"),
+            "main must leave Hex reconciliation to desktop startup"
+        );
     }
 
     #[test]
