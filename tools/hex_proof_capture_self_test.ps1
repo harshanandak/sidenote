@@ -164,6 +164,25 @@ try {
                 $clock.ElapsedMilliseconds -lt 3200) "$mode readiness deadline (attempts=$attempts, ms=$($clock.ElapsedMilliseconds))"
         }
     }
+    Case ready_deadline_diagnostic {
+        foreach ($polls in 0, 1) {
+            $diagnostic = @{}
+            $fixtureRunner = [pscustomobject]@{ Overall = 100; Active = 0; Polls = $polls; Captures = 0 }
+            $fixtureRunner | Add-Member ScriptMethod Deadline { 100 }
+            $fixtureRunner | Add-Member ScriptMethod Remaining {
+                if ($this.Polls -gt 0) { $this.Polls--; return 1 }
+                0
+            }
+            $fixtureRunner | Add-Member ScriptMethod Capture {
+                $this.Captures++
+                @{ Exit = 0; Output = '{"model":{"preparing":{"progress":50}}}' }
+            }
+            Reject 'ready' { Wait-ProofReady $fixtureRunner $image $dir $environment 2000 6000 $classify -Diagnostic $diagnostic }
+            $expected = if ($polls) { 'preparing' }
+            Assert ($diagnostic.predicate -ceq 'expired' -and $diagnostic.state -ceq $expected -and
+                $fixtureRunner.Captures -eq $polls) 'expiry before or after a valid status poll'
+        }
+    }
     Case fixed_step_messages {
         Reject 'ready' { Ready 'malformed' 4500 }
         $attempts = [IO.File]::ReadAllText((Join-Path $dir 'attempts'))

@@ -13,7 +13,7 @@ $prepareCases = [ordered]@{
     success = ''; invalid_provenance = 'input'; stale_source = 'input'; input_mismatch = 'input'; copy_missing = 'input'
     audio_mismatch = 'input'; evidence_missing = 'evidence'; evidence_changed = 'evidence'; install_exit = 'install'; install_stray = 'install'
     binaries_swapped = 'verify-install'; exe_digest = 'verify-install'; console_digest = 'verify-install'
-    pointer_crlf = 'verify-install'; status_pid = 'ready'; relaunch_pid = 'relaunch'
+    pointer_crlf = 'verify-install'; status_pid = 'ready.reply'; relaunch_pid = 'relaunch'
     quit_reply = 'quit'; not_stopped = 'stopped'
 }
 $ps = Join-Path $PSHOME 'pwsh.exe'

@@ -79,6 +79,12 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
         [IO.File]::ReadAllText((Join-Path $InputDirectory 'HexSetup.exe')) -cne 'installer' -or
         [IO.File]::ReadAllText((Join-Path $InputDirectory 'public-audio.wav')) -cne 'speech') { throw 'wrong contract or file' }
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'sanitized_observation') { throw 'Hex pair qualification failed: verify-install.' }
+    if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_unlisted_state') {
+        throw 'Hex pair qualification failed: ready.expired (last=hex-proof-output-canary).'
+    }
+    if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_trailing_text') {
+        throw 'Hex pair qualification failed: ready.status_command (7). hex-proof-path-canary'
+    }
     $mode = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_mode') { 'full' } else { 'prepare' }
     $status = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_status') { 'qualified' } else { 'prepared' }
     @{ mode = $mode; status = $status; sidenote_source_commit = $SourceCommit }
@@ -183,11 +189,19 @@ time.sleep(60)
         artifact_refusal = @('artifacts', "$speechSteps wav artifacts")
         installer_refusal = @('installer', "$speechSteps wav artifacts installer")
         sanitized_observation = @('verify-install', $allSteps)
+        ready_unlisted_state = @('observe', $allSteps)
+        ready_trailing_text = @('observe', $allSteps)
         wrong_mode = @('observe', $allSteps)
         wrong_status = @('observe', $allSteps)
         composed_archive = @('archive.digest', 'load archive_http')
         composed_installer = @('installer', $composedSteps)
         composed_evidence = @('evidence', "$composedSteps observe")
+        composed_ready_launch_setup = @('ready.launch', "$composedSteps observe")
+        composed_ready_launch = @('ready.launch', "$composedSteps observe")
+        composed_ready_status_exit = @('ready.status_command (7)', "$composedSteps observe")
+        composed_ready_status_unknown = @('ready.status_command (unknown)', "$composedSteps observe")
+        composed_ready_reply = @('ready.reply', "$composedSteps observe")
+        composed_ready_expired = @('ready.expired (last=preparing)', "$composedSteps observe")
         composed_success = @('', "$composedSteps observe")
     }
     foreach ($case in $cases.Keys) {

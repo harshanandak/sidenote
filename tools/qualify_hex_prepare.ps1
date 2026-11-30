@@ -85,7 +85,8 @@ try {
         $failure = "archive.$($Matches[1])"
     }
     if ($step -ceq 'observe' -and $_.Exception.Message -cmatch (
-            '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|cleanup)\.\z')) {
+            '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|cleanup|' +
+            'ready\.(?:launch|status_command \((?:[0-9]{1,10}|unknown)\)|reply|expired)(?: \(last=(?:ready|preparing|not-running)\))?)\.\z')) {
         $failure = $Matches[1]
     }
 } finally {

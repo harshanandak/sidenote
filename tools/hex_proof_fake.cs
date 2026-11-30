@@ -242,6 +242,11 @@ static class HexProofFake {
                     Console.WriteLine("{\"status\":\"error\",\"code\":\"not-running\"}"); return 3;
                 }
                 if (scenario == "late_ready") Thread.Sleep(4000);
+                if (scenario == "status_failed") {
+                    Console.WriteLine("hex-proof-output-canary");
+                    Console.Error.WriteLine("hex-proof-path-canary");
+                    return 7;
+                }
                 if (scenario == "status_oversize") { Console.Write(new string('x', (1 << 20) + 1)); Thread.Sleep(60000); }
                 string preparing = scenario == "ready_timeout" ? "\"parakeet_v2\"" : scenario == "malformed_preparing" ? "true" : "null";
                 string model = scenario == "composed_success" && File.Exists("composed-relaunch") ? "parakeet_v2" : "parakeet_v3";

@@ -63,12 +63,13 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             $residentPid = Get-HexPairResidentPid $resident
             if (!$residentPid -or $residentPid -eq $firstPid) { throw 'Unexpected resident PID.' }
             if (!$firstPid) { $firstPid = $residentPid; $step = 'ready' }
+            $readyDiagnostic = @{ predicate = 'launch' }
             $launch = Get-ProofLaunch $work $console
             $reply = Wait-ProofReady $runner @launch -Limit $Limits.Ready -CommandLimit $Limits.Command -Classify {
                 param($reply)
                 if ($reply.Exit -eq 3) { Read-HexNotRunningReply $reply.Output $reply.Exit; return 'not-running' }
                 (Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid).state
-            } -ValidateLaunch { Assert-ProofNamespace $work.Root }
+            } -ValidateLaunch { Assert-ProofNamespace $work.Root } -Diagnostic $readyDiagnostic
             $status = Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid
             if ($turn -ceq 'start') { $before = $status }
             elseif (!$Preparation) {
@@ -118,6 +119,10 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
                 if ($null -ne $Trace) { $Trace.AddRange($runner.Trace) }
             }
         }
+    }
+    if ($Preparation -and $failure -ceq 'ready') {
+        $lastState = if ($readyDiagnostic.state) { " (last=$($readyDiagnostic.state))" }
+        throw "Hex pair qualification failed: ready.$($readyDiagnostic.predicate)$lastState."
     }
     if ($failure) { Throw-ProofFailure $failure }
     $projection
