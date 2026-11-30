@@ -104,6 +104,9 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_unlisted_state') {
         throw 'Hex pair qualification failed: ready.expired (last=hex-proof-output-canary).'
     }
+    if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_unlisted_capture_state') {
+        throw 'Hex pair qualification failed: ready.expired (last=capture-recording).'
+    }
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_trailing_text') {
         throw 'Hex pair qualification failed: ready.status_command (7; code=unknown). hex-proof-path-canary'
     }
@@ -217,6 +220,7 @@ time.sleep(60)
     $composedSteps = "$beforeModel model_http hex_http installer_signature"
     $seededSteps = "$composedSteps observe limits"
     $startupSteps = "$seededSteps startup_polls"
+    $captureSteps = "$seededSteps capture_polls"
     $cases = [ordered]@{
         protected_main = @('', $allSteps)
         release_excluded = @('input', '')
@@ -246,6 +250,7 @@ time.sleep(60)
         installer_refusal = @('installer', "$speechSteps wav artifacts model installer")
         sanitized_observation = @('verify-install', $allSteps)
         ready_unlisted_state = @('observe', $allSteps)
+        ready_unlisted_capture_state = @('observe', $allSteps)
         ready_trailing_text = @('observe', $allSteps)
         ready_unlisted_code = @('observe', $allSteps)
         ready_unlisted_field = @('observe', $allSteps)
@@ -290,6 +295,14 @@ time.sleep(60)
         composed_startup_wrong_status = @('ready.status_command (1; code=unknown)', $startupSteps)
         composed_startup_wrong_message = @('ready.status_command (1; code=not-ready)', $startupSteps)
         composed_startup_wrong_exit = @('ready.status_command (7; code=not-ready)', $startupSteps)
+        composed_capture_recovers = @('', $captureSteps)
+        composed_capture_expires = @('ready.expired (last=capture-unknown)', $captureSteps)
+        composed_capture_recording = @('ready.reply (field=capture.state; last=unknown)', $captureSteps)
+        composed_capture_unknown_then_recording = @('ready.reply (field=capture.state; last=capture-unknown)', $captureSteps)
+        composed_capture_transcribing = @('ready.reply (field=capture.state; last=unknown)', $captureSteps)
+        composed_capture_unlisted = @('ready.reply (field=capture.state; last=unknown)', $captureSteps)
+        composed_capture_pid = @('ready.reply (field=pid; last=unknown)', $captureSteps)
+        composed_capture_model_error = @('ready.reply (field=error; last=unknown)', $captureSteps)
         composed_success = @('', $seededSteps)
     }
     $cleanedSeedRuns = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -386,13 +399,13 @@ time.sleep(60)
                     'unverified_seed', 'untyped_seed', 'composed_unverified_seed', 'composed_untyped_seed' -or
                     $case -clike 'composed_seed_path_*' -or $case -clike 'composed_ready_reply*' -or
                     $case -clike 'composed_startup_*' -or $case -clike 'ready_exit_*' -or
-                    $case -cin 'ready_unlisted_field', 'ready_unlisted_code') {
+                    $case -clike 'composed_capture_*' -or $case -cin 'ready_unlisted_field', 'ready_unlisted_code', 'ready_unlisted_capture_state') {
                     $fixedLine = '\A' + [regex]::Escape($expectedMessage) + '\r?\n\z'
                     if ($rawOut.Length -or $rawErr -cnotmatch $fixedLine) { throw "FAIL prepare.entry.$case exact streams" }
                 }
             } else {
                 if ($child.ExitCode -ne 0 -or $err) { throw "FAIL prepare.entry.$case result" }
-                if ($case -cin 'composed_success', 'composed_startup_recovers') {
+                if ($case -cin 'composed_success', 'composed_startup_recovers', 'composed_capture_recovers') {
                     $projection = [IO.File]::ReadAllText((Join-Path $suite 'projection.json')) | ConvertFrom-Json -AsHashtable
                     Assert-HexManifest (Read-SeededPreparationOutput $rawOut) $projection 'preparation projection'
                     foreach ($badFrame in ("`n$rawOut", $out, "$rawOut`n", "$rawOut$rawOut")) {

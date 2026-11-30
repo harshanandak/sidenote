@@ -53,7 +53,7 @@ function Wait-ProofReady($Runner, $Image, $Directory, $Environment, [int]$Limit,
         if ($state -ceq 'ready' -and $reply.Exit -eq 0) {
             $Diagnostic.state = 'ready'
             if ($Runner.Remaining($until)) { return $reply }
-        } elseif (!(($state -ceq 'preparing' -and $reply.Exit -eq 0) -or
+        } elseif (!(($state -cin 'preparing', 'capture-unknown' -and $reply.Exit -eq 0) -or
             ($state -ceq 'not-running' -and $reply.Exit -eq 3) -or ($state -ceq 'not-ready' -and $reply.Exit -eq 1))) { break }
         else { $Diagnostic.state = $state }
         $Diagnostic.predicate = 'expired'

@@ -183,7 +183,7 @@ static class HexProofFake {
         var pointer = Path.Combine(install, "current-version");
         var seedFile = Path.Combine(install, "models", "parakeet-unified-en-0.6b-Q8_0.gguf");
         bool seeded = scenario.StartsWith("seed_", StringComparison.Ordinal) || File.Exists(seedFile);
-        bool composedSuccess = scenario == "composed_success" || scenario == "startup_recovers";
+        bool composedSuccess = scenario == "composed_success" || scenario == "startup_recovers" || scenario == "capture_recovers";
         bool console = Path.GetExtension(image) == ".com";
         if (console && args[0] == "status" && !File.Exists("stopped"))
             while (!File.Exists("resident")) Thread.Sleep(10);
@@ -301,6 +301,26 @@ static class HexProofFake {
                         return scenario == "startup_wrong_exit" ? 7 : 1;
                     }
                 }
+                string capture = "idle";
+                bool capturePreparing = false;
+                if (scenario.StartsWith("capture_", StringComparison.Ordinal)) {
+                    File.AppendAllText("capture-polls", ".");
+                    capture = "unknown";
+                    switch (scenario) {
+                        case "capture_recovers":
+                            long polls = new FileInfo("capture-polls").Length;
+                            if (polls > 2) capture = "idle";
+                            capturePreparing = polls == 4;
+                            break;
+                        case "capture_expires": capturePreparing = true; break;
+                        case "capture_recording": capture = "recording"; break;
+                        case "capture_unknown_then_recording":
+                            if (new FileInfo("capture-polls").Length > 1) capture = "recording";
+                            break;
+                        case "capture_transcribing": capture = "transcribing"; break;
+                        case "capture_unlisted": capture = "unknown\\u0000"; break;
+                    }
+                }
                 string preparing = scenario == "ready_timeout" ? "\"parakeet_v2\"" : scenario == "malformed_preparing" ? "true" : "null";
                 string model = scenario == "composed_success" && File.Exists("composed-relaunch") ? "parakeet_v2" : "parakeet_v3";
                 string selection = "";
@@ -314,18 +334,20 @@ static class HexProofFake {
                         File.WriteAllText("seed-status-preparing", ".");
                         pending = true;
                     }
-                    if (pending) preparing = "\"parakeet_unified_en\"";
+                    if (pending || capturePreparing) preparing = "\"parakeet_unified_en\"";
                     var seedBytes = scenario == "seed_bytes_preparing" ? "18446744073709551615" :
                         new FileInfo(seedFile).Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
                     var installed = later && scenario == "seed_status_uninstalled" ? "false" : "true";
-                    var error = later && scenario == "seed_status_error"
+                    var error = (later && scenario == "seed_status_error") || scenario == "capture_model_error"
                         ? new JavaScriptSerializer().Serialize(@"C:\hex-proof-path-canary\seed.gguf: hex-proof-output-canary") : "null";
                     selection = ",\"language\":\"en\",\"installed\":" + installed + ",\"error\":" + error + ",\"downloaded_bytes\":" + seedBytes;
                 }
                 bool listener = !seeded || !composedSuccess || !File.Exists("composed-relaunch");
+                bool wrongPid = scenario == "status_pid" || scenario == "capture_pid";
                 Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +
-                    "\",\"pid\":" + (scenario == "status_pid" ? "-1" : File.ReadAllText("first-pid")) +
-                    ",\"meeting\":{\"state\":\"idle\"},\"capture\":{\"state\":\"idle\"},\"listener\":{\"running\":" + (listener ? "true" : "false") + "}," +
+                    "\",\"pid\":" + (wrongPid ? "-1" : File.ReadAllText("first-pid")) +
+                    ",\"meeting\":{\"state\":\"idle\"},\"capture\":{\"state\":\"" + capture + "\"},\"listener\":{\"running\":" +
+                    (listener ? "true" : "false") + "}," +
                     "\"model\":{\"id\":\"" + model + "\",\"preparing\":" + preparing + selection + "}}");
                 return 0;
             default:
