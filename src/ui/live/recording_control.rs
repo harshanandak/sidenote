@@ -202,7 +202,7 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
         Phase::Starting => "Starting",
         Phase::Recording => "Recording",
         Phase::Paused => RecordingStatus::for_phase(s, Some(phase)).label(),
-        Phase::Making => "Writing notes",
+        Phase::Making => "Recording stopped",
     };
     let mut c = col().gap(8.0).child(
         roles::META

@@ -530,7 +530,7 @@ impl State {
             notes::Admission::Queued(generation) => Some(generation),
             notes::Admission::Existing(generation) => generation.as_ref(),
             notes::Admission::Skipped => {
-                self.notes_admission_notice(id, "The meeting summary was not queued.");
+                self.hex.notes_error = Some((id.into(), "The meeting summary was not queued."));
                 return;
             }
         };
@@ -538,10 +538,10 @@ impl State {
             && job.generation.as_ref() == expected
         {
             if submission.wake.is_err() && job.state == notes::JobState::Queued {
-                self.notes_admission_notice(
-                    id,
+                self.hex.notes_error = Some((
+                    id.into(),
                     "Summary queued. The notes worker could not start.",
-                );
+                ));
             }
             self.ai_notes.jobs.insert(id.into(), job);
             self.ai_notes.dismissed.remove(id);
@@ -549,16 +549,6 @@ impl State {
         self.request_refresh();
         if let Some(handle) = &self.scan_tx {
             handle.invalidate();
-        }
-    }
-    fn notes_admission_notice(&mut self, id: &str, message: &'static str) {
-        if self
-            .hex
-            .notes_error
-            .as_ref()
-            .is_none_or(|(meeting, _)| meeting == id)
-        {
-            self.hex.notes_error = Some((id.into(), message));
         }
     }
     fn notes_editor_loaded(

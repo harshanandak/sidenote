@@ -1797,36 +1797,12 @@ fn heading(s: &State) -> String {
 }
 
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
-    if s.live.as_ref().is_some_and(|live| live.session.is_some()) {
-        let failure = s
-            .live
-            .as_ref()
-            .and_then(|live| live.session.as_ref())
-            .and_then(|session| {
-                let job = s.ai_notes.jobs.get(&session.id)?;
-                if matches!(
-                    job.state,
-                    sidenote::core::notes::JobState::Queued
-                        | sidenote::core::notes::JobState::Running
-                        | sidenote::core::notes::JobState::Done { .. }
-                ) {
-                    return None;
-                }
-                s.meetings
-                    .iter()
-                    .find(|m| m.id == session.id)
-                    .and_then(|m| crate::ui::notes_status::banner(s, m, p))
-            });
+    if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
         return col()
             .w_full()
             .gap(16.0)
             .child(text_title(&heading(s), if narrow { 28.0 } else { 36.0 }, p))
-            .child(failure.unwrap_or_else(|| {
-                roles::READ
-                    .wrap("Writing notes", p.soft)
-                    .key("meeting-writing-notes")
-                    .role("status")
-            }))
+            .children(super::notes_status::multipart_banner(s, session, p))
             .children((!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)));
     }
 
@@ -2237,6 +2213,60 @@ mod writer_tests {
             assert!(answer.space + document_height(pane, document) <= pane + 0.1);
         }
     }
+    #[test]
+    fn pending_notes_status_survives_switching_live_meetings() {
+        use sidenote::core::meeting_parts;
+
+        const A: &str = "1800000000000-1";
+        const B: &str = "1800000000000-2";
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let session = meeting_parts::Meeting {
+                id: s.selected.clone().unwrap(),
+                phase: meeting_parts::Phase::Ended,
+                requested_parts: 1,
+                ..Default::default()
+            };
+            super::super::notes_status::multipart_banner(
+                s,
+                &session,
+                super::super::theme::palette(false),
+            )
+            .unwrap()
+        }
+        let submission = Arc::new(());
+        let mut state = State::new();
+        state.selected = Some(A.into());
+        let mut live = Live::scene(Phase::Making, None).scene_pending(A);
+        live.notes_request = Arc::downgrade(&submission);
+        state.live = Some(live);
+        state
+            .pending_notes_submissions
+            .insert(A.into(), (submission.clone(), 1));
+        let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
+        let preparing = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Preparing notes…"))
+        };
+        rt.frame(0.0);
+        assert!(preparing(&rt));
+        rt.update(|s, _| {
+            s.live = Some(Live::scene(Phase::Paused, None).scene_pending(B));
+            s.selected = Some(B.into());
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!preparing(&rt));
+        rt.update(|s, _| s.selected = Some(A.into()));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(preparing(&rt));
+        rt.update(|s, _| s.parts_notes_requested(A, &submission, false));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!preparing(&rt));
+    }
+
     #[test]
     fn finishing_page_announces_transcript_progress_once() {
         fn view(s: &State, _: &mut rune::Cx<State>) -> El {
