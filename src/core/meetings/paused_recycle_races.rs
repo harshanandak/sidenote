@@ -1,7 +1,7 @@
 use super::{FIRST, Fixture, SECOND, idle};
 use crate::core::{
     Config,
-    meeting_delete::{DeleteError, DeleteStage, busy, suppressed_ids},
+    meeting_delete::{DeleteError, DeleteStage, Eligibility, busy, suppressed_ids},
     meeting_parts::{self, Phase},
     meeting_router::jobs,
     notes::{Helper, NotesSettings, queue},
@@ -204,6 +204,10 @@ fn resume_save_and_recycle_have_one_winner() {
     let saved = meeting_parts::read(&f.state, FIRST).unwrap().unwrap();
     assert_eq!(saved.phase, Phase::Recording);
     assert_eq!(saved.parts[1].id, SECOND);
+    assert!(matches!(
+        f.recycle(false, idle),
+        Err(DeleteError::Refused(Eligibility::Recording))
+    ));
     meeting.pause(&f.state).unwrap();
 
     overlap(
