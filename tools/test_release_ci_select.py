@@ -20,13 +20,16 @@ SELECTED = "a" * 40
 MAIN = "b" * 40
 OLDER = "c" * 40
 NAMES = (
-    "changes", "docs", "linux", "windows", "windows-checks", "windows-integration",
-    "CI Gate", "relay", "tools", "tools-windows",
+    "changes", "docs", "linux", "windows-checks", "windows-integration", "CI Gate",
+)
+WINDOWS_SHARDS = (
+    "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
+    "windows (baseline-pipeline)", "windows-coverage",
 )
 
 
 class API:
-    def __init__(self):
+    def __init__(self, *, windows_jobs=("windows",)):
         repo = dict(id=11, full_name=REPOSITORY)
         latest = dict(id=22, run_number=12, run_attempt=1, head_sha=SELECTED,
                       workflow_id=7, path=WORKFLOW_PATH, event="push", head_branch="main",
@@ -36,7 +39,7 @@ class API:
                    updated_at="2026-02-02T00:00:00Z")
         jobs = [
             dict(name=name, run_id=22, run_attempt=1, head_sha=SELECTED, status="completed",
-                 conclusion="success") for name in NAMES
+                 conclusion="success") for name in (*NAMES, *windows_jobs, "relay", "tools", "tools-windows")
         ]
         self.routes = {
             (WORKFLOW, False): dict(id=7, path=WORKFLOW_PATH),
@@ -99,6 +102,36 @@ class ReleaseCISelector(unittest.TestCase):
                     api.jobs()[2]["run_attempt"] = 2
                 with self.assertRaises(ValueError):
                     api.select()
+
+    def test_sharded_windows_run_passes(self):
+        self.assertEqual(API(windows_jobs=WINDOWS_SHARDS).select()["sha"], SELECTED)
+
+    def test_sharded_windows_jobs_are_all_required(self):
+        for index, name in enumerate(WINDOWS_SHARDS):
+            with self.subTest(job=name):
+                incomplete = tuple(job for job in WINDOWS_SHARDS if job != name)
+                with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
+                    API(windows_jobs=incomplete).select()
+                for conclusion in ("skipped", "failure", "cancelled"):
+                    with self.subTest(conclusion=conclusion):
+                        api = API(windows_jobs=WINDOWS_SHARDS)
+                        job = next(job for job in api.jobs() if job["name"] == name)
+                        job["conclusion"] = conclusion
+                        with self.assertRaisesRegex(ValueError, "did not pass"):
+                            api.select()
+
+                duplicate = WINDOWS_SHARDS[(index + 1) % len(WINDOWS_SHARDS)]
+                for replacement in (duplicate, "renamed Windows job"):
+                    with self.subTest(replacement=replacement):
+                        api = API(windows_jobs=WINDOWS_SHARDS)
+                        job = next(job for job in api.jobs() if job["name"] == name)
+                        job["name"] = replacement
+                        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
+                            api.select()
+
+    def test_mixed_windows_topologies_fail(self):
+        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
+            API(windows_jobs=("windows", *WINDOWS_SHARDS)).select()
 
     def test_valid_path_skips(self):
         api = API()

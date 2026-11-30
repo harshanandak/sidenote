@@ -1,6 +1,7 @@
 """Record selected libtest names and reconcile them with each Cargo command's outcomes."""
 
 from collections import Counter
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import perf_counter
 import tomllib
 
 
@@ -20,6 +22,25 @@ COMMANDS = {
                     stress_bin="asr-runtime,dev", dev_lib="asr-runtime,dev", no_asr="dev",
                     dev_bin="asr-runtime,dev", boundary="!", desktop=""),
     "windows-integration": dict(sync="", integration="asr-runtime,dev"),
+}
+WINDOWS_SHARDS = {
+    "library-asr": ("dev_lib",),
+    "ui-asr": ("dev_bin",),
+    "admission-stress": ("routing", "stress_lib", "stress_bin", "no_asr"),
+    "baseline-pipeline": ("boundary", "desktop"),
+}
+WINDOWS_ARTIFACT_PREFIX = "test-inventory-windows-shard-"
+# Windows argument vectors from the unsharded #585 artifact, run 46429579882.
+# SHA-256 of each ordered array as compact, ASCII-escaped JSON without a newline.
+WINDOWS_ARGUMENT_FINGERPRINTS = {
+    "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
+    "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
+    "dev_bin": "723818108afa46b6cd69f19160f3d7be40253d7e90494c65f785feeaea6322b1",
+    "dev_lib": "47ca87619e17df08cf39f05105b373d26d543fe608616f1f96c70dcbdd58976c",
+    "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
+    "routing": "2788e3ca9a8258c04dcc8770f7fbb20f3d96b0bcc0a3b55827b9a9b43eaa1774",
+    "stress_bin": "07986abd9e5c10900a5393294dba173399bcecbe944f36107e549223c40de8f2",
+    "stress_lib": "0638851ef0dd507882ced30a06cc6e26a72617fdabd2e34c8773f4bdc01a1507",
 }
 DOCTESTS = {"stable": {"meetings_domain", "sidenote", "sidenote_sync"}, "dev": {"sidenote"}}
 SUMMARY = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
@@ -51,6 +72,13 @@ def outcomes(output, native_log=None):
             for line in native_log.splitlines()]
 
 
+def verify_windows_arguments(report):
+    command = report["command"]
+    canonical = json.dumps(report["args"], ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    require(sha256(canonical).hexdigest() == WINDOWS_ARGUMENT_FINGERPRINTS.get(command),
+            f"{command}: arguments differ from the original Windows command")
+
+
 def verify(reports, commands):
     require(Counter(report["command"] for report in reports) == Counter(commands.keys()),
             "missing or duplicate command report")
@@ -76,6 +104,14 @@ def verify(reports, commands):
                     f"{context}: missing or inconsistent libtest summary")
 
 
+def verify_windows_shards(shards):
+    require(shards.keys() == WINDOWS_SHARDS.keys(), "missing or unexpected Windows shard artifact")
+    for shard, reports in shards.items():
+        require(Counter(report["command"] for report in reports) == Counter(WINDOWS_SHARDS[shard]),
+                f"{shard}: missing, duplicate or misplaced Windows command")
+    verify([report for reports in shards.values() for report in reports], COMMANDS["windows"])
+
+
 def capture(command, env):
     return subprocess.run(command, env=env, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
 
@@ -93,6 +129,7 @@ def doc_command(rustdoc, args):
 
 
 def harness(mode, args):
+    started = perf_counter()
     env = os.environ.copy()
     scratch = env.pop("CI_TEST_INVENTORY", None)
     rustdoc = env.pop("CI_TEST_REAL_RUSTDOC", None)
@@ -107,11 +144,15 @@ def harness(mode, args):
     def flags(*values):
         return list(values) if native else [arg for value in values for arg in ("--test-args", value)]
 
+    list_started = perf_counter()
     selected = capture([*args, *flags("--list")], env)
     ignored = capture([*args, *flags("--list", "--ignored")], env)
+    list_seconds = perf_counter() - list_started
     with tempfile.TemporaryDirectory(dir=scratch) as logs:
         log = Path(logs) / "libtest.log"
+        execution_started = perf_counter()
         result = capture([*args, *flags("--logfile", str(log))] if native else args, env)
+        execution_seconds = perf_counter() - execution_started
         print(result.stdout, end="", flush=True)
         require(selected.returncode == ignored.returncode == 0, "libtest listing failed")
         summaries = [
@@ -127,6 +168,8 @@ def harness(mode, args):
         record["doc_features"] = sorted(
             match[1] for arg in args if (match := re.fullmatch(r'(?:--cfg=)?feature="([^"]+)"', arg))
         )
+    record["listing_seconds"] = list_seconds
+    record["wrapper_seconds"] = perf_counter() - started - list_seconds - execution_seconds
     with tempfile.NamedTemporaryFile(mode="w", dir=scratch, suffix=".json", delete=False) as report:
         json.dump(record, report)
     return result.returncode
@@ -157,6 +200,7 @@ def cargo_suites(command, env):
 
 
 def run(command, args, directory):
+    started = perf_counter()
     directory.mkdir(exist_ok=True)
     report = directory / f"{command}.json"
     require(not report.exists(), f"{command}: duplicate command execution")
@@ -173,10 +217,12 @@ def run(command, args, directory):
                             encoding="utf-8")
             shim.chmod(0o700)
             env.update(RUSTDOC=str(shim), CI_TEST_REAL_RUSTDOC=rustdoc)
+        before_cargo = perf_counter()
         status, expected = cargo_suites(
             ["cargo", "test", "--message-format=json-render-diagnostics", "--config",
              f"target.{target}.runner={runner}", *args], env,
         )
+        after_cargo = perf_counter()
         for crate in DOCTESTS.get(command, ()):
             libs = [key for key in expected.values() if key[1] == "lib" and key[2].replace("-", "_") == crate]
             require(len(libs) == 1, f"{command}: missing lib artifact for doctest {crate}")
@@ -190,9 +236,23 @@ def run(command, args, directory):
             if "doc_features" in suite:
                 key = [*key[:3], *suite.pop("doc_features")]
             suites.append(dict(suite, key=key))
+    listing = sum(suite["listing_seconds"] for suite in suites)
+    wrapper = before_cargo - started + perf_counter() - after_cargo
+    wrapper += sum(suite["wrapper_seconds"] for suite in suites)
     report.write_text(json.dumps(dict(command=command, args=args, target=target, status=status,
-                                      expected=list(expected.values()), suites=suites), indent=2), encoding="utf-8")
+                                      expected=list(expected.values()), suites=suites,
+                                      listing_seconds=listing, wrapper_seconds=wrapper), indent=2), encoding="utf-8")
+    print(f"{command}: listing {listing:.3f}s, wrapper bookkeeping {wrapper:.3f}s", flush=True)
     return status
+
+
+def read_reports(directory, target, *, windows_shard=False):
+    reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("*.json"))]
+    require(all(report["target"] == target for report in reports), "wrong Cargo build target")
+    if windows_shard:
+        for report in reports:
+            verify_windows_arguments(report)
+    return reports
 
 
 def main():
@@ -200,13 +260,25 @@ def main():
     mode, *args = sys.argv[1:]
     if mode in {"native", "doc"}:
         return harness(mode, args)
-    directory = Path(os.environ["RUNNER_TEMP"]) / "test-inventory"
+    temp = Path(os.environ["RUNNER_TEMP"])
+    directory = temp / "test-inventory"
     if mode == "run":
         return run(args[0], args[1:], directory)
     target = os.environ["CARGO_BUILD_TARGET"]
-    reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("*.json"))]
-    require(all(report["target"] == target for report in reports), "wrong Cargo build target")
-    verify(reports, COMMANDS[os.environ["GITHUB_JOB"]])
+    if mode == "verify-windows":
+        artifacts = temp / "windows-inventories"
+        shards = {path.name.removeprefix(WINDOWS_ARTIFACT_PREFIX): read_reports(path, target, windows_shard=True)
+                  for path in artifacts.glob(f"{WINDOWS_ARTIFACT_PREFIX}*") if path.is_dir()}
+        verify_windows_shards(shards)
+        print(f"Verified all {len(shards)} Windows shard inventories")
+        return 0
+    require(mode == "verify", f"unknown inventory operation: {mode}")
+    job = os.environ["GITHUB_JOB"]
+    commands = COMMANDS[job]
+    if job == "windows":
+        commands = {name: commands[name] for name in WINDOWS_SHARDS[os.environ["CI_TEST_SHARD"]]}
+    reports = read_reports(directory, target, windows_shard=job == "windows")
+    verify(reports, commands)
     print(f"Verified {len(reports)} Cargo test command reports")
     return 0
 

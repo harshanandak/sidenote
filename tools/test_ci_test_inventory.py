@@ -9,6 +9,8 @@ MODULE = runpy.run_path(str(Path(__file__).with_name("ci_test_inventory.py")))
 verify = MODULE["verify"]
 outcomes = MODULE["outcomes"]
 listed = MODULE["listed"]
+verify_windows_shards = MODULE["verify_windows_shards"]
+verify_windows_arguments = MODULE["verify_windows_arguments"]
 
 
 def suite(key, selected, ignored=()):
@@ -17,6 +19,22 @@ def suite(key, selected, ignored=()):
         "outcomes": [(name, "ignored" if name in ignored else "ok") for name in selected],
         "summaries": [["ok", len(selected) - len(ignored), 0, len(ignored), 0, 0]],
     }
+
+
+def windows_shards():
+    shards = {}
+    for role, names in MODULE["WINDOWS_SHARDS"].items():
+        reports = []
+        for name in names:
+            features = MODULE["COMMANDS"]["windows"][name]
+            args = ["--no-default-features"] if features.startswith("!") else []
+            if features.lstrip("!"):
+                args.extend(["--features", features.lstrip("!")])
+            key = ["app", "lib", name]
+            reports.append(dict(command=name, args=args, status=0, expected=[key],
+                                suites=[suite(key, ["unit::shared"])]))
+        shards[role] = reports
+    return shards
 
 
 class InventoryContract(unittest.TestCase):
@@ -100,6 +118,36 @@ class InventoryContract(unittest.TestCase):
                          [("unit::shared", "ok"), ("unit::ignored", "ignored")])
         self.assertEqual(outcomes("test src/lib.rs - example (line 3) ... ok\n"),
                          [("src/lib.rs - example (line 3)", "ok")])
+
+    def test_windows_shards_complete(self):
+        verify_windows_shards(windows_shards())
+
+    def test_missing_windows_shard(self):
+        shards = windows_shards()
+        del shards["ui-asr"]
+        with self.assertRaisesRegex(ValueError, "Windows shard artifact"):
+            verify_windows_shards(shards)
+
+    def test_misplaced_windows_command(self):
+        shards = windows_shards()
+        shards["library-asr"].extend(shards["ui-asr"])
+        shards["ui-asr"] = []
+        with self.assertRaisesRegex(ValueError, "misplaced Windows command"):
+            verify_windows_shards(shards)
+
+    def test_windows_filter_change_with_consistent_outcomes(self):
+        name = "core::meeting_evidence::speech_host_tests::speech_host_without_runtime_does_not_consume_a_local_attempt"
+        args = ["--locked", "--features", "dev", "-p", "sidenote", "--lib", "--", name]
+        commands = {"no_asr": "dev"}
+        key = ["sidenote", "lib", "sidenote", "dev"]
+        report = dict(command="no_asr", args=args, status=0, expected=[key], suites=[suite(key, [name])])
+        verify_windows_arguments(report)
+        for replacement, selected in (("unit::other", ["unit::other"]), (name + "_typo", [])):
+            with self.subTest(selected=selected):
+                report.update(args=[*args[:-1], replacement], suites=[suite(key, selected)])
+                verify([report], commands)
+                with self.assertRaisesRegex(ValueError, "arguments differ"):
+                    verify_windows_arguments(report)
 
 
 if __name__ == "__main__":
