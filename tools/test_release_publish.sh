@@ -92,6 +92,12 @@ curl() {
     fi
     case $url in
         https://api.github.com/repos/fixture/sidenote/releases/tags/latest-main)
+            local tag_name=latest-main draft=false prerelease=true
+            case $fault in
+                tag-name) tag_name=other-tag ;;
+                draft-flag) draft=true ;;
+                prerelease-flag) prerelease=false ;;
+            esac
             if [[ $fault == deadline ]]; then sleep 1; fi
             if [[ $fault == @(title|delayed|identity-drift) ]]; then title=wrong; fi
             if [[ $fault == @(notes|identity-drift|deadline) ]]; then notes=/dev/null; fi
@@ -106,8 +112,13 @@ curl() {
             if [[ ${SNAPSHOT_ID_CHANGE:-0} == 1 && ${MOCK_AUTHENTICATED:-0} == 1 && -f $REMOTE_STATE/snapshot-read ]]; then
                 inventory=$(jq -c '(.assets[]|select(.name=="SHA256SUMS").id) += 10000' <<< "$inventory") || return 1
             fi
+            if [[ $fault == duplicate-asset ]]; then
+                inventory=$(jq -c '.assets += [first(.assets[] | select(.name == "sidenote-latest-Setup.exe"))]' \
+                    <<< "$inventory") || return 1
+            fi
             jq -cn --arg title "$title" --argjson id "$release_id" --rawfile notes "$notes" --argjson inventory "$inventory" \
-                '{$id,name:$title,body:$notes,tag_name:"latest-main",draft:false,prerelease:true} + $inventory' || return 1
+                --arg tag_name "$tag_name" --argjson draft "$draft" --argjson prerelease "$prerelease" \
+                '{$id,name:$title,body:$notes,$tag_name,$draft,$prerelease} + $inventory' || return 1
             if [[ ${MOCK_AUTHENTICATED:-0} == 1 && ${REFUSAL_CHANGE:-} == transport && -f $REMOTE_STATE/ref-refused ]]; then return 1; fi
             [[ $fault != metadata-transport || ! -f $REMOTE_STATE/readback-setup ]] ;;
         https://api.github.com/repos/fixture/sidenote/git/ref/tags/latest-main)
@@ -117,6 +128,9 @@ curl() {
             fi
             if [[ $fault == @(tag|identity-drift) ]]; then target=abcdef0123456789abcdef0123456789abcdef01; fi
             if [[ ${ANNOTATED_REF:-0} == 1 ]]; then
+                if [[ $fault == annotated-ref-replaced && -f $REMOTE_STATE/readback-setup ]]; then
+                    tag_id=2222222222222222222222222222222222222222
+                fi
                 jq -cn --arg sha "$tag_id" '{object:{$sha,type:"tag"}}'
                 return $?
             fi
@@ -127,15 +141,23 @@ curl() {
         https://github.com/fixture/sidenote/releases/download/latest-main/*)
             if [[ $fault == download && $name == sidenote-latest-Setup.exe ]]; then return 1; fi
             if [[ $fault == stale && $name == releases.latest.json ]]; then cat "$STALE_FEED"; return; fi
+            if [[ $fault == proved-file && $name == @(SHA256SUMS|sidenote-latest-Setup.exe) ]]; then
+                cat -- "$PUBLIC_ASSET_OVERLAY/$name"
+                return $?
+            fi
             if [[ -n ${SNAPSHOT_CACHE:-} && ! -s $WRITE_LOG ]]; then cat -- "$SNAPSHOT_CACHE/$name"; return $?; fi
             if [[ $name == SHA256SUMS && ( ${SNAPSHOT_ID_CHANGE:-0} == 1 || ${SNAPSHOT_HANG:-0} == 1 ) ]]; then
                 : > "$REMOTE_STATE/snapshot-read"
             fi
             cat -- "$REMOTE_ASSETS/$name" || return 1
+            if [[ $fault == setup-transport && $name == sidenote-latest-Setup.exe ]]; then return 1; fi
             if [[ ${REFUSAL_CHANGE:-} == restore-read && $name == SHA256SUMS && -f $REMOTE_STATE/ref-refused ]]; then
+                if [[ ${MOCK_AUTHENTICATED:-0} != 1 ]]; then
+                    printf '%s\n' "$name" >> "$REMOTE_STATE/restore-manifest-reads"
+                fi
                 printf 'mutation\n'
             fi
-            if [[ $name == sidenote-latest-Setup.exe && $fault == @(asset-replaced|metadata-transport) ]]; then
+            if [[ $name == sidenote-latest-Setup.exe && $fault == @(asset-replaced|metadata-transport|annotated-ref-replaced) ]]; then
                 : > "$REMOTE_STATE/readback-setup"
             fi
             if [[ $fault == "$name" ]]; then
@@ -724,6 +746,16 @@ restore_cases() {
     for asset in "$previous"/*; do read_public_asset "${asset##*/}" | cmp -- - "$asset"; done
     echo "Passed: $name"
 
+    name=restore-public-readback-observes-once
+    seed_readback_case
+    expected=$'Public Latest restore observation failed at SHA256SUMS contents.\n'\
+'Previous Latest generation could not be restored and verified.'
+    run_retention_attempt 1 "$expected" "$refused"$'\n'"$retry" \
+        ASSET_DIR="$candidate" "${refusal[@]}" REFUSAL_CHANGE=restore-read
+    [[ $(<"$state/restore-manifest-reads") == SHA256SUMS ]]
+    matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha"
+    echo "Passed: $name"
+
     for mode in unavailable stale nul identity ref release package transport restore-next restore-read \
             uncertain conflict message no-status snapshot-timeout; do
         local -a fault=()
@@ -950,6 +982,31 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
         [[ -f $remote/$oldest && -f $remote/$pending ]]
         echo "Passed: $name"
     done
+
+    # The alternate downloads agree with each other while the API inventory describes the proved files.
+    local public_overlay="$tmp/public-asset-overlay"
+    mkdir -- "$public_overlay"
+    cp -- "$candidate/"{"$feed","$setup","$full","$delta"} "$public_overlay/"
+    printf 'different Setup bytes\n' >> "$public_overlay/$setup"
+    (cd "$public_overlay" && sha256sum -- "$feed" "$setup" "$full" "$delta" > "$sums")
+
+    for fault in proved-file tag-name draft-flag prerelease-flag duplicate-asset annotated-ref-replaced setup-transport; do
+        name="public-readback-detects-mismatch:$fault"
+        seed_readback_case
+        case $fault in
+            proved-file) failure="asset digest $sums, asset digest $setup" ;;
+            tag-name|draft-flag|prerelease-flag) failure='release metadata' ;;
+            duplicate-asset) failure='asset inventory' ;;
+            annotated-ref-replaced) failure='final tag ref' ;;
+            setup-transport) failure="asset download $setup" ;;
+        esac
+        run_retention_attempt 1 "Public Latest readback failed for the proved generation at $failure." \
+            "$writes"$'\nPATCH\nedit' ASSET_DIR="$candidate" READBACK_FAULT="$fault" \
+            PUBLIC_ASSET_OVERLAY="$public_overlay" ANNOTATED_REF=1
+        [[ -f $remote/$oldest && -f $remote/$pending ]]
+        echo "Passed: $name"
+    done
+
     name=complete-and-retry
     seed_readback_case
     run_retention_attempt 0 'Latest publish completed' \
