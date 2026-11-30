@@ -481,7 +481,9 @@
 
   "src/ui/recording_state_tests.rs": "f9075a1f16e7ff10dee930ebdf9992127aa6dcd5e314f324f2499f863568cb6b",
 
-  "src/ui/refresh.rs": "6155fe2948d3fbbcaf4447b0419afe182fe544adbc87d7a29ae57f73e8f6bd21",
+  "src/ui/refresh.rs": "c2b1bf54378fe2348dd93bfc4dc5ef90875d1612f3dcf168bc3d871597ab33de",
+
+  "src/ui/refresh_delivery_tests.rs": "11c0612cbed046cd21026848852813cab2ae69c29f413f588b4bbff0dadb8b8a",
 
   "src/ui/relay.rs": "661d261d0e621e417a27f04cb4c6d75c23d9bf00aa74432a3c4714e243a83658",
 

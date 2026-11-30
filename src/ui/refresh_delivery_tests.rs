@@ -1,0 +1,202 @@
+use super::*;
+use crate::ui::{Event, State, home, list, theme};
+use rune::{Env, Runtime, TextEdit, row};
+use serde_json::json;
+use std::fs;
+
+fn snapshot(handle: &Handle, wake: &mpsc::Receiver<()>) -> Result {
+    wake.recv_timeout(Duration::from_secs(2)).unwrap();
+    handle.take().unwrap()
+}
+
+fn assert_views(state: State, title: &str, decision: &str) -> State {
+    let mut page = Runtime::new(state, crate::ui::view, (1280.0, 900.0), Env::default());
+    page.settle_all();
+    page.frame(0.0);
+    assert!(
+        page.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(title))
+    );
+
+    let mut catalog = Runtime::new(
+        page.state,
+        |s: &State, _| {
+            let p = theme::palette(false);
+            let k = theme::kit(&p);
+            row()
+                .child(
+                    list::home(s, &k, p, false, &mut Vec::new())
+                        .key("test-list")
+                        .w(640.0),
+                )
+                .child(
+                    home::pane(s, &k, p, false, &mut Vec::new())
+                        .key("test-home")
+                        .w(640.0),
+                )
+        },
+        (1280.0, 900.0),
+        Env::default(),
+    );
+    catalog.settle_all();
+    catalog.frame(0.0);
+    let items = catalog.elements();
+    for (parent, text) in [("test-list", title), ("test-home", decision)] {
+        let root = items
+            .iter()
+            .find(|e| e.key.as_deref() == Some(parent))
+            .unwrap();
+        assert!(
+            items
+                .iter()
+                .any(|e| { e.path.starts_with(&root.path) && e.text.as_deref() == Some(text) }),
+            "missing {text} in {parent}"
+        );
+    }
+    catalog.state
+}
+
+#[test]
+fn multipart_publication_reaches_open_meeting_list_and_home() {
+    const CHILD: &str = "SIDENOTE_REFRESH_DELIVERY_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let storage = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+        fs::create_dir_all(&storage).unwrap();
+        let root = tempfile::tempdir_in(storage).unwrap();
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "ui::refresh::delivery_tests::multipart_publication_reaches_open_meeting_list_and_home",
+            ])
+            .env(CHILD, "1")
+            .env("SIDENOTE_DATA_DIR", root.path().join("state"))
+            .env("SIDENOTE_HEX_DIR", root.path().join("meetings"))
+            .env("SIDENOTE_PEERS_DIR", root.path().join("peers"));
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x08000000);
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+
+    crate::test_paths::isolate();
+    let root = core::state_dir();
+    let started_ms = chrono::Utc::now().timestamp_millis();
+    let id = format!("{started_ms}-1");
+    let mut session = core::meeting_parts::Meeting {
+        id: id.clone(),
+        phase: core::meeting_parts::Phase::Ended,
+        parts: vec![core::meeting_parts::Part {
+            id: format!("{started_ms}-2"),
+            started_ms,
+            duration_ms: 65_000,
+        }],
+        ..Default::default()
+    };
+    session.save(&root).unwrap();
+    session.write_view(&root).unwrap();
+    let input = core::meeting_parts::inputs(&root).join(&id);
+    let title = input.join("quick-title.json");
+    fs::write(&title, br#"{"title":"First draft title"}"#).unwrap();
+
+    let mut state = State::new();
+    state.selected = Some(id.clone());
+    state.project_input = TextEdit::new("Keep the unsaved project name");
+    state.project_input.focused = true;
+    state.config.features.people = false;
+    state.config.features.memory = false;
+    state.config.features.daily_check = false;
+    let options = state.refresh_options();
+    let (send, wake) = mpsc::channel();
+    let handle = start_when(
+        Arc::new(move || {
+            let _ = send.send(());
+        }),
+        options,
+        EVERY,
+        || true,
+    );
+    state.scan_tx = Some(handle.clone());
+    state.apply_event(Event::Refreshed(snapshot(&handle, &wake)));
+    let poll = || {
+        handle.request(options);
+        snapshot(&handle, &wake)
+    };
+    fs::create_dir_all(root.join("memory")).unwrap();
+    fs::write(root.join("memory/test-change.json"), "{}").unwrap();
+    assert!(
+        poll().data.is_none(),
+        "a meeting poll walked the background stores"
+    );
+
+    fs::write(&title, br#"{"title":"Updated multipart title"}"#).unwrap();
+    let mut stale = poll();
+    assert!(
+        stale.data.is_some(),
+        "the title-only write did not wake the scan"
+    );
+    stale.generation = stale.generation.wrapping_sub(1);
+    state.apply_event(Event::Refreshed(stale));
+    assert_eq!(state.current().unwrap().title, "First draft title");
+    state.apply_event(Event::Refreshed(poll()));
+    state = assert_views(state, "Updated multipart title", "No decisions");
+
+    session.parts[0].duration_ms = 130_000;
+    fs::write(
+        root.join(format!("local/meeting-parts/{id}.json")),
+        serde_json::to_vec(&session).unwrap(),
+    )
+    .unwrap();
+    state.apply_event(Event::Refreshed(poll()));
+    assert_eq!(state.current().unwrap().minutes, Some(3));
+
+    let summary = input.join("english-summary.json");
+    let decision = "Approve the synthetic release.";
+    fs::write(
+        &summary,
+        json!({
+            "title": "Finished multipart notes",
+            "topics": [{"title": "Review", "points": [{"type": "decided", "text": decision}]}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&summary)
+            .unwrap();
+        let busy = poll();
+        assert!(busy.data.as_ref().unwrap().temporary);
+        state.apply_event(Event::Refreshed(busy));
+        assert_eq!(state.current().unwrap().title, "Updated multipart title");
+        drop(held);
+        handle.invalidate();
+    }
+    state.apply_event(Event::Refreshed(poll()));
+    assert!(state.current().unwrap().has_summary());
+    state = assert_views(state, "Finished multipart notes", decision);
+    assert_eq!(state.selected.as_deref(), Some(id.as_str()));
+    assert_eq!(state.project_input.text, "Keep the unsaved project name");
+    assert!(state.project_input.focused);
+
+    fs::write(
+        root.join("local/deleted-meeting-ids.json"),
+        json!({(id.clone()): "synthetic receipt"}).to_string(),
+    )
+    .unwrap();
+    state.apply_event(Event::Refreshed(poll()));
+    assert!(state.selected.is_none());
+    assert!(state.meetings.iter().all(|m| m.id != id));
+    assert!(summary.is_file());
+}
