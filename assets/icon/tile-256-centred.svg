@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <rect id="frame" x="8" y="8" width="240" height="240" rx="60" fill="#bcb9b0"/>
+  <rect id="face" x="16" y="16" width="224" height="224" rx="52" fill="#1e1e1c"/>
+  <g transform="translate(16.909 0)">
+    <path id="tip" d="M 167 131 H 171 V 130 H 179 C 183.4 130 187 133.6 187 138 C 187 142.4 183.4 146 179 146 H 171 V 145 H 167 Z" fill="#e3aa55"/>
+    <path id="ink" d="M57 138 C57 110.5 66 88 80 88 C93 88 93 168 106 168 C116 168 116 126 126 126 C134 126 133 138 142 138 L171 138" fill="none" stroke="#fcfbf8" stroke-width="16" stroke-linejoin="round"/>
+    <circle id="cap" cx="57" cy="138" r="8" fill="#fcfbf8"/>
+  </g>
+</svg>

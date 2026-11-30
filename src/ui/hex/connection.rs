@@ -1,4 +1,4 @@
-use super::{EngineState, HexError, Instant, Recording, Tx};
+use super::{EngineState, HexError, Instant, Recording, StartOutcome, Tx};
 use std::{cell::Cell, time::Duration};
 
 // 10 s covers the lead's 2.694 s CLI delay and several 1.5 s + 750 ms status polls.
@@ -47,6 +47,24 @@ impl Connection {
     pub(crate) fn finish_action(&mut self) {
         self.action_stage("completed");
         self.action = None;
+    }
+
+    pub(super) fn finish_start(&mut self, outcome: &StartOutcome, status: Option<&EngineState>) {
+        let Some(sequence) = self.action.take() else {
+            return;
+        };
+        let protocol = outcome
+            .reported_protocol()
+            .or_else(|| status.map(|status| status.protocol))
+            .map_or_else(|| "unknown".into(), |protocol| protocol.to_string());
+        let version = status
+            .map(|status| status.version.as_str())
+            .filter(|version| version.len() <= 80 && semver::Version::parse(version).is_ok())
+            .unwrap_or("unknown");
+        sidenote::listener::log_process(&format!(
+            "hex new_meeting action seq={sequence} stage={} protocol={protocol} app_version={version}",
+            outcome.stage()
+        ));
     }
 
     fn age(&self) -> Duration {

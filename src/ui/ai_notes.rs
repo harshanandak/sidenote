@@ -20,6 +20,8 @@ use std::{
 
 pub(super) const SUMMARY_STARTING: &str =
     "Notes are still starting for this meeting. Try again in a moment.";
+const SUMMARY_NOT_QUEUED: &str = "The meeting summary was not queued.";
+const SUMMARY_WAKE_FAILED: &str = "Summary queued. The notes worker could not start.";
 pub const HELPERS: [Helper; 3] = [Helper::Claude, Helper::Codex, Helper::OpenCode];
 pub const INSTALL_URL: &str = "https://code.claude.com/docs/en/setup";
 const SETUP_STEPS: &str =
@@ -530,18 +532,19 @@ impl State {
             notes::Admission::Queued(generation) => Some(generation),
             notes::Admission::Existing(generation) => generation.as_ref(),
             notes::Admission::Skipped => {
-                self.hex.notes_error = Some((id.into(), "The meeting summary was not queued."));
+                self.hex.notes_error = Some((id.into(), SUMMARY_NOT_QUEUED));
                 return;
             }
         };
         if let Some(job) = notes::status_record(&self.store.root, id)
             && job.generation.as_ref() == expected
         {
+            self.hex.notes_error.take_if(|(meeting, message)| {
+                meeting.as_str() == id
+                    && matches!(*message, SUMMARY_NOT_QUEUED | SUMMARY_WAKE_FAILED)
+            });
             if submission.wake.is_err() && job.state == notes::JobState::Queued {
-                self.hex.notes_error = Some((
-                    id.into(),
-                    "Summary queued. The notes worker could not start.",
-                ));
+                self.hex.notes_error = Some((id.into(), SUMMARY_WAKE_FAILED));
             }
             self.ai_notes.jobs.insert(id.into(), job);
             self.ai_notes.dismissed.remove(id);

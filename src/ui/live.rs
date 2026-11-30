@@ -2261,7 +2261,7 @@ mod writer_tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(preparing(&rt));
-        rt.update(|s, _| s.parts_notes_requested(A, &submission, false));
+        rt.update(|s, _| s.parts_notes_requested(A, &submission, Ok(None)));
         rt.settle_all();
         rt.frame(0.0);
         assert!(!preparing(&rt));
