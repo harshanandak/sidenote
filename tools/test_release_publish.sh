@@ -85,12 +85,20 @@ curl() {
         [[ ! -f $REMOTE_STATE/tag-object ]] || tag_id=$(<"$REMOTE_STATE/tag-object")
     fi
     if [[ $target == "$RELEASE_SHA" ]]; then fault=${READBACK_FAULT:-}; fi
+    if [[ $fault == delayed && -f $REMOTE_STATE/readback-pauses ]]; then fault=; fi
+    if [[ $fault == changing ]]; then
+        fault=sidenote-latest-Setup.exe
+        if [[ -f $REMOTE_STATE/readback-pauses ]]; then fault=notes; fi
+    fi
     case $url in
         https://api.github.com/repos/fixture/sidenote/releases/tags/latest-main)
-            if [[ $fault == title ]]; then title=wrong; fi
-            if [[ $fault == notes ]]; then notes=/dev/null; fi
+            if [[ $fault == deadline ]]; then sleep 1; fi
+            if [[ $fault == @(title|delayed|identity-drift) ]]; then title=wrong; fi
+            if [[ $fault == @(notes|identity-drift|deadline) ]]; then notes=/dev/null; fi
             inventory=$(asset_inventory "$REMOTE_ASSETS"/*) || return 1
-            if [[ $fault == inventory-stale ]]; then
+            if [[ $fault == inventory-id ]]; then
+                inventory=$(jq -c '(.assets[]|select(.name=="sidenote-latest-Setup.exe").id) = 0' <<< "$inventory") || return 1
+            elif [[ $fault == inventory-stale ]]; then
                 inventory=$(jq -c '(.assets[]|select(.name=="sidenote-latest-Setup.exe").digest) = ("sha256:" + "0"*64)' <<< "$inventory") || return 1
             elif [[ $fault == asset-replaced && -f $REMOTE_STATE/readback-setup ]]; then
                 inventory=$(jq -c '(.assets[]|select(.name=="sidenote-latest-Setup.exe").id) += 10000' <<< "$inventory") || return 1
@@ -103,7 +111,11 @@ curl() {
             if [[ ${MOCK_AUTHENTICATED:-0} == 1 && ${REFUSAL_CHANGE:-} == transport && -f $REMOTE_STATE/ref-refused ]]; then return 1; fi
             [[ $fault != metadata-transport || ! -f $REMOTE_STATE/readback-setup ]] ;;
         https://api.github.com/repos/fixture/sidenote/git/ref/tags/latest-main)
-            if [[ $fault == tag ]]; then target=abcdef0123456789abcdef0123456789abcdef01; fi
+            if [[ $fault == deadline ]]; then
+                : > "$REMOTE_STATE/readback-tag-stalled"
+                sleep 20
+            fi
+            if [[ $fault == @(tag|identity-drift) ]]; then target=abcdef0123456789abcdef0123456789abcdef01; fi
             if [[ ${ANNOTATED_REF:-0} == 1 ]]; then
                 jq -cn --arg sha "$tag_id" '{object:{$sha,type:"tag"}}'
                 return $?
@@ -126,7 +138,10 @@ curl() {
             if [[ $name == sidenote-latest-Setup.exe && $fault == @(asset-replaced|metadata-transport) ]]; then
                 : > "$REMOTE_STATE/readback-setup"
             fi
-            if [[ $fault == "$name" ]]; then printf 'mutation\n'; fi ;;
+            if [[ $fault == "$name" ]]; then
+                printf 'mutation\n'
+                if [[ ${READBACK_FAULT:-} == changing ]]; then : > "$REMOTE_STATE/readback-setup-mismatch"; fi
+            fi ;;
         *) echo 'Unexpected public Latest read.' >&2; return 1 ;;
     esac
 }
@@ -294,9 +309,21 @@ timeout() {
     if [[ ${SNAPSHOT_HANG:-0} == 1 && $1 == -k && $2 == 1s && $3 == 25s ]]; then
         shift 3
         command timeout -k 1s 3s "$@"
+    elif [[ ${READBACK_FAULT:-} == deadline && $* == *observe_latest_candidate* ]]; then
+        printf '%s %s %s\n' "$1" "$2" "$3" > "$REMOTE_STATE/readback-timeout"
+        shift 3
+        command timeout -k 1s 4s "$@"
     else command timeout "$@"; fi
 }
 export -f timeout
+
+sleep() {
+    if [[ $1 == 5 && -n ${REMOTE_STATE:-} ]]; then
+        rm -f -- "$REMOTE_STATE/readback-setup"
+        printf '%s\n' "$1" >> "$REMOTE_STATE/readback-pauses"
+    else command sleep "$@"; fi
+}
+export -f sleep
 
 sort() {
     if [[ ${FAIL_RETENTION_SORT:-0} == 1 ]]; then
@@ -694,11 +721,13 @@ restore_cases() {
     for asset in "$previous"/*; do read_public_asset "${asset##*/}" | cmp -- - "$asset"; done
     echo "Passed: $name"
 
-    for mode in unavailable stale identity ref release package transport restore-next restore-read uncertain conflict message no-status snapshot-timeout; do
+    for mode in unavailable stale nul identity ref release package transport restore-next restore-read \
+            uncertain conflict message no-status snapshot-timeout; do
         local -a fault=()
         case $mode in
             unavailable) name=restore-refused-unverifiable-baseline ;;
             stale) name=stale-snapshot-rejected; fault=(SNAPSHOT_CACHE="$previous") ;;
+            nul) name=nul-manifest-snapshot-rejected ;;
             identity) name=snapshot-identity-changed; fault=(SNAPSHOT_ID_CHANGE=1) ;;
             ref) name=ref-changed-before-restore; fault=(REFUSAL_CHANGE=ref) ;;
             release) name=release-changed-before-restore; fault=(REFUSAL_CHANGE=release) ;;
@@ -715,6 +744,7 @@ restore_cases() {
         attempted=$refused
         case $mode in
             unavailable) rm -- "$remote/$setup" ;;
+            nul) sed -i '1s/  /\x00  /' "$remote/$sums" ;;
             stale)
                 echo 'different Setup bytes in the authenticated inventory' > "$remote/$setup"
                 (cd "$remote" && sha256sum -- "$setup" "$feed" 'sidenote-0.1.1-dev.2.main.134-latest-full.nupkg') > "$remote/$sums"
@@ -723,7 +753,10 @@ restore_cases() {
             conflict|message) expected='Update Latest tag ref failed.' ;;
             no-status) expected='gh: transport failed' ;;
             restore-next) attempted+=$'\n'"upload $setup" ;;
-            restore-read) attempted+=$'\n'"$retry" ;;
+            restore-read)
+                attempted+=$'\n'"$retry"
+                expected=$'Public Latest restore observation failed at SHA256SUMS contents.\n'"$expected"
+                ;;
         esac
         start=$SECONDS
         run_retention_attempt 1 "$expected" "$attempted" ASSET_DIR="$candidate" "${refusal[@]}" "${fault[@]}"
@@ -835,12 +868,59 @@ readback_cases() {
     matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
     echo "Passed: $name"
 
-    for fault in "$feed" "$setup" "$sums" "$full" "$delta" tag notes title stale download inventory-stale asset-replaced metadata-transport; do
+    name=public-readback-delayed-visibility
+    seed_readback_case
+    run_retention_attempt 0 'Public Latest observation 1/4 failed at release metadata.' "$writes"$'\nPATCH\nedit'"$cleanup" \
+        ASSET_DIR="$candidate" READBACK_FAULT=delayed
+    [[ $(<"$state/readback-pauses") == 5 ]]
+    matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
+    echo "Passed: $name"
+
+    name=public-readback-attempt-cap
+    seed_readback_case
+    run_retention_attempt 1 $'Public Latest observation 4/4 failed at release metadata, notes, tag ref.\n'\
+'Public Latest readback failed for the proved generation at release metadata, notes, tag ref.' "$writes"$'\nPATCH\nedit' \
+        ASSET_DIR="$candidate" READBACK_FAULT=identity-drift
+    [[ $(<"$state/readback-pauses") == $'5\n5\n5' ]]
+    echo "Passed: $name"
+
+    name=public-readback-predicates-must-match-together
+    seed_readback_case
+    run_retention_attempt 1 $'Public Latest observation 4/4 failed at notes.\n'\
+'Public Latest readback failed for the proved generation at notes.' "$writes"$'\nPATCH\nedit' \
+        ASSET_DIR="$candidate" READBACK_FAULT=changing
+    [[ -f $state/readback-setup-mismatch && $(<"$state/readback-pauses") == $'5\n5\n5' ]]
+    [[ -f $remote/$oldest && -f $remote/$pending ]]
+    echo "Passed: $name"
+
+    name=public-readback-deadline
+    seed_readback_case
+    run_retention_attempt 1 $'Public Latest readback deadline reached.\n'\
+'Public Latest readback failed for the proved generation at notes.' "$writes"$'\nPATCH\nedit' \
+        ASSET_DIR="$candidate" READBACK_FAULT=deadline
+    [[ $(<"$state/readback-timeout") == '-k 1s 60s' ]]
+    [[ -f $state/readback-tag-stalled && ! -e $state/readback-pauses ]]
+    echo "Passed: $name"
+
+    for fault in "$feed" "$setup" "$sums" "$full" "$delta" tag notes title stale download \
+            inventory-id inventory-stale asset-replaced metadata-transport; do
         name="public-readback-detects-mismatch:$fault"
         seed_readback_case
-        failure='Public Latest readback failed'
-        if [[ $fault == @(asset-replaced|metadata-transport) ]]; then failure='at final release identity and tag.'; fi
-        run_retention_attempt 1 "$failure" "$writes"$'\nPATCH\nedit' ASSET_DIR="$candidate" \
+        case $fault in
+            tag) failure='tag ref' ;;
+            notes) failure=notes ;;
+            title) failure='release metadata' ;;
+            "$sums") failure='SHA256SUMS contents' ;;
+            stale) failure="asset digest $feed" ;;
+            download) failure="asset download $setup" ;;
+            inventory-id) failure='asset inventory' ;;
+            inventory-stale) failure="asset digest $setup" ;;
+            asset-replaced) failure='final asset inventory' ;;
+            metadata-transport) failure='final release metadata' ;;
+            *) failure="asset digest $fault" ;;
+        esac
+        run_retention_attempt 1 "Public Latest readback failed for the proved generation at $failure." \
+            "$writes"$'\nPATCH\nedit' ASSET_DIR="$candidate" \
             READBACK_FAULT="$fault" STALE_FEED="$tmp/retained-134/releases.latest.json"
         [[ -f $remote/$oldest && -f $remote/$pending ]]
         echo "Passed: $name"
@@ -851,7 +931,7 @@ readback_cases() {
         "$writes"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate" ANNOTATED_REF=1
     run_retention_attempt 0 'Latest already publishes the proved package' '' ASSET_DIR="$candidate"
     run_retention_attempt 1 'Public Latest readback failed' '' ASSET_DIR="$candidate" READBACK_FAULT="$setup"
-    run_retention_attempt 1 'at final release identity and tag.' '' ASSET_DIR="$candidate" READBACK_FAULT=metadata-transport
+    run_retention_attempt 1 'at final release metadata.' '' ASSET_DIR="$candidate" READBACK_FAULT=metadata-transport
     echo "Passed: $name"
 
     while IFS='|' read -r boundary generation operation; do
