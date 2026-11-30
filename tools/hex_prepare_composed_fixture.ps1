@@ -101,6 +101,25 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
         $changedContract.hex_model.sha256 = 'f' * 64
         $ContractJson = $changedContract | ConvertTo-Json -Depth 8
     }
+    $rejectSeedPath = $fixtureCase -clike 'composed_seed_path_*'
+    if ($rejectSeedPath) {
+        # Prove the ordinary inputs pass before changing the seed handoff.
+        $null = Assert-HexQualificationInputs $ContractJson 'prepare' $SourceCommit $InputDirectory
+        $alternateSeed = Join-Path $InputDirectory 'alternate.gguf'
+        switch -CaseSensitive ($fixtureCase) {
+            'composed_seed_path_wrong' {
+                [IO.File]::Copy($ModelSeedPath, $alternateSeed)
+                $ModelSeedPath = $alternateSeed
+            }
+            'composed_seed_path_missing' { [IO.File]::Delete($ModelSeedPath) }
+            'composed_seed_path_reparse' {
+                [IO.File]::Move($ModelSeedPath, $alternateSeed)
+                $null = New-Item -ItemType SymbolicLink -Path $ModelSeedPath -Target $alternateSeed
+                if (![IO.File]::Exists($ModelSeedPath)) { throw 'Unresolved fixture seed link.' }
+            }
+        }
+        Add-FixtureStep 'seed_path_prepared'
+    }
     [IO.File]::WriteAllBytes((Join-Path $WorkRoot 'hex.exe'), $bodies.exe)
     [IO.File]::WriteAllBytes((Join-Path $WorkRoot 'hex.com'), $bodies.console)
     $scenario = switch -CaseSensitive ($fixtureCase) {
@@ -127,6 +146,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
     $runFixturePair = ${function:Invoke-HexPairQualification}
     function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits, $Trace, $Leaf,
         [switch]$Preparation, [string]$ModelSeedPath) {
+        if ($rejectSeedPath) { Add-FixtureStep 'unexpected_pair_handoff' }
         $expected = @{ Overall = 1200000; Install = 300000; Command = 20000; Ready = 20000; Quit = 20000 }
         if (!$Preparation -or $ModelSeedPath -cne (Join-Path (Split-Path $Paths.Evidence -Parent) $fixtureModel.filename) -or
             $Limits.Count -ne $expected.Count) { throw 'Wrong seeded preparation handoff.' }
@@ -134,13 +154,18 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
             if ($Limits[$name] -ne $expected[$name]) { throw 'A preparation limit changed.' }
         }
         Add-FixtureStep 'limits'
+        if ($fixtureCase -cin 'composed_unverified_seed', 'composed_untyped_seed') {
+            $unverifiedResult = $expectedProjection.Clone()
+            $unverifiedResult.seed_verified = if ($fixtureCase -ceq 'composed_untyped_seed') { 'false' } else { $false }
+            return $unverifiedResult
+        }
         # Check the production arguments first, then keep the synthetic negative cases short.
         $PSBoundParameters.Limits = @{ Overall = 20000; Install = 5000; Command = 5000; Ready = 5000; Quit = 5000 }
         & $runFixturePair @PSBoundParameters
     }
     try { & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit -ModelSeedPath $ModelSeedPath }
     finally {
-        if ($fixtureCase -cin 'composed_evidence', 'composed_seed_identity' -and
+        if (($rejectSeedPath -or $fixtureCase -cin 'composed_evidence', 'composed_seed_identity') -and
             (Get-ChildItem -LiteralPath $WorkRoot -Filter calls.jsonl -File -Recurse)) {
             Add-FixtureStep 'unexpected_native_launch'
         }
