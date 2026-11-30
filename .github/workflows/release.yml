@@ -117,6 +117,7 @@ jobs:
           RELEASE_CI_RUN_NUMBER: ${{ steps.select.outputs.run_number }}
           RELEASE_CI_SHA: ${{ steps.select.outputs.sha }}
           RELEASE_LATEST_BASE: ${{ steps.manual.outputs.base }}
+          RELEASE_VERSION: ${{ steps.manual.outputs.version }}
           RELEASE_SHA: ${{ steps.manual.outputs.sha }}
           RELEASE_TAG: ${{ steps.manual.outputs.tag }}
         run: bash tools/release_publish.sh --validate-manual-context

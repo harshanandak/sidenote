@@ -32,7 +32,11 @@ if [[ $intent == manual-latest ]]; then
         echo 'Manual Latest source does not match the selected CI commit.' >&2
         exit 1
     fi
-    if [[ $tag != "v$RELEASE_LATEST_BASE.main.$RELEASE_CI_RUN_NUMBER" ]]; then
+    if [[ ${RELEASE_VERSION:-} != "$RELEASE_LATEST_BASE.main.$RELEASE_CI_RUN_NUMBER" ]]; then
+        echo 'Manual Latest package version does not match the frozen CI identity.' >&2
+        exit 1
+    fi
+    if [[ $tag != "v$RELEASE_VERSION" ]]; then
         echo 'Manual Latest tag does not match the frozen CI identity.' >&2
         exit 1
     fi

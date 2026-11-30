@@ -338,7 +338,7 @@ if ($ManualLatestSource) {
     $manual = Resolve-ManualLatestIdentity $env:RELEASE_CI_RUN_ID $env:RELEASE_CI_ATTEMPT $env:RELEASE_CI_RUN_NUMBER `
         $env:RELEASE_CI_SHA $sourceSha $shippedTags
     if ($env:GITHUB_OUTPUT) {
-        @("tag=$($manual.Tag)", "base=$($manual.Base)", "sha=$($manual.Sha)") |
+        @("tag=$($manual.Tag)", "version=$($manual.Version)", "base=$($manual.Base)", "sha=$($manual.Sha)") |
             Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
     }
     Write-Output "Validated $($manual.Tag) from $sourceSha for a manual Latest dry run."

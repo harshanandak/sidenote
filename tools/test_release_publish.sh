@@ -325,6 +325,16 @@ run_case() {
     echo "Passed: $name"
 }
 
+run_manual_context_case() {
+    local name=$1 expected_exit=$2 expected_output=$3 status=0 output
+    output=$(bash "$(dirname "$0")/release_publish.sh" --validate-manual-context 2>&1) || status=$?
+    if [[ $status != "$expected_exit" || $output != "$expected_output" ]]; then
+        printf '%s failed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
+        exit 1
+    fi
+    echo "Passed: $name"
+}
+
 run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload,PATCH,edit ahead exact ahead exists
 (
     export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main GITHUB_RUN_NUMBER=999
@@ -332,6 +342,15 @@ run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload
 
     export RELEASE_INTENT=manual-latest RELEASE_LATEST_BASE=0.1.1-dev.2
     export RELEASE_CI_RUN_ID=2864 RELEASE_CI_ATTEMPT=2 RELEASE_CI_RUN_NUMBER=135 RELEASE_CI_SHA="$RELEASE_SHA"
+    unset RELEASE_VERSION
+    run_manual_context_case 'manual-version-required' 1 'Manual Latest package version does not match the frozen CI identity.'
+    export RELEASE_VERSION=0.1.1-dev.2.main.135
+    run_manual_context_case 'manual-version-handoff' 0 "Validated $RELEASE_TAG from CI run 2864 attempt 2 ($RELEASE_SHA)."
+    RELEASE_VERSION=0.1.1-dev.2.main.999 RELEASE_TAG=v0.1.1-dev.2.main.999 \
+        run_manual_context_case 'manual-version-mismatch' 1 \
+        'Manual Latest package version does not match the frozen CI identity.'
+
+    rm -f -- "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md"
     run_case 'manual-latest-frozen-identity' 0 'Would run:' upload,upload,upload,PATCH,edit ahead exact ahead exists
     grep -Fx -- "Latest build $RELEASE_TAG from main commit $RELEASE_CI_SHA." "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md"
     for field in RELEASE_CI_RUN_ID RELEASE_CI_ATTEMPT RELEASE_CI_RUN_NUMBER RELEASE_CI_SHA RELEASE_LATEST_BASE; do
