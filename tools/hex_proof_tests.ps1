@@ -76,4 +76,9 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare') {
     throw 'FAIL runner.test_registration (expected fixture reports were absent)'
 }
+$speechFixture = @(& python -I -B (Join-Path $PSScriptRoot 'hex_prepare_speech_self_test.py'))
+if ($LASTEXITCODE -ne 0 -or $speechFixture -cnotcontains 'ok qualification.prepare.speech_normalization') {
+    throw 'FAIL qualification.prepare.speech_normalization'
+}
+$speechFixture
 'ok runner.test_registration'
