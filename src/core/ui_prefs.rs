@@ -168,14 +168,13 @@ impl UiPrefs {
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
         let mut local = self.clone();
-        let prior: std::io::Result<Self> = store_io::read(&path(root));
+        let prior: std::io::Result<Option<Self>> = store_io::read(&path(root));
         // Another window may have changed the mode since this snapshot was loaded.
-        local.theme_mode = prior
-            .as_ref()
-            .map(|prefs| prefs.theme_mode)
-            .unwrap_or_default();
+        if let Ok(Some(prior)) = &prior {
+            local.theme_mode = prior.theme_mode;
+        }
         if super::relay_preview::Settings::load(root)?.enabled {
-            let prior = prior?;
+            let prior = prior?.unwrap_or_default();
             let before = self
                 .relay_people_base
                 .as_ref()
@@ -255,6 +254,27 @@ mod tests {
         let restored = UiPrefs::load(root.path());
         assert_eq!(restored.theme_mode, ThemeMode::Dark);
         assert!(!restored.show_full_titles);
+    }
+
+    #[test]
+    fn unrelated_save_keeps_the_snapshot_theme_when_ui_prefs_cannot_be_loaded() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        UiPrefs::save_theme_mode(root.path(), ThemeMode::Dark).unwrap();
+        let mut prefs = UiPrefs::load(root.path());
+        assert_eq!(prefs.theme_mode, ThemeMode::Dark);
+        prefs.show_full_titles = true;
+
+        for prior in [Some("{"), None] {
+            match prior {
+                Some(json) => std::fs::write(&file, json).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            prefs.save(root.path()).unwrap();
+            let saved = UiPrefs::load(root.path());
+            assert_eq!(saved.theme_mode, ThemeMode::Dark);
+            assert!(saved.show_full_titles);
+        }
     }
 
     #[test]
