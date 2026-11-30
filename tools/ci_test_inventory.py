@@ -1,6 +1,7 @@
 """Record selected libtest names and reconcile them with each Cargo command's outcomes."""
 
 from collections import Counter
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -29,6 +30,18 @@ WINDOWS_SHARDS = {
     "baseline-pipeline": ("boundary", "desktop"),
 }
 WINDOWS_ARTIFACT_PREFIX = "test-inventory-windows-shard-"
+# Windows argument vectors from the unsharded #585 artifact, run 46429579882.
+# SHA-256 of each ordered array as compact, ASCII-escaped JSON without a newline.
+WINDOWS_ARGUMENT_FINGERPRINTS = {
+    "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
+    "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
+    "dev_bin": "723818108afa46b6cd69f19160f3d7be40253d7e90494c65f785feeaea6322b1",
+    "dev_lib": "47ca87619e17df08cf39f05105b373d26d543fe608616f1f96c70dcbdd58976c",
+    "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
+    "routing": "2788e3ca9a8258c04dcc8770f7fbb20f3d96b0bcc0a3b55827b9a9b43eaa1774",
+    "stress_bin": "07986abd9e5c10900a5393294dba173399bcecbe944f36107e549223c40de8f2",
+    "stress_lib": "0638851ef0dd507882ced30a06cc6e26a72617fdabd2e34c8773f4bdc01a1507",
+}
 DOCTESTS = {"stable": {"meetings_domain", "sidenote", "sidenote_sync"}, "dev": {"sidenote"}}
 SUMMARY = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
                      r"(\d+) ignored; (\d+) measured; (\d+) filtered out", re.M)
@@ -57,6 +70,13 @@ def outcomes(output, native_log=None):
         return re.findall(r"^test (.+) \.\.\. (ok|FAILED|ignored)(?:, .*)?$", output, re.M)
     return [(line.rsplit(maxsplit=1)[-1], line.split()[0].rstrip(":"))
             for line in native_log.splitlines()]
+
+
+def verify_windows_arguments(report):
+    command = report["command"]
+    canonical = json.dumps(report["args"], ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    require(sha256(canonical).hexdigest() == WINDOWS_ARGUMENT_FINGERPRINTS.get(command),
+            f"{command}: arguments differ from the original Windows command")
 
 
 def verify(reports, commands):
@@ -226,9 +246,12 @@ def run(command, args, directory):
     return status
 
 
-def read_reports(directory, target):
+def read_reports(directory, target, *, windows_shard=False):
     reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("*.json"))]
     require(all(report["target"] == target for report in reports), "wrong Cargo build target")
+    if windows_shard:
+        for report in reports:
+            verify_windows_arguments(report)
     return reports
 
 
@@ -244,7 +267,7 @@ def main():
     target = os.environ["CARGO_BUILD_TARGET"]
     if mode == "verify-windows":
         artifacts = temp / "windows-inventories"
-        shards = {path.name.removeprefix(WINDOWS_ARTIFACT_PREFIX): read_reports(path, target)
+        shards = {path.name.removeprefix(WINDOWS_ARTIFACT_PREFIX): read_reports(path, target, windows_shard=True)
                   for path in artifacts.glob(f"{WINDOWS_ARTIFACT_PREFIX}*") if path.is_dir()}
         verify_windows_shards(shards)
         print(f"Verified all {len(shards)} Windows shard inventories")
@@ -254,7 +277,7 @@ def main():
     commands = COMMANDS[job]
     if job == "windows":
         commands = {name: commands[name] for name in WINDOWS_SHARDS[os.environ["CI_TEST_SHARD"]]}
-    reports = read_reports(directory, target)
+    reports = read_reports(directory, target, windows_shard=job == "windows")
     verify(reports, commands)
     print(f"Verified {len(reports)} Cargo test command reports")
     return 0

@@ -10,6 +10,7 @@ verify = MODULE["verify"]
 outcomes = MODULE["outcomes"]
 listed = MODULE["listed"]
 verify_windows_shards = MODULE["verify_windows_shards"]
+verify_windows_arguments = MODULE["verify_windows_arguments"]
 
 
 def suite(key, selected, ignored=()):
@@ -133,6 +134,20 @@ class InventoryContract(unittest.TestCase):
         shards["ui-asr"] = []
         with self.assertRaisesRegex(ValueError, "misplaced Windows command"):
             verify_windows_shards(shards)
+
+    def test_windows_filter_change_with_consistent_outcomes(self):
+        name = "core::meeting_evidence::speech_host_tests::speech_host_without_runtime_does_not_consume_a_local_attempt"
+        args = ["--locked", "--features", "dev", "-p", "sidenote", "--lib", "--", name]
+        commands = {"no_asr": "dev"}
+        key = ["sidenote", "lib", "sidenote", "dev"]
+        report = dict(command="no_asr", args=args, status=0, expected=[key], suites=[suite(key, [name])])
+        verify_windows_arguments(report)
+        for replacement, selected in (("unit::other", ["unit::other"]), (name + "_typo", [])):
+            with self.subTest(selected=selected):
+                report.update(args=[*args[:-1], replacement], suites=[suite(key, selected)])
+                verify([report], commands)
+                with self.assertRaisesRegex(ValueError, "arguments differ"):
+                    verify_windows_arguments(report)
 
 
 if __name__ == "__main__":
