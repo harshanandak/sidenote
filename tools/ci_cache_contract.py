@@ -16,6 +16,7 @@ SAVE_KEY = "${{ steps.cargo-cache.outputs.cache-primary-key }}"
 RESTORE = "actions/cache/restore"
 SAVE = "actions/cache/save"
 CARGO_JOBS = {"linux", "windows", "windows-checks", "windows-integration"}
+RESTORE_ONLY = {"linux", "windows"}
 PATHS = [
     "~/.cargo/registry",
     "~/.cargo/git",
@@ -77,8 +78,8 @@ def check_cargo_job(job_id, job):
     restores = action_steps(job, RESTORE)
     saves = action_steps(job, SAVE)
     require(len(restores) == 1, f"{job_id}: expected one Cargo restore")
-    if job_id == "windows":
-        require(not saves, "windows shards must be restore-only")
+    if job_id in RESTORE_ONLY:
+        require(not saves, f"{job_id} shards must be restore-only")
     else:
         require(len(saves) == 1, f"{job_id}: expected one Cargo save")
     restore = restores[0]
@@ -138,15 +139,12 @@ def self_test(workflow):
         check(workflow)
 
     def pr_cache_write(document):
-        action_steps(document["jobs"]["linux"], SAVE)[0]["if"] = "success()"
+        action_steps(document["jobs"]["windows-checks"], SAVE)[0]["if"] = "success()"
 
     def add_cache_writer(document, job_id):
-        save = deepcopy(action_steps(document["jobs"]["linux"], SAVE)[0])
+        save = deepcopy(action_steps(document["jobs"]["windows-checks"], SAVE)[0])
         document["jobs"][job_id]["steps"].append(save)
         return save
-
-    def second_cache_writer(document):
-        add_cache_writer(document, "windows-coverage")["with"]["key"] = "shared-windows-cache"
 
     def main_cancellation(document):
         document["concurrency"]["cancel-in-progress"] = "true"
@@ -158,7 +156,7 @@ def self_test(workflow):
         action_steps(document["jobs"]["linux"], RESTORE)[0]["with"]["restore-keys"] = "v4-"
 
     def included_incremental_directory(document):
-        settings = action_steps(document["jobs"]["linux"], SAVE)[0]["with"]
+        settings = action_steps(document["jobs"]["windows-checks"], SAVE)[0]["with"]
         settings["path"] = settings["path"].replace("!target/debug/incremental\n", "")
 
     def rejects(fixture, expected):
@@ -173,12 +171,16 @@ def self_test(workflow):
 
     valid_workflow()
     rejects(pr_cache_write, "save must require")
-    rejects(second_cache_writer, "unexpected cache action")
-    for role in workflow["jobs"]["windows"]["strategy"]["matrix"]["shard"]:
-        def windows_shard_save(document):
-            add_cache_writer(document, "windows")["if"] += f" && matrix.shard == '{role}'"
+    for job_id in sorted(RESTORE_ONLY):
+        def second_cache_writer(document):
+            add_cache_writer(document, f"{job_id}-coverage")["with"]["key"] = f"shared-{job_id}-cache"
 
-        rejects(windows_shard_save, "windows shards must be restore-only")
+        rejects(second_cache_writer, "unexpected cache action")
+        for role in workflow["jobs"][job_id]["strategy"]["matrix"]["shard"]:
+            def shard_cache_save(document):
+                add_cache_writer(document, job_id)["if"] += f" && matrix.shard == '{role}'"
+
+            rejects(shard_cache_save, f"{job_id} shards must be restore-only")
     rejects(main_cancellation, "only pull requests")
     rejects(main_queue_replacement, "max pending queue")
     rejects(incompatible_restore_fallback, "within the compatibility key")

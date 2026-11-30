@@ -10,14 +10,17 @@ import sys
 
 
 CI_PATH = ".github/workflows/ci.yml"
-REQUIRED = {"changes", "docs", "linux", "windows-checks", "windows-integration", "CI Gate"}
+REQUIRED = {"changes", "docs", "windows-checks", "windows-integration", "CI Gate"}
 CONDITIONAL = {"relay", "tools", "tools-windows"}
-WINDOWS_TOPOLOGIES = (
-    {"windows"},
-    {
-        "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
-        "windows (baseline-pipeline)", "windows-coverage",
-    },
+WINDOWS_SHARDS = {
+    "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
+    "windows (baseline-pipeline)", "windows-coverage",
+}
+LINUX_SHARDS = {"linux (stable-asr)", "linux (dev-asr)", "linux (baseline)", "linux-coverage"}
+PLATFORM_TOPOLOGIES = (
+    {"linux", "windows"},
+    {"linux"} | WINDOWS_SHARDS,
+    LINUX_SHARDS | WINDOWS_SHARDS,
 )
 RUN_FIELDS = ("id", "run_attempt", "run_number", "head_sha")
 
@@ -68,7 +71,7 @@ def green_run(run, workflow_id, repository, repo_id):
 
 def verify_jobs(jobs, run_id, attempt, sha):
     names = Counter(job["name"] for job in jobs)
-    require(any(names == Counter(REQUIRED | CONDITIONAL | windows) for windows in WINDOWS_TOPOLOGIES),
+    require(any(names == Counter(REQUIRED | CONDITIONAL | platform) for platform in PLATFORM_TOPOLOGIES),
             "CI run has a missing, duplicate or unexpected job")
     for job in jobs:
         name = job["name"]
