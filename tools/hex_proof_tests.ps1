@@ -73,7 +73,7 @@ throw ('Proof driver fixture message ' + '591.')
 if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains 'ok runner.fixed_step_messages' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
-    $results -cnotcontains 'ok qualification.files') {
+    $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare') {
     throw 'FAIL runner.test_registration (expected fixture reports were absent)'
 }
 'ok runner.test_registration'
