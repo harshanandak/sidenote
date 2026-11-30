@@ -30,6 +30,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         .join(aggregate)
         .join(format!("completion-{active}.json"));
     let backup = receipt_path.with_extension("bak");
+    let future_generation = 1 << 62;
 
     let receipt = || meeting_completion::reopen(&root, aggregate, active).unwrap();
     for (notes, watcher_first, omit_id) in [
@@ -38,6 +39,18 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         (NotesIntent::Generate, false, false),
     ] {
         let generate = notes == NotesIntent::Generate;
+        if generate {
+            let mut earlier = receipt().unwrap();
+            earlier.stop.generation = future_generation;
+            meeting_completion::record_stop(
+                &root,
+                earlier.stop,
+                NotesIntent::Pause,
+                earlier.deadline_unix_ms,
+            )
+            .unwrap()
+            .unwrap();
+        }
         let previous = receipt();
         std::fs::write(&manifest, r#"{"status":"recording"}"#).unwrap();
         {
@@ -51,18 +64,20 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         api.data.lock().unwrap().omit_id = omit_id;
         let (arrived, release) = api.hold_stop();
         if generate {
+            std::fs::rename(&receipt_path, &backup).unwrap();
+            std::fs::create_dir(&receipt_path).unwrap();
+            assert!(meeting_completion::reopen(&root, aggregate, active).is_err());
             state.meeting_generate();
         } else {
             state.meeting_pause();
         }
         arrived.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(state.hex.record_busy && state.hex_stop_pending());
-        assert_eq!(receipt(), previous);
         let expired_at = Instant::now() + Duration::from_secs(31);
         if generate {
             assert!(state.hex_stop_tick(expired_at, &mut Tx::default()));
-            std::fs::rename(&receipt_path, &backup).unwrap();
-            std::fs::create_dir(&receipt_path).unwrap();
+        } else {
+            assert_eq!(receipt(), previous);
         }
         if watcher_first {
             state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
@@ -100,7 +115,9 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             std::fs::rename(&backup, &receipt_path).unwrap();
             state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
             assert!(state.hex_receipt_error().is_none());
-            assert_eq!(receipt().as_ref(), Some(failed));
+            let mut recovered = failed.record.clone();
+            recovered.stop.generation = future_generation + 1;
+            assert_eq!(receipt(), Some(recovered));
         } else {
             Fixture::stop_status(&mut state);
         }
@@ -153,6 +170,10 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             assert!(state.pending_notes_submissions.is_empty());
         } else {
             assert!(!state.hex_stop_tick(expired_at, &mut Tx::default()));
+            state.hex_recheck_stop();
+            Fixture::stop_status(&mut state);
+            let rechecked_at = Instant::now() + Duration::from_secs(31);
+            assert!(state.hex_stop_tick(rechecked_at, &mut Tx::default()));
             assert_eq!(receipt(), saved);
             assert!(state.hex_stop_pending());
         }

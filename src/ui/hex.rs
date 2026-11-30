@@ -208,7 +208,7 @@ pub struct HexState {
     vocab_error: Option<&'static str>,
     record_busy: bool,
     stop: Option<stop::Completion>,
-    pending_stop_receipts: Vec<sidenote::core::meeting_completion::Record>,
+    pending_stop_receipts: Vec<stop::ReceiptWrite>,
     notes_stop_recording: Option<u64>,
     vocab_busy: bool,
     model_busy: bool,

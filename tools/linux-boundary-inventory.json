@@ -435,9 +435,9 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "620420725c708551863e8f508529558b45b0adb6af6cd648aa78fffeca317b92",
+  "src/ui/hex.rs": "52f51f3f7111afd4c9a9a8b2ecbe9d86d7a088c06d3db4ceeb4d5d5a717dd5d2",
 
-  "src/ui/hex/connection/stop.rs": "69e21ef80bf93fe6e87fcead468b8bcb16a677f8e4514ecdb97a7a0798830546",
+  "src/ui/hex/connection/stop.rs": "3c19efda36746ce1de8ef9ca53b352dc1ebbdc3680614e27ca3920fb33f10ff0",
 
   "src/ui/hex/connection/stop_tests.rs": "94de7160b170ba1eb8bf2242f381a5c19af89fee2ca7748ab201bea6b45c1d65",
 
