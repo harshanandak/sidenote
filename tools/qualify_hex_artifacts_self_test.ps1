@@ -242,12 +242,21 @@ public sealed class HexModelBodyFixture : MemoryStream
 {
     public int ReadCount { get; private set; }
     public int FirstReadLimit { get; private set; }
+    public int FirstReadMaxBytes { get; set; }
+    public int SecondReadLimit { get; private set; }
+    public long SecondReadPosition { get; private set; }
 
     public HexModelBodyFixture(byte[] bytes) : base(bytes, false) {}
 
     public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
     {
         if (ReadCount++ == 0) FirstReadLimit = count;
+        else if (ReadCount == 2)
+        {
+            SecondReadLimit = count;
+            SecondReadPosition = Position;
+        }
+        if (ReadCount == 1 && FirstReadMaxBytes > 0) count = Math.Min(count, FirstReadMaxBytes);
         return base.ReadAsync(buffer, offset, count, token);
     }
 }
@@ -347,6 +356,7 @@ try {
             }
             $modelTrace.token = $token
             $modelTrace.body = [HexModelBodyFixture]::new($bodyBytes)
+            if ($modelFault -ceq 'partial_stream_overrun') { $modelTrace.body.FirstReadMaxBytes = 3 }
             $modelReply = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
             $modelReply.RequestMessage = $request
             $modelReply.Content = [Net.Http.StreamContent]::new($modelTrace.body)
@@ -375,6 +385,7 @@ try {
             $wrongDigest = [Text.Encoding]::UTF8.GetBytes('change')
             foreach ($case in @(
                 @('stream_overrun', ($sample + [byte]0), '\Ahex_model\.gguf body is larger than expected\.\z'),
+                @('partial_stream_overrun', ($sample + [byte]0), '\Ahex_model\.gguf body is larger than expected\.\z'),
                 @('digest_refused', $wrongDigest, '\Ahex_model\.gguf SHA-256 mismatch\.\z'),
                 @('changed_stage', $sample, '\Ahex_model\.gguf staged SHA-256 changed before verification\.\z')
             )) {
@@ -388,6 +399,13 @@ try {
                         throw 'Model overrun fixture did not exercise the pinned size plus one read.'
                     }
                     'ok model.stream_overrun'
+                }
+                if ($modelFault -ceq 'partial_stream_overrun') {
+                    if ($modelTrace.body.ReadCount -ne 2 -or $modelTrace.body.FirstReadLimit -ne 7 -or
+                        $modelTrace.body.SecondReadPosition -ne 3 -or $modelTrace.body.SecondReadLimit -ne 4) {
+                        throw 'A six-byte model pin must request four bytes after reading the first three.'
+                    }
+                    'ok model.partial_stream_overrun'
                 }
             }
             'ok model.digest_refused'

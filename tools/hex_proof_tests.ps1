@@ -97,6 +97,7 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok runner.ready_deadline_diagnostic' -or
     $results -cnotcontains 'ok model.pin_exact' -or $results -cnotcontains 'ok model.other_kind_cap' -or
     $results -cnotcontains 'ok model.extended_timeout_scoped' -or $results -cnotcontains 'ok model.stream_overrun' -or
+    $results -cnotcontains 'ok model.partial_stream_overrun' -or
     $results -cnotcontains 'ok model.digest_refused' -or $results -cnotcontains 'ok model.reread_cancelled' -or
     $results -cnotcontains 'ok model.reread_timeout' -or
     $results -cnotcontains 'ok model.one_hop' -or $results -cnotcontains 'ok model.redirect_hosts_refused' -or
