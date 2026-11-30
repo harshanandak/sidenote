@@ -66,6 +66,7 @@ function Read-HexAuthenticode([string]$Path, [Threading.CancellationToken]$Token
 function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string]$Directory, [int]$Limit) {
     if ($Arguments[0] -ceq '-I') {
         if ($Arguments.Count -eq 3 -and $Arguments[1].EndsWith('hex_prepare_speech.py')) {
+            Assert-HexQualificationFile $Arguments[2] 'fleurs-en-us-test.tar.gz' $archiveIdentity
             [IO.File]::WriteAllBytes((Join-Path $Arguments[2] 'public-audio.wav'), $wave)
         }
         return
@@ -86,7 +87,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
     Add-FixtureStep 'observe'
     [IO.File]::WriteAllBytes((Join-Path $WorkRoot 'hex.exe'), $bodies.exe)
     [IO.File]::WriteAllBytes((Join-Path $WorkRoot 'hex.com'), $bodies.console)
-    [IO.File]::WriteAllText((Join-Path $WorkRoot 'fake-scenario.json'), '"success"')
+    [IO.File]::WriteAllText((Join-Path $WorkRoot 'fake-scenario.json'), '"composed_success"')
     $limits = @{ Overall = 20000; Install = 5000; Command = 5000; Ready = 5000; Quit = 5000 }
     try { & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit $limits }
     finally {
@@ -97,11 +98,13 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
 }
 
 $signature = @{ status = 'Valid'; signer = $fixtureManifest.signer; timestamped = $true }
-$snapshot = @{ app_version = $fixtureManifest.version; protocol = 6; model_id = 'parakeet_v3'; listener_running = $true }
+$before = @{ app_version = $fixtureManifest.version; protocol = 6; model_id = 'parakeet_v3'; listener_running = $true }
+$after = $before.Clone()
+$after.model_id = 'parakeet_v2'
 $expectedProjection = @{
     mode = 'prepare'; status = 'prepared'; target = 'windows_x86_64'; version = $fixtureManifest.version
     source_commit = $fixtureManifest.source_commit; publish_run = $fixtureCandidate.publish_run
-    before = $snapshot; after = $snapshot; relaunch_new_pid = $true
+    before = $before; after = $after; relaunch_new_pid = $true
     sidenote_source_commit = $env:GITHUB_SHA; public_audio_sha256 = $waveIdentity.sha256
     artifacts = @(foreach ($item in $items) {
         @{ target = $item.target; kind = $item.kind; url = $item.url; bytes = $item.bytes; sha256 = $item.sha256; signature = $signature }

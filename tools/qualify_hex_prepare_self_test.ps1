@@ -20,7 +20,7 @@ try {
     $null = [IO.Directory]::CreateDirectory($root)
     [IO.File]::WriteAllText($python, 'fixture')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify_hex_prepare.ps1') -Destination $entry
-    foreach ($name in 'hex_bounded_worker.ps1', 'hex_bounded_worker.cs') {
+    foreach ($name in 'hex_proof_worker.ps1', 'hex_proof_native.cs') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $tools
     }
     New-HexProofFixtureBinary (Join-Path $suite 'fake.exe')
@@ -169,6 +169,7 @@ time.sleep(60)
         checkout_timeout = @('input', '')
         checkout_stdout = @('input', '')
         checkout_stderr = @('input', '')
+        checkout_malformed = @('input', '')
         loader_boundary = @('load', 'load')
         tool_loader_boundary = @('load', 'load')
         archive_refusal = @('archive', 'load archive')

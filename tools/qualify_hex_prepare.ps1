@@ -16,7 +16,7 @@ try {
         throw 'Invalid preparation invocation.'
     }
     # Bootstrap process capture here. Qualification dependencies load only after HEAD matches.
-    . (Join-Path $PSScriptRoot 'hex_bounded_worker.ps1') *> $null
+    . (Join-Path $PSScriptRoot 'hex_proof_worker.ps1') *> $null
     $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
     $git = (Get-Command git.exe -CommandType Application -TotalCount 1).Source
     $start = [Diagnostics.ProcessStartInfo]::new($git)
@@ -25,9 +25,7 @@ try {
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     foreach ($arg in '-C', $checkout, 'rev-parse', '--verify', 'HEAD') { $start.ArgumentList.Add($arg) }
-    $budget = [Threading.CancellationTokenSource]::new(5000)
-    try { $commit = [HexBoundedWorker]::Run($start, 4KB, 4KB, $budget.Token).GetAwaiter().GetResult() }
-    finally { $budget.Dispose() }
+    $commit = Invoke-HexProofWorker $start 5000 4KB 4KB -RetainStderr
     if ($commit.Error -or $commit.Output -cnotmatch '\A[0-9a-f]{40}\r?\n\z' -or $commit.Output.Substring(0, 40) -cne $sha) {
         throw 'Checkout does not match the dispatch commit.'
     }

@@ -44,6 +44,11 @@ static class HexProofFake {
             if (args.Length != 5 || args[2] != "rev-parse" || args[3] != "--verify" || args[4] != "HEAD") return 97;
             File.WriteAllText(Environment.GetEnvironmentVariable("HEX_ENTRY_FIXTURE_PID"), Process.GetCurrentProcess().Id.ToString());
             var mode = Environment.GetEnvironmentVariable("HEX_ENTRY_FIXTURE_CASE");
+            if (mode == "checkout_malformed") {
+                Console.WriteLine(Environment.GetEnvironmentVariable("GITHUB_SHA"));
+                Console.WriteLine("unexpected extra line");
+                return 0;
+            }
             if (mode == "checkout_stdout") Console.Write(new string('x', 4097));
             if (mode == "checkout_stderr") Console.Error.Write(new string('x', 4097));
             Thread.Sleep(60000);
@@ -214,6 +219,7 @@ static class HexProofFake {
                 }
                 File.WriteAllText("guards", denied.ToString());
                 string pid = Process.GetCurrentProcess().Id.ToString();
+                if (scenario == "composed_success" && File.Exists("first-pid")) File.WriteAllText("composed-relaunch", "");
                 if (scenario == "relaunch_pid" && File.Exists("first-pid")) pid = File.ReadAllText("first-pid");
                 File.WriteAllText("first-pid", pid);
                 File.WriteAllText("resident", "");
@@ -238,10 +244,11 @@ static class HexProofFake {
                 if (scenario == "late_ready") Thread.Sleep(4000);
                 if (scenario == "status_oversize") { Console.Write(new string('x', (1 << 20) + 1)); Thread.Sleep(60000); }
                 string preparing = scenario == "ready_timeout" ? "\"parakeet_v2\"" : scenario == "malformed_preparing" ? "true" : "null";
+                string model = scenario == "composed_success" && File.Exists("composed-relaunch") ? "parakeet_v2" : "parakeet_v3";
                 Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +
                     "\",\"pid\":" + (scenario == "status_pid" ? "-1" : File.ReadAllText("first-pid")) +
                     ",\"meeting\":{\"state\":\"idle\"},\"capture\":{\"state\":\"idle\"},\"listener\":{\"running\":true}," +
-                    "\"model\":{\"id\":\"parakeet_v3\",\"preparing\":" + preparing + "}}");
+                    "\"model\":{\"id\":\"" + model + "\",\"preparing\":" + preparing + "}}");
                 return 0;
             default:
                 if (args.Length != 3 || !File.Exists(args[0]) || !File.Exists(args[1]) || !File.Exists(args[2])) return 94;
