@@ -293,8 +293,7 @@ gh() {
                 esac
                 printf 'HTTP/2 %s Refused\r\nAuthorization: Bearer fixture-header-canary\r\nX-Fixture: fixture-extra-canary\r\n' \
                     "${REFUSAL_HTTP:-403}"
-                printf '%s\r\nX-GitHub-Request-Id: AA:BB:CC:DD\r\n\r\n' "${REFUSAL_HEADERS:-}"
-                printf 'X-Accepted-GitHub-Permissions: contents=write\r\nfixture-body-canary\r\n'
+                printf '%s\r\nX-Accepted-GitHub-Permissions: contents=write\r\n\r\nfixture-body-canary\r\n' "${REFUSAL_HEADERS:-}"
                 printf 'gh: Resource not accessible by integration %s (HTTP %s)\n' "$GH_TOKEN" "${REFUSAL_HTTP:-403}" >&2
                 if [[ ${REFUSAL_CHANGE:-} == conflict ]]; then echo 'gh: Server error (HTTP 500)' >&2; fi
                 echo 'gh: unrelated diagnostic fixture-stderr-canary' >&2
@@ -914,7 +913,8 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
 
         local mode token request_id_header='X-GitHub-Request-Id: AB:CD'
         local permissions_header='X-Accepted-GitHub-Permissions: contents=write' crlf=$'\r\n'
-        for mode in repeated-request-id repeated-permissions body-boundary overlength token-in-header colonless folded; do
+        for mode in repeated-request-id repeated-permissions body-boundary overlength token-in-header colonless folded \
+                space-before-colon tab-before-colon; do
             name="ref-update-403-$mode"
             seed_readback_case
             rm -- "$remote/$setup"
@@ -930,7 +930,10 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
                     headers="$permissions_header$crlf"$'x-accepted-github-permissions: actions=read\r\n'"$request_id_header$crlf"
                     expected_ref_headers=$request_id_header
                     ;;
-                body-boundary) ;;
+                body-boundary)
+                    headers="$request_id_header$crlf"
+                    expected_ref_headers=$request_id_header
+                    ;;
                 overlength)
                     printf -v headers 'X-GitHub-Request-Id: %079d:A\r\nX-Accepted-GitHub-Permissions: p%0251d=read\r\n' 0 0
                     ;;
@@ -940,6 +943,8 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
                     ;;
                 colonless) headers="$permissions_header$crlf"$'malformed-field\r\n'"$request_id_header$crlf" ;;
                 folded) headers="$permissions_header$crlf"$'\tcontinuation: value\r\n'"$request_id_header$crlf" ;;
+                space-before-colon) headers=$'X-GitHub-Request-Id : 3C:4D\r\n'"$request_id_header$crlf" ;;
+                tab-before-colon) headers=$'X-GitHub-Request-Id\t: 3C:4D\r\n'"$request_id_header$crlf" ;;
             esac
             run_retention_attempt 1 '(HTTP 403)' "$writes"$'\nPATCH' ASSET_DIR="$candidate" \
                 FAIL_REF_UPDATE=1 GH_TOKEN="$token" REFUSAL_HEADERS="$headers"

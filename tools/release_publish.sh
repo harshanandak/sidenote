@@ -230,6 +230,7 @@ print_latest_ref_failure_headers() {
             colon = index($0, ":")
             if (!colon || $0 ~ /^[ \t]/) exit
             key = tolower(substr($0, 1, colon - 1))
+            if (key ~ /[ \t]$/) exit
             value = substr($0, colon + 1)
             sub(/^[ \t]+/, "", value)
             if (key == "x-github-request-id") { ++id_count; id = value }
