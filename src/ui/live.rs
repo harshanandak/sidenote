@@ -669,6 +669,9 @@ impl State {
         if meeting.device.is_some() {
             return Some(Eligibility::Peer);
         }
+        if self.hex_start_unresolved(Some(&meeting.id)) {
+            return Some(Eligibility::Recording);
+        }
         if let Some(live) = &self.live {
             if live.phase == Phase::Starting {
                 return Some(Eligibility::Recording);
@@ -812,7 +815,7 @@ impl State {
             self.hex.connection.finish_action();
             return;
         }
-        if self.hex_status_unknown() {
+        if self.hex_status_unknown() || self.hex_start_needs_recheck() {
             self.hex_recheck_start();
             return;
         }
@@ -934,6 +937,7 @@ impl State {
                 self.parts_paused();
             }
         }
+        let can_retire_start = !busy || self.hex_owns_live_start();
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -944,7 +948,7 @@ impl State {
             || (running
                 && matches!(&self.hex.status, Some(Ok(status)) if hex::stop::terminal(status)));
         let pending_expired = idle_or_stopped
-            && !busy
+            && can_retire_start
             && live
                 .session
                 .as_ref()
@@ -962,7 +966,7 @@ impl State {
             Phase::Starting if confirmed => live.phase = Phase::Recording,
             Phase::Starting
                 if idle_or_stopped
-                    && !busy
+                    && can_retire_start
                     && !recording
                     && !live.start_failed
                     && live.began.elapsed() > START_WAIT =>

@@ -1148,6 +1148,192 @@ fn failed_start_retry_keeps_controls(api: &Fixture, rt: &mut Runtime<State>) {
     assert!(!session.parts.is_empty(), "pause erased existing parts");
 }
 
+fn take_hex_event(rt: &mut Runtime<State>, wanted: impl Fn(&Event) -> bool) -> Event {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let event = rt
+            .state
+            .events_rx
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .expect("Hex command event");
+        if wanted(&event) {
+            return event;
+        }
+        rt.update(|s, _| s.apply_event(event));
+    }
+}
+
+fn apply_result_for_start(rt: &mut Runtime<State>, sequence: u64) {
+    let event = take_hex_event(
+        rt,
+        |event| matches!(event, Event::Hex(Msg::StartDone(id, _)) if *id == sequence),
+    );
+    rt.update(|s, _| s.apply_event(event));
+    rt.frame(0.2);
+}
+
+const INSTALL_WAIT: Option<&str> = Some("Waiting for the Hex recording command.");
+
+#[test]
+fn retired_start_requires_a_fresh_recheck_and_cannot_release_a_newer_command() {
+    if isolated_api_test(
+        "start::retired_start_requires_a_fresh_recheck_and_cannot_release_a_newer_command",
+    ) {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    let release_old = hold_start(&api, false, false, "idle");
+    click_new(&mut rt);
+    wait_starts(&api, 1);
+    let command = rt.state.hex.start_command.as_ref().unwrap();
+    let old = command.sequence;
+    let trace = command.action.unwrap();
+    rt.update(|s, _| s.live.as_mut().unwrap().age_past_start_timeout());
+    deliver_status(&mut rt);
+    assert!(rt.state.live.is_none());
+    assert!(!rt.state.hex_record_busy());
+    assert_eq!(rt.state.install_blocker(), INSTALL_WAIT);
+    assert!(rt.state.hex.start_command.as_ref().unwrap().retired);
+
+    click_new(&mut rt);
+    finish_busy(&mut rt);
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+    assert_eq!(
+        rt.state.hex.error,
+        Some("Hex has not answered the previous recording request. Try again.")
+    );
+
+    click_new(&mut rt);
+    let early_recheck = take_hex_event(&mut rt, |event| {
+        matches!(event, Event::Hex(Msg::RecheckStart(_)))
+    });
+    release_old.send(()).unwrap();
+    apply_result_for_start(&mut rt, old);
+    assert!(rt.state.hex_record_busy());
+    rt.update(|s, _| s.apply_event(early_recheck));
+    assert!(!rt.state.hex_record_busy());
+    assert_eq!(rt.state.install_blocker(), None);
+    assert!(rt.state.hex_start_needs_recheck());
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+    let log = std::fs::read_to_string(sidenote::core::log_path()).unwrap();
+    let terminal = format!("seq={trace} stage=command_accepted ");
+    assert_eq!(
+        log.lines().filter(|line| line.contains(&terminal)).count(),
+        1
+    );
+
+    api.data.lock().unwrap().status_timeout = true;
+    click_new(&mut rt);
+    finish_busy(&mut rt);
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+    assert!(rt.state.live.is_none() && rt.state.hex_start_needs_recheck());
+
+    api.data.lock().unwrap().status_timeout = false;
+    for meeting in [json!({}), json!({"state": "unexpected"})] {
+        api.data.lock().unwrap().status_reply = Some(json!({
+            "version": 6, "status": "status", "app_version": "test", "model": {},
+            "features": {"meetings": true}, "meeting": meeting
+        }));
+        click_new(&mut rt);
+        finish_busy(&mut rt);
+        assert!(rt.state.hex.status.as_ref().is_some_and(Result::is_ok));
+        assert_eq!(api.data.lock().unwrap().starts, 1);
+        assert!(rt.state.live.is_none() && rt.state.hex_start_needs_recheck());
+    }
+    api.data.lock().unwrap().status_reply = None;
+    let release_new = hold_start(&api, false, false, "idle");
+    click_new(&mut rt);
+    let recheck = take_hex_event(&mut rt, |event| {
+        matches!(event, Event::Hex(Msg::RecheckStart(_)))
+    });
+    rt.update(|s, _| s.apply_event(recheck));
+    let new = rt.state.hex.start_command.as_ref().unwrap().sequence;
+    let meeting = session(&rt).id;
+    assert_ne!(new, old);
+    rt.update(|s, _| s.hex_apply(Msg::StartDone(old, StartOutcome::Unchanged)));
+    assert!(rt.state.hex_record_busy());
+    assert_eq!(rt.state.hex.start_command.as_ref().unwrap().sequence, new);
+    assert_eq!(session(&rt).id, meeting);
+    assert!(session(&rt).pending_start_ms.is_some());
+    release_new.send(()).unwrap();
+    finish_busy(&mut rt);
+    assert_eq!(api.data.lock().unwrap().starts, 2);
+}
+
+#[test]
+fn retired_resume_blocks_then_rechecks_its_meeting() {
+    if isolated_api_test("start::retired_resume_blocks_then_rechecks_its_meeting") {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    let id = restore_paused(&mut rt);
+    let release = hold_start(&api, true, false, "idle");
+    tap(&mut rt, "meeting-resume");
+    wait_starts(&api, 1);
+    let sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
+    expire_pending(&mut rt);
+    deliver_status(&mut rt);
+    let saved = session(&rt);
+    assert_eq!(saved.id, id);
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.parts.len(), 1);
+    assert_eq!(rt.state.live_notes.text, "matrix old notes");
+    let root = sidenote::core::state_dir();
+    let meeting =
+        sidenote::core::Meeting::load_pending(&meeting_parts::inputs(&root).join(&id)).unwrap();
+    let mut other = meeting_parts::Meeting::begin(&root, "200-2", 200).unwrap();
+    other.pause(&root).unwrap();
+    let other_view =
+        sidenote::core::Meeting::load_pending(&meeting_parts::inputs(&root).join(&other.id))
+            .unwrap();
+    let recording = sidenote::core::meeting_delete::Eligibility::Recording;
+    assert_eq!(rt.state.live_delete_refusal(&meeting), Some(recording));
+    assert_eq!(rt.state.live_delete_refusal(&other_view), None);
+    assert_eq!(rt.state.install_blocker(), INSTALL_WAIT);
+    assert!(rt.state.hex.start_command.as_ref().unwrap().retired);
+    release.send(()).unwrap();
+    apply_result_for_start(&mut rt, sequence);
+    assert_eq!(session(&rt).pending_start_ms, None);
+    assert!(rt.state.hex_start_needs_recheck());
+    assert_eq!(rt.state.live_delete_refusal(&meeting), None);
+    assert_eq!(rt.state.install_blocker(), None);
+
+    api.data.lock().unwrap().status_timeout = true;
+    tap(&mut rt, "meeting-resume");
+    finish_busy(&mut rt);
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+    assert!(rt.state.hex_start_needs_recheck());
+    api.data.lock().unwrap().status_timeout = false;
+
+    tap(&mut rt, "meeting-resume");
+    let recheck = take_hex_event(&mut rt, |event| {
+        matches!(event, Event::Hex(Msg::RecheckResume(..)))
+    });
+    rt.update(|s, tx| s.select(&other.id, tx));
+    rt.update(|s, _| s.apply_event(recheck));
+    assert!(!rt.state.hex_record_busy());
+    let saved_other = meeting_parts::read(&root, &other.id).unwrap().unwrap();
+    assert!(saved_other.pending_start_ms.is_none());
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+    assert!(rt.state.hex_start_needs_recheck());
+
+    let release = hold_start(&api, false, false, "idle");
+    rt.update(|s, tx| {
+        s.select(&id, tx);
+        s.meeting_resume();
+    });
+    let recheck = take_hex_event(&mut rt, |event| {
+        matches!(event, Event::Hex(Msg::RecheckResume(..)))
+    });
+    rt.update(|s, _| s.apply_event(recheck));
+    wait_starts(&api, 2);
+    assert_eq!(session(&rt).id, id);
+    assert!(session(&rt).pending_start_ms.is_some());
+    release.send(()).unwrap();
+    finish_busy(&mut rt);
+    assert_eq!(api.data.lock().unwrap().starts, 2);
+}
+
 macro_rules! matrix_case {
     ($module:ident, $name:ident, $size:expr, $dark:expr, $body:ident $(, $arg:expr)*) => {
         #[test]

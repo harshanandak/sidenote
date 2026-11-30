@@ -443,7 +443,7 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "e4626828f6417cfe6bf5d40c4d4b4ce8d4ae04b9a8691f4651883326efba7339",
+  "src/ui/hex.rs": "f921fd41eddb877beb81c13f853f51311687d578635e782bf72554485fa5d5fe",
 
   "src/ui/hex/connection/stop.rs": "6aba89881a60c1e16036b9da0d14af1cfd2a7046b48c8719149bf80d784f41c8",
 
@@ -453,9 +453,9 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "9044319a519a5787e397a1a36db4ac7f2e4fc5471aa35143f1a7756fc6ed539a",
+  "src/ui/hex/connection/stop_tests/start.rs": "a2465c86e69083e5c6e52bad9f3d1c98bc5b479cbeb1a47fe689d770dd36c7fa",
 
-  "src/ui/hex/connection/stop_tests/start_outcome.rs": "e552b448cf7e7b732e011d83e8d55e8ecfd0502d106860e8d67a7204a1dfbe1e",
+  "src/ui/hex/connection/stop_tests/start_outcome.rs": "d7e79c299529076b7b4b3a13d6595e559cb6dd8f1a49c0a2b3094f069196bb97",
 
   "src/ui/hex/connection/stop_tests/summary_admission.rs": "419425770c1608667a28d2e101b7dea4cae412b239aaa6ee068bcde3e8c76afb",
 
@@ -469,9 +469,9 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "72d2c99b1f8afe12ae5866ea49590d0a7162370979ebdb5986f99f53f1c3f484",
+  "src/ui/live.rs": "e474a6e2842e415ff7e7fae746e0091997957864bf08a413b38cff8a4fa29d2b",
 
-  "src/ui/live/parts.rs": "93284d7a938159a0c1a576e2ba4430ef8a248f19445ca4a5813da27681ae1ae7",
+  "src/ui/live/parts.rs": "2f464d2e648c916dd50f8c38e6a90be07ddd0b1fc8acebe1218c9269aa889dcf",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
@@ -503,7 +503,7 @@
 
   "src/ui/theme.rs": "b1a5907573d892e311d82d609839bcf298e9f7e5b107daf571118ffffcd1f6b4",
 
-  "src/ui/updates.rs": "94fecfb7d25ffe85d9dc4e53055c2f5be0f4d0bfe18e2f3504ac6315992c2645",
+  "src/ui/updates.rs": "095dd877d5bccf5e6b958fd2c523a0c49ca8d8422841a76e5f79ba1c6f533ada",
 
   "src/ui/window.rs": "ea841d8f57ccb0978c74f2424c0db5cf6429b5504972b79f547d245c539c5026",
 

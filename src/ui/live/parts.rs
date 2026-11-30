@@ -372,6 +372,7 @@ impl State {
     }
 
     pub(in crate::ui) fn parts_start_failed(&mut self) {
+        self.hex_detach_start_command();
         let Some(live) = &mut self.live else {
             return;
         };
@@ -555,7 +556,7 @@ impl State {
         if self.updates.applying || self.hex_stop_pending() {
             return;
         }
-        if self.hex_status_unknown() {
+        if self.hex_status_unknown() || self.hex_start_needs_recheck() {
             self.hex_recheck_resume();
             return;
         }

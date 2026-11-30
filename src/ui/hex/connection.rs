@@ -34,7 +34,7 @@ impl Connection {
         self.action = Some(sequence);
         true
     }
-    fn log_action(sequence: u64, stage: &'static str) {
+    pub(super) fn log_action(sequence: u64, stage: &'static str) {
         sidenote::listener::log_process(&format!(
             "hex new_meeting action seq={sequence} stage={stage}"
         ));
@@ -49,8 +49,16 @@ impl Connection {
         self.action = None;
     }
 
-    pub(super) fn finish_start(&mut self, outcome: &StartOutcome, status: Option<&EngineState>) {
-        let Some(sequence) = self.action.take() else {
+    pub(super) fn take_action(&mut self) -> Option<u64> {
+        self.action.take()
+    }
+
+    pub(super) fn finish_start(
+        sequence: Option<u64>,
+        outcome: &StartOutcome,
+        status: Option<&EngineState>,
+    ) {
+        let Some(sequence) = sequence else {
             return;
         };
         let protocol = outcome
