@@ -88,7 +88,7 @@ fn idle_cpu_notes_catch_up_skips_acknowledged_final_outputs_but_sees_new_meeting
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let _source = fixture("7200000000000");
     let before = reads();
-    queue::catch_up().unwrap();
+    queue::catch_up(None).unwrap();
     let bytes = reads() - before;
     println!("acknowledged notes idle read bytes={bytes}");
     assert!(
@@ -96,7 +96,7 @@ fn idle_cpu_notes_catch_up_skips_acknowledged_final_outputs_but_sees_new_meeting
         "idle notes catch-up reread historical transcript payloads: {bytes}"
     );
     meeting("7200000000000-3", true);
-    queue::catch_up().unwrap();
+    queue::catch_up(None).unwrap();
     assert_eq!(
         core::recording_guard::receipt(&core::state_dir(), "7200000000000-3"),
         core::recording_guard::Eligibility::Short
@@ -104,7 +104,7 @@ fn idle_cpu_notes_catch_up_skips_acknowledged_final_outputs_but_sees_new_meeting
     // Missing outputs must re-enter the original validation path even after acknowledgement.
     fs::remove_file(core::meetings_dir().join("7200000000000-1/english-summary.json")).unwrap();
     meeting("7200000000000-1", true);
-    queue::catch_up().unwrap();
+    queue::catch_up(None).unwrap();
     assert_eq!(
         core::recording_guard::receipt(&core::state_dir(), "7200000000000-1"),
         core::recording_guard::Eligibility::Short
@@ -113,7 +113,7 @@ fn idle_cpu_notes_catch_up_skips_acknowledged_final_outputs_but_sees_new_meeting
     let previous = fs::read(&cursor).unwrap();
     fs::write(&cursor, b"invalid synthetic cursor").unwrap();
     meeting("7200000000000-4", true);
-    queue::catch_up().unwrap();
+    queue::catch_up(None).unwrap();
     fs::write(cursor, previous).unwrap();
     assert_eq!(
         core::recording_guard::receipt(&core::state_dir(), "7200000000000-4"),

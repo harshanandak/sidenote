@@ -3,6 +3,9 @@ use ApplyIntent::{Automatic, Manual};
 use ApplyOutcome::{HandedOff, Skipped};
 use Channel::{Latest, Stable};
 
+#[path = "paused_lifecycle_tests.rs"]
+mod paused_lifecycle_tests;
+
 const PACKAGE: &str = "sidenote";
 const TARGET: &str = "2.0.0";
 const JOURNAL: &str = "auto-apply-attempts.json";

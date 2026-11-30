@@ -61,7 +61,7 @@ impl State {
         }
         true
     }
-    pub(super) fn open_notebook(&mut self, id: &str) {
+    pub(in crate::ui) fn open_notebook(&mut self, id: &str) {
         if !self.config.features.annotations {
             return;
         }

@@ -2,6 +2,8 @@ use super::{
     helper::{Failure, Run},
     *,
 };
+mod admission;
+mod attempt;
 #[cfg(windows)]
 mod corruption;
 mod english_first;
@@ -523,7 +525,7 @@ fn unoffered_saved_helpers_never_run_and_have_a_fixed_reason() {
         assert_eq!(state(&root.0), JobState::NoHelper);
         assert!(fake.calls.is_empty());
         assert_eq!(
-            helper::Cli { root: None }.run(helper, "", String::new(), Duration::ZERO),
+            helper::Cli::new(None).run(helper, "", String::new(), Duration::ZERO),
             Err(Failure::Consent)
         );
     }

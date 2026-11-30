@@ -114,7 +114,7 @@ fn native_service_tick() -> io::Result<()> {
     // A routing error must not starve notes for other meetings.
     match crate::core::notes::settings()?.engine() {
         crate::core::notes::Engine::App => {
-            if let Err(error) = crate::core::notes::queue::catch_up() {
+            if let Err(error) = crate::core::notes::queue::catch_up(None) {
                 failure.get_or_insert(error);
             }
         }
@@ -177,7 +177,8 @@ fn pipeline_with(
     meeting_id: Option<&str>,
     automatic: bool,
 ) -> io::Result<()> {
-    let activity = crate::updates::activity().at(Stage::CatchUpActivity)?;
+    let mut activity = crate::updates::activity(crate::updates::ActivityKind::ListenerPipeline)
+        .at(Stage::CatchUpActivity)?;
     if let Some(id) = meeting_id
         && !crate::core::meeting_parts::held_in(state, meetings, id)?
         && crate::core::meeting_router::jobs::configured()
@@ -204,7 +205,7 @@ fn pipeline_with(
                 crate::core::notes::queue::enqueue(id).at(Stage::CatchUpEnqueue)?;
                 crate::core::notes::queue::start_worker()?;
             } else {
-                crate::core::notes::queue::catch_up()?;
+                crate::core::notes::queue::catch_up(activity.as_mut())?;
             }
             return Ok(());
         }
@@ -407,7 +408,8 @@ fn script_command_with_environment(
     Ok((command, filtered))
 }
 fn catch_up() -> io::Result<()> {
-    let _activity = crate::updates::activity().at(Stage::CatchUpActivity)?;
+    let _activity = crate::updates::activity(crate::updates::ActivityKind::ListenerCatchUp)
+        .at(Stage::CatchUpActivity)?;
     if crate::core::meeting_router::jobs::configured() {
         catch_up_routing_automatic(&crate::core::meetings_dir()).at(Stage::CatchUpRouting)?;
         crate::core::meeting_router::jobs::start_worker().at(Stage::CatchUpRouting)?;

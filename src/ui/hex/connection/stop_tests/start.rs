@@ -2,6 +2,9 @@ use super::*;
 use crate::ui::{live::Phase, theme, view};
 use rune::{Env, Key, KeyEvent, Runtime, text::TextSystem};
 use sidenote::{core::meeting_parts, updates::ListenerStatus};
+#[path = "paused_lifecycle.rs"]
+mod paused_lifecycle;
+
 const WIDE: (f32, f32) = (1334.0, 900.0);
 const PHONE: (f32, f32) = (390.0, 844.0);
 fn runtime(state: State, size: (f32, f32), dark: bool) -> Runtime<State> {
@@ -38,25 +41,40 @@ fn type_text(rt: &mut Runtime<State>, text: &str) {
     rt.frame(0.2);
 }
 fn click_new(rt: &mut Runtime<State>) {
-    if rt.find("nav-new-menu").is_none() {
-        tap(rt, "sidebar-toggle");
-    }
-    if rt.find("new-meeting").is_none() {
-        tap(rt, "nav-new-menu");
-    }
-    tap(rt, "new-meeting");
+    tap(rt, crate::ui::nav::TITLEBAR_NEW_MEETING);
 }
-fn dismiss_new_menu(rt: &mut Runtime<State>) {
+fn dismiss_new_notice(rt: &mut Runtime<State>) {
+    assert!(rt.find("titlebar-listener-error-popover-content").is_some());
+    rt.on_key = crate::ui::spec().on_key;
     rt.key(Key::Escape.into());
     rt.frame(0.2);
-    assert!(rt.find("new-meeting").is_none());
-    if rt.state.drawer_open.get() {
-        tap(rt, "sidebar-toggle");
-    }
+    assert!(rt.find("titlebar-listener-error-popover-content").is_none());
     assert!(!rt.state.drawer_open.get());
+    tap(rt, "recording-open");
 }
 fn fixture_runtime() -> (Fixture, Runtime<State>) {
     fixture_runtime_at(WIDE, false)
+}
+
+#[test]
+fn titlebar_new_meeting_and_annotation_are_reachable_at_390() {
+    if isolated_api_test("start::titlebar_new_meeting_and_annotation_are_reachable_at_390") {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime_at(PHONE, false);
+    rt.update(|s, _| {
+        s.config.features.annotations = true;
+        crate::ui::annotations::scene(s, "annotations-empty");
+    });
+    rt.frame(0.2);
+    let (x, y) = rt.find("new-annotation").unwrap();
+    rt.pointer_move(x, y);
+    assert_eq!(rt.cursor(), rune::Cursor::Pointer);
+    assert!(element(&rt, "new-annotation").focusable);
+    assert!(element(&rt, crate::ui::nav::TITLEBAR_NEW_MEETING).focusable);
+    click_new(&mut rt);
+    wait_starts(&api, 1);
+    finish_busy(&mut rt);
 }
 fn fixture_runtime_at(size: (f32, f32), dark: bool) -> (Fixture, Runtime<State>) {
     let (api, mut state, _) = Fixture::start_idle();
@@ -72,6 +90,65 @@ fn fixture_runtime_at(size: (f32, f32), dark: bool) -> (Fixture, Runtime<State>)
     state.hex_apply(Msg::ObservedStatus(idle));
     (api, runtime(state, size, dark))
 }
+
+#[test]
+fn held_blocked_home_new_does_not_start_on_release() {
+    if isolated_api_test("start::held_blocked_home_new_does_not_start_on_release") {
+        return;
+    }
+    check_held_blocked_new(State::go_home, PHONE);
+}
+
+#[test]
+fn held_blocked_meetings_list_new_does_not_start_on_release() {
+    if isolated_api_test("start::held_blocked_meetings_list_new_does_not_start_on_release") {
+        return;
+    }
+    check_held_blocked_new(State::go_meetings, WIDE);
+}
+
+fn check_held_blocked_new(go_to_page: fn(&mut State), size: (f32, f32)) {
+    let (api, mut rt) = fixture_runtime_at(size, false);
+    api.data.lock().unwrap().start_records = false;
+    let key = crate::ui::nav::TITLEBAR_NEW_MEETING;
+    rt.update(|s, _| {
+        go_to_page(s);
+        s.listener_probed(
+            Some(ListenerStatus {
+                preparing: true,
+                ..Default::default()
+            }),
+            None,
+        );
+    });
+    rt.frame(0.0);
+    assert_eq!(
+        element(&rt, key).help.as_deref(),
+        Some("Checking the meeting listener")
+    );
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    assert_eq!(rt.take_titlebar_action(), None);
+
+    rt.update(|s, _| s.listener_finished(Ok(())));
+    rt.frame(0.0);
+    assert_eq!(element(&rt, key).label.as_deref(), Some("New meeting"));
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_up(x, y);
+    rt.frame(0.2);
+    assert!(
+        !rt.state.hex_record_busy(),
+        "releasing a press begun on blocked New queued a recording command"
+    );
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+
+    click_new(&mut rt);
+    assert_eq!(rt.take_titlebar_action(), None);
+    wait_starts(&api, 1);
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+}
+
 fn finish_busy(rt: &mut Runtime<State>) {
     let until = Instant::now() + Duration::from_secs(15);
     while rt.state.hex_record_busy() {
@@ -358,9 +435,10 @@ fn pending_idle_navigation(api: &Fixture, rt: &mut Runtime<State>) {
     assert_ask_usable(rt);
     assert_editor_notes(rt, NOTES);
 
+    meetings_pointer(rt);
     click_new(rt);
     finish_busy(rt);
-    dismiss_new_menu(rt);
+    dismiss_new_notice(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
     assert_eq!(session(rt).id, meeting_id);
 }
@@ -383,11 +461,12 @@ fn no_id_variant(api: &Fixture, rt: &mut Runtime<State>, id: Option<&'static str
     let first = session(rt).id;
     tap(rt, "nav-search");
     tap(rt, "finder-row-0");
+    meetings_pointer(rt);
     click_new(rt);
     finish_busy(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
     assert_eq!(session(rt).id, first);
-    dismiss_new_menu(rt);
+    dismiss_new_notice(rt);
     write_notes(rt, "matrix no-id notes");
     start_fixture(api, "starting", None);
     deliver_status(rt);
@@ -907,10 +986,11 @@ fn record_new_meeting_waits_for_running_status(api: &Fixture, rt: &mut Runtime<S
     finish_busy(rt);
     observed(rt);
     assert_starting(rt);
+    meetings_pointer(rt);
     click_new(rt);
     finish_busy(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
-    dismiss_new_menu(rt);
+    dismiss_new_notice(rt);
     api.data.lock().unwrap().meeting_state = Some("recording");
     deliver_status(rt);
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);

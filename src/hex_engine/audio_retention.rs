@@ -64,7 +64,9 @@ impl AudioRetention {
 
     pub fn set(&self, engine: &HexEngine, value: &str) -> Result<()> {
         if !self.editable {
-            return Err(HexError::Unsupported);
+            return Err(HexError::unsupported(
+                super::CompatibilityReason::AudioRetentionUnavailable,
+            ));
         }
         engine.settings_set("meetings.audio_retention", value)?;
         if self.legacy {

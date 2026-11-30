@@ -7,7 +7,7 @@ use super::{
     edit_worker::CompletionGuard,
     hex, nav, roles,
     theme::{self, Palette},
-    widgets::{link, pressable, scroll},
+    widgets::{link, pressable},
 };
 use rune::{Color, El, Image, ImageCache, Key, Span, TextEdit, col, el, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea};
@@ -309,7 +309,7 @@ impl State {
             }
         });
     }
-    fn select_annotation(&mut self, index: usize) {
+    pub(super) fn select_annotation(&mut self, index: usize) {
         let Some(capture) = self.annotations.captures.get(index).cloned() else {
             return;
         };
@@ -1001,6 +1001,18 @@ fn step_details(c: &Capture, index: usize, frame: &Keyframe, p: Palette, filmstr
     details
 }
 
+impl Annotations {
+    pub(super) fn on_list(&self) -> bool {
+        self.notebooks.shared.is_none()
+            && self.notebooks.picker.is_none()
+            && self.notebooks.selected.is_none()
+            && !self
+                .selected
+                .as_ref()
+                .is_some_and(|folder| self.captures.iter().any(|c| &c.folder == folder))
+    }
+}
+
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let width = (s.app_w.get() - nav::width(s) - 1.0 - if narrow { 32.0 } else { 64.0 })
         .clamp(240.0, 1040.0);
@@ -1121,22 +1133,22 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .role("status"),
         );
     }
-    let viewport = scroll(
+    let viewport = super::ask::page_scroll(
+        s,
         col()
             .w_full()
             .items_center()
             .py(20.0)
             .child(content.w(width).pb(super::ask::FADE_CLEAR)),
-        "annotations-scroll",
-    )
-    .key("annotations-pane");
+        "annotations-pane",
+    );
     let page = col()
         .grow(1.0)
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
         .child(viewport)
-        .child(super::ask::overlay(s, k, p, narrow, layer));
+        .child(super::ask::overlay(s, k, p, "annotations-pane", layer));
     rune_kit::root(page, menus)
         .key("annotation-menu-root")
         .grow(1.0)

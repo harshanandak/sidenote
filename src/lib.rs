@@ -1,6 +1,8 @@
 pub mod core;
 #[cfg(feature = "desktop")]
 pub mod desktop;
+#[cfg(any(windows, test))]
+mod hex_dependency;
 pub mod hex_engine;
 #[cfg(windows)]
 pub mod hex_install;
@@ -9,6 +11,10 @@ pub mod hex_install;
 pub mod hex_install;
 mod hex_install_state;
 pub mod hex_labs;
+#[cfg(any(windows, test))]
+pub mod hex_policy;
+#[cfg(windows)]
+pub mod hex_reconcile;
 pub mod listener;
 pub mod mcp;
 #[cfg(all(windows, feature = "desktop"))]

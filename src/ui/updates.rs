@@ -37,7 +37,11 @@ impl Default for Updates {
     fn default() -> Self {
         Self {
             status: updates::load(),
-            channel: updates::channel(),
+            channel: if cfg!(test) && super::isolated() {
+                Channel::DEFAULT_UPDATE
+            } else {
+                updates::channel()
+            },
             listener: updates::listener_status(),
             listener_busy: false,
             listener_open: Cell::new(None),
@@ -59,20 +63,12 @@ impl Updates {
     fn feed_status(&mut self, status: Status) {
         self.status = status;
     }
-    fn dismiss_sidebar_listener_notice(&self) {
-        if self.listener_open.get() == Some("listener-error-popover") {
-            self.listener_open.set(None);
-        }
-    }
     fn listener_probed(&mut self, status: Option<updates::ListenerStatus>) {
         self.listener_probe_busy = false;
         if !self.listener_busy
             && !self.applying
             && let Some(status) = status
         {
-            if status.error.is_none() {
-                self.dismiss_sidebar_listener_notice();
-            }
             self.listener = status;
         }
     }
@@ -249,9 +245,6 @@ impl State {
     }
     pub fn listener_finished(&mut self, result: Result<(), String>) {
         self.updates.listener_busy = false;
-        if result.is_ok() {
-            self.updates.dismiss_sidebar_listener_notice();
-        }
         self.updates.listener = updates::ListenerStatus {
             ready: result.is_ok(),
             preparing: false,
@@ -336,7 +329,7 @@ impl State {
     fn install_update(&mut self) {
         let _ = self.install_update_with(|publish| updates::apply(true, Vec::new(), publish));
     }
-    fn install_update_with(
+    pub(super) fn install_update_with(
         &mut self,
         run: impl FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send + 'static,
     ) -> Option<std::thread::JoinHandle<()>> {
@@ -861,8 +854,10 @@ pub fn listener_popover(
         if open {
             s.updates.listener_open.set(None);
         }
-        // Keep the button mounted at the same path as the recovery trigger.
-        return popover.build(&super::theme::kit(&p), layer).child(trigger);
+        // Keep the anchor and give the ready button a different pointer path.
+        return popover
+            .build(&super::theme::kit(&p), layer)
+            .child(row().key("ready").child(trigger));
     };
     let trigger = super::widgets::menu_trigger(trigger, open, p, move |s| {
         s.updates
@@ -888,9 +883,9 @@ pub fn listener_popover(
             },
         )
     });
-    popover
+    let trigger = popover
         .trigger(trigger)
-        .label("Recording is unavailable")
+        .label("Cannot start recording")
         .open(open)
         .placement(rune_kit::Placement::BottomEnd)
         .on_close(|s: &mut State| s.updates.listener_open.set(None))
@@ -898,11 +893,24 @@ pub fn listener_popover(
             col()
                 .w(270.0)
                 .gap(8.0)
-                .child(roles::NAME.wrap("Recording is unavailable", p.ink))
+                .child(roles::NAME.wrap("Cannot start recording", p.ink))
                 .child(roles::SMALL.wrap(reason, p.soft))
                 .children(retry),
         )
-        .build(&super::theme::kit(&p), layer)
+        .build(&super::theme::kit(&p), layer);
+    if open && can_retry {
+        // Rune tries the inner popover's anchor first. Search remains when New unmounts.
+        let surface = layer.pop().expect("open listener popover surface");
+        layer.push(
+            el().key("listener-focus-return")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .focus_return("nav-search")
+                .child(surface),
+        );
+    }
+    trigger
 }
 pub fn listener_error_scene(s: &mut State) {
     hex::scene(s, false);
@@ -1318,7 +1326,9 @@ pub(super) mod install_tests {
         rt.state.hex_apply(hex::Msg::NotesRequested {
             id: id.into(),
             request,
-            result: Err(HexError::Unsupported),
+            result: Err(HexError::unsupported(
+                sidenote::hex_engine::CompatibilityReason::NotesRequestUnavailable,
+            )),
         });
         assert_eq!(rt.state.live.as_ref().unwrap().phase, LivePhase::Paused);
         assert_install(&mut rt, READY);

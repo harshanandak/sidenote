@@ -1,5 +1,8 @@
 use super::super::*;
+use serde_json::json;
+use sidenote::hex_engine::CompatibilityReason;
 mod api;
+mod finishing;
 #[cfg(windows)]
 mod recovery;
 #[cfg(windows)]
@@ -66,6 +69,65 @@ fn isolated_api_test(name: &str) -> bool {
         "isolated Hex API test failed"
     );
     true
+}
+
+#[test]
+fn malformed_hex_status_preserves_stop_and_in_flight_recording() {
+    if isolated_api_test("malformed_hex_status_preserves_stop_and_in_flight_recording") {
+        return;
+    }
+    let (api, mut state, now) = Fixture::start();
+    state.hex_apply(Msg::ObservedStatus((now, state.hex.engine.status())));
+    let pending = command_status_sample(&state).1;
+    api.data.lock().unwrap().status_reply = Some(json!({"version":6,"status":"status","model":{}}));
+    state.hex_apply(Msg::ObservedStatus((
+        now + Duration::from_secs(11),
+        state.hex.engine.status(),
+    )));
+    assert_eq!(stop_blocked(&state), None, "malformed status lost Stop");
+    assert_eq!(state.hex.recording().unwrap().id.as_deref(), Some("100-1"));
+    assert!(matches!(
+        state.hex.status,
+        Some(Err(HexError::Failed { .. }))
+    ));
+    assert!(!state.hex.running());
+    state.hex_apply(Msg::ObservedStatus((now + Duration::from_secs(1), pending)));
+    assert!(state.hex.running(), "earlier good status was discarded");
+}
+
+#[test]
+fn long_hex_build_wraps_in_narrow_settings() {
+    if isolated_api_test("long_hex_build_wraps_in_narrow_settings") {
+        return;
+    }
+    let (api, mut state, now) = Fixture::start();
+    let build = format!("1.2.3-{}", "W".repeat(74));
+    api.data.lock().unwrap().status_reply =
+        Some(json!({"version":4,"status":"status","app_version":build}));
+    state.hex_apply(Msg::ObservedStatus((now, state.hex.engine.status())));
+    state.hex_open = true;
+    settings::navigate(&mut state, settings::Page::Hex, 0);
+    let rt = settings::tests::settings_runtime(state, (360.0, 900.0));
+    let reason = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("hex-unavailable-reason"))
+        .unwrap();
+    assert!(reason.text.as_deref().unwrap().contains(&build));
+    let [x, y, w, h] = reason.rect;
+    let mut count = 0;
+    for glyph in &rt.instances {
+        let [gx, gy, gw, _] = glyph.rect;
+        if glyph.params[1] == rune::render::KIND_GLYPH && gx >= x - 1.0 && (y..y + h).contains(&gy)
+        {
+            assert!(
+                gx + gw <= (x + w).min(344.0) + 1.0,
+                "build label crossed the Settings column"
+            );
+            count += 1;
+        }
+    }
+    assert!(count >= 80, "expected the long label to be rendered");
 }
 
 fn pending_notes(state: &mut State, api: &Fixture, text: &str) -> u64 {
@@ -1007,7 +1069,10 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
                 })
             }),
         ),
-        ("unsupported", sample_status(|| Err(HexError::Unsupported))),
+        (
+            "unsupported",
+            sample_status(|| Err(HexError::unsupported(CompatibilityReason::ResponseVersion))),
+        ),
     ] {
         state.apply_event(Event::Hex(Msg::ObservedStatus(sample)));
         assert!(state.hex_stop_unconfirmed(), "{case}");
@@ -1146,8 +1211,8 @@ fn receive_summary_failure(state: &State, expected: &str) -> Event {
         .expect("summary submission result");
     assert!(matches!(
         &event,
-        Event::Hex(Msg::NotesRequested { id, result: Err(HexError::Unsupported), .. })
-            if id == expected
+        Event::Hex(Msg::NotesRequested { id, result: Err(HexError::Unsupported(detail)), .. })
+            if id == expected && detail.reason == CompatibilityReason::NotesRequestUnavailable
     ));
     event
 }
@@ -1394,10 +1459,39 @@ fn refused_summary_preserves_another_meetings_error() {
     assert!(state.hex.summary_refusal.is_some());
     assert_eq!(state.hex.notes_error, expected);
     std::fs::write(core::state_dir().join("config.json"), SUMMARY_APP_CONFIG).unwrap();
+    // Put a refresh ahead of the reply regardless of when the startup worker finishes.
+    state
+        .events_tx
+        .send(Event::Area {
+            generation: 0,
+            refresh: true,
+            worker: std::thread::current().id(),
+            result: Err("synthetic startup refresh".into()),
+        })
+        .unwrap();
     submit_alpha();
-    let reply = state.events_rx.try_recv().expect("Alpha Generate reply");
+    let reply = state
+        .events_rx
+        .try_iter()
+        .find(|event| {
+            !matches!(
+                event,
+                Event::Area { refresh: true, .. } | Event::MemoryRefreshed { .. }
+            )
+        })
+        .expect("Alpha Generate reply");
     assert!(
-        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(()), .. }) if id == alpha)
+        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(()), .. }) if id == alpha),
+        "expected successful Alpha Generate reply, got {}",
+        match &reply {
+            Event::Hex(Msg::NotesRequested { id, result, .. }) => {
+                format!("NotesRequested for {id}: {result:?}")
+            }
+            Event::Hex(msg) => format!("Hex({:?})", std::mem::discriminant(msg)),
+            Event::Area { refresh, .. } => format!("Area {{ refresh: {refresh}, .. }}"),
+            Event::MemoryRefreshed { .. } => "MemoryRefreshed".into(),
+            _ => format!("{:?}", std::mem::discriminant(&reply)),
+        }
     );
     state.apply_event(reply);
     assert!(state.hex.summary_refusal.is_none());
@@ -1653,7 +1747,9 @@ fn late_status_replies_do_not_renew_recording_freshness() {
             "Stop preflight",
             Msg::Done(
                 Action::Stop(0, StopReply::boxed(started, Some(late))),
-                Err(HexError::Unsupported),
+                Err(HexError::unsupported(
+                    CompatibilityReason::RecordStopCapability,
+                )),
             ),
         ),
     ] {
@@ -2342,6 +2438,10 @@ fn recorder_ready_new_meeting_logs_one_correlated_action_through_recheck() {
             break;
         }
     }
+    assert!(runtime.state.on_live());
+    runtime.frame(0.0);
+    assert!(runtime.find(crate::ui::nav::TITLEBAR_NEW_MEETING).is_none());
+    runtime.update(|state, _| state.go_meetings());
     assert_blocked_record_row(&mut runtime, "Working");
     release.send(()).unwrap();
     Fixture::finish(&mut runtime.state);
@@ -2467,6 +2567,9 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
         assert!(!rt.state.hex_record_busy(), "{reason}");
     }
     rt.update(|s, _| crate::ui::hex::stop::scene(s, false));
+    rt.frame(0.0);
+    assert!(rt.state.on_live() && rt.find(TITLEBAR_NEW_MEETING).is_none());
+    rt.update(|s, _| s.go_meetings());
     assert_blocked_record_row(&mut rt, WAIT_FOR_STOP);
     assert!(rt.state.hex_stop_pending() && !rt.state.hex.record_busy);
     assert_eq!(api.data.lock().unwrap().starts, 0);
@@ -2610,8 +2713,9 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
             Some("Transcript")
         );
         assert!(keyed("live-panel-hide").focusable);
+        ui.update(|s, _| s.go_meetings());
         assert_blocked_record_row(&mut ui, "Finish the paused meeting first");
-        ui.update(|s, _| s.nav_done());
+        ui.update(|s, _| s.open_live());
     }
 }
 

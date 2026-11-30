@@ -10,7 +10,7 @@ use super::{
     theme::Palette,
     widgets::{
         ButtonDisabled, badge, dot, hairline, list_and_panel, notice_bar, panel_frame, panel_top,
-        pressable, scroll, spaced_caps, split_geometry,
+        pressable, spaced_caps, split_geometry,
     },
 };
 use chrono::{DateTime, Local, NaiveDate};
@@ -1572,10 +1572,9 @@ fn list_column(
             );
         }
     }
-    col().grow(1.0).min_w(0.0).min_h(0.0).child(scroll(
-        col().w_full().items_center().child(doc),
-        "memory-scroll",
-    ))
+    let viewport =
+        super::ask::page_scroll(s, col().w_full().items_center().child(doc), "memory-scroll");
+    col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
 fn legacy_text(s: &State, k: &Kit, p: Palette) -> El {
@@ -1946,7 +1945,7 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
     panel_frame(
         "memory-panel",
         panel_top("Claim", "Memory", overlay, |s| s.close_record(), p),
-        body,
+        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
         foot,
         p,
     )
@@ -2179,7 +2178,7 @@ fn proposal_panel(s: &State, pp: &PendingProposal, overlay: bool, p: Palette) ->
     panel_frame(
         "memory-panel",
         panel_top("Proposal", "Memory", overlay, |s| s.close_record(), p),
-        body,
+        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
         foot,
         p,
     )
@@ -2256,7 +2255,7 @@ fn candidate_panel(
     panel_frame(
         "memory-panel",
         panel_top("Candidate", "Memory", overlay, |s| s.close_record(), p),
-        body,
+        super::ask::detail_scroll(s, body, "memory-panel-scroll", overlay),
         foot,
         p,
     )
@@ -2300,6 +2299,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let probe = split_geometry(s, narrow, true);
     let shown = panel(s, k, probe.2, p);
     let (list_w, panel_w, overlay) = split_geometry(s, narrow, shown.is_some());
+    let ask_scroll = if overlay && shown.is_some() {
+        "memory-panel-scroll"
+    } else if m.settle_all {
+        "settle-all-scroll"
+    } else {
+        "memory-scroll"
+    };
     let mut pane = col()
         .key("memory-pane")
         .grow(1.0)
@@ -2337,7 +2343,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         overlay,
         p,
     ))
-    .child(super::ask::overlay(s, k, p, narrow, layer))
+    .child(super::ask::overlay(s, k, p, ask_scroll, layer))
 }
 
 // ---- the keyboard --------------------------------------------------------------------------

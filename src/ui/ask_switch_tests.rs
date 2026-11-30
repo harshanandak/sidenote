@@ -2069,7 +2069,7 @@ fn reduced_motion_opens_the_ask_panel_without_moving_the_bottom_edge() {
     rt.frame(0.016);
     let opened = rt.presented("ask-pill").unwrap().0;
     assert_eq!(bottom(opened), bottom(pill));
-    assert_eq!(opened[3], 100.0);
+    assert_eq!(opened[3], focused_card_geometry(&rt).0);
 }
 
 #[cfg(debug_assertions)]
@@ -2464,7 +2464,7 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
         (card[0], card[2], bottom(card)),
         (pill[0], pill[2], bottom(pill))
     );
-    assert_eq!(card[3], 100.0);
+    assert_eq!(card[3], focused_card_geometry(&rt).0);
     assert_eq!(rect_of(&rt, "ask-options")[3], 24.0);
     assert_eq!(input[1] + input[3] / 2.0, field[1] + field[3] / 2.0);
 
@@ -2583,7 +2583,7 @@ fn assert_ask_bar_edge(
         panic!("missing pill shadow");
     };
     if shadow == (12.0, 32.0) {
-        assert_eq!(paint.radii[0], 18.0);
+        assert_eq!(paint.radii[0], focused_card_geometry(rt).1);
         let [halo] = extra else {
             panic!("missing card halo")
         };
@@ -2965,8 +2965,14 @@ fn last_scroll_text_bottom(rt: &Runtime<State>, scroll_key: &str) -> f32 {
 }
 
 const MOTION_PILL_H: f32 = 48.0;
-const MOTION_CARD_H: f32 = 100.0;
-const MOTION_CARD_RADIUS: f32 = 18.0;
+
+fn focused_card_geometry(rt: &Runtime<State>) -> (f32, f32, f32) {
+    if rt.state.app_w.get() - super::nav::width(&rt.state) < 600.0 {
+        (98.0, 22.0, 10.0)
+    } else {
+        (115.0, 34.0, 3.0)
+    }
+}
 
 fn press_ask_input_for_motion(rt: &mut Runtime<State>) {
     let (x, y) = rt.find("ask-input").expect("ask input");
@@ -3027,7 +3033,7 @@ fn ask_card_focus_opens_one_surface_with_a_model_chip() {
         let card = rt.presented("ask-pill").unwrap().0;
         assert_eq!(
             (card[2], bottom(card), card[3]),
-            (rest[2], bottom(rest), 100.0)
+            (rest[2], bottom(rest), focused_card_geometry(&rt).0)
         );
         assert_ask_bar_edge(&rt, p.line, (12.0, 32.0), p);
         for key in ["ask-input", "ask-model", "ask-send"] {
@@ -3060,7 +3066,7 @@ fn ask_card_has_no_element_below_the_input_row() {
             let card = element(&rt, "ask-pill");
             let end = bottom(rect_of(&rt, "ask-field"));
             let elements = rt.elements();
-            assert_eq!(bottom(card.rect) - end, 8.0);
+            assert_eq!(bottom(card.rect) - end, focused_card_geometry(&rt).2);
             for e in &elements {
                 if e.path.starts_with(&card.path)
                     && e.key.as_deref().is_some_and(|k| k.starts_with("ask-"))
@@ -3230,6 +3236,42 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
 }
 
 #[test]
+fn ask_card_fits_at_the_minimum_window_width_while_recording() {
+    if in_parent("ask_card_fits_at_the_minimum_window_width_while_recording") {
+        return;
+    }
+    let mut rt = ask_page_fixture((360.0, 480.0));
+    rt.update(|s, _| {
+        s.go_home();
+        scene_live_dock(s, "recording", false, false);
+        s.hex.status = Some(Ok(hex_engine_recording()));
+    });
+    settle_ask_bar(&mut rt);
+    focus_ask_card(&mut rt);
+
+    let field = rect_of(&rt, "ask-field");
+    let card = rect_of(&rt, "ask-pill");
+    for key in [
+        "meeting-pause",
+        "meeting-transcript",
+        "ask-input",
+        "ask-model",
+        "ask-send",
+    ] {
+        let control = rect_of(&rt, key);
+        assert!(control[2] > 0.0 && control[3] > 0.0, "{key} is empty");
+        assert!(
+            inside(control, field),
+            "{key} extends outside the field: {control:?} vs {field:?}"
+        );
+        assert!(
+            inside(control, card),
+            "{key} extends outside the card: {control:?} vs {card:?}"
+        );
+    }
+}
+
+#[test]
 fn ask_card_hover_does_not_take_keyboard_focus() {
     if in_parent("ask_card_hover_does_not_take_keyboard_focus") {
         return;
@@ -3305,8 +3347,8 @@ fn ask_card_typing_keeps_the_scope_label_on_top_with_no_hint() {
         settle_ask_bar(&mut rt);
         let card = element(&rt, "ask-pill");
         if wide {
-            assert_eq!(card.rect[3], 88.0);
-            assert_eq!(rect_of(&rt, "ask-top-slot")[3], 22.0);
+            assert_eq!(card.rect[3], 115.0);
+            assert_eq!(rect_of(&rt, "ask-top-slot")[3], 48.0);
             let scope = element(&rt, "ask-scope");
             let field = rect_of(&rt, "ask-field");
             assert_eq!(rt.state.question.text, "A draft");
@@ -3324,7 +3366,7 @@ fn ask_card_typing_keeps_the_scope_label_on_top_with_no_hint() {
             );
             assert!(!scope.focusable && !scope.focused);
         } else {
-            assert_eq!(card.rect[3], 66.0);
+            assert_eq!(card.rect[3], 64.0);
             assert!(rt.find("ask-scope").is_none());
         }
         assert!(!element(&rt, "ask-send").inert);
@@ -3338,7 +3380,7 @@ fn check_ask_scope_label(rt: &mut Runtime<State>, wide: bool, want: &str) {
     let card = element(rt, "ask-pill");
     let field = rect_of(rt, "ask-field");
     if wide {
-        assert_eq!(card.rect[3], 100.0, "{want}");
+        assert_eq!(card.rect[3], 115.0, "{want}");
         let scope = element(rt, "ask-scope");
         assert_eq!(scope.text.as_deref(), Some(want), "scope text");
         assert!(inside(scope.rect, card.rect), "scope inside card");
@@ -3353,7 +3395,7 @@ fn check_ask_scope_label(rt: &mut Runtime<State>, wide: bool, want: &str) {
         );
         assert!(!scope.focusable && !scope.focused);
     } else {
-        assert_eq!(card.rect[3], 100.0, "{want}");
+        assert_eq!(card.rect[3], 98.0, "{want}");
         assert!(rt.find("ask-scope").is_none(), "{want}");
     }
     assert_no_ask_hint(&rt.elements());
@@ -3421,7 +3463,8 @@ fn ask_card_focus_shows_quick_asks_and_more_on_every_page() {
         let card = rect_of(&rt, "ask-pill");
         let field = rect_of(&rt, "ask-field");
         let row = rect_of(&rt, "ask-top-slot");
-        assert_eq!((card[3], bottom(card) - bottom(field)), (100.0, 8.0));
+        let (height, _, padding) = focused_card_geometry(&rt);
+        assert_eq!((card[3], bottom(card) - bottom(field)), (height, padding));
         assert!(inside(row, card) && bottom(row) <= field[1] + 1.0);
         if wide {
             let more = rect_of(&rt, "ask-options");
@@ -3780,6 +3823,8 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
     if in_parent("ask_motion_card_grows_from_the_bottom_edge") { return; }
     for (mut rt, p) in ask_card_pages() {
         let rest = presented_rect(&rt, "ask-pill");
+        let (card_height, card_radius, _) = focused_card_geometry(&rt);
+        let towards_card = (card_radius - 24.0).signum();
         press_ask_input_for_motion(&mut rt);
         let frames = motion_frames(&mut rt, |rt| {
             let pill = element(rt, "ask-pill");
@@ -3792,12 +3837,12 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
         }
         for (before, after) in frames.iter().zip(&frames[1..]) {
             assert!(after.0[3] + 0.01 >= before.0[3], "height only grows");
-            assert!(after.1 <= before.1 + 0.01, "radius only falls");
+            assert!(towards_card * (after.1 - before.1) >= -0.01, "radius moves toward the card");
             assert!(after.2 + 0.01 >= before.2, "shadow only deepens");
         }
         for frame in [&frames[2], &frames[3]] {
-            assert!(frame.0[3] > MOTION_PILL_H && frame.0[3] < MOTION_CARD_H, "height mid-flight {frame:?}");
-            assert!(frame.1 > MOTION_CARD_RADIUS && frame.1 < MOTION_PILL_H / 2.0, "radius mid-flight {frame:?}");
+            assert!(frame.0[3] > MOTION_PILL_H && frame.0[3] < card_height, "height mid-flight {frame:?}");
+            assert!(frame.1 > card_radius.min(24.0) && frame.1 < card_radius.max(24.0), "radius mid-flight {frame:?}");
             assert!(frame.2 > 4.0 && frame.2 < 12.0, "shadow mid-flight {frame:?}");
         }
         settle_ask_bar(&mut rt);
@@ -3914,15 +3959,16 @@ fn ask_motion_focus_reversal_is_continuous() {
     if in_parent("ask_motion_focus_reversal_is_continuous") { return; }
     for (mut rt, _) in ask_card_pages() {
         let rest = presented_rect(&rt, "ask-pill");
+        let card_height = focused_card_geometry(&rt).0;
         press_ask_input_for_motion(&mut rt);
         rt.frame(0.064);
         let last = presented_rect(&rt, "ask-pill");
-        assert!(last[3] > MOTION_PILL_H && last[3] < MOTION_CARD_H, "reversed mid-flight {last:?}");
+        assert!(last[3] > MOTION_PILL_H && last[3] < card_height, "reversed mid-flight {last:?}");
         blur_ask_input_for_motion(&mut rt);
         let frames = motion_frames(&mut rt, |rt| presented_rect(rt, "ask-pill"));
         assert!((frames[0][3] - last[3]).abs() <= 0.01, "the reversal starts where the open was drawn: {last:?} then {frames:?}");
         for frame in frames {
-            assert!(frame[3] + 1.0 >= rest[3] && frame[3] <= MOTION_CARD_H + 1.0, "the reversal stays between the endpoints {frame:?}");
+            assert!(frame[3] + 1.0 >= rest[3] && frame[3] <= card_height + 1.0, "the reversal stays between the endpoints {frame:?}");
             assert!((bottom(frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
         }
         settle_ask_bar(&mut rt);
@@ -3938,6 +3984,7 @@ fn ask_motion_reduced_card_lands_at_once() {
         rt.set_system_reduced_motion(true);
         settle_ask_bar(&mut rt);
         let rest = presented_rect(&rt, "ask-pill");
+        let card_height = focused_card_geometry(&rt).0;
         let closed_pill = element(&rt, "ask-pill").fill;
         let closed_field = element(&rt, "ask-field").fill;
         press_ask_input_for_motion(&mut rt);
@@ -3948,7 +3995,7 @@ fn ask_motion_reduced_card_lands_at_once() {
             (presented_rect(rt, "ask-pill"), rt.presented("ask-quick-0").map(|(_, opacity)| opacity))
         });
         for (frame, opacity) in frames {
-            assert_eq!(frame[3], MOTION_CARD_H, "the card lands at once");
+            assert_eq!(frame[3], card_height, "the card lands at once");
             assert_eq!(opacity, Some(1.0), "the chips land at once");
             assert!((bottom(frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
         }
@@ -4010,6 +4057,7 @@ fn ask_bar_streaming_shows_answer_above_a_still_pill() {
                 },
             );
             assert_rendered(rt, PARTIAL_ANSWER, true);
+            assert!(rt.find("ask-note").is_none());
             let [_, y, _, h] = rect_of(rt, "all-msg-0");
             assert!(y + h <= pill[1]);
             assert_eq!(rt.presented("ask-pill").unwrap().0, pill);
@@ -4020,8 +4068,8 @@ fn ask_bar_streaming_shows_answer_above_a_still_pill() {
 }
 
 #[test]
-fn ask_bar_done_restores_send_and_shows_the_note() {
-    on_ask_bar_pages("ask_bar_done_restores_send_and_shows_the_note", |rt, p| {
+fn ask_bar_done_has_no_disclaimer() {
+    on_ask_bar_pages("ask_bar_done_has_no_disclaimer", |rt, p| {
         begin_ask_bar_run(rt);
         let (tx, rx) = mpsc::channel();
         tx.send(Ok(PARTIAL_ANSWER.into())).unwrap();
@@ -4030,7 +4078,7 @@ fn ask_bar_done_restores_send_and_shows_the_note() {
         progress_ask_bar(rt, AskProgress::Finished);
         assert!(rt.find("ask-stop").is_none());
         assert!(element(rt, "ask-send").inert);
-        assert!(rt.find("ask-note").is_some());
+        assert!(rt.find("ask-note").is_none());
         assert_rendered(rt, PARTIAL_ANSWER, true);
         assert_ask_bar_edge(rt, p.line, (4.0, 18.0), p);
         rt.update(|s, _| s.clear_thread());
@@ -4813,7 +4861,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     let left = pane[0] + (pane[2] - 992.0) / 2.0;
     assert_eq!((grid[0], grid[2]), (left, 992.0), "grid {grid:?}");
     let head = rect(&rt, "meeting-header");
-    assert_eq!((head[0], head[2]), (left, 992.0), "header");
+    assert_eq!((head[0], head[2]), (left, 640.0), "header");
     assert_eq!(head[0], main[0], "title and notes align");
     let pill = rect(&rt, "ask-pill");
     assert_eq!(pill[2], 520.0, "Ask bar width");
@@ -4864,7 +4912,7 @@ fn ctrl_backslash(rt: &mut Runtime<State>) {
     rt.frame(0.0);
 }
 
-/// The centred wide grid with the header spanning from the notes to the rail.
+/// The centred wide grid with the header above the notes.
 fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
     let pane = presented_rect(rt, "meeting-pane");
     let grid = presented_rect(rt, "meeting-grid");
@@ -4890,11 +4938,11 @@ fn assert_centred_grid(rt: &Runtime<State>, grid_left: f32, area_centre: f32) {
         "tasks column"
     );
     let head = presented_rect(rt, "meeting-header");
-    assert_eq!((head[0], head[2]), (main[0], 992.0), "header");
+    assert_eq!((head[0], head[2]), (main[0], 640.0), "header");
     let more = presented_rect(rt, &format!("more-meeting-{MEETING}-button"));
     assert!(
-        (more[0] + more[2] - (tasks[0] + tasks[2])).abs() <= 0.5,
-        "More on the rail's right edge {more:?}"
+        (more[0] + more[2] - (head[0] + head[2])).abs() <= 0.5,
+        "More on the header's right edge {more:?}"
     );
 }
 
@@ -6931,7 +6979,7 @@ fn meeting_header_matches_design_spacing() {
     let controls = rect("meeting-controls");
     let header = rect("meeting-header");
     assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 20.0);
-    assert_eq!(rect("sec-context")[1], rect("meeting-actions")[1]);
+    assert_eq!(rect("meeting-actions")[1] - header[1], 6.0);
 }
 
 #[test]
@@ -7092,6 +7140,6 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
         let [dock_x, dock_y, dock_w, dock_h] = rect_of(rt, "ask-overlay");
         assert_eq!((w, h), (620.0, 48.0));
         assert_eq!(x + w / 2.0, dock_x + dock_w / 2.0);
-        assert_eq!(dock_y + dock_h - y - h, 8.0);
+        assert_eq!(dock_y + dock_h - y - h, 14.0);
     });
 }

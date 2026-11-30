@@ -297,6 +297,10 @@ impl Meeting {
     }
     pub fn save(&self, root: &Path) -> io::Result<()> {
         let _claim = self.claim(root)?;
+        #[cfg(test)]
+        super::meetings::paused_delete_tests::at(
+            super::meetings::paused_delete_tests::Point::ResumeClaimed,
+        );
         self.save_claimed(root)
     }
 

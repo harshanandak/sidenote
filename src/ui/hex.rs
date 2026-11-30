@@ -148,7 +148,7 @@ pub enum Msg {
 fn plain(e: &HexError) -> &'static str {
     match e {
         HexError::HexNotRunning => "Hex is not running.",
-        HexError::Unsupported => "This Hex build does not support that.",
+        HexError::Unsupported(detail) => detail.action_message(),
         HexError::Timeout => "Hex did not answer in time.",
         HexError::Failed { code, .. } => match code.as_deref() {
             Some("unknown-setting") => "Hex does not know that setting.",
@@ -208,6 +208,8 @@ pub struct HexState {
     vocab_error: Option<&'static str>,
     record_busy: bool,
     stop: Option<stop::Completion>,
+    pending_stop_receipts: Vec<stop::ReceiptWrite>,
+    finishing_stops: Vec<stop::ReceiptWrite>,
     notes_stop_recording: Option<u64>,
     vocab_busy: bool,
     model_busy: bool,
@@ -270,6 +272,8 @@ impl Default for HexState {
             vocab_error: None,
             record_busy: false,
             stop: None,
+            pending_stop_receipts: Vec::new(),
+            finishing_stops: Vec::new(),
             notes_stop_recording: None,
             vocab_busy: false,
             model_busy: false,
@@ -357,17 +361,17 @@ impl HexState {
     }
 
     /// Why nothing on the page can be read or changed right now.
-    fn page_note(&self) -> Option<&'static str> {
+    fn page_note(&self) -> Option<String> {
         if self.connection.expired() {
-            return Some(connection::UNKNOWN);
+            return Some(connection::UNKNOWN.into());
         }
         match &self.status {
-            None => Some("Checking Hex."),
+            None => Some("Checking Hex.".into()),
             Some(Err(HexError::HexNotRunning)) => {
-                Some("Hex is not running. Start it to read or change these.")
+                Some("Hex is not running. Start it to read or change these.".into())
             }
-            Some(Err(HexError::Timeout | HexError::Failed { .. })) => Some(connection::SLOW),
-            Some(Err(HexError::Unsupported)) => Some("This version of Hex is not supported."),
+            Some(Err(HexError::Timeout | HexError::Failed { .. })) => Some(connection::SLOW.into()),
+            Some(Err(HexError::Unsupported(detail))) => Some(detail.message()),
             Some(Ok(_)) => None,
         }
     }
@@ -746,6 +750,7 @@ impl State {
             self.hex.caps_loading,
             self.hex.data_loading,
             self.ask_settings.recording,
+            self.hex_receipt_error(),
         );
         // Keep capability retries, install detection and visibility handling on every sample.
         self.hex_status_at(r, sent);
@@ -762,10 +767,12 @@ impl State {
                     self.hex.caps_loading,
                     self.hex.data_loading,
                     self.ask_settings.recording,
+                    self.hex_receipt_error(),
                 )
     }
 
     fn hex_status_at(&mut self, r: Result<EngineState, HexError>, now: Instant) {
+        self.hex_retry_stop_receipts();
         let show_meetings_setup = !self.hex.meetings_setup_checked
             && r.as_ref()
                 .is_ok_and(|state| state.labs.state("meetings") == Some(false));
@@ -834,6 +841,9 @@ impl State {
                     }
                 }
             }
+        }
+        if self.hex_stop_pending() {
+            self.hex_finish_stops();
         }
         self.live_sync();
         self.hex_refresh_if_due();
@@ -918,6 +928,9 @@ impl State {
             }
             _ => (None, false),
         };
+        let confirmed_part = sample
+            .as_ref()
+            .and_then(|(_, status)| status.as_ref().ok()?.recording.as_ref()?.id.clone());
         let checked = sample.is_some();
         let observed = sample.filter(|sample| self.hex_accept_status(sample));
         let applied = observed.is_some();
@@ -934,6 +947,7 @@ impl State {
                     Ok(()) => {
                         self.hex.error = None;
                         if let Action::Stop(recording, _) = action {
+                            self.hex_acknowledge_stop(confirmed_part.as_deref());
                             if notes_requested
                                 && let Some(live) = &mut self.live
                                 && live.recording_id == recording
@@ -1216,6 +1230,7 @@ impl State {
             return;
         }
         let pressed = Instant::now();
+        let pressed_at = chrono::Utc::now().timestamp_millis();
         // Notes typed on the live page reach the folder before the pipeline can start.
         self.live_flush();
         if !self.hex_recording() {
@@ -1249,6 +1264,7 @@ impl State {
             live.recording_id
         });
         self.hex_begin_stop(recording, pressed);
+        self.hex_bind_stop_input(&expected_id, pressed_at, generate_notes);
         let command = RecordCommand::Stop(recording);
         let failure = Msg::RecordDispatchFailed(command);
         let mut guard = super::edit_worker::CompletionGuard::new(self, Event::Hex, failure);
@@ -1524,7 +1540,7 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
     } else if h.status.is_none() || h.caps_loading {
         Some(CHECKING)
     } else if !h.running() {
-        Some("This version of Hex is not supported.")
+        Some("Hex is unavailable. Open Settings > Hex and dictation for details.")
     } else if h
         .state()
         .is_some_and(|state| state.labs.state("meetings") == Some(false))
@@ -1569,7 +1585,10 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
 /// Why Record or Stop failed, with a Dismiss link. Not a dialog.
 pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     let recheck = s.hex_stop_unconfirmed() && !s.on_live();
-    let note = if recheck {
+    let receipt_error = s.hex_receipt_error();
+    let note = if let Some(error) = receipt_error {
+        error
+    } else if recheck {
         stop::UNCONFIRMED
     } else if let Some(error) = s.hex.error {
         error
@@ -1583,6 +1602,11 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
             .into_iter()
             .flatten()
             .find_map(|(id, error)| (meeting == Some(id)).then_some(*error))?
+    };
+    let action = if recheck || receipt_error.is_some() {
+        "Check again"
+    } else {
+        "Dismiss"
     };
     Some(
         row()
@@ -1600,11 +1624,13 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
                     .role("alert"),
             )
             .child(
-                crate::ui::widgets::action(if recheck { "Check again" } else { "Dismiss" }, p)
+                crate::ui::widgets::action(action, p)
                     .key("hex-error-dismiss")
                     .on_press(move |s: &mut State| {
                         if recheck {
                             s.hex_recheck_stop();
+                        } else if receipt_error.is_some() {
+                            s.hex_retry_stop_receipts();
                         } else if note == super::ai_notes::SUMMARY_STARTING {
                             s.hex.summary_refusal = None;
                         } else if s.hex.error.take().is_none() {
@@ -2083,8 +2109,8 @@ fn keep_audio_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         "Sidenote keeps the sound file next to the transcript.",
         p.soft,
     ));
-    if let Some(reason) = h.page_note().or(h.settings_note) {
-        text = text.child(roles::SMALL.wrap(reason, p.soft));
+    if let Some(reason) = h.page_note().or_else(|| h.settings_note.map(str::to_owned)) {
+        text = text.child(roles::SMALL.wrap(reason, p.soft).wrap_anywhere());
     } else if !can && !busy {
         text = text.child(roles::SMALL.wrap("This Hex build cannot change audio expiry.", p.soft));
     }
@@ -2346,8 +2372,13 @@ pub fn pane(
     sidebar_p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
-    settings::pane(s, k, p, narrow, sidebar_k, sidebar_p, layer)
-        .child(super::ask::overlay(s, k, p, narrow, layer))
+    settings::pane(s, k, p, narrow, sidebar_k, sidebar_p, layer).child(super::ask::overlay(
+        s,
+        k,
+        p,
+        settings::ask_scroll(s),
+        layer,
+    ))
 }
 
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
@@ -2695,6 +2726,11 @@ pub(super) mod notes_stop_tests {
             }),
         );
         assert!(!state.hex_stop_pending());
+        assert!(
+            core::meeting_completion::reopen(&core::state_dir(), PART, PART)
+                .unwrap()
+                .is_none()
+        );
         pause_without_notes(&mut state);
     }
 
@@ -2733,6 +2769,11 @@ pub(super) mod notes_stop_tests {
             Some("Could not stop recording. Try Stop again or stop it in Hex.")
         );
         assert!(!state.hex_stop_pending());
+        assert!(
+            core::meeting_completion::reopen(&core::state_dir(), PART, PART)
+                .unwrap()
+                .is_none()
+        );
         pause_without_notes(&mut state);
     }
 
@@ -2799,8 +2840,8 @@ pub(super) mod notes_stop_tests {
     }
 
     #[test]
-    fn resume_cancels_deferred_generate() {
-        let Some(mut state) = fixture("resume_cancels_deferred_generate") else {
+    fn refused_resume_preserves_deferred_generate() {
+        let Some(mut state) = fixture("refused_resume_preserves_deferred_generate") else {
             return;
         };
         let busy = busy_notes_job();
@@ -2810,15 +2851,16 @@ pub(super) mod notes_stop_tests {
         finish_stop(&mut state);
         assert!(state.live.as_ref().unwrap().generate_after_pause);
         state.meeting_resume();
-        assert!(!state.live.as_ref().unwrap().generate_after_pause);
+        assert!(state.live.as_ref().unwrap().generate_after_pause);
         fs::remove_file(busy).unwrap();
-        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(status(true)))));
-        pause_without_notes(&mut state);
+        state.live_sync();
+        work.try_recv().expect("retained Generate")();
+        assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
     }
 
     #[test]
-    fn replacing_live_session_cancels_deferred_generate() {
-        let Some(mut state) = fixture("replacing_live_session_cancels_deferred_generate") else {
+    fn replacing_live_session_preserves_deferred_generate() {
+        let Some(mut state) = fixture("replacing_live_session_preserves_deferred_generate") else {
             return;
         };
         let busy = busy_notes_job();
@@ -2838,8 +2880,12 @@ pub(super) mod notes_stop_tests {
         state.meeting_generate();
         assert_ne!(state.live.as_ref().unwrap().recording_id, recording);
         fs::remove_file(busy).unwrap();
+        let work = state.capture_live_work();
         state.live_sync();
-        assert_eq!(notes::status(PART), None);
+        work.try_recv().expect("Generate for the stopped meeting")();
+        state.live_sync();
+        assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
         assert_eq!(notes::status("200-2"), None);
     }
 }

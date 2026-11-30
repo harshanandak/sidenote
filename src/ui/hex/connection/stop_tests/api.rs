@@ -1,7 +1,7 @@
 use super::*;
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::TcpListener,
+    net::{SocketAddr, TcpListener, TcpStream},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -16,6 +16,7 @@ pub(super) struct Data {
     pub omit_elapsed: bool,
     pub meeting_state: Option<&'static str>,
     pub status_timeout: bool,
+    pub status_reply: Option<serde_json::Value>,
     pub stop_changed: bool,
     pub stop_busy: bool,
     pub stop_state: Option<&'static str>,
@@ -31,6 +32,7 @@ pub(super) struct Data {
 }
 pub(super) struct Fixture {
     pub data: Arc<Mutex<Data>>,
+    addr: SocketAddr,
     shutdown: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
@@ -53,14 +55,15 @@ impl Fixture {
         );
         let mut state = State::new();
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let addr = listener.local_addr().unwrap();
+        let port = addr.port();
         let data = Arc::new(Mutex::new(Data {
             id,
             omit_id: false,
             omit_elapsed: false,
             meeting_state: None,
             status_timeout: false,
+            status_reply: None,
             stop_changed: true,
             stop_busy: false,
             stop_state: None,
@@ -79,15 +82,13 @@ impl Fixture {
         let stopping = shutdown.clone();
         let worker = thread::spawn(move || {
             let mut clients = Vec::new();
-            while !stopping.load(Ordering::Relaxed) {
-                let Ok((stream, _)) = listener.accept() else {
-                    thread::sleep(Duration::from_millis(10));
-                    continue;
-                };
+            for stream in listener.incoming() {
+                if stopping.load(Ordering::Relaxed) {
+                    break;
+                }
+                let stream = stream.unwrap();
                 let shared = shared.clone();
                 clients.push(thread::spawn(move || {
-                // Only the accept loop is nonblocking; a client must wait for its HTTP request.
-                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(2)))
                     .unwrap();
@@ -132,7 +133,9 @@ impl Fixture {
                             return;
                         }
                         let delay = shared.lock().unwrap().delay;
-                        thread::sleep(delay);
+                        if !delay.is_zero() {
+                            thread::sleep(delay);
+                        }
                         let data = shared.lock().unwrap();
                         let mut reply = serde_json::json!({"version":6,"status":"status","app_version":"test",
                             "model":{},"capture":{"state":"idle"},"capabilities":{"meetings":true},
@@ -140,6 +143,7 @@ impl Fixture {
                             "meeting":{"state":data.meeting_state.unwrap_or(if data.id.is_some() {"recording"} else {"idle"}),"id":data.id,"elapsed_seconds":1}});
                         if data.omit_id { reply["meeting"].as_object_mut().unwrap().remove("id"); }
                         if data.omit_elapsed { reply["meeting"].as_object_mut().unwrap().remove("elapsed_seconds"); }
+                        if let Some(fixture) = &data.status_reply { reply = fixture.clone(); }
                         reply
                     }
                     "meeting-record" => {
@@ -221,6 +225,7 @@ impl Fixture {
         (
             Self {
                 data,
+                addr,
                 shutdown,
                 worker: Some(worker),
             },
@@ -278,6 +283,14 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
-        self.worker.take().unwrap().join().unwrap();
+        let worker = self.worker.take().unwrap();
+        let woken = !worker.is_finished()
+            && TcpStream::connect_timeout(&self.addr, Duration::from_millis(250)).is_ok();
+        if (woken || worker.is_finished())
+            && let Err(error) = worker.join()
+            && !thread::panicking()
+        {
+            std::panic::resume_unwind(error);
+        }
     }
 }

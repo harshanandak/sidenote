@@ -82,16 +82,10 @@ struct DraftCli {
 }
 impl Run for DraftCli {
     fn installed(&self, helper: Helper) -> bool {
-        helper::Cli {
-            root: Some(self.root.clone()),
-        }
-        .installed(helper)
+        helper::Cli::new(Some(self.root.clone())).installed(helper)
     }
     fn glossary(&self) -> Vec<String> {
-        helper::Cli {
-            root: Some(self.root.clone()),
-        }
-        .glossary()
+        helper::Cli::new(Some(self.root.clone())).glossary()
     }
     fn run(
         &mut self,
@@ -114,7 +108,7 @@ impl Run for DraftCli {
         }) {
             return Err(Failure::Consent);
         }
-        helper::Cli { root: None }.run(helper, model, prompt, timeout)
+        helper::Cli::new(None).run(helper, model, prompt, timeout)
     }
 }
 

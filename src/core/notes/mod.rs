@@ -1,6 +1,11 @@
 //! Device-local meeting notes. Commands and consent are independent of editable runners.
 use serde::{Deserialize, Serialize};
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+mod attempt;
 pub mod draft;
 pub(super) mod helper;
 #[cfg(feature = "idle-cpu-proof")]
@@ -23,6 +28,7 @@ pub(crate) fn render_routed_fixture(root: &std::path::Path, revision: &str) -> S
         .render()
 }
 mod translation;
+pub use attempt::Generation;
 pub use language::Language;
 pub use status_detail::{StatusDetail, status_record, status_records};
 
@@ -157,6 +163,23 @@ pub enum Request {
     RedoTasks,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admission {
+    /// A new queue row was written with this generation.
+    Queued(Generation),
+    /// An existing job or saved summary was kept. Legacy jobs can lack a generation.
+    Existing(Option<Generation>),
+    /// The queue declined work without accepting a job.
+    Skipped,
+}
+
+#[derive(Debug)]
+pub struct Submission {
+    pub admission: Admission,
+    /// The outcome of requesting a worker wake after admission.
+    pub wake: io::Result<()>,
+}
+
 /// `engine` is app/scripts/off on disk; `script` is retained when switching engines.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -262,14 +285,23 @@ pub fn status(meeting_id: &str) -> Option<JobState> {
 pub const REGENERATE_CONFIRM: &str = "Regenerate notes? Your edits will be sent as corrections. Edits that no longer match will be kept for review.";
 
 pub fn regenerate(meeting_id: &str) -> io::Result<()> {
-    request_in(meeting_id, Request::TryAgain, true)
+    submit_request(meeting_id, Request::TryAgain, true)?.wake
 }
 
 pub fn request(meeting_id: &str, mode: Request) -> io::Result<()> {
-    request_in(meeting_id, mode, false)
+    submit(meeting_id, mode)?.wake
 }
 
-fn request_in(meeting_id: &str, mode: Request, confirmed_regeneration: bool) -> io::Result<()> {
+/// Submit to the durable queue and report whether requesting a worker wake succeeded.
+pub fn submit(meeting_id: &str, mode: Request) -> io::Result<Submission> {
+    submit_request(meeting_id, mode, false)
+}
+
+fn submit_request(
+    meeting_id: &str,
+    mode: Request,
+    confirmed_regeneration: bool,
+) -> io::Result<Submission> {
     let settings = settings()?;
     if settings.engine() != Engine::App {
         return Err(super::store_io::invalid(
@@ -278,12 +310,38 @@ fn request_in(meeting_id: &str, mode: Request, confirmed_regeneration: bool) -> 
     }
     let root = super::state_dir();
     let source = super::meeting_parts::source(&root, &super::meetings_dir(), meeting_id);
-    if confirmed_regeneration {
-        queue::regenerate_in(&root, &source, meeting_id, &settings)?;
-    } else {
-        queue::enqueue_in(&root, &source, meeting_id, Some(mode), &settings)?;
-    }
-    queue::start_worker()
+    submit_in(
+        &root,
+        &source,
+        meeting_id,
+        mode,
+        confirmed_regeneration,
+        &settings,
+        queue::start_worker,
+    )
+}
+
+fn submit_in(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    mode: Request,
+    confirmed_regeneration: bool,
+    settings: &NotesSettings,
+    wake: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Submission> {
+    let admission = queue::enqueue_request(
+        root,
+        meetings,
+        id,
+        Some(mode),
+        settings,
+        confirmed_regeneration,
+    )?;
+    Ok(Submission {
+        admission,
+        wake: wake(),
+    })
 }
 pub fn test_helper(h: Helper, model: &str) -> Result<Duration, String> {
     use helper::Run;
@@ -297,7 +355,7 @@ pub fn test_helper(h: Helper, model: &str) -> Result<Duration, String> {
         super::agent_instructions::core_tail(super::agent_instructions::Agent::Notes)
     );
     let start = std::time::Instant::now();
-    let raw = helper::Cli { root: None }
+    let raw = helper::Cli::new(None)
         .run(h, model, sample, helper::NOTES_TIMEOUT)
         .map_err(|e| {
             match e {

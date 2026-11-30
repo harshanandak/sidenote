@@ -17,8 +17,11 @@ pub mod engine_settings;
 pub mod export;
 pub(crate) mod failure;
 pub mod growing_wav;
+#[cfg(any(windows, test))]
+pub(crate) mod hex_pin;
 pub(crate) mod idle_pass;
 pub mod lid;
+pub mod meeting_completion;
 pub mod meeting_delete;
 pub(crate) mod meeting_evidence;
 pub mod meeting_job;
@@ -81,11 +84,13 @@ pub use ask::{ask, ask_with_progress};
 pub use grouping::*;
 pub use meetings::*;
 pub use persistence::*;
+#[cfg(all(test, windows))]
+pub(crate) use runner_process::TEST_CHILD;
 pub use runner_process::run_runner;
 pub use runners::{AskProgress, Runner, last_used_runner, list_runners};
 pub use search::*;
 pub use tasks::*;
-pub use ui_prefs::{TasksLayout, UiPrefs};
+pub use ui_prefs::{TasksLayout, ThemeMode, UiPrefs};
 
 pub mod model_catalog;
 mod model_catalog_data;

@@ -1,7 +1,13 @@
+use super::ActivityKind;
 pub use crate::update_state::{CheckRequest, ListenerStatus, Phase, Status};
 use std::{fs::File, io};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub fn activity() -> io::Result<Option<File>> {
+pub struct ActivityGuard;
+impl ActivityGuard {
+    pub(crate) fn notes_catch_up(&mut self) {}
+    pub(crate) fn stage(&self, _: &str) {}
+}
+pub fn activity(_: ActivityKind) -> io::Result<Option<ActivityGuard>> {
     Ok(None)
 }
 pub fn listener_lock() -> io::Result<Option<File>> {

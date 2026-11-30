@@ -263,9 +263,7 @@ fn recording_clock_stays_visible_on_the_live_page() {
         return;
     }
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
-    tap(&mut rt, "nav-new-menu");
-    assert!(rt.find("new-meeting").is_some());
-    tap(&mut rt, "nav-new-menu");
+    assert!(rt.find(nav::TITLEBAR_NEW_MEETING).is_none());
     rt.update(|s, _| {
         updates::settings_fixture(s);
         s.listener_finished(Ok(()));
@@ -278,8 +276,9 @@ fn recording_clock_stays_visible_on_the_live_page() {
     assert_eq!(header.rect[3], 48.0);
     assert_eq!(nav.rect[1], 0.0);
     assert!(header.rect[0] >= nav.rect[0] + nav.rect[2]);
-    tap(&mut rt, "nav-new-menu");
-    let record = element(&rt, "new-meeting");
+    rt.update(|s, _| s.go_meetings());
+    rt.frame(0.2);
+    let record = element(&rt, nav::TITLEBAR_NEW_MEETING);
     let reason = if cfg!(target_os = "linux") {
         "Recording is not available on Linux yet."
     } else {
@@ -287,9 +286,10 @@ fn recording_clock_stays_visible_on_the_live_page() {
     };
     assert_eq!(
         (record.focusable, record.help.as_deref()),
-        (false, Some(reason))
+        (true, Some(reason))
     );
-    tap(&mut rt, "nav-new-menu");
+    rt.update(|s, tx| s.select(MEETING, tx));
+    rt.frame(0.2);
     assert!(rt.find("ask-pill").is_some());
     assert!(rt.find("meeting-pause").is_some());
     assert!(
@@ -345,8 +345,7 @@ fn recording_clock_stays_visible_on_the_live_page() {
     tap(&mut rt, "sidebar-toggle");
     rt.update(|s, _| s.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout)));
     rt.frame(0.2);
-    tap(&mut rt, "nav-new-menu");
-    assert!(rt.find("new-meeting").is_some());
+    assert!(rt.find(nav::TITLEBAR_NEW_MEETING).is_some());
     // The toolbar search is persistent (new); it used to hide unless focused (old).
     assert!(rt.find("search").is_some());
     for place in [
@@ -359,7 +358,6 @@ fn recording_clock_stays_visible_on_the_live_page() {
     ] {
         assert!(rt.find(place).is_some(), "missing {place}");
     }
-    tap(&mut rt, "nav-new-menu");
     tap(&mut rt, "nav-collapse");
     assert!(rt.find("nav-meetings").is_none());
 }

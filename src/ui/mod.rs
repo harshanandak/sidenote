@@ -274,6 +274,7 @@ pub struct State {
     pub relay_ui: relay::RelayUi,
     button_sheet: bool,
     row_sheet: bool,
+    theme_mode: core::ThemeMode,
     pub annotations: annotations::Annotations,
     pub meeting_ui: meeting::ReadingUi,
     pub people: people::PeopleUi,
@@ -327,6 +328,7 @@ pub struct State {
     /// The Ask bar is open: its box has focus. It follows `question.focused` one commit late, from
     /// `poll`, because a click into a field is a settle commit and those land without motion.
     pub ask_open: bool,
+    ask_scroll: ask::DockScroll,
     pub runner_open: bool,
     pub ask_settings: ask_settings::AskSettings,
     /// The Ask thread folded down to its header, so the meeting gets the room back.
@@ -501,6 +503,10 @@ impl State {
     }
 
     fn new_with_delete_maintenance(delete_enabled: bool) -> Self {
+        Self::new_in(None, delete_enabled)
+    }
+
+    fn new_in(store: Option<StateStore>, delete_enabled: bool) -> Self {
         #[cfg(test)]
         crate::test_paths::isolate();
         let settle_recovery_error = core::settle::Store::default().recover().err();
@@ -508,7 +514,7 @@ impl State {
             delete_enabled && meeting_delete::maintain(&core::state_dir()).is_err();
         let (meetings, scan_errors) = core::scan();
         let (events_tx, events_rx) = mpsc::channel();
-        let store = StateStore::default();
+        let store = store.unwrap_or_default();
         let (runners, runner_error) = match ask_runners() {
             Ok(r) => (r, None),
             Err(e) => (Vec::new(), Some(e)),
@@ -543,6 +549,7 @@ impl State {
             relay_ui: relay::RelayUi::default(),
             button_sheet: false,
             row_sheet: false,
+            theme_mode: prefs.theme_mode,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
             meeting_ui: meeting::ReadingUi::new(&store.root, &prefs),
             people,
@@ -589,6 +596,7 @@ impl State {
             runner_found,
             agents_rechecked: false,
             ask_open: false,
+            ask_scroll: ask::DockScroll::default(),
             runner_open: false,
             ask_settings: ask_settings::AskSettings::new(&prefs),
             thread_hidden: false,
@@ -676,7 +684,8 @@ impl State {
         if s.config.features.memory {
             s.refresh_memory(true);
         }
-        if !isolated() && s.hex_needs_install() {
+        // Unit tests already isolate their paths without the render scene's environment marker.
+        if !cfg!(test) && !isolated() && s.hex_needs_install() {
             s.open_hex();
             s.hex.section = hex::Section::Dictation;
         }
@@ -839,6 +848,7 @@ impl State {
 
     fn reset_navigation(&mut self) {
         self.leave_delete_view();
+        self.updates.listener_open.set(None);
         self.notice = None;
         response_time::superseded(std::mem::take(&mut self.annotations.response_time));
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
@@ -2178,6 +2188,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         *now = clock;
     }
     let (mut changed, _) = apply_pending(s, headless, tx);
+    if let Some(handle) = &s.scan_tx {
+        handle.watch([s.selected.as_deref(), hex::recording_id(s).as_deref()]);
+    }
     if !headless && s.ask_key() != s.ask_settings.loaded_scope {
         s.load_saved();
         changed = true;
@@ -2207,6 +2220,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
     changed |= minute != s.footer_minute;
     s.footer_minute = minute;
     let ask_open = ask::focus_open(s, tx);
+    changed |= ask::poll_scroll(s, tx);
     if s.ask_open != ask_open {
         if s.question.focused {
             s.ask_settings.warm_signature.clear();
@@ -2281,10 +2295,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
-    if e.key == Key::Escape && s.updates.listener_open.get() == Some(nav::TITLEBAR_LISTENER_POPOVER)
-    {
-        s.updates.listener_open.set(None);
-        tx.focus(nav::TITLEBAR_NEW_MEETING, tx.focus_visible());
+    if e.key == Key::Escape && nav::dismiss_titlebar_start_notice(s, tx) {
         return true;
     }
     // In Tasks a focused button (a tick just pressed) must not swallow J, K or X; only a
@@ -2482,6 +2493,10 @@ fn page_header(
     layer: &mut Vec<El>,
 ) -> El {
     let (leading, trailing, caption_h) = s.chrome.get();
+    let show_new = nav::shows_titlebar_new(s);
+    if !show_new {
+        s.updates.listener_open.set(None);
+    }
     let (pill, action) = if s.on_hex() {
         (None, None)
     } else {
@@ -2526,13 +2541,15 @@ fn page_header(
     header
         .child(tools)
         .child(rune::el().grow(1.0))
-        .children(pill)
-        .child(nav::titlebar_new_meeting(s, p, narrow, layer))
+        // The returning New control must not cover the pill while it moves to make room.
+        .children(pill.map(El::instant_changes))
+        .children(show_new.then(|| nav::titlebar_new_meeting(s, p, narrow, layer)))
         .children(action)
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
-    let p = theme::palette(cx.system_dark());
+    let dark = s.theme_mode.is_dark(cx.system_dark());
+    let p = theme::palette(dark);
     if s.row_sheet {
         return rows::scene(s, cx, p);
     }
@@ -2540,7 +2557,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         return widgets::button_sheet(p).fill(p.bg).w_full().h_full();
     }
     let k = theme::kit(&p);
-    let sidebar = theme::sidebar_palette(cx.system_dark(), p);
+    let sidebar = theme::sidebar_palette(dark, p);
     let sidebar_k = theme::kit(&sidebar);
     s.ask_settings.reduced_motion.set(cx.is_reduced_motion());
     cx.caption_color(p.ink);

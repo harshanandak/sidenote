@@ -610,7 +610,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if s.companies.merging {
         doc = doc.child(cards::panel(p).child(merge_dialog(s, p)));
     }
-    doc = doc.child(ask::overlay(s, k, p, narrow, layer));
+    doc = doc.child(ask::overlay(s, k, p, "companies-scroll", layer));
     let mut shortcuts = row().key("company-shortcuts").w_full().flex_wrap().gap(6.0);
     for (i, q) in [
         "Where do things stand?",
@@ -766,7 +766,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .child(scroll(
+        .child(ask::page_scroll(
+            s,
             col().w_full().items_center().child(doc.pb(24.0)),
             "companies-scroll",
         ))

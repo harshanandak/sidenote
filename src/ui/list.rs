@@ -607,11 +607,12 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if let Some(note) = &s.notice {
         pane = pane.child(notice_bar(note, p));
     }
-    pane.child(scroll(
+    pane.child(ask::page_scroll(
+        s,
         col().w_full().items_center().child(doc.pb(ask::FADE_CLEAR)),
         "list-scroll",
     ))
-    .child(ask::overlay(s, k, p, narrow, layer))
+    .child(ask::overlay(s, k, p, "list-scroll", layer))
 }
 
 /// The key of the open title menu, so only one menu is ever open.

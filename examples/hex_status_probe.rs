@@ -26,7 +26,7 @@ fn main() {
                 start.elapsed().as_millis(),
                 match error {
                     HexError::HexNotRunning => "not-running",
-                    HexError::Unsupported => "unsupported",
+                    HexError::Unsupported(_) => "unsupported",
                     HexError::Timeout => "timeout",
                     HexError::Failed { stderr_summary, .. } => stderr_summary,
                 }
