@@ -207,7 +207,7 @@
 
   "src/core/meetings.rs": "94dbd3e7700d37cf594b502aad75c87b65a0fbbc7184a0e594120d71197cd8ba",
 
-  "src/core/meetings/paused_delete_tests.rs": "6389136aceda3cb0caf7073c1c1c3b8c584a6ead5e7fb4470542af98a4bc1cdb",
+  "src/core/meetings/paused_delete_tests.rs": "034778d69e5af7c6475061c245c8a766cd9baebc7df7ac6e4e109e97686644fa",
 
   "src/core/memory.rs": "910bd5ad44d4c80c3ed8cd45e3d78ea141d4d599a3ec78e53c4d15e7b114b23e",
 
@@ -221,7 +221,7 @@
 
   "src/core/notes/joined.rs": "915e28c271e9b4dd794d935915c2ffd8587728c3b95ba87b6d242cd6651e3e9a",
 
-  "src/core/notes/queue.rs": "728b02924a1c077b96b594281e24135b234bb63c4b5347354522b73bff8c7831",
+  "src/core/notes/queue.rs": "2ecf0425b05a47cb71b69faee5dfa98e44258c4cc8d36bf5f9ce353619508c12",
 
   "src/core/notes/status_detail.rs": "8c9c642856258caf225a450469d2649ef2801b749d1baa6cc29e236114558dad",
 
@@ -457,7 +457,7 @@
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
-  "src/ui/meeting_delete.rs": "9e9e365f2db448e011f7e2aa04ac725f65f2e100dd1cf75cbae5f00f601a6ed9",
+  "src/ui/meeting_delete.rs": "3a6967223fa6c07d6ff56bad1ba024a6601b0fa816bfc220773a6fdb2e8f1483",
 
   "src/ui/memory.rs": "2ae33cbeddc81ac658bae6d6075f12126e78ab23f7643cc9055bd3aefe973398",
 

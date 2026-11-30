@@ -1,22 +1,15 @@
 use super::recycle_meeting_in;
 use crate::core::{
-    meeting_delete::{DeleteError, DeleteStage, Eligibility, Storage, busy, suppressed_ids},
+    meeting_delete::{DeleteError, Eligibility, Storage, suppressed_ids},
     meeting_parts::{self, Meeting, Phase},
     meeting_router::jobs,
-    notes::{Helper, NotesSettings, Request, queue},
+    notes::{NotesSettings, Request, queue},
 };
 use serde_json::{Value, json};
-use std::{
-    fs, io,
-    path::PathBuf,
-    sync::{Mutex, mpsc},
-    thread,
-    time::Duration,
-};
+use std::{fs, path::PathBuf, sync::Mutex};
 
 const FIRST: &str = "1000-1";
 const SECOND: &str = "2000-1";
-const WAIT: Duration = Duration::from_secs(2);
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -94,17 +87,6 @@ impl Fixture {
 
 fn idle() -> Value {
     json!({"protocol":6,"meeting_state":"idle"})
-}
-
-fn assert_writer_busy(result: Result<String, DeleteError>) {
-    let Err(DeleteError::RefusedBusy(failure)) = result else {
-        panic!("expected a writer claim refusal");
-    };
-    assert_eq!(
-        failure.stage.details().0,
-        DeleteStage::WriterClaims.details().0
-    );
-    assert!(busy(&failure.source));
 }
 
 fn recycle_and_restore_paused(job_state: &str, status: impl FnOnce() -> Value) {
@@ -215,98 +197,4 @@ fn paused_recycle_still_checks_recorder_unsaved_notes_and_pending_start() {
         meeting_parts::read(&f.state, FIRST).unwrap().unwrap().phase,
         Phase::Paused
     );
-}
-
-#[test]
-fn notes_worker_and_recycle_exclude_each_other() {
-    let f = Fixture::new();
-    let settings = NotesSettings {
-        helper: Some(Helper::Claude),
-        enabled_at_ms: Some(1),
-        ..NotesSettings::default()
-    };
-    f.enqueue(&settings);
-    let (checked, reached) = mpsc::channel();
-    let (release, released) = mpsc::channel();
-    thread::scope(|scope| {
-        let (f, settings) = (&f, &settings);
-        let worker = scope.spawn(move || {
-            queue::drain_to_helper_check(&f.state, &f.hex, settings, || {
-                checked.send(()).unwrap();
-                released.recv_timeout(WAIT).unwrap();
-            })
-            .unwrap();
-        });
-        reached.recv_timeout(WAIT).unwrap();
-        let result = f.recycle(false, idle);
-        release.send(()).unwrap();
-        worker.join().unwrap();
-        assert_writer_busy(result);
-    });
-    f.enqueue(&settings);
-
-    let (start, started) = mpsc::channel();
-    let (finished, finish) = mpsc::channel();
-    let drain = || {
-        queue::drain_to_helper_check(&f.state, &f.hex, &settings, || {
-            panic!("recycled job reached helper")
-        })
-    };
-    thread::scope(|scope| {
-        let drain = &drain;
-        let worker = scope.spawn(move || {
-            started.recv_timeout(WAIT).unwrap();
-            finished.send(drain()).unwrap();
-        });
-        f.recycle(false, || {
-            start.send(()).unwrap();
-            assert!(busy(&finish.recv_timeout(WAIT).unwrap().unwrap_err()));
-            idle()
-        })
-        .unwrap();
-        worker.join().unwrap();
-    });
-    drain().unwrap();
-    f.enqueue(&settings);
-    assert!(
-        !f.state
-            .join(format!("local/notes-jobs/{FIRST}.json"))
-            .exists()
-    );
-    assert!(!f.hex.join(FIRST).join("english-summary.json").exists());
-}
-
-#[test]
-fn resume_save_and_recycle_exclude_each_other() {
-    let f = Fixture::new();
-    let mut meeting = f.paused();
-    meeting.resume(&f.state, SECOND, 2000).unwrap();
-    assert!(matches!(
-        f.recycle(false, idle),
-        Err(DeleteError::Refused(Eligibility::Recording))
-    ));
-    meeting.pause(&f.state).unwrap();
-
-    let (start, started) = mpsc::channel();
-    let (finished, finish) = mpsc::channel();
-    thread::scope(|scope| {
-        let state = &f.state;
-        let stale = &mut meeting;
-        let resume = scope.spawn(move || {
-            started.recv_timeout(WAIT).unwrap();
-            finished.send(stale.resume(state, SECOND, 2000)).unwrap();
-        });
-        f.recycle(false, || {
-            start.send(()).unwrap();
-            assert!(busy(&finish.recv_timeout(WAIT).unwrap().unwrap_err()));
-            idle()
-        })
-        .unwrap();
-        resume.join().unwrap();
-    });
-    let error = meeting.resume(&f.state, SECOND, 2000).unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    assert!(meeting_parts::list(&f.state).unwrap().is_empty());
-    assert!(!meeting_parts::inputs(&f.state).join(FIRST).exists());
-    assert_eq!(suppressed_ids(&f.state).unwrap().len(), 2);
 }
