@@ -117,6 +117,8 @@
 
   "src/core/mcp_connect/json_config.rs": "a5597e62557288a1ffdc8a5cf00a3caefbe3b905a0a63e733fe4c9d1df5e8fac",
 
+  "src/core/meeting_completion.rs": "dbd406f422099e524146b801fd6fcd19f89150c6b108f12af1e7534c12c572b5",
+
   "src/core/meeting_delete.rs": "016b509dac454826b0c1656edea2f1cc3162974c8c78233b6ab1ca241a329195",
 
   "src/core/meeting_evidence.rs": "cae7eb556f73eb6998c33832052188949eb1b287133e2bc910f8121f1fb68a9e",

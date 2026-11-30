@@ -22,6 +22,7 @@ pub mod growing_wav;
 mod hex_pin;
 pub(crate) mod idle_pass;
 pub mod lid;
+pub mod meeting_completion;
 pub mod meeting_delete;
 pub(crate) mod meeting_evidence;
 pub mod meeting_job;
