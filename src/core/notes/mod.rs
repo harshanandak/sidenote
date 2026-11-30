@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-mod attempt;
+pub mod attempt;
 pub mod draft;
 pub(super) mod helper;
 #[cfg(feature = "idle-cpu-proof")]
