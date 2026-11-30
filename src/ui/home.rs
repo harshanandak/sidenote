@@ -1,7 +1,7 @@
 use super::{
     State, ask, cards, list, roles,
     theme::{PAGE_TITLE, Palette},
-    widgets::{notice_bar, scroll},
+    widgets::notice_bar,
 };
 use chrono::{Local, NaiveDate, Timelike};
 use rune::{El, col, row};
@@ -240,8 +240,8 @@ pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec
         .min_h(0.0)
         .min_w(0.0)
         .children(s.notice.as_deref().map(|note| notice_bar(note, p)))
-        .child(scroll(body, "home-scroll"))
-        .child(ask::overlay(s, k, p, narrow, layer))
+        .child(ask::page_scroll(s, body, "home-scroll"))
+        .child(ask::overlay(s, k, p, "home-scroll", layer))
 }
 
 #[cfg(test)]

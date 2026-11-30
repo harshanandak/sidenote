@@ -4,7 +4,7 @@ use super::{
     nav::Filter,
     roles,
     theme::Palette,
-    widgets::{pressable, scroll},
+    widgets::pressable,
 };
 use crate::ui::widgets::ButtonDisabled;
 use rune::{El, col, row};
@@ -1175,11 +1175,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg)
-        .child(scroll(
+        .child(super::ask::page_scroll(
+            s,
             col().w_full().items_center().child(doc),
             "area-scroll",
         ))
-        .child(super::ask::overlay(s, k, p, narrow, layer))
+        .child(super::ask::overlay(s, k, p, "area-scroll", layer))
 }
 
 #[cfg(test)]

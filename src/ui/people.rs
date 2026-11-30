@@ -5,7 +5,7 @@ use super::{
     hex::settings::{self, Page},
     icons, nav, roles, tasks, teams,
     theme::Palette,
-    widgets::{hairline, scroll},
+    widgets::hairline,
 };
 use crate::ui::widgets::{ButtonDisabled, menu_row, menu_separator, menu_surface, menu_trigger};
 use rune::{Align, El, Side as Edge, TextEdit, col, row};
@@ -467,11 +467,12 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
-        .child(scroll(
+        .child(super::ask::page_scroll(
+            s,
             col().w_full().items_center().child(doc),
             "people-scroll",
         ))
-        .child(super::ask::overlay(s, k, p, narrow, layer))
+        .child(super::ask::overlay(s, k, p, "people-scroll", layer))
 }
 
 pub(super) fn content(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {

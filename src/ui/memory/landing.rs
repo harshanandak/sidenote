@@ -689,8 +689,8 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
             .children(super::settled::section(s, p))
             .child(recent(s, p));
     }
-    col().grow(1.0).min_w(0.0).min_h(0.0).child(scroll(
-        col().w_full().items_center().child(doc),
-        "memory-scroll",
-    ))
+    let viewport =
+        crate::ui::ask::page_scroll(s, col().w_full().items_center().child(doc), "memory-scroll");
+    let pane = col().key("memory-landing");
+    pane.grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }

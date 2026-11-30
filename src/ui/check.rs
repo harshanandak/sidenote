@@ -15,7 +15,7 @@ use super::{
     theme::Palette,
     widgets::{
         badge, dot, hairline, heading, label, link, list_and_panel, notice_bar, panel_frame,
-        panel_top, pressable, quiet_button, scroll, spaced_caps, split_geometry,
+        panel_top, pressable, quiet_button, spaced_caps, split_geometry,
     },
 };
 use chrono::{DateTime, Datelike, Duration, Local, NaiveDate};
@@ -2578,7 +2578,8 @@ fn finding_panel(
             .child(hint_keys(&["J", "K"], "next", p))
             .child(hint_keys(&["Esc"], "close", p))
     };
-    panel_frame("check-panel", top, body, foot.child(hint), p)
+    let viewport = super::ask::detail_scroll(s, body, "check-panel-scroll", overlay);
+    panel_frame("check-panel", top, viewport, foot.child(hint), p)
 }
 
 fn hint_keys(keys: &[&str], what: &str, p: Palette) -> El {
@@ -2630,10 +2631,9 @@ fn list_column(
             .child(story_section(s, k, r, slim, p))
             .child(history_section(s, narrow, p));
     }
-    col().grow(1.0).min_w(0.0).min_h(0.0).child(scroll(
-        col().w_full().items_center().child(doc),
-        "check-scroll",
-    ))
+    let viewport =
+        super::ask::page_scroll(s, col().w_full().items_center().child(doc), "check-scroll");
+    col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
@@ -2659,9 +2659,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         pane = pane.child(notice_bar(note, p));
     }
     let panel = open_row.map(|(r, i)| finding_panel(s, k, r, i, overlay, p, layer));
+    let ask_scroll = if overlay && panel.is_some() {
+        "check-panel-scroll"
+    } else {
+        "check-scroll"
+    };
     let list = list_column(s, k, p, narrow, list_w, layer);
     pane.child(list_and_panel(list, panel, panel_w, overlay, p))
-        .child(super::ask::overlay(s, k, p, narrow, layer))
+        .child(super::ask::overlay(s, k, p, ask_scroll, layer))
 }
 
 // ---- the keyboard ----------------------------------------------------------------------------

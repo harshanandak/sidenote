@@ -2367,8 +2367,13 @@ pub fn pane(
     sidebar_p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
-    settings::pane(s, k, p, narrow, sidebar_k, sidebar_p, layer)
-        .child(super::ask::overlay(s, k, p, narrow, layer))
+    settings::pane(s, k, p, narrow, sidebar_k, sidebar_p, layer).child(super::ask::overlay(
+        s,
+        k,
+        p,
+        settings::ask_scroll(s),
+        layer,
+    ))
 }
 
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {

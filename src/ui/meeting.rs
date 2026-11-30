@@ -671,7 +671,14 @@ fn transcript_key(s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// The transcript: a search box, a "go to" time, the lines with each match marked, and Copy.
-fn transcript_panel(s: &State, k: &Kit, m: &Meeting, overlay: bool, p: Palette) -> El {
+fn transcript_panel(
+    s: &State,
+    k: &Kit,
+    m: &Meeting,
+    overlay: bool,
+    primary: bool,
+    p: Palette,
+) -> El {
     let focused = s.transcript_filter.focused;
     let search = TextInput::new(&s.transcript_filter)
         .plain()
@@ -833,10 +840,11 @@ fn transcript_panel(s: &State, k: &Kit, m: &Meeting, overlay: bool, p: Palette) 
             p,
         ));
     }
+    let viewport = ask::detail_scroll(s, lines, "transcript-scroll", primary);
     frame = frame
         .child(tools)
         .child(hairline(p).key("transcript-top-rule"))
-        .child(scroll(lines, "transcript-scroll"))
+        .child(viewport)
         .child(hairline(p).key("transcript-bottom-rule"))
         .child(foot);
     // Covering the page, the floating Ask bar sits over the panel's bottom edge. Keep the foot
@@ -1085,8 +1093,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .child(text_title(&m.title, 24.0, p).mb(12.0))
                     .child(tab_row(s, k, m, narrow, p, layer)),
             )
-            .child(transcript_panel(s, k, m, true, p).grow(1.0))
-            .child(ask::overlay(s, k, p, narrow, layer));
+            .child(transcript_panel(s, k, m, true, true, p).grow(1.0))
+            .child(ask::overlay(s, k, p, "transcript-scroll", layer));
     }
     let doc = col()
         .w_full()
@@ -1094,8 +1102,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .child(document(s, k, m, narrow, true, p, layer));
     if !panel_on {
         return pane
-            .child(scroll(doc, "meeting-scroll"))
-            .child(ask::overlay(s, k, p, narrow, layer));
+            .child(ask::page_scroll(s, doc, "meeting-scroll"))
+            .child(ask::overlay(s, k, p, "meeting-scroll", layer));
     }
     // Wide: the summary and its Ask bar on the left, a hairline, the transcript on the right.
     let main = col()
@@ -1104,8 +1112,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg)
-        .child(scroll(doc, "meeting-scroll"))
-        .child(ask::overlay(s, k, p, narrow, layer));
+        .child(ask::page_scroll(s, doc, "meeting-scroll"))
+        .child(ask::overlay(s, k, p, "meeting-scroll", layer));
     pane.child(
         row()
             .w_full()
@@ -1114,7 +1122,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .min_w(0.0)
             .child(main)
             .child(el().w(1.0).h_full().fill(p.line))
-            .child(transcript_panel(s, k, m, false, p).w(panel_w)),
+            .child(transcript_panel(s, k, m, false, false, p).w(panel_w)),
     )
 }
 

@@ -1459,10 +1459,39 @@ fn refused_summary_preserves_another_meetings_error() {
     assert!(state.hex.summary_refusal.is_some());
     assert_eq!(state.hex.notes_error, expected);
     std::fs::write(core::state_dir().join("config.json"), SUMMARY_APP_CONFIG).unwrap();
+    // Put a refresh ahead of the reply regardless of when the startup worker finishes.
+    state
+        .events_tx
+        .send(Event::Area {
+            generation: 0,
+            refresh: true,
+            worker: std::thread::current().id(),
+            result: Err("synthetic startup refresh".into()),
+        })
+        .unwrap();
     submit_alpha();
-    let reply = state.events_rx.try_recv().expect("Alpha Generate reply");
+    let reply = state
+        .events_rx
+        .try_iter()
+        .find(|event| {
+            !matches!(
+                event,
+                Event::Area { refresh: true, .. } | Event::MemoryRefreshed { .. }
+            )
+        })
+        .expect("Alpha Generate reply");
     assert!(
-        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(()), .. }) if id == alpha)
+        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(()), .. }) if id == alpha),
+        "expected successful Alpha Generate reply, got {}",
+        match &reply {
+            Event::Hex(Msg::NotesRequested { id, result, .. }) => {
+                format!("NotesRequested for {id}: {result:?}")
+            }
+            Event::Hex(msg) => format!("Hex({:?})", std::mem::discriminant(msg)),
+            Event::Area { refresh, .. } => format!("Area {{ refresh: {refresh}, .. }}"),
+            Event::MemoryRefreshed { .. } => "MemoryRefreshed".into(),
+            _ => format!("{:?}", std::mem::discriminant(&reply)),
+        }
     );
     state.apply_event(reply);
     assert!(state.hex.summary_refusal.is_none());
