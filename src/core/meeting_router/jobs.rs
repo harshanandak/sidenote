@@ -193,11 +193,7 @@ pub(crate) fn recycle_busy(
     id: &str,
 ) -> std::result::Result<bool, crate::core::meeting_delete::DeleteError> {
     use crate::core::meeting_delete::{DeleteStage::Queue, check_recycle_busy};
-    check_recycle_busy(
-        queue(root).join(format!("{id}.json")).try_exists(),
-        &queue(root).join(format!("{id}.lock")),
-        Queue,
-    )
+    check_recycle_busy(Ok(false), &queue(root).join(format!("{id}.lock")), Queue)
 }
 
 fn destination(root: &Path, id: &str) -> PathBuf {
@@ -902,7 +898,11 @@ fn run_pending_in(
             if path.extension().is_none_or(|e| e != "json") {
                 continue;
             }
-            let bytes = fs::read(&path)?;
+            let bytes = match fs::read(&path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
             let pending: Pending = serde_json::from_slice(&bytes)?;
             if !valid_id(&pending.id) {
                 return Err("Invalid queued meeting".into());

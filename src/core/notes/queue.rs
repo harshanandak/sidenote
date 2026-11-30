@@ -966,6 +966,34 @@ pub(super) fn drain(
     };
     drain_locked(root, meetings, run, load)
 }
+
+#[cfg(test)]
+pub(crate) fn drain_to_helper_check(
+    root: &Path,
+    meetings: &Path,
+    settings: &NotesSettings,
+    check: impl Fn(),
+) -> io::Result<()> {
+    struct Fake<F>(F);
+    impl<F: Fn()> Run for Fake<F> {
+        fn installed(&self, _: Helper) -> bool {
+            (self.0)();
+            false
+        }
+
+        fn run(
+            &mut self,
+            _: Helper,
+            _: &str,
+            _: String,
+            _: std::time::Duration,
+        ) -> Result<String, Failure> {
+            panic!("the fake helper is unavailable")
+        }
+    }
+    drain(root, meetings, &mut Fake(check), || Ok(settings.clone()))
+}
+
 pub(super) fn drain_locked(
     root: &Path,
     meetings: &Path,
@@ -1464,8 +1492,9 @@ pub(crate) fn recycle_busy(
     id: &str,
 ) -> Result<bool, core::meeting_delete::DeleteError> {
     use core::meeting_delete::{DeleteStage::JobState, check_recycle_busy};
+    // Keep read failures visible. A readable row's state does not establish ownership.
     check_recycle_busy(
-        active(root, id),
+        read(root, id).map(|_| false),
         &jobs(root).join(format!("{id}.lock")),
         JobState,
     )
