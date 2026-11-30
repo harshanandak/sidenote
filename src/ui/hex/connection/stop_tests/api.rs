@@ -26,6 +26,7 @@ pub(super) struct Data {
     stop_in_flight: bool,
     stop_gate: Option<(Sender<()>, Receiver<()>)>,
     pub starts: usize,
+    pub start_reply: Option<(u16, String)>,
     pub start_failure: bool,
     pub start_records: bool,
     pub start_release: Option<std::sync::mpsc::Receiver<()>>,
@@ -73,6 +74,7 @@ impl Fixture {
             stop_in_flight: false,
             stop_gate: None,
             starts: 0,
+            start_reply: None,
             start_failure: false,
             start_records: true,
             start_release: None,
@@ -150,6 +152,15 @@ impl Fixture {
                         let release = {
                             let mut data = shared.lock().unwrap();
                             data.starts += 1;
+                            if let Some((status, body)) = data.start_reply.take() {
+                                drop(data);
+                                let _ = write!(
+                                    reader.get_mut(),
+                                    "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                );
+                                return;
+                            }
                             data.start_release.take()
                         };
                         if let Some(release) = release {
