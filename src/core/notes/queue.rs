@@ -260,7 +260,7 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
     let _ = log(root, id, message);
     Ok(())
 }
-fn log(root: &Path, id: &str, message: &str) -> io::Result<()> {
+pub(super) fn log(root: &Path, id: &str, message: &str) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     if crate::service::role() != crate::service::DeviceRole::Full || crate::service::active() {
         return crate::operations::record(root, crate::operations::EventKind::NotesChanged);

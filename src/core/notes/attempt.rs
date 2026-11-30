@@ -11,6 +11,11 @@ use crate::core::store_io;
 const WORK: Duration = Duration::from_secs(110);
 const CLEANUP: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_PROCESS_START: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Durable identity of a newly queued request, independent of the input revision.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(transparent)]
@@ -180,8 +185,20 @@ impl Attempt {
     pub(super) fn start(root: &Path, meeting: &str, job: &queue::Job) -> io::Result<Option<Self>> {
         let started = Instant::now();
         let pid = std::process::id();
-        let Some(process_started) = process_start(pid)? else {
-            return Ok(None);
+        let lookup = process_start(pid);
+        #[cfg(test)]
+        let lookup = if FAIL_PROCESS_START.replace(false) {
+            Err(io::ErrorKind::PermissionDenied.into())
+        } else {
+            lookup
+        };
+        let process_started = match lookup {
+            Ok(Some(started)) => started,
+            Ok(None) => return Ok(None),
+            Err(_) => {
+                let _ = queue::log(root, meeting, "attempt process lookup failed");
+                return Ok(None);
+            }
         };
         let run = Generation::new()?;
         Ok(Some(Self {
