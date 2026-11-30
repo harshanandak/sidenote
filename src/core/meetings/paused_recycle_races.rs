@@ -159,7 +159,7 @@ fn routing_admission_and_recycle_have_one_winner() {
                     assert!(route_first, "recycled route reached the worker factory");
                     pause.take().unwrap()();
                     let mut command = Command::new(std::env::current_exe()?);
-                    command.arg("--list");
+                    command.args(["--list", "routing_admission_and_recycle_have_one_winner"]);
                     Ok(command)
                 })
             },
@@ -176,7 +176,7 @@ fn routing_admission_and_recycle_have_one_winner() {
         if route_first {
             let receipt: Value =
                 serde_json::from_slice(&fs::read(work.join("attempt.json")).unwrap()).unwrap();
-            assert_eq!(receipt["child"]["exit_code"], 0);
+            assert_eq!(receipt["child"]["exit_code"], 0, "{}", receipt["child"]);
             assert_eq!(receipt["published_fallback"], true);
             assert!(output.join("transcript.segments.v1.json").is_file());
             assert_eq!(fs::read(&pending).unwrap(), request);
