@@ -21,6 +21,9 @@ use rune_kit::{Kit, Markdown, MarkdownStyle, Spinner, TextInput};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all};
 use std::sync::LazyLock;
 
+#[cfg(test)]
+mod dock_tests;
+
 static STAMP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[((?:\d{1,2}:)?\d{1,2}:\d{2})\]").expect("stamp pattern"));
 
@@ -1027,12 +1030,8 @@ pub(super) const DOCK_BUTTON: f32 = 32.0;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 const FADE_REST: f32 = 136.0;
 const PILL_HEIGHT: f32 = 48.0;
-
-const CARD_RADIUS: f32 = 18.0;
-const FIELD_RADIUS: f32 = 14.0;
-const CARD_PAD: (f32, f32, f32) = (10.0, 8.0, 8.0);
-const LABEL_ROW: f32 = 22.0;
-const QUICK_ROW: f32 = 34.0;
+const ATTACH_BUTTON: f32 = 30.0;
+const OPEN_ACTION: f32 = 38.0;
 
 fn scope_text(s: &State) -> &'static str {
     if s.companies.open {
@@ -1082,21 +1081,65 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
             .fill(p.chip).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
     });
     let label = open && !compact;
+    let quick_row = if compact { 34.0 } else { 48.0 };
+    let (left, right, bottom) = if label {
+        (16.0, 18.0, 0.0)
+    } else {
+        (6.0, 6.0, if shown { 8.0 } else { 0.0 })
+    };
     row().key("ask-chip-row").w_full()
-        .h(if shown { QUICK_ROW } else if label { LABEL_ROW } else { 0.0 })
-        .px(6.0).pb(if shown { 8.0 } else if label { 6.0 } else { 0.0 })
+        .h(if shown || label { quick_row } else { 0.0 })
+        .pl(left).pr(right).pb(bottom)
         .items_center().gap(if shown { 6.0 } else { 0.0 })
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips).child(more).child(rune::el().grow(1.0))
         .children(label.then(|| roles::MEETING_META.line(scope_text(s), p.faint).key("ask-scope").transition(Transition::none())))
 }
-/// The round button at the pill's right end: a send arrow once there is text, a Stop square
-/// while a question runs.
-fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
+static ATTACH: rune::Icon = rune::Icon {
+    name: "ask-paperclip",
+    view: 24.0,
+    body: r#"<path d="M16.5 10.5 10 17a3.2 3.2 0 0 1-4.5-4.5l7-7a2.2 2.2 0 0 1 3.1 3.1l-6.8 6.8a1 1 0 0 1-1.5-1.5L12 9.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+static MICROPHONE: rune::Icon = rune::Icon {
+    name: "ask-microphone",
+    view: 24.0,
+    body: r#"<rect x="9" y="3.5" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
+};
+
+fn attach_button(p: Palette) -> El {
+    keep_disabled_press(col()).child(
+        button("", "ask-attach", ButtonRole::Ghost, p)
+            .size(ATTACH_BUTTON, ATTACH_BUTTON)
+            .px(0.0)
+            .label("Attach")
+            .help("File attachments are unavailable in Ask")
+            .help_above()
+            .disabled(true)
+            .focusable(false)
+            .child(icons::draw(&ATTACH, 17.0, p.soft)),
+    )
+}
+
+// A disabled child cannot receive a press. Catch it before it hits the composer.
+fn keep_disabled_press(container: El) -> El {
+    container
+        .preserve_focus_on_press(true)
+        .on_press(|_: &mut State| {})
+        .focusable(false)
+}
+
+/// The pill's action shows Microphone, Send, or Stop as the question changes.
+fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
     let motion = motion_policy(s);
+    let size = if open && !pending {
+        OPEN_ACTION
+    } else {
+        DOCK_BUTTON
+    };
     let slot = col()
         .key("ask-action")
-        .size(DOCK_BUTTON, DOCK_BUTTON)
+        .size(size, size)
         .shrink()
         .motion(motion.card);
     let replace = Transition::blur_replace().springs(pair::SNAP);
@@ -1133,9 +1176,16 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
             }),
         );
     }
+    let microphone = open && empty;
+    let (icon, label) = if microphone {
+        (&MICROPHONE, "Microphone")
+    } else {
+        (&*icons::ARROW_UP, "Ask (Enter)")
+    };
+    // A stable key keeps the action's existing paint transition and keyboard target.
     let send = super::widgets::icon_button(
-        &super::icons::ARROW_UP,
-        "Ask (Enter)",
+        icon,
+        label,
         "ask-send",
         super::widgets::ButtonRole::Primary,
         if empty {
@@ -1147,19 +1197,28 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
             p
         },
     )
-    .size(DOCK_BUTTON, DOCK_BUTTON)
-    .radius(DOCK_BUTTON / 2.0)
+    .size(size, size)
+    .radius(size / 2.0)
     .focus_ring(1.0, 1.0, p.faint)
     .preserve_focus_on_press(true)
     .transition(replace)
     // Eligibility is synchronous; only the paint catches up.
-    .motion(motion.paint)
-    .disabled(empty)
-    .on_press_tx(|s: &mut State, tx| {
-        let q = s.question.text.clone();
-        submit(s, &q, tx);
-    });
-    slot.child(if empty { send.inert() } else { send })
+    .motion(motion.paint);
+    if microphone {
+        keep_disabled_press(slot).child(
+            send.help("Voice input is unavailable in Ask")
+                .help_above()
+                .disabled(true)
+                .focusable(false),
+        )
+    } else if empty {
+        slot.child(send.disabled(true).inert())
+    } else {
+        slot.child(send.on_press_tx(|s: &mut State, tx| {
+            let q = s.question.text.clone();
+            submit(s, &q, tx);
+        }))
+    }
 }
 
 /// Pinned to the bottom of the meeting pane or the home page, over what is behind it.
@@ -1282,11 +1341,18 @@ fn overlay_at(
     let open = !no_agent && card_open(s);
     let empty = s.question.text.trim().is_empty();
     let reading_dock = reading.is_some();
+    let card_pad = if compact {
+        (10.0, 10.0, 10.0)
+    } else {
+        (0.0, 0.0, 3.0)
+    };
     let compact_lead = open && compact && lead.is_some();
     let (left, right, gap) = if compact_lead {
         (8.0, 6.0, 1.0)
+    } else if open && compact {
+        (18.0, 8.0, 6.0)
     } else if open {
-        (14.0, 8.0, 2.0)
+        (24.0, 12.0, 10.0)
     } else if compact {
         (8.0, 6.0, 2.0)
     } else {
@@ -1299,23 +1365,33 @@ fn overlay_at(
                 .as_ref()
                 .is_some_and(|l| l.phase == super::live::Phase::Paused);
         let lead_width = if paused_live { 120.0 } else { 80.0 };
-        let field_overhead = left + right + 4.0 * gap + 2.0 * DOCK_BUTTON;
-        let room = pane_width - 2.0 * (gutter + CARD_PAD.1) - lead_width - field_overhead;
-        let editor = (room - 30.0).clamp(40.0, 90.0);
+        let field_overhead = left + right + 4.0 * gap + OPEN_ACTION + ATTACH_BUTTON;
+        let room = pane_width - 2.0 * (gutter + card_pad.1) - lead_width - field_overhead;
+        let editor = if paused_live {
+            (room - 30.0).clamp(40.0, 90.0)
+        } else {
+            (room - 12.0).clamp(40.0, 90.0)
+        };
         (editor, (room - editor).clamp(12.0, 140.0))
     } else {
         (0.0, 140.0)
     };
+    let (field_height, card_radius, field_radius) = if !open {
+        (PILL_HEIGHT, PILL_HEIGHT / 2.0, 0.0)
+    } else if compact {
+        (44.0, 22.0, 22.0)
+    } else {
+        (64.0, 34.0, 30.0)
+    };
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
-        .min_h(PILL_HEIGHT)
+        .min_h(field_height)
         .items_center()
         .gap(gap)
         .pl(left)
         .pr(right)
         .motion(motion.card);
-    let radius = if open { CARD_RADIUS } else { PILL_HEIGHT / 2.0 };
     let top_slot = col()
         .key("ask-top-slot")
         .w_full()
@@ -1333,7 +1409,7 @@ fn overlay_at(
         .key("ask-pill")
         .w_full()
         .max_w(COLUMN)
-        .radius(radius)
+        .radius(card_radius)
         .motion(motion.card)
         .child(top_slot);
     let dock = col().key("ask-controls").w_full();
@@ -1348,7 +1424,14 @@ fn overlay_at(
             16.0,
         )
     } else {
-        (dock, 8.0)
+        let inset = if s.companies.open {
+            0.0
+        } else if s.on_live() || s.selected.is_some() {
+            8.0
+        } else {
+            14.0
+        };
+        (dock, inset)
     };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {
@@ -1460,13 +1543,14 @@ fn overlay_at(
         .hover(if open { fill } else { p.chip })
         .shadow(y, blur, p.shadow);
     let (pill, field) = if open {
-        let (top, sides, bottom) = CARD_PAD;
+        let (top, sides, bottom) = card_pad;
         let card = pill.pt(top).px(sides).pb(bottom).box_shadow(Shadow {
             spread: 4.0,
             color: p.faint.alpha(if error { 0.0 } else { 0.16 }),
             ..Shadow::default()
         });
-        (card, field.radius(FIELD_RADIUS).fill(p.bg))
+        let field = field.mx(if compact { 0.0 } else { 3.0 });
+        (card, field.radius(field_radius).fill(p.bg))
     } else {
         (pill, field)
     };
@@ -1474,7 +1558,8 @@ fn overlay_at(
         .children(lead)
         .child(input)
         .children(model_chip_visible(s).then(|| model_chip(s, k, p, pending, model_max, layer)))
-        .child(action(s, p, pending, empty));
+        .children(open.then(|| attach_button(p)))
+        .child(action(s, p, pending, empty, open));
     let pill = pill
         .border(1.0, if error { p.warn } else { p.line })
         .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
@@ -1512,7 +1597,7 @@ fn fade_anchor(s: &State, p: Palette) -> El {
 fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
     let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
     let fade = || (!no_agent && fade_eligible(s)).then(|| fade_anchor(s, p));
-    if s.on_live() {
+    let overlay = if s.on_live() {
         let space = super::live::limits(s).space;
         col()
             .key("ask-overlay")
@@ -1521,11 +1606,10 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .min_h(0.0)
             .shrink()
             .items_center()
-            .pb(8.0)
             .child(
                 stack
                     .key("live-ask-scroll")
-                    .max_h((space - 8.0).max(0.0))
+                    .max_h((space - bottom_inset).max(0.0))
                     .min_h(0.0)
                     .shrink()
                     .scroll(rune::ScrollSpec {
@@ -1539,7 +1623,6 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .min_h(0.0)
             .shrink()
             .items_center()
-            .pb(bottom_inset)
             .children(fade())
             .child(stack.min_h(0.0).shrink())
     } else if s.companies.open {
@@ -1549,9 +1632,9 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .key("ask-overlay")
             .pin(Some(0.0), None, Some(0.0), Some(0.0))
             .items_center()
-            .pb(8.0)
             .child(stack)
-    }
+    };
+    overlay.pb(bottom_inset)
 }
 
 #[cfg(test)]
