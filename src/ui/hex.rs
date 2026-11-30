@@ -209,6 +209,7 @@ pub struct HexState {
     record_busy: bool,
     stop: Option<stop::Completion>,
     pending_stop_receipts: Vec<stop::ReceiptWrite>,
+    finishing_stops: Vec<stop::ReceiptWrite>,
     notes_stop_recording: Option<u64>,
     vocab_busy: bool,
     model_busy: bool,
@@ -272,6 +273,7 @@ impl Default for HexState {
             record_busy: false,
             stop: None,
             pending_stop_receipts: Vec::new(),
+            finishing_stops: Vec::new(),
             notes_stop_recording: None,
             vocab_busy: false,
             model_busy: false,
@@ -839,6 +841,9 @@ impl State {
                     }
                 }
             }
+        }
+        if self.hex_stop_pending() {
+            self.hex_finish_stops();
         }
         self.live_sync();
         self.hex_refresh_if_due();
@@ -2721,6 +2726,11 @@ pub(super) mod notes_stop_tests {
             }),
         );
         assert!(!state.hex_stop_pending());
+        assert!(
+            core::meeting_completion::reopen(&core::state_dir(), PART, PART)
+                .unwrap()
+                .is_none()
+        );
         pause_without_notes(&mut state);
     }
 
@@ -2759,6 +2769,11 @@ pub(super) mod notes_stop_tests {
             Some("Could not stop recording. Try Stop again or stop it in Hex.")
         );
         assert!(!state.hex_stop_pending());
+        assert!(
+            core::meeting_completion::reopen(&core::state_dir(), PART, PART)
+                .unwrap()
+                .is_none()
+        );
         pause_without_notes(&mut state);
     }
 
@@ -2843,8 +2858,8 @@ pub(super) mod notes_stop_tests {
     }
 
     #[test]
-    fn replacing_live_session_cancels_deferred_generate() {
-        let Some(mut state) = fixture("replacing_live_session_cancels_deferred_generate") else {
+    fn replacing_live_session_preserves_deferred_generate() {
+        let Some(mut state) = fixture("replacing_live_session_preserves_deferred_generate") else {
             return;
         };
         let busy = busy_notes_job();
@@ -2864,8 +2879,12 @@ pub(super) mod notes_stop_tests {
         state.meeting_generate();
         assert_ne!(state.live.as_ref().unwrap().recording_id, recording);
         fs::remove_file(busy).unwrap();
+        let work = state.capture_live_work();
         state.live_sync();
-        assert_eq!(notes::status(PART), None);
+        work.try_recv().expect("Generate for the stopped meeting")();
+        state.live_sync();
+        assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
         assert_eq!(notes::status("200-2"), None);
     }
 }
