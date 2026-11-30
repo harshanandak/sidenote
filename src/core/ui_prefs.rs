@@ -15,9 +15,30 @@ pub enum TasksLayout {
     Board,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    #[default]
+    #[serde(other)]
+    System,
+}
+
+impl ThemeMode {
+    pub fn is_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::Light => false,
+            Self::Dark => true,
+            Self::System => system_dark,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
+    pub theme_mode: ThemeMode,
     pub memory_kind: Option<super::memory::RecordType>,
     pub memory_pending: bool,
     pub memory_scope: String,
@@ -54,6 +75,7 @@ pub struct UiPrefs {
 impl Default for UiPrefs {
     fn default() -> Self {
         Self {
+            theme_mode: ThemeMode::default(),
             memory_kind: None,
             memory_pending: false,
             memory_scope: String::new(),
@@ -144,9 +166,15 @@ impl UiPrefs {
     }
 
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
+        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
         let mut local = self.clone();
+        let prior: std::io::Result<Option<Self>> = store_io::read(&path(root));
+        // Another window may have changed the mode since this snapshot was loaded.
+        if let Ok(Some(prior)) = &prior {
+            local.theme_mode = prior.theme_mode;
+        }
         if super::relay_preview::Settings::load(root)?.enabled {
-            let prior: Self = store_io::read(&path(root))?;
+            let prior = prior?.unwrap_or_default();
             let before = self
                 .relay_people_base
                 .as_ref()
@@ -161,11 +189,94 @@ impl UiPrefs {
         }
         store_io::write(&path(root), &local)
     }
+
+    pub fn save_theme_mode(root: &Path, mode: ThemeMode) -> std::io::Result<()> {
+        let file = path(root);
+        let _lock = store_io::lock(&root.join("local/ui.lock"))?;
+        let latest: Option<serde_json::Map<String, serde_json::Value>> = store_io::read(&file)?;
+        let mut latest = latest.unwrap_or_default();
+        latest.insert("theme_mode".into(), serde_json::to_value(mode)?);
+        store_io::write(&file, &latest)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_mode_defaults_for_old_and_future_preferences() {
+        for json in [
+            r#"{"show_full_titles":true}"#,
+            r#"{"show_full_titles":true,"theme_mode":"future-mode"}"#,
+        ] {
+            let prefs: UiPrefs = serde_json::from_str(json).unwrap();
+            assert_eq!(prefs.theme_mode, ThemeMode::System);
+            assert!(prefs.show_full_titles);
+        }
+    }
+
+    #[test]
+    fn saving_theme_mode_merges_only_its_key() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        let mut original = serde_json::json!({
+            "show_full_titles": true,
+            "unknown_setting": 42,
+            "people_sides": {"guest person": "external"},
+        });
+        store_io::write(&file, &original).unwrap();
+        let mut stale = UiPrefs::load(root.path());
+        let relay = root.path().join("local/relay/settings.json");
+        let sharing = serde_json::json!({"enabled": true});
+        store_io::write(&relay, &sharing).unwrap();
+        for (mode, value) in [
+            (ThemeMode::Light, "light"),
+            (ThemeMode::Dark, "dark"),
+            (ThemeMode::System, "system"),
+        ] {
+            UiPrefs::save_theme_mode(root.path(), mode).unwrap();
+            original["theme_mode"] = serde_json::json!(value);
+            let saved: serde_json::Value = store_io::read(&file).unwrap();
+            assert_eq!(saved, original);
+        }
+        let relay_settings: serde_json::Value = store_io::read(&relay).unwrap();
+        assert_eq!(relay_settings, sharing);
+        assert_eq!(
+            std::fs::read_dir(relay.parent().unwrap()).unwrap().count(),
+            1
+        );
+
+        std::fs::remove_file(relay).unwrap();
+        UiPrefs::save_theme_mode(root.path(), ThemeMode::Dark).unwrap();
+        stale.show_full_titles = false;
+        stale.save(root.path()).unwrap();
+        let restored = UiPrefs::load(root.path());
+        assert_eq!(restored.theme_mode, ThemeMode::Dark);
+        assert!(!restored.show_full_titles);
+    }
+
+    #[test]
+    fn unrelated_save_keeps_the_snapshot_theme_when_ui_prefs_cannot_be_loaded() {
+        let root = tempfile::tempdir().unwrap();
+        let file = path(root.path());
+        UiPrefs::save_theme_mode(root.path(), ThemeMode::Dark).unwrap();
+        let mut prefs = UiPrefs::load(root.path());
+        assert_eq!(prefs.theme_mode, ThemeMode::Dark);
+        prefs.show_full_titles = true;
+
+        for prior in [Some("{"), None] {
+            match prior {
+                Some(json) => std::fs::write(&file, json).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            prefs.save(root.path()).unwrap();
+            let saved = UiPrefs::load(root.path());
+            assert_eq!(saved.theme_mode, ThemeMode::Dark);
+            assert!(saved.show_full_titles);
+        }
+    }
+
     #[test]
     fn confirm_and_reset_merge_only_the_person_side() {
         let root = tempfile::tempdir().unwrap();
