@@ -1,0 +1,123 @@
+. (Join-Path $PSScriptRoot 'qualify_hex_artifacts_internal.ps1')
+
+function Assert-ProofJsonNames([System.Text.Json.JsonElement]$Element) {
+    if ($Element.ValueKind -eq 'Object') {
+        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($property in $Element.EnumerateObject()) {
+            if (!$names.Add($property.Name)) { throw 'Duplicate Hex proof JSON property.' }
+            Assert-ProofJsonNames $property.Value
+        }
+    } elseif ($Element.ValueKind -eq 'Array') {
+        foreach ($value in $Element.EnumerateArray()) { Assert-ProofJsonNames $value }
+    }
+}
+
+function Read-ProofJson([string]$Text) {
+    if ($Text.StartsWith([char]0xfeff)) { throw 'Invalid Hex proof JSON BOM.' }
+    $options = [System.Text.Json.JsonDocumentOptions]::new()
+    $options.CommentHandling = [System.Text.Json.JsonCommentHandling]::Disallow
+    $options.AllowTrailingCommas = $false
+    $options.MaxDepth = 16
+    try { $document = [System.Text.Json.JsonDocument]::Parse($Text, $options) }
+    catch [System.Text.Json.JsonException] { throw 'Invalid Hex proof JSON.' }
+    try {
+        Assert-ProofJsonNames $document.RootElement
+        $document.RootElement.Clone()
+    } finally { $document.Dispose() }
+}
+
+function Get-HexJsonValue(
+    [System.Text.Json.JsonElement]$Element, [string]$Name, [System.Text.Json.JsonValueKind[]]$Kind
+) {
+    $value = [System.Text.Json.JsonElement]::new()
+    if ($Element.ValueKind -ne 'Object' -or !$Element.TryGetProperty($Name, [ref]$value) -or
+        $value.ValueKind -notin $Kind) { throw "Invalid Hex reply property: $Name" }
+    $value
+}
+
+function Assert-HexPairEvidence([string]$Path, $Candidate) {
+    $file = [IO.File]::OpenRead($Path)
+    try {
+        if ($file.Length -gt 256KB) { throw 'Hex evidence exceeds 256 KiB.' }
+        $bytes = [byte[]]::new([int]$file.Length)
+        $offset = 0
+        while ($offset -lt $bytes.Length) {
+            $read = $file.Read($bytes, $offset, $bytes.Length - $offset)
+            if ($read -eq 0) { throw 'Hex evidence changed size during read.' }
+            $offset += $read
+        }
+        if ($file.ReadByte() -ne -1) { throw 'Hex evidence changed size during read.' }
+    } finally { $file.Dispose() }
+    try { $json = [Text.UTF8Encoding]::new($false, $true).GetString($bytes) }
+    catch [Text.DecoderFallbackException] { throw 'Invalid Hex evidence UTF-8.' }
+    $manifest = $Candidate.manifest
+    $expected = [ordered]@{
+        version = $manifest.version; source_commit = $manifest.source_commit
+        publish_run = $Candidate.publish_run; protocol = $manifest.protocol
+        artifacts = @(foreach ($item in Get-HexArtifacts $manifest) {
+            [ordered]@{
+                target = $item.target; kind = $item.kind; url = $item.url; bytes = $item.bytes; sha256 = $item.sha256
+                signature = [ordered]@{ status = 'Valid'; signer = $manifest.signer; timestamped = $true }
+            }
+        })
+    }
+    Assert-HexManifest (Read-ProofJson $json) $expected 'evidence'
+    $expected
+}
+
+function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid) {
+    if ($ExitCode -ne 0) { throw 'Hex status exited unsuccessfully.' }
+    $root = Read-ProofJson $Text
+    $manifest = $Candidate.manifest
+    Assert-HexManifest (Get-HexJsonValue $root 'status' 'String') 'status' 'status'
+    Assert-HexManifest (Get-HexJsonValue $root 'version' 'Number') $manifest.protocol 'version'
+    Assert-HexManifest (Get-HexJsonValue $root 'app_version' 'String') $manifest.version 'app_version'
+    Assert-HexManifest (Get-HexJsonValue $root 'pid' 'Number') $ResidentPid 'pid'
+    foreach ($section in 'meeting', 'capture') {
+        $activity = Get-HexJsonValue $root $section 'Object'
+        Assert-HexManifest (Get-HexJsonValue $activity 'state' 'String') 'idle' "$section.state"
+    }
+    $model = Get-HexJsonValue $root 'model' 'Object'
+    $modelId = (Get-HexJsonValue $model 'id' 'String').GetString()
+    $preparing = Get-HexJsonValue $model 'preparing' ('String', 'Null')
+    $modelIdPattern = '\A[A-Za-z0-9_.-]{1,128}\z'
+    if ($modelId -cnotmatch $modelIdPattern -or
+        ($preparing.ValueKind -eq 'String' -and $preparing.GetString() -cnotmatch $modelIdPattern)) {
+        throw 'Invalid Hex model ID.'
+    }
+    $listener = Get-HexJsonValue $root 'listener' 'Object'
+    @{
+        state = if ($preparing.ValueKind -eq 'Null') { 'ready' } else { 'preparing' }
+        snapshot = [ordered]@{
+            app_version = $manifest.version; protocol = $manifest.protocol; model_id = $modelId
+            listener_running = (Get-HexJsonValue $listener 'running' ('True', 'False')).GetBoolean()
+        }
+    }
+}
+
+function Read-HexNotRunningReply([string]$Text, [int]$ExitCode) {
+    if ($ExitCode -ne 3) { throw 'Hex not-running exit code mismatch.' }
+    $root = Read-ProofJson $Text
+    Assert-HexManifest (Get-HexJsonValue $root 'status' 'String') 'error' 'status'
+    Assert-HexManifest (Get-HexJsonValue $root 'code' 'String') 'not-running' 'code'
+}
+
+function Read-HexQuitReply([string]$Text, [int]$ExitCode) {
+    if ($ExitCode -ne 0) { throw 'Hex quit exited unsuccessfully.' }
+    Assert-HexManifest (Get-HexJsonValue (Read-ProofJson $Text) 'status' 'String') 'done' 'status'
+}
+
+function Read-HexProbeReply([string]$Text, [int]$ExitCode) {
+    if ($ExitCode -ne 0) { throw 'Hex probe exited unsuccessfully.' }
+    $checks = [ordered]@{ status = 'passed'; capture = $true; stop = $true; transcript = $true; listener = $true; reconciliation = $true }
+    Assert-HexManifest (Read-ProofJson $Text) $checks 'probe'
+    $checks
+}
+
+function New-HexPairProjection($Evidence, [string]$Target, $Before, $After, $Probe) {
+    [ordered]@{
+        target = $Target; version = $Evidence.version; source_commit = $Evidence.source_commit; publish_run = $Evidence.publish_run
+        artifacts = $Evidence.artifacts; before = $Before.snapshot; after = $After.snapshot
+        relaunch_new_pid = $true; probe = $Probe
+    }
+}

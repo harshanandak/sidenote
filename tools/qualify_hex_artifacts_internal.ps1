@@ -46,7 +46,21 @@ function Get-HexCandidate([string]$Version) {
 }
 
 function Assert-HexManifest([System.Text.Json.JsonElement]$Actual, $Expected, [string]$Field) {
-    if ($Expected -is [System.Collections.IDictionary]) {
+    if ($null -eq $Expected) {
+        if ($Actual.ValueKind -ne 'Null') { throw "Invalid manifest null: $Field" }
+    } elseif ($Expected -is [bool]) {
+        $kind = if ($Expected) { 'True' } else { 'False' }
+        if ($Actual.ValueKind -ne $kind) { throw "Invalid manifest Boolean: $Field" }
+    } elseif ($Expected -is [array]) {
+        if ($Actual.ValueKind -ne 'Array' -or $Actual.GetArrayLength() -ne $Expected.Length) {
+            throw "Invalid manifest array: $Field"
+        }
+        $index = 0
+        foreach ($value in $Actual.EnumerateArray()) {
+            Assert-HexManifest $value $Expected[$index] "$Field[$index]"
+            $index++
+        }
+    } elseif ($Expected -is [System.Collections.IDictionary]) {
         if ($Actual.ValueKind -ne 'Object') { throw "Invalid manifest object: $Field" }
         $keys = [Collections.Generic.HashSet[string]]::new([string[]]@($Expected.Keys), [StringComparer]::Ordinal)
         foreach ($property in $Actual.EnumerateObject()) {
