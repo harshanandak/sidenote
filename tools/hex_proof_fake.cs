@@ -49,6 +49,55 @@ static class HexProofFake {
                 return 0;
             case "sleep": Thread.Sleep(int.Parse(args[1])); return 0;
             case "exit": return int.Parse(args[1]);
+            case "bad-utf8":
+                Console.OpenStandardOutput().WriteByte(0xff);
+                return 0;
+            case "bom":
+                Console.OpenStandardOutput().Write(new byte[] { 0xef, 0xbb, 0xbf }, 0, 3);
+                return 0;
+            case "stdout":
+            case "stderr":
+                int size = int.Parse(args[1]);
+                var bytes = new byte[size];
+                Encoding.ASCII.GetBytes("hex-proof-output-canary").CopyTo(bytes, 0);
+                var stream = args[0] == "stdout" ? Console.OpenStandardOutput() : Console.OpenStandardError();
+                if (args.Length == 2) {
+                    stream.Write(bytes, 0, bytes.Length);
+                    return 0;
+                }
+                stream.Write(bytes, 0, bytes.Length - 1);
+                File.WriteAllText("at-cap", args[0]);
+                stream.WriteByte(0x78);
+                Thread.Sleep(60000);
+                return 0;
+            case "hold":
+                if (!CloseHandle(GetStdHandle(args[1] == "stdout" ? -12 : -11))) return 96;
+                File.WriteAllText("pipe-held", args[1]);
+                Thread.Sleep(60000);
+                return 0;
+            case "pipe-held":
+                using (var child = Process.Start(new ProcessStartInfo(image, "hold " + args[1]) {
+                    UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true })) {
+                    while (!File.Exists("pipe-held") && !child.HasExited) Thread.Sleep(10);
+                    return child.HasExited ? 96 : 0;
+                }
+            case "status":
+                if (args.Length != 2 || args[1] != "--json") return 98;
+                string mode = File.ReadAllText("status-mode");
+                int attempt = File.Exists("attempts") ? int.Parse(File.ReadAllText("attempts")) + 1 : 1;
+                File.WriteAllText("attempts", attempt.ToString());
+                if (mode == "settle" && attempt == 1) {
+                    Console.WriteLine("{\"status\":\"error\",\"code\":\"not-running\"}");
+                    return 3;
+                }
+                if (mode == "malformed") Console.WriteLine("{\"model\":{\"preparing\":true}}");
+                else if (mode == "always" || attempt <= (mode == "settle" ? 2 : 1))
+                    Console.WriteLine("{\"model\":{\"preparing\":{\"progress\":50}}}");
+                else {
+                    if (mode == "late") Thread.Sleep(3500);
+                    Console.WriteLine("{\"model\":{\"preparing\":null}}");
+                }
+                return 0;
             case "breakaway":
                 return StartExitChild(image, 0) == 0 && StartExitChild(image, 0x01000000) == 5 ? 0 : 97;
             case "heartbeat":
