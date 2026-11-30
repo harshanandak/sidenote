@@ -113,6 +113,10 @@ fn paused_page_saves_before_recycle_and_undo_restores_session() {
     assert!(rt.find("meeting-delete-error").is_some());
     assert!(rt.state.delete_ui.pending.is_none());
     assert_eq!(rt.state.live_notes.text, DRAFT);
+    tests::assert_refusal_log(
+        id,
+        &[("ui", "unsaved_notes", "paused_notes_flush", "target")],
+    );
     fs::remove_dir(&file).unwrap();
 
     let active = hex_status("recording", PART);

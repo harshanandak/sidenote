@@ -48,9 +48,9 @@ struct Pending {
 fn worker_failed(deleting: bool, error: Option<&io::Error>) -> RecycleResult {
     if deleting {
         if let Some(error) = error {
-            log_delete("worker_spawn", Some(error), Some(false));
+            log_delete("worker_spawn", Some(error), Some(false), "");
         } else {
-            log_delete("worker_panic", None, None);
+            log_delete("worker_panic", None, None, "");
         }
     }
     RecycleResult::Failed {
@@ -171,23 +171,38 @@ fn reason(error: DeleteError) -> Cow<'static, str> {
 }
 
 fn log_delete_failure(error: &DeleteError) {
-    let (failure, partial) = match error {
-        DeleteError::Refused(_) => (None, false),
-        DeleteError::Failed(failure) | DeleteError::RefusedBusy(failure) => (Some(failure), false),
-        DeleteError::Partial { failure, .. } => (Some(failure), true),
+    let (failure, partial, details) = match error {
+        DeleteError::Refused(_) => return, // The eligibility check already logged its cause.
+        DeleteError::RefusedBusy(failure) => {
+            let scope = match failure.stage {
+                DeleteStage::RecycleLock | DeleteStage::ScriptLock | DeleteStage::Settle => {
+                    "global"
+                }
+                _ => "target",
+            };
+            let details =
+                format!(" origin=core eligibility=processing cause=lock_held target_scope={scope}");
+            (failure, false, details)
+        }
+        DeleteError::Failed(failure) => (failure, false, String::new()),
+        DeleteError::Partial { failure, .. } => (failure, true, String::new()),
     };
-    let stage = failure.map_or(DeleteStage::EligibilityCheck, |f| f.stage);
-    log_delete(stage.details().0, failure.map(|f| &f.source), Some(partial));
+    log_delete(
+        failure.stage.details().0,
+        Some(&failure.source),
+        Some(partial),
+        &details,
+    );
 }
 
-fn log_delete(stage: &str, error: Option<&io::Error>, partial: Option<bool>) {
+fn log_delete(stage: &str, error: Option<&io::Error>, partial: Option<bool>, details: &str) {
     let partial = partial.map_or("unknown", |value| if value { "true" } else { "false" });
     let kind = error.map_or_else(|| "none".into(), |e| format!("{:?}", e.kind()));
     let os = error
         .and_then(io::Error::raw_os_error)
         .map_or_else(|| "none".into(), |code| code.to_string());
     sidenote::listener::log(&format!(
-        "meeting_delete failed stage={stage} kind={kind} os={os} partial={partial}"
+        "meeting_delete failed stage={stage} kind={kind} os={os} partial={partial}{details}"
     ));
 }
 
@@ -241,11 +256,49 @@ impl State {
     }
 
     fn delete_refusal(&self, meeting: &Meeting) -> Option<Cow<'static, str>> {
-        self.live_delete_refusal(meeting)
-            .map(|eligibility| reason(DeleteError::Refused(eligibility)))
-            .or(self
-                .edit_busy
-                .then_some("Wait for your changes to save, then try again.".into()))
+        use super::live::Phase as LivePhase;
+        if let Some(eligibility) = self.live_delete_refusal(meeting) {
+            let phase = self.live.as_ref().map(|live| live.phase);
+            let (cause, scope) = match eligibility {
+                Eligibility::Recording if phase == Some(LivePhase::Starting) => {
+                    let scope = self
+                        .live
+                        .as_ref()
+                        .and_then(|live| live.session.as_ref())
+                        .map_or("unknown", |session| {
+                            if session.id == meeting.id
+                                || session.parts.iter().any(|p| p.id == meeting.id)
+                            {
+                                "target"
+                            } else {
+                                "other"
+                            }
+                        });
+                    ("pending_start", scope)
+                }
+                Eligibility::Recording if phase == Some(LivePhase::Paused) => {
+                    let cause = if self.pending_recording_start() {
+                        "pending_start"
+                    } else {
+                        "recorder_busy"
+                    };
+                    (cause, "target")
+                }
+                Eligibility::Recording => ("recording", "target"),
+                Eligibility::Paused => ("paused_session", "target"),
+                Eligibility::Processing => ("live_or_transcript_processing", "target"),
+                Eligibility::UnsavedNotes => ("unsaved_notes", "target"),
+                Eligibility::Peer => ("remote_meeting", "peer"),
+                Eligibility::Ready => ("unexpected_refusal", "unknown"),
+            };
+            core::log_delete_refusal(eligibility, cause, scope, "ui");
+            Some(reason(DeleteError::Refused(eligibility)))
+        } else if self.edit_busy {
+            core::log_delete_refusal(Eligibility::UnsavedNotes, "edit_busy", "global", "ui");
+            Some("Wait for your changes to save, then try again.".into())
+        } else {
+            None
+        }
     }
 
     fn confirm_delete(&mut self) {
@@ -266,6 +319,12 @@ impl State {
         }
         let meeting = meeting.into_owned();
         if !self.flush_paused_notes_for_delete(&meeting.id) {
+            core::log_delete_refusal(
+                Eligibility::UnsavedNotes,
+                "paused_notes_flush",
+                "target",
+                "ui",
+            );
             self.delete_ui.error = Some(
                 "Could not save your latest notes. Try again to save them before deleting.".into(),
             );
@@ -918,7 +977,7 @@ mod tests {
         let (_, mut rt) = fixture();
         let sharing = io::Error::from_raw_os_error(32);
         let contention = format!(
-            "stage=writer_claims kind={:?} os=32 partial=false",
+            "stage=writer_claims kind={:?} os=32 partial=false origin=core eligibility=processing cause=lock_held target_scope=target",
             sharing.kind()
         );
         let refusal = DeleteError::RefusedBusy(DeleteStage::WriterClaims.error(sharing));
@@ -1124,6 +1183,26 @@ mod tests {
             Some(reason(DeleteError::Refused(Eligibility::Peer)))
         );
         assert_eq!(rt.state.live_notes.text, "Draft");
+        assert_refusal_log(
+            &id,
+            &[
+                ("ui", "recording", "pending_start", "unknown"),
+                ("ui", "recording", "recording", "target"),
+                ("ui", "paused", "paused_session", "target"),
+                (
+                    "ui",
+                    "processing",
+                    "live_or_transcript_processing",
+                    "target",
+                ),
+                ("ui", "unsaved_notes", "unsaved_notes", "target"),
+                ("ui", "unsaved_notes", "unsaved_notes", "target"),
+                ("ui", "unsaved_notes", "unsaved_notes", "target"),
+                ("core", "recording", "recording", "target"),
+                ("core", "processing", "status_processing", "target"),
+                ("ui", "peer", "remote_meeting", "peer"),
+            ],
+        );
         assert!(
             storage(&rt.state.store.root)
                 .unwrap()
@@ -1161,6 +1240,101 @@ mod tests {
         wait_recycle(&mut rt);
         assert!(queued.is_file());
         assert!(notes_job.is_file());
+    }
+
+    pub(super) fn assert_refusal_log(id: &str, expected: &[(&str, &str, &str, &str)]) {
+        let log = fs::read_to_string(core::log_path()).unwrap();
+        let lines: Vec<_> = log
+            .lines()
+            .filter_map(|line| {
+                let (_, diagnostic) = line.split_once("meeting_delete failed ")?;
+                assert!(!diagnostic.contains(id) && !diagnostic.contains(TITLE));
+                assert!(!diagnostic.contains("Draft") && !diagnostic.contains("Synthetic peer"));
+                assert!(!diagnostic.contains('/') && !diagnostic.contains('\\'));
+                Some(diagnostic)
+            })
+            .collect();
+        let expected: Vec<_> = expected.iter().map(|(origin, eligibility, cause, scope)| {
+            format!("stage=eligibility kind=none os=none partial=false origin={origin} eligibility={eligibility} cause={cause} target_scope={scope}")
+        }).collect();
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn confirm_logs_unknown_status_unrelated_start_and_pending_inputs() {
+        if in_parent("confirm_logs_unknown_status_unrelated_start_and_pending_inputs") {
+            return;
+        }
+        let (id, mut rt) = fixture();
+        confirm_from(&mut rt, &id, "row");
+        rt.state.edit_busy = true;
+        rt.update(|s, _| s.confirm_delete());
+        rt.state.edit_busy = false;
+        let mut replies = Vec::new();
+        for (version, status, owner) in [
+            (5, "idle", Some(id.as_str())),
+            (6, "unknown", None),
+            (6, "starting", Some("100-7")),
+            (6, "recording", None),
+        ] {
+            let reply = json!({"status":"status", "version":version,
+                "meeting":{"state":status,"id":owner}});
+            replies.push(hex_replies([("status", reply)], || {}));
+            rt.update(|s, _| s.confirm_delete());
+            wait_recycle(&mut rt);
+        }
+        let path = core::meetings_dir().join(&id).join("final.pending");
+        fs::write(&path, "").unwrap();
+        replies.push(hex_status("idle", &id));
+        rt.update(|s, _| s.confirm_delete());
+        wait_recycle(&mut rt);
+        fs::remove_file(&path).unwrap();
+        let root = core::state_dir();
+        let mut session = core::meeting_parts::Meeting::begin(&root, &id, 100).unwrap();
+        replies.push(hex_status("idle", &id));
+        rt.update(|s, _| s.confirm_delete());
+        wait_recycle(&mut rt);
+        session.pending_start_ms = Some(101);
+        session.save(&root).unwrap();
+        replies.push(hex_status("idle", &id));
+        rt.update(|s, _| s.confirm_delete());
+        wait_recycle(&mut rt);
+        session.pending_start_ms = None;
+        session.pause(&root).unwrap();
+        core::meeting_parts::Meeting::pending(&root, 101).unwrap();
+        replies.push(hex_status("idle", &id));
+        rt.update(|s, _| s.confirm_delete());
+        wait_recycle(&mut rt);
+        let mut meeting = rt.state.delete_target(&id).unwrap().into_owned();
+        assert!(matches!(
+            core::recycle_meeting(&meeting, true),
+            Err(DeleteError::Refused(Eligibility::UnsavedNotes))
+        ));
+        meeting.device = Some("Synthetic peer".into());
+        assert!(matches!(
+            core::recycle_meeting(&meeting, false),
+            Err(DeleteError::Refused(Eligibility::Peer))
+        ));
+        assert_refusal_log(
+            &id,
+            &[
+                ("ui", "unsaved_notes", "edit_busy", "global"),
+                ("core", "recording", "protocol_mismatch", "unknown"),
+                ("core", "recording", "status_unknown", "unknown"),
+                ("core", "recording", "starting", "other"),
+                ("core", "recording", "recording", "unknown"),
+                ("core", "processing", "final_pending", "target"),
+                ("core", "recording", "saved_recording", "target"),
+                ("core", "recording", "pending_start", "target"),
+                ("core", "recording", "pending_start", "other"),
+                ("core", "unsaved_notes", "unsaved_notes", "target"),
+                ("core", "peer", "remote_meeting", "peer"),
+            ],
+        );
+        for reply in replies {
+            reply.join().unwrap();
+        }
+        assert!(rt.state.delete_ui.undo.is_none());
     }
 
     #[test]
