@@ -117,6 +117,12 @@ impl RecordCommand {
 pub enum Msg {
     RecordDispatchFailed(RecordCommand),
     StartDone(StartOutcome),
+    StartRetired(
+        String,
+        i64,
+        u64,
+        Result<Option<sidenote::core::meeting_parts::Meeting>, ()>,
+    ),
     NotesRequested {
         id: String,
         request: std::sync::Arc<()>,
@@ -209,6 +215,7 @@ pub struct HexState {
     row_errors: HashMap<String, String>,
     vocab_error: Option<&'static str>,
     record_busy: bool,
+    pub(super) start_retirements: Vec<super::live::RetiringStart>,
     stop: Option<stop::Completion>,
     pending_stop_receipts: Vec<stop::ReceiptWrite>,
     finishing_stops: Vec<stop::ReceiptWrite>,
@@ -273,6 +280,7 @@ impl Default for HexState {
             row_errors: HashMap::new(),
             vocab_error: None,
             record_busy: false,
+            start_retirements: Vec::new(),
             stop: None,
             pending_stop_receipts: Vec::new(),
             finishing_stops: Vec::new(),
@@ -482,7 +490,7 @@ impl State {
     }
 
     /// Runs `work` on its own thread and delivers the result to the UI.
-    fn hex_spawn(&self, work: impl FnOnce(HexEngine) -> Msg + Send + 'static) -> bool {
+    pub(super) fn hex_spawn(&self, work: impl FnOnce(HexEngine) -> Msg + Send + 'static) -> bool {
         let engine = self.hex.engine.clone();
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
@@ -619,6 +627,9 @@ impl State {
                 request,
                 result,
             } => self.parts_notes_requested(&id, &request, result.is_err()),
+            Msg::StartRetired(id, pending_ms, recording, result) => {
+                self.parts_start_retired(&id, pending_ms, recording, result)
+            }
             Msg::RecheckResume((sent, result)) => {
                 self.hex.record_busy = false;
                 match result {
@@ -1136,6 +1147,7 @@ impl State {
     pub(super) fn pending_recording_start(&self) -> bool {
         self.live
             .as_ref()
+            .filter(|live| !live.start_failed)
             .and_then(|live| live.session.as_ref())
             .is_some_and(|m| m.pending_start_ms.is_some())
     }
@@ -1598,10 +1610,13 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
 pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     let recheck = s.hex_stop_unconfirmed() && !s.on_live();
     let receipt_error = s.hex_receipt_error();
+    let retirement_error = receipt_error.is_none() && !recheck && s.parts_has_failed_retirement();
     let note = if let Some(error) = receipt_error {
         error
     } else if recheck {
         stop::UNCONFIRMED
+    } else if retirement_error {
+        "Could not save the end of the failed recording attempt."
     } else if let Some(error) = s.hex.error {
         error
     } else {
@@ -1617,6 +1632,8 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     };
     let action = if recheck || receipt_error.is_some() {
         "Check again"
+    } else if retirement_error {
+        "Try again"
     } else {
         "Dismiss"
     };
@@ -1637,12 +1654,18 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
             )
             .child(
                 crate::ui::widgets::action(action, p)
-                    .key("hex-error-dismiss")
+                    .key(if retirement_error {
+                        "hex-retirement-retry"
+                    } else {
+                        "hex-error-dismiss"
+                    })
                     .on_press(move |s: &mut State| {
                         if recheck {
                             s.hex_recheck_stop();
                         } else if receipt_error.is_some() {
                             s.hex_retry_stop_receipts();
+                        } else if retirement_error {
+                            s.parts_retry_start_retirement();
                         } else if note == super::ai_notes::SUMMARY_STARTING {
                             s.hex.summary_refusal = None;
                         } else if s.hex.error.take().is_none() {

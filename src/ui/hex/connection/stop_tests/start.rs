@@ -227,7 +227,25 @@ fn expire_pending(rt: &mut Runtime<State>) {
             .and_then(|live| live.session.as_mut())
             .unwrap();
         m.pending_start_ms = Some(chrono::Utc::now().timestamp_millis() - 26_000);
+        m.save(&sidenote::core::state_dir()).unwrap();
     });
+}
+
+fn finish_start_retirement(rt: &mut Runtime<State>) {
+    let until = Instant::now() + Duration::from_secs(2);
+    loop {
+        let event = rt
+            .state
+            .events_rx
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .expect("Start retirement result");
+        let done = matches!(&event, Event::Hex(Msg::StartRetired(..)));
+        rt.update(|state, _| state.apply_event(event));
+        if done {
+            break;
+        }
+    }
+    rt.frame(0.2);
 }
 #[test]
 fn recording_without_id_keeps_safety_stop() {
@@ -331,6 +349,7 @@ fn pending_resume_expires_after_fresh_idle() {
     assert!(session(&rt).pending_start_ms.is_some());
     expire_pending(&mut rt);
     deliver_status(&mut rt);
+    finish_start_retirement(&mut rt);
     let after = session(&rt);
     assert_eq!(after.id, meeting_id);
     assert_eq!(after.pending_start_ms, None);
@@ -340,6 +359,49 @@ fn pending_resume_expires_after_fresh_idle() {
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Paused);
     assert!(element(&rt, "meeting-resume").focusable);
     assert!(element(&rt, "meeting-generate").focusable);
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+}
+
+#[test]
+fn failed_resume_retirement_keeps_the_saved_marker_until_retry() {
+    if isolated_api_test("start::failed_resume_retirement_keeps_the_saved_marker_until_retry") {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    let id = restore_paused(&mut rt);
+    let release = hold_start(&api, true, false, "idle");
+    tap(&mut rt, "meeting-resume");
+    let pending = session(&rt).pending_start_ms.unwrap();
+    let root = sidenote::core::state_dir();
+    let lock = root.join("local/meeting-parts").join(format!("{id}.lock"));
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    release.send(()).unwrap();
+    finish_busy(&mut rt);
+    finish_start_retirement(&mut rt);
+    assert_eq!(session(&rt).pending_start_ms, Some(pending));
+    assert_eq!(
+        meeting_parts::read(&root, &id)
+            .unwrap()
+            .unwrap()
+            .pending_start_ms,
+        Some(pending)
+    );
+    assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Paused);
+    assert!(rt.find("hex-retirement-retry").is_some());
+
+    std::fs::remove_dir(&lock).unwrap();
+    tap(&mut rt, "hex-retirement-retry");
+    finish_start_retirement(&mut rt);
+    let saved = meeting_parts::read(&root, &id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(
+        (saved.parts.len(), saved.parts[0].id.as_str()),
+        (1, "100-1")
+    );
+    assert_eq!(session(&rt).pending_start_ms, None);
+    assert_eq!(rt.state.live_notes.text, "matrix old notes");
+    assert!(rt.find("hex-retirement-retry").is_none());
     assert_eq!(api.data.lock().unwrap().starts, 1);
 }
 #[test]
@@ -821,6 +883,7 @@ fn resume_matrix(api: &Fixture, rt: &mut Runtime<State>) {
     deliver_status(rt);
     expire_pending(rt);
     deliver_status(rt);
+    finish_start_retirement(rt);
     let after = session(rt);
     assert_eq!(
         (after.id.as_str(), after.pending_start_ms, after.parts.len()),
@@ -933,7 +996,14 @@ fn wait_for_retirement(rt: &mut Runtime<State>, path: &std::path::Path) {
             Instant::now() < until,
             "failed draft with notes at {path:?} was not retired"
         );
-        rt.update_if(|s, _| s.live_tick());
+        rt.update_if(|s, _| {
+            let mut applied = false;
+            while let Ok(event) = s.events_rx.try_recv() {
+                s.apply_event(event);
+                applied = true;
+            }
+            s.live_tick() || applied
+        });
         std::thread::sleep(Duration::from_millis(10));
     }
     rt.frame(0.2);

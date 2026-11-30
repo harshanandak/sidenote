@@ -4,6 +4,37 @@ fn part(hex: &Path, id: &str, duration: u64, status: &str) {
         "created_at_ms":id.split('-').next().unwrap().parse::<i64>().unwrap(),"duration_ms":duration})).unwrap();
     store_io::atomic_write(&hex.join(id).join("transcript.ndjson"),b"{\"start_ms\":0,\"end_ms\":1000,\"text\":\"Synthetic transcript\",\"source\":\"microphone\"}\n").unwrap();
 }
+
+#[test]
+fn retirement_only_clears_its_saved_attempt_and_retains_saved_parts() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut saved = Meeting::pending(root, 100).unwrap();
+    saved.resume(root, "100-1", 100).unwrap();
+    saved.pause(root).unwrap();
+    saved.pending_start_ms = Some(300);
+    saved.save(root).unwrap();
+
+    retire_start(root, &saved.id, 200, None).unwrap();
+    let stored = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_ms, Some(300));
+
+    let retired = retire_start(root, &saved.id, 300, None).unwrap().unwrap();
+    assert_eq!(retired.pending_start_ms, None);
+    assert!(!saved.confirm_pending(root, "300-1", 300).unwrap());
+    assert_eq!(read(root, &saved.id).unwrap().unwrap().parts.len(), 1);
+
+    saved.pending_start_ms = Some(400);
+    saved.save(root).unwrap();
+    assert!(saved.confirm_pending(root, "400-1", 400).unwrap());
+    let stored = retire_start(root, &saved.id, 400, Some(Draft::Empty))
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.phase, Phase::Recording);
+    assert_eq!(stored.parts.len(), 2);
+    assert_eq!(stored.parts[1].id, "400-1");
+    assert!(inputs(root).join(&saved.id).is_dir());
+}
 #[test]
 fn restart_paused_and_crashed_part_stay_joined() {
     let root = tempfile::tempdir().unwrap();

@@ -28,6 +28,16 @@ use std::{
 };
 
 type Work = Box<dyn FnOnce() + Send>;
+
+#[derive(Clone)]
+pub(super) struct RetiringStart {
+    id: String,
+    pending_ms: i64,
+    recording: u64,
+    draft: Option<sidenote::core::meeting_parts::Draft>,
+    failed: bool,
+}
+
 pub(super) const NO_ID_COPY: &str = "Recording saved. Its summary will appear in Meetings.";
 pub(super) struct NoteWriter {
     tx: mpsc::Sender<Work>,
@@ -327,7 +337,7 @@ pub struct Live {
     /// A render scene: nothing is read, and the bars hold still.
     scene: bool,
     pub close_failed: bool,
-    start_failed: bool,
+    pub(super) start_failed: bool,
     saves: Arc<Mutex<Vec<SaveResult>>>,
     queued: VecDeque<String>,
 }
