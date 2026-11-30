@@ -240,7 +240,7 @@ $cancel = [Threading.CancellationTokenSource]::new()
 $workerCancel = [Threading.CancellationTokenSource]::new()
 $signal = $null
 $sample = [Text.Encoding]::UTF8.GetBytes('sample')
-$artifact = @{
+$fixtureArtifact = @{
     target = 'fixture'; kind = 'bytes'; url = 'https://example.invalid/frozen'
     bytes = $sample.Length
     sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sample)).ToLowerInvariant()
@@ -255,16 +255,16 @@ try {
         @('download_non_https', 'canonical exact HTTPS', 'url', 'http://example.invalid/frozen')
     )) {
         $name, $reason, $field, $value = $case
-        $bad = $artifact.Clone()
+        $bad = $fixtureArtifact.Clone()
         $bad[$field] = $value
         Assert-DownloadRefused $name $reason {
             Read-HexPinnedDownload $bad $path { throw 'Unexpected send.' } -Keep
         }
     }
 
-    $send = {
+    $sendFixtureReply = {
         param($request, $token)
-        if ($request.RequestUri.AbsoluteUri -cne $artifact.url -or !$token.CanBeCanceled) { throw 'Invalid fake request.' }
+        if ($request.RequestUri.AbsoluteUri -cne $fixtureArtifact.url -or !$token.CanBeCanceled) { throw 'Invalid fake request.' }
         $reply = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
         $reply.RequestMessage = $request
         $reply.Content = [Net.Http.ByteArrayContent]::new($sample)
@@ -292,7 +292,7 @@ try {
         $limits = if ($fault -eq 'external') { @{ CancellationToken = $cancel.Token } } else { @{ TimeoutMs = 750 } }
         $seen = @{ verifier = $false; stream = $null }
         Assert-DownloadRefused $name $reason {
-            Read-HexPinnedDownload $artifact $path $send {
+            Read-HexPinnedDownload $fixtureArtifact $path $sendFixtureReply {
                 param($staged, $token)
                 if (![IO.File]::Exists($staged) -or !$token.CanBeCanceled) { throw 'Verifier did not receive its guarded input.' }
                 $seen.verifier = $true
@@ -308,12 +308,12 @@ try {
             ($fault -ne 'reread' -and !$seen.verifier)) { throw "$name was not exercised and cleaned up." }
     }
     $stageFault = $false
-    $pin = $artifact.Clone()
+    $pin = $fixtureArtifact.Clone()
     $result = Read-HexPinnedDownload $pin $path {
         param($request, $token)
         $pin.url = 'https://example.invalid/replacement'
         $pin.sha256 = '0' * 64
-        & $send $request $token
+        & $sendFixtureReply $request $token
     } { 'verified' } -Keep
     if ($result -cne 'verified' -or [IO.File]::ReadAllText($path) -cne 'sample') {
         throw 'Verified download was not retained.'
