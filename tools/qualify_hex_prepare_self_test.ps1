@@ -2,6 +2,12 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'hex_qualification_fixture_helpers.ps1')
 . (Join-Path $PSScriptRoot 'hex_proof_json.ps1')
+
+function Read-SeededPreparationOutput([string]$Text) {
+    if ($Text -cnotmatch '(?s)\A\{.*\}\r?\n\z') { throw 'Invalid seeded preparation output framing.' }
+    Read-ProofJson $Text
+}
+
 if (!$env:pythonLocation -or ![IO.Path]::IsPathFullyQualified($env:pythonLocation)) {
     throw 'FAIL prepare.entry.fixture_python_location'
 }
@@ -68,6 +74,9 @@ function Save-HexQualificationModel([string]$StageRoot) {
     Add-FixtureStep 'model'
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'model_failure_canaries') {
         throw 'Hex model acquisition failed: digest. https://example.invalid/?sig=hex-proof-output-canary C:\hex-proof-path-canary\seed'
+    }
+    if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'model_wrong_error_family') {
+        throw 'Hex archive acquisition failed: digest.'
     }
     $model = Get-HexQualificationModelPin
     [IO.File]::WriteAllText((Join-Path $StageRoot $model.filename), 'pinned model')
@@ -220,6 +229,7 @@ time.sleep(60)
         wav_digest = @('speech', "$speechSteps wav")
         artifact_refusal = @('artifacts', "$speechSteps wav artifacts")
         model_failure_canaries = @('model.pin_or_staging', "$speechSteps wav artifacts model")
+        model_wrong_error_family = @('model.pin_or_staging', "$speechSteps wav artifacts model")
         installer_refusal = @('installer', "$speechSteps wav artifacts model installer")
         sanitized_observation = @('verify-install', $allSteps)
         ready_unlisted_state = @('observe', $allSteps)
@@ -236,6 +246,7 @@ time.sleep(60)
         composed_seed_identity = @('input', "$composedSteps observe")
         composed_seed_path_wrong = @('input', "$composedSteps observe seed_path_prepared")
         composed_seed_path_missing = @('input', "$composedSteps observe seed_path_prepared")
+        composed_seed_path_short = @('input', "$composedSteps observe seed_path_prepared")
         composed_seed_path_reparse = @('input', "$composedSteps observe seed_path_prepared")
         composed_unverified_seed = @('final', $seededSteps)
         composed_untyped_seed = @('final', $seededSteps)
@@ -337,7 +348,7 @@ time.sleep(60)
                 if ($child.ExitCode -ne 1 -or $out -or $err -cne $expectedMessage) {
                     throw "FAIL prepare.entry.$case fixed failure"
                 }
-                if ($case -cin 'composed_model', 'model_failure_canaries', 'composed_ready_expired', 'cleanup_blocked',
+                if ($case -cin 'composed_model', 'model_failure_canaries', 'model_wrong_error_family', 'composed_ready_expired', 'cleanup_blocked',
                     'unverified_seed', 'untyped_seed', 'composed_unverified_seed', 'composed_untyped_seed' -or
                     $case -clike 'composed_seed_path_*') {
                     $fixedLine = '\A' + [regex]::Escape($expectedMessage) + '\r?\n\z'
@@ -347,7 +358,17 @@ time.sleep(60)
                 if ($child.ExitCode -ne 0 -or $err) { throw "FAIL prepare.entry.$case result" }
                 if ($case -ceq 'composed_success') {
                     $projection = [IO.File]::ReadAllText((Join-Path $suite 'projection.json')) | ConvertFrom-Json -AsHashtable
-                    Assert-HexManifest (Read-ProofJson $out) $projection 'preparation projection'
+                    Assert-HexManifest (Read-SeededPreparationOutput $rawOut) $projection 'preparation projection'
+                    foreach ($badFrame in ("`n$rawOut", $out, "$rawOut`n", "$rawOut$rawOut")) {
+                        $accepted = $false
+                        try {
+                            $null = Read-SeededPreparationOutput $badFrame
+                            $accepted = $true
+                        } catch {
+                            if ($_.Exception.Message -cnotin 'Invalid seeded preparation output framing.', 'Invalid Hex proof JSON.') { throw }
+                        }
+                        if ($accepted) { throw 'FAIL prepare.seeded_stdout_framing' }
+                    }
                     if ($rawErr.Length -or $out -match 'https?://|[a-z]:\\|[?&]sig=|hex-proof-(path|output)-canary') {
                         throw 'FAIL prepare.seeded_public_output'
                     }
@@ -362,6 +383,7 @@ time.sleep(60)
                 'ok prepare.model_acquisition_order'
                 'ok prepare.readiness_limits_unchanged'
                 'ok prepare.seeded_composed_success'
+                'ok prepare.seeded_stdout_framing'
                 $null = $cleanedSeedRuns.Add($case)
             }
             if ($case -ceq 'composed_ready_expired') {

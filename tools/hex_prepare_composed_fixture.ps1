@@ -112,6 +112,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
                 $ModelSeedPath = $alternateSeed
             }
             'composed_seed_path_missing' { [IO.File]::Delete($ModelSeedPath) }
+            'composed_seed_path_short' { [IO.File]::WriteAllText($ModelSeedPath, 'short') }
             'composed_seed_path_reparse' {
                 [IO.File]::Move($ModelSeedPath, $alternateSeed)
                 $null = New-Item -ItemType SymbolicLink -Path $ModelSeedPath -Target $alternateSeed

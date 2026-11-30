@@ -16,7 +16,7 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
             if (!(Test-HexQualificationModelPin $contract.hex_model) -or
                 ![string]::Equals($ModelSeedPath, [IO.Path]::Combine($stage, $contract.hex_model.filename), [StringComparison]::OrdinalIgnoreCase) -or
                 ![IO.File]::Exists($ModelSeedPath)) { throw 'Invalid preparation seed identity or path.' }
-            Assert-HexQualificationPathChain $ModelSeedPath
+            Assert-HexQualificationFile ([IO.Path]::GetDirectoryName($ModelSeedPath)) ([IO.Path]::GetFileName($ModelSeedPath)) $contract.hex_model
         }
         $candidate = Get-HexCandidate 'dev-1782'
         $paths = @{
