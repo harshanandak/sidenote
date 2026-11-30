@@ -107,6 +107,7 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok qualification.files.installer_redirect_opt_in_refused' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
+    $results -cnotcontains 'ok qualification.prepare.stop_failure' -or
     $results -cnotcontains 'ok seed.destination' -or $results -cnotcontains 'ok seed.reparse_refused' -or
     $results -cnotcontains 'ok seed.changed_refused' -or $results -cnotcontains 'ok seed.settings_apply_bounded' -or
     $results -cnotcontains 'ok seed.wrong_model_refused' -or $results -cnotcontains 'ok seed.bytes_not_network_proof' -or

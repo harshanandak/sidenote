@@ -21,6 +21,10 @@ function Get-HexPairInstallDeadline($Runner, [int]$Budget) {
     $Runner.Deadline($Budget)
 }
 
+function Stop-HexPairJob($Runner) {
+    $Runner.Stop()
+}
+
 function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits,
     [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [switch]$Preparation, [string]$ModelSeedPath) {
     if ($ModelSeedPath -and !$Preparation) { Throw-ProofFailure 'input' }
@@ -139,13 +143,20 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
     finally {
         if ($runner) {
             try {
-                $runner.Stop()
-                $runner.CloseProcesses(); $runner.Trace.Add('close-process')
-                if ($work) { Close-ProofWorkspace $work; $runner.Trace.Add('release-files') }
+                try { Stop-HexPairJob $runner }
+                finally {
+                    try { $runner.CloseProcesses(); $runner.Trace.Add('close-process') }
+                    finally {
+                        try {
+                            if ($work) { Close-ProofWorkspace $work; $runner.Trace.Add('release-files') }
+                        } finally {
+                            $runner.Job.Dispose()
+                            $runner.Trace.Add('close-job')
+                        }
+                    }
+                }
             } catch { if (!$failure) { $failure = 'cleanup' } }
             finally {
-                $runner.Job.Dispose()
-                $runner.Trace.Add('close-job')
                 if ($null -ne $Trace) { $Trace.AddRange($runner.Trace) }
             }
         }

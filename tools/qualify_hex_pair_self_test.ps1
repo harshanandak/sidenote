@@ -14,6 +14,7 @@ $prepareCases = [ordered]@{
     audio_mismatch = 'input'; evidence_missing = 'evidence'; evidence_changed = 'evidence'; install_exit = 'install'; install_stray = 'install'
     binaries_swapped = 'verify-install'; exe_digest = 'verify-install'; console_digest = 'verify-install'
     pointer_crlf = 'verify-install'; status_pid = 'ready.reply'; relaunch_pid = 'relaunch'
+    stop_failure = 'ready.reply'
     quit_reply = 'quit'; not_stopped = 'stopped'
 }
 $seedCases = [ordered]@{
@@ -51,7 +52,8 @@ else { . (Join-Path $PSScriptRoot 'qualify_hex_pair_internal.ps1') }
 $fixtureName = if ($Preparation) { "prepare-$Scenario" } else { $Scenario }
 $root = [IO.Directory]::CreateDirectory((Join-Path $FixtureRoot $fixtureName)).FullName
 $root = [HexProofRunner]::CanonicalDirectory($root)
-$null = [IO.File]::WriteAllText((Join-Path $root 'fake-scenario.json'), (ConvertTo-Json $Scenario -Compress))
+$fakeScenario = if ($Scenario -ceq 'stop_failure') { 'status_pid' } else { $Scenario }
+$null = [IO.File]::WriteAllText((Join-Path $root 'fake-scenario.json'), (ConvertTo-Json $fakeScenario -Compress))
 $fake = Join-Path $FixtureRoot 'fake.exe'
 $bytes = [IO.File]::ReadAllBytes($fake)
 $paths = @{ Evidence = Join-Path $root 'evidence.json'; Installer = Join-Path $root 'installer.exe'; Sidenote = $fake; Audio = $fake; Probe = $fake }
@@ -173,6 +175,16 @@ function Invoke-PreparationFixture {
     }
     Invoke-HexInstallerPreparation $workRoot $stage ($fixturePins | ConvertTo-Json -Depth 8) $prepareSource $limits $trace 'work'
 }
+$stopWitness = @{}
+if ($Scenario -ceq 'stop_failure') {
+    function Stop-HexPairJob($Runner) {
+        $stopWitness.job = $Runner.Job
+        # Drain the synthetic processes before injecting the stop failure.
+        $Runner.Stop()
+        $Runner.Trace.Add('stop-threw')
+        throw 'Synthetic stop failure.'
+    }
+}
 $failure = ''
 try {
     & {
@@ -269,6 +281,14 @@ if ($step) {
         if ($Preparation) { 'ok qualification.prepare.cleanup' } else { 'ok pair.cleanup_order' }
     }
     if ($Preparation) {
+        if ($Scenario -ceq 'stop_failure') {
+            Assert ([IO.File]::ReadAllText((Join-Path $run 'guards')) -ceq '3') 'installed file guards were held'
+            Assert ($stopWitness.job.IsClosed -and
+                ($trace -join ',') -clike '*,stop-threw,close-process,release-files,close-job') 'cleanup after stop failure'
+            Assert-ProofNamespace $work
+            [IO.Directory]::Delete($work, $true)
+            Assert (![IO.Directory]::Exists($work)) 'owned tree removed'
+        }
         if ($Scenario -ceq 'relaunch_pid') {
             Assert ($fixtureResidentPids.Count -eq 2 -and $fixtureResidentPids[0] -gt 0 -and
                 $fixtureResidentPids[1] -gt 0 -and $fixtureResidentPids[0] -ne $fixtureResidentPids[1]) 'two distinct native PID reads'
