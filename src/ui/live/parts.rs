@@ -1,10 +1,13 @@
 use super::*;
 use crate::ui::Event;
+use rune::Tx;
 use sidenote::core::{
     self,
     meeting_completion::{self, NotesIntent, Record},
     meeting_parts::{self, Draft, Meeting, Phase as SavedPhase},
 };
+
+const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 
 fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let mut candidates = Vec::new();
@@ -224,7 +227,7 @@ impl State {
         &mut self,
         id: &str,
         request: &Arc<()>,
-        failed: bool,
+        result: Result<Option<core::notes::Submission>, sidenote::hex_engine::HexError>,
     ) {
         let Some((pending, requested_parts)) = self.pending_notes_submissions.get(id) else {
             return;
@@ -234,23 +237,64 @@ impl State {
         }
         let requested_parts = *requested_parts;
         self.pending_notes_submissions.remove(id);
+        self.deferred_notes_failures.remove(id);
         self.hex
             .summary_refusal
             .take_if(|(meeting, _)| meeting == id);
-        if failed {
-            self.parts_notes_failed(
-                id,
-                requested_parts,
-                "Notes could not start. Check the notes engine and try Generate notes again.",
-            );
+        match result {
+            Ok(None) => {}
+            Ok(Some(submission)) if submission.admission != core::notes::Admission::Skipped => {
+                self.apply_notes_admission(id, submission);
+            }
+            _ => {
+                self.parts_notes_failed(
+                    id,
+                    requested_parts,
+                    "Notes could not start. Check the notes engine and try Generate notes again.",
+                );
+            }
         }
     }
 
-    fn parts_notes_failed(&mut self, id: &str, requested_parts: usize, message: &'static str) {
+    pub(in crate::ui) fn reconcile_failed_notes(&mut self, now: Instant, tx: &mut Tx) -> bool {
+        let mut changed = false;
+        for (id, failure @ (parts, message, when)) in
+            std::mem::take(&mut self.deferred_notes_failures)
+        {
+            if now < when || self.pending_notes_submissions.contains_key(&id) {
+                self.deferred_notes_failures.insert(id, failure);
+            } else {
+                changed |= self.parts_notes_failed(&id, parts, message);
+            }
+        }
+        if !self.deferred_notes_failures.is_empty() {
+            tx.wake_after(NOTES_FAILURE_RECHECK);
+        }
+        changed
+    }
+
+    fn parts_notes_failed(
+        &mut self,
+        id: &str,
+        requested_parts: usize,
+        message: &'static str,
+    ) -> bool {
+        self.deferred_notes_failures.remove(id);
         let saved = meeting_parts::pause_failed_submission(&core::state_dir(), id, requested_parts);
         match &saved {
-            Ok(None) => return,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Ok(None) => return false,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                self.deferred_notes_failures.insert(
+                    id.into(),
+                    (
+                        requested_parts,
+                        message,
+                        Instant::now() + NOTES_FAILURE_RECHECK,
+                    ),
+                );
+                return false;
+            }
             _ => {}
         }
         let live = self.live.as_mut().filter(|live| {
@@ -282,6 +326,7 @@ impl State {
         {
             self.hex.notes_error = Some((id.into(), message));
         }
+        true
     }
     pub(super) fn parts_drop_unstarted(&mut self, closing: bool) -> bool {
         if self.hex_stop_pending() {

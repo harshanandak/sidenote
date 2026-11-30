@@ -734,6 +734,8 @@ impl State {
     pub(super) fn clear_deleted_live(&mut self, ids: &BTreeSet<String>) {
         self.pending_notes_submissions
             .retain(|id, _| !ids.contains(id));
+        self.deferred_notes_failures
+            .retain(|id, _| !ids.contains(id));
         self.hex.summary_refusal.take_if(|(id, _)| ids.contains(id));
         self.hex.notes_error.take_if(|(id, _)| ids.contains(id));
         self.live_ready.take_if(|id| ids.contains(id));
@@ -2267,7 +2269,7 @@ mod writer_tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(preparing(&rt));
-        rt.update(|s, _| s.parts_notes_requested(A, &submission, false));
+        rt.update(|s, _| s.parts_notes_requested(A, &submission, Ok(None)));
         rt.settle_all();
         rt.frame(0.0);
         assert!(!preparing(&rt));
