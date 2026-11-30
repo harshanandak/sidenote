@@ -65,6 +65,17 @@ function Assert-HexPairEvidence([string]$Path, $Candidate) {
     $expected
 }
 
+function Test-HexProofModelId([string]$Id) {
+    $catalog = @(
+        'parakeet_unified_en', 'parakeet_v2', 'parakeet_v3', 'orukeet', 'fluid_speech_pro',
+        'whisper_large_v3_turbo', 'qwen3_asr06_b', 'qwencleo_asr_1_7b', 'ivrit_whisper_large_v3_turbo',
+        'sense_voice_small', 'cohere_transcribe', 'underdog_bark_3_pro', 'underdog_bark_3_clean',
+        'parakeet_ultra', 'nemotron_3_5_asr', 'gigaam_v3', 'nb_whisper_medium', 'kb_whisper_medium',
+        'granite_speech_5', 'apple_speech'
+    )
+    [Array]::IndexOf($catalog, $Id) -ge 0 -or $Id -cmatch '\Acustom-[0-9a-f]{16}\z'
+}
+
 function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid) {
     if ($ExitCode -ne 0) { throw 'Hex status exited unsuccessfully.' }
     $root = Read-ProofJson $Text
@@ -80,9 +91,8 @@ function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$Re
     $model = Get-HexJsonValue $root 'model' 'Object'
     $modelId = (Get-HexJsonValue $model 'id' 'String').GetString()
     $preparing = Get-HexJsonValue $model 'preparing' ('String', 'Null')
-    $modelIdPattern = '\A[A-Za-z0-9_.-]{1,128}\z'
-    if ($modelId -cnotmatch $modelIdPattern -or
-        ($preparing.ValueKind -eq 'String' -and $preparing.GetString() -cnotmatch $modelIdPattern)) {
+    if (!(Test-HexProofModelId $modelId) -or
+        ($preparing.ValueKind -eq 'String' -and !(Test-HexProofModelId ($preparing.GetString())))) {
         throw 'Invalid Hex model ID.'
     }
     $listener = Get-HexJsonValue $root 'listener' 'Object'

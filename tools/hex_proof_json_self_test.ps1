@@ -81,9 +81,9 @@ try {
     Assert-JsonRefused 'json.evidence_variants/encoding' 'Invalid Hex evidence UTF-8.' { Assert-HexPairEvidence $evidencePath $pin }
 } finally { [IO.File]::Delete($evidencePath) }
 
-$status = '{"status":"status","version":6,"app_version":"0.0.0-dev-1782","pid":123,"meeting":{"state":"idle"},"capture":{"state":"idle"},"model":{"id":"model_1","preparing":null},"listener":{"running":true}}'
+$status = '{"status":"status","version":6,"app_version":"0.0.0-dev-1782","pid":123,"meeting":{"state":"idle"},"capture":{"state":"idle"},"model":{"id":"parakeet_unified_en","preparing":null},"listener":{"running":true}}'
 $before = Read-HexStatusReply $status 0 $pin 123
-$pending = Read-HexStatusReply ($status.Replace('"preparing":null', '"preparing":"model-2"')) 0 $pin 123
+$pending = Read-HexStatusReply ($status.Replace('"preparing":null', '"preparing":"parakeet_v2"')) 0 $pin 123
 Assert-JsonFixture 'json.status_reply' ($before.state -ceq 'ready' -and $pending.state -ceq 'preparing' -and
     $before.snapshot.listener_running -ceq $true) "ready=$($before.state), pending=$($pending.state), listener=$($before.snapshot.listener_running)"
 foreach ($case in @(
@@ -95,8 +95,8 @@ foreach ($case in @(
     @('wrong_pid', '"pid":123', '"pid":124', 'Candidate manifest mismatch: pid'),
     @('meeting', '"meeting":{"state":"idle"}', '"meeting":{"state":"recording"}', 'Candidate manifest mismatch: meeting.state'),
     @('capture', '"capture":{"state":"idle"}', '"capture":{"state":"active"}', 'Candidate manifest mismatch: capture.state'),
-    @('long_model', 'model_1', ('a' * 129), 'Invalid Hex model ID.'),
-    @('model_space', 'model_1', 'model 1', 'Invalid Hex model ID.'),
+    @('long_model', 'parakeet_unified_en', ('a' * 129), 'Invalid Hex model ID.'),
+    @('model_space', 'parakeet_unified_en', 'model 1', 'Invalid Hex model ID.'),
     @('missing_preparing', ',"preparing":null', '', 'Invalid Hex reply property: preparing'),
     @('object_preparing', '"preparing":null', '"preparing":{}', 'Invalid Hex reply property: preparing'),
     @('blank_preparing', '"preparing":null', '"preparing":""', 'Invalid Hex model ID.'),
@@ -109,6 +109,33 @@ foreach ($case in @(
     Assert-JsonRefused "json.status_reply/$name" $why { Read-HexStatusReply ($status.Replace($old, $new)) 0 $pin 123 }
 }
 Assert-JsonRefused 'json.status_reply/exit' 'Hex status exited unsuccessfully.' { Read-HexStatusReply $status 1 $pin 123 }
+
+# Frozen Hex's complete as_str() catalog plus a representative imported model.
+foreach ($id in 'parakeet_unified_en', 'parakeet_v2', 'parakeet_v3', 'orukeet', 'fluid_speech_pro',
+    'whisper_large_v3_turbo', 'qwen3_asr06_b', 'qwencleo_asr_1_7b', 'ivrit_whisper_large_v3_turbo',
+    'sense_voice_small', 'cohere_transcribe', 'underdog_bark_3_pro', 'underdog_bark_3_clean',
+    'parakeet_ultra', 'nemotron_3_5_asr', 'gigaam_v3', 'nb_whisper_medium', 'kb_whisper_medium',
+    'granite_speech_5', 'apple_speech', 'custom-0123456789abcdef') {
+    $ready = Read-HexStatusReply ($status.Replace('parakeet_unified_en', $id)) 0 $pin 123
+    $pending = Read-HexStatusReply ($status.Replace('null', ('"' + $id + '"'))) 0 $pin 123
+    Assert-JsonFixture "json.status_reply/model_id/$id" ($ready.snapshot.model_id -ceq $id -and
+        $ready.state -ceq 'ready' -and $pending.state -ceq 'preparing') "model=$($ready.snapshot.model_id), ready=$($ready.state), preparing=$($pending.state)"
+}
+foreach ($case in @(
+    @('unknown_underscore', 'model_1'), @('unknown_dash', 'model-2'), @('catalog_case', 'Parakeet_v3'),
+    @('catalog_unicode', 'parakeet_\u00adv3'),
+    @('prefix_case', 'Custom-0123456789abcdef'), @('digit_case', 'custom-0123456789abcdeF'),
+    @('non_hex', 'custom-0123456789abcdeg'), @('short', 'custom-0123456789abcde'),
+    @('long', 'custom-0123456789abcdef0'), @('trailing_newline', 'custom-0123456789abcdef\n')
+)) {
+    $name, $id = $case
+    Assert-JsonRefused "json.status_reply/id/$name" 'Invalid Hex model ID.' {
+        Read-HexStatusReply ($status.Replace('parakeet_unified_en', $id)) 0 $pin 123
+    }
+    Assert-JsonRefused "json.status_reply/preparing/$name" 'Invalid Hex model ID.' {
+        Read-HexStatusReply ($status.Replace('null', ('"' + $id + '"'))) 0 $pin 123
+    }
+}
 
 $notRunning = '{"status":"error","code":"not-running"}'
 Read-HexNotRunningReply $notRunning 3
@@ -162,8 +189,8 @@ $projection = New-HexPairProjection $evidence 'windows_x86_64' $before $after $p
 $expectedProjection = [ordered]@{
     target = 'windows_x86_64'; version = $produced.version; source_commit = $produced.source_commit; publish_run = $produced.publish_run
     artifacts = $produced.artifacts
-    before = @{ app_version = $produced.version; protocol = 6; model_id = 'model_1'; listener_running = $true }
-    after = @{ app_version = $produced.version; protocol = 6; model_id = 'model_1'; listener_running = $false }
+    before = @{ app_version = $produced.version; protocol = 6; model_id = 'parakeet_unified_en'; listener_running = $true }
+    after = @{ app_version = $produced.version; protocol = 6; model_id = 'parakeet_unified_en'; listener_running = $false }
     relaunch_new_pid = $true; probe = ($probeText | ConvertFrom-Json -AsHashtable)
 }
 $projected = $projection | ConvertTo-Json -Compress -Depth 8
