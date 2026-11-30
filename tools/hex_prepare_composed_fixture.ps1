@@ -127,10 +127,20 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
         'composed_ready_status_exit' { 'status_failed' }
         'composed_ready_status_unknown' { 'status_oversize' }
         'composed_ready_reply' { 'status_pid' }
+        'composed_ready_reply_error' { 'seed_status_error' }
+        'composed_ready_reply_uninstalled' { 'seed_status_uninstalled' }
+        'composed_ready_reply_unknown' { 'seed_status_error' }
         'composed_ready_expired' { 'ready_timeout' }
         default { 'composed_success' }
     }
     [IO.File]::WriteAllText((Join-Path $WorkRoot 'fake-scenario.json'), (ConvertTo-Json $scenario -Compress))
+    if ($fixtureCase -ceq 'composed_ready_reply_unknown') {
+        $readFixtureStatus = ${function:Read-HexStatusReply}
+        function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid, [string]$SeedModelId) {
+            try { & $readFixtureStatus @PSBoundParameters }
+            catch { throw 'Invalid Hex reply property: hex.proof.canary' }
+        }
+    }
     if ($fixtureCase -cin 'composed_ready_launch_setup', 'composed_ready_launch') {
         $readFixtureNamespace = ${function:Assert-ProofNamespace}
         $failOn = if ($fixtureCase -ceq 'composed_ready_launch_setup') { 1 } else { 2 }

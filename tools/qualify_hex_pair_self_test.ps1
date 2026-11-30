@@ -13,14 +13,14 @@ $prepareCases = [ordered]@{
     success = ''; invalid_provenance = 'input'; stale_source = 'input'; input_mismatch = 'input'; copy_missing = 'input'
     audio_mismatch = 'input'; evidence_missing = 'evidence'; evidence_changed = 'evidence'; install_exit = 'install'; install_stray = 'install'
     binaries_swapped = 'verify-install'; exe_digest = 'verify-install'; console_digest = 'verify-install'
-    pointer_crlf = 'verify-install'; status_pid = 'ready.reply'; relaunch_pid = 'relaunch'
-    stop_failure = 'ready.reply'
+    pointer_crlf = 'verify-install'; status_pid = 'ready.reply (field=pid; last=unknown)'; relaunch_pid = 'relaunch'
+    stop_failure = 'ready.reply (field=pid; last=unknown)'
     quit_reply = 'quit'; not_stopped = 'stopped'
 }
 $seedCases = [ordered]@{
     seed_success = ''; seed_full_refused = 'input'; seed_bad_image = 'verify-install'
     seed_reparse = 'stage'; seed_collision = 'stage'; seed_changed = 'stage'; seed_short = 'stage'
-    seed_settings_bad = 'start'; seed_wrong_model = 'ready.reply'; seed_wrong_relaunch = 'relaunch'
+    seed_settings_bad = 'start'; seed_wrong_model = 'ready.reply (field=model.id; last=unknown)'; seed_wrong_relaunch = 'relaunch'
     seed_settings_stray = 'start'; seed_settings_bom = 'start'
     seed_bytes_preparing = 'ready.expired (last=preparing)'
     seed_bytes_exact = 'ready.expired (last=preparing)'
