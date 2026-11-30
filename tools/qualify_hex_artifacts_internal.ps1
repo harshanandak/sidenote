@@ -96,12 +96,23 @@ function Get-HexArtifacts($Manifest) {
     }
 }
 
-function Read-HexArtifact($Artifact, [string]$Signer, [string]$Folder, [scriptblock]$Send, [scriptblock]$ReadSignature) {
+function New-HexDownloadClient {
+    $handler = [Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    [Net.Http.HttpClient]::new($handler)
+}
+
+function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [scriptblock]$Verify,
+    [switch]$Keep, [ValidateRange(1, 120000)][int]$TimeoutMs = 120000) {
     $id = "$($Artifact.target).$($Artifact.kind)"
-    $path = Join-Path $Folder "$id.$($Artifact.filename)"
+    if ($Artifact.bytes -lt 1 -or $Artifact.bytes -gt 512MB -or $Artifact.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+        !([uri]$Artifact.url).IsAbsoluteUri -or ([uri]$Artifact.url).Scheme -cne 'https') {
+        throw 'Require a pinned HTTPS download with an exact size and SHA-256.'
+    }
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $Artifact.url)
-    $timeout = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(2))
+    $timeout = [Threading.CancellationTokenSource]::new($TimeoutMs)
     $file = $null
+    $retained = $false
     try {
         $reply = & $Send $request $timeout.Token
         try {
@@ -126,6 +137,7 @@ function Read-HexArtifact($Artifact, [string]$Signer, [string]$Folder, [scriptbl
                 if ($file.Length -ne $Artifact.bytes) { throw "$id body is truncated." }
                 $sha = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
             } finally { $hash.Dispose() }
+            $timeout.Token.ThrowIfCancellationRequested()
             if ($sha -cne $Artifact.sha256) { throw "$id SHA-256 mismatch." }
             $file.Dispose()
             $file = [IO.File]::OpenRead($path)
@@ -134,19 +146,46 @@ function Read-HexArtifact($Artifact, [string]$Signer, [string]$Folder, [scriptbl
             try { $stagedSha = [Convert]::ToHexString($digest.ComputeHash($file)) }
             finally { $digest.Dispose() }
             if ($stagedSha -ine $sha) { throw "$id staged SHA-256 changed before verification." }
-            $signature = & $ReadSignature $path
-            if ($signature.status -cne 'Valid' -or ![string]::Equals($signature.signer, $Signer) -or $signature.timestamped -ne $true) {
-                throw "$id requires a valid, timestamped signature from the expected signer."
-            }
-            [ordered]@{
-                target = $Artifact.target; kind = $Artifact.kind; url = $Artifact.url
-                bytes = $file.Length; sha256 = $sha; signature = $signature
-            }
+            if ($Verify) { & $Verify $path }
         } finally { $reply.Dispose() }
+        $retained = $Keep.IsPresent
     } finally {
         $timeout.Dispose()
         $request.Dispose()
-        if ($null -ne $file) { $file.Dispose(); [IO.File]::Delete($path) }
+        if ($null -ne $file) {
+            $file.Dispose()
+            if (!$retained) { [IO.File]::Delete($path) }
+        }
+    }
+}
+
+function Read-HexAuthenticode([string]$Path) {
+    $signature = Microsoft.PowerShell.Security\Get-AuthenticodeSignature -LiteralPath $Path
+    $signer = if ($signature.SignerCertificate) { $signature.SignerCertificate.GetNameInfo('SimpleName', $false) }
+    @{
+        status = [string]$signature.Status
+        signer = $signer
+        timestamped = $null -ne $signature.TimeStamperCertificate
+    }
+}
+
+function Read-HexArtifactSignature([string]$Path, [string]$Signer, $Artifact, [scriptblock]$ReadSignature) {
+    $signature = & $ReadSignature $Path
+    if ($signature.status -cne 'Valid' -or ![string]::Equals($signature.signer, $Signer) -or $signature.timestamped -ne $true) {
+        throw "$($Artifact.target).$($Artifact.kind) requires a valid, timestamped signature from the expected signer."
+    }
+    $signature
+}
+
+function Read-HexArtifact($Artifact, [string]$Signer, [string]$Folder, [scriptblock]$Send, [scriptblock]$ReadSignature) {
+    $path = Join-Path $Folder "$($Artifact.target).$($Artifact.kind).$($Artifact.filename)"
+    Read-HexPinnedDownload $Artifact $path $Send {
+        param($path)
+        [ordered]@{
+            target = $Artifact.target; kind = $Artifact.kind; url = $Artifact.url
+            bytes = $Artifact.bytes; sha256 = $Artifact.sha256
+            signature = Read-HexArtifactSignature $path $Signer $Artifact $ReadSignature
+        }
     }
 }
 

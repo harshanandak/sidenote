@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $wrapper = Join-Path $PSScriptRoot 'qualify_hex_artifacts.ps1'
 try { . $wrapper; throw 'The wrapper accepted dot-sourcing.' }
 catch { if ($_.Exception.Message -cne 'Run the qualification tool with -File.') { throw } }
-$ast = [Management.Automation.Language.Parser]::ParseFile($wrapper, [ref]$null, [ref]$null)
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PSScriptRoot 'qualify_hex_artifacts_internal.ps1'), [ref]$null, [ref]$null)
 $verifier = $ast.Find({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -like '*Get-AuthenticodeSignature' }, $true)
 if ($verifier.GetCommandName() -cne 'Microsoft.PowerShell.Security\Get-AuthenticodeSignature') { throw 'The verifier must be module-qualified.' }
 . (Join-Path $PSScriptRoot 'qualify_hex_artifacts_internal.ps1')
