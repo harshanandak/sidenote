@@ -1,5 +1,8 @@
 use super::{
-    tests::{hex_replies, hex_status, in_parent, runtime, tap, wait_recycle, write},
+    tests::{
+        apply_recycle_event, hex_replies, hex_status, in_parent, next_recycle_event, runtime, tap,
+        wait_recycle, write,
+    },
     *,
 };
 use crate::ui::{hex::Msg, live, updates};
@@ -9,11 +12,7 @@ use sidenote::{
     core::meeting_parts,
     hex_engine::{Capabilities, Feature, HexEngine, HexError, PROTOCOL, Support, sample_status},
 };
-use std::{
-    fs,
-    sync::{Arc, mpsc},
-    time::Instant,
-};
+use std::{fs, sync::Arc, time::Instant};
 
 const PART: &str = "100-1";
 const DRAFT: &str = "Synthetic agenda with the latest edit.";
@@ -188,24 +187,26 @@ fn list_delete_after_switch_keeps_the_other_paused_meeting() {
     rt.state
         .pending_notes_submissions
         .insert(other.id.clone(), (Arc::new(()), 1));
-    let (resume, held) = mpsc::channel();
-    let api = hex_replies([("status", status("idle", None))], move || {
-        held.recv_timeout(Duration::from_secs(2)).unwrap();
-    });
+    let api = hex_status("idle", PART);
     tap(&mut rt, "delete-confirm");
     assert!(rt.state.delete_ui.pending.is_some());
-    assert_eq!(
-        fs::read_to_string(inputs.join(&meeting.id).join("notes.md")).unwrap(),
-        DRAFT
-    );
+    // Wait for the real completion, then switch pages before letting the UI apply it.
+    let completed = next_recycle_event(&mut rt.state);
+    api.join().unwrap();
+    let Event::MeetingRecycle {
+        result: RecycleResult::Deleted(transaction),
+        ..
+    } = &completed
+    else {
+        panic!("list deletion did not recycle the paused meeting");
+    };
+    let transaction = transaction.clone();
     rt.update(|s, tx| {
         s.select(&other.id, tx);
         assert!(s.parts_select());
         s.open_live();
     });
-    resume.send(()).unwrap();
-    wait_recycle(&mut rt);
-    api.join().unwrap();
+    apply_recycle_event(&mut rt, completed);
 
     assert!(!rt.state.pending_notes_submissions.contains_key(&meeting.id));
     rt.state.apply_event(Event::Hex(Msg::NotesRequested {
@@ -221,4 +222,11 @@ fn list_delete_after_switch_keeps_the_other_paused_meeting() {
     assert_eq!(rt.state.live_notes.text, other_notes);
     assert!(rt.state.on_live());
     assert!(rt.find("meeting-resume").is_some());
+
+    rt.update(|s, _| s.restore_deleted(&transaction));
+    wait_recycle(&mut rt);
+    assert_eq!(
+        fs::read_to_string(inputs.join(&meeting.id).join("notes.md")).unwrap(),
+        DRAFT
+    );
 }

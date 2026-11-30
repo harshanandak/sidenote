@@ -718,7 +718,7 @@ mod tests {
         }
     }
 
-    fn next_recycle_event(state: &mut State) -> Event {
+    pub(super) fn next_recycle_event(state: &mut State) -> Event {
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
             let event = state
@@ -740,7 +740,7 @@ mod tests {
         rt.poll = None;
     }
 
-    fn apply_recycle_event(rt: &mut Runtime<State>, event: Event) {
+    pub(super) fn apply_recycle_event(rt: &mut Runtime<State>, event: Event) {
         poll_recycle_event(rt, event);
         assert!(
             rt.state.delete_ui.pending.is_none(),
