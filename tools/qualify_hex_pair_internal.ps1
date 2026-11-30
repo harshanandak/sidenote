@@ -22,9 +22,11 @@ function Get-HexPairInstallDeadline($Runner, [int]$Budget) {
 }
 
 function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits,
-    [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [switch]$Preparation) {
+    [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [switch]$Preparation, [string]$ModelSeedPath) {
+    if ($ModelSeedPath -and !$Preparation) { Throw-ProofFailure 'input' }
     $step = 'admit'
     $runner = $work = $failure = $null
+    $seedModelId = $null
     try {
         $runner = [HexProofRunner]::new($Limits.Overall)
         $work = Open-ProofWorkspace $WorkRoot $Leaf
@@ -55,6 +57,32 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
         $exe = Open-ProofFile $work ([IO.Path]::Combine($versionFolder, 'hex.exe')) $pin.exe.bytes $pin.exe.sha256
         $console = Open-ProofFile $work ([IO.Path]::Combine($versionFolder, 'hex.com')) $pin.console.bytes $pin.console.sha256
 
+        if ($ModelSeedPath) {
+            $step = 'stage'
+            $modelPin = Get-HexQualificationModelPin
+            Assert-ProofPathSyntax $ModelSeedPath
+            $null = Resolve-ProofWorkRoot ([IO.Path]::GetDirectoryName($ModelSeedPath))
+            Assert-ProofChain $ModelSeedPath
+            Assert-ProofChain $work.Install
+            $models = [IO.Path]::Combine($work.Install, 'models')
+            [HexProofRunner]::CreateWorkspace($models)
+            $null = Copy-ProofInput $work $ModelSeedPath $modelPin.filename $modelPin.bytes $modelPin.sha256 -Destination $models -ExactSize
+            Assert-ProofNamespace $work.Root
+
+            $step = 'start'
+            $patch = [IO.Path]::Combine($work.Inputs, 'model-selection.json')
+            $patchBytes = [Text.Encoding]::UTF8.GetBytes('{"transcription.model":"parakeet_unified_en","transcription.language":"en"}')
+            $patchFile = [IO.File]::Open($patch, 'CreateNew', 'Write', 'None')
+            try { $patchFile.Write($patchBytes, 0, $patchBytes.Length) } finally { $patchFile.Dispose() }
+            $patchHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($patchBytes))
+            $null = Open-ProofFile $work $patch $patchBytes.Length $patchHash -ExactSize
+            $launch = Get-ProofLaunch $work $console
+            $reply = Invoke-ProofCommand $runner @launch -Argv @('settings', 'apply', $patch, '--json') -Limit $Limits.Command -Step $step -Until $runner.Overall
+            Read-HexSettingsApplyReply $reply.Output $reply.Exit $Candidate.manifest.protocol
+            if ($runner.Active) { throw 'Settings apply left a process running.' }
+            $seedModelId = $modelPin.id
+        }
+
         $firstPid = 0
         foreach ($turn in 'start', 'relaunch') {
             $step = $turn
@@ -68,9 +96,9 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             $reply = Wait-ProofReady $runner @launch -Limit $Limits.Ready -CommandLimit $Limits.Command -Classify {
                 param($reply)
                 if ($reply.Exit -eq 3) { Read-HexNotRunningReply $reply.Output $reply.Exit; return 'not-running' }
-                (Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid).state
+                (Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid $seedModelId).state
             } -ValidateLaunch { Assert-ProofNamespace $work.Root } -Diagnostic $readyDiagnostic
-            $status = Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid
+            $status = Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid $seedModelId
             if ($turn -ceq 'start') { $before = $status }
             elseif (!$Preparation) {
                 $step = 'probe'
@@ -105,6 +133,7 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
                 artifacts = $evidence.artifacts; before = $before.snapshot; after = $status.snapshot; relaunch_new_pid = $true
             }
         } else { New-HexPairProjection $evidence $Target $before $status $checks }
+        if ($ModelSeedPath) { $projection.seed_verified = $true }
     } catch { $failure = $step }
     finally {
         if ($runner) {

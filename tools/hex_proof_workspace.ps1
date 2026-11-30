@@ -77,13 +77,14 @@ function Open-ProofWorkspace([string]$WorkRoot, [string]$Leaf = [guid]::NewGuid(
     $work
 }
 
-function Open-ProofFile($Work, [string]$Path, [long]$Cap, [string]$Expected) {
+function Open-ProofFile($Work, [string]$Path, [long]$Cap, [string]$Expected, [switch]$ExactSize) {
     Assert-ProofPathSyntax $Path
     if (!(Test-ProofUnder $Path $Work.Root)) { throw 'Proof file is outside its workspace.' }
     Assert-ProofChain $Path
     $guard = [IO.File]::OpenRead($Path)
     try {
         if ($guard.Length -gt $Cap) { throw 'Proof file exceeds its size cap.' }
+        if ($ExactSize -and $guard.Length -ne $Cap) { throw 'Proof file size mismatch.' }
         $sha = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($guard))
         if ($sha -ine $Expected) { throw 'Proof file digest mismatch.' }
         $guard.Position = 0
@@ -92,11 +93,14 @@ function Open-ProofFile($Work, [string]$Path, [long]$Cap, [string]$Expected) {
     $Path
 }
 
-function Copy-ProofInput($Work, [string]$Source, [string]$Name, [long]$Cap, [string]$Expected) {
+function Copy-ProofInput($Work, [string]$Source, [string]$Name, [long]$Cap, [string]$Expected,
+    [string]$Destination = $Work.Inputs, [switch]$ExactSize) {
     if ($Name -cne [IO.Path]::GetFileName($Name) -or !$Name -or $Cap -lt 0) { throw 'Invalid proof input.' }
-    $path = [IO.Path]::Combine($Work.Inputs, $Name)
+    Assert-ProofPathSyntax $Destination
+    if (!(Test-ProofUnder $Destination $Work.Root)) { throw 'Proof destination is outside its workspace.' }
+    $path = [IO.Path]::Combine($Destination, $Name)
     Assert-ProofPathSyntax $path
-    Assert-ProofChain $Work.Inputs
+    Assert-ProofChain $Destination
     $inputFile = [IO.File]::OpenRead($Source)
     try {
         $outputFile = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
@@ -108,7 +112,7 @@ function Copy-ProofInput($Work, [string]$Source, [string]$Name, [long]$Cap, [str
             }
         } finally { $outputFile.Dispose() }
     } finally { $inputFile.Dispose() }
-    Open-ProofFile $Work $path $Cap $Expected
+    Open-ProofFile $Work $path $Cap $Expected -ExactSize:$ExactSize
 }
 
 function Close-ProofWorkspace($Work) {

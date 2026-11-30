@@ -97,6 +97,22 @@ try {
         $exe = Stage-Image
         Assert ($work.Guards.Count -eq 1 -and $work.Guards[$exe].Length -eq $size -and $exe -ine $image) "exact-size guarded copy (bytes=$($work.Guards[$exe].Length), expected=$size)"
     }
+    Case seed_destination_bounds {
+        $size = [IO.FileInfo]::new($image).Length
+        $outside = [IO.Directory]::CreateDirectory((Join-Path $root 'outside-seed')).FullName
+        Reject 'Proof destination is outside its workspace.' {
+            Copy-ProofInput $work $image 'model.gguf' $size $imageDigest -Destination $outside -ExactSize
+        }
+        Assert (![IO.File]::Exists((Join-Path $outside 'model.gguf'))) 'outside destination was not written'
+        $link = Join-Path $work.Run 'seed-junction'
+        $null = New-Item -ItemType Junction -Path $link -Target $outside
+        try {
+            Reject 'Reparse point in proof path.' {
+                Copy-ProofInput $work $image 'model.gguf' $size $imageDigest -Destination $link -ExactSize
+            }
+            Assert (![IO.File]::Exists((Join-Path $outside 'model.gguf'))) 'junction target was not written'
+        } finally { [IO.Directory]::Delete($link) }
+    }
     Case file_guard {
         $exe = Stage-Image
         $moved = Join-Path $work.Inputs 'renamed.exe'

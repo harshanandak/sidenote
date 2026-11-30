@@ -110,6 +110,36 @@ foreach ($case in @(
 }
 Assert-JsonRefused 'json.status_reply/exit' 'Hex status exited unsuccessfully.' { Read-HexStatusReply $status 1 $pin 123 }
 
+$seedId = 'parakeet_unified_en'
+$seedStatus = $status.Replace('"preparing":null', '"preparing":null,"language":"en","installed":true,"error":null,"downloaded_bytes":0')
+foreach ($case in @(
+    @('"id":"parakeet_unified_en"', '"id":"parakeet_v3"', 'Candidate manifest mismatch: model.id'),
+    @('"language":"en"', '"language":"fr"', 'Candidate manifest mismatch: model.language'),
+    @('"installed":true', '"installed":false', 'Candidate manifest mismatch: model.installed'),
+    @('"error":null', '"error":"hex-proof-output-canary"', 'Invalid Hex reply property: error'),
+    @('"preparing":null', '"preparing":"parakeet_v3"', 'Candidate manifest mismatch: model.preparing')
+)) {
+    $from, $to, $why = $case
+    Assert-JsonRefused 'seed.status_selection' $why {
+        Read-HexStatusReply ($seedStatus.Replace($from, $to)) 0 $pin 123 $seedId
+    }
+}
+$seedPreparing = $seedStatus.Replace('"preparing":null', '"preparing":"parakeet_unified_en"')
+$maxStatus = Read-HexStatusReply ($seedPreparing.Replace('"downloaded_bytes":0', '"downloaded_bytes":18446744073709551615')) 0 $pin 123 $seedId
+$zeroStatus = Read-HexStatusReply $seedStatus 0 $pin 123 $seedId
+Assert-JsonFixture 'seed.byte_counts' ($maxStatus.state -ceq 'preparing' -and $maxStatus.downloaded_bytes -eq [uint64]::MaxValue -and
+    $zeroStatus.state -ceq 'ready' -and $zeroStatus.downloaded_bytes -eq 0) 'typed state is independent of byte counts'
+foreach ($invalid in 'null', '"7"', '-1', '0.5', '18446744073709551616', '"hex-proof-output-canary"') {
+    $unknown = Read-HexStatusReply ($seedPreparing.Replace('"downloaded_bytes":0', ('"downloaded_bytes":' + $invalid))) 0 $pin 123 $seedId
+    Assert-JsonFixture 'seed.ignored_byte_count' ($unknown.state -ceq 'preparing' -and $null -eq $unknown.downloaded_bytes) 'invalid optional counter'
+}
+$settingsReply = '{"version":6,"status":"done","message":"hex-proof-output-canary","changed":false}'
+if (@(Read-HexSettingsApplyReply $settingsReply 0 6).Count) { throw 'FAIL seed.settings_reply_output' }
+Assert-JsonRefused 'seed.settings_reply_exit' 'Hex settings apply exited unsuccessfully.' { Read-HexSettingsApplyReply $settingsReply 1 6 }
+Assert-JsonRefused 'seed.settings_reply_type' 'Invalid Hex reply property: changed' {
+    Read-HexSettingsApplyReply ($settingsReply.Replace('false', '"false"')) 0 6
+}
+
 # Frozen Hex's complete as_str() catalog plus a representative imported model.
 foreach ($id in 'parakeet_unified_en', 'parakeet_v2', 'parakeet_v3', 'orukeet', 'fluid_speech_pro',
     'whisper_large_v3_turbo', 'qwen3_asr06_b', 'qwencleo_asr_1_7b', 'ivrit_whisper_large_v3_turbo',
