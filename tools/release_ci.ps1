@@ -5,6 +5,9 @@ param(
     [string]$OutputDirectory,
     [Parameter(Mandatory, ParameterSetName = 'Validate')]
     [switch]$ValidateOnly,
+    [Parameter(ParameterSetName = 'Validate')]
+    [ValidateNotNullOrEmpty()]
+    [string]$ManualLatestSource,
     [Parameter(Mandatory, ParameterSetName = 'Helpers')]
     [switch]$LoadHelpers,
     [Parameter(Mandatory, ParameterSetName = 'Test')]
@@ -13,6 +16,33 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+function Resolve-LatestBase {
+    param([string[]]$ShippedTags)
+
+    $number = '(?:0|[1-9][0-9]*)'
+    $shipped = $ShippedTags |
+        Where-Object { $_ -cmatch "\Av$number\.$number\.$number(?:-dev\.$number)?\z" } |
+        ForEach-Object { [System.Management.Automation.SemanticVersion]$_.Substring(1) } |
+        Sort-Object -Descending | Select-Object -First 1
+    if ($null -eq $shipped) { throw 'Latest requires a shipped Stable or Dev release tag.' }
+    if ($shipped.PreReleaseLabel) { return $shipped.ToString() }
+    "$($shipped.Major).$($shipped.Minor).$($shipped.Patch + 1)-dev.0"
+}
+
+function Resolve-ManualLatestIdentity {
+    param([string]$RunId, [string]$Attempt, [string]$RunNumber,
+        [string]$SelectedSha, [string]$SourceSha, [string[]]$ShippedTags)
+
+    if (@(@($RunId, $Attempt, $RunNumber) -cnotmatch '\A[1-9][0-9]*\z').Count -gt 0 -or
+        $SelectedSha -cnotmatch '\A[0-9a-f]{40}\z') {
+        throw 'Manual Latest requires complete CI selection.'
+    }
+    if ($SourceSha -cne $SelectedSha) { throw 'Manual Latest source does not match the selected CI commit.' }
+    $base = Resolve-LatestBase $ShippedTags
+    $version = "$base.main.$RunNumber"
+    [pscustomobject]@{ Tag = "v$version"; Version = $version; Base = $base; Sha = $SourceSha }
+}
 
 function Resolve-ReleaseIdentity {
     param([string]$Manifest, [string]$EventName, [string]$Ref,
@@ -34,14 +64,7 @@ function Resolve-ReleaseIdentity {
             if ($Ref -cne 'refs/heads/main' -or $RunNumber -cnotmatch '\A[1-9][0-9]*\z') {
                 throw 'Expected a main workflow run with a positive run number.'
             }
-            $shipped = $ShippedTags |
-                Where-Object { $_ -cmatch "\Av$semver(?:-dev\.$number)?\z" } |
-                ForEach-Object { [System.Management.Automation.SemanticVersion]$_.Substring(1) } |
-                Sort-Object -Descending | Select-Object -First 1
-            if ($null -eq $shipped) { throw 'Latest requires a shipped Stable or Dev release tag.' }
-            $base = if ($shipped.PreReleaseLabel) { $shipped.ToString() } else {
-                "$($shipped.Major).$($shipped.Minor).$($shipped.Patch + 1)-dev.0"
-            }
+            $base = Resolve-LatestBase $ShippedTags
             $version = "$base.main.$RunNumber"
             $tag = "v$version"
             $channel = 'latest'
@@ -182,6 +205,16 @@ function Invoke-SelfTest {
     Assert-Rejected 'Expected a main workflow run' { Resolve-ReleaseIdentity $dev workflow_run 'refs/heads/topic' -RunNumber 7 }
     Assert-Rejected 'Expected a main workflow run' { Resolve-ReleaseIdentity $dev workflow_run 'refs/heads/main' -RunNumber '07' }
     Assert-Rejected 'Latest requires a shipped' { Resolve-ReleaseIdentity $stable workflow_run 'refs/heads/main' -RunNumber 7 }
+    $sha = 'a' * 40
+    $manual = Resolve-ManualLatestIdentity 123 2 7 $sha $sha @('v0.1.1-dev.2', 'v0.1.0')
+    if ($manual.Tag -cne 'v0.1.1-dev.2.main.7' -or $manual.Version -cne '0.1.1-dev.2.main.7' -or
+        $manual.Base -cne '0.1.1-dev.2' -or $manual.Sha -cne $sha) {
+        throw 'Manual Latest must freeze the shipped base, selected run number and source.'
+    }
+    Assert-Rejected 'requires complete CI selection' { Resolve-ManualLatestIdentity 123 '' 7 $sha $sha }
+    Assert-Rejected 'requires complete CI selection' { Resolve-ManualLatestIdentity 123 2 0 $sha $sha }
+    Assert-Rejected 'requires complete CI selection' { Resolve-ManualLatestIdentity 123 2 7 'abc' $sha }
+    Assert-Rejected 'source does not match' { Resolve-ManualLatestIdentity 123 2 7 $sha ('b' * 40) }
     Assert-Rejected 'Release tag must match' { Resolve-ReleaseIdentity $stable push 'refs/heads/v0.1.0' }
     Assert-Rejected 'Requested tag must match' { Resolve-ReleaseIdentity $dev workflow_dispatch 'refs/heads/main' 'v0.1.1' dev }
     Assert-Rejected 'Selected tag ref must match' {
@@ -295,6 +328,20 @@ function Invoke-SelfTest {
 if ($LoadHelpers -or $MyInvocation.InvocationName -eq '.') { return }
 if ($SelfTest) {
     Invoke-SelfTest
+    return
+}
+
+if ($ManualLatestSource) {
+    $sourceSha = git -C $ManualLatestSource rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the selected checkout.' }
+    $shippedTags = Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'sidenote-shipped-tags')
+    $manual = Resolve-ManualLatestIdentity $env:RELEASE_CI_RUN_ID $env:RELEASE_CI_ATTEMPT $env:RELEASE_CI_RUN_NUMBER `
+        $env:RELEASE_CI_SHA $sourceSha $shippedTags
+    if ($env:GITHUB_OUTPUT) {
+        @("tag=$($manual.Tag)", "base=$($manual.Base)", "sha=$($manual.Sha)") |
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+    }
+    Write-Output "Validated $($manual.Tag) from $sourceSha for a manual Latest dry run."
     return
 }
 

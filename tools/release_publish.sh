@@ -3,17 +3,44 @@ set -euo pipefail
 
 [[ ${DRY_RUN:-} == 0 || ${DRY_RUN:-} == 1 ]] || { echo 'DRY_RUN must be exactly 0 or 1.' >&2; exit 1; }
 event=${GITHUB_EVENT_NAME:-}
+intent=${RELEASE_INTENT:-}
+if [[ $intent == manual-latest && $DRY_RUN != 1 ]]; then
+    echo 'Manual Latest only supports dry runs.' >&2
+    exit 1
+fi
 [[ $DRY_RUN != 0 || $event == push || $event == workflow_run ]] || { echo 'DRY_RUN=0 requires a tag push or a main CI completion.' >&2; exit 1; }
 
 tag=${RELEASE_TAG:?Set RELEASE_TAG}
 repo=${GITHUB_REPOSITORY:?Set GITHUB_REPOSITORY}
 sha=${RELEASE_SHA:-${GITHUB_SHA:?Set GITHUB_SHA}}
-asset_dir=${ASSET_DIR:?Set ASSET_DIR}
-runner_temp=${RUNNER_TEMP:?Set RUNNER_TEMP}
 stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 dev='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-dev\.(0|[1-9][0-9]*)$'
 latest="${dev%$}\\.main\\.([1-9][0-9]*)\$"
-if [[ $event == workflow_run && $tag =~ $latest ]]; then
+if [[ $intent == manual-latest ]]; then
+    positive='^[1-9][0-9]*$'
+    if ! [[ $event == pull_request || ( $event == workflow_dispatch && ${GITHUB_REF:-} == refs/heads/main ) ]]; then
+        echo 'Manual Latest requires a PR dry run or dispatch on main.' >&2
+        exit 1
+    fi
+    if ! [[ ${RELEASE_CI_RUN_ID:-} =~ $positive && ${RELEASE_CI_ATTEMPT:-} =~ $positive &&
+        ${RELEASE_CI_RUN_NUMBER:-} =~ $positive && ${RELEASE_CI_SHA:-} =~ ^[0-9a-f]{40}$ &&
+        v${RELEASE_LATEST_BASE:-} =~ $dev ]]; then
+        echo 'Manual Latest requires complete CI selection and a frozen base.' >&2
+        exit 1
+    fi
+    if [[ ${RELEASE_SHA:-} != "$RELEASE_CI_SHA" ]]; then
+        echo 'Manual Latest source does not match the selected CI commit.' >&2
+        exit 1
+    fi
+    if [[ $tag != "v$RELEASE_LATEST_BASE.main.$RELEASE_CI_RUN_NUMBER" ]]; then
+        echo 'Manual Latest tag does not match the frozen CI identity.' >&2
+        exit 1
+    fi
+    channel=latest
+elif [[ -n $intent ]]; then
+    echo 'Unexpected release intent.' >&2
+    exit 1
+elif [[ $event == workflow_run && $tag =~ $latest ]]; then
     channel=latest
 elif [[ $event == workflow_run ]]; then
     echo 'A main CI completion requires a Latest build identity.' >&2
@@ -26,6 +53,14 @@ else
     echo "Unexpected release tag: $tag" >&2
     exit 1
 fi
+
+if [[ ${1:-} == --validate-manual-context ]]; then
+    [[ $intent == manual-latest ]] || { echo 'Expected manual Latest intent.' >&2; exit 1; }
+    printf 'Validated %s from CI run %s attempt %s (%s).\n' "$tag" "$RELEASE_CI_RUN_ID" "$RELEASE_CI_ATTEMPT" "$sha"
+    exit 0
+fi
+asset_dir=${ASSET_DIR:?Set ASSET_DIR}
+runner_temp=${RUNNER_TEMP:?Set RUNNER_TEMP}
 
 notes_source="docs/releases/$tag.md"
 notes_file="$runner_temp/sidenote-$tag-notes.md"

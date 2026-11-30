@@ -326,6 +326,27 @@ run_case() {
 }
 
 run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload,PATCH,edit ahead exact ahead exists
+(
+    export GITHUB_EVENT_NAME=workflow_dispatch GITHUB_REF=refs/heads/main GITHUB_RUN_NUMBER=999
+    run_case 'manual-dispatch-without-intent' 1 'Unexpected release tag' '' ahead exact ahead exists
+
+    export RELEASE_INTENT=manual-latest RELEASE_LATEST_BASE=0.1.1-dev.2
+    export RELEASE_CI_RUN_ID=2864 RELEASE_CI_ATTEMPT=2 RELEASE_CI_RUN_NUMBER=135 RELEASE_CI_SHA="$RELEASE_SHA"
+    run_case 'manual-latest-frozen-identity' 0 'Would run:' upload,upload,upload,PATCH,edit ahead exact ahead exists
+    grep -Fx -- "Latest build $RELEASE_TAG from main commit $RELEASE_CI_SHA." "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md"
+    for field in RELEASE_CI_RUN_ID RELEASE_CI_ATTEMPT RELEASE_CI_RUN_NUMBER RELEASE_CI_SHA RELEASE_LATEST_BASE; do
+        (
+            unset "$field"
+            run_case "manual-selection-required/$field" 1 'requires complete CI selection' '' ahead exact ahead exists
+        )
+    done
+    RELEASE_CI_ATTEMPT=02 run_case 'manual-selection-required/malformed-attempt' 1 'requires complete CI selection' '' ahead exact ahead exists
+    RELEASE_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa run_case 'manual-source-mismatch' \
+        1 'source does not match' '' ahead exact ahead exists
+    RELEASE_TAG=v0.1.1-dev.2.main.999 run_case 'manual-tag-mismatch' 1 'tag does not match' '' ahead exact ahead exists
+    GITHUB_REF=refs/heads/topic run_case 'manual-dispatch-off-main' 1 'dispatch on main' '' ahead exact ahead exists
+    DRY_RUN=0 run_case 'manual-live-publish-refused' 1 'only supports dry runs' '' ahead exact ahead exists
+)
 run_case 'published Dev version is higher despite a lower main number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.1-dev.3.main.1
 run_case 'published core version is higher despite a lower Dev number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.2-dev.0.main.1
 run_case 'identical complete release skips' 0 'Latest already publishes the proved package' '' ahead exact identical complete
