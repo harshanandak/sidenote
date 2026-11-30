@@ -405,13 +405,13 @@
 
   "src/ui/ai_notes.rs": "ef785562055a84003f643a4eeca1eae40b2ddd176627ae39771bb3688eea7ca0",
 
-  "src/ui/annotations.rs": "ce2862b25824d403fc9a558b749bca5c288ef827da72a16c6adca43ee2ce7840",
+  "src/ui/annotations.rs": "58fab5171f4334c8de20f8634ef416cea381b4bfd0f5152340008af0c953e7ae",
 
   "src/ui/annotations/notebooks.rs": "cbd0e34f48622b85e9257c7a1575e0860df0b04d606b6c4a034355489360ef00",
 
   "src/ui/annotations/workflow.rs": "836dedbd5e9359b99955eb06c89e539a30c4be9cd45fa5573d0053ab6619d53c",
 
-  "src/ui/area.rs": "ffbff4c05c71055f01b93bfce4ff4a80cebfac8178630d99afcb286a63295715",
+  "src/ui/area.rs": "7d52af423476f8648ae9d8267ae24e5752e7930cf04074ccfcd86ac2f3d679bf",
 
   "src/ui/area_scene.rs": "6fcec92bb48e84a1c987b20dec14ed1c033e2a3cc066b6ed430b028dcce1cc42",
 
@@ -421,7 +421,7 @@
 
   "src/ui/benchmark.rs": "3eea004745d87db3e40f407a7d320827a47772f1185355a0c6397be3df15e9ff",
 
-  "src/ui/check.rs": "27c91b8a504627872d70547451d7b580adc53293bc0c1b774e5004d179271be7",
+  "src/ui/check.rs": "0dc4a751478850553f20dbb7974d831b547129c465335d225ba10cf3e7bc4334",
 
   "src/ui/cloud_ask.rs": "0b3cd72ff4fabf3bfdf64e0017c44851bef8113df24feede14e991364312e0ae",
 
@@ -429,7 +429,7 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "07465705315268218b5e23808a9c82ec3a9119db420f6b05e020843fc70cd919",
+  "src/ui/hex.rs": "3eb5939a08a9b224de332ba9d9119750bfac74e9e65ce8723e51b5b222141daa",
 
   "src/ui/hex/connection/stop.rs": "dfe7ae78675583cbf54a620a4bfd5e657bd4e87158154896d30a4a2777887cfe",
 
@@ -441,7 +441,7 @@
 
   "src/ui/hex/connection/stop_tests/start.rs": "f88acd75ebbd4da17e282e7a8e2d62b8d747b10491f35a50c008eef45c9da7e5",
 
-  "src/ui/hex/settings.rs": "75660cb542fdba6b719050ff8a10f5ec1c9e529452e5ff4df3bb6062be6634c2",
+  "src/ui/hex/settings.rs": "6120ca012ad0403bf94808df0f8d3b1b2e1dc0c246cff628898dab8172d7c7d0",
 
   "src/ui/hex/setup.rs": "e7e35dcab6153b90efb30843e98d0298926cc4c25b0763abaf7f40433a879cc7",
 
@@ -451,17 +451,17 @@
 
   "src/ui/idle_cpu/measurement.rs": "4cbcf47cc49366986103d21af8d0ba7651a8151919a57fd85d8b230b208c110a",
 
-  "src/ui/live.rs": "9e935a2cbd6a9e7de79fd4ffc972a589e960dc1ce28f4af001084f843b0165b6",
+  "src/ui/live.rs": "d4253d5c35fee6e78d8efca36f6b64c20b3bc2626a19a023ade65c0ca81b9316",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 
   "src/ui/meeting_delete.rs": "9e9e365f2db448e011f7e2aa04ac725f65f2e100dd1cf75cbae5f00f601a6ed9",
 
-  "src/ui/memory.rs": "2ae33cbeddc81ac658bae6d6075f12126e78ab23f7643cc9055bd3aefe973398",
+  "src/ui/memory.rs": "a92b0c83fa7999168954a46ea8555c150d45b8ba5fba96d70c9c8d6c62396dcc",
 
-  "src/ui/memory/settled.rs": "de41d04607b3d7e97544ffffea73837ce69afa18f2fd8d2170e7561b1f859728",
+  "src/ui/memory/settled.rs": "43ebd8eddcd12106d0b09a7df66930eecef57199f4c58e3fb53a585d4d2daf25",
 
-  "src/ui/mod.rs": "dd83e825076f64458eecaa31bba6dd2a0f54c1cdff626c1334e2cec16fd1a281",
+  "src/ui/mod.rs": "0c055bdc10a49a3b9084904b11ab0b684482da213b7040f2d0b0fc2953664bb2",
 
   "src/ui/models.rs": "a06ea22500f03f1a84fa7282322a5a1aa8efba52d679f64e3aa155dab8f231b3",
 

@@ -19,10 +19,12 @@ use rune::{
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, Spinner, TextInput};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all};
-use std::sync::LazyLock;
+use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
 #[cfg(test)]
 mod dock_tests;
+#[cfg(test)]
+mod scroll_tests;
 
 static STAMP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[((?:\d{1,2}:)?\d{1,2}:\d{2})\]").expect("stamp pattern"));
@@ -1032,6 +1034,7 @@ const FADE_REST: f32 = 136.0;
 const PILL_HEIGHT: f32 = 48.0;
 const ATTACH_BUTTON: f32 = 30.0;
 const OPEN_ACTION: f32 = 38.0;
+const SHORT_PILL_WIDTH: f32 = 210.0;
 
 fn scope_text(s: &State) -> &'static str {
     if s.companies.open {
@@ -1045,6 +1048,56 @@ fn scope_text(s: &State) -> &'static str {
 
 fn card_open(s: &State) -> bool {
     s.ask_open || !s.question.text.trim().is_empty()
+}
+
+#[derive(Default)]
+pub(super) struct DockScroll {
+    observed: Rc<Cell<Option<&'static str>>>,
+    shown: Option<&'static str>,
+}
+
+fn dock_scroll_key(s: &State, key: &'static str) -> &'static str {
+    match key {
+        "check-scroll" if !s.check.report_open => "diary-feed",
+        "memory-scroll" if !s.memory.browse => "memory-landing",
+        _ => key,
+    }
+}
+
+pub(super) fn track_page_scroll(s: &State, viewport: El, key: &'static str) -> El {
+    let key = dock_scroll_key(s, key);
+    let observed = s.ask_scroll.observed.clone();
+    let waker = s.waker.clone();
+    viewport.chain_scroll_offset(move |at| {
+        let remained_short = observed.get() == Some(key) && at.offset[1] >= 8.0;
+        let short = (remained_short || at.offset[1] > 24.0).then_some(key);
+        if observed.replace(short) != short
+            && let Some(wake) = &waker
+        {
+            wake();
+        }
+    })
+}
+
+pub(super) fn page_scroll(s: &State, content: El, key: &'static str) -> El {
+    track_page_scroll(s, super::widgets::scroll(content, key), key)
+}
+
+pub(super) fn detail_scroll(s: &State, content: El, key: &'static str, covers: bool) -> El {
+    if covers {
+        page_scroll(s, content, key)
+    } else {
+        super::widgets::scroll(content, key)
+    }
+}
+
+pub(super) fn poll_scroll(s: &mut State, tx: &mut Tx) -> bool {
+    let shown = s.ask_scroll.observed.get();
+    let changed = std::mem::replace(&mut s.ask_scroll.shown, shown) != shown;
+    if changed {
+        tx.animated();
+    }
+    changed
 }
 
 /// Where focus goes when the menus close because the card renders its no-agent branch:
@@ -1222,8 +1275,14 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
 }
 
 /// Pinned to the bottom of the meeting pane or the home page, over what is behind it.
-pub fn overlay(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    overlay_with(s, k, p, narrow, layer, None, None)
+pub fn overlay(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    scroll: impl Into<Option<&'static str>>,
+    layer: &mut Vec<El>,
+) -> El {
+    overlay_at(s, k, p, layer, None, None, (None, scroll.into()))
 }
 
 /// The bar with room for more: `lead` sits beside the pill, and
@@ -1232,17 +1291,17 @@ pub fn overlay_with(
     s: &State,
     k: &Kit,
     p: Palette,
-    _narrow: bool,
     layer: &mut Vec<El>,
     lead: Option<El>,
     above: Option<El>,
 ) -> El {
-    overlay_at(s, k, p, layer, lead, above, None)
+    overlay_at(s, k, p, layer, lead, above, (None, Some("live-scroll")))
 }
 
 pub(super) struct ReadingPlacement {
     pub center_offset: f32,
     pub yield_thread: bool,
+    pub scroll: &'static str,
 }
 
 pub(super) fn reading_overlay(
@@ -1253,7 +1312,8 @@ pub(super) fn reading_overlay(
     lead: Option<El>,
     placement: ReadingPlacement,
 ) -> El {
-    overlay_at(s, k, p, layer, lead, None, Some(placement))
+    let scroll = placement.scroll;
+    overlay_at(s, k, p, layer, lead, None, (Some(placement), Some(scroll)))
 }
 
 fn overlay_at(
@@ -1263,7 +1323,7 @@ fn overlay_at(
     layer: &mut Vec<El>,
     lead: Option<El>,
     above: Option<El>,
-    reading: Option<ReadingPlacement>,
+    (reading, scroll): (Option<ReadingPlacement>, Option<&'static str>),
 ) -> El {
     let id = s.ask_key();
     let pending = s.asks.contains_key(&id);
@@ -1346,10 +1406,23 @@ fn overlay_at(
     } else {
         (0.0, 0.0, 3.0)
     };
+    let paused_live = s.on_live()
+        && s.live
+            .as_ref()
+            .is_some_and(|l| l.phase == super::live::Phase::Paused);
+    let lead_width = if lead.is_none() {
+        0.0
+    } else if paused_live {
+        120.0
+    } else {
+        80.0
+    };
+    let scroll = scroll.map(|key| dock_scroll_key(s, key));
+    let short = !no_agent && !open && !pending && scroll.is_some() && s.ask_scroll.shown == scroll;
     let compact_lead = open && compact && lead.is_some();
     let (left, right, gap) = if compact_lead {
         (8.0, 6.0, 1.0)
-    } else if open && compact {
+    } else if (open && compact) || short {
         (18.0, 8.0, 6.0)
     } else if open {
         (24.0, 12.0, 10.0)
@@ -1359,12 +1432,6 @@ fn overlay_at(
         (22.0, 10.0, 4.0)
     };
     let (editor_min, model_max) = if compact_lead {
-        // The paused live dock adds Generate to the two recording controls.
-        let paused_live = s.on_live()
-            && s.live
-                .as_ref()
-                .is_some_and(|l| l.phase == super::live::Phase::Paused);
-        let lead_width = if paused_live { 120.0 } else { 80.0 };
         let field_overhead = left + right + 4.0 * gap + OPEN_ACTION + ATTACH_BUTTON;
         let room = pane_width - 2.0 * (gutter + card_pad.1) - lead_width - field_overhead;
         let editor = if paused_live {
@@ -1408,7 +1475,12 @@ fn overlay_at(
     let pill = col()
         .key("ask-pill")
         .w_full()
-        .max_w(COLUMN)
+        .max_w(if short {
+            SHORT_PILL_WIDTH + lead_width
+        } else {
+            COLUMN
+        })
+        .self_center()
         .radius(card_radius)
         .motion(motion.card)
         .child(top_slot);
@@ -1671,7 +1743,7 @@ mod meeting_agent_tests {
             state,
             |s: &State, _| {
                 let p = super::super::theme::palette(true);
-                overlay(s, &super::super::theme::kit(&p), p, true, &mut Vec::new())
+                overlay(s, &super::super::theme::kit(&p), p, None, &mut Vec::new())
             },
             (360.0, 900.0),
             rune::Env::default(),
