@@ -9,6 +9,7 @@ MODULE = runpy.run_path(str(Path(__file__).with_name("ci_test_inventory.py")))
 verify = MODULE["verify"]
 outcomes = MODULE["outcomes"]
 listed = MODULE["listed"]
+verify_windows_shards = MODULE["verify_windows_shards"]
 
 
 def suite(key, selected, ignored=()):
@@ -17,6 +18,22 @@ def suite(key, selected, ignored=()):
         "outcomes": [(name, "ignored" if name in ignored else "ok") for name in selected],
         "summaries": [["ok", len(selected) - len(ignored), 0, len(ignored), 0, 0]],
     }
+
+
+def windows_shards():
+    shards = {}
+    for role, names in MODULE["WINDOWS_SHARDS"].items():
+        reports = []
+        for name in names:
+            features = MODULE["COMMANDS"]["windows"][name]
+            args = ["--no-default-features"] if features.startswith("!") else []
+            if features.lstrip("!"):
+                args.extend(["--features", features.lstrip("!")])
+            key = ["app", "lib", name]
+            reports.append(dict(command=name, args=args, status=0, expected=[key],
+                                suites=[suite(key, ["unit::shared"])]))
+        shards[role] = reports
+    return shards
 
 
 class InventoryContract(unittest.TestCase):
@@ -100,6 +117,22 @@ class InventoryContract(unittest.TestCase):
                          [("unit::shared", "ok"), ("unit::ignored", "ignored")])
         self.assertEqual(outcomes("test src/lib.rs - example (line 3) ... ok\n"),
                          [("src/lib.rs - example (line 3)", "ok")])
+
+    def test_windows_shards_complete(self):
+        verify_windows_shards(windows_shards())
+
+    def test_missing_windows_shard(self):
+        shards = windows_shards()
+        del shards["ui-asr"]
+        with self.assertRaisesRegex(ValueError, "Windows shard artifact"):
+            verify_windows_shards(shards)
+
+    def test_misplaced_windows_command(self):
+        shards = windows_shards()
+        shards["library-asr"].extend(shards["ui-asr"])
+        shards["ui-asr"] = []
+        with self.assertRaisesRegex(ValueError, "misplaced Windows command"):
+            verify_windows_shards(shards)
 
 
 if __name__ == "__main__":

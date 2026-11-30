@@ -12,6 +12,7 @@ MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 PR_CANCEL = "${{ github.event_name == 'pull_request' }}"
 QUEUE = "${{ github.event_name == 'push' && 'max' || 'single' }}"
 SAVE_IF = f"success() && {MAIN_PUSH} && steps.cargo-cache.outputs.cache-hit != 'true'"
+WINDOWS_SAVE_IF = SAVE_IF + " && matrix.shard == 'library-asr'"
 SAVE_KEY = "${{ steps.cargo-cache.outputs.cache-primary-key }}"
 RESTORE = "actions/cache/restore"
 SAVE = "actions/cache/save"
@@ -80,7 +81,9 @@ def check_cargo_job(job_id, job):
     restore, save = restores[0], saves[0]
     require(restore.get("id") == "cargo-cache" and job["steps"].index(restore) < job["steps"].index(save),
             f"{job_id}: restore must provide the save step's key and cache-hit status")
-    require(expression(save.get("if", "")) == SAVE_IF, f"{job_id}: cache save must require a successful main push and a miss")
+    save_if = WINDOWS_SAVE_IF if job_id == "windows" else SAVE_IF
+    require(expression(save.get("if", "")) == save_if,
+            f"{job_id}: cache save must require a successful main push, a miss and the designated writer")
     require(save.get("with", {}).get("key") == SAVE_KEY, f"{job_id}: save must use the primary restore key")
     require(restore.get("with", {}).get("key") == "-".join(key_dimensions(job["runs-on"])),
             f"{job_id}: cache key must include schema, runner, target, job, toolchain, manifests and config")
@@ -133,6 +136,9 @@ def self_test(workflow):
     def pr_cache_write(document):
         action_steps(document["jobs"]["linux"], SAVE)[0]["if"] = "success()"
 
+    def windows_baseline_writer_only(document):
+        action_steps(document["jobs"]["windows"], SAVE)[0]["if"] = SAVE_IF
+
     def main_cancellation(document):
         document["concurrency"]["cancel-in-progress"] = "true"
 
@@ -158,6 +164,7 @@ def self_test(workflow):
 
     valid_workflow()
     rejects(pr_cache_write, "save must require")
+    rejects(windows_baseline_writer_only, "designated writer")
     rejects(main_cancellation, "only pull requests")
     rejects(main_queue_replacement, "max pending queue")
     rejects(incompatible_restore_fallback, "within the compatibility key")
