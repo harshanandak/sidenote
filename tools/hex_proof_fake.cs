@@ -286,10 +286,19 @@ static class HexProofFake {
                     bool wrong = scenario == "seed_wrong_model" || (scenario == "seed_wrong_relaunch" && File.Exists("seed-relaunch"));
                     model = wrong ? "parakeet_v3" : "parakeet_unified_en";
                     bool pending = scenario == "seed_bytes_preparing" || scenario == "seed_bytes_exact" || scenario == "ready_timeout";
+                    bool rejectStatus = scenario == "seed_status_error" || scenario == "seed_status_uninstalled";
+                    bool later = rejectStatus && File.Exists("seed-status-preparing");
+                    if (rejectStatus && !later) {
+                        File.WriteAllText("seed-status-preparing", ".");
+                        pending = true;
+                    }
                     if (pending) preparing = "\"parakeet_unified_en\"";
                     var seedBytes = scenario == "seed_bytes_preparing" ? "18446744073709551615" :
                         new FileInfo(seedFile).Length.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    selection = ",\"language\":\"en\",\"installed\":true,\"error\":null,\"downloaded_bytes\":" + seedBytes;
+                    var installed = later && scenario == "seed_status_uninstalled" ? "false" : "true";
+                    var error = later && scenario == "seed_status_error"
+                        ? new JavaScriptSerializer().Serialize(@"C:\hex-proof-path-canary\seed.gguf: hex-proof-output-canary") : "null";
+                    selection = ",\"language\":\"en\",\"installed\":" + installed + ",\"error\":" + error + ",\"downloaded_bytes\":" + seedBytes;
                 }
                 bool listener = !seeded || scenario != "composed_success" || !File.Exists("composed-relaunch");
                 Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +

@@ -162,6 +162,12 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
         }
     }
     if ($Preparation -and $failure -ceq 'ready') {
+        if ($readyDiagnostic.predicate -ceq 'reply') {
+            $field = $readyDiagnostic.field
+            if (!$field) { Throw-ProofFailure 'ready' }
+            $last = if ($readyDiagnostic.state) { $readyDiagnostic.state } else { 'unknown' }
+            throw "Hex pair qualification failed: ready.reply (field=$field; last=$last)."
+        }
         $lastState = if ($readyDiagnostic.state) { " (last=$($readyDiagnostic.state))" }
         throw "Hex pair qualification failed: ready.$($readyDiagnostic.predicate)$lastState."
     }

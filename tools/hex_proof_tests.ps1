@@ -147,6 +147,8 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok prepare.entry.composed_ready_launch_setup' -or $results -cnotcontains 'ok prepare.entry.composed_ready_launch' -or
     $results -cnotcontains 'ok prepare.entry.composed_ready_status_exit' -or $results -cnotcontains 'ok prepare.entry.composed_ready_status_unknown' -or
     $results -cnotcontains 'ok prepare.entry.composed_ready_reply' -or $results -cnotcontains 'ok prepare.entry.composed_ready_expired' -or
+    $results -cnotcontains 'ok prepare.entry.composed_ready_reply_error' -or $results -cnotcontains 'ok prepare.entry.ready_unlisted_field' -or
+    $results -cnotcontains 'ok prepare.entry.composed_ready_reply_uninstalled' -or $results -cnotcontains 'ok prepare.entry.composed_ready_reply_unknown' -or
     $results -cnotcontains 'ok prepare.entry.ready_unlisted_state' -or $results -cnotcontains 'ok prepare.entry.ready_trailing_text' -or
     $results -cnotcontains 'ok qualification.selection.refusal' -or
     $results -cnotcontains 'ok qualification.selection.published_empty_tag' -or

@@ -31,6 +31,7 @@ try {
     }
 
     $step = 'load'
+    . (Join-Path $PSScriptRoot 'hex_proof_status_field.ps1')
     . (Join-Path $PSScriptRoot 'qualify_hex_prepare_internal.ps1') *> $null
     . (Join-Path $PSScriptRoot 'hex_prepare_entry_tools.ps1') *> $null
 
@@ -95,7 +96,8 @@ try {
     }
     if ($step -ceq 'observe' -and $_.Exception.Message -cmatch (
             '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|cleanup|' +
-            'ready\.(?:launch|status_command \((?:[0-9]{1,10}|unknown)\)|reply|expired)(?: \(last=(?:ready|preparing|not-running)\))?)\.\z')) {
+            'ready\.(?:(?:launch|status_command \((?:[0-9]{1,10}|unknown)\)|expired)(?: \(last=(?:ready|preparing|not-running)\))?|' +
+            'reply \(field=(?:' + (Get-ProofStatusFieldPattern) + '); last=(?:ready|preparing|not-running|unknown)\)))\.\z')) {
         $failure = $Matches[1]
     }
 } finally {

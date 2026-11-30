@@ -1,6 +1,7 @@
 #Requires -Version 7.2
 if (!$IsWindows) { throw 'Hex proof processes require Windows.' }
 . (Join-Path $PSScriptRoot 'hex_proof_worker.ps1')
+. (Join-Path $PSScriptRoot 'hex_proof_status_field.ps1')
 
 function Start-ProofProcess($Runner, $Image, [string[]]$Argv, $Directory, $Environment,
     [long]$Until = $Runner.Overall) {
@@ -46,7 +47,8 @@ function Wait-ProofReady($Runner, $Image, $Directory, $Environment, [int]$Limit,
         $Diagnostic.predicate = if ($reply.Exit -in 0, 3) { 'reply' } else {
             "status_command ($(([uint32]$reply.Exit).ToString([Globalization.CultureInfo]::InvariantCulture)))"
         }
-        try { $state = & $Classify $reply } catch { break }
+        try { $state = & $Classify $reply }
+        catch { $Diagnostic.field = Get-ProofStatusField $_.Exception.Message; break }
         if ($state -isnot [string]) { break }
         if ($state -ceq 'ready' -and $reply.Exit -eq 0) {
             $Diagnostic.state = 'ready'

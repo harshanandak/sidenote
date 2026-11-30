@@ -26,7 +26,7 @@ try {
     $null = [IO.Directory]::CreateDirectory($root)
     [IO.File]::WriteAllText($python, 'fixture')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify_hex_prepare.ps1') -Destination $entry
-    foreach ($name in 'hex_proof_worker.ps1', 'hex_proof_native.cs') {
+    foreach ($name in 'hex_proof_worker.ps1', 'hex_proof_native.cs', 'hex_proof_status_field.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $tools
     }
     New-HexProofFixtureBinary (Join-Path $suite 'fake.exe')
@@ -106,6 +106,9 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
     }
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_trailing_text') {
         throw 'Hex pair qualification failed: ready.status_command (7). hex-proof-path-canary'
+    }
+    if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_unlisted_field') {
+        throw 'Hex pair qualification failed: ready.reply (field=modelXinstalled; last=preparing).'
     }
     $mode = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_mode') { 'full' } else { 'prepare' }
     $status = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_status') { 'qualified' } else { 'prepared' }
@@ -234,6 +237,7 @@ time.sleep(60)
         sanitized_observation = @('verify-install', $allSteps)
         ready_unlisted_state = @('observe', $allSteps)
         ready_trailing_text = @('observe', $allSteps)
+        ready_unlisted_field = @('observe', $allSteps)
         wrong_mode = @('observe', $allSteps)
         wrong_status = @('observe', $allSteps)
         unverified_seed = @('observe', $allSteps)
@@ -254,7 +258,10 @@ time.sleep(60)
         composed_ready_launch = @('ready.launch', $seededSteps)
         composed_ready_status_exit = @('ready.status_command (7)', $seededSteps)
         composed_ready_status_unknown = @('ready.status_command (unknown)', $seededSteps)
-        composed_ready_reply = @('ready.reply', $seededSteps)
+        composed_ready_reply = @('ready.reply (field=pid; last=unknown)', $seededSteps)
+        composed_ready_reply_error = @('ready.reply (field=error; last=preparing)', $seededSteps)
+        composed_ready_reply_uninstalled = @('ready.reply (field=model.installed; last=preparing)', $seededSteps)
+        composed_ready_reply_unknown = @('ready.reply (field=unknown; last=preparing)', $seededSteps)
         composed_ready_expired = @('ready.expired (last=preparing)', $seededSteps)
         composed_success = @('', $seededSteps)
     }
@@ -350,7 +357,7 @@ time.sleep(60)
                 }
                 if ($case -cin 'composed_model', 'model_failure_canaries', 'model_wrong_error_family', 'composed_ready_expired', 'cleanup_blocked',
                     'unverified_seed', 'untyped_seed', 'composed_unverified_seed', 'composed_untyped_seed' -or
-                    $case -clike 'composed_seed_path_*') {
+                    $case -clike 'composed_seed_path_*' -or $case -clike 'composed_ready_reply*' -or $case -ceq 'ready_unlisted_field') {
                     $fixedLine = '\A' + [regex]::Escape($expectedMessage) + '\r?\n\z'
                     if ($rawOut.Length -or $rawErr -cnotmatch $fixedLine) { throw "FAIL prepare.entry.$case exact streams" }
                 }
