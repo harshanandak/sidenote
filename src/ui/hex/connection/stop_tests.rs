@@ -2264,21 +2264,18 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
         1
     );
     use crate::ui::live::Phase;
-    let mut transcribing = state.hex.engine.status_for_command().unwrap();
-    transcribing.recording = None;
-    transcribing.meeting_state = "transcribing".into();
     api.data.lock().unwrap().stop_state = Some("transcribing");
+    let (arrived, release) = api.hold_stop();
     state.meeting_pause();
     assert!(state.hex_stop_pending());
+    arrived.recv_timeout(Duration::from_secs(2)).unwrap();
     let manifest = hex.join("100-1/manifest.json");
     std::fs::write(
         &manifest,
         r#"{"status":"transcribing","duration_ms":90000}"#,
     )
     .unwrap();
-    state.hex_apply(Msg::ObservedStatus(sample_status(|| {
-        Ok(transcribing.clone())
-    })));
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     state.live_sync();
     state.parts_sync();
     state.meeting_pause();
@@ -2288,16 +2285,16 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Recording);
     assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 60000);
+    release.send(()).unwrap();
     Fixture::finish(&mut state);
-    Fixture::stop_status(&mut state);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     assert_eq!(api.data.lock().unwrap().stops, 1);
-    state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(transcribing))));
-    assert!(state.hex_stop_pending());
-    assert!(state.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
-    assert!(state.hex_stop_unconfirmed());
+    assert!(!state.hex_stop_pending());
+    assert!(!state.hex_stop_unconfirmed());
+    assert!(state.hex_has_finishing("100-1"));
     state.parts_sync();
     let live = state.live.as_ref().unwrap();
-    assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 60000);
+    assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 90000);
     api.data.lock().unwrap().meeting_state = None;
     assert!(
         !sidenote::core::state_dir()
@@ -2305,8 +2302,8 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
             .exists()
     );
     std::fs::write(&manifest, r#"{"status":"complete","duration_ms":90000}"#).unwrap();
-    state.hex_recheck_stop();
-    Fixture::stop_status(&mut state);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(!state.hex_has_finishing("100-1"));
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Paused);
     assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 90000);

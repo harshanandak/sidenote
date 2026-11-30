@@ -773,6 +773,12 @@ impl State {
 
     fn hex_status_at(&mut self, r: Result<EngineState, HexError>, now: Instant) {
         self.hex_retry_stop_receipts();
+        if self.hex.error == Some(stop::FINISHING)
+            && r.as_ref()
+                .is_ok_and(|state| state.meeting_state != "transcribing")
+        {
+            self.hex.error = None;
+        }
         let show_meetings_setup = !self.hex.meetings_setup_checked
             && r.as_ref()
                 .is_ok_and(|state| state.labs.state("meetings") == Some(false));

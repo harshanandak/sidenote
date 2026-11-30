@@ -281,6 +281,66 @@ fn newer_generate_wins_after_the_pre_ack_retry_of_an_unresolved_pause() {
 }
 
 #[test]
+fn terminal_pause_status_replaces_the_transcribing_warning() {
+    if isolated_api_test("finishing::terminal_pause_status_replaces_the_transcribing_warning") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    let id = "100-1";
+    let input = core::meetings_dir().join(id);
+    std::fs::create_dir_all(&input).unwrap();
+    let manifest = input.join("manifest.json");
+    std::fs::write(&manifest, r#"{"status":"recording"}"#).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    api.data.lock().unwrap().stop_state = Some("transcribing");
+    state.meeting_pause();
+    Fixture::finish(&mut state);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(!state.hex_stop_pending() && state.hex_has_finishing(id));
+
+    let meeting_error = "Could not save the notes for this meeting.";
+    state.selected = Some(id.into());
+    state.hex.summary_refusal = Some((id.into(), meeting_error));
+    let mut rt = rune::Runtime::new(
+        state,
+        |s, _| {
+            rune_kit::root(
+                rune::row().children(error_bar(s, crate::ui::theme::palette(false))),
+                Vec::new(),
+            )
+        },
+        (900.0, 160.0),
+        rune::Env::default(),
+    );
+    let shows = |rt: &rune::Runtime<State>, text| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(text))
+    };
+    rt.frame(0.0);
+    assert!(shows(&rt, stop::FINISHING));
+    assert!(!shows(&rt, meeting_error));
+
+    std::fs::write(&manifest, r#"{"status":"complete"}"#).unwrap();
+    std::fs::write(input.join("transcript.ndjson"), "").unwrap();
+    api.data.lock().unwrap().meeting_state = Some("idle");
+    rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(command_status_sample(s))));
+    rt.frame(0.0);
+    assert!(!shows(&rt, stop::FINISHING));
+    assert!(shows(&rt, meeting_error));
+    assert!(rt.state.hex.error.is_none());
+    assert!(!rt.state.hex_has_finishing(id));
+
+    let connection_error = "Something else went wrong with Hex.";
+    rt.update(|s, _| {
+        s.hex.error = Some(connection_error);
+        s.hex_apply(Msg::ObservedStatus(command_status_sample(s)));
+    });
+    assert_eq!(rt.state.hex.error, Some(connection_error));
+    api.assert_stops(1);
+}
+
+#[test]
 fn stored_generate_waits_for_the_old_part_after_live_is_replaced() {
     detached_stop(
         "stored_generate_waits_for_the_old_part_after_live_is_replaced",
@@ -313,11 +373,15 @@ fn detached_stop(name: &str, intent: NotesIntent) {
     .unwrap();
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     api.data.lock().unwrap().stop_state = Some("transcribing");
+    let (arrived, release) = api.hold_stop();
     if generate {
         state.meeting_generate();
     } else {
         state.meeting_pause();
     }
+    arrived.recv_timeout(Duration::from_secs(2)).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    release.send(()).unwrap();
     let until = Instant::now() + Duration::from_secs(2);
     while state.hex.record_busy {
         let event = state
@@ -328,7 +392,7 @@ fn detached_stop(name: &str, intent: NotesIntent) {
             state.hex_apply(msg);
         }
     }
-    Fixture::stop_status(&mut state);
+    assert!(state.hex_stop_pending());
     let receipt = || reopen(&root, old, old).unwrap().unwrap();
     assert_eq!(receipt().notes, intent);
     let path = meeting_parts::inputs(&root)
@@ -345,10 +409,9 @@ fn detached_stop(name: &str, intent: NotesIntent) {
     let token = state.live.as_ref().unwrap().recording_id;
     state.live_notes = TextEdit::new("Other meeting notes");
     let work = state.capture_live_work();
-    api.data.lock().unwrap().meeting_state = None;
-    state.hex_check_stop();
-    Fixture::stop_status(&mut state);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     assert!(!state.hex_stop_pending());
+    assert!(state.hex_has_finishing(old));
     assert!(state.hex_receipt_error().is_some());
     assert!(work.try_recv().is_err());
 
@@ -357,6 +420,7 @@ fn detached_stop(name: &str, intent: NotesIntent) {
     {
         let mut data = api.data.lock().unwrap();
         data.id = Some(new);
+        data.meeting_state = None;
         data.omit_elapsed = true;
     }
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
