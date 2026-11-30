@@ -15,9 +15,20 @@ try {
         !$PythonExe -or ![IO.Path]::IsPathFullyQualified($PythonExe) -or ![IO.File]::Exists($PythonExe)) {
         throw 'Invalid preparation invocation.'
     }
+    # Bootstrap process capture here. Qualification dependencies load only after HEAD matches.
+    . (Join-Path $PSScriptRoot 'hex_bounded_worker.ps1') *> $null
     $checkout = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-    $commit = @(& git -C $checkout rev-parse --verify HEAD 2>&1)
-    if ($LASTEXITCODE -ne 0 -or $commit.Count -ne 1 -or $commit[0] -cne $sha) {
+    $git = (Get-Command git.exe -CommandType Application -TotalCount 1).Source
+    $start = [Diagnostics.ProcessStartInfo]::new($git)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    foreach ($arg in '-C', $checkout, 'rev-parse', '--verify', 'HEAD') { $start.ArgumentList.Add($arg) }
+    $budget = [Threading.CancellationTokenSource]::new(5000)
+    try { $commit = [HexBoundedWorker]::Run($start, 4KB, 4KB, $budget.Token).GetAwaiter().GetResult() }
+    finally { $budget.Dispose() }
+    if ($commit.Error -or $commit.Output -cnotmatch '\A[0-9a-f]{40}\r?\n\z' -or $commit.Output.Substring(0, 40) -cne $sha) {
         throw 'Checkout does not match the dispatch commit.'
     }
 

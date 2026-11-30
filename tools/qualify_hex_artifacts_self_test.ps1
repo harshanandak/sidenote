@@ -328,12 +328,40 @@ try {
     foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', "'synthetic signature output'") {
         $start.ArgumentList.Add($arg)
     }
+    . (Join-Path $PSScriptRoot 'hex_bounded_worker.ps1')
     $workerDeadline = [Threading.CancellationTokenSource]::new(1500)
     try {
         $result = Invoke-HexVerificationWorker $start $workerDeadline.Token
         if ($result.Trim() -cne 'synthetic signature output') { throw 'Unexpected signature worker output.' }
     } finally { $workerDeadline.Dispose() }
     $start.Environment['HEX_SIGNATURE_FIXTURE_READY'] = $readyPath
+    foreach ($stream in 'Out', 'Error') {
+        $cap = if ($stream -ceq 'Out') { 1MB } else { 64KB }
+        $start.ArgumentList[$start.ArgumentList.Count - 1] = "[Console]::$stream.Write(('x' * $cap))"
+        $budget = [Threading.CancellationTokenSource]::new(5000)
+        try {
+            $shown = Invoke-HexVerificationWorker $start $budget.Token
+            $expectedLength = if ($stream -ceq 'Out') { $cap } else { 0 }
+            if ($shown.Length -ne $expectedLength) { throw 'Worker refused or leaked a stream at its exact cap.' }
+        } finally { $budget.Dispose() }
+        $start.ArgumentList[$start.ArgumentList.Count - 1] += @"
+
+[IO.File]::WriteAllText(`$env:HEX_SIGNATURE_FIXTURE_READY, [string]`$PID)
+[Console]::$stream.Write('x')
+[Console]::$stream.Flush()
+[Threading.Thread]::Sleep([Threading.Timeout]::Infinite)
+"@
+        $budget = [Threading.CancellationTokenSource]::new(5000)
+        try {
+            Assert-DownloadRefused "signature_worker_${stream}_cap" 'Hex worker stream exceeds its byte cap' {
+                Invoke-HexVerificationWorker $start $budget.Token
+            }
+        } finally { $budget.Dispose() }
+        $childId = [int][IO.File]::ReadAllText($readyPath)
+        if ($childId -le 0 -or (Get-Process -Id $childId -ErrorAction SilentlyContinue)) { throw 'Flooding worker survived its cap.' }
+        [IO.File]::Delete($readyPath)
+    }
+    'ok artifacts.signature_worker_caps'
     $start.ArgumentList[$start.ArgumentList.Count - 1] = @'
 [Console]::WriteLine('{"status":"Valid","signer":"Synthetic signer","timestamped":true}')
 [Console]::Out.Flush()

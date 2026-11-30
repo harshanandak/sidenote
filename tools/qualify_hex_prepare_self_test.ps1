@@ -1,5 +1,7 @@
 #Requires -Version 7.2
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'hex_qualification_fixture_helpers.ps1')
+. (Join-Path $PSScriptRoot 'hex_proof_json.ps1')
 if (!$env:pythonLocation -or ![IO.Path]::IsPathFullyQualified($env:pythonLocation)) {
     throw 'FAIL prepare.entry.fixture_python_location'
 }
@@ -18,6 +20,11 @@ try {
     $null = [IO.Directory]::CreateDirectory($root)
     [IO.File]::WriteAllText($python, 'fixture')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'qualify_hex_prepare.ps1') -Destination $entry
+    foreach ($name in 'hex_bounded_worker.ps1', 'hex_bounded_worker.cs') {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $tools
+    }
+    New-HexProofFixtureBinary (Join-Path $suite 'fake.exe')
+    [IO.File]::Copy((Join-Path $suite 'fake.exe'), (Join-Path $suite 'git.exe'))
     $null = & git -C $checkout init -q
     if ($LASTEXITCODE -ne 0) { throw 'FAIL prepare.entry.fixture_checkout' }
     $null = & git -C $checkout -c user.name=Fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m fixture
@@ -31,6 +38,10 @@ function Add-FixtureStep([string]$Name) {
 }
 Add-FixtureStep 'load'
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'loader_boundary') { throw 'hex-proof-path-canary' }
+if ($env:HEX_ENTRY_FIXTURE_CASE -clike 'composed_*') {
+    . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_prepare_composed_fixture.ps1')
+    return
+}
 . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_qualification_inputs.ps1')
 $verifyFixtureFile = ${function:Assert-HexQualificationFile}
 function Assert-HexQualificationFile([string]$Directory, [string]$Name, $Identity) {
@@ -75,6 +86,7 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
 '@)
     [IO.File]::WriteAllText((Join-Path $tools 'hex_prepare_entry_tools.ps1'), @'
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'tool_loader_boundary') { throw 'hex-proof-path-canary' }
+if ($env:HEX_ENTRY_FIXTURE_CASE -clike 'composed_*') { return }
 if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'speech_startup', 'speech_timeout') {
     . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'qualify_hex_pair_internal.ps1')
     . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_prepare_entry_tools.ps1')
@@ -144,6 +156,7 @@ time.sleep(60)
 
     $speechSteps = 'load archive python venv pip speech'
     $allSteps = "$speechSteps wav artifacts installer observe"
+    $composedSteps = 'load archive_http' + (' hex_http' * 7) + ' installer_signature'
     $cases = [ordered]@{
         protected_main = @('', $allSteps)
         release_excluded = @('input', '')
@@ -153,6 +166,9 @@ time.sleep(60)
         unprotected_main = @('input', '')
         other_ref = @('input', '')
         wrong_sha = @('input', '')
+        checkout_timeout = @('input', '')
+        checkout_stdout = @('input', '')
+        checkout_stderr = @('input', '')
         loader_boundary = @('load', 'load')
         tool_loader_boundary = @('load', 'load')
         archive_refusal = @('archive', 'load archive')
@@ -168,6 +184,10 @@ time.sleep(60)
         sanitized_observation = @('verify-install', $allSteps)
         wrong_mode = @('observe', $allSteps)
         wrong_status = @('observe', $allSteps)
+        composed_archive = @('archive', 'load archive_http')
+        composed_installer = @('installer', $composedSteps)
+        composed_evidence = @('evidence', "$composedSteps observe")
+        composed_success = @('', "$composedSteps observe")
     }
     foreach ($case in $cases.Keys) {
         [IO.File]::WriteAllText($traceFile, '')
@@ -197,6 +217,7 @@ time.sleep(60)
         $start.Environment['HEX_ENTRY_FIXTURE_TOOLS'] = $PSScriptRoot
         $start.Environment['HEX_ENTRY_FIXTURE_PID'] = $pidFile
         $start.Environment['HEX_ENTRY_FIXTURE_CASE'] = $case
+        if ($case -clike 'checkout_*') { $start.Environment['PATH'] = "$suite;$env:PATH" }
         $child = [Diagnostics.Process]::Start($start)
         try {
             $stdout = $child.StandardOutput.ReadToEndAsync()
@@ -208,12 +229,17 @@ time.sleep(60)
             if ([IO.File]::ReadAllText($traceFile).Trim() -cne $steps -or [IO.Directory]::GetFileSystemEntries($root).Length) {
                 throw "FAIL prepare.entry.$case ordering or cleanup"
             }
-            if ($case -cin 'speech_startup', 'speech_timeout') {
+            if ($case -clike 'checkout_*' -or $case -cin 'speech_startup', 'speech_timeout') {
                 [int]$childPid = 0
                 if (![IO.File]::Exists($pidFile) -or ![int]::TryParse([IO.File]::ReadAllText($pidFile), [ref]$childPid) -or
                     $childPid -le 0 -or (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) {
                     throw "FAIL prepare.entry.$case child did not start and exit"
                 }
+            }
+            if ($case -clike 'checkout_*') {
+                $maximum = if ($case -ceq 'checkout_timeout') { 6500 } else { 3500 }
+                $elapsed = ([DateTime]::UtcNow - [IO.File]::GetLastWriteTimeUtc($pidFile)).TotalMilliseconds
+                if ($elapsed -gt $maximum) { throw "FAIL prepare.entry.$case worker bound" }
             }
             if ($expected) {
                 if ($child.ExitCode -ne 1 -or $out -or $err -cne "Hex installer preparation failed: $expected.") {
@@ -221,9 +247,14 @@ time.sleep(60)
                 }
             } else {
                 if ($child.ExitCode -ne 0 -or $err) { throw "FAIL prepare.entry.$case result" }
-                $record = $out | ConvertFrom-Json -AsHashtable
-                if ($record.Count -ne 3 -or $record.mode -cne 'prepare' -or $record.status -cne 'prepared' -or
-                    $record.sidenote_source_commit -cne $sha) { throw "FAIL prepare.entry.$case projection" }
+                if ($case -ceq 'composed_success') {
+                    $projection = [IO.File]::ReadAllText((Join-Path $suite 'projection.json')) | ConvertFrom-Json -AsHashtable
+                    Assert-HexManifest (Read-ProofJson $out) $projection 'preparation projection'
+                } else {
+                    $record = $out | ConvertFrom-Json -AsHashtable
+                    if ($record.Count -ne 3 -or $record.mode -cne 'prepare' -or $record.status -cne 'prepared' -or
+                        $record.sidenote_source_commit -cne $sha) { throw "FAIL prepare.entry.$case projection" }
+                }
             }
             "ok prepare.entry.$case"
         } finally { $child.Dispose() }
@@ -260,4 +291,7 @@ if ($env:GITHUB_ACTIONS -or $env:PIP_CONFIG_FILE -cne 'nul' -or
 'ok qualification.prepare.trusted_acquisition'
 'ok qualification.prepare.sanitized_evidence'
 'ok qualification.prepare.loader_boundary'
+'ok qualification.prepare.checkout_worker'
+'ok qualification.prepare.composed_acquisition'
+'ok qualification.prepare.composed_projection'
 'ok qualification.prepare.entry'

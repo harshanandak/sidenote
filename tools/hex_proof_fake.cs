@@ -36,6 +36,15 @@ static class HexProofFake {
         return 0;
     }
     static int Main(string[] args) {
+        if (args[0] == "-C") {
+            if (args.Length != 5 || args[2] != "rev-parse" || args[3] != "--verify" || args[4] != "HEAD") return 97;
+            File.WriteAllText(Environment.GetEnvironmentVariable("HEX_ENTRY_FIXTURE_PID"), Process.GetCurrentProcess().Id.ToString());
+            var mode = Environment.GetEnvironmentVariable("HEX_ENTRY_FIXTURE_CASE");
+            if (mode == "checkout_stdout") Console.Write(new string('x', 4097));
+            if (mode == "checkout_stderr") Console.Error.Write(new string('x', 4097));
+            Thread.Sleep(60000);
+            return 0;
+        }
         var image = typeof(HexProofFake).Assembly.Location;
         var scenario = Path.GetFullPath(Path.Combine("..", "..", "fake-scenario.json"));
         if (args[0] != "heartbeat" && File.Exists(scenario))
