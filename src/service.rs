@@ -100,6 +100,9 @@ pub fn role() -> DeviceRole {
 }
 
 pub fn configure(args: &[OsString]) -> Result<(), &'static str> {
+    if args.iter().any(|arg| arg == "--floating-icon-replay") {
+        return Err("--floating-icon-replay is unavailable while the Sidenote overlay is disabled.");
+    }
     let mut selected = None;
     let mut input = args.iter();
     while let Some(arg) = input.next() {

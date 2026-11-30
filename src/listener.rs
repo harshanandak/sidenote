@@ -657,7 +657,7 @@ pub fn run() -> ! {
     launch_meeting_overlay(crate::service::ui_allowed(), || {
         crate::meeting_icon::start(isolated);
     });
-    if isolated && !std::env::args().any(|a| a == "--floating-icon-replay") {
+    if isolated {
         loop {
             if let Some(source) = crate::updates::listener_stop_source() {
                 log(&format!("exit reason=stop source=isolated/{source}"));

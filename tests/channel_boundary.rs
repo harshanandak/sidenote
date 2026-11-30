@@ -77,6 +77,24 @@ fn stable_ordinary_start_ignores_saved_server_role_without_writing_it() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn stable_rejects_floating_icon_replay_before_listener_startup() {
+    let root = tempfile::tempdir().unwrap();
+    let result = app(root.path())
+        .args(["--listen", "--listener-isolated", "--floating-icon-replay"])
+        // Make the command terminate safely even if the replay rejection regresses.
+        .args(["--device-role", "invalid"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&result.stderr).trim(),
+        "--floating-icon-replay is unavailable while the Sidenote overlay is disabled."
+    );
+    assert!(!root.path().join("local/recorder-heartbeat.json").exists());
+}
+
 #[cfg(all(windows, not(feature = "desktop"), not(feature = "dev")))]
 #[test]
 fn stable_windows_scheduled_listener_starts_its_recorder() {
