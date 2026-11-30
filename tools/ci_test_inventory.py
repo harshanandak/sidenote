@@ -1,0 +1,218 @@
+"""Record selected libtest names and reconcile them with each Cargo command's outcomes."""
+
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+
+COMMANDS = {
+    "linux": dict(stable="asr-runtime", dev="asr-runtime,dev", boundary="!",
+                  boundary_asr="!asr-runtime", desktop=""),
+    "windows": dict(routing="asr-runtime,dev", stress_lib="asr-runtime,dev",
+                    stress_bin="asr-runtime,dev", dev_lib="asr-runtime,dev", no_asr="dev",
+                    dev_bin="asr-runtime,dev", boundary="!", desktop=""),
+    "windows-integration": dict(sync="", integration="asr-runtime,dev"),
+}
+DOCTESTS = {"stable": {"meetings_domain", "sidenote", "sidenote_sync"}, "dev": {"sidenote"}}
+SUMMARY = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
+                     r"(\d+) ignored; (\d+) measured; (\d+) filtered out", re.M)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def feature_flags(args):
+    args = args[:args.index("--")] if "--" in args else args
+    features = sorted(args[args.index("--features") + 1].split(",")) if "--features" in args else []
+    return ("!" if "--no-default-features" in args else "") + ",".join(features)
+
+
+def listed(output):
+    names = re.findall(r"^(.+): test$", output, re.M)
+    counts = re.findall(r"^(\d+) tests?, 0 benchmarks?$", output, re.M)
+    require(counts and sum(map(int, counts)) == len(names), "incomplete libtest listing")
+    return names
+
+
+def outcomes(output, native_log=None):
+    if native_log is None:
+        return re.findall(r"^test (.+) \.\.\. (ok|FAILED|ignored)(?:, .*)?$", output, re.M)
+    return [(line.rsplit(maxsplit=1)[-1], line.split()[0].rstrip(":"))
+            for line in native_log.splitlines()]
+
+
+def verify(reports, commands):
+    require(Counter(report["command"] for report in reports) == Counter(commands.keys()),
+            "missing or duplicate command report")
+    for report in reports:
+        command = report["command"]
+        require(feature_flags(report["args"]) == commands[command], f"{command}: wrong Cargo features")
+        require(report["status"] == 0, f"{command}: Cargo failed")
+        expected, suites = report["expected"], report["suites"]
+        require(expected and Counter(map(tuple, expected)) == Counter(tuple(s["key"]) for s in suites),
+                f"{command}: missing, duplicate or mismatched suite (including doctests)")
+        for suite in suites:
+            context = f"{command}/{suite['key'][:3]}"
+            selected, ignored = Counter(suite["selected"]), Counter(suite["ignored"])
+            require(not ignored - selected, f"{context}: ignored tests absent from selection")
+            wanted = Counter({(name, "ok"): n for name, n in (selected - ignored).items()})
+            wanted.update({(name, "ignored"): n for name, n in ignored.items()})
+            require(suite["status"] == 0 and Counter(map(tuple, suite["outcomes"])) == wanted,
+                    f"{context}: named outcomes differ from inventory")
+            summaries = suite["summaries"]
+            require(summaries and all(s[0] == "ok" and s[2] == s[4] == 0 for s in summaries)
+                    and sum(s[1] for s in summaries) == sum((selected - ignored).values())
+                    and sum(s[3] for s in summaries) == sum(ignored.values()),
+                    f"{context}: missing or inconsistent libtest summary")
+
+
+def capture(command, env):
+    return subprocess.run(command, env=env, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
+
+
+def doc_command(rustdoc, args):
+    # Cargo forwards the inventory runner to doctest executables. Rustdoc itself owns these suites.
+    command = [rustdoc]
+    arguments = iter(args)
+    for arg in arguments:
+        if arg in {"--test-runtool", "--test-runtool-arg"}:
+            next(arguments)
+        else:
+            command.append(arg)
+    return command
+
+
+def harness(mode, args):
+    env = os.environ.copy()
+    scratch = env.pop("CI_TEST_INVENTORY", None)
+    rustdoc = env.pop("CI_TEST_REAL_RUSTDOC", None)
+    if rustdoc:
+        env.pop("RUSTDOC", None)
+    native = mode == "native"
+    if not native:
+        args = doc_command(rustdoc, args)
+    if not scratch or not native and "--test" not in args:
+        return subprocess.call(args, env=env)
+
+    def flags(*values):
+        return list(values) if native else [arg for value in values for arg in ("--test-args", value)]
+
+    selected = capture([*args, *flags("--list")], env)
+    ignored = capture([*args, *flags("--list", "--ignored")], env)
+    with tempfile.TemporaryDirectory(dir=scratch) as logs:
+        log = Path(logs) / "libtest.log"
+        result = capture([*args, *flags("--logfile", str(log))] if native else args, env)
+        print(result.stdout, end="", flush=True)
+        require(selected.returncode == ignored.returncode == 0, "libtest listing failed")
+        summaries = [
+            [row[0], *map(int, row[1:])] for row in SUMMARY.findall(result.stdout)
+        ]
+        record = dict(selected=listed(selected.stdout), ignored=listed(ignored.stdout),
+                      status=result.returncode, summaries=summaries[-1:] if native else summaries,
+                      outcomes=outcomes(result.stdout, log.read_text(encoding="utf-8") if native else None))
+    if native:
+        record["ref"] = os.path.normcase(str(Path(args[0]).resolve()))
+    else:
+        record["ref"] = args[args.index("--crate-name") + 1]
+        record["doc_features"] = sorted(
+            match[1] for arg in args if (match := re.fullmatch(r'(?:--cfg=)?feature="([^"]+)"', arg))
+        )
+    with tempfile.NamedTemporaryFile(mode="w", dir=scratch, suffix=".json", delete=False) as report:
+        json.dump(record, report)
+    return result.returncode
+
+
+def cargo_suites(command, env):
+    suites = {}
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as cargo:
+        for line in cargo.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                print(line, end="", flush=True)
+                continue
+            if not isinstance(event, dict) or event.get("reason") not in {
+                "compiler-artifact", "compiler-message", "build-script-executed", "build-finished",
+            }:
+                print(line, end="", flush=True)
+            if not isinstance(event, dict) or event.get("reason") != "compiler-artifact":
+                continue
+            if event["profile"]["test"] and event["executable"]:
+                target = event["target"]
+                manifest = Path(event["manifest_path"]).read_text(encoding="utf-8-sig")
+                package = tomllib.loads(manifest)["package"]["name"]
+                ref = os.path.normcase(str(Path(event["executable"]).resolve()))
+                suites[ref] = [package, target["kind"][0], target["name"], *sorted(event["features"])]
+        return cargo.wait(), suites
+
+
+def run(command, args, directory):
+    directory.mkdir(exist_ok=True)
+    report = directory / f"{command}.json"
+    require(not report.exists(), f"{command}: duplicate command execution")
+    script = str(Path(__file__).resolve())
+    runner = json.dumps([sys.executable, "-I", script, "native"], ensure_ascii=False)
+    target = os.environ["CARGO_BUILD_TARGET"]
+    with tempfile.TemporaryDirectory() as temp:
+        env = dict(os.environ, CI_TEST_INVENTORY=temp)
+        if command in DOCTESTS:
+            rustdoc = env.get("RUSTDOC") or shutil.which("rustdoc")
+            require(rustdoc, "rustdoc executable missing")
+            shim = Path(temp) / "rustdoc"
+            shim.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, "-I", script, "doc"]) + ' "$@"\n',
+                            encoding="utf-8")
+            shim.chmod(0o700)
+            env.update(RUSTDOC=str(shim), CI_TEST_REAL_RUSTDOC=rustdoc)
+        status, expected = cargo_suites(
+            ["cargo", "test", "--message-format=json-render-diagnostics", "--config",
+             f"target.{target}.runner={runner}", *args], env,
+        )
+        for crate in DOCTESTS.get(command, ()):
+            libs = [key for key in expected.values() if key[1] == "lib" and key[2].replace("-", "_") == crate]
+            require(len(libs) == 1, f"{command}: missing lib artifact for doctest {crate}")
+            expected[crate] = [libs[0][0], "doctest", crate, *libs[0][3:]]
+        suites = []
+        for raw in sorted(Path(temp).glob("*.json")):
+            suite = json.loads(raw.read_text(encoding="utf-8"))
+            ref = suite.pop("ref")
+            require(ref in expected, f"{command}: suite has no matching Cargo artifact")
+            key = expected[ref]
+            if "doc_features" in suite:
+                key = [*key[:3], *suite.pop("doc_features")]
+            suites.append(dict(suite, key=key))
+    report.write_text(json.dumps(dict(command=command, args=args, target=target, status=status,
+                                      expected=list(expected.values()), suites=suites), indent=2), encoding="utf-8")
+    return status
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    mode, *args = sys.argv[1:]
+    if mode in {"native", "doc"}:
+        return harness(mode, args)
+    directory = Path(os.environ["RUNNER_TEMP"]) / "test-inventory"
+    if mode == "run":
+        return run(args[0], args[1:], directory)
+    target = os.environ["CARGO_BUILD_TARGET"]
+    reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("*.json"))]
+    require(all(report["target"] == target for report in reports), "wrong Cargo build target")
+    verify(reports, COMMANDS[os.environ["GITHUB_JOB"]])
+    print(f"Verified {len(reports)} Cargo test command reports")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as error:
+        sys.exit(f"CI test inventory: {error}")
