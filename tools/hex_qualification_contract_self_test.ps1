@@ -30,6 +30,38 @@ $pair = Read-HexQualificationContract $full 'full' $source $expectedProducers
 if ($ready.Contains('probe') -or $pair.probe.artifact_id -ne 2 -or $pair.public_speech.license -cne 'CC-BY-4.0') {
     throw 'FAIL qualification.contract.accepted_shape'
 }
+$baselineSource = Join-Path $PSScriptRoot '../src/core/meeting_router/production/fleurs_english_baseline.json'
+$published = Get-Content -LiteralPath $baselineSource -Raw | ConvertFrom-Json -AsHashtable
+foreach ($record in $ready, $pair) {
+    $publicSpeech = $record.public_speech
+    if ($publicSpeech.archive_bytes -ne $published.archive_bytes -or $publicSpeech.archive_sha256 -cne $published.archive_sha256 -or
+        $publicSpeech.sha256 -cne $published.normalized_wav_sha256 -or $publicSpeech.bytes -ge $publicSpeech.archive_bytes) {
+        throw "FAIL qualification.contract.archive_pin_$($record.mode)"
+    }
+    "ok qualification.contract.archive_pin_$($record.mode)"
+}
+foreach ($mode in 'prepare', 'full') {
+    $submission = if ($mode -ceq 'prepare') { $prepare } else { $full }
+    $producerInput = if ($mode -ceq 'full') { $expectedProducers }
+    foreach ($case in @(
+        @('revision', 'dataset_revision', ('f' * 40)), @('url', 'archive_url', 'https://example.invalid/other'),
+        @('bytes', 'archive_bytes', ($published.archive_bytes + 1)), @('digest', 'archive_sha256', ('f' * 64))
+    )) {
+        $name, $field, $changedValue = $case
+        $changed = $submission | ConvertFrom-Json -AsHashtable
+        $changed.public_speech[$field] = $changedValue
+        Assert-ContractRefused "archive_${mode}_changed_$name" "qualification.public_speech.$field" {
+            Read-HexQualificationContract ($changed | ConvertTo-Json -Depth 8) $mode $source $producerInput
+        }
+    }
+    foreach ($field in 'archive_bytes', 'archive_sha256') {
+        $changed = $submission | ConvertFrom-Json -AsHashtable
+        $null = $changed.public_speech.Remove($field)
+        Assert-ContractRefused "archive_${mode}_missing_$field" 'Missing manifest property: qualification.public_speech' {
+            Read-HexQualificationContract ($changed | ConvertTo-Json -Depth 8) $mode $source $producerInput
+        }
+    }
+}
 Assert-ContractRefused prepare_as_full 'qualification.mode' {
     Read-HexQualificationContract $prepare 'full' $source $expectedProducers
 }
@@ -113,6 +145,7 @@ Assert-ContractRefused reconciliation_rule 'qualification.required_capabilities.
 $speech = $pins.public_speech
 $baseline = @{
     dataset_revision = $speech.dataset_revision; archive_url = $speech.archive_url; normalized_wav_sha256 = $speech.sha256
+    archive_bytes = $speech.archive_bytes; archive_sha256 = $speech.archive_sha256
 }
 $baselinePath = Join-Path $env:RUNNER_TEMP ("hex-qualification-baseline-" + [guid]::NewGuid().ToString('N') + '.json')
 try {
@@ -120,10 +153,30 @@ try {
     Assert-ContractRefused missing_baseline_provenance 'Invalid Hex reply property: archive_member' {
         Read-HexQualificationSpeech $baselinePath
     }
+    $baseline.archive_member = $speech.archive_member
+    foreach ($case in @(
+        @('missing_size', 'property: archive_bytes', { $null = $badBaseline.Remove('archive_bytes') }),
+        @('null_size', 'property: archive_bytes', { $badBaseline.archive_bytes = $null }),
+        @('string_size', 'property: archive_bytes', { $badBaseline.archive_bytes = '6' }),
+        @('fractional_size', 'Invalid frozen speech archive size', { $badBaseline.archive_bytes = 6.5 }),
+        @('zero_size', 'Invalid frozen speech archive size', { $badBaseline.archive_bytes = 0 }),
+        @('one_byte_over_cap', 'Invalid frozen speech archive size', { $badBaseline.archive_bytes = 512MB + 1 }),
+        @('oversize', 'Invalid frozen speech archive size', { $badBaseline.archive_bytes = 513MB }),
+        @('missing_digest', 'property: archive_sha256', { $null = $badBaseline.Remove('archive_sha256') }),
+        @('null_digest', 'property: archive_sha256', { $badBaseline.archive_sha256 = $null }),
+        @('malformed_digest', 'Invalid frozen speech archive SHA-256', { $badBaseline.archive_sha256 = 'latest' }),
+        @('uppercase_digest', 'Invalid frozen speech archive SHA-256', { $badBaseline.archive_sha256 = 'A' * 64 }),
+        @('zero_digest', 'Invalid frozen speech archive SHA-256', { $badBaseline.archive_sha256 = '0' * 64 })
+    )) {
+        $name, $reason, $edit = $case
+        $badBaseline = $baseline.Clone()
+        $null = & $edit
+        [IO.File]::WriteAllText($baselinePath, ($badBaseline | ConvertTo-Json))
+        Assert-ContractRefused "archive_baseline_$name" $reason { Read-HexQualificationSpeech $baselinePath }
+    }
     $zeroRevision = '0' * 40
     $baseline.archive_url = $speech.archive_url.Replace($speech.dataset_revision, $zeroRevision)
     $baseline.dataset_revision = $zeroRevision
-    $baseline.archive_member = $speech.archive_member
     [IO.File]::WriteAllText($baselinePath, ($baseline | ConvertTo-Json))
     Assert-ContractRefused zero_speech_revision 'Invalid frozen speech provenance' {
         Read-HexQualificationSpeech $baselinePath

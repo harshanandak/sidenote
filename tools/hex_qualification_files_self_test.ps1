@@ -3,9 +3,12 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'hex_qualification_inputs.ps1')
 
 function Assert-QualificationFilesRefused([string]$Name, [string]$Expected, [scriptblock]$Action) {
-    try { $null = & $Action }
+    $emitted = [Collections.Generic.List[object]]::new()
+    try { & $Action | ForEach-Object { $emitted.Add($_) } }
     catch {
-        if ($_.Exception.Message -cnotmatch $Expected) { throw "FAIL qualification.files.$Name (wrong refusal): $_" }
+        if ($emitted.Count -ne 0 -or $_.Exception.Message -cnotmatch $Expected) {
+            throw "FAIL qualification.files.$Name (wrong refusal or unexpected output): $_"
+        }
         return "ok qualification.files.$Name"
     }
     throw "FAIL qualification.files.$Name (accepted)"
@@ -98,10 +101,12 @@ try {
     $installerPath = Join-Path $fixtureStage 'HexSetup.exe'
     $archiveName = 'fleurs-en-us-test.tar.gz'
     $archivePath = Join-Path $fixtureStage $archiveName
-    $requestUrls = @($installerUrl, $pins.public_speech.archive_url, $installerUrl)
-    $adapterTrace = @{ Requests = 0; Signatures = 0; Token = $null }
+    $speechUrl = $pins.public_speech.archive_url
+    $requestUrls = @($installerUrl, $speechUrl, $speechUrl, $installerUrl)
+    $adapterTrace = @{ Requests = 0; Signatures = 0; Token = $null; ResponseBytes = $sampleBytes }
     $adapterClient = [pscustomobject]@{ Disposals = 0 }
     $replyFactory = ${function:New-QualificationFixtureReply}
+    $readFixturePins = ${function:Get-HexQualificationPins}
     $adapterSend = {
         param($request, $option, $token)
         if ($request.Method.Method -cne 'GET' -or $option -ne [Net.Http.HttpCompletionOption]::ResponseHeadersRead -or
@@ -111,7 +116,7 @@ try {
         $adapterTrace.Requests++
         $adapterTrace.Token = $token
         $completion = [Threading.Tasks.TaskCompletionSource[Net.Http.HttpResponseMessage]]::new()
-        $completion.SetResult((& $replyFactory $request $sampleBytes))
+        $completion.SetResult((& $replyFactory $request $adapterTrace.ResponseBytes))
         $completion.Task
     }.GetNewClosure()
     $adapterClient | Add-Member -MemberType ScriptMethod -Name SendAsync -Value $adapterSend
@@ -122,6 +127,12 @@ try {
             param($version)
             if ($version -cne 'dev-1782') { throw 'Unexpected installer candidate.' }
             $fixtureCandidate
+        }
+        'Get-HexQualificationPins' = {
+            $pinSet = & $readFixturePins
+            $pinSet.public_speech.archive_bytes = $fixtureArtifact.bytes
+            $pinSet.public_speech.archive_sha256 = $fixtureArtifact.sha256
+            $pinSet
         }
         'Read-HexAuthenticode' = {
             param($verificationPath, $verificationToken)
@@ -148,19 +159,49 @@ try {
         'ok qualification.files.adapter_installer_retained'
         [IO.File]::Delete($installerPath)
 
-        $savedArchive = Save-HexQualificationPublicArchive $fixtureStage $fixtureArtifact.bytes $fixtureArtifact.sha256
+        $savedArchive = Save-HexQualificationPublicArchive $fixtureStage
         if ($savedArchive -cne $archivePath -or $adapterTrace.Signatures -ne 1) {
             throw 'Archive adapter returned an unexpected path or invoked the signer.'
         }
         Assert-HexQualificationFile $fixtureStage $archiveName $fixtureArtifact
         'ok qualification.files.adapter_archive_retained'
+        [IO.File]::Delete($archivePath)
+
+        $changedBytes = [Text.Encoding]::UTF8.GetBytes('change')
+        $replacementArchive = Get-QualificationFixtureIdentity $changedBytes
+        Assert-QualificationFilesRefused archive_single_positional_override 'positional parameter' {
+            Save-HexQualificationPublicArchive $fixtureStage ($fixtureArtifact.bytes + 1)
+        }
+        Assert-QualificationFilesRefused archive_positional_override 'positional parameter' {
+            Save-HexQualificationPublicArchive $fixtureStage $replacementArchive.bytes $replacementArchive.sha256
+        }
+        foreach ($override in @(@{ Bytes = $replacementArchive.bytes }, @{ Sha256 = $replacementArchive.sha256 })) {
+            $parameter = @($override.Keys)[0]
+            Assert-QualificationFilesRefused "archive_named_override_$parameter" "parameter name '$parameter'" {
+                Save-HexQualificationPublicArchive -StageRoot $fixtureStage @override
+            }
+        }
+        $replacementRecord = Get-HexQualificationPins
+        $replacementRecord.mode = 'prepare'
+        $replacementRecord.sidenote = @{ source_commit = $source }
+        $replacementRecord.public_speech.archive_bytes = $replacementArchive.bytes
+        $replacementRecord.public_speech.archive_sha256 = $replacementArchive.sha256
+        Assert-QualificationFilesRefused archive_replacement_pin 'qualification.public_speech.archive_sha256' {
+            Read-HexQualificationContract ($replacementRecord | ConvertTo-Json -Depth 8) 'prepare' $source
+        }
+        $adapterTrace.ResponseBytes = $changedBytes
+        Assert-QualificationFilesRefused adapter_archive_wrong_body 'SHA-256 mismatch' {
+            Save-HexQualificationPublicArchive $fixtureStage
+        }
+        if ([IO.File]::Exists($archivePath)) { throw 'Archive adapter retained bytes that failed the frozen digest.' }
+        $adapterTrace.ResponseBytes = $sampleBytes
 
         $fixtureSigner = 'Unexpected signer'
         Assert-QualificationFilesRefused adapter_signer_refusal 'requires a valid, timestamped signature from the expected signer' {
             Save-HexQualificationInstaller $fixtureStage
         }
-        if ([IO.File]::Exists($installerPath) -or $adapterTrace.Requests -ne 3 -or
-            $adapterTrace.Signatures -ne 2 -or $adapterClient.Disposals -ne 3) {
+        if ([IO.File]::Exists($installerPath) -or $adapterTrace.Requests -ne 4 -or
+            $adapterTrace.Signatures -ne 2 -or $adapterClient.Disposals -ne 4) {
             throw 'Adapter requests, signer callbacks or refusal cleanup did not match.'
         }
     } finally {
