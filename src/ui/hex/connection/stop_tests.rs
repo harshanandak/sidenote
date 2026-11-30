@@ -7,6 +7,8 @@ mod finishing;
 mod recovery;
 #[cfg(windows)]
 mod start;
+#[cfg(windows)]
+mod summary_admission;
 use api::Fixture;
 #[cfg(all(windows, feature = "recorder-ready-proof"))]
 mod readiness;
@@ -1424,7 +1426,7 @@ fn pending_generate_allows_other_meetings_and_task_only_requests() {
         };
         match &reply {
             Event::AiNotes {
-                result: Ok(Completion::Requested(meeting)),
+                result: Ok(Completion::Requested(meeting, _)),
                 ..
             } => assert_eq!(meeting, id, "wrong meeting in {mode:?} reply"),
             Event::AiNotes {

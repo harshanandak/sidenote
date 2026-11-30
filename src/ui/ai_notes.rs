@@ -20,6 +20,8 @@ use std::{
 
 pub(super) const SUMMARY_STARTING: &str =
     "Notes are still starting for this meeting. Try again in a moment.";
+const SUMMARY_NOT_QUEUED: &str = "The meeting summary was not queued.";
+const SUMMARY_WAKE_FAILED: &str = "Summary queued. The notes worker could not start.";
 pub const HELPERS: [Helper; 3] = [Helper::Claude, Helper::Codex, Helper::OpenCode];
 pub const INSTALL_URL: &str = "https://code.claude.com/docs/en/setup";
 const SETUP_STEPS: &str =
@@ -251,7 +253,7 @@ pub enum Completion {
     /// A save or reset found another window's newer copy and wrote nothing.
     Conflict(usize, Option<instructions::Entry>, Retry),
     Tested(usize, Result<std::time::Duration, String>),
-    Requested(String),
+    Requested(String, notes::Submission),
 }
 enum Work {
     Load,
@@ -322,8 +324,8 @@ fn run(root: &Path, work: Work) -> Result<Completion, String> {
             notes::test_helper(HELPERS[index], &model),
         )),
         Work::Request(id, mode) => {
-            notes::request(&id, mode).map_err(|_| "Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".to_string())?;
-            Ok(Completion::Requested(id))
+            let submission = notes::submit(&id, mode).map_err(|_| "Could not queue a meeting summary. Choose an installed agent in Meeting summary settings, then try again.".to_string())?;
+            Ok(Completion::Requested(id, submission))
         }
     }
 }
@@ -520,16 +522,36 @@ impl State {
                 };
                 self.ai_notes.test_results.insert(index, text);
             }
-            Ok(Completion::Requested(id)) => {
-                self.ai_notes
-                    .jobs
-                    .insert(id.clone(), super::notes_status::Job::queued());
-                self.ai_notes.dismissed.remove(&id);
-                self.request_refresh();
-                if let Some(handle) = &self.scan_tx {
-                    handle.invalidate();
-                }
+            Ok(Completion::Requested(id, submission)) => {
+                self.apply_notes_admission(&id, submission);
             }
+        }
+    }
+    pub(super) fn apply_notes_admission(&mut self, id: &str, submission: notes::Submission) {
+        let expected = match &submission.admission {
+            notes::Admission::Queued(generation) => Some(generation),
+            notes::Admission::Existing(generation) => generation.as_ref(),
+            notes::Admission::Skipped => {
+                self.hex.notes_error = Some((id.into(), SUMMARY_NOT_QUEUED));
+                return;
+            }
+        };
+        if let Some(job) = notes::status_record(&self.store.root, id)
+            && job.generation.as_ref() == expected
+        {
+            self.hex.notes_error.take_if(|(meeting, message)| {
+                meeting.as_str() == id
+                    && matches!(*message, SUMMARY_NOT_QUEUED | SUMMARY_WAKE_FAILED)
+            });
+            if submission.wake.is_err() && job.state == notes::JobState::Queued {
+                self.hex.notes_error = Some((id.into(), SUMMARY_WAKE_FAILED));
+            }
+            self.ai_notes.jobs.insert(id.into(), job);
+            self.ai_notes.dismissed.remove(id);
+        }
+        self.request_refresh();
+        if let Some(handle) = &self.scan_tx {
+            handle.invalidate();
         }
     }
     fn notes_editor_loaded(
@@ -1523,6 +1545,7 @@ mod tests {
         a.jobs.insert(
             id.clone(),
             super::super::notes_status::Job {
+                generation: None,
                 state: notes::JobState::HelperLimit { exit: Some(1) },
                 helper: Some(Helper::Claude),
                 updated_at: 0,
