@@ -21,6 +21,7 @@ $seedCases = [ordered]@{
     seed_success = ''; seed_full_refused = 'input'; seed_bad_image = 'verify-install'
     seed_reparse = 'stage'; seed_collision = 'stage'; seed_changed = 'stage'; seed_short = 'stage'
     seed_settings_bad = 'start'; seed_wrong_model = 'ready.reply'; seed_wrong_relaunch = 'relaunch'
+    seed_settings_stray = 'start'; seed_settings_bom = 'start'
     seed_bytes_preparing = 'ready.expired (last=preparing)'
     seed_bytes_exact = 'ready.expired (last=preparing)'
 }
@@ -93,6 +94,7 @@ $fixtureResidentPids = [Collections.Generic.List[int]]::new()
 $fixtureInstallDrain = @{}
 $seeded = $seedCases.Contains($Scenario)
 $settingsCommand = @{ Calls = 0 }
+$seedGuard = @{}
 function Invoke-SeedFixture {
     $sourceSeed = Join-Path $root 'source-model.gguf'
     [IO.File]::WriteAllText($sourceSeed, 'pinned model')
@@ -119,7 +121,33 @@ function Invoke-SeedFixture {
             $settingsCommand.Bounded = $Limit -eq $limits.Command -and $Until -eq $Runner.Overall
             $settingsCommand.Stopped = $Runner.Active -eq 0
         }
-        & $invokeSeedCommand @PSBoundParameters
+        $reply = & $invokeSeedCommand @PSBoundParameters
+        if ($Argv[0] -ceq 'settings') {
+            $settingsCommand.Exit = $reply.Exit
+            $settingsCommand.ActiveAfterApply = $Runner.Active
+        }
+        $reply
+    }
+    if ($Scenario -ceq 'seed_settings_bom') {
+        $openProofFile = ${function:Open-ProofFile}
+        function Open-ProofFile($Work, [string]$Path, [long]$Cap, [string]$Expected, [switch]$ExactSize) {
+            if ([IO.Path]::GetFileName($Path) -ceq 'model-selection.json') {
+                $bytes = [byte[]](@(0xef, 0xbb, 0xbf) + [IO.File]::ReadAllBytes($Path))
+                [IO.File]::WriteAllBytes($Path, $bytes)
+                $PSBoundParameters.Cap = $bytes.Length
+                $PSBoundParameters.Expected = Digest $Path
+            }
+            & $openProofFile @PSBoundParameters
+        }
+    }
+    if ($Scenario -ceq 'seed_success') {
+        $closeWorkspace = ${function:Close-ProofWorkspace}
+        function Close-ProofWorkspace($Work) {
+            $seed = [IO.Path]::Combine($Work.Install, 'models', $fixtureSeedPin.filename)
+            try { [IO.File]::Open($seed, 'Open', 'Write', 'ReadWrite,Delete').Dispose() }
+            catch [IO.IOException] { $seedGuard.AtClose = ($_.Exception.GetBaseException().HResult -band 0xffff) -eq 32 }
+            finally { & $closeWorkspace $Work }
+        }
     }
     try {
         $seedOptions = @{ ModelSeedPath = $seedInput; Preparation = $Scenario -cne 'seed_full_refused' }
@@ -205,7 +233,8 @@ if ($seeded) {
     $models = Join-Path $work 'profile\roaming\hex\models'
     $copiedSeed = Join-Path $models 'parakeet-unified-en-0.6b-Q8_0.gguf'
     $settingsCalls = @($calls | Where-Object { $_.args[0] -ceq 'settings' })
-    if ($Scenario -cin 'seed_success', 'seed_settings_bad', 'seed_wrong_model', 'seed_wrong_relaunch', 'seed_bytes_preparing', 'seed_bytes_exact') {
+    if ($Scenario -cin 'seed_success', 'seed_settings_bad', 'seed_wrong_model', 'seed_wrong_relaunch',
+        'seed_bytes_preparing', 'seed_bytes_exact', 'seed_settings_stray', 'seed_settings_bom') {
         Assert ($settingsCommand.Calls -eq 1 -and $settingsCommand.Bounded -and $settingsCommand.Stopped -and
             $settingsCalls.Count -eq 2) 'one bounded stopped settings apply'
         $console = Join-Path $work "profile\roaming\hex\versions\$($manifest.version)\hex.com"
@@ -221,6 +250,10 @@ if ($seeded) {
             seed_bad_image { Assert ($calls.Count -eq 1 -and ![IO.Directory]::Exists($models)) 'image verification precedes seed staging' }
             seed_collision { Assert ($calls.Count -eq 1 -and [IO.File]::ReadAllText($copiedSeed) -ceq 'existing model') 'collision preserved' }
             seed_settings_bad { Assert ($calls.Count -eq 3) 'wrong settings protocol refused before launch' }
+            seed_settings_stray {
+                Assert ($settingsCommand.Exit -eq 0 -and $settingsCommand.ActiveAfterApply -gt 0 -and $calls.Count -eq 3) 'live child refused before launch'
+            }
+            seed_settings_bom { Assert ($settingsCommand.Exit -eq 94 -and $calls.Count -eq 3) 'guarded BOM patch refused before launch' }
             seed_wrong_model { Assert ($calls.Count -eq 6) 'wrong first selection refused before quit' }
             seed_wrong_relaunch { Assert ($calls.Count -eq 13) 'wrong relaunch selection refused before second quit' }
             { $_ -cin 'seed_bytes_preparing', 'seed_bytes_exact' } {
@@ -254,6 +287,9 @@ if ($seeded) {
             $seedResult.relaunch_new_pid -ceq $true) 'both seeded lifecycles ran with distinct native PIDs'
         $onlySeed = [IO.Directory]::GetFileSystemEntries($models).Count -eq 1 -and [IO.File]::ReadAllText($copiedSeed) -ceq 'pinned model'
         Assert ([IO.File]::ReadAllText((Join-Path $run 'seed-guards')) -ceq '..' -and $onlySeed) 'guarded seed at exact destination'
+        Assert ([IO.File]::Exists((Join-Path $run 'seed-final-quit-guard')) -and $seedGuard.AtClose) 'seed write denied through workspace close'
+        [IO.File]::Open($copiedSeed, 'Open', 'Write', 'ReadWrite,Delete').Dispose()
+        'ok seed.guard_lifetime'
         'ok seed.destination'
         'ok seed.settings_apply_bounded'
     }

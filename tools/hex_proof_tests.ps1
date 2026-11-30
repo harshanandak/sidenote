@@ -114,6 +114,8 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok seed.relaunch_selection' -or $results -cnotcontains 'ok workspace.seed_destination_bounds' -or
     $results -cnotcontains 'ok seed.case.seed_collision' -or $results -cnotcontains 'ok seed.case.seed_short' -or
     $results -cnotcontains 'ok seed.case.seed_bad_image' -or $results -cnotcontains 'ok seed.case.seed_settings_bad' -or
+    $results -cnotcontains 'ok seed.case.seed_settings_stray' -or $results -cnotcontains 'ok seed.case.seed_settings_bom' -or
+    $results -cnotcontains 'ok seed.guard_lifetime' -or
     $results -cnotcontains 'ok seed.case.seed_full_refused' -or
     $results -cnotcontains 'ok workspace.seed_file_collision' -or $results -cnotcontains 'ok seed.case.seed_bytes_exact' -or
     $results -cnotcontains 'ok seed.settings_reply_status' -or $results -cnotcontains 'ok seed.settings_reply_message_missing' -or

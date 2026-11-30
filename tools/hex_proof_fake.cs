@@ -227,8 +227,10 @@ static class HexProofFake {
                 return 0;
             case "settings":
                 if (!seeded || args.Length != 4 || args[1] != "apply" || args[3] != "--json" || File.Exists("resident")) return 96;
-                if (File.ReadAllText(args[2]) != "{\"transcription.model\":\"parakeet_unified_en\",\"transcription.language\":\"en\"}" ||
-                    !IsReadGuarded(args[2])) return 96;
+                if (!IsReadGuarded(args[2])) return 96;
+                var patch = Encoding.UTF8.GetBytes("{\"transcription.model\":\"parakeet_unified_en\",\"transcription.language\":\"en\"}");
+                if (Convert.ToBase64String(File.ReadAllBytes(args[2])) != Convert.ToBase64String(patch)) return 94;
+                if (scenario == "seed_settings_stray" && StartExitChild(image, 0, "heartbeat") != 0) return 96;
                 File.WriteAllText("seed-selection", "");
                 var replyVersion = scenario == "seed_settings_bad" ? 7 : 6;
                 Console.WriteLine("{\"version\":" + replyVersion + ",\"status\":\"done\",\"message\":\"fixture\",\"changed\":true}");
@@ -258,6 +260,8 @@ static class HexProofFake {
             case "stray":
                 using (Process.Start(new ProcessStartInfo(image, "heartbeat") { UseShellExecute = false, CreateNoWindow = true })) return 0;
             case "quit":
+                if (scenario == "seed_success" && File.Exists("seed-relaunch") && IsReadGuarded(seedFile))
+                    File.WriteAllText("seed-final-quit-guard", ".");
                 Console.Error.WriteLine("hex-proof-output-canary");
                 Console.WriteLine(scenario == "quit_reply" ? "{" : "{\"status\":\"done\"}");
                 File.WriteAllText("quit", "");
