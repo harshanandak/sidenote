@@ -188,8 +188,57 @@ function Assert-DownloadRefused([string]$Name, [string]$Expected, [scriptblock]$
     throw "FAIL artifacts.$Name (accepted)"
 }
 
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+
+public sealed class HexStageFaultFixture : FileStream
+{
+    private readonly string fault;
+    private readonly CancellationToken deadline;
+    public bool Reached { get; private set; }
+
+    public HexStageFaultFixture(string path, string fault, CancellationToken deadline)
+        : base(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true)
+    {
+        this.fault = fault;
+        this.deadline = deadline;
+    }
+
+    public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
+    {
+        if (fault != "reread") return await base.ReadAsync(buffer, token);
+        Reached = true;
+        if (token != deadline) throw new InvalidOperationException("Staged reread did not receive its deadline.");
+        await Task.Delay(1500, token);
+        throw new InvalidOperationException("Staged reread deadline did not fire.");
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
+        if (!disposing || Reached || fault == "reread") return;
+        Reached = true;
+        if (fault == "close") throw new IOException("Synthetic stage close failure.");
+        if (!deadline.WaitHandle.WaitOne(1500)) throw new IOException("Cleanup deadline did not fire.");
+    }
+
+    public static async Task CancelAfterReady(string path, CancellationTokenSource source)
+    {
+        for (int attempt = 0; attempt < 150 && !File.Exists(path); attempt++) await Task.Delay(10);
+        source.Cancel();
+    }
+}
+'@
+
 $folder = [IO.Directory]::CreateDirectory((Join-Path (Get-HexStageRoot $stage) ([guid]::NewGuid()))).FullName
 $path = Join-Path $folder 'pinned.bin'
+$readyPath = Join-Path $folder 'worker.ready'
+$cancel = [Threading.CancellationTokenSource]::new()
+$workerCancel = [Threading.CancellationTokenSource]::new()
+$signal = $null
 $sample = [Text.Encoding]::UTF8.GetBytes('sample')
 $artifact = @{
     target = 'fixture'; kind = 'bytes'; url = 'https://example.invalid/frozen'
@@ -221,47 +270,98 @@ try {
         $reply.Content = [Net.Http.ByteArrayContent]::new($sample)
         $reply
     }
-    $cancel = [Threading.CancellationTokenSource]::new()
-    try {
-        Assert-DownloadRefused download_late_verifier 'Hex download deadline expired' {
+    Assert-DownloadRefused download_elapsed_clock 'Hex download deadline expired' {
+        Assert-HexDownloadDeadline ([Diagnostics.Stopwatch]::new()) 0 ([Threading.CancellationToken]::None)
+    }
+
+    $openStage = ${function:Open-HexDownloadStage}
+    function Open-HexDownloadStage($Path, $Write, $Token) {
+        if ($Write -or !$stageFault) { return & $openStage $Path $Write $Token }
+        $seen.stream = [HexStageFaultFixture]::new($Path, $fault, $Token)
+        $seen.stream
+    }
+    foreach ($case in @(
+        @('download_late_verifier', 'external', 'Hex download deadline expired'),
+        @('download_elapsed_verifier', 'elapsed', 'Hex download deadline expired'),
+        @('download_stage_reread', 'reread', 'cancel'),
+        @('download_stage_cleanup', 'cleanup', 'Hex download deadline expired'),
+        @('download_stage_close', 'close', 'Synthetic stage close failure')
+    )) {
+        $name, $fault, $reason = $case
+        $stageFault = $fault -in 'reread', 'cleanup', 'close'
+        $limits = if ($fault -eq 'external') { @{ CancellationToken = $cancel.Token } } else { @{ TimeoutMs = 750 } }
+        $seen = @{ verifier = $false; stream = $null }
+        Assert-DownloadRefused $name $reason {
             Read-HexPinnedDownload $artifact $path $send {
                 param($staged, $token)
                 if (![IO.File]::Exists($staged) -or !$token.CanBeCanceled) { throw 'Verifier did not receive its guarded input.' }
-                $cancel.Cancel()
+                $seen.verifier = $true
+                switch ($fault) {
+                    'external' { $cancel.Cancel() }
+                    'elapsed' { if (!$token.WaitHandle.WaitOne(1500)) { throw 'Verifier deadline did not fire.' } }
+                    'reread' { throw 'Staged reread reached the verifier.' }
+                }
                 'verification must not escape'
-            } -Keep -CancellationToken $cancel.Token
+            } -Keep @limits
         }
-        if ([IO.File]::Exists($path)) { throw 'Late verification retained an input file.' }
-    } finally { $cancel.Dispose() }
-
-    $result = Read-HexPinnedDownload $artifact $path $send { 'verified' } -Keep
+        if ([IO.File]::Exists($path) -or ($stageFault -and !$seen.stream.Reached) -or
+            ($fault -ne 'reread' -and !$seen.verifier)) { throw "$name was not exercised and cleaned up." }
+    }
+    $stageFault = $false
+    $pin = $artifact.Clone()
+    $result = Read-HexPinnedDownload $pin $path {
+        param($request, $token)
+        $pin.url = 'https://example.invalid/replacement'
+        $pin.sha256 = '0' * 64
+        & $send $request $token
+    } { 'verified' } -Keep
     if ($result -cne 'verified' -or [IO.File]::ReadAllText($path) -cne 'sample') {
         throw 'Verified download was not retained.'
     }
     'ok artifacts.download_keep_verified'
+    $binary = if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' }
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME $binary))
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', "'synthetic signature output'") {
+        $start.ArgumentList.Add($arg)
+    }
+    $workerDeadline = [Threading.CancellationTokenSource]::new(1500)
+    try {
+        $result = Invoke-HexVerificationWorker $start $workerDeadline.Token
+        if ($result.Trim() -cne 'synthetic signature output') { throw 'Unexpected signature worker output.' }
+    } finally { $workerDeadline.Dispose() }
+    $start.Environment['HEX_SIGNATURE_FIXTURE_READY'] = $readyPath
+    $start.ArgumentList[$start.ArgumentList.Count - 1] = @'
+[Console]::WriteLine('{"status":"Valid","signer":"Synthetic signer","timestamped":true}')
+[Console]::Out.Flush()
+$ready = $env:HEX_SIGNATURE_FIXTURE_READY
+[IO.File]::WriteAllText("$ready.tmp", [string]$PID)
+[IO.File]::Move("$ready.tmp", $ready)
+[Threading.Thread]::Sleep([Threading.Timeout]::Infinite)
+'@
+    $signal = [HexStageFaultFixture]::CancelAfterReady($readyPath, $workerCancel)
+    Assert-DownloadRefused download_signature_worker_deadline 'Worker cancellation observed' {
+        try { Invoke-HexVerificationWorker $start $workerCancel.Token }
+        catch {
+            $failure = $_.Exception
+            while ($failure.InnerException) { $failure = $failure.InnerException }
+            if ($failure -isnot [OperationCanceledException]) { throw }
+            throw 'Worker cancellation observed.'
+        }
+    }
+    if (!(Test-Path -LiteralPath $readyPath)) { throw 'Signature worker never signaled readiness.' }
+    $childId = [int][IO.File]::ReadAllText($readyPath)
+    if (Get-Process -Id $childId -ErrorAction SilentlyContinue) { throw 'Canceled signature worker is still running.' }
 } finally {
-    [IO.File]::Delete($path)
+    if ($signal) { $null = $signal.GetAwaiter().GetResult() }
+    $workerCancel.Dispose()
+    $cancel.Dispose()
+    foreach ($testFile in $path, $readyPath, "$readyPath.tmp") {
+        [IO.File]::Delete($testFile)
+    }
     [IO.Directory]::Delete($folder)
-}
-
-$binary = if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' }
-$start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME $binary))
-$start.UseShellExecute = $false
-$start.CreateNoWindow = $true
-$start.RedirectStandardOutput = $true
-$start.RedirectStandardError = $true
-foreach ($arg in '-NoProfile', '-NonInteractive', '-Command', "'synthetic signature output'") {
-    $start.ArgumentList.Add($arg)
-}
-$workerDeadline = [Threading.CancellationTokenSource]::new(1500)
-try {
-    $result = Invoke-HexVerificationWorker $start $workerDeadline.Token
-    if ($result.Trim() -cne 'synthetic signature output') { throw 'Unexpected signature worker output.' }
-} finally { $workerDeadline.Dispose() }
-$start.ArgumentList[$start.ArgumentList.Count - 1] = '[Threading.Thread]::Sleep([Threading.Timeout]::Infinite)'
-Assert-DownloadRefused download_signature_worker_deadline 'cancel' {
-    $cancel = [Threading.CancellationTokenSource]::new(500)
-    try { Invoke-HexVerificationWorker $start $cancel.Token }
-    finally { $cancel.Dispose() }
 }
 Write-Output 'Hex artifact qualification self-test passed.'

@@ -108,6 +108,12 @@ function Assert-HexDownloadDeadline([Diagnostics.Stopwatch]$Clock, [int]$Timeout
     }
 }
 
+function Open-HexDownloadStage([string]$Path, [bool]$Write, [Threading.CancellationToken]$Token) {
+    $Token.ThrowIfCancellationRequested()
+    if ($Write) { return [IO.FileStream]::new($Path, 'CreateNew', 'Write', 'None', 1, 'Asynchronous') }
+    [IO.FileStream]::new($Path, 'Open', 'Read', 'Read', 65536, 'Asynchronous')
+}
+
 function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [scriptblock]$Verify,
     [switch]$Keep, [ValidateRange(1, 120000)][int]$TimeoutMs = 120000,
     [Threading.CancellationToken]$CancellationToken = [Threading.CancellationToken]::None) {
@@ -116,30 +122,35 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
     if (($size -isnot [int] -and $size -isnot [long]) -or $size -lt 1 -or $size -gt 512MB) {
         throw 'Require an integer download size from 1 byte through 512 MiB.'
     }
-    if ($Artifact.sha256 -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Require a pinned download SHA-256.' }
+    $expectedSha = $Artifact.sha256
+    if ($expectedSha -cnotmatch '\A[0-9a-f]{64}\z') { throw 'Require a pinned download SHA-256.' }
+    $url = $Artifact.url
     [uri]$uri = $null
-    if ($Artifact.url -isnot [string] -or ![uri]::TryCreate($Artifact.url, 'Absolute', [ref]$uri) -or
-        $uri.Scheme -cne 'https' -or $uri.AbsoluteUri -cne $Artifact.url -or $uri.UserInfo -or $uri.Fragment) {
+    if ($url -isnot [string] -or ![uri]::TryCreate($url, 'Absolute', [ref]$uri) -or
+        $uri.Scheme -cne 'https' -or ![string]::Equals($uri.AbsoluteUri, $url, 'Ordinal') -or $uri.UserInfo -or $uri.Fragment) {
         throw 'Require a canonical exact HTTPS download URL.'
     }
     $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $uri)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $timeout = [Threading.CancellationTokenSource]::CreateLinkedTokenSource($CancellationToken, [Threading.CancellationToken]::None)
+    $token = $timeout.Token
     $timeout.CancelAfter($TimeoutMs)
     $file = $null
+    $owned = $ready = $false
     $retained = $false
     $verification = $null
     try {
         Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
         $reply = & $Send $request $timeout.Token
         try {
-            if ([int]$reply.StatusCode -ne 200 -or $reply.RequestMessage.RequestUri.AbsoluteUri -cne $Artifact.url) {
+            if ([int]$reply.StatusCode -ne 200 -or ![string]::Equals($reply.RequestMessage.RequestUri.AbsoluteUri, $url, 'Ordinal')) {
                 throw "$id requires HTTP 200 from its exact URL without redirects."
             }
             $length = $reply.Content.Headers.ContentLength
             if ($null -ne $length -and $length -ne $size) { throw "$id Content-Length mismatch." }
             $body = $reply.Content.ReadAsStreamAsync($timeout.Token).GetAwaiter().GetResult()
-            $file = [IO.File]::Open($path, 'CreateNew', 'Write', 'None')
+            $file = Open-HexDownloadStage $path $true $token
+            $owned = $true
             $hash = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
             try {
                 $buffer = [byte[]]::new(65536)
@@ -148,16 +159,20 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
                     $read = $body.ReadAsync($buffer, 0, $limit, $timeout.Token).GetAwaiter().GetResult()
                     if ($read -eq 0) { break }
                     if ($file.Length + $read -gt $size) { throw "$id body is larger than expected." }
-                    $file.Write($buffer, 0, $read)
+                    Assert-HexDownloadDeadline $clock $TimeoutMs $token
+                    $null = $file.WriteAsync($buffer, 0, $read, $token).GetAwaiter().GetResult()
                     $hash.AppendData($buffer, 0, $read)
                 }
                 if ($file.Length -ne $size) { throw "$id body is truncated." }
                 $sha = [Convert]::ToHexString($hash.GetHashAndReset()).ToLowerInvariant()
             } finally { $hash.Dispose() }
             Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
-            if ($sha -cne $Artifact.sha256) { throw "$id SHA-256 mismatch." }
-            $file.Dispose()
-            $file = [IO.File]::OpenRead($path)
+            if ($sha -cne $expectedSha) { throw "$id SHA-256 mismatch." }
+            $null = $file.FlushAsync($token).GetAwaiter().GetResult()
+            $writer = $file
+            $file = $null
+            $writer.Dispose()
+            $file = Open-HexDownloadStage $path $false $token
             if ($file.Length -ne $size) { throw "$id staged size changed before verification." }
             $digest = [Security.Cryptography.SHA256]::Create()
             try { $stagedSha = [Convert]::ToHexString($digest.ComputeHashAsync($file, $timeout.Token).GetAwaiter().GetResult()) }
@@ -166,14 +181,24 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
             Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
             if ($Verify) { $verification = & $Verify $path $timeout.Token }
         } finally { $reply.Dispose() }
-        Assert-HexDownloadDeadline $clock $TimeoutMs $timeout.Token
-        $retained = $Keep.IsPresent
+        $ready = $true
     } finally {
-        $timeout.Dispose()
-        $request.Dispose()
-        if ($null -ne $file) {
-            $file.Dispose()
-            if (!$retained) { [IO.File]::Delete($path) }
+        try {
+            try {
+                try { if ($null -ne $file) { $file.Dispose() } }
+                finally { $request.Dispose() }
+                if ($ready -and !$Keep) {
+                    [IO.File]::Delete($path)
+                    $owned = $false
+                }
+            } finally { $timeout.Dispose() }
+            if ($ready) {
+                Assert-HexDownloadDeadline $clock $TimeoutMs $token
+                $CancellationToken.ThrowIfCancellationRequested()
+                $retained = $Keep.IsPresent
+            }
+        } finally {
+            if ($owned -and !$retained) { [IO.File]::Delete($path) }
         }
     }
     $verification
@@ -182,15 +207,18 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
 function Invoke-HexVerificationWorker([Diagnostics.ProcessStartInfo]$Start, [Threading.CancellationToken]$Token) {
     $Token.ThrowIfCancellationRequested()
     $process = [Diagnostics.Process]::Start($Start)
+    $stdout = $stderr = $null
+    $bytes = [IO.MemoryStream]::new()
     try {
-        $output = $process.StandardOutput.ReadToEndAsync()
-        $errors = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null, $Token)
+        $stdout = $process.StandardOutput
+        $stderr = $process.StandardError
+        $output = $stdout.BaseStream.CopyToAsync($bytes, $Token)
+        $errors = $stderr.BaseStream.CopyToAsync([IO.Stream]::Null, $Token)
         $null = $process.WaitForExitAsync($Token).GetAwaiter().GetResult()
-        $null = $errors.WaitAsync($Token).GetAwaiter().GetResult()
-        $text = $output.WaitAsync($Token).GetAwaiter().GetResult()
+        $null = [Threading.Tasks.Task]::WhenAll($output, $errors).WaitAsync($Token).GetAwaiter().GetResult()
         if ($process.ExitCode -ne 0) { throw 'Hex signature worker failed.' }
         $Token.ThrowIfCancellationRequested()
-        $text
+        [Text.Encoding]::UTF8.GetString($bytes.ToArray())
     } finally {
         try {
             if (!$process.HasExited) {
@@ -198,7 +226,16 @@ function Invoke-HexVerificationWorker([Diagnostics.ProcessStartInfo]$Start, [Thr
                 catch { if (!$process.HasExited) { throw } }
                 if (!$process.WaitForExit(1000)) { throw 'Hex signature worker did not exit after cancellation.' }
             }
-        } finally { $process.Dispose() }
+        } finally {
+            try { if ($null -ne $stdout) { $stdout.Dispose() } }
+            finally {
+                try { if ($null -ne $stderr) { $stderr.Dispose() } }
+                finally {
+                    try { $bytes.Dispose() }
+                    finally { $process.Dispose() }
+                }
+            }
+        }
     }
 }
 
