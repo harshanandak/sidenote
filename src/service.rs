@@ -101,7 +101,9 @@ pub fn role() -> DeviceRole {
 
 pub fn configure(args: &[OsString]) -> Result<(), &'static str> {
     if args.iter().any(|arg| arg == "--floating-icon-replay") {
-        return Err("--floating-icon-replay is unavailable while the Sidenote overlay is disabled.");
+        return Err(
+            "--floating-icon-replay is unavailable while the Sidenote overlay is disabled.",
+        );
     }
     let mut selected = None;
     let mut input = args.iter();
@@ -192,6 +194,10 @@ pub fn requested(args: &[OsString]) -> bool {
 
 /// The floating icon must call this before creating a thread, HWND or graphics context.
 pub fn ui_allowed() -> bool {
+    #[cfg(all(windows, feature = "desktop", test))]
+    if crate::listener::overlay_startup_fixture() {
+        return true;
+    }
     if !cfg!(feature = "desktop") || role() != DeviceRole::Full {
         return false;
     }
