@@ -72,17 +72,25 @@ static class HexProofFake {
                 return 0;
             case "stdout":
             case "stderr":
+            case "stdout-utf8":
+            case "stderr-utf8":
                 int size = int.Parse(args[1]);
                 var bytes = new byte[size];
-                Encoding.ASCII.GetBytes("hex-proof-output-canary").CopyTo(bytes, 0);
-                var stream = args[0] == "stdout" ? Console.OpenStandardOutput() : Console.OpenStandardError();
+                var prefix = Encoding.ASCII.GetBytes("hex-proof-output-canary");
+                prefix.CopyTo(bytes, 0);
+                bool utf8 = args[0].EndsWith("-utf8");
+                if (utf8) {
+                    for (int i = prefix.Length; i + 1 < size; i += 2) { bytes[i] = 0xc3; bytes[i+1] = 0xa9; }
+                    if ((size - prefix.Length) % 2 != 0) bytes[size - 1] = 0x78;
+                }
+                var stream = args[0].StartsWith("stdout") ? Console.OpenStandardOutput() : Console.OpenStandardError();
                 if (args.Length == 2) {
                     stream.Write(bytes, 0, bytes.Length);
                     return 0;
                 }
                 stream.Write(bytes, 0, bytes.Length - 1);
                 File.WriteAllText("at-cap", args[0]);
-                stream.WriteByte(0x78);
+                stream.WriteByte(utf8 ? bytes[size - 1] : (byte)0x78);
                 Thread.Sleep(60000);
                 return 0;
             case "hold":
@@ -97,6 +105,7 @@ static class HexProofFake {
                     return child.HasExited ? 96 : 0;
                 }
             case "worker-wait":
+                if (args.Length == 2 && (GetFileType(GetStdHandle(-11)) != 3 || GetFileType(GetStdHandle(-12)) != 3)) return 96;
                 MarkWorkerPid("worker-child-pid");
                 Thread.Sleep(60000);
                 return 0;
@@ -107,7 +116,7 @@ static class HexProofFake {
                     while (!File.Exists("worker-child-pid")) Thread.Sleep(10);
                     return 0;
                 }
-                using (var child = Process.Start(new ProcessStartInfo(image, "worker-wait") {
+                using (var child = Process.Start(new ProcessStartInfo(image, "worker-wait pipes") {
                     UseShellExecute = false, RedirectStandardInput = true, CreateNoWindow = true })) {
                     while (!File.Exists("worker-child-pid") && !child.HasExited) Thread.Sleep(10);
                     return child.HasExited ? 96 : 0;

@@ -2,8 +2,14 @@ if (!('HexProofRunner' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'hex_proof_native.cs') -CompilerOptions '/unsafe'
 }
 
+function Close-HexProofWorker($Runner, [Collections.Generic.List[string]]$Trace) {
+    # Dispose attempts to empty the job and closes it even if the empty check fails.
+    try { $Runner.Dispose() }
+    finally { if ($null -ne $Trace) { $Trace.AddRange($Runner.Trace) } }
+}
+
 function Invoke-HexProofWorker([Diagnostics.ProcessStartInfo]$Start, [int]$Limit, [int]$StdoutCap, [int]$StderrCap,
-    [Threading.CancellationToken]$Token = [Threading.CancellationToken]::None, [switch]$RetainStderr,
+    [Threading.CancellationToken]$Token = [Threading.CancellationToken]::None, [switch]$RetainStderr, [switch]$PortableFixture,
     [Collections.Generic.List[string]]$Trace) {
     try {
         if ($IsWindows) {
@@ -14,14 +20,12 @@ function Invoke-HexProofWorker([Diagnostics.ProcessStartInfo]$Start, [int]$Limit
             try {
                 $reply = $runner.Capture($Start.FileName, [string[]]$Start.ArgumentList, $directory, $environment,
                     $runner.Overall, $Token, $StdoutCap, $StderrCap, $RetainStderr.IsPresent)
-            } finally {
-                try { $runner.Dispose() }
-                finally { if ($null -ne $Trace) { $Trace.AddRange($runner.Trace) } }
-            }
-        } else {
+            } finally { Close-HexProofWorker $runner $Trace }
+            if (!$runner.Remaining($runner.Overall)) { throw 'Worker deadline elapsed during cleanup.' }
+        } elseif ($PortableFixture) {
             $capture = [HexProofRunner]::CapturePortable($Start, $Limit, $Token, $StdoutCap, $StderrCap, $RetainStderr.IsPresent)
             $reply = $capture.GetAwaiter().GetResult()
-        }
+        } else { throw 'Live workers require a Windows job.' }
         if ($reply.Exit -ne 0) { throw 'Worker exited unsuccessfully.' }
         $Token.ThrowIfCancellationRequested()
         $reply

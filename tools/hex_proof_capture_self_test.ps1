@@ -60,25 +60,27 @@ public static class HexWorkerFixtureSignal {
         try { using var process = Process.GetProcessById(pid); return process.HasExited; }
         catch (ArgumentException) { return true; }
     }
-    public static async Task CancelWhenReady(string child, string parent, CancellationTokenSource signal) {
+    public static async Task CancelWhenReady(string child, string parent, CancellationTokenSource signal, CancellationToken finished) {
         var clock = Stopwatch.StartNew();
         while (!File.Exists(child) || (parent != "" && !HasExited(parent))) {
             if (clock.ElapsedMilliseconds > 5000) throw new TimeoutException("Worker fixture did not become ready.");
             await Task.Delay(10).ConfigureAwait(false);
         }
+        if (parent != "") await Task.Delay(200).ConfigureAwait(false);
+        if (finished.IsCancellationRequested) throw new InvalidOperationException("Worker returned before fixture cancellation.");
         signal.Cancel();
     }
 }
 '@
 
-function Invoke-FixtureWorker([string[]]$Arguments, [Threading.CancellationToken]$Token = [Threading.CancellationToken]::None) {
+function Invoke-FixtureWorker([string[]]$Arguments, [Threading.CancellationToken]$Token = [Threading.CancellationToken]::None, [int]$Limit = 10000) {
     $start = [Diagnostics.ProcessStartInfo]::new($image)
     $start.WorkingDirectory = $dir
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
     foreach ($arg in $Arguments) { $start.ArgumentList.Add($arg) }
-    Invoke-HexProofWorker $start 10000 128 96 $Token -RetainStderr -Trace $workerTrace
+    Invoke-HexProofWorker $start $Limit 128 96 $Token -RetainStderr -Trace $workerTrace
 }
 
 function Assert-WorkerGone([string]$Marker) {
@@ -93,8 +95,9 @@ function Assert-WorkerJobEmpty {
 function Test-WorkerCancellation([string[]]$Arguments, [switch]$ParentExitsFirst) {
     $workerTrace = [Collections.Generic.List[string]]::new()
     $cancel = [Threading.CancellationTokenSource]::new()
+    $finished = [Threading.CancellationTokenSource]::new()
     $parent = if ($ParentExitsFirst) { Join-Path $dir 'worker-parent-pid' } else { '' }
-    $signal = [HexWorkerFixtureSignal]::CancelWhenReady((Join-Path $dir 'worker-child-pid'), $parent, $cancel)
+    $signal = [HexWorkerFixtureSignal]::CancelWhenReady((Join-Path $dir 'worker-child-pid'), $parent, $cancel, $finished.Token)
     $clock = [Diagnostics.Stopwatch]::StartNew()
     try {
         $refused = $false
@@ -102,13 +105,13 @@ function Test-WorkerCancellation([string[]]$Arguments, [switch]$ParentExitsFirst
         catch {
             if ($_.Exception.GetBaseException() -isnot [OperationCanceledException]) { throw }
             $refused = $true
-        }
+        } finally { $finished.Cancel() }
         Assert ($refused -and $clock.ElapsedMilliseconds -lt 6500) 'caller cancellation must win over the worker deadline'
         Assert-WorkerGone 'worker-child-pid'
         if ($ParentExitsFirst) { Assert-WorkerGone 'worker-parent-pid' }
         Assert-WorkerJobEmpty
     } finally {
-        try { $signal.GetAwaiter().GetResult() } finally { $cancel.Dispose() }
+        try { $signal.GetAwaiter().GetResult() } finally { $finished.Dispose(); $cancel.Dispose() }
     }
 }
 
@@ -171,22 +174,43 @@ try {
     Case worker_pipe_descendant { Test-WorkerCancellation @('worker-parent', 'pipes') -ParentExitsFirst }
     Case worker_success_descendant {
         $workerTrace = [Collections.Generic.List[string]]::new()
-        $reply = Invoke-FixtureWorker @('worker-parent', 'closed')
-        Assert ($reply.Exit -eq 0 -and !$reply.Output -and !$reply.Error) 'worker succeeded with closed pipes'
-        Assert-WorkerGone 'worker-parent-pid'
-        Assert-WorkerGone 'worker-child-pid'
-        Assert-WorkerJobEmpty
+        $replies = @(Invoke-FixtureWorker @('worker-parent', 'closed') | ForEach-Object {
+            Assert ($_.Exit -eq 0 -and !$_.Output -and !$_.Error) 'worker succeeded with closed pipes'
+            Assert-WorkerGone 'worker-parent-pid'
+            Assert-WorkerGone 'worker-child-pid'
+            Assert-WorkerJobEmpty
+            $_
+        })
+        Assert ($replies.Count -eq 1) 'one reply after job cleanup'
+    }
+    Case worker_cleanup_deadline {
+        $workerTrace = [Collections.Generic.List[string]]::new()
+        $closeFixtureWorker = ${function:Close-HexProofWorker}
+        function Close-HexProofWorker($Runner, $Trace) {
+            & $closeFixtureWorker $Runner $Trace
+            $left = $Runner.Remaining($Runner.Overall)
+            if (!$left) { throw 'Fixture expired before injecting cleanup delay.' }
+            $Trace.Add('delay')
+            Start-Sleep -Milliseconds ($left + 10)
+        }
+        $replies = [Collections.Generic.List[object]]::new()
+        $failure = ''
+        try { Invoke-FixtureWorker @('exit', '0') -Limit 2500 | ForEach-Object { $replies.Add($_) } }
+        catch { $failure = $_.Exception.Message }
+        Assert ($failure -ceq 'Hex worker failed.' -and !$replies.Count -and ($workerTrace -join ',') -ceq 'empty,delay') 'late cleanup is refused'
     }
     Case worker_stream_caps {
         foreach ($stream in 'stdout', 'stderr') {
             $cap = if ($stream -ceq 'stdout') { 128 } else { 96 }
             $workerTrace = [Collections.Generic.List[string]]::new()
-            $reply = Invoke-FixtureWorker @($stream, "$cap")
+            $action = "$stream-utf8"
+            $reply = Invoke-FixtureWorker @($action, "$cap")
             $retained = if ($stream -ceq 'stdout') { $reply.Output } else { $reply.Error }
-            Assert ($retained.Length -eq $cap -and $retained.StartsWith('hex-proof-output-canary')) "$stream retained at exact cap"
+            Assert ([Text.Encoding]::UTF8.GetByteCount($retained) -eq $cap -and $retained.Contains([char]0xe9) -and
+                $retained.StartsWith('hex-proof-output-canary')) "$stream retained at exact UTF-8 byte cap"
             $clock = [Diagnostics.Stopwatch]::StartNew()
             $failure = ''
-            try { $null = Invoke-FixtureWorker @($stream, "$($cap + 1)", 'stay-alive') }
+            try { $null = Invoke-FixtureWorker @($action, "$($cap + 1)", 'stay-alive') }
             catch { $failure = $_.Exception.Message }
             Assert ($failure -ceq 'Hex worker failed.' -and $clock.ElapsedMilliseconds -lt 6500 -and
                 [IO.File]::Exists((Join-Path $dir 'at-cap'))) "$stream overflow is a fixed refusal before the deadline"

@@ -204,11 +204,11 @@ function Read-HexPinnedDownload($Artifact, [string]$Path, [scriptblock]$Send, [s
     $verification
 }
 
-function Invoke-HexVerificationWorker([Diagnostics.ProcessStartInfo]$Start, [Threading.CancellationToken]$Token) {
+function Invoke-HexVerificationWorker([Diagnostics.ProcessStartInfo]$Start, [Threading.CancellationToken]$Token, [switch]$PortableFixture) {
     try {
         $Token.ThrowIfCancellationRequested()
         . (Join-Path $PSScriptRoot 'hex_proof_worker.ps1')
-        (Invoke-HexProofWorker $Start ([int]::MaxValue) 1MB 64KB $Token).Output
+        (Invoke-HexProofWorker $Start ([int]::MaxValue) 1MB 64KB $Token -PortableFixture:$PortableFixture).Output
     } catch {
         $cause = $_.Exception.GetBaseException()
         if ($cause -is [OperationCanceledException]) { throw $cause }

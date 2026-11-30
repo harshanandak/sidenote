@@ -269,12 +269,15 @@ public sealed class HexProofRunner : IDisposable
     public static async Task<Reply> CapturePortable(ProcessStartInfo start, int budget, CancellationToken token,
         int stdoutCap, int stderrCap, bool retainError) {
         token.ThrowIfCancellationRequested();
+        if (!start.RedirectStandardOutput || !start.RedirectStandardError)
+            throw new ArgumentException("Both worker streams must be redirected.");
         using var pending = CancellationTokenSource.CreateLinkedTokenSource(token);
         pending.CancelAfter(budget);
         using var process = Process.Start(start);
-        using var stdout = process.StandardOutput;
-        using var stderr = process.StandardError;
+        StreamReader stdout = null, stderr = null;
         try {
+            stdout = process.StandardOutput;
+            stderr = process.StandardError;
             var output = Drain(stdout.BaseStream, stdoutCap, true, pending.Token);
             var errors = Drain(stderr.BaseStream, stderrCap, retainError, pending.Token);
             var tasks = new HashSet<Task> { output, errors, process.WaitForExitAsync(pending.Token) };
@@ -285,12 +288,18 @@ public sealed class HexProofRunner : IDisposable
             }
             pending.Token.ThrowIfCancellationRequested();
             return new Reply((uint)process.ExitCode, output.Result, errors.Result);
+        } catch (OperationCanceledException) when (token.IsCancellationRequested) {
+            throw new OperationCanceledException(token);
         } finally {
-            pending.Cancel();
-            if (!process.HasExited) {
-                try { process.Kill(true); }
-                catch (InvalidOperationException) when (process.HasExited) { }
-                if (!process.WaitForExit(1000)) throw new TimeoutException("Proof worker did not exit after termination.");
+            try {
+                pending.Cancel();
+                if (!process.HasExited) {
+                    try { process.Kill(true); }
+                    catch (InvalidOperationException) when (process.HasExited) { }
+                    if (!process.WaitForExit(1000)) throw new TimeoutException("Proof worker did not exit after termination.");
+                }
+            } finally {
+                try { stdout?.Dispose(); } finally { stderr?.Dispose(); }
             }
         }
     }

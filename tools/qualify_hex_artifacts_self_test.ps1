@@ -329,9 +329,15 @@ try {
         $start.ArgumentList.Add($arg)
     }
     . (Join-Path $PSScriptRoot 'hex_proof_worker.ps1')
+    $fixedWorkerFailure = '\AHex signature worker failed\.\z'
+    if (!$IsWindows) {
+        Assert-DownloadRefused signature_worker_requires_windows $fixedWorkerFailure {
+            Invoke-HexVerificationWorker $start ([Threading.CancellationToken]::None)
+        }
+    }
     $workerDeadline = [Threading.CancellationTokenSource]::new(1500)
     try {
-        $result = Invoke-HexVerificationWorker $start $workerDeadline.Token
+        $result = Invoke-HexVerificationWorker $start $workerDeadline.Token -PortableFixture
         if ($result.Trim() -cne 'synthetic signature output') { throw 'Unexpected signature worker output.' }
     } finally { $workerDeadline.Dispose() }
     foreach ($stream in 'Out', 'Error') {
@@ -339,7 +345,7 @@ try {
         $workerDeadline = [Threading.CancellationTokenSource]::new(5000)
         try {
             $start.ArgumentList[$start.ArgumentList.Count - 1] = "[Console]::$stream.Write(('x' * $cap))"
-            $shown = Invoke-HexVerificationWorker $start $workerDeadline.Token
+            $shown = Invoke-HexVerificationWorker $start $workerDeadline.Token -PortableFixture
             $expectedLength = if ($stream -ceq 'Out') { $cap } else { 0 }
             if ($shown.Length -ne $expectedLength) { throw 'Signature worker did not preserve the exact stream boundary.' }
         } finally { $workerDeadline.Dispose() }
@@ -350,11 +356,18 @@ try {
 [Console]::$stream.Flush()
 [Threading.Thread]::Sleep([Threading.Timeout]::Infinite)
 "@
-            Assert-DownloadRefused "signature_worker_${stream}_cap" 'Hex signature worker failed' {
-                Invoke-HexVerificationWorker $start $workerDeadline.Token
+            Assert-DownloadRefused "signature_worker_${stream}_cap" $fixedWorkerFailure {
+                Invoke-HexVerificationWorker $start $workerDeadline.Token -PortableFixture
             }
         } finally { $workerDeadline.Dispose() }
     }
+    $start.ArgumentList[$start.ArgumentList.Count - 1] = '[Console]::Write(''{"status":"Valid","signer":"Synthetic signer","timestamped":true}''); exit 7'
+    $workerDeadline = [Threading.CancellationTokenSource]::new(5000)
+    try {
+        Assert-DownloadRefused signature_worker_nonzero $fixedWorkerFailure {
+            Invoke-HexVerificationWorker $start $workerDeadline.Token -PortableFixture
+        }
+    } finally { $workerDeadline.Dispose() }
     $start.Environment['HEX_SIGNATURE_FIXTURE_READY'] = $readyPath
     $start.ArgumentList[$start.ArgumentList.Count - 1] = @'
 [Console]::WriteLine('{"status":"Valid","signer":"Synthetic signer","timestamped":true}')
@@ -366,11 +379,11 @@ $ready = $env:HEX_SIGNATURE_FIXTURE_READY
 '@
     $signal = [HexStageFaultFixture]::CancelAfterReady($readyPath, $workerCancel)
     Assert-DownloadRefused download_signature_worker_deadline 'Worker cancellation observed' {
-        try { Invoke-HexVerificationWorker $start $workerCancel.Token }
+        try { Invoke-HexVerificationWorker $start $workerCancel.Token -PortableFixture }
         catch {
             $failure = $_.Exception
             while ($failure.InnerException) { $failure = $failure.InnerException }
-            if ($failure -isnot [OperationCanceledException]) { throw }
+            if ($failure -isnot [OperationCanceledException] -or !$failure.CancellationToken.Equals($workerCancel.Token)) { throw }
             throw 'Worker cancellation observed.'
         }
     }
