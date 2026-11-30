@@ -24,7 +24,8 @@ pub use settings::{
 };
 use sidenote::hex_engine::{
     AudioRetention, Capabilities, EngineState, Feature, HexEngine, HexError, ModelInfo, ModelState,
-    RecordStopResult, Recording, Setting, StatusSample, Support, VocabularyEntry, sample_status,
+    RecordStopResult, Recording, Setting, StartOutcome, StatusSample, Support, VocabularyEntry,
+    sample_status,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -115,6 +116,7 @@ impl RecordCommand {
 
 pub enum Msg {
     RecordDispatchFailed(RecordCommand),
+    StartDone(StartOutcome),
     NotesRequested {
         id: String,
         request: std::sync::Arc<()>,
@@ -716,6 +718,19 @@ impl State {
                 }
             }
             Msg::Vocabulary(r) => self.hex_set_vocabulary(r),
+            Msg::StartDone(outcome) => {
+                let status = self
+                    .hex
+                    .status
+                    .as_ref()
+                    .and_then(|status| status.as_ref().ok());
+                self.hex.connection.finish_start(&outcome, status);
+                let result = match outcome {
+                    StartOutcome::Accepted | StartOutcome::Unchanged => Ok(()),
+                    StartOutcome::Failed { error, .. } => Err(error),
+                };
+                self.hex_done(Action::Start, result);
+            }
             Msg::Done(action, r) => self.hex_done(action, r),
         }
     }
@@ -931,9 +946,6 @@ impl State {
         let applied = observed.is_some();
         if let Some((sent, status)) = observed {
             self.hex_status_at(status, sent);
-        }
-        if matches!(action, Action::Start) {
-            self.hex.connection.finish_action();
         }
         match action {
             Action::Start | Action::Stop(..) => {
@@ -1197,7 +1209,7 @@ impl State {
         let cached = self.hex.caps.clone().unwrap_or_default();
         self.hex.connection.action_stage("request_sent");
         self.hex_spawn_record_command(RecordCommand::Start, move |engine| {
-            Msg::Done(Action::Start, engine.record_start(None, &cached))
+            Msg::StartDone(engine.record_start(None, &cached))
         });
     }
 

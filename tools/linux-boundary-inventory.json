@@ -335,7 +335,7 @@
 
   "src/desktop/startup.rs": "1e5e0d9893e59322bc4aa931dde5c6bcbf958b154626e82b75c7dd92d3c76f5a",
 
-  "src/hex_engine.rs": "426e0c8d316fc0024bfbfbb4f32a66c3a4d9717b4b8854ce3b0286f483cd5915",
+  "src/hex_engine.rs": "565c1b31173e89a5405e0647192c4f77c829b737746e523922ead8447c3c6d70",
 
   "src/hex_engine/audio_retention/tests.rs": "1895a6ef2c78d1ce038ff7b8ababd3c6aec669664568bc90ab24d300ff93ed6f",
 
@@ -437,17 +437,19 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "52f51f3f7111afd4c9a9a8b2ecbe9d86d7a088c06d3db4ceeb4d5d5a717dd5d2",
+  "src/ui/hex.rs": "c7e3552e861565da22664f5ce3ab7696b83edd5128488e3caa010369aadad940",
 
   "src/ui/hex/connection/stop.rs": "a0bdad979b9fced2c13bd6bac0090e53ed960103d32bc71e757a42cb212ec62f",
 
   "src/ui/hex/connection/stop_tests.rs": "94de7160b170ba1eb8bf2242f381a5c19af89fee2ca7748ab201bea6b45c1d65",
 
-  "src/ui/hex/connection/stop_tests/api.rs": "a51c92324acc7ef706ac75f67738d0a93d5431fca1d385341e6c2007f0287963",
+  "src/ui/hex/connection/stop_tests/api.rs": "937b873a87de204170933ee3e4577d431f74af3eab9c34485307aece22ae7811",
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "3ab5630e677ca4536f011c023666ba397a0b675610264124d0e19bc7232a3b16",
+  "src/ui/hex/connection/stop_tests/start.rs": "4eb1383dd3b3af3e62ebebe326193bb713b1683d7de59b124af422dd5beef6b6",
+
+  "src/ui/hex/connection/stop_tests/start_outcome.rs": "e552b448cf7e7b732e011d83e8d55e8ecfd0502d106860e8d67a7204a1dfbe1e",
 
   "src/ui/hex/settings.rs": "6120ca012ad0403bf94808df0f8d3b1b2e1dc0c246cff628898dab8172d7c7d0",
 

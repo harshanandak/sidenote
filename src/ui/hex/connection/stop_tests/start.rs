@@ -4,6 +4,8 @@ use rune::{Env, Key, KeyEvent, Runtime, text::TextSystem};
 use sidenote::{core::meeting_parts, updates::ListenerStatus};
 #[path = "paused_lifecycle.rs"]
 mod paused_lifecycle;
+#[path = "start_outcome.rs"]
+mod start_outcome;
 
 const WIDE: (f32, f32) = (1334.0, 900.0);
 const PHONE: (f32, f32) = (390.0, 844.0);
