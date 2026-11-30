@@ -227,8 +227,10 @@ fn expire_pending(rt: &mut Runtime<State>) {
             .and_then(|live| live.session.as_mut())
             .unwrap();
         m.pending_start_ms = Some(chrono::Utc::now().timestamp_millis() - 26_000);
+        m.save(&sidenote::core::state_dir()).unwrap();
     });
 }
+
 #[test]
 fn recording_without_id_keeps_safety_stop() {
     if isolated_api_test("start::recording_without_id_keeps_safety_stop") {
@@ -340,6 +342,47 @@ fn pending_resume_expires_after_fresh_idle() {
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Paused);
     assert!(element(&rt, "meeting-resume").focusable);
     assert!(element(&rt, "meeting-generate").focusable);
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+}
+
+#[test]
+fn failed_resume_retirement_keeps_the_saved_marker_until_retry() {
+    if isolated_api_test("start::failed_resume_retirement_keeps_the_saved_marker_until_retry") {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    let id = restore_paused(&mut rt);
+    let release = hold_start(&api, true, false, "idle");
+    tap(&mut rt, "meeting-resume");
+    let pending = session(&rt).pending_start_ms.unwrap();
+    let root = sidenote::core::state_dir();
+    let lock = root.join("local/meeting-parts").join(format!("{id}.lock"));
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    release.send(()).unwrap();
+    finish_busy(&mut rt);
+    assert_eq!(session(&rt).pending_start_ms, Some(pending));
+    assert_eq!(
+        meeting_parts::read(&root, &id)
+            .unwrap()
+            .unwrap()
+            .pending_start_ms,
+        Some(pending)
+    );
+    assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Paused);
+    assert!(rt.find("hex-retirement-retry").is_some());
+
+    std::fs::remove_dir(&lock).unwrap();
+    tap(&mut rt, "hex-retirement-retry");
+    let saved = meeting_parts::read(&root, &id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(
+        (saved.parts.len(), saved.parts[0].id.as_str()),
+        (1, "100-1")
+    );
+    assert_eq!(session(&rt).pending_start_ms, None);
+    assert_eq!(rt.state.live_notes.text, "matrix old notes");
+    assert!(rt.find("hex-retirement-retry").is_none());
     assert_eq!(api.data.lock().unwrap().starts, 1);
 }
 #[test]
@@ -1045,13 +1088,17 @@ fn error_idle_matrix(api: &Fixture, rt: &mut Runtime<State>) {
     let first = session(rt).id;
     let root = sidenote::core::state_dir();
     let notes = meeting_parts::inputs(&root).join(&first).join("notes.md");
+    assert!(rt.state.live_close());
+    std::fs::remove_file(&notes).unwrap();
     release.send(()).unwrap();
     finish_busy(rt);
     assert!(rt.state.hex.error.is_some());
+    assert!(rt.find("hex-retirement-retry").is_some());
     deliver_status(rt);
     assert_eq!(rt.state.live_notes.text, "Notes kept after a failed start");
     no_running_controls(rt);
     assert_no_finish_words(rt);
+    rt.state.live.as_mut().unwrap().age_past_notes_autosave();
     wait_for_retirement(rt, &notes);
     assert_eq!(
         std::fs::read_to_string(&notes).unwrap(),

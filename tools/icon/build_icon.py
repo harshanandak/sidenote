@@ -2,8 +2,8 @@
 
     uv run --no-project --with pillow==13.0.0 --with resvg-py==0.5.0 python tools/icon/build_icon.py --assets-only
 
-The ink icon uses the same curves at every size, with optical adjustments at 40 px and below.
-Older concepts fall back to their small SVG up to SMALL_MAX and tiny SVG at 16 px.
+The shipped tile uses its small drawing at 16, 20 and 24 px.
+Older concepts retain their own small-size adjustments.
 Outputs: assets/icon/png/<size>.png and assets/icon/meetings.ico for the chosen concept.
 Omit --assets-only to also write the concept preview sheets.
 """
@@ -22,20 +22,23 @@ OUT_DIR = ROOT / "artifacts" / "icon"
 SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256]
 SMALL_MAX = 32
 TINY_MAX = 16  # pixel-grid aligned drawing, where one exists
+TILE_SMALL_MAX = 24
 INK_BASELINE = {16: 10, 20: 12, 24: 14, 32: 17, 40: 22}
+INK_CONCEPT = "sidenote-d3c-final-ink"
+DEFAULT_CONCEPT = "tile-256-centred"
 CONCEPTS = {
-    "sidenote-d3c-final-ink": "Sidenote  Ink",
+    DEFAULT_CONCEPT: "Sidenote  Tile",
+    INK_CONCEPT: "Sidenote  Ink",
     "concept-a-summary": "A  Summary bubble",
     "concept-b-check": "B  Bubble with check",
     "concept-c-card": "C  Meeting card",
 }
-DEFAULT_CONCEPT = "sidenote-d3c-final-ink"
 LIGHT_BG, DARK_BG = (243, 243, 243), (32, 32, 32)
 
 
 def small_ink(size: int) -> str:
     """Fill the small icon box and keep the light stroke and amber tip legible."""
-    svg = ElementTree.parse(ICON_DIR / f"{DEFAULT_CONCEPT}.svg").getroot()
+    svg = ElementTree.parse(ICON_DIR / f"{INK_CONCEPT}.svg").getroot()
     parts = {part.get("id"): part for part in svg}
     frame = parts["frame"]
     x, y, side, radius = (float(frame.attrib[key]) for key in ("x", "y", "width", "rx"))
@@ -72,11 +75,13 @@ def small_ink(size: int) -> str:
 
 def render(concept: str, size: int) -> Image.Image:
     name = f"{concept}.svg"
-    if concept != DEFAULT_CONCEPT and size <= SMALL_MAX:
+    if concept == DEFAULT_CONCEPT and size <= TILE_SMALL_MAX:
+        name = "tile-small-centred.svg"
+    elif concept not in (DEFAULT_CONCEPT, INK_CONCEPT) and size <= SMALL_MAX:
         name = f"{concept}-small.svg"
         if size <= TINY_MAX and (ICON_DIR / f"{concept}-tiny.svg").exists():
             name = f"{concept}-tiny.svg"
-    if concept == DEFAULT_CONCEPT and size in INK_BASELINE:
+    if concept == INK_CONCEPT and size in INK_BASELINE:
         png = resvg_py.svg_to_bytes(svg_string=small_ink(size), width=size, height=size)
     else:
         png = resvg_py.svg_to_bytes(svg_path=str(ICON_DIR / name), width=size, height=size)

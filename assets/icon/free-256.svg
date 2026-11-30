@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="49 47.5 161 161">
+  <g transform="translate(15 0)">
+    <path id="tip" d="M 167 131 H 171 V 130 H 179 C 183.4 130 187 133.6 187 138 C 187 142.4 183.4 146 179 146 H 171 V 145 H 167 Z" fill="#e3aa55"/>
+    <path id="ink" d="M50 149 C53.87 149 57 145.87 57 142 L57 138 C57 110.5 66 88 80 88 C93 88 93 168 106 168 C116 168 116 126 126 126 C134 126 133 138 142 138 L171 138" fill="none" stroke="currentColor" stroke-width="16" stroke-linejoin="round"/>
+    <circle id="cap" cx="50" cy="149" r="8" fill="currentColor"/>
+  </g>
+</svg>
