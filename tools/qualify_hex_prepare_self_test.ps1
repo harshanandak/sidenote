@@ -113,6 +113,12 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_unlisted_field') {
         throw 'Hex pair qualification failed: ready.reply (field=modelXinstalled; last=preparing).'
     }
+    switch -CaseSensitive ($env:HEX_ENTRY_FIXTURE_CASE) {
+        'ready_exit_overflow' { throw 'Hex pair qualification failed: ready.status_command (4294967296; code=unknown).' }
+        'ready_exit_three' { throw 'Hex pair qualification failed: ready.status_command (3; code=transport).' }
+        'ready_exit_legacy' { throw 'Hex pair qualification failed: ready.status_command (7).' }
+        'ready_exit_max' { throw 'Hex pair qualification failed: ready.status_command (4294967295; code=unknown).' }
+    }
     $mode = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_mode') { 'full' } else { 'prepare' }
     $status = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_status') { 'qualified' } else { 'prepared' }
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_blocked') {
@@ -243,6 +249,10 @@ time.sleep(60)
         ready_trailing_text = @('observe', $allSteps)
         ready_unlisted_code = @('observe', $allSteps)
         ready_unlisted_field = @('observe', $allSteps)
+        ready_exit_overflow = @('observe', $allSteps)
+        ready_exit_three = @('observe', $allSteps)
+        ready_exit_legacy = @('observe', $allSteps)
+        ready_exit_max = @('ready.status_command (4294967295; code=unknown)', $allSteps)
         wrong_mode = @('observe', $allSteps)
         wrong_status = @('observe', $allSteps)
         unverified_seed = @('observe', $allSteps)
@@ -375,7 +385,8 @@ time.sleep(60)
                 if ($case -cin 'composed_model', 'model_failure_canaries', 'model_wrong_error_family', 'composed_ready_expired', 'cleanup_blocked',
                     'unverified_seed', 'untyped_seed', 'composed_unverified_seed', 'composed_untyped_seed' -or
                     $case -clike 'composed_seed_path_*' -or $case -clike 'composed_ready_reply*' -or
-                    $case -clike 'composed_startup_*' -or $case -cin 'ready_unlisted_field', 'ready_unlisted_code') {
+                    $case -clike 'composed_startup_*' -or $case -clike 'ready_exit_*' -or
+                    $case -cin 'ready_unlisted_field', 'ready_unlisted_code') {
                     $fixedLine = '\A' + [regex]::Escape($expectedMessage) + '\r?\n\z'
                     if ($rawOut.Length -or $rawErr -cnotmatch $fixedLine) { throw "FAIL prepare.entry.$case exact streams" }
                 }
