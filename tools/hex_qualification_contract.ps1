@@ -44,6 +44,7 @@ function Get-HexQualificationPins {
         installer_url = $target.installer_url
         hex_files = [ordered]@{ 'HexSetup.exe' = $target.installer; 'hex.exe' = $target.exe; 'hex.com' = $target.console }
         public_speech = Read-HexQualificationSpeech $baselinePath
+        hex_model = Get-HexQualificationModelPin
     }
 }
 

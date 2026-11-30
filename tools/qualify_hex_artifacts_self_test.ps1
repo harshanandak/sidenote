@@ -198,13 +198,18 @@ public sealed class HexStageFaultFixture : FileStream
 {
     private readonly string fault;
     private readonly CancellationToken deadline;
+    private readonly CancellationTokenSource cancelDuringRead;
     public bool Reached { get; private set; }
 
     public HexStageFaultFixture(string path, string fault, CancellationToken deadline)
+        : this(path, fault, deadline, null) {}
+
+    public HexStageFaultFixture(string path, string fault, CancellationToken deadline, CancellationTokenSource cancelDuringRead)
         : base(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true)
     {
         this.fault = fault;
         this.deadline = deadline;
+        this.cancelDuringRead = cancelDuringRead;
     }
 
     public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken token = default)
@@ -212,6 +217,7 @@ public sealed class HexStageFaultFixture : FileStream
         if (fault != "reread") return await base.ReadAsync(buffer, token);
         Reached = true;
         if (token != deadline) throw new InvalidOperationException("Staged reread did not receive its deadline.");
+        if (cancelDuringRead != null) cancelDuringRead.Cancel();
         await Task.Delay(1500, token);
         throw new InvalidOperationException("Staged reread deadline did not fire.");
     }
@@ -231,6 +237,20 @@ public sealed class HexStageFaultFixture : FileStream
         source.Cancel();
     }
 }
+
+public sealed class HexModelBodyFixture : MemoryStream
+{
+    public int ReadCount { get; private set; }
+    public int FirstReadLimit { get; private set; }
+
+    public HexModelBodyFixture(byte[] bytes) : base(bytes, false) {}
+
+    public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken token)
+    {
+        if (ReadCount++ == 0) FirstReadLimit = count;
+        return base.ReadAsync(buffer, offset, count, token);
+    }
+}
 '@
 
 $folder = [IO.Directory]::CreateDirectory((Join-Path (Get-HexStageRoot $stage) ([guid]::NewGuid()))).FullName
@@ -246,6 +266,158 @@ $fixtureArtifact = @{
     sha256 = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sample)).ToLowerInvariant()
 }
 try {
+    & {
+        $publishedModel = @{}
+        $publishedRecord = Get-HexQualificationModelPin
+        foreach ($key in $publishedRecord.Keys) { $publishedModel[$key] = $publishedRecord[$key] }
+        $modelPath = Join-Path $folder $publishedModel.filename
+        $sizeFailure = '\ARequire an integer download size from 1 byte through 512 MiB\.\z'
+        $budgetFailure = '\AExtended download deadline requires the exact frozen Hex model pin\.\z'
+        $sent = '\ASynthetic policy request was admitted\.\z'
+        $stopAtSend = {
+            param($request, $token)
+            if ($request.Method.Method -cne 'GET' -or $request.RequestUri.AbsoluteUri -cne $policyPin.url -or !$token.CanBeCanceled) {
+                throw 'Unexpected synthetic policy request.'
+            }
+            throw 'Synthetic policy request was admitted.'
+        }
+        function Assert-ModelPolicy($policyPin, [int]$budget, [string]$reason) {
+            $null = Assert-DownloadRefused model_policy $reason {
+                Read-HexPinnedDownload $policyPin $modelPath $stopAtSend -Keep -TimeoutMs $budget
+            }
+            if ([IO.File]::Exists($modelPath)) { throw 'Policy check staged a model file.' }
+        }
+        function Get-ModelNearMiss($Model, [string]$Field) {
+            $changed = $Model.Clone()
+            $changed[$Field] = switch -CaseSensitive ($Field) {
+                'bytes' { $Model.bytes + 1 }
+                'sha256' { 'f' * 64 }
+                'url' { $Model.url + '?other=1' }
+                default { $Model[$Field] + '-changed' }
+            }
+            $changed
+        }
+        $ordinary = @($artifacts) + [pscustomobject]@{ target = 'public_speech'; kind = 'archive' }
+        foreach ($item in $ordinary) {
+            $other = $publishedModel.Clone()
+            $other.target = $item.target
+            $other.kind = $item.kind
+            $other.bytes = 512MB
+            Assert-ModelPolicy $other 120000 $sent
+            Assert-ModelPolicy $other 120001 $budgetFailure
+            $other.bytes++
+            Assert-ModelPolicy $other 120000 $sizeFailure
+        }
+        foreach ($key in $publishedModel.Keys) {
+            Assert-ModelPolicy (Get-ModelNearMiss $publishedModel $key) 120000 $sizeFailure
+        }
+        $stringSize = $publishedModel.Clone()
+        $stringSize.bytes = [string]$stringSize.bytes
+        Assert-ModelPolicy $stringSize 120000 $sizeFailure
+        Assert-ModelPolicy $publishedModel 120000 $sent
+        'ok model.other_kind_cap'
+        Assert-ModelPolicy $publishedModel 600000 $sent
+        Assert-ModelPolicy $publishedModel 600001 '600000'
+
+        # Override the frozen getter only inside this fixture scope. The policy still compares the entire tuple.
+        $fixtureModelPin = $publishedModel.Clone()
+        $fixtureModelPin.bytes = $sample.Length
+        $fixtureModelPin.sha256 = $fixtureArtifact.sha256
+        function Get-HexQualificationModelPin { $fixtureModelPin.Clone() }
+        foreach ($key in $fixtureModelPin.Keys) {
+            Assert-ModelPolicy (Get-ModelNearMiss $fixtureModelPin $key) 120001 $budgetFailure
+        }
+        'ok model.extended_timeout_scoped'
+
+        $modelTrace = @{ body = $null; reread = $null; verified = $false; token = $null }
+        $sendModelBytes = {
+            param($request, $token)
+            if ($request.RequestUri.AbsoluteUri -cne $fixtureModelPin.url -or !$token.CanBeCanceled) {
+                throw 'Unexpected synthetic model request.'
+            }
+            $modelTrace.token = $token
+            $modelTrace.body = [HexModelBodyFixture]::new($bodyBytes)
+            $modelReply = [Net.Http.HttpResponseMessage]::new([Net.HttpStatusCode]::OK)
+            $modelReply.RequestMessage = $request
+            $modelReply.Content = [Net.Http.StreamContent]::new($modelTrace.body)
+            $modelReply.Content.Headers.ContentLength = $fixtureModelPin.bytes
+            $modelReply
+        }
+        $verifyModelBytes = {
+            $modelTrace.verified = $true
+            'verified'
+        }
+        $priorStageOpen = ${function:Open-HexDownloadStage}
+        $rereadCancel = [Threading.CancellationTokenSource]::new()
+        $modelFault = ''
+        function Open-HexDownloadStage($Path, $Write, $Token) {
+            if (!$Write) {
+                if ($modelFault -ceq 'reread_cancelled') {
+                    $modelTrace.reread = [HexStageFaultFixture]::new($Path, 'reread', $Token, $rereadCancel)
+                    return $modelTrace.reread
+                }
+                if ($modelFault -ceq 'changed_stage') { [IO.File]::WriteAllBytes($Path, $wrongDigest) }
+            }
+            & $priorStageOpen $Path $Write $Token
+        }
+        try {
+            $wrongDigest = [Text.Encoding]::UTF8.GetBytes('change')
+            foreach ($case in @(
+                @('stream_overrun', ($sample + [byte]0), '\Ahex_model\.gguf body is larger than expected\.\z'),
+                @('digest_refused', $wrongDigest, '\Ahex_model\.gguf SHA-256 mismatch\.\z'),
+                @('changed_stage', $sample, '\Ahex_model\.gguf staged SHA-256 changed before verification\.\z')
+            )) {
+                $modelFault, $bodyBytes, $reason = $case
+                $null = Assert-DownloadRefused $modelFault $reason {
+                    Read-HexPinnedDownload $fixtureModelPin $modelPath $sendModelBytes $verifyModelBytes -Keep -TimeoutMs 600000
+                }
+                if ([IO.File]::Exists($modelPath) -or $modelTrace.verified) { throw 'Unverified model bytes were retained or verified.' }
+                if ($modelFault -ceq 'stream_overrun') {
+                    if ($modelTrace.body.ReadCount -ne 1 -or $modelTrace.body.FirstReadLimit -ne $fixtureModelPin.bytes + 1) {
+                        throw 'Model overrun fixture did not exercise the pinned size plus one read.'
+                    }
+                    'ok model.stream_overrun'
+                }
+            }
+            'ok model.digest_refused'
+            $modelFault = 'reread_cancelled'
+            $bodyBytes = $sample
+            $rereadLimits = @{ TimeoutMs = 600000; CancellationToken = $rereadCancel.Token }
+            $null = Assert-DownloadRefused model_reread_cancelled '\AModel reread cancellation observed\.\z' {
+                try { Read-HexPinnedDownload $fixtureModelPin $modelPath $sendModelBytes $verifyModelBytes -Keep @rereadLimits }
+                catch {
+                    $cause = $_.Exception.GetBaseException()
+                    if ($cause -isnot [OperationCanceledException] -or !$cause.CancellationToken.Equals($modelTrace.token)) { throw }
+                    throw 'Model reread cancellation observed.'
+                }
+            }
+            if (!$modelTrace.reread.Reached -or !$rereadCancel.IsCancellationRequested -or
+                [IO.File]::Exists($modelPath) -or $modelTrace.verified) { throw 'Canceled staged model reached acceptance.' }
+            'ok model.reread_cancelled'
+
+            $modelFault = ''
+            $result = Read-HexPinnedDownload $fixtureModelPin $modelPath $sendModelBytes $verifyModelBytes -Keep -TimeoutMs 600000
+            if ($result -cne 'verified' -or !$modelTrace.verified -or [IO.File]::ReadAllText($modelPath) -cne 'sample') {
+                throw 'The verified synthetic model was not retained.'
+            }
+            $modelTrace.verified = $false
+            [IO.File]::WriteAllText($modelPath, 'already staged')
+            $null = Assert-DownloadRefused model_collision '\AModel staging collision observed\.\z' {
+                try { Read-HexPinnedDownload $fixtureModelPin $modelPath $sendModelBytes $verifyModelBytes -Keep -TimeoutMs 600000 }
+                catch {
+                    if ($_.Exception.GetBaseException() -isnot [IO.IOException]) { throw }
+                    throw 'Model staging collision observed.'
+                }
+            }
+            if ($modelTrace.verified -or [IO.File]::ReadAllText($modelPath) -cne 'already staged') {
+                throw 'Model staging collision did not preserve the existing file.'
+            }
+        } finally {
+            $rereadCancel.Dispose()
+            [IO.File]::Delete($modelPath)
+        }
+    }
+
     foreach ($case in @(
         @('download_size_string', 'integer download size', 'bytes', '1073741824'),
         @('download_size_fractional', 'integer download size', 'bytes', 6.5),
