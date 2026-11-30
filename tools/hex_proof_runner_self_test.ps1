@@ -38,7 +38,8 @@ function HeartbeatStable($path) {
 }
 try {
     $source = Join-Path $PSScriptRoot 'hex_proof_fake.cs'
-    & powershell.exe -NoProfile -Command { Add-Type -Path $args[0] -OutputType ConsoleApplication -OutputAssembly $args[1] -ReferencedAssemblies System.dll,System.Web.Extensions.dll -ErrorAction Stop } $source $image
+    $compile = "Add-Type -Path '$($source.Replace("'", "''"))' -OutputType ConsoleApplication -OutputAssembly '$($image.Replace("'", "''"))' -ReferencedAssemblies System.dll,System.Web.Extensions.dll -ErrorAction Stop"
+    & powershell.exe -NoProfile -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($compile)))
     Assert ($LASTEXITCODE -eq 0 -and [IO.File]::Exists($image))
     Case exact_launch {
         foreach ($key in 'HEX_CANARY', 'SIDENOTE_CANARY', 'RUST_LOG', 'GITHUB_CANARY') { [Environment]::SetEnvironmentVariable($key, 'parent') }
