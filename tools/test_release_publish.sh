@@ -861,6 +861,7 @@ readback_cases() {
 
     (
         local expected_ref_headers headers
+        export GH_TOKEN=fixture-redaction-canary
         name=ref-update-403-allowlisted-headers
         seed_readback_case
         rm -- "$remote/$setup"
