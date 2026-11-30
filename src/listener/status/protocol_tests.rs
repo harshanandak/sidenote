@@ -73,6 +73,10 @@ fn ui_and_listener_status_require_protocol_6() {
         ] {
             serve_status(server.accept().unwrap().0, reply);
         }
+        for _ in 0..2 {
+            let idle = json!({"version":6,"status":"status","meeting":{"state":"idle"}});
+            serve_status(server.accept().unwrap().0, idle);
+        }
     });
 
     let engine = HexEngine::new();
@@ -131,6 +135,7 @@ fn ui_and_listener_status_require_protocol_6() {
     let caps = engine.capabilities().unwrap();
     assert_eq!(caps[&Feature::RecordStart], Support::Unsupported);
     assert_eq!(caps[&Feature::SettingsGet], Support::Unknown);
+    crate::core::assert_delete_refusal_log_with_idle_fixture();
     worker.join().unwrap();
 }
 
