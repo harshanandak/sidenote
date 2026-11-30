@@ -871,6 +871,10 @@ fn process(
             }
             Err(e) => return Err(e),
         }
+        #[cfg(test)]
+        core::meetings::paused_delete_tests::at(
+            core::meetings::paused_delete_tests::Point::NotesPublished,
+        );
         (summary, answer.fallback)
     };
     let tasks_enabled = match core::Config::load_in(root) {
@@ -965,6 +969,39 @@ pub(super) fn drain(
         Err(e) => return Err(e),
     };
     drain_locked(root, meetings, run, load)
+}
+
+#[cfg(test)]
+pub(crate) fn drain_fake_summary(
+    root: &Path,
+    meetings: &Path,
+    settings: &NotesSettings,
+) -> io::Result<()> {
+    struct Fake;
+    impl Run for Fake {
+        fn installed(&self, _: Helper) -> bool {
+            true
+        }
+
+        fn run(
+            &mut self,
+            _: Helper,
+            _: &str,
+            _: String,
+            timeout: std::time::Duration,
+        ) -> Result<String, Failure> {
+            let reply = match timeout {
+                helper::TITLE_TIMEOUT => "Synthetic title",
+                helper::NOTES_TIMEOUT => {
+                    r#"{"title":"Synthetic summary","context":[],"topics":[],"todo":[],"to_settle":[]}"#
+                }
+                helper::TASKS_TIMEOUT => r#"{"meeting_project":null,"tasks":[]}"#,
+                _ => panic!("unexpected helper stage"),
+            };
+            Ok(reply.into())
+        }
+    }
+    drain(root, meetings, &mut Fake, || Ok(settings.clone()))
 }
 
 pub(super) fn drain_locked(

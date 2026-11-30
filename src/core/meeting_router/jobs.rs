@@ -65,6 +65,8 @@ struct RecordingWatch<'a> {
     probe: Option<&'a mut dyn FnMut(Duration) -> hex_bridge::HexResult<bool>>,
     interval: Duration,
     stopping: &'a dyn Fn() -> bool,
+    #[cfg(all(test, target_os = "linux"))]
+    fixture_child: bool,
 }
 
 impl Default for RecordingWatch<'_> {
@@ -73,6 +75,8 @@ impl Default for RecordingWatch<'_> {
             probe: None,
             interval: RECORDING_POLL,
             stopping: &crate::service::stopping,
+            #[cfg(all(test, target_os = "linux"))]
+            fixture_child: false,
         }
     }
 }
@@ -525,6 +529,25 @@ fn supervise(
     active: Option<&Path>,
     watch: &mut RecordingWatch<'_>,
 ) -> Outcome {
+    #[cfg(all(test, target_os = "linux"))]
+    if watch.fixture_child {
+        // Hosted unit tests run outside the packaged systemd user service.
+        return match sidenote_sync::tree_worker::bounded_output(
+            &mut command,
+            Duration::from_secs(2),
+        ) {
+            Ok(output) => Outcome {
+                success: output.status.success(),
+                exit_code: output.status.code(),
+                ..Outcome::default()
+            },
+            Err(error) => Outcome {
+                timed_out: error.kind() == io::ErrorKind::TimedOut,
+                error: Some(error.to_string()),
+                ..Outcome::default()
+            },
+        };
+    }
     if let Err(error) = crate::platform::contain_command(&mut command) {
         return Outcome {
             error: Some(error.to_string()),
@@ -864,6 +887,22 @@ pub(crate) fn run_pending_with(worker: impl FnMut(&Job, &Path) -> Result<Command
     run_pending_in(root, &meetings, &args, automatic, worker, &mut watch)
 }
 
+#[cfg(test)]
+pub(crate) fn drain_fake_route(
+    root: &Path,
+    meetings: &Path,
+    worker: impl FnMut(&Job, &Path) -> Result<Command>,
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let mut watch = RecordingWatch {
+        fixture_child: true,
+        ..RecordingWatch::default()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let mut watch = RecordingWatch::default();
+    run_pending_in(root.to_owned(), meetings, &[], false, worker, &mut watch)
+}
+
 fn run_pending_in(
     root: PathBuf,
     meetings: &Path,
@@ -913,6 +952,10 @@ fn run_pending_in(
             if !attempted.insert((pending.id.clone(), pending.generation)) {
                 continue;
             }
+            #[cfg(test)]
+            crate::core::meetings::paused_delete_tests::at(
+                crate::core::meetings::paused_delete_tests::Point::RouterAdmitting,
+            );
             let Some(_recycle) = super::super::meeting_delete::claim_write(&root, &pending.id)?
             else {
                 continue;
