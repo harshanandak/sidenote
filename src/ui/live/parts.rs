@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::Event;
+use rune::Tx;
 use sidenote::core::{
     self,
     meeting_completion::{self, NotesIntent, Record},
