@@ -101,6 +101,10 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             $reply = Wait-ProofReady $runner @launch -Limit $Limits.Ready -CommandLimit $Limits.Command -Classify {
                 param($reply)
                 if ($reply.Exit -eq 3) { Read-HexNotRunningReply $reply.Output $reply.Exit; return 'not-running' }
+                if ($reply.Exit -ne 0) {
+                    Read-HexStatusErrorReply $reply.Output $reply.Exit $Candidate.manifest.protocol $readyDiagnostic
+                    return
+                }
                 (Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid $seedModelId).state
             } -ValidateLaunch { Assert-ProofNamespace $work.Root } -Diagnostic $readyDiagnostic
             $status = Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid $seedModelId
@@ -168,8 +172,13 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             $last = if ($readyDiagnostic.state) { $readyDiagnostic.state } else { 'unknown' }
             throw "Hex pair qualification failed: ready.reply (field=$field; last=$last)."
         }
+        $predicate = $readyDiagnostic.predicate
+        if ($predicate -ceq 'status_command') {
+            $exitCode = ([uint32]$readyDiagnostic.exit).ToString([Globalization.CultureInfo]::InvariantCulture)
+            $predicate = "status_command ($exitCode; code=$($readyDiagnostic.code))"
+        }
         $lastState = if ($readyDiagnostic.state) { " (last=$($readyDiagnostic.state))" }
-        throw "Hex pair qualification failed: ready.$($readyDiagnostic.predicate)$lastState."
+        throw "Hex pair qualification failed: ready.$predicate$lastState."
     }
     if ($failure) { Throw-ProofFailure $failure }
     $projection

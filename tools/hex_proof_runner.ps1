@@ -30,7 +30,7 @@ function Invoke-ProofCommand($Runner, $Image, [string[]]$Argv, $Directory, $Envi
     } catch { Throw-ProofFailure $Step }
 }
 
-# The classifier validates the typed reply before returning one of the three states.
+# The classifier validates the typed reply before returning a readiness state.
 function Wait-ProofReady($Runner, $Image, $Directory, $Environment, [int]$Limit, [int]$CommandLimit,
     [scriptblock]$Classify, [scriptblock]$ValidateLaunch, [hashtable]$Diagnostic = @{}) {
     $until = $Runner.Deadline($Limit)
@@ -44,16 +44,17 @@ function Wait-ProofReady($Runner, $Image, $Directory, $Environment, [int]$Limit,
             $Diagnostic.predicate = if ($Runner.Remaining($until)) { 'status_command (unknown)' } else { 'expired' }
             throw
         }
-        $Diagnostic.predicate = if ($reply.Exit -in 0, 3) { 'reply' } else {
-            "status_command ($(([uint32]$reply.Exit).ToString([Globalization.CultureInfo]::InvariantCulture)))"
-        }
+        $Diagnostic.predicate = if ($reply.Exit -in 0, 3) { 'reply' } else { 'status_command' }
+        $Diagnostic.exit = $reply.Exit
+        $Diagnostic.code = 'unknown'
         try { $state = & $Classify $reply }
         catch { $Diagnostic.field = Get-ProofStatusField $_.Exception.Message; break }
         if ($state -isnot [string]) { break }
         if ($state -ceq 'ready' -and $reply.Exit -eq 0) {
             $Diagnostic.state = 'ready'
             if ($Runner.Remaining($until)) { return $reply }
-        } elseif (!(($state -ceq 'preparing' -and $reply.Exit -eq 0) -or ($state -ceq 'not-running' -and $reply.Exit -eq 3))) { break }
+        } elseif (!(($state -ceq 'preparing' -and $reply.Exit -eq 0) -or
+            ($state -ceq 'not-running' -and $reply.Exit -eq 3) -or ($state -ceq 'not-ready' -and $reply.Exit -eq 1))) { break }
         else { $Diagnostic.state = $state }
         $Diagnostic.predicate = 'expired'
         if ($state -ceq 'ready') { break }

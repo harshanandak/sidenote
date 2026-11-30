@@ -96,9 +96,15 @@ try {
     }
     if ($step -ceq 'observe' -and $_.Exception.Message -cmatch (
             '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|cleanup|' +
-            'ready\.(?:(?:launch|status_command \((?:[0-9]{1,10}|unknown)\)|expired)(?: \(last=(?:ready|preparing|not-running)\))?|' +
-            'reply \(field=(?:' + (Get-ProofStatusFieldPattern) + '); last=(?:ready|preparing|not-running|unknown)\)))\.\z')) {
-        $failure = $Matches[1]
+            'ready\.(?:(?:launch|expired|status_command \((?:unknown|(?<statusExit>[1-9][0-9]{0,9}); ' +
+            'code=(?:transport|version-mismatch|not-ready|json|unknown))\))' +
+            '(?: \(last=(?:ready|preparing|not-running|not-ready)\))?|reply \(field=(?:' +
+            (Get-ProofStatusFieldPattern) + '); last=(?:ready|preparing|not-running|not-ready|unknown)\)))\.\z')) {
+        [uint32]$statusExit = 0
+        if (!$Matches.ContainsKey('statusExit') -or
+            ([uint32]::TryParse($Matches.statusExit, [ref]$statusExit) -and $statusExit -ne 3)) {
+            $failure = $Matches[1]
+        }
     }
 } finally {
     if ($owned) {

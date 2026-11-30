@@ -135,6 +135,25 @@ function Read-HexNotRunningReply([string]$Text, [int]$ExitCode) {
     Assert-HexManifest (Get-HexJsonValue $root 'code' 'String') 'not-running' 'code'
 }
 
+function Read-HexStatusErrorReply([string]$Text, [uint32]$ExitCode, [int]$Protocol, [hashtable]$Diagnostic) {
+    try { $root = Read-ProofJson $Text }
+    catch {
+        if ((Get-ProofStatusField $_.Exception.Message) -ceq 'json') { $Diagnostic.code = 'json' }
+        return
+    }
+    Assert-HexManifest (Get-HexJsonValue $root 'status' 'String') 'error' 'status'
+    $code = (Get-HexJsonValue $root 'code' 'String').GetString()
+    switch -CaseSensitive -Regex ($code) {
+        '\Atransport\z' { $Diagnostic.code = 'transport' }
+        '\Aversion-mismatch\z' { $Diagnostic.code = 'version-mismatch' }
+        '\Anot-ready\z' { $Diagnostic.code = 'not-ready' }
+    }
+    if ($ExitCode -ne 1 -or $Diagnostic.code -cne 'not-ready') { return }
+    Assert-HexManifest (Get-HexJsonValue $root 'version' 'Number') $Protocol 'version'
+    $null = Get-HexJsonValue $root 'message' 'String'
+    'not-ready'
+}
+
 function Read-HexQuitReply([string]$Text, [int]$ExitCode) {
     if ($ExitCode -ne 0) { throw 'Hex quit exited unsuccessfully.' }
     Assert-HexManifest (Get-HexJsonValue (Read-ProofJson $Text) 'status' 'String') 'done' 'status'

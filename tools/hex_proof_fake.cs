@@ -183,6 +183,7 @@ static class HexProofFake {
         var pointer = Path.Combine(install, "current-version");
         var seedFile = Path.Combine(install, "models", "parakeet-unified-en-0.6b-Q8_0.gguf");
         bool seeded = scenario.StartsWith("seed_", StringComparison.Ordinal) || File.Exists(seedFile);
+        bool composedSuccess = scenario == "composed_success" || scenario == "startup_recovers";
         bool console = Path.GetExtension(image) == ".com";
         if (console && args[0] == "status" && !File.Exists("stopped"))
             while (!File.Exists("resident")) Thread.Sleep(10);
@@ -248,7 +249,7 @@ static class HexProofFake {
                 }
                 File.WriteAllText("guards", denied.ToString());
                 string pid = Process.GetCurrentProcess().Id.ToString();
-                if (scenario == "composed_success" && File.Exists("first-pid")) File.WriteAllText("composed-relaunch", "");
+                if (composedSuccess && File.Exists("first-pid")) File.WriteAllText("composed-relaunch", "");
                 if (scenario == "relaunch_pid" && File.Exists("first-pid")) pid = File.ReadAllText("first-pid");
                 File.WriteAllText("first-pid", pid);
                 File.WriteAllText("resident", "");
@@ -279,6 +280,27 @@ static class HexProofFake {
                     return 7;
                 }
                 if (scenario == "status_oversize") { Console.Write(new string('x', (1 << 20) + 1)); Thread.Sleep(60000); }
+                if (scenario.StartsWith("startup_", StringComparison.Ordinal)) {
+                    File.AppendAllText("startup-polls", ".");
+                    if (scenario != "startup_recovers" || new FileInfo("startup-polls").Length <= 2) {
+                        const string pathCanary = @"C:\hex-proof-path-canary\startup";
+                        var code = "not-ready";
+                        switch (scenario) {
+                            case "startup_transport": code = "transport"; break;
+                            case "startup_mismatch": code = "version-mismatch"; break;
+                            case "startup_unknown": code = pathCanary; break;
+                            case "startup_nul": code = "not-ready\0"; break;
+                        }
+                        var reply = new JavaScriptSerializer().Serialize(new {
+                            version = scenario == "startup_wrong_protocol" ? 7 : 6,
+                            status = scenario == "startup_wrong_status" ? "status" : "error", code,
+                            message = scenario == "startup_wrong_message" ? (object)7 : pathCanary
+                        });
+                        Console.WriteLine(scenario == "startup_json" ? pathCanary : reply);
+                        if (scenario == "startup_multiple_json") Console.WriteLine("{}");
+                        return scenario == "startup_wrong_exit" ? 7 : 1;
+                    }
+                }
                 string preparing = scenario == "ready_timeout" ? "\"parakeet_v2\"" : scenario == "malformed_preparing" ? "true" : "null";
                 string model = scenario == "composed_success" && File.Exists("composed-relaunch") ? "parakeet_v2" : "parakeet_v3";
                 string selection = "";
@@ -300,7 +322,7 @@ static class HexProofFake {
                         ? new JavaScriptSerializer().Serialize(@"C:\hex-proof-path-canary\seed.gguf: hex-proof-output-canary") : "null";
                     selection = ",\"language\":\"en\",\"installed\":" + installed + ",\"error\":" + error + ",\"downloaded_bytes\":" + seedBytes;
                 }
-                bool listener = !seeded || scenario != "composed_success" || !File.Exists("composed-relaunch");
+                bool listener = !seeded || !composedSuccess || !File.Exists("composed-relaunch");
                 Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +
                     "\",\"pid\":" + (scenario == "status_pid" ? "-1" : File.ReadAllText("first-pid")) +
                     ",\"meeting\":{\"state\":\"idle\"},\"capture\":{\"state\":\"idle\"},\"listener\":{\"running\":" + (listener ? "true" : "false") + "}," +

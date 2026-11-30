@@ -105,10 +105,19 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
         throw 'Hex pair qualification failed: ready.expired (last=hex-proof-output-canary).'
     }
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_trailing_text') {
-        throw 'Hex pair qualification failed: ready.status_command (7). hex-proof-path-canary'
+        throw 'Hex pair qualification failed: ready.status_command (7; code=unknown). hex-proof-path-canary'
+    }
+    if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_unlisted_code') {
+        throw 'Hex pair qualification failed: ready.status_command (1; code=not-running).'
     }
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'ready_unlisted_field') {
         throw 'Hex pair qualification failed: ready.reply (field=modelXinstalled; last=preparing).'
+    }
+    switch -CaseSensitive ($env:HEX_ENTRY_FIXTURE_CASE) {
+        'ready_exit_overflow' { throw 'Hex pair qualification failed: ready.status_command (4294967296; code=unknown).' }
+        'ready_exit_three' { throw 'Hex pair qualification failed: ready.status_command (3; code=transport).' }
+        'ready_exit_legacy' { throw 'Hex pair qualification failed: ready.status_command (7).' }
+        'ready_exit_max' { throw 'Hex pair qualification failed: ready.status_command (4294967295; code=unknown).' }
     }
     $mode = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_mode') { 'full' } else { 'prepare' }
     $status = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_status') { 'qualified' } else { 'prepared' }
@@ -207,6 +216,7 @@ time.sleep(60)
     $beforeModel = 'load archive_http' + (' hex_http' * 6)
     $composedSteps = "$beforeModel model_http hex_http installer_signature"
     $seededSteps = "$composedSteps observe limits"
+    $startupSteps = "$seededSteps startup_polls"
     $cases = [ordered]@{
         protected_main = @('', $allSteps)
         release_excluded = @('input', '')
@@ -237,7 +247,12 @@ time.sleep(60)
         sanitized_observation = @('verify-install', $allSteps)
         ready_unlisted_state = @('observe', $allSteps)
         ready_trailing_text = @('observe', $allSteps)
+        ready_unlisted_code = @('observe', $allSteps)
         ready_unlisted_field = @('observe', $allSteps)
+        ready_exit_overflow = @('observe', $allSteps)
+        ready_exit_three = @('observe', $allSteps)
+        ready_exit_legacy = @('observe', $allSteps)
+        ready_exit_max = @('ready.status_command (4294967295; code=unknown)', $allSteps)
         wrong_mode = @('observe', $allSteps)
         wrong_status = @('observe', $allSteps)
         unverified_seed = @('observe', $allSteps)
@@ -256,13 +271,25 @@ time.sleep(60)
         composed_untyped_seed = @('final', $seededSteps)
         composed_ready_launch_setup = @('ready.launch', $seededSteps)
         composed_ready_launch = @('ready.launch', $seededSteps)
-        composed_ready_status_exit = @('ready.status_command (7)', $seededSteps)
+        composed_ready_status_exit = @('ready.status_command (7; code=json)', $seededSteps)
         composed_ready_status_unknown = @('ready.status_command (unknown)', $seededSteps)
         composed_ready_reply = @('ready.reply (field=pid; last=unknown)', $seededSteps)
         composed_ready_reply_error = @('ready.reply (field=error; last=preparing)', $seededSteps)
         composed_ready_reply_uninstalled = @('ready.reply (field=model.installed; last=preparing)', $seededSteps)
         composed_ready_reply_unknown = @('ready.reply (field=unknown; last=preparing)', $seededSteps)
         composed_ready_expired = @('ready.expired (last=preparing)', $seededSteps)
+        composed_startup_recovers = @('', $startupSteps)
+        composed_startup_expires = @('ready.expired (last=not-ready)', $startupSteps)
+        composed_startup_transport = @('ready.status_command (1; code=transport)', $startupSteps)
+        composed_startup_mismatch = @('ready.status_command (1; code=version-mismatch)', $startupSteps)
+        composed_startup_unknown = @('ready.status_command (1; code=unknown)', $startupSteps)
+        composed_startup_nul = @('ready.status_command (1; code=unknown)', $startupSteps)
+        composed_startup_json = @('ready.status_command (1; code=json)', $startupSteps)
+        composed_startup_multiple_json = @('ready.status_command (1; code=json)', $startupSteps)
+        composed_startup_wrong_protocol = @('ready.status_command (1; code=not-ready)', $startupSteps)
+        composed_startup_wrong_status = @('ready.status_command (1; code=unknown)', $startupSteps)
+        composed_startup_wrong_message = @('ready.status_command (1; code=not-ready)', $startupSteps)
+        composed_startup_wrong_exit = @('ready.status_command (7; code=not-ready)', $startupSteps)
         composed_success = @('', $seededSteps)
     }
     $cleanedSeedRuns = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -357,13 +384,15 @@ time.sleep(60)
                 }
                 if ($case -cin 'composed_model', 'model_failure_canaries', 'model_wrong_error_family', 'composed_ready_expired', 'cleanup_blocked',
                     'unverified_seed', 'untyped_seed', 'composed_unverified_seed', 'composed_untyped_seed' -or
-                    $case -clike 'composed_seed_path_*' -or $case -clike 'composed_ready_reply*' -or $case -ceq 'ready_unlisted_field') {
+                    $case -clike 'composed_seed_path_*' -or $case -clike 'composed_ready_reply*' -or
+                    $case -clike 'composed_startup_*' -or $case -clike 'ready_exit_*' -or
+                    $case -cin 'ready_unlisted_field', 'ready_unlisted_code') {
                     $fixedLine = '\A' + [regex]::Escape($expectedMessage) + '\r?\n\z'
                     if ($rawOut.Length -or $rawErr -cnotmatch $fixedLine) { throw "FAIL prepare.entry.$case exact streams" }
                 }
             } else {
                 if ($child.ExitCode -ne 0 -or $err) { throw "FAIL prepare.entry.$case result" }
-                if ($case -ceq 'composed_success') {
+                if ($case -cin 'composed_success', 'composed_startup_recovers') {
                     $projection = [IO.File]::ReadAllText((Join-Path $suite 'projection.json')) | ConvertFrom-Json -AsHashtable
                     Assert-HexManifest (Read-SeededPreparationOutput $rawOut) $projection 'preparation projection'
                     foreach ($badFrame in ("`n$rawOut", $out, "$rawOut`n", "$rawOut$rawOut")) {

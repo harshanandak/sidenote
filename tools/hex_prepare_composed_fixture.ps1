@@ -131,6 +131,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
         'composed_ready_reply_uninstalled' { 'seed_status_uninstalled' }
         'composed_ready_reply_unknown' { 'seed_status_error' }
         'composed_ready_expired' { 'ready_timeout' }
+        { $_ -clike 'composed_startup_*' } { $_.Substring('composed_'.Length) }
         default { 'composed_success' }
     }
     [IO.File]::WriteAllText((Join-Path $WorkRoot 'fake-scenario.json'), (ConvertTo-Json $scenario -Compress))
@@ -176,6 +177,15 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
     }
     try { & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit -ModelSeedPath $ModelSeedPath }
     finally {
+        if ($scenario -clike 'startup_*') {
+            $polls = @(Get-ChildItem -LiteralPath $WorkRoot -Filter startup-polls -File -Recurse)
+            if ($polls.Count -eq 1) {
+                $count = $polls[0].Length
+                if (($scenario -ceq 'startup_recovers' -and $count -eq 4) -or
+                    ($scenario -ceq 'startup_expires' -and $count -gt 1) -or
+                    ($scenario -cnotin 'startup_recovers', 'startup_expires' -and $count -eq 1)) { Add-FixtureStep 'startup_polls' }
+            }
+        }
         if (($rejectSeedPath -or $fixtureCase -cin 'composed_evidence', 'composed_seed_identity') -and
             (Get-ChildItem -LiteralPath $WorkRoot -Filter calls.jsonl -File -Recurse)) {
             Add-FixtureStep 'unexpected_native_launch'

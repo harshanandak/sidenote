@@ -149,6 +149,15 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok prepare.entry.composed_ready_reply' -or $results -cnotcontains 'ok prepare.entry.composed_ready_expired' -or
     $results -cnotcontains 'ok prepare.entry.composed_ready_reply_error' -or $results -cnotcontains 'ok prepare.entry.ready_unlisted_field' -or
     $results -cnotcontains 'ok prepare.entry.composed_ready_reply_uninstalled' -or $results -cnotcontains 'ok prepare.entry.composed_ready_reply_unknown' -or
+    $results -cnotcontains 'ok prepare.entry.composed_startup_recovers' -or $results -cnotcontains 'ok prepare.entry.composed_startup_expires' -or
+    $results -cnotcontains 'ok prepare.entry.composed_startup_transport' -or $results -cnotcontains 'ok prepare.entry.composed_startup_mismatch' -or
+    $results -cnotcontains 'ok prepare.entry.composed_startup_unknown' -or $results -cnotcontains 'ok prepare.entry.composed_startup_nul' -or
+    $results -cnotcontains 'ok prepare.entry.composed_startup_json' -or $results -cnotcontains 'ok prepare.entry.composed_startup_multiple_json' -or
+    $results -cnotcontains 'ok prepare.entry.composed_startup_wrong_protocol' -or $results -cnotcontains 'ok prepare.entry.composed_startup_wrong_status' -or
+    $results -cnotcontains 'ok prepare.entry.composed_startup_wrong_message' -or $results -cnotcontains 'ok prepare.entry.composed_startup_wrong_exit' -or
+    $results -cnotcontains 'ok prepare.entry.ready_unlisted_code' -or
+    $results -cnotcontains 'ok prepare.entry.ready_exit_overflow' -or $results -cnotcontains 'ok prepare.entry.ready_exit_three' -or
+    $results -cnotcontains 'ok prepare.entry.ready_exit_legacy' -or $results -cnotcontains 'ok prepare.entry.ready_exit_max' -or
     $results -cnotcontains 'ok prepare.entry.ready_unlisted_state' -or $results -cnotcontains 'ok prepare.entry.ready_trailing_text' -or
     $results -cnotcontains 'ok qualification.selection.refusal' -or
     $results -cnotcontains 'ok qualification.selection.published_empty_tag' -or
