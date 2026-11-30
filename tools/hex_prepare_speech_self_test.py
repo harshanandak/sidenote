@@ -15,6 +15,9 @@ from unittest import mock
 import wave
 
 
+if sys.implementation.name != "cpython" or sys.version_info[:2] != (3, 11):
+    raise SystemExit("Speech preparation fixtures require CPython 3.11.")
+
 SPEC = importlib.util.spec_from_file_location("hex_prepare_speech", Path(__file__).with_name("hex_prepare_speech.py"))
 speech = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(speech)
@@ -38,6 +41,9 @@ class SpeechPreparation(unittest.TestCase):
         self.archive = self.stage / speech.ARCHIVE_NAME
         self.output = self.stage / speech.WAV_NAME
         self.wav = fixture_wav()
+        wav_size = mock.patch.object(speech, "FROZEN_WAV_BYTES", len(self.wav))
+        wav_size.start()
+        self.addCleanup(wav_size.stop)
         self.decoder = mock.MagicMock(samplerate=16000, channels=1, frames=len(SAMPLES))
         self.decoder.__enter__.return_value = self.decoder
         self.decoder.read.return_value = SAMPLES
@@ -95,6 +101,8 @@ class SpeechPreparation(unittest.TestCase):
         self.refuse("archive SHA-256 mismatch", pins)
         self.archive.write_bytes(original[:-1])
         self.refuse("archive size mismatch", pins)
+        self.archive.write_bytes(original + b"x")
+        self.refuse("archive size mismatch", pins)
         self.codec.SoundFile.assert_not_called()
 
     def test_rejects_missing_and_duplicate_exact_member(self):
@@ -122,6 +130,15 @@ class SpeechPreparation(unittest.TestCase):
         self.refuse("Archive member exceeds its byte cap")
         self.codec.SoundFile.assert_not_called()
 
+    def test_rejects_extension_headers_before_reading_payload(self):
+        for kind in (tarfile.XHDTYPE, tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_SPARSE):
+            with self.subTest(kind=kind):
+                entry = tarfile.TarInfo(MEMBER)
+                entry.type, entry.size = kind, tarfile.BLOCKSIZE
+                self.archive.write_bytes(gzip.compress(entry.tobuf(format=tarfile.GNU_FORMAT)))
+                self.refuse("Unsupported archive member type")
+        self.codec.SoundFile.assert_not_called()
+
     def test_caps_decompressed_bytes_and_member_count(self):
         self.write_archive(("test/999.wav", tarfile.REGTYPE), (MEMBER, tarfile.REGTYPE))
         with mock.patch.object(speech, "MAX_UNPACKED_BYTES", tarfile.BLOCKSIZE):
@@ -146,8 +163,41 @@ class SpeechPreparation(unittest.TestCase):
 
     def test_rejects_short_encoded_wav_before_output(self):
         self.write_archive((MEMBER, tarfile.REGTYPE))
-        self.codec.write.side_effect = lambda target, *args, **kwargs: target.write(self.wav[:-1])
-        self.refuse("Normalized speech WAV SHA-256 mismatch")
+        short = self.wav[:-1]
+        pins = self.pins()
+        pins["normalized_wav_sha256"] = hashlib.sha256(short).hexdigest()
+        self.codec.write.side_effect = lambda target, *args, **kwargs: target.write(short)
+        self.refuse("Normalized speech WAV size mismatch", pins)
+
+    def test_deadline_during_archive_hashing(self):
+        self.write_archive((MEMBER, tarfile.REGTYPE))
+        with mock.patch.object(speech.time, "monotonic", side_effect=(0, 120)):
+            with mock.patch.object(speech, "read_archive_member", wraps=speech.read_archive_member) as read:
+                self.refuse("Speech preparation deadline expired")
+                read.assert_not_called()
+
+    def test_deadline_during_inflated_reading(self):
+        self.write_archive((MEMBER, tarfile.REGTYPE))
+        read = speech.read_archive_member
+        with mock.patch.object(speech.time, "monotonic", return_value=0) as clock:
+            def start_inflating(*args):
+                clock.return_value = 120
+                return read(*args)
+
+            with mock.patch.object(speech, "read_archive_member", side_effect=start_inflating):
+                self.refuse("Speech preparation deadline expired")
+            self.codec.SoundFile.assert_not_called()
+
+    def test_deadline_before_output(self):
+        self.write_archive((MEMBER, tarfile.REGTYPE))
+        with mock.patch.object(speech.time, "monotonic", return_value=0) as clock:
+            def finish_encoding(target, *args, **kwargs):
+                clock.return_value = 120
+                target.write(self.wav)
+
+            self.codec.write.side_effect = finish_encoding
+            self.refuse("Speech preparation deadline expired")
+            self.codec.write.assert_called_once()
 
 
 if __name__ == "__main__":

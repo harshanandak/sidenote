@@ -20,16 +20,17 @@ SELECTED = "a" * 40
 MAIN = "b" * 40
 OLDER = "c" * 40
 NAMES = (
-    "changes", "docs", "linux", "windows-checks", "windows-integration", "CI Gate",
+    "changes", "docs", "windows-checks", "windows-integration", "CI Gate",
 )
 WINDOWS_SHARDS = (
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
     "windows (baseline-pipeline)", "windows-coverage",
 )
+LINUX_SHARDS = ("linux (stable-asr)", "linux (dev-asr)", "linux (baseline)", "linux-coverage")
 
 
 class API:
-    def __init__(self, *, windows_jobs=("windows",)):
+    def __init__(self, *, linux_jobs=("linux",), windows_jobs=("windows",)):
         repo = dict(id=11, full_name=REPOSITORY)
         latest = dict(id=22, run_number=12, run_attempt=1, head_sha=SELECTED,
                       workflow_id=7, path=WORKFLOW_PATH, event="push", head_branch="main",
@@ -39,7 +40,7 @@ class API:
                    updated_at="2026-02-02T00:00:00Z")
         jobs = [
             dict(name=name, run_id=22, run_attempt=1, head_sha=SELECTED, status="completed",
-                 conclusion="success") for name in (*NAMES, *windows_jobs, "relay", "tools", "tools-windows")
+                 conclusion="success") for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "tools", "tools-windows")
         ]
         self.routes = {
             (WORKFLOW, False): dict(id=7, path=WORKFLOW_PATH),
@@ -97,9 +98,9 @@ class ReleaseCISelector(unittest.TestCase):
                 elif problem == "duplicate":
                     api.routes[JOBS, True][1]["jobs"].append(api.jobs()[0])
                 elif problem == "skipped":
-                    api.jobs()[2]["conclusion"] = "skipped"
+                    next(job for job in api.jobs() if job["name"] == "linux")["conclusion"] = "skipped"
                 else:
-                    api.jobs()[2]["run_attempt"] = 2
+                    next(job for job in api.jobs() if job["name"] == "linux")["run_attempt"] = 2
                 with self.assertRaises(ValueError):
                     api.select()
 
@@ -107,23 +108,34 @@ class ReleaseCISelector(unittest.TestCase):
         self.assertEqual(API(windows_jobs=WINDOWS_SHARDS).select()["sha"], SELECTED)
 
     def test_sharded_windows_jobs_are_all_required(self):
-        for index, name in enumerate(WINDOWS_SHARDS):
+        self.assert_shard_jobs_required(WINDOWS_SHARDS, lambda jobs: API(windows_jobs=jobs))
+
+    def test_sharded_linux_run_passes(self):
+        self.assertEqual(API(linux_jobs=LINUX_SHARDS, windows_jobs=WINDOWS_SHARDS).select()["sha"], SELECTED)
+
+    def test_sharded_linux_jobs_are_all_required(self):
+        self.assert_shard_jobs_required(LINUX_SHARDS, lambda jobs: API(linux_jobs=jobs, windows_jobs=WINDOWS_SHARDS))
+        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
+            API(linux_jobs=LINUX_SHARDS).select()
+
+    def assert_shard_jobs_required(self, names, make_api):
+        for index, name in enumerate(names):
             with self.subTest(job=name):
-                incomplete = tuple(job for job in WINDOWS_SHARDS if job != name)
+                incomplete = tuple(job for job in names if job != name)
                 with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
-                    API(windows_jobs=incomplete).select()
+                    make_api(incomplete).select()
                 for conclusion in ("skipped", "failure", "cancelled"):
                     with self.subTest(conclusion=conclusion):
-                        api = API(windows_jobs=WINDOWS_SHARDS)
+                        api = make_api(names)
                         job = next(job for job in api.jobs() if job["name"] == name)
                         job["conclusion"] = conclusion
                         with self.assertRaisesRegex(ValueError, "did not pass"):
                             api.select()
 
-                duplicate = WINDOWS_SHARDS[(index + 1) % len(WINDOWS_SHARDS)]
-                for replacement in (duplicate, "renamed Windows job"):
+                duplicate = names[(index + 1) % len(names)]
+                for replacement in (duplicate, "renamed platform job"):
                     with self.subTest(replacement=replacement):
-                        api = API(windows_jobs=WINDOWS_SHARDS)
+                        api = make_api(names)
                         job = next(job for job in api.jobs() if job["name"] == name)
                         job["name"] = replacement
                         with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
