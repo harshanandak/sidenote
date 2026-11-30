@@ -31,15 +31,30 @@ function Invoke-ProofCommand($Runner, $Image, [string[]]$Argv, $Directory, $Envi
 
 # The classifier validates the typed reply before returning one of the three states.
 function Wait-ProofReady($Runner, $Image, $Directory, $Environment, [int]$Limit, [int]$CommandLimit,
-    [scriptblock]$Classify, [scriptblock]$ValidateLaunch) {
+    [scriptblock]$Classify, [scriptblock]$ValidateLaunch, [hashtable]$Diagnostic = @{}) {
     $until = $Runner.Deadline($Limit)
+    $Diagnostic.predicate = 'expired'
     while ($Runner.Remaining($until)) {
+        $Diagnostic.predicate = 'launch'
         if ($ValidateLaunch) { & $ValidateLaunch }
-        $reply = Invoke-ProofCommand $Runner $Image @('status', '--json') $Directory $Environment $CommandLimit 'ready' $until
+        try {
+            $reply = Invoke-ProofCommand $Runner $Image @('status', '--json') $Directory $Environment $CommandLimit 'ready' $until
+        } catch {
+            $Diagnostic.predicate = if ($Runner.Remaining($until)) { 'status_command (unknown)' } else { 'expired' }
+            throw
+        }
+        $Diagnostic.predicate = if ($reply.Exit -in 0, 3) { 'reply' } else {
+            "status_command ($(([uint32]$reply.Exit).ToString([Globalization.CultureInfo]::InvariantCulture)))"
+        }
         try { $state = & $Classify $reply } catch { break }
         if ($state -isnot [string]) { break }
-        if ($state -ceq 'ready' -and $reply.Exit -eq 0 -and $Runner.Remaining($until)) { return $reply }
-        if (!(($state -ceq 'preparing' -and $reply.Exit -eq 0) -or ($state -ceq 'not-running' -and $reply.Exit -eq 3))) { break }
+        if ($state -ceq 'ready' -and $reply.Exit -eq 0) {
+            $Diagnostic.state = 'ready'
+            if ($Runner.Remaining($until)) { return $reply }
+        } elseif (!(($state -ceq 'preparing' -and $reply.Exit -eq 0) -or ($state -ceq 'not-running' -and $reply.Exit -eq 3))) { break }
+        else { $Diagnostic.state = $state }
+        $Diagnostic.predicate = 'expired'
+        if ($state -ceq 'ready') { break }
         Start-Sleep -Milliseconds ([Math]::Min(50, $Runner.Remaining($until)))
     }
     try { if ($Runner.Active) { $Runner.Stop() } } catch { }

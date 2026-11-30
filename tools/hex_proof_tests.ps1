@@ -75,6 +75,7 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok runner.worker_pipe_descendant' -or $results -cnotcontains 'ok runner.worker_success_descendant' -or
     $results -cnotcontains 'ok runner.worker_stream_caps' -or $results -cnotcontains 'ok runner.worker_cancellation' -or
     $results -cnotcontains 'ok runner.worker_cleanup_deadline' -or $results -cnotcontains 'Hex artifact qualification self-test passed.' -or
+    $results -cnotcontains 'ok runner.ready_deadline_diagnostic' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
     $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare' -or
@@ -90,6 +91,10 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok qualification.prepare.sanitized_evidence' -or $results -cnotcontains 'ok qualification.prepare.loader_boundary' -or
     $results -cnotcontains 'ok qualification.prepare.checkout_worker' -or $results -cnotcontains 'ok qualification.prepare.composed_acquisition' -or
     $results -cnotcontains 'ok qualification.prepare.composed_projection' -or
+    $results -cnotcontains 'ok prepare.entry.composed_ready_launch_setup' -or $results -cnotcontains 'ok prepare.entry.composed_ready_launch' -or
+    $results -cnotcontains 'ok prepare.entry.composed_ready_status_exit' -or $results -cnotcontains 'ok prepare.entry.composed_ready_status_unknown' -or
+    $results -cnotcontains 'ok prepare.entry.composed_ready_reply' -or $results -cnotcontains 'ok prepare.entry.composed_ready_expired' -or
+    $results -cnotcontains 'ok prepare.entry.ready_unlisted_state' -or $results -cnotcontains 'ok prepare.entry.ready_trailing_text' -or
     $results -cnotcontains 'ok qualification.selection.refusal' -or
     $results -cnotcontains 'ok qualification.selection.published_empty_tag' -or
     $results -cnotcontains 'ok qualification.selection.protected_main' -or $results -cnotcontains 'ok qualification.selection.release_exclusion') {

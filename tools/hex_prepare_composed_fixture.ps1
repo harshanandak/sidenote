@@ -87,7 +87,27 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
     Add-FixtureStep 'observe'
     [IO.File]::WriteAllBytes((Join-Path $WorkRoot 'hex.exe'), $bodies.exe)
     [IO.File]::WriteAllBytes((Join-Path $WorkRoot 'hex.com'), $bodies.console)
-    [IO.File]::WriteAllText((Join-Path $WorkRoot 'fake-scenario.json'), '"composed_success"')
+    $scenario = switch -CaseSensitive ($fixtureCase) {
+        'composed_ready_status_exit' { 'status_failed' }
+        'composed_ready_status_unknown' { 'status_oversize' }
+        'composed_ready_reply' { 'status_pid' }
+        'composed_ready_expired' { 'ready_timeout' }
+        default { 'composed_success' }
+    }
+    [IO.File]::WriteAllText((Join-Path $WorkRoot 'fake-scenario.json'), (ConvertTo-Json $scenario -Compress))
+    if ($fixtureCase -cin 'composed_ready_launch_setup', 'composed_ready_launch') {
+        $readFixtureNamespace = ${function:Assert-ProofNamespace}
+        $failOn = if ($fixtureCase -ceq 'composed_ready_launch_setup') { 1 } else { 2 }
+        $launchChecks = [Collections.Generic.List[int]]::new()
+        function Assert-ProofNamespace($Root) {
+            & $readFixtureNamespace $Root
+            # During ready, Get-ProofLaunch checks first and the status poll checks again.
+            if ($step -ceq 'ready') {
+                $launchChecks.Add(1)
+                if ($launchChecks.Count -eq $failOn) { throw 'hex-proof-path-canary' }
+            }
+        }
+    }
     $limits = @{ Overall = 20000; Install = 5000; Command = 5000; Ready = 5000; Quit = 5000 }
     try { & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit $limits }
     finally {
