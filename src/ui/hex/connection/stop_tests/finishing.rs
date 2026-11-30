@@ -26,27 +26,44 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
     state.selected = Some(aggregate.into());
     assert!(state.parts_select());
     let manifest = hex.join(active).join("manifest.json");
+    let receipt_path = meeting_parts::inputs(&root)
+        .join(aggregate)
+        .join(format!("completion-{active}.json"));
+    let backup = receipt_path.with_extension("bak");
 
     let receipt = || meeting_completion::reopen(&root, aggregate, active).unwrap();
-    for (notes, watcher_first) in [(NotesIntent::Pause, true), (NotesIntent::Generate, false)] {
+    for (notes, watcher_first, omit_id) in [
+        (NotesIntent::Pause, false, true),
+        (NotesIntent::Pause, true, false),
+        (NotesIntent::Generate, false, false),
+    ] {
+        let generate = notes == NotesIntent::Generate;
         let previous = receipt();
         std::fs::write(&manifest, r#"{"status":"recording"}"#).unwrap();
         {
             let mut data = api.data.lock().unwrap();
             data.id = Some(active);
+            data.omit_id = false;
             data.meeting_state = None;
             data.stop_state = Some("transcribing");
         }
         state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+        api.data.lock().unwrap().omit_id = omit_id;
         let (arrived, release) = api.hold_stop();
-        if notes == NotesIntent::Generate {
+        if generate {
             state.meeting_generate();
         } else {
             state.meeting_pause();
         }
         arrived.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(state.hex.record_busy && state.hex_stop_pending());
-        let before_ack = receipt();
+        assert_eq!(receipt(), previous);
+        let expired_at = Instant::now() + Duration::from_secs(31);
+        if generate {
+            assert!(state.hex_stop_tick(expired_at, &mut Tx::default()));
+            std::fs::rename(&receipt_path, &backup).unwrap();
+            std::fs::create_dir(&receipt_path).unwrap();
+        }
         if watcher_first {
             state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
         }
@@ -66,19 +83,45 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
                 break key;
             }
         };
+        let failed = generate.then(|| {
+            assert!(state.hex_receipt_error().is_some());
+            state.hex.pending_stop_receipts[0].clone()
+        });
         if !watcher_first {
             state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
         }
-        assert_eq!(before_ack, previous);
+        if let Some(failed) = &failed {
+            assert!(state.hex_receipt_error().is_some());
+            assert_eq!(
+                state.hex.pending_stop_receipts.as_slice(),
+                std::slice::from_ref(failed),
+            );
+            std::fs::remove_dir(&receipt_path).unwrap();
+            std::fs::rename(&backup, &receipt_path).unwrap();
+            state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+            assert!(state.hex_receipt_error().is_none());
+            assert_eq!(receipt().as_ref(), Some(failed));
+        } else {
+            Fixture::stop_status(&mut state);
+        }
         assert!(!state.hex.record_busy && state.hex_stop_pending());
         assert_eq!(recorder_start_block_reason(&state), Some(WAIT_FOR_STOP));
-        Fixture::stop_status(&mut state);
-        let saved = receipt().expect("acknowledged Stop receipt");
-        assert_eq!(saved.notes, notes);
-        assert_eq!(saved.stop.aggregate_id, aggregate);
-        assert_eq!(saved.stop.part_id, active);
-        assert_eq!(saved.wait, Wait::NeedsRecheck);
-        assert!(previous.is_none_or(|earlier| saved.stop.generation > earlier.stop.generation));
+        let saved = receipt();
+        if omit_id {
+            assert!(saved.is_none());
+        } else {
+            let saved = saved.as_ref().expect("acknowledged Stop receipt");
+            assert_eq!(saved.notes, notes);
+            assert_eq!(saved.stop.aggregate_id, aggregate);
+            assert_eq!(saved.stop.part_id, active);
+            let wait = if generate {
+                Wait::TimedOut
+            } else {
+                Wait::NeedsRecheck
+            };
+            assert_eq!(saved.wait, wait);
+            assert!(previous.is_none_or(|earlier| saved.stop.generation > earlier.stop.generation));
+        }
         assert!(
             meeting_completion::reopen(&root, active, active)
                 .unwrap()
@@ -95,7 +138,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             ),
             Ok(()),
         ));
-        assert_eq!(receipt(), Some(saved.clone()));
+        assert_eq!(receipt(), saved);
 
         if notes == NotesIntent::Pause {
             std::fs::write(&manifest, r#"{"status":"complete"}"#).unwrap();
@@ -103,16 +146,16 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             state.hex_check_stop();
             Fixture::stop_status(&mut state);
             assert!(!state.hex_stop_pending());
-            assert_eq!(receipt().unwrap().wait, Wait::Completed);
+            assert_eq!(
+                receipt().map(|r| r.wait),
+                (!omit_id).then_some(Wait::Completed)
+            );
             assert!(state.pending_notes_submissions.is_empty());
         } else {
-            let expired_at = Instant::now() + Duration::from_secs(31);
-            assert!(state.hex_stop_tick(expired_at, &mut Tx::default()));
-            let timed_out = receipt().unwrap();
-            assert_eq!(timed_out.wait, Wait::TimedOut);
-            assert_eq!(timed_out.deadline_unix_ms, saved.deadline_unix_ms);
+            assert!(!state.hex_stop_tick(expired_at, &mut Tx::default()));
+            assert_eq!(receipt(), saved);
             assert!(state.hex_stop_pending());
         }
     }
-    api.assert_stops(2);
+    api.assert_stops(3);
 }

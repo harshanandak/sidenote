@@ -431,13 +431,13 @@
 
   "src/ui/final_refresh_proofs.rs": "4989e687f2aa229c6ad0f7883147d48ae569a29e8b271ab8cf96e9c62b68d56c",
 
-  "src/ui/hex.rs": "23548d1b5c03623083619125491817f305d1507c0ffdbf82072500d596c38ece",
+  "src/ui/hex.rs": "2ca8c19638e44c76549a5daa382c607b8412a5307fed76b1a40ee1227a071808",
 
-  "src/ui/hex/connection/stop.rs": "50b6322005d88ddb5bd9a20e942b4b96fe95e84760b95b339fcb1a3e789f7bd3",
+  "src/ui/hex/connection/stop.rs": "69e21ef80bf93fe6e87fcead468b8bcb16a677f8e4514ecdb97a7a0798830546",
 
   "src/ui/hex/connection/stop_tests.rs": "063019b77271e0579e11f66d4a33e2a2f44dacb4bb0d263571d9a5f84344ee48",
 
-  "src/ui/hex/connection/stop_tests/api.rs": "8d03fa00fce3f2005472883d4a4b72bf2e1098cdcb1a85977a84c38653b2660b",
+  "src/ui/hex/connection/stop_tests/api.rs": "a51c92324acc7ef706ac75f67738d0a93d5431fca1d385341e6c2007f0287963",
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 

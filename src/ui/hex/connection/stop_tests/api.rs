@@ -283,7 +283,14 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         self.shutdown.store(true, Ordering::Relaxed);
-        TcpStream::connect(self.addr).unwrap();
-        self.worker.take().unwrap().join().unwrap();
+        let worker = self.worker.take().unwrap();
+        let woken = !worker.is_finished()
+            && TcpStream::connect_timeout(&self.addr, Duration::from_millis(250)).is_ok();
+        if (woken || worker.is_finished())
+            && let Err(error) = worker.join()
+            && !thread::panicking()
+        {
+            std::panic::resume_unwind(error);
+        }
     }
 }

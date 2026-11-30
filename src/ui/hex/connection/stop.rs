@@ -1,11 +1,12 @@
 use super::*;
 use sidenote::core::{
     self,
-    meeting_completion::{self, NotesIntent, Stop, Wait},
+    meeting_completion::{self, NotesIntent, Record, Stop, Wait},
 };
 
 const WAIT: Duration = Duration::from_secs(30);
 const FINISHING: &str = "Recording stopped. Hex is still transcribing.";
+const RECEIPT_ERROR: &str = "Could not save the Hex stop receipt.";
 pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishing in Hex.";
 
 pub(super) struct Completion {
@@ -18,8 +19,27 @@ pub(super) struct Completion {
 }
 
 enum Receipt {
-    Pending { stop: Stop, deadline_unix_ms: i64 },
-    Saved(Stop),
+    Pending(Record),
+    Acknowledged(Record),
+}
+
+fn save_receipt(record: &Record) -> bool {
+    let root = core::state_dir();
+    let Ok(saved) = meeting_completion::record_stop(
+        &root,
+        record.stop.clone(),
+        record.notes,
+        record.deadline_unix_ms,
+    ) else {
+        return false;
+    };
+    // Deleted or superseded receipts must not claim another Stop's wait.
+    saved.is_none_or(|saved| {
+        saved.notes != record.notes
+            || saved.deadline_unix_ms != record.deadline_unix_ms
+            || record.wait == Wait::Waiting
+            || meeting_completion::set_wait(&root, &record.stop, record.wait).is_ok()
+    })
 }
 
 pub(in crate::ui) fn scene(s: &mut State, timed_out: bool) {
@@ -69,7 +89,7 @@ impl State {
         });
     }
 
-    pub(super) fn hex_bind_stop_input(&mut self, part_id: &str, pressed: i64) {
+    pub(super) fn hex_bind_stop_input(&mut self, part_id: &str, pressed: i64, generate: bool) {
         let Some(meeting) = self.live.as_ref().and_then(|live| live.session.as_ref()) else {
             return;
         };
@@ -79,72 +99,88 @@ impl State {
         let previous = meeting_completion::reopen(&core::state_dir(), &meeting.id, part_id)
             .ok()
             .flatten();
+        let queued_generation = self
+            .hex
+            .pending_stop_receipts
+            .iter()
+            .filter(|record| {
+                record.stop.aggregate_id == meeting.id && record.stop.part_id == part_id
+            })
+            .map(|record| record.stop.generation)
+            .max()
+            .unwrap_or(0);
         let previous_generation = previous.map_or(0, |saved| saved.stop.generation);
-        let Some(generation) = previous_generation.checked_add(1) else {
+        let Some(generation) = previous_generation.max(queued_generation).checked_add(1) else {
             return;
         };
-        let receipt = Receipt::Pending {
+        let receipt = Receipt::Pending(Record {
             stop: Stop {
                 aggregate_id: meeting.id.clone(),
                 part_id: part_id.into(),
                 generation: generation.max(pressed.max(0) as u64),
             },
+            notes: if generate {
+                NotesIntent::Generate
+            } else {
+                NotesIntent::Pause
+            },
             deadline_unix_ms: pressed.saturating_add(WAIT.as_millis() as i64),
-        };
+            wait: Wait::Waiting,
+        });
         if let Some(stop) = &mut self.hex.stop {
             stop.receipt = Some(receipt);
         }
     }
 
-    pub(super) fn hex_acknowledge_stop(
-        &mut self,
-        notes_requested: bool,
-        confirmed_id: Option<&str>,
-    ) {
+    pub(super) fn hex_acknowledge_stop(&mut self, confirmed_id: Option<&str>) {
         let Some(stop) = &mut self.hex.stop else {
             return;
         };
-        let Some(Receipt::Pending {
-            stop: identity,
-            deadline_unix_ms,
-        }) = stop.receipt.take()
-        else {
+        let Some(Receipt::Pending(record)) = stop.receipt.take() else {
             return;
         };
-        if confirmed_id != Some(identity.part_id.as_str()) {
+        if confirmed_id != Some(record.stop.part_id.as_str()) {
             return;
         }
-        let notes = if notes_requested {
-            NotesIntent::Generate
+        stop.receipt = Some(Receipt::Acknowledged(record));
+        let wait = if stop.deadline.is_none() {
+            Wait::TimedOut
         } else {
-            NotesIntent::Pause
+            Wait::Waiting
         };
-        match meeting_completion::record_stop(&core::state_dir(), identity, notes, deadline_unix_ms)
-        {
-            Ok(Some(saved))
-                if saved.notes == notes && saved.deadline_unix_ms == deadline_unix_ms =>
-            {
-                stop.receipt = Some(Receipt::Saved(saved.stop));
-                if stop.deadline.is_none() {
-                    self.hex_save_stop_wait(Wait::TimedOut);
-                }
-            }
-            _ => {
-                self.hex.error = Some("Could not save the Hex stop receipt.");
-            }
-        }
+        self.hex_save_stop_wait(wait);
     }
 
     fn hex_save_stop_wait(&mut self, wait: Wait) {
-        if let Some(Receipt::Saved(stop)) = self
+        let Some(Receipt::Acknowledged(record)) = self
             .hex
             .stop
-            .as_ref()
-            .and_then(|stop| stop.receipt.as_ref())
-            && meeting_completion::set_wait(&core::state_dir(), stop, wait).is_err()
-        {
-            self.hex.error = Some("Could not save the Hex stop receipt.");
+            .as_mut()
+            .and_then(|stop| stop.receipt.as_mut())
+        else {
+            return;
+        };
+        if record.wait == Wait::Waiting {
+            record.wait = wait;
         }
+        self.hex
+            .pending_stop_receipts
+            .retain(|pending| pending.stop != record.stop);
+        if !save_receipt(record) {
+            self.hex.pending_stop_receipts.push(record.clone());
+        }
+    }
+
+    pub(super) fn hex_retry_stop_receipts(&mut self) {
+        self.hex
+            .pending_stop_receipts
+            .retain(|record| !save_receipt(record));
+    }
+
+    pub(super) fn hex_receipt_error(&self) -> Option<&'static str> {
+        (!self.hex.pending_stop_receipts.is_empty()
+            && self.hex.error.is_none_or(|error| error == FINISHING))
+        .then_some(RECEIPT_ERROR)
     }
 
     pub(super) fn hex_stop_command_finished(
@@ -214,6 +250,7 @@ impl State {
     }
 
     pub(in crate::ui) fn hex_recheck_stop(&mut self) {
+        self.hex_retry_stop_receipts();
         if self.hex.record_busy || !self.hex_stop_unconfirmed() {
             return;
         }
