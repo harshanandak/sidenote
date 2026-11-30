@@ -12,6 +12,16 @@ function Read-HexQualificationSpeech([string]$BaselinePath) {
         $speech.archive_member -cnotmatch '\Atest/[0-9]+\.wav\z' -or $speech.sha256 -cnotmatch '\A[0-9a-f]{64}\z') {
         throw 'Invalid frozen speech provenance.'
     }
+    [long]$archiveBytes = 0
+    if (!(Get-HexJsonValue $baseline 'archive_bytes' 'Number').TryGetInt64([ref]$archiveBytes) -or
+        $archiveBytes -lt 1 -or $archiveBytes -gt 512MB) {
+        throw 'Invalid frozen speech archive size.'
+    }
+    $speech.archive_bytes = $archiveBytes
+    $speech.archive_sha256 = (Get-HexJsonValue $baseline 'archive_sha256' 'String').GetString()
+    if ($speech.archive_sha256 -cnotmatch '\A(?!0{64})[0-9a-f]{64}\z') {
+        throw 'Invalid frozen speech archive SHA-256.'
+    }
     $speech.bytes = 397484
     $speech.normalization = 'Decode with SoundFile as float32. Require mono at 16000 Hz. Write WAV with SoundFile as PCM_16.'
     $speech.license = 'CC-BY-4.0'

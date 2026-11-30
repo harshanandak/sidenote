@@ -77,10 +77,13 @@ function Save-HexQualificationInstaller([string]$StageRoot) {
     }
 }
 
-function Save-HexQualificationPublicArchive([string]$StageRoot, [long]$Bytes, [string]$Sha256) {
+function Save-HexQualificationPublicArchive {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$StageRoot)
+
     $speech = (Get-HexQualificationPins).public_speech
     Save-HexQualificationDownload $StageRoot @{
         target = 'public_speech'; kind = 'archive'; filename = 'fleurs-en-us-test.tar.gz'
-        url = $speech.archive_url; bytes = $Bytes; sha256 = $Sha256
+        url = $speech.archive_url; bytes = $speech.archive_bytes; sha256 = $speech.archive_sha256
     }
 }
