@@ -1,0 +1,118 @@
+use super::*;
+use sidenote::core::{
+    self,
+    meeting_completion::{self, NotesIntent, Wait},
+    meeting_parts,
+};
+
+#[test]
+fn acknowledged_stop_saves_the_original_part_and_intent() {
+    if isolated_api_test("finishing::acknowledged_stop_saves_the_original_part_and_intent") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let hex = core::meetings_dir();
+    let (aggregate, active) = ("90-1", "100-1");
+    for id in [aggregate, active] {
+        let folder = hex.join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("manifest.json"), r#"{"status":"complete"}"#).unwrap();
+        std::fs::write(folder.join("transcript.ndjson"), "").unwrap();
+    }
+    let mut meeting = meeting_parts::Meeting::begin(&root, aggregate, 90).unwrap();
+    meeting.resume(&root, active, 100).unwrap();
+    meeting.pause(&root).unwrap();
+    state.selected = Some(aggregate.into());
+    assert!(state.parts_select());
+    let manifest = hex.join(active).join("manifest.json");
+
+    let receipt = || meeting_completion::reopen(&root, aggregate, active).unwrap();
+    for (notes, watcher_first) in [(NotesIntent::Pause, true), (NotesIntent::Generate, false)] {
+        let previous = receipt();
+        std::fs::write(&manifest, r#"{"status":"recording"}"#).unwrap();
+        {
+            let mut data = api.data.lock().unwrap();
+            data.id = Some(active);
+            data.meeting_state = None;
+            data.stop_state = Some("transcribing");
+        }
+        state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+        let (arrived, release) = api.hold_stop();
+        if notes == NotesIntent::Generate {
+            state.meeting_generate();
+        } else {
+            state.meeting_pause();
+        }
+        arrived.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(state.hex.record_busy && state.hex_stop_pending());
+        let before_ack = receipt();
+        if watcher_first {
+            state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+        }
+        release.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(2);
+        let (recording, started, finished) = loop {
+            let event = state
+                .events_rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .expect("Stop acknowledgement");
+            if let Event::Hex(msg @ Msg::Done(Action::Stop(..), _)) = event {
+                let Msg::Done(Action::Stop(recording, reply), Ok(())) = &msg else {
+                    panic!("Stop was not acknowledged");
+                };
+                let key = (*recording, reply.started, reply.finished);
+                state.hex_apply(msg);
+                break key;
+            }
+        };
+        if !watcher_first {
+            state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+        }
+        assert_eq!(before_ack, previous);
+        assert!(!state.hex.record_busy && state.hex_stop_pending());
+        assert_eq!(recorder_start_block_reason(&state), Some(WAIT_FOR_STOP));
+        Fixture::stop_status(&mut state);
+        let saved = receipt().expect("acknowledged Stop receipt");
+        assert_eq!(saved.notes, notes);
+        assert_eq!(saved.stop.aggregate_id, aggregate);
+        assert_eq!(saved.stop.part_id, active);
+        assert_eq!(saved.wait, Wait::NeedsRecheck);
+        assert!(previous.is_none_or(|earlier| saved.stop.generation > earlier.stop.generation));
+        assert!(
+            meeting_completion::reopen(&root, active, active)
+                .unwrap()
+                .is_none()
+        );
+        state.hex_apply(Msg::Done(
+            Action::Stop(
+                recording,
+                Box::new(StopReply {
+                    started,
+                    finished,
+                    sample: None,
+                }),
+            ),
+            Ok(()),
+        ));
+        assert_eq!(receipt(), Some(saved.clone()));
+
+        if notes == NotesIntent::Pause {
+            std::fs::write(&manifest, r#"{"status":"complete"}"#).unwrap();
+            api.data.lock().unwrap().meeting_state = None;
+            state.hex_check_stop();
+            Fixture::stop_status(&mut state);
+            assert!(!state.hex_stop_pending());
+            assert_eq!(receipt().unwrap().wait, Wait::Completed);
+            assert!(state.pending_notes_submissions.is_empty());
+        } else {
+            let expired_at = Instant::now() + Duration::from_secs(31);
+            assert!(state.hex_stop_tick(expired_at, &mut Tx::default()));
+            let timed_out = receipt().unwrap();
+            assert_eq!(timed_out.wait, Wait::TimedOut);
+            assert_eq!(timed_out.deadline_unix_ms, saved.deadline_unix_ms);
+            assert!(state.hex_stop_pending());
+        }
+    }
+    api.assert_stops(2);
+}

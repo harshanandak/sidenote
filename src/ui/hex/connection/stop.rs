@@ -1,4 +1,8 @@
 use super::*;
+use sidenote::core::{
+    self,
+    meeting_completion::{self, NotesIntent, Stop, Wait},
+};
 
 const WAIT: Duration = Duration::from_secs(30);
 const FINISHING: &str = "Recording stopped. Hex is still transcribing.";
@@ -10,6 +14,12 @@ pub(super) struct Completion {
     command_finished: Option<Instant>,
     rechecking: bool,
     pub(super) deadline: Option<Instant>,
+    receipt: Option<Receipt>,
+}
+
+enum Receipt {
+    Pending { stop: Stop, deadline_unix_ms: i64 },
+    Saved(Stop),
 }
 
 pub(in crate::ui) fn scene(s: &mut State, timed_out: bool) {
@@ -21,6 +31,7 @@ pub(in crate::ui) fn scene(s: &mut State, timed_out: bool) {
         command_finished: None,
         rechecking: false,
         deadline: (!timed_out).then_some(now + WAIT),
+        receipt: None,
     });
 }
 
@@ -54,7 +65,86 @@ impl State {
             command_finished: None,
             rechecking: false,
             deadline: Some(now + WAIT),
+            receipt: None,
         });
+    }
+
+    pub(super) fn hex_bind_stop_input(&mut self, part_id: &str, pressed: i64) {
+        let Some(meeting) = self.live.as_ref().and_then(|live| live.session.as_ref()) else {
+            return;
+        };
+        if meeting.parts.last().is_none_or(|part| part.id != part_id) {
+            return;
+        }
+        let previous = meeting_completion::reopen(&core::state_dir(), &meeting.id, part_id)
+            .ok()
+            .flatten();
+        let previous_generation = previous.map_or(0, |saved| saved.stop.generation);
+        let Some(generation) = previous_generation.checked_add(1) else {
+            return;
+        };
+        let receipt = Receipt::Pending {
+            stop: Stop {
+                aggregate_id: meeting.id.clone(),
+                part_id: part_id.into(),
+                generation: generation.max(pressed.max(0) as u64),
+            },
+            deadline_unix_ms: pressed.saturating_add(WAIT.as_millis() as i64),
+        };
+        if let Some(stop) = &mut self.hex.stop {
+            stop.receipt = Some(receipt);
+        }
+    }
+
+    pub(super) fn hex_acknowledge_stop(
+        &mut self,
+        notes_requested: bool,
+        confirmed_id: Option<&str>,
+    ) {
+        let Some(stop) = &mut self.hex.stop else {
+            return;
+        };
+        let Some(Receipt::Pending {
+            stop: identity,
+            deadline_unix_ms,
+        }) = stop.receipt.take()
+        else {
+            return;
+        };
+        if confirmed_id != Some(identity.part_id.as_str()) {
+            return;
+        }
+        let notes = if notes_requested {
+            NotesIntent::Generate
+        } else {
+            NotesIntent::Pause
+        };
+        match meeting_completion::record_stop(&core::state_dir(), identity, notes, deadline_unix_ms)
+        {
+            Ok(Some(saved))
+                if saved.notes == notes && saved.deadline_unix_ms == deadline_unix_ms =>
+            {
+                stop.receipt = Some(Receipt::Saved(saved.stop));
+                if stop.deadline.is_none() {
+                    self.hex_save_stop_wait(Wait::TimedOut);
+                }
+            }
+            _ => {
+                self.hex.error = Some("Could not save the Hex stop receipt.");
+            }
+        }
+    }
+
+    fn hex_save_stop_wait(&mut self, wait: Wait) {
+        if let Some(Receipt::Saved(stop)) = self
+            .hex
+            .stop
+            .as_ref()
+            .and_then(|stop| stop.receipt.as_ref())
+            && meeting_completion::set_wait(&core::state_dir(), stop, wait).is_err()
+        {
+            self.hex.error = Some("Could not save the Hex stop receipt.");
+        }
     }
 
     pub(super) fn hex_stop_command_finished(
@@ -178,6 +268,8 @@ impl State {
 
     pub(super) fn hex_complete_stop(&mut self, recording: u64) {
         self.hex.error = None;
+        // This marks the foreground wait, independent of final input readiness.
+        self.hex_save_stop_wait(Wait::Completed);
         self.hex.stop = None;
         if self.live.as_ref().map(|l| l.recording_id) == Some(recording) {
             self.live_stopped();
@@ -195,6 +287,10 @@ impl State {
             tx.wake_after(deadline - now);
             return false;
         }
-        stop.deadline.take().is_some()
+        let expired = stop.deadline.take().is_some();
+        if expired {
+            self.hex_save_stop_wait(Wait::TimedOut);
+        }
+        expired
     }
 }

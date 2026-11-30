@@ -918,6 +918,9 @@ impl State {
             }
             _ => (None, false),
         };
+        let confirmed_part = sample
+            .as_ref()
+            .and_then(|(_, status)| status.as_ref().ok()?.recording.as_ref()?.id.clone());
         let checked = sample.is_some();
         let observed = sample.filter(|sample| self.hex_accept_status(sample));
         let applied = observed.is_some();
@@ -934,6 +937,7 @@ impl State {
                     Ok(()) => {
                         self.hex.error = None;
                         if let Action::Stop(recording, _) = action {
+                            self.hex_acknowledge_stop(notes_requested, confirmed_part.as_deref());
                             if notes_requested
                                 && let Some(live) = &mut self.live
                                 && live.recording_id == recording
@@ -1216,6 +1220,7 @@ impl State {
             return;
         }
         let pressed = Instant::now();
+        let pressed_at = chrono::Utc::now().timestamp_millis();
         // Notes typed on the live page reach the folder before the pipeline can start.
         self.live_flush();
         if !self.hex_recording() {
@@ -1249,6 +1254,7 @@ impl State {
             live.recording_id
         });
         self.hex_begin_stop(recording, pressed);
+        self.hex_bind_stop_input(&expected_id, pressed_at);
         let command = RecordCommand::Stop(recording);
         let failure = Msg::RecordDispatchFailed(command);
         let mut guard = super::edit_worker::CompletionGuard::new(self, Event::Hex, failure);
