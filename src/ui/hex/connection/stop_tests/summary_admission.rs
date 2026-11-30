@@ -168,6 +168,29 @@ fn suppressed_catalog_request_shows_that_the_summary_was_not_queued() {
     );
 }
 
+#[test]
+fn skipped_catalog_reply_replaces_another_meetings_warning() {
+    if isolated_api_test(
+        "summary_admission::skipped_catalog_reply_replaces_another_meetings_warning",
+    ) {
+        return;
+    }
+    let (_api, mut state) = summary_fixture();
+    prepare();
+    enable_app_notes(&mut state);
+    suppress_meeting();
+    let reply = catalog_request(&mut state, Request::MakeNotes);
+    assert_eq!(admission(&reply), &Admission::Skipped);
+    state.hex.notes_error = Some(("200-2".into(), "Previous summary warning."));
+
+    state.apply_event(reply);
+
+    assert_eq!(
+        state.hex.notes_error,
+        Some((ID.into(), "The meeting summary was not queued."))
+    );
+}
+
 fn suppress_meeting() {
     use sidenote::core::meeting_delete::{Eligibility, Storage, suppressed_ids};
 
