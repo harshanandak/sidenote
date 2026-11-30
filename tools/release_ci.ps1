@@ -183,6 +183,7 @@ function Invoke-SelfTest {
     Assert-Rejected 'Expected a main workflow run' { Resolve-ReleaseIdentity $dev workflow_run 'refs/heads/main' -RunNumber '07' }
     Assert-Rejected 'Latest requires a shipped' { Resolve-ReleaseIdentity $stable workflow_run 'refs/heads/main' -RunNumber 7 }
     Assert-Rejected 'Release tag must match' { Resolve-ReleaseIdentity $stable push 'refs/heads/v0.1.0' }
+    Assert-Rejected 'Requested tag must match' { Resolve-ReleaseIdentity $dev workflow_dispatch 'refs/heads/main' '' dev }
     Assert-Rejected 'Requested tag must match' { Resolve-ReleaseIdentity $dev workflow_dispatch 'refs/heads/main' 'v0.1.1' dev }
     Assert-Rejected 'Selected tag ref must match' {
         Resolve-ReleaseIdentity $dev workflow_dispatch 'refs/tags/v0.1.1-dev.1' 'v0.1.1-dev.2' dev

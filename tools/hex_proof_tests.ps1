@@ -67,7 +67,7 @@ throw ('Proof driver fixture message ' + '591.')
 
 'hex_proof_runner_self_test.ps1', 'hex_proof_capture_self_test.ps1', 'hex_proof_workspace_self_test.ps1',
 'hex_proof_json_self_test.ps1', 'qualify_hex_pair_self_test.ps1', 'hex_qualification_contract_self_test.ps1',
-'hex_qualification_files_self_test.ps1', 'qualify_hex_prepare_self_test.ps1' | ForEach-Object {
+'hex_qualification_files_self_test.ps1', 'qualify_hex_prepare_self_test.ps1', 'hex_prepare_routing_self_test.ps1' | ForEach-Object {
     Invoke-ProofSelfTest (Join-Path $PSScriptRoot $_)
 } | Tee-Object -Variable results
 if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains 'ok runner.fixed_step_messages' -or
@@ -75,7 +75,8 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
     $results -cnotcontains 'ok qualification.files' -or $results -cnotcontains 'ok qualification.prepare' -or
     $results -cnotcontains 'ok qualification.prepare.entry' -or $results -cnotcontains 'ok qualification.prepare.trusted_acquisition' -or
-    $results -cnotcontains 'ok qualification.prepare.sanitized_evidence' -or $results -cnotcontains 'ok qualification.prepare.loader_boundary') {
+    $results -cnotcontains 'ok qualification.prepare.sanitized_evidence' -or $results -cnotcontains 'ok qualification.prepare.loader_boundary' -or
+    $results -cnotcontains 'ok qualification.selection.protected_main' -or $results -cnotcontains 'ok qualification.selection.release_exclusion') {
     throw 'FAIL runner.test_registration (expected fixture reports were absent)'
 }
 $speechFixture = @(& python -I -B (Join-Path $PSScriptRoot 'hex_prepare_speech_self_test.py'))
