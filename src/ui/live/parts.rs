@@ -319,6 +319,7 @@ impl State {
         let Some(pending_ms) = m.pending_start_ms else {
             return false;
         };
+        let has_draft = draft.is_some();
         match meeting_parts::retire_start(&core::state_dir(), &m.id, pending_ms, draft) {
             Ok(Some(saved)) => {
                 if saved.pending_start_ms.is_none() && !saved.parts.is_empty() {
@@ -344,6 +345,11 @@ impl State {
             }
             Err(_) => {
                 live.retirement_error = Some(pending_ms);
+                if has_draft {
+                    live.saved.clear();
+                    live.edited_at = Some(Instant::now());
+                    live.saving = Saving::Failed("Could not finish saving this meeting.".into());
+                }
                 false
             }
         }

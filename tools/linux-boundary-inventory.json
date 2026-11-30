@@ -451,7 +451,7 @@
 
   "src/ui/hex/connection/stop_tests/readiness.rs": "e2d1642552435bc6d7c12fda5bc44b75239d917775ca7a829374c279afbdc754",
 
-  "src/ui/hex/connection/stop_tests/start.rs": "b3363864315c6d49433dd8544a37ba923622964f3de5449a87d24b2857b6da1e",
+  "src/ui/hex/connection/stop_tests/start.rs": "9044319a519a5787e397a1a36db4ac7f2e4fc5471aa35143f1a7756fc6ed539a",
 
   "src/ui/hex/connection/stop_tests/start_outcome.rs": "e552b448cf7e7b732e011d83e8d55e8ecfd0502d106860e8d67a7204a1dfbe1e",
 
@@ -467,7 +467,7 @@
 
   "src/ui/live.rs": "366975fc6a3139d86145b30227a99c2fbd4d97b0a31d340b61906bbd8ddd7e9e",
 
-  "src/ui/live/parts.rs": "5921a8f712b267f94d5f26965c23785c8f5d522abde6e63f75101b8b0db8e753",
+  "src/ui/live/parts.rs": "93284d7a938159a0c1a576e2ba4430ef8a248f19445ca4a5813da27681ae1ae7",
 
   "src/ui/mcp_connect.rs": "b7372660109d111f146b60c90b4a3387c66b2e9eebdc0332ac2bc07034cbba20",
 

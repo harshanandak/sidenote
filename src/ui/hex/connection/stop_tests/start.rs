@@ -1088,13 +1088,17 @@ fn error_idle_matrix(api: &Fixture, rt: &mut Runtime<State>) {
     let first = session(rt).id;
     let root = sidenote::core::state_dir();
     let notes = meeting_parts::inputs(&root).join(&first).join("notes.md");
+    assert!(rt.state.live_close());
+    std::fs::remove_file(&notes).unwrap();
     release.send(()).unwrap();
     finish_busy(rt);
     assert!(rt.state.hex.error.is_some());
+    assert!(rt.find("hex-retirement-retry").is_some());
     deliver_status(rt);
     assert_eq!(rt.state.live_notes.text, "Notes kept after a failed start");
     no_running_controls(rt);
     assert_no_finish_words(rt);
+    rt.state.live.as_mut().unwrap().age_past_notes_autosave();
     wait_for_retirement(rt, &notes);
     assert_eq!(
         std::fs::read_to_string(&notes).unwrap(),
