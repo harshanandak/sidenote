@@ -165,7 +165,7 @@ The roadmap uses "compaction" for sync journals (S4), so this is called tiering.
 The tools ship on the local MCP server first. The CLI follows as `sidenote.exe search|card --json` on the same core API, then the remote MCP through `meetings-tools` (roadmap T1, V9). The CI scorer calls the core functions directly.
 
 - **`search`**
-  - Inputs: `queries[]`, at most 8, with `query`, `workspace?`, `source?`, `project?`, `person?`, `kinds?`, `from?`, `to?`, `include_cold?`, `include_history?`, `limit`, `cursor` for each query.
+  - Inputs: `queries[]`, at most 8, with `query`, `workspace?`, `source?`, `project?`, `person?`, `kinds?`, `from?`, `to?`, `include_cold?`, `include_history?`, `limit` for each query, and one `cursor` for the batch.
   - Each hit returns: item ref, kind, origin, title, snippet, speaker, `at`, source path or `meeting://` URI, basis, status and flags (`conflict`, `stale`).
   - The result also returns `truncated` and `coverage`: sources searched, sources missing on this laptop, and peers present.
 - **`card`**
