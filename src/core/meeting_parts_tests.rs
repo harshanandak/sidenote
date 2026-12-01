@@ -47,6 +47,36 @@ fn guard2_ended_preparation_waits_for_every_final_part() {
         assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 0);
     }
     part(&hex, "200-2", 20_000, "complete");
+    let physical = hex.join("200-2/transcript.ndjson");
+    let correct = fs::read(&physical).unwrap();
+    let published = folder.join("transcript.ndjson");
+    let before = fs::read(&published).ok();
+    for (field, invalid) in [
+        ("start_ms", Some(serde_json::json!("0"))),
+        ("start_ms", Some(serde_json::json!(-1))),
+        ("start_ms", None),
+        ("speaker", Some(serde_json::json!(9))),
+        ("source", Some(serde_json::Value::Null)),
+        ("text", Some(serde_json::json!(9))),
+        ("text", None),
+    ] {
+        let mut row: serde_json::Value = serde_json::from_slice(&correct).unwrap();
+        if let Some(invalid) = invalid {
+            row[field] = invalid;
+        } else {
+            row.as_object_mut().unwrap().remove(field);
+        }
+        fs::write(&physical, format!("{row}\n")).unwrap();
+        assert!(
+            matches!(prepare(), EndedNotes::Waiting(_)),
+            "accepted invalid {field}"
+        );
+        assert_eq!(fs::read(&published).ok(), before);
+        assert!(!folder.join("sidenote-parts.json").exists());
+        assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 0);
+    }
+    assert_eq!(attempts.get(), 0);
+    fs::write(physical, correct).unwrap();
     assert!(matches!(prepare(), EndedNotes::Prepared(None)));
     assert_eq!(attempts.get(), 1);
     let raw = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
@@ -55,6 +85,37 @@ fn guard2_ended_preparation_waits_for_every_final_part() {
     let saved = read(root, &id).unwrap().unwrap();
     assert_eq!(saved.requested_parts, 2);
     assert!(saved.ended_in_hex());
+}
+
+#[test]
+fn guard2_no_speech_rows_preserve_real_admission() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let id = guard2_recording(root, &hex).id;
+    let physical = hex.join("100-1/transcript.ndjson");
+    let speech = fs::read_to_string(&physical).unwrap().repeat(13);
+    let silent = concat!(
+        r#"{"start_ms":1,"text":"","extra":[1]}"#,
+        "\n \t\n",
+        r#"{"start_ms":2,"text":" \t "}"#,
+        "\n",
+    );
+    fs::write(physical, format!("{speech}{silent}")).unwrap();
+    let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    let result = ended
+        .admit_ended_notes(root, &hex, Automatic, |_, source, id| {
+            guard2_automatic(root, source, id)
+        })
+        .unwrap();
+    assert!(matches!(result, EndedNotes::Admitted(Admission::Queued(_))));
+    assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 2);
+    let folder = inputs(root).join(&id);
+    let raw = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+    assert_eq!(raw.lines().count(), 16);
+    assert!(raw.contains(r#""extra":[1]"#));
+    let rendered = fs::read_to_string(folder.join("english-transcript.md")).unwrap();
+    assert_eq!(rendered.lines().count(), 14);
 }
 
 #[test]
@@ -113,6 +174,10 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
                 .admit_ended_notes(root, &hex, Automatic, admit)
                 .unwrap()
         };
+        let override_path = folder.join("hex-original/transcript.ndjson");
+        store_io::atomic_write(&override_path, row.as_bytes()).unwrap();
+        assert!(matches!(submit(), EndedNotes::Waiting(_)));
+        fs::remove_file(&override_path).unwrap();
         let EndedNotes::Admitted(Admission::Queued(generation)) = submit() else {
             panic!("expected one durable admission after the failure");
         };
@@ -137,6 +202,46 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         let pending = read(root, &pending.id).unwrap().unwrap();
         assert_eq!(pending.pending_start_ms, Some(99));
     }
+}
+
+#[test]
+fn guard2_reread_refuses_resume_or_deleted_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let mut m = guard2_recording(root, &hex);
+    let reject = |_: NotesIntent, _: &Path, _: &str| -> io::Result<Option<()>> {
+        panic!("admission ran for a refused meeting");
+    };
+    m.pause(root).unwrap();
+    let paused = m.admit_ended_notes(root, &hex, Automatic, reject).unwrap();
+    assert!(matches!(paused, EndedNotes::Refused));
+    m.resume(root, "300-3", 300).unwrap();
+    part(&hex, "300-3", 20_000, "complete");
+    let ended = end_in_hex(root, &m.id, "300-3").unwrap().unwrap();
+    let record = path(root, &m.id).unwrap();
+    let before = fs::read(&record).unwrap();
+    let lock = store_io::lock(&record.with_extension("lock")).unwrap();
+    let busy = ended
+        .admit_ended_notes(root, &hex, Automatic, reject)
+        .unwrap_err();
+    assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+    assert_saved_bytes(&record, &before);
+    drop(lock);
+    let state = root.to_owned();
+    let id = m.id.clone();
+    input::BEFORE_PREPARE_LOCK.set(Some(Box::new(move || {
+        m.resume(&state, "400-4", 400).unwrap();
+    })));
+    let result = ended
+        .admit_ended_notes(root, &hex, Automatic, reject)
+        .unwrap();
+    assert!(matches!(result, EndedNotes::Refused));
+    let resumed = read(root, &id).unwrap().unwrap();
+    assert_eq!(resumed.phase, Phase::Recording);
+    assert_eq!(resumed.parts.last().unwrap().id, "400-4");
+    assert_eq!(resumed.requested_parts, 0);
+    assert!(!inputs(root).join(&id).join("sidenote-parts.json").exists());
 }
 
 fn part(hex: &Path, id: &str, duration: u64, status: &str) {

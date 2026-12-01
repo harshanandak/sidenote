@@ -19,6 +19,7 @@ pub mod queue;
 mod schema;
 mod status_detail;
 mod transcript;
+pub(crate) use transcript::valid_external_row;
 
 #[cfg(all(test, windows, feature = "asr-runtime"))]
 pub(crate) fn render_routed_fixture(root: &std::path::Path, revision: &str) -> String {

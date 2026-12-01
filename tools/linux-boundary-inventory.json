@@ -135,7 +135,7 @@
 
   "src/core/meeting_parts_input.rs": "9d21c4cadf8c3fd82257ee4171744109128b2de739bb99c2c12a56346f88e727",
 
-  "src/core/meeting_parts_tests.rs": "8ca9a4ca80e957d7f9d08a98a90049a32805e4f952921db31e7dc4c84c840738",
+  "src/core/meeting_parts_tests.rs": "be3ebefd4e8658d8250e4c98b7ee8f7a4be329124f17aea738b1d4287dd2019b",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 

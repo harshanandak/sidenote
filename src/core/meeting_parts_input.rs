@@ -15,6 +15,12 @@ pub enum EndedNotes<A> {
     Prepared(Option<io::Error>),
     Admitted(A),
 }
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_PREPARE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl Meeting {
     fn same_parts(&self, other: &Self) -> bool {
         self.parts
@@ -41,6 +47,10 @@ impl Meeting {
             Err(error) => return Err(record_busy(error)),
         };
         let record = path(root, &self.id)?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_PREPARE_LOCK.take() {
+            hook();
+        }
         let _lock = store_io::try_lock(&record.with_extension("lock")).map_err(record_busy)?;
         let Some(mut saved) = read_locked(&record, &self.id)?
             .filter(|saved| saved.ended_in_hex() && saved.same_parts(self))
@@ -88,6 +98,13 @@ impl Meeting {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "notes_busy"));
         }
         let folder = inputs(root).join(&self.id);
+        if external {
+            match std::fs::symlink_metadata(folder.join("hex-original/transcript.ndjson")) {
+                Ok(_) => return Err(store_io::invalid("Unexpected transcript override")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         let mut transcript = String::new();
         let mut offset = 0u64;
         for part in &mut self.parts {
@@ -108,7 +125,7 @@ impl Meeting {
             let raw = std::str::from_utf8(&raw).map_err(|_| store_io::invalid("Invalid text"))?;
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
                 let mut row: Value = serde_json::from_str(line)?;
-                if external && !row["text"].is_string() {
+                if external && !super::super::notes::valid_external_row(&row) {
                     return Err(store_io::invalid("Invalid final transcript row"));
                 }
                 for field in ["start_ms", "end_ms"] {
