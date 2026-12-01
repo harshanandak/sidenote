@@ -151,11 +151,19 @@ fn questions_cases_are_versioned_counted_and_shaped() {
             "unreviewed",
             "suggested",
             "mentioned",
+            "baseline_unknown",
             "cut",
         ] {
             assert!(case["flags"].get(key).is_some());
         }
-        for label in ["stale", "conflict", "unreviewed", "suggested", "mentioned"] {
+        for label in [
+            "stale",
+            "conflict",
+            "unreviewed",
+            "suggested",
+            "mentioned",
+            "baseline_unknown",
+        ] {
             let any_labelled = case["expected"].as_array().unwrap().iter().any(|hit| {
                 hit["labels"]
                     .as_array()
@@ -253,6 +261,66 @@ fn questions_expected_items_match_their_operation_answer_schema() {
         let properties = item_schema["properties"].as_object().unwrap();
         let required = item_schema["required"].as_array().unwrap();
         for hit in case["expected"].as_array().unwrap() {
+            let id = hit["id"].as_str().unwrap();
+            let expected_kind = if id.starts_with("task:") {
+                Some("task")
+            } else if id.starts_with("memory:") || id.starts_with("proposal:") {
+                Some("memory")
+            } else if id.starts_with("meeting:") {
+                Some("meeting")
+            } else if id.starts_with("notes:") {
+                Some("notes")
+            } else if id.starts_with("kb:") {
+                Some("kb")
+            } else if id.starts_with("chat:") {
+                Some("chat")
+            } else {
+                None
+            };
+            if let Some(expected_kind) = expected_kind {
+                assert_eq!(
+                    hit["kind"].as_str().unwrap(),
+                    expected_kind,
+                    "kind mismatch for {id} in {}",
+                    case["id"]
+                );
+            }
+            if id.starts_with("task:") || id.starts_with("proposal:") {
+                assert_eq!(
+                    hit["origin"].as_str().unwrap(),
+                    "generated",
+                    "generated fixture item {id} has wrong origin in {}",
+                    case["id"]
+                );
+            }
+            if id.starts_with("memory:") {
+                let expected_origin = if hit["status"] == "proposed" {
+                    "generated"
+                } else {
+                    "record"
+                };
+                assert_eq!(
+                    hit["origin"].as_str().unwrap(),
+                    expected_origin,
+                    "memory origin mismatch for {id} in {}",
+                    case["id"]
+                );
+            }
+            if let Some(stem) = id.strip_prefix("chat:") {
+                let message = read_json(&format!("chat/messages/{stem}.json"));
+                let role = message["data"]["role"].as_str().unwrap();
+                let expected_origin = match role {
+                    "assistant" => "generated",
+                    "external_summary" => "external",
+                    _ => "record",
+                };
+                assert_eq!(
+                    hit["origin"].as_str().unwrap(),
+                    expected_origin,
+                    "chat origin mismatch for {id} in {}",
+                    case["id"]
+                );
+            }
             if let Some(memory_id) = hit["id"].as_str().unwrap().strip_prefix("memory:") {
                 if let Some(record) = memory_records["records"]
                     .as_array()
