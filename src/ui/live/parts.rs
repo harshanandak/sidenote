@@ -113,11 +113,13 @@ impl State {
         let status_known = !self.hex_status_unknown() && matches!(&self.hex.status, Some(Ok(_)));
         let confirmed = self.hex_confirmed_recording();
         let start = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
-        let adopting = self.live.as_ref().is_some_and(|live| {
-            live.session.is_none() && matches!(live.phase, Phase::Starting | Phase::Recording)
-        }) && hint
-            .as_ref()
-            .is_some_and(|id| hex.join(id).join("manifest.json").is_file());
+        let adopting = confirmed
+            && self.live.as_ref().is_some_and(|live| {
+                live.session.is_none() && matches!(live.phase, Phase::Starting | Phase::Recording)
+            })
+            && hint
+                .as_ref()
+                .is_some_and(|id| hex.join(id).join("manifest.json").is_file());
         if adopting && !self.live_close() {
             self.hex.error = Some("Save these notes before pausing the meeting.");
             return;
@@ -143,7 +145,8 @@ impl State {
         }
         let start = start.or_else(|| live.session.as_ref().and_then(|m| m.pending_start_ms));
         if let (Some(id), Some(start)) = (hint, start) {
-            if live.session.is_none()
+            if confirmed
+                && live.session.is_none()
                 && hex.join(&id).join("manifest.json").is_file()
                 && matches!(live.phase, Phase::Starting | Phase::Recording)
             {

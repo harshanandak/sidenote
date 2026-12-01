@@ -751,6 +751,7 @@ fn dock_pause_stops_hex_when_meeting_parts_cannot_be_saved() {
     let local = sidenote::core::state_dir().join("local");
     std::fs::create_dir_all(&local).unwrap();
     std::fs::write(local.join("meeting-parts"), []).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     state.parts_sync();
     assert!(state.live.as_ref().unwrap().session.is_none());
     assert_eq!(
@@ -777,6 +778,53 @@ fn dock_pause_stops_hex_when_meeting_parts_cannot_be_saved() {
     let data = api.data.lock().unwrap();
     assert_eq!(data.stops, 1, "dock Pause must stop Hex recording {id}");
     assert!(data.id.is_none(), "Hex recording {id} is still active");
+}
+
+#[test]
+fn first_part_waits_for_confirmed_hex_recording() {
+    use crate::ui::live::Phase;
+    use sidenote::core::{self, meeting_parts};
+
+    if isolated_api_test("first_part_waits_for_confirmed_hex_recording") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_idle();
+    crate::ui::updates::settings_fixture(&mut state);
+    let id = "100-1";
+    let root = core::state_dir();
+    let folder = core::meetings_dir().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("manifest.json"), r#"{"status":"recording"}"#).unwrap();
+    api.data.lock().unwrap().id = Some(id);
+
+    let observe = |state: &mut State, phase| {
+        api.data.lock().unwrap().meeting_state = Some(phase);
+        let sample = command_status_sample(state);
+        state
+            .events_tx
+            .send(Event::Hex(Msg::ObservedStatus(sample)))
+            .unwrap();
+        crate::ui::poll(state, 0.0, &mut Tx::default());
+    };
+    // Once the page exists, the next poll could otherwise attach the starting part to it.
+    for _ in 0..2 {
+        observe(&mut state, "starting");
+        assert!(state.hex_has_starting_target());
+        assert!(state.live.as_ref().unwrap().session.is_none());
+        assert!(meeting_parts::read(&root, id).unwrap().is_none());
+    }
+    assert!(!meeting_parts::inputs(&root).join(id).exists());
+
+    observe(&mut state, "recording");
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.phase, Phase::Recording);
+    assert_eq!(live.session.as_ref().unwrap().id, id);
+    let saved = meeting_parts::read(&root, id).unwrap().unwrap();
+    assert_eq!(saved.phase, meeting_parts::Phase::Recording);
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.parts.len(), 1);
+    assert_eq!(saved.parts[0].id, id);
+    assert!(meeting_parts::inputs(&root).join(id).is_dir());
 }
 
 #[test]
@@ -1807,6 +1855,7 @@ fn stop_and_pause_reach_hex_when_session_save_failed() {
         std::fs::create_dir_all(&local).unwrap();
         std::fs::write(local.join("meeting-parts"), []).unwrap();
         state.open_live();
+        state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
         state.parts_sync();
         assert!(state.live.as_ref().unwrap().session.is_none());
         assert_eq!(
