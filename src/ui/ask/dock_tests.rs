@@ -1,4 +1,4 @@
-use super::State;
+use super::{ASK_HEIGHT, State};
 use crate::ui::{ALL_AGENTS, scene_agents, view};
 use rune::{ElementInfo, Env, Key, Runtime};
 
@@ -40,32 +40,28 @@ pub(super) fn focus_question(rt: &mut Runtime<State>) {
 fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     let mut rt = home((900.0, 480.0));
     assert!(rt.find("ask-attach").is_none());
+    let rest = element(&rt, "ask-pill").rect;
     assert_eq!(
         element(&rt, "ask-send").label.as_deref(),
         Some("Ask (Enter)")
     );
 
     focus_question(&mut rt);
-    let card = element(&rt, "ask-pill");
-    let field = element(&rt, "ask-field");
+    let field = element(&rt, "ask-pill");
     let suggestions = element(&rt, "ask-chip-row");
-    assert_eq!((field.rect[3], field.radius), (64.0, 30.0));
-    assert_eq!(card.radius, 34.0);
+    assert_eq!(field.rect, rest);
+    assert_eq!(field.rect[3], ASK_HEIGHT);
+    assert_eq!(field.radius, ASK_HEIGHT / 2.0);
     assert_eq!(suggestions.rect[3], 48.0);
-    let [card_x, card_y, card_width, card_height] = card.rect;
-    let [field_x, field_y, field_width, field_height] = field.rect;
-    assert_eq!(card_height, 115.0);
-    assert_eq!(suggestions.rect[1], card_y);
-    assert_eq!(field_y, card_y + 48.0);
-    assert_eq!(field_x - card_x, 3.0);
-    assert_eq!(card_x + card_width - field_x - field_width, 3.0);
-    assert_eq!(card_y + card_height - field_y - field_height, 3.0);
+    assert_eq!(suggestions.rect[1] + suggestions.rect[3], field.rect[1]);
     let attach = element(&rt, "ask-attach");
-    let mic = element(&rt, "ask-send");
+    let mic = element(&rt, "ask-mic");
+    let send = element(&rt, "ask-send");
     let [left, _, width, _] = field.rect;
-    assert_eq!(element(&rt, "ask-input").rect[0] - left, 24.0);
-    assert_eq!(left + width - mic.rect[0] - mic.rect[2], 12.0);
-    assert_eq!(mic.rect[0] - attach.rect[0] - attach.rect[2], 10.0);
+    assert_eq!(element(&rt, "ask-input").rect[0] - left, 20.0);
+    assert_eq!(left + width - send.rect[0] - send.rect[2], 8.0);
+    assert_eq!(send.rect[0] - mic.rect[0] - mic.rect[2], 4.0);
+    assert_eq!(mic.rect[0] - attach.rect[0] - attach.rect[2], 4.0);
     assert_eq!(attach.label.as_deref(), Some("Attach"));
     assert_eq!(mic.label.as_deref(), Some("Microphone"));
     assert!(!attach.focusable && !mic.focusable);
@@ -80,10 +76,10 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
         Some("Voice input is unavailable in Ask")
     );
     assert_eq!((attach.rect[2], attach.rect[3]), (30.0, 30.0));
-    assert_eq!((mic.rect[2], mic.rect[3]), (38.0, 38.0));
+    assert_eq!((mic.rect[2], mic.rect[3]), (32.0, 32.0));
     rt.update(|_, tx| tx.focus("ask-model", true));
     settle(&mut rt);
-    for key in ["ask-attach", "ask-send"] {
+    for key in ["ask-attach", "ask-mic"] {
         let (x, y) = rt.find(key).unwrap();
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
@@ -99,31 +95,24 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     assert_eq!(send.label.as_deref(), Some("Ask (Enter)"));
     assert!(send.focusable && !send.inert);
     assert!(rt.find("ask-attach").is_some());
+    assert_eq!(element(&rt, "ask-pill").rect, rest);
 
     rt.key(Key::Backspace.into());
     settle(&mut rt);
-    assert_eq!(
-        element(&rt, "ask-send").label.as_deref(),
-        Some("Microphone")
-    );
+    assert_eq!(element(&rt, "ask-mic").label.as_deref(), Some("Microphone"));
 }
 
 #[test]
 fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
-    let mut rt = home((390.0, 844.0));
-    assert_eq!(element(&rt, "ask-pill").rect[3], 48.0);
+    let mut rt = home((360.0, 844.0));
+    let rest = element(&rt, "ask-pill").rect;
+    assert_eq!((rest[2], rest[3]), (328.0, ASK_HEIGHT));
     focus_question(&mut rt);
-    let card = element(&rt, "ask-pill");
-    let field = element(&rt, "ask-field");
-    let [x, y, width, height] = card.rect;
-    let [field_x, field_y, field_width, field_height] = field.rect;
+    let pill = element(&rt, "ask-pill");
+    let [_, y, _, height] = pill.rect;
     let [_, dock_y, _, dock_height] = element(&rt, "ask-overlay").rect;
-    assert_eq!(
-        (field_height, field.radius, card.radius),
-        (44.0, 22.0, 22.0)
-    );
-    assert_eq!(field_x - x, 10.0);
-    assert_eq!(x + width - field_x - field_width, 10.0);
-    assert_eq!(y + height - field_y - field_height, 10.0);
+    assert_eq!(pill.rect, rest);
+    assert_eq!(element(&rt, "ask-field").rect, rest);
+    assert_eq!(pill.radius, ASK_HEIGHT / 2.0);
     assert_eq!(dock_y + dock_height - y - height, 14.0);
 }

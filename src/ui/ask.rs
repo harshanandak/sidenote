@@ -7,8 +7,8 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ButtonDisabled, ButtonRole, button, hairline, menu_row, menu_row_base, menu_separator,
-        pressable, quiet_button,
+        ASK_HEIGHT, ButtonDisabled, ButtonRole, ORDINARY_ASK_WIDTH, button, hairline, menu_row,
+        menu_row_base, menu_separator, pane_layout, pressable, quiet_button,
     },
 };
 use regex::{Captures, Regex};
@@ -731,7 +731,7 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
             p,
             layer,
             runner_choice(s, p),
-            (PICKER_KEY, "Ask model", "ask-pill", 8.0),
+            (PICKER_KEY, "Ask model", "ask-wrap", 8.0),
             |s| {
                 s.runner_open = false;
             },
@@ -1031,10 +1031,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
 pub(super) const DOCK_BUTTON: f32 = 32.0;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 const FADE_REST: f32 = 136.0;
-const PILL_HEIGHT: f32 = 48.0;
 const ATTACH_BUTTON: f32 = 30.0;
-const OPEN_ACTION: f32 = 38.0;
-const SHORT_PILL_WIDTH: f32 = 210.0;
 
 fn scope_text(s: &State) -> &'static str {
     if s.companies.open {
@@ -1182,17 +1179,22 @@ fn keep_disabled_press(container: El) -> El {
         .focusable(false)
 }
 
-/// The pill's action shows Microphone, Send, or Stop as the question changes.
-fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
+fn microphone(p: Palette) -> El {
+    keep_disabled_press(col()).child(
+        super::widgets::icon_button(&MICROPHONE, "Microphone", "ask-mic", ButtonRole::Ghost, p)
+            .size(DOCK_BUTTON, DOCK_BUTTON)
+            .help("Voice input is unavailable in Ask")
+            .help_above()
+            .disabled(true)
+            .focusable(false),
+    )
+}
+
+fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
     let motion = motion_policy(s);
-    let size = if open && !pending {
-        OPEN_ACTION
-    } else {
-        DOCK_BUTTON
-    };
     let slot = col()
         .key("ask-action")
-        .size(size, size)
+        .size(DOCK_BUTTON, DOCK_BUTTON)
         .shrink()
         .motion(motion.card);
     let replace = Transition::blur_replace().springs(pair::SNAP);
@@ -1229,16 +1231,10 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
             }),
         );
     }
-    let microphone = open && empty;
-    let (icon, label) = if microphone {
-        (&MICROPHONE, "Microphone")
-    } else {
-        (&*icons::ARROW_UP, "Ask (Enter)")
-    };
     // A stable key keeps the action's existing paint transition and keyboard target.
     let send = super::widgets::icon_button(
-        icon,
-        label,
+        &icons::ARROW_UP,
+        "Ask (Enter)",
         "ask-send",
         super::widgets::ButtonRole::Primary,
         if empty {
@@ -1250,21 +1246,14 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool, open: bool) -> El {
             p
         },
     )
-    .size(size, size)
-    .radius(size / 2.0)
+    .size(DOCK_BUTTON, DOCK_BUTTON)
+    .radius(DOCK_BUTTON / 2.0)
     .focus_ring(1.0, 1.0, p.faint)
     .preserve_focus_on_press(true)
     .transition(replace)
     // Eligibility is synchronous; only the paint catches up.
     .motion(motion.paint);
-    if microphone {
-        keep_disabled_press(slot).child(
-            send.help("Voice input is unavailable in Ask")
-                .help_above()
-                .disabled(true)
-                .focusable(false),
-        )
-    } else if empty {
+    if empty {
         slot.child(send.disabled(true).inert())
     } else {
         slot.child(send.on_press_tx(|s: &mut State, tx| {
@@ -1323,12 +1312,18 @@ fn overlay_at(
     layer: &mut Vec<El>,
     lead: Option<El>,
     above: Option<El>,
-    (reading, scroll): (Option<ReadingPlacement>, Option<&'static str>),
+    (reading, _scroll): (Option<ReadingPlacement>, Option<&'static str>),
 ) -> El {
     let id = s.ask_key();
     let pending = s.asks.contains_key(&id);
     let pane_width = s.app_w.get() - super::nav::width(s);
     let compact = pane_width < 600.0;
+    let pane = pane_layout(pane_width, s.pane_h.get(), compact, false);
+    let ask_width = if reading.is_some() || s.page() == super::nav::Page::Home {
+        ORDINARY_ASK_WIDTH.min((pane_width - 2.0 * super::meeting::PHONE_SIDE).max(0.0))
+    } else {
+        pane.ask.width
+    };
     let gutter = if s.companies.open {
         0.0
     } else if s.selected.is_some() && !s.meeting_ui.tabs {
@@ -1340,7 +1335,7 @@ fn overlay_at(
     };
     let mut stack = col()
         .w_full()
-        .max_w(COLUMN + 2.0 * gutter)
+        .max_w(COLUMN.max(ask_width) + 2.0 * gutter)
         .px(gutter)
         .gap(6.0);
     if s.back.is_some() && !(s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open) {
@@ -1363,7 +1358,7 @@ fn overlay_at(
         );
     }
     if let Some(panel) = above {
-        stack = stack.child(panel);
+        stack = stack.child(panel.max_w(ask_width).self_center());
     }
     if let Some(mut panel) = thread(s, k, &id, p) {
         if s.selected.is_some() && !s.meeting_ui.tabs && !s.on_live() {
@@ -1401,11 +1396,6 @@ fn overlay_at(
     let open = !no_agent && card_open(s);
     let empty = s.question.text.trim().is_empty();
     let reading_dock = reading.is_some();
-    let card_pad = if compact {
-        (10.0, 10.0, 10.0)
-    } else {
-        (0.0, 0.0, 3.0)
-    };
     let paused_live = s.on_live()
         && s.live
             .as_ref()
@@ -1417,23 +1407,19 @@ fn overlay_at(
     } else {
         80.0
     };
-    let scroll = scroll.map(|key| dock_scroll_key(s, key));
-    let short = !no_agent && !open && !pending && scroll.is_some() && s.ask_scroll.shown == scroll;
     let compact_lead = open && compact && lead.is_some();
-    let (left, right, gap) = if compact_lead {
+    let (left, right, gap) = if compact_lead || (compact && !open) {
         (8.0, 6.0, 1.0)
-    } else if (open && compact) || short {
-        (18.0, 8.0, 6.0)
-    } else if open {
-        (24.0, 12.0, 10.0)
     } else if compact {
-        (8.0, 6.0, 2.0)
+        (18.0, 8.0, 6.0)
     } else {
-        (22.0, 10.0, 4.0)
+        (20.0, 8.0, 4.0)
     };
+    let show_mic = open && empty && !pending;
     let (editor_min, model_max) = if compact_lead {
-        let field_overhead = left + right + 4.0 * gap + OPEN_ACTION + ATTACH_BUTTON;
-        let room = pane_width - 2.0 * (gutter + card_pad.1) - lead_width - field_overhead;
+        let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
+        let field_overhead = left + right + 4.0 * gap + DOCK_BUTTON + ATTACH_BUTTON + mic_room;
+        let room = ask_width.min(pane_width - 2.0 * gutter) - lead_width - field_overhead;
         let editor = if paused_live {
             (room - 30.0).clamp(40.0, 90.0)
         } else {
@@ -1443,17 +1429,15 @@ fn overlay_at(
     } else {
         (0.0, 140.0)
     };
-    let (field_height, card_radius, field_radius) = if !open {
-        (PILL_HEIGHT, PILL_HEIGHT / 2.0, 0.0)
-    } else if compact {
-        (44.0, 22.0, 22.0)
-    } else {
-        (64.0, 34.0, 30.0)
+    let wrap_radius = match (open, compact) {
+        (false, _) => ASK_HEIGHT / 2.0,
+        (true, true) => 22.0,
+        (true, false) => 28.0,
     };
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
-        .min_h(field_height)
+        .h(ASK_HEIGHT)
         .items_center()
         .gap(gap)
         .pl(left)
@@ -1472,29 +1456,20 @@ fn overlay_at(
             open,
             pending,
         ));
-    let pill = col()
-        .key("ask-pill")
+    let wrap = col()
+        .key("ask-wrap")
         .w_full()
-        .max_w(if short {
-            SHORT_PILL_WIDTH + lead_width
-        } else {
-            COLUMN
-        })
+        .max_w(ask_width)
         .self_center()
-        .radius(card_radius)
+        .radius(wrap_radius)
         .motion(motion.card)
         .child(top_slot);
+    let pill = col().key("ask-pill").w_full().radius(ASK_HEIGHT / 2.0);
     let dock = col().key("ask-controls").w_full();
     let (dock, bottom_inset) = if let Some(placement) = reading {
         // Center alignment divides the difference between the two side margins in half.
-        let bias = 2.0 * placement.center_offset;
-        (
-            dock.max_w(520.0)
-                .self_center()
-                .ml(bias.max(0.0))
-                .mr((-bias).max(0.0)),
-            16.0,
-        )
+        let bias = placement.center_offset;
+        (dock.self_center().ml(bias).mr(-bias), 16.0)
     } else {
         let inset = if s.companies.open {
             0.0
@@ -1532,7 +1507,8 @@ fn overlay_at(
                 )
         };
         let pill = raised(pill.child(field), p);
-        return place(s, stack.child(dock.child(pill)), bottom_inset, p);
+        let dock = dock.child(wrap.child(pill));
+        return place(s, stack.child(dock), bottom_inset, p);
     }
     let input = TextInput::new(&s.question)
         .plain()
@@ -1610,33 +1586,29 @@ fn overlay_at(
     } else {
         (p.card, 4.0, 18.0)
     };
-    let pill = pill
-        .fill(fill)
-        .hover(if open { fill } else { p.chip })
-        .shadow(y, blur, p.shadow);
-    let (pill, field) = if open {
-        let (top, sides, bottom) = card_pad;
-        let card = pill.pt(top).px(sides).pb(bottom).box_shadow(Shadow {
-            spread: 4.0,
-            color: p.faint.alpha(if error { 0.0 } else { 0.16 }),
-            ..Shadow::default()
-        });
-        let field = field.mx(if compact { 0.0 } else { 3.0 });
-        (card, field.radius(field_radius).fill(p.bg))
+    let pill = if error {
+        pill.border(1.0, p.warn)
     } else {
-        (pill, field)
+        pill.focus_within_ring(1.5, -1.5, p.accent)
     };
     let field = field
         .children(lead)
         .child(input)
         .children(model_chip_visible(s).then(|| model_chip(s, k, p, pending, model_max, layer)))
         .children(open.then(|| attach_button(p)))
-        .child(action(s, p, pending, empty, open));
+        .children(show_mic.then(|| microphone(p)))
+        .child(action(s, p, pending, empty));
     let pill = pill
-        .border(1.0, if error { p.warn } else { p.line })
-        .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
+        .fill(fill)
+        .hover(if open { fill } else { p.chip })
+        .motion(motion.card)
         .child(field);
-    place(s, stack.child(dock.child(pill)), bottom_inset, p)
+    let wrap = wrap
+        .fill(if open { fill } else { rune::Color::TRANSPARENT })
+        .shadow(y, blur, p.shadow)
+        .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
+        .child(pill);
+    place(s, stack.child(dock.child(wrap)), bottom_inset, p)
 }
 
 fn fade_eligible(s: &State) -> bool {
