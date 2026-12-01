@@ -242,12 +242,12 @@ try {
 }
 catch { $failure = $_.Exception.Message }
 $finished = [DateTime]::UtcNow.Ticks
-$fixedSteps = 'input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|probe|final|cleanup'
-$states = 'ready|preparing|not-running|not-ready|capture-unknown'
-$status = 'status_command \((?:unknown|[0-9]{1,10}; code=(?:transport|version-mismatch|not-ready|json|unknown))\)'
-$ready = "(?:launch|expired|$status)(?: \(last=(?:$states)\))?|reply \(field=(?:$(Get-ProofStatusFieldPattern)); last=(?:$states|unknown)\)"
-$fixedFailure = if ($failure -cmatch "\AHex pair qualification failed: (?:$fixedSteps|ready\.(?:$ready))\.\z") { $failure }
-    elseif ($failure) { 'unrecognized' } else { 'none' }
+function Get-PairFixtureFailure([string]$Message) {
+    $steps = 'input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|probe|final|cleanup'
+    if ($Message -cmatch "\AHex pair qualification failed: ($steps)\.\z") { return $Matches[1] }
+    if ($Message) { 'unrecognized' } else { 'none' }
+}
+$fixedFailure = Get-PairFixtureFailure $failure
 $failureLabel = "failure=$fixedFailure, output count=$($results.Count)"
 if ($quitTrace.ContainsKey('Expired')) {
     $failureLabel += ", quit exit=$($quitTrace.Exit), resident exit=$($quitTrace.Resident), quit expired=$($quitTrace.Expired)"
@@ -329,6 +329,11 @@ if ($step) {
     Assert ($failure -ceq "Hex pair qualification failed: $step." -and !$results.Count) "expected=$step, $failureLabel"
     if ($Scenario -ceq 'resident_exit') {
         Assert ($quitTrace.Exit -eq 0 -and $quitTrace.Resident -eq 1 -and $quitTrace.Expired -is [bool]) 'quit trace captured resident exit'
+        Assert ($fixedFailure -ceq 'quit' -and (Get-PairFixtureFailure 'Hex pair qualification failed: probe.') -ceq 'probe') 'fixed step tokens'
+        foreach ($reason in 'ready.status_command (0; code=transport)', 'ready.status_command (9999999999; code=transport)',
+            'ready.expired (last=capture-unknown)') {
+            Assert ((Get-PairFixtureFailure "Hex pair qualification failed: $reason.") -ceq 'unrecognized') 'diagnostic suffix refused'
+        }
     }
     if ($step -cin 'input', 'admit', 'evidence', 'stage', 'verify-install') {
         Assert ($calls.Count -eq [int]($step -ceq 'verify-install')) "unexpected launch count=$($calls.Count)"
