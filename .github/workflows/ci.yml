@@ -113,6 +113,7 @@ jobs:
                 --skip=service::speech::proofs::locking::job_creation_keeps_intake_ownership_until_processing_is_locked
                 --skip=tests::server_role_exposes_only_scoped_host_probe)
           inventory() { python3 -I tools/ci_test_inventory.py "$@"; }
+          # Both full ASR suites include the annotation source-removal witnesses.
           case "$CI_TEST_SHARD" in
             stable-asr)
               inventory run stable --locked --workspace --no-fail-fast --features asr-runtime -- "${skip[@]}"
@@ -334,6 +335,7 @@ jobs:
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
           # Child-process fixtures reserve a bare --skip token for their protocol.
+          # The hexannotation_ filter includes the two source-removal witnesses.
           inventory run dev_lib --locked --features dev,asr-runtime -p sidenote --lib -- \
             platform::windows::tests:: updates::implementation:: hex_install:: meeting_icon:: \
             core::hex_pin::tests:: \
@@ -414,6 +416,7 @@ jobs:
             ui::list::tests::today_strip_ \
             ui::updates::listener_tests::install_action_waits_for_a_verified_download \
             ui::annotations::tests::annotation_worker_exit_restores_install_and_retry \
+            ui::annotations::tests::vanished_source_cancels_job_and_explains_why \
             ui::hex::notes_stop_tests::panicking_record_commands_release_start_and_stop_controls \
             ui::hex::notes_stop_tests::earlier_writer_panic_releases_queued_stop \
             ui::tasks::tests::empty_tasks_page_offers_to_add_a_task \

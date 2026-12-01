@@ -291,6 +291,17 @@ fn is_hex_package(folder: &Path) -> bool {
         .extension()
         .is_some_and(|s| s.eq_ignore_ascii_case("hexannotation"))
 }
+
+pub fn source_manifest_missing(folder: &Path) -> bool {
+    let manifest = if is_hex_package(folder) {
+        "annotation.json"
+    } else {
+        "scrawl.json"
+    };
+    file_reads::checked_metadata(&folder.join(manifest))
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+}
+
 fn hex_times(mut data: Scrawl) -> Scrawl {
     for word in data
         .transcript
