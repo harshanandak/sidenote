@@ -1,0 +1,244 @@
+name: Actions storage cleanup
+on:
+  schedule:
+    - cron: '37 3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Report what would be deleted without deleting anything
+        type: boolean
+        default: true
+
+permissions:
+  actions: write
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: actions-storage-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: Inventory and prune Actions storage
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        with:
+          retries: 0
+          script: |
+            const {owner, repo} = context.repo;
+            const repository = context.payload.repository;
+            const defaultRef = `refs/heads/${repository.default_branch}`;
+            if (context.ref !== defaultRef) {
+              throw new Error('Cleanup requires the default branch.');
+            }
+            if (!['true', 'false'].includes(process.env.DRY_RUN)) {
+              throw new Error('Expected a boolean dry-run setting.');
+            }
+            const dryRun = process.env.DRY_RUN === 'true';
+            const params = {owner, repo, per_page: 100};
+            const actions = github.rest.actions;
+            const releasePath = '.github/workflows/release.yml';
+            const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+
+            function groupBy(items, keyFor) {
+              const groups = new Map();
+              for (const item of items) {
+                const key = keyFor(item);
+                if (!groups.has(key)) groups.set(key, []);
+                groups.get(key).push(item);
+              }
+              return groups;
+            }
+
+            async function inventory() {
+              const artifacts = await github.paginate(actions.listArtifactsForRepo, params);
+              const caches = await github.paginate(actions.getActionsCacheList, params);
+              return {
+                artifacts: [...new Map(artifacts.filter(item => !item.expired).map(item => [item.id, item])).values()],
+                caches: [...new Map(caches.map(item => [item.id, item])).values()],
+              };
+            }
+
+            function bytes(items) {
+              return items.reduce((total, item) => total + item.size_in_bytes, 0);
+            }
+
+            function report(label, {artifacts, caches}, runs) {
+              core.info(`${label}: ${artifacts.length} artifacts, ${bytes(artifacts)} bytes; ${caches.length} caches, ${bytes(caches)} bytes`);
+              const groups = groupBy(artifacts, item => runs.get(item.workflow_run?.id)?.path?.split('@')[0] || '(unknown workflow)');
+              const totals = [...groups].map(([path, items]) => ({path, count: items.length, size: bytes(items)}));
+              for (const {path, count, size} of totals.sort((a, b) => b.size - a.size || a.path.localeCompare(b.path))) {
+                core.info(`  ${JSON.stringify(path)}: ${count} artifacts, ${size} bytes`);
+              }
+            }
+
+            const before = await inventory();
+            const runs = new Map((await github.paginate(actions.listWorkflowRunsForRepo, params)).map(run => [run.id, run]));
+            report('Before', before, runs);
+            const pulls = await github.paginate(github.rest.pulls.list, {
+              ...params, state: 'all', sort: 'created', direction: 'asc',
+            });
+            const pullsByNumber = new Map(pulls.map(pr => [pr.number, pr]));
+            const pullsByHead = groupBy(pulls, pr => `${pr.head.repo?.id}:${pr.head.ref}`);
+            const {data: config} = await github.rest.repos.getContent({
+              owner, repo, path: '.github/workflows/ci.yml', ref: context.sha,
+            });
+            const ci = Buffer.from(config.content, 'base64').toString('utf8');
+            const schemas = [...ci.matchAll(/^  CARGO_CACHE_SCHEMA:[ \t]+(v[0-9]+)[ \t]*\r?$/gm)];
+            if (schemas.length !== 1) throw new Error('Expected one literal versioned CARGO_CACHE_SCHEMA in ci.yml.');
+            const currentPrefix = `${schemas[0][1]}-`;
+
+            function pullFor(run) {
+              if (!['pull_request', 'pull_request_target'].includes(run.event)) return;
+              const linked = run.pull_requests ?? [];
+              if (linked.length) {
+                if (linked.length === 1 && linked[0].base?.repo?.id === repository.id) {
+                  return pullsByNumber.get(linked[0].number);
+                }
+                return;
+              }
+              if (!run.head_repository?.id || !run.head_branch) return;
+              // GitHub can omit the association after merge and on forks. Only match a unique PR
+              // that used this repository and branch when the run was created.
+              const matching = (pullsByHead.get(`${run.head_repository.id}:${run.head_branch}`) ?? [])
+                .filter(pr => pr.created_at <= run.created_at && (!pr.closed_at || run.created_at <= pr.closed_at));
+              if (matching.length === 1) return matching[0];
+            }
+
+            const artifactDeletes = new Map();
+            const openPackages = [];
+            const mainPackages = [];
+            let unidentified = 0;
+            for (const artifact of before.artifacts) {
+              const run = runs.get(artifact.workflow_run?.id);
+              if (!run?.path || !run.event) {
+                unidentified++;
+                continue;
+              }
+              if (run.event === 'release' || run.head_branch?.startsWith('refs/tags/') || run.path.includes('@refs/tags/')) continue;
+              const release = run.path.split('@')[0] === releasePath;
+              const pr = pullFor(run);
+              const entry = {artifact, run, pr, release};
+              if (release) {
+                if (run.event === 'pull_request' && artifact.name.startsWith('sidenote-windows-pull_request-')) {
+                  if (pr?.state === 'closed' && run.status === 'completed') artifactDeletes.set(artifact.id, entry);
+                  if (pr?.state === 'open') openPackages.push(entry);
+                }
+                if (run.event === 'workflow_run' && run.head_branch === repository.default_branch &&
+                    run.head_repository?.id === repository.id && artifact.name.startsWith('sidenote-windows-workflow_run-')) {
+                  mainPackages.push(entry);
+                }
+                continue;
+              }
+              if (run.status !== 'completed') continue;
+              // A bare head_branch is also returned for tag pushes and tag dispatches.
+              const branchRun = ['pull_request', 'pull_request_target', 'schedule', 'workflow_run'].includes(run.event) ||
+                run.head_branch?.startsWith('refs/heads/') || run.path.includes('@refs/heads/');
+              const oldMedia = branchRun && /^(render|video)-/.test(artifact.name) &&
+                Date.parse(artifact.created_at) < sevenDaysAgo;
+              if (pr?.state === 'closed' || oldMedia) artifactDeletes.set(artifact.id, entry);
+            }
+            core.info(`Artifacts without identifiable runs: ${unidentified}`);
+
+            function newestRun(a, b) {
+              return b.run.run_number - a.run.run_number || b.artifact.id - a.artifact.id;
+            }
+
+            for (const packages of groupBy(openPackages, entry => entry.pr.number).values()) {
+              const head = packages[0].pr.head.sha;
+              packages.sort((a, b) => Number(b.run.head_sha === head) - Number(a.run.head_sha === head) || newestRun(a, b));
+              for (const entry of packages.slice(1)) {
+                if (entry.run.status === 'completed') artifactDeletes.set(entry.artifact.id, entry);
+              }
+            }
+
+            mainPackages.sort(newestRun);
+            let publishedRun;
+            for (const {run} of mainPackages) {
+              if (run.status !== 'completed') continue;
+              const jobs = await github.paginate(actions.listJobsForWorkflowRun, {...params, run_id: run.id, filter: 'latest'});
+              if (jobs.some(job => job.name === 'Publish Windows release artifacts' &&
+                  job.status === 'completed' && job.conclusion === 'success')) {
+                publishedRun = run;
+                break;
+              }
+            }
+            if (publishedRun) {
+              for (const entry of mainPackages) {
+                if (entry.run.run_number < publishedRun.run_number && entry.run.status === 'completed') {
+                  artifactDeletes.set(entry.artifact.id, entry);
+                }
+              }
+              core.info(`Main package cutoff: successful publish from run ${publishedRun.id}`);
+            } else if (mainPackages.length) {
+              core.warning('No newer successful main publish could be verified. Keeping all main packages.');
+            }
+
+            const cacheDeletes = new Set();
+            for (const [ref, caches] of groupBy(before.caches, cache => cache.ref)) {
+              const match = /^refs\/pull\/([0-9]+)\/merge$/.exec(ref);
+              const pr = match && pullsByNumber.get(Number(match[1]));
+              caches.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id);
+              const valid = caches.filter(cache => !/^v[0-9]+-/.test(cache.key) || cache.key.startsWith(currentPrefix));
+              let retained = [];
+              if (ref === defaultRef) retained = valid;
+              else if (pr?.state === 'open') retained = valid.slice(0, 1);
+              else if (match && !pr) retained = valid; // Leave an unverified PR ref alone.
+              const keep = new Set(retained.map(cache => cache.id));
+              for (const cache of caches) {
+                if (!keep.has(cache.id)) cacheDeletes.add(cache.id);
+              }
+            }
+
+            const plannedArtifacts = [...artifactDeletes.values()].map(entry => entry.artifact);
+            const plannedCaches = before.caches.filter(cache => cacheDeletes.has(cache.id));
+            report('Selected for deletion', {artifacts: plannedArtifacts, caches: plannedCaches}, runs);
+            if (dryRun) {
+              report('Projected after dry run', {
+                artifacts: before.artifacts.filter(artifact => !artifactDeletes.has(artifact.id)),
+                caches: before.caches.filter(cache => !cacheDeletes.has(cache.id)),
+              }, runs);
+              report('Actual after dry run', await inventory(), runs);
+              return;
+            }
+
+            async function remove(kind, id, request, idParam) {
+              try {
+                await request({owner, repo, [idParam]: id});
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                core.warning(`${kind} ${id} was already absent when deletion ran.`);
+              }
+              // Space mutations to stay within GitHub's secondary rate limits.
+              await new Promise(resolve => setTimeout(resolve, 1000));
+            }
+
+            try {
+              for (const cache of plannedCaches) {
+                await remove('Cache', cache.id, actions.deleteActionsCacheById, 'cache_id');
+              }
+              plannedArtifacts.sort((a, b) => b.size_in_bytes - a.size_in_bytes);
+              for (const artifact of plannedArtifacts) {
+                const {run, release} = artifactDeletes.get(artifact.id);
+                if (release) {
+                  // Exact proof and publish download by ID in the producer run. Recheck the
+                  // run just before deletion because a completed run may have been rerun.
+                  const {data: current} = await actions.getWorkflowRun({owner, repo, run_id: run.id});
+                  if (current.status !== 'completed' || current.run_attempt !== run.run_attempt) {
+                    core.info(`Keeping artifact ${artifact.id}: release run ${run.id} changed during cleanup.`);
+                    continue;
+                  }
+                }
+                await remove('Artifact', artifact.id, actions.deleteArtifact, 'artifact_id');
+              }
+            } catch (error) {
+              core.setFailed(`Cleanup stopped: ${error.message}`);
+            } finally {
+              report('After', await inventory(), runs);
+            }

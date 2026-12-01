@@ -137,6 +137,8 @@ jobs:
           name: test-inventory-linux-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-inventory/*.json
           if-no-files-found: error
+          # linux-coverage downloads this in the same run, including failed-job reruns.
+          retention-days: 7
 
   linux-coverage:
     needs: [changes, linux]
@@ -477,6 +479,8 @@ jobs:
           name: test-inventory-windows-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-inventory/*.json
           if-no-files-found: error
+          # windows-coverage downloads this in the same run, including failed-job reruns.
+          retention-days: 7
 
   windows-coverage:
     needs: [changes, windows]
@@ -604,6 +608,8 @@ jobs:
           name: test-inventory-${{ github.job }}
           path: ${{ runner.temp }}/test-inventory/*.json
           if-no-files-found: error
+          # Keep the standalone integration inventory for CI diagnosis.
+          retention-days: 7
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: >-
           success() && github.event_name == 'push' &&
