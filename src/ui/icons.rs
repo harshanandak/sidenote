@@ -80,6 +80,12 @@ macro_rules! solar_icon {
     };
 }
 
+// The Ask options control removes this test-only gate when it uses the marks.
+#[cfg(test)]
+mod providers;
+#[cfg(test)]
+pub(super) use providers::provider_mark;
+
 mod solar;
 
 solar_icon!(
