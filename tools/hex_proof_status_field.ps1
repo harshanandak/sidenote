@@ -44,3 +44,50 @@ function Get-ProofRootCleanupReason([Exception]$Exception) {
     if ($Exception -is [SystemException]) { return 'non_io' }
     return 'other'
 }
+
+function Get-ProofRootCleanupResidual([string]$Root) {
+    $budget = @{ Remaining = 128 }
+    $parts = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in 'inputs', 'venv', 'proof', 'child-profile') { $parts.Add($name, $name.Replace('-', '_')) }
+
+    function Use-ProofCleanupOperation {
+        if ($budget.Remaining -eq 0) { throw 'Cleanup observation budget exhausted.' }
+        $budget.Remaining--
+    }
+
+    function Find-ProofCleanupResidual([string]$Directory, [int]$Depth, [string]$Part) {
+        $first = 'none'
+        Use-ProofCleanupOperation
+        $entries = [IO.Directory]::EnumerateFileSystemEntries($Directory).GetEnumerator()
+        try {
+            while ($true) {
+                Use-ProofCleanupOperation
+                if (!$entries.MoveNext()) { break }
+                if ($Depth -eq 16) { throw 'Cleanup observation depth exhausted.' }
+                $entry = $entries.Current
+                $childPart = $Part
+                if ($Depth -eq 0) {
+                    if (!$parts.TryGetValue([IO.Path]::GetFileName($entry), [ref]$childPart)) { $childPart = 'other' }
+                    if ($first -ceq 'none') { $first = $childPart }
+                }
+                Use-ProofCleanupOperation
+                $attrs = [IO.File]::GetAttributes($entry)
+                if (($attrs -band [IO.FileAttributes]::ReparsePoint) -or !($attrs -band [IO.FileAttributes]::Directory)) { continue }
+                if ($attrs -band [IO.FileAttributes]::ReadOnly) { return "$childPart.readonly_dir" }
+                $found = Find-ProofCleanupResidual $entry ($Depth + 1) $childPart
+                if ($found) { return $found }
+            }
+        } finally { $entries.Dispose() }
+        if ($Depth -eq 0) { return "$first.unknown" }
+    }
+
+    try {
+        Use-ProofCleanupOperation
+        $attrs = [IO.File]::GetAttributes($Root)
+    } catch [IO.DirectoryNotFoundException], [IO.FileNotFoundException] { return 'none.unknown' }
+    catch { return 'unknown.unknown' }
+    if (($attrs -band [IO.FileAttributes]::ReparsePoint) -or !($attrs -band [IO.FileAttributes]::Directory)) { return 'unknown.unknown' }
+    if ($attrs -band [IO.FileAttributes]::ReadOnly) { return 'root.readonly_dir' }
+    try { return (Find-ProofCleanupResidual $Root 0 'root') }
+    catch { return 'unknown.unknown' }
+}
