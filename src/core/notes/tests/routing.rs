@@ -23,20 +23,50 @@ pub(super) fn selected(root: &Path, folder: &Path) -> (String, Revision) {
 #[test]
 fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
     let (root, folder, _) = routing_setup();
-    let original = br#"{"start_ms":1000,"end_ms":2000,"source":"microphone","text":"Synthetic original transcript"}"#;
-    let override_path = folder.join("hex-original/transcript.ndjson");
-    store_io::atomic_write(&override_path, original).unwrap();
-    let render = |now_ms| {
-        transcript::chosen_part(&root.0, ID, &folder, None, 0, now_ms)
+    let row = r#"{"start_ms":1000,"end_ms":2000,"source":"microphone","text":"Synthetic original transcript"}"#;
+    let preferred = format!(" \t{row}\r\n \t\r\n");
+    let fallback = format!("\r\n  {row}\r\n\t\r\n");
+    store_io::atomic_write(
+        &folder.join("hex-original/transcript.ndjson"),
+        preferred.as_bytes(),
+    )
+    .unwrap();
+    let hex = folder.parent().unwrap();
+    let second_id = "1793946900000-456";
+    let second = hex.join(second_id);
+    fs::create_dir(&second).unwrap();
+    fs::copy(folder.join("manifest.json"), second.join("manifest.json")).unwrap();
+    fs::write(second.join("transcript.ndjson"), &fallback).unwrap();
+    let mut meeting =
+        crate::core::meeting_parts::Meeting::begin(&root.0, ID, 1793946600000).unwrap();
+    meeting.resume(&root.0, second_id, 1793946900000).unwrap();
+    let mut ended = crate::core::meeting_parts::end_in_hex(&root.0, ID, second_id)
+        .unwrap()
+        .unwrap();
+    let prepared = ended.prepare_notes(&root.0, hex).unwrap();
+    let sidecar = fs::read(prepared.join("sidenote-part-baselines.bin")).unwrap();
+    let mut frames = sidecar.as_slice();
+    for (id, source, expected) in [(ID, &folder, preferred), (second_id, &second, fallback)] {
+        let captured = transcript::captured(source).unwrap();
+        assert_eq!(captured, expected.as_bytes());
+        let (len, rest) = frames.split_at(8);
+        assert_eq!(
+            u64::from_le_bytes(len.try_into().unwrap()),
+            captured.len() as u64
+        );
+        let (frame, rest) = rest.split_at(captured.len());
+        assert_eq!(frame, captured.as_slice());
+        frames = rest;
+        let rendered = transcript::chosen_part(&root.0, id, source, None, 0, 10_000)
             .unwrap()
             .unwrap()
-            .render()
-    };
-    let expected = "[00:00:01.000] You (English): Synthetic original transcript\n";
-    assert_eq!(render(10_000), expected);
-    fs::remove_file(override_path).unwrap();
-    fs::write(folder.join("transcript.ndjson"), original).unwrap();
-    assert_eq!(render(11_000), expected);
+            .render();
+        assert_eq!(
+            rendered,
+            "[00:00:01.000] You (English): Synthetic original transcript\n"
+        );
+    }
+    assert!(frames.is_empty());
 }
 
 #[test]

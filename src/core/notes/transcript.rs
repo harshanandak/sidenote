@@ -111,7 +111,7 @@ pub(crate) fn capture_transcript_override(folder: &Path, cap: u64) -> io::Result
         Err(e) => Err(e),
     }
 }
-fn captured(folder: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn captured(folder: &Path) -> io::Result<Vec<u8>> {
     if let Some(original) = capture_transcript_override(folder, file_reads::STORE_MAX)? {
         return Ok(original);
     }

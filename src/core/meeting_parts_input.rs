@@ -20,6 +20,8 @@ pub enum EndedNotes<A> {
 thread_local! {
     pub(super) static BEFORE_PREPARE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
+    pub(super) static FAIL_PREPARE_COMMIT: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
 }
 
 impl Meeting {
@@ -190,20 +192,53 @@ impl Meeting {
             return Ok(folder);
         }
         manifest["notes_requested_at_ms"] = chrono::Utc::now().timestamp_millis().into();
-        if external {
-            store_io::atomic_write(&folder.join(PART_BASELINES), &baselines)?;
+        if !external {
+            self.publish_prepared(&folder, &manifest, &transcript, record)?;
+            return Ok(folder);
         }
+        let sidecar = folder.join(PART_BASELINES);
+        let previous = match Snapshot::read_file(&sidecar, TRANSCRIPT_MAX) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        let result = store_io::atomic_write(&sidecar, &baselines)
+            .and_then(|()| self.publish_prepared(&folder, &manifest, &transcript, record));
+        if result.is_err() {
+            if let Some(previous) = previous {
+                store_io::atomic_write(&sidecar, &previous)?;
+            } else if let Err(error) = std::fs::remove_file(&sidecar)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                return Err(error);
+            }
+        }
+        result?;
+        Ok(folder)
+    }
+
+    fn publish_prepared(
+        &mut self,
+        folder: &Path,
+        manifest: &Value,
+        transcript: &str,
+        record: &Path,
+    ) -> io::Result<()> {
         store_io::atomic_write(&folder.join("transcript.ndjson"), transcript.as_bytes())?;
-        store_io::write(&folder.join("manifest.json"), &manifest)?;
+        store_io::write(&folder.join("manifest.json"), manifest)?;
         store_io::write(&folder.join("sidenote-parts.json"), &self.parts)?;
         store_io::atomic_write(
             &folder.join("english-transcript.md"),
-            super::super::notes::render_joined_transcript(&transcript).as_bytes(),
+            super::super::notes::render_joined_transcript(transcript).as_bytes(),
         )?;
+        #[cfg(test)]
+        if FAIL_PREPARE_COMMIT.replace(false) {
+            return Err(io::Error::other("Synthetic preparation commit failure"));
+        }
         self.phase = Phase::Ended;
         self.requested_parts = self.parts.len();
         self.save_record_locked(record, None)?;
-        Ok(folder)
+        Ok(())
     }
     pub fn view_text(&self, hex: &Path) -> io::Result<String> {
         let mut out = String::new();

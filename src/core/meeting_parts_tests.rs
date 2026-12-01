@@ -127,7 +127,8 @@ fn guard2_preparation_captures_preferred_part_baselines() {
     let first = hex.join("100-1/transcript.ndjson");
     let original = fs::read_to_string(&first).unwrap().repeat(13);
     fs::write(first, &original).unwrap();
-    let preferred = b" { \"start_ms\": 2, \"text\": \"Synthetic preferred transcript\" }\r\n";
+    let preferred =
+        b" \t{ \"start_ms\": 2, \"text\": \"Synthetic preferred transcript\" }\r\n \t\r\n";
     store_io::atomic_write(&hex.join("200-2/hex-original/transcript.ndjson"), preferred).unwrap();
     let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
     let admit = |_, source: &Path, id: &str| guard2_automatic(root, source, id);
@@ -194,6 +195,107 @@ fn guard2_failed_baseline_capture_or_write_leaves_preparation_unchanged() {
     assert!(matches!(result, EndedNotes::Prepared(None)));
     assert!(sidecar.is_file());
     assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 2);
+}
+
+#[test]
+fn guard2_later_prepare_failure_restores_previous_baseline() {
+    for prior in [false, true] {
+        for fail_commit in [false, true] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let hex = root.join("hex");
+            let m = guard2_recording(root, &hex);
+            let mut ended = end_in_hex(root, &m.id, "200-2").unwrap().unwrap();
+            let folder = inputs(root).join(&m.id);
+            let sidecar = folder.join(input::PART_BASELINES);
+            if prior {
+                let result = ended
+                    .admit_ended_notes(root, &hex, Automatic, |_, _, _| Ok(None::<()>))
+                    .unwrap();
+                assert!(matches!(result, EndedNotes::Prepared(None)));
+                ended.resume(root, "300-3", 300).unwrap();
+                part(&hex, "300-3", 20_000, "complete");
+                ended = end_in_hex(root, &m.id, "300-3").unwrap().unwrap();
+            }
+            let previous = fs::read(&sidecar).ok();
+            assert_eq!(previous.is_some(), prior);
+            let record = path(root, &m.id).unwrap();
+            let saved = fs::read(&record).unwrap();
+            let preserved = [crate::core::live::NOTES_FILE, "english-summary.json"]
+                .map(|name| folder.join(name));
+            for file in &preserved {
+                fs::write(file, b"Synthetic prior notes").unwrap();
+            }
+            if fail_commit {
+                input::FAIL_PREPARE_COMMIT.set(true);
+            } else {
+                let transcript = folder.join("transcript.ndjson");
+                if transcript.is_file() {
+                    fs::remove_file(&transcript).unwrap();
+                }
+                fs::create_dir(transcript).unwrap();
+            }
+            let result = ended
+                .admit_ended_notes(root, &hex, Automatic, |_, _, _| -> io::Result<Option<()>> {
+                    panic!("admission ran after preparation failed");
+                })
+                .unwrap();
+            assert!(matches!(result, EndedNotes::Waiting(_)));
+            assert!(
+                !input::FAIL_PREPARE_COMMIT.get(),
+                "commit point was not reached"
+            );
+            assert_eq!(fs::read(&sidecar).ok(), previous);
+            assert_saved_bytes(&record, &saved);
+            for file in preserved {
+                assert_saved_bytes(&file, b"Synthetic prior notes");
+            }
+        }
+    }
+}
+
+#[test]
+fn guard2_prepared_baseline_limit_includes_both_frames() {
+    let limit = crate::core::live::ROLLING_MAX_BYTES as usize;
+    for excess in [0, 1] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let hex = root.join("hex");
+        let id = guard2_recording(root, &hex).id;
+        for (id, size) in [("100-1", limit / 2), ("200-2", limit / 2 - 16 + excess)] {
+            let path = hex.join(id).join("transcript.ndjson");
+            let mut bytes = fs::read(&path).unwrap();
+            bytes.resize(size, b' ');
+            fs::write(path, bytes).unwrap();
+        }
+        let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+        let calls = Cell::new(0);
+        let result = ended
+            .admit_ended_notes(root, &hex, Automatic, |_, _, _| {
+                calls.set(calls.get() + 1);
+                Ok(None::<()>)
+            })
+            .unwrap();
+        let folder = inputs(root).join(&id);
+        let sidecar = folder.join(input::PART_BASELINES);
+        if excess == 0 {
+            assert!(matches!(result, EndedNotes::Prepared(None)));
+            assert_eq!(fs::metadata(sidecar).unwrap().len(), limit as u64);
+            assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 2);
+            assert_eq!(calls.get(), 1);
+        } else {
+            let EndedNotes::Waiting(error) = result else {
+                panic!("accepted an oversized framed capture");
+            };
+            assert_eq!(
+                store_io::message(&error),
+                Some("Meeting part baselines are too large")
+            );
+            assert!(!sidecar.exists());
+            assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 0);
+            assert_eq!(calls.get(), 0);
+        }
+    }
 }
 
 #[test]
