@@ -204,10 +204,7 @@ pub(super) fn visible_state(
 ) -> JobState {
     // The persisted marker and receipt establish the refusal without rewriting either.
     if binding_refused(root, id, revision) {
-        JobState::BackendError {
-            next_try_ms: None,
-            exit: None,
-        }
+        JobState::InputBlocked
     } else {
         state
     }

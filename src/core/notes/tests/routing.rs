@@ -160,13 +160,10 @@ fn damaged_bound_receipt_stays_visible_and_inactive_without_rewriting_it() {
         for _ in 0..2 {
             scan();
             assert!(!queue::active(root, ID).unwrap());
-            assert!(matches!(
+            assert_eq!(
                 super::super::status_records(root, [ID])[ID].state,
-                JobState::BackendError {
-                    next_try_ms: None,
-                    ..
-                }
-            ));
+                JobState::InputBlocked
+            );
         }
         assert!(
             queue::enqueue_in(
@@ -192,10 +189,7 @@ fn damaged_bound_receipt_stays_visible_and_inactive_without_rewriting_it() {
                 if active {
                     JobState::Queued
                 } else {
-                    JobState::BackendError {
-                        next_try_ms: None,
-                        exit: None,
-                    }
+                    JobState::InputBlocked
                 }
             );
         }

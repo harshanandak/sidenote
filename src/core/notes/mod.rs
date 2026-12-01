@@ -67,6 +67,7 @@ pub enum JobState {
     NeedsClick,
     HelperMissing,
     HelperUnavailableOnLinux,
+    InputBlocked,
     BackendError {
         next_try_ms: Option<i64>,
         exit: Option<i32>,

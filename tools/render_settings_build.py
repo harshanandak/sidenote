@@ -13,6 +13,7 @@ from prepare_people_fixture import prepare
 PAGES=[('general','settings-general',900),('meetings-recording','settings-recording',2200),('meetings-summaries','settings-summaries',1200),('meetings-tasks','settings-tasks',900),('meetings-engine','settings-engine',4600),('meetings-engine-invalid','settings-engine-invalid',4600),('meetings-engine-notes-error','settings-engine-notes-error',4600),('prompt-library','settings-prompts',1800),('prompts-edited','settings-prompts-edited',900),('prompts-diff','settings-prompts-diff',900),('prompts-sort','settings-prompts-sort',900),('prompts-redo','settings-prompts-redo',900),('prompts-conflict','settings-prompts-conflict',900),('prompts-readonly','settings-prompts-readonly',900),('people','settings-people',1800),('people-external','people-external',1800),('hex-dictation','settings-hex',1800),('models-agents','settings-helpers',3200),('models-speech','settings-speech',1400),('connected-apps','settings-mcp-mixed',2200),('appearance','settings-appearance',900),('sync','settings-sync',900),('privacy-data','settings-privacy',1800),('updates','settings-updates',900),('diagnostics','settings-diagnostics',1800)]
 
 PAGES.append(('experimental', 'settings-experimental', 900))
+PAGES.append(('notes-input-refusal', 'screens-summary', 900))
 
 def render(job, allow_missing_scene=False, *, flow_at=None, video=None):
  name,scene,width,theme,height,events=job
@@ -36,6 +37,8 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None):
   meetings=state/'screen-meetings'
   shutil.copytree(ROOT/'tools/ui-fixtures/screens/meetings',meetings,dirs_exist_ok=True)
   summary=meetings/'1793955600000-1/english-summary.json'
+  if name=='notes-input-refusal':
+   shutil.copytree(ROOT/'tools/ui-fixtures/notes-input-refusal',state/'local',dirs_exist_ok=True)
   if '-tabs-' in name:
    # The older tabbed meeting layout (off by default) is a saved preference.
    (meetings/'local').mkdir(parents=True,exist_ok=True)
