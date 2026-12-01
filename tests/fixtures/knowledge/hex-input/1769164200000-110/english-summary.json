@@ -1,0 +1,36 @@
+{
+  "title": "Workspace Conflict",
+  "kind": "meeting",
+  "people": [
+    "Meera Kulkarni",
+    "Kabir Shah"
+  ],
+  "context": [
+    "Mercury Retrieval: Workspace Conflict"
+  ],
+  "topics": [
+    {
+      "title": "Mercury Retrieval",
+      "points": [
+        {
+          "type": "fact",
+          "text": "Mercury Retrieval: Workspace Conflict",
+          "who": "Meera Kulkarni",
+          "at": []
+        }
+      ]
+    }
+  ],
+  "todo": [],
+  "to_settle": [],
+  "verify": [],
+  "schema": 2,
+  "made_by": {
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2",
+    "mode": "fixture-generator",
+    "batch": 1,
+    "revision": 1,
+    "generated_at": "2026-02-07T09:00:00Z"
+  }
+}

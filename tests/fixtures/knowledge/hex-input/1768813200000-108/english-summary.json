@@ -1,0 +1,52 @@
+{
+  "title": "Ranking Review",
+  "kind": "meeting",
+  "people": [
+    "Aarav Bhatt",
+    "Aarav Menon"
+  ],
+  "context": [
+    "Mercury Retrieval: Ranking Review"
+  ],
+  "topics": [
+    {
+      "title": "Mercury Retrieval",
+      "points": [
+        {
+          "type": "fact",
+          "text": "Mercury Retrieval: Ranking Review",
+          "who": "Aarav Bhatt",
+          "at": []
+        }
+      ]
+    }
+  ],
+  "todo": [
+    {
+      "title": "Rank owner-confirmed memory first",
+      "task": "Rank owner-confirmed memory first",
+      "description": "Rank owner-confirmed memory first for Mercury Retrieval",
+      "status": "todo",
+      "waiting_on": null,
+      "subtasks": [],
+      "team": "Mercury Retrieval",
+      "owner": "Aarav Bhatt",
+      "due": "2026-02-20",
+      "due_default": false,
+      "at": [],
+      "span": [],
+      "id": "task-01-mercury-retrieval"
+    }
+  ],
+  "to_settle": [],
+  "verify": [],
+  "schema": 2,
+  "made_by": {
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2",
+    "mode": "fixture-generator",
+    "batch": 1,
+    "revision": 1,
+    "generated_at": "2026-02-07T09:00:00Z"
+  }
+}

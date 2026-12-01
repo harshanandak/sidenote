@@ -1,0 +1,52 @@
+{
+  "title": "Mercury Planning",
+  "kind": "meeting",
+  "people": [
+    "Sara Thomas",
+    "Aarav Bhatt"
+  ],
+  "context": [
+    "Mercury Retrieval: Mercury Planning"
+  ],
+  "topics": [
+    {
+      "title": "Mercury Retrieval",
+      "points": [
+        {
+          "type": "fact",
+          "text": "Mercury Retrieval: Mercury Planning",
+          "who": "Sara Thomas",
+          "at": []
+        }
+      ]
+    }
+  ],
+  "todo": [
+    {
+      "title": "Retire Elasticsearch references",
+      "task": "Retire Elasticsearch references",
+      "description": "Retire Elasticsearch references for Mercury Retrieval",
+      "status": "todo",
+      "waiting_on": null,
+      "subtasks": [],
+      "team": "Mercury Retrieval",
+      "owner": "Sara Thomas",
+      "due": "2026-02-20",
+      "due_default": false,
+      "at": [],
+      "span": [],
+      "id": "task-01-mercury-retrieval"
+    }
+  ],
+  "to_settle": [],
+  "verify": [],
+  "schema": 2,
+  "made_by": {
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2",
+    "mode": "fixture-generator",
+    "batch": 1,
+    "revision": 1,
+    "generated_at": "2026-02-07T09:00:00Z"
+  }
+}

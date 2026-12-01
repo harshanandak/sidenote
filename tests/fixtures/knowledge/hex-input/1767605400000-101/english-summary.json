@@ -1,0 +1,111 @@
+{
+  "context": [
+    "Aurora Launch is the Zenthar Robotics release project.",
+    "The retrieval index must respect workspace grants."
+  ],
+  "kind": "project",
+  "made_by": {
+    "helper": "claude",
+    "instructions": "default",
+    "language_passes": "routed",
+    "model": "fixture-notes-model",
+    "prompt_version": 1,
+    "time": "2026-02-15T12:00:00Z",
+    "transcript_revision": "ba0ee7cad2e9af36df4d8c2b5ad4a4ceda3c44ae181009e21964fdcaebb5eda1"
+  },
+  "people": [
+    "Aarav Menon",
+    "Meera Kulkarni",
+    "Priya Nair"
+  ],
+  "schema": 2,
+  "title": "Aurora launch kickoff",
+  "to_settle": [
+    {
+      "question": "Does the Friday deadline include the bilingual transcript review?",
+      "waits_on": "Meera Kulkarni"
+    }
+  ],
+  "todo": [
+    {
+      "at": [
+        "00:00:01"
+      ],
+      "description": "Include owner, date and launch-risk sign-off.",
+      "due": "2026-02-18",
+      "due_default": false,
+      "id": "task-aurora-checklist",
+      "owner": "Aarav Menon",
+      "span": [
+        "00:00:01",
+        "00:00:07"
+      ],
+      "status": "todo",
+      "subtasks": [
+        {
+          "done": false,
+          "id": "sub-launch-owner",
+          "title": "Confirm launch-risk owner"
+        }
+      ],
+      "task": "Prepare launch checklist",
+      "team": "Aurora Launch",
+      "title": "Prepare launch checklist",
+      "waiting_on": null
+    },
+    {
+      "at": [
+        "00:00:18"
+      ],
+      "description": "Check personal and team retrieval cases before launch.",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-workspace-grants",
+      "owner": "Priya Nair",
+      "span": [],
+      "status": "waiting",
+      "subtasks": [],
+      "task": "Review workspace grants",
+      "team": "Aurora Launch",
+      "title": "Review workspace grants",
+      "waiting_on": {
+        "task_id": null,
+        "text": "Priya Nair's index review"
+      }
+    }
+  ],
+  "topics": [
+    {
+      "points": [
+        {
+          "at": [
+            "00:00:01"
+          ],
+          "text": "The Aurora launch checklist is due before Friday.",
+          "type": "decided",
+          "who": "Aarav Menon"
+        },
+        {
+          "at": [
+            "00:00:09"
+          ],
+          "text": "The launch risk review is still owned by Meera Kulkarni.",
+          "type": "concern",
+          "who": "Meera Kulkarni"
+        },
+        {
+          "at": [
+            "00:00:18"
+          ],
+          "text": "Search results must respect workspace grants.",
+          "type": "fact",
+          "who": "Priya Nair"
+        }
+      ],
+      "title": "Launch readiness"
+    }
+  ],
+  "verify": [
+    "Check the confidential project exclusion before launch."
+  ]
+}

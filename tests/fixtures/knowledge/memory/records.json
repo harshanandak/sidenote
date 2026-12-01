@@ -1,0 +1,566 @@
+{
+  "schema_version": 1,
+  "records": [
+    {
+      "id": "mem-person-aarav-menon",
+      "type": "person",
+      "text": "Aarav Menon owns the Aurora launch checklist.",
+      "project": "Aurora Launch",
+      "people": [
+        "Aarav Menon"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1767605400000-101]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "owner_confirmed",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "e8b2e017a35bdb9e",
+      "source_fingerprints": [
+        "e8b2e017a35bdb9e"
+      ]
+    },
+    {
+      "id": "mem-person-aarav-bhatt",
+      "type": "person",
+      "text": "Aarav Bhatt reviews retrieval ranking.",
+      "project": "Mercury Retrieval",
+      "people": [
+        "Aarav Bhatt"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1768813200000-108]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "source_supported",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "4241e5df7fb3f9bd",
+      "source_fingerprints": [
+        "4241e5df7fb3f9bd"
+      ]
+    },
+    {
+      "id": "mem-person-meera-kulkarni",
+      "type": "person",
+      "text": "Meera Kulkarni answers to Meera or Mira.",
+      "project": "Aurora Launch",
+      "people": [
+        "Meera Kulkarni"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1767952800000-104]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "owner_confirmed",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "9af05ec255be9044",
+      "source_fingerprints": [
+        "9af05ec255be9044"
+      ]
+    },
+    {
+      "id": "mem-person-priya-nair",
+      "type": "person",
+      "text": "Priya Nair owns workspace-grant review.",
+      "project": "Mercury Retrieval",
+      "people": [
+        "Priya Nair"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1767605400000-101]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "source_supported",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "e8b2e017a35bdb9e",
+      "source_fingerprints": [
+        "e8b2e017a35bdb9e"
+      ]
+    },
+    {
+      "id": "mem-person-dinesh-rao",
+      "type": "person",
+      "text": "Dinesh Rao is also written as Dino.",
+      "project": "Aurora Launch",
+      "people": [
+        "Dinesh Rao"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1769002200000-109]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "inferred",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "a7ea58c031626105",
+      "source_fingerprints": [
+        "a7ea58c031626105"
+      ]
+    },
+    {
+      "id": "mem-person-sara-thomas",
+      "type": "person",
+      "text": "Sara Thomas is sometimes dictated as Sarah Thomas.",
+      "project": "Mercury Retrieval",
+      "people": [
+        "Sara Thomas"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1768230000000-105]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "unknown",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "18422bd7308cec15",
+      "source_fingerprints": [
+        "18422bd7308cec15"
+      ]
+    },
+    {
+      "id": "mem-person-kabir-shah",
+      "type": "person",
+      "text": "Kabir Shah coordinates team workspace sync.",
+      "project": null,
+      "people": [
+        "Kabir Shah"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1769418000000-111]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "inferred",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "0894f24585d7a9b5",
+      "source_fingerprints": [
+        "0894f24585d7a9b5"
+      ]
+    },
+    {
+      "id": "mem-person-elena-dsouza",
+      "type": "person",
+      "text": "Elena D'Souza reviews Umbra compliance.",
+      "project": "Umbra Compliance",
+      "people": [
+        "Elena D'Souza"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1768579200000-107]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "owner_confirmed",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "ce40f2596898dcef",
+      "source_fingerprints": [
+        "ce40f2596898dcef"
+      ]
+    },
+    {
+      "id": "mem-project-aurora",
+      "type": "project",
+      "text": "Aurora Launch is Zenthar Robotics' release project.",
+      "project": "Aurora Launch",
+      "people": [],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1767605400000-101]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "owner_confirmed",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "e8b2e017a35bdb9e",
+      "source_fingerprints": [
+        "e8b2e017a35bdb9e"
+      ]
+    },
+    {
+      "id": "mem-project-mercury",
+      "type": "project",
+      "text": "Mercury Retrieval is the work-knowledge retrieval project.",
+      "project": "Mercury Retrieval",
+      "people": [],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1768230000000-105]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "source_supported",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "18422bd7308cec15",
+      "source_fingerprints": [
+        "18422bd7308cec15"
+      ]
+    },
+    {
+      "id": "mem-project-umbra",
+      "type": "project",
+      "text": "Umbra Compliance is confidential.",
+      "project": "Umbra Compliance",
+      "people": [
+        "Elena D'Souza"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1768579200000-107]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "owner_confirmed",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "ce40f2596898dcef",
+      "source_fingerprints": [
+        "ce40f2596898dcef"
+      ]
+    },
+    {
+      "id": "mem-decision-sqlite",
+      "type": "decision",
+      "text": "The work-knowledge index uses one bounded SQLite FTS index per workspace.",
+      "project": "Mercury Retrieval",
+      "people": [
+        "Priya Nair"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1767605400000-101@00:00:18]]"
+        },
+        {
+          "type": "kb",
+          "path": "kb/decisions.md",
+          "revision": "kb-rev-2026-02-01"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "source_supported",
+      "supersedes": "mem-decision-elasticsearch",
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "6273e787a99bca95",
+      "source_fingerprints": [
+        "570c57bcc64200f6",
+        "9f3ac8a09df3cfd4"
+      ]
+    },
+    {
+      "id": "mem-decision-elasticsearch",
+      "type": "decision",
+      "text": "Use a shared Elasticsearch service for retrieval.",
+      "project": "Mercury Retrieval",
+      "people": [
+        "Aarav Bhatt"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1768388400000-106]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "superseded",
+      "basis": "inferred",
+      "supersedes": null,
+      "updated_at": "2026-01-15T10:00:00Z",
+      "source_fingerprint": "4683ab7d3a467be4",
+      "source_fingerprints": [
+        "4683ab7d3a467be4"
+      ]
+    },
+    {
+      "id": "mem-decision-shared-index",
+      "type": "decision",
+      "text": "Use one shared index across personal and team workspaces.",
+      "project": "Mercury Retrieval",
+      "people": [],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1769164200000-110]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "retired",
+      "basis": "source_supported",
+      "supersedes": null,
+      "updated_at": "2026-01-24T10:00:00Z",
+      "source_fingerprint": "0d9879526a4d0da8",
+      "source_fingerprints": [
+        "0d9879526a4d0da8"
+      ]
+    },
+    {
+      "id": "mem-conflict-release-february",
+      "type": "commitment",
+      "text": "Aurora launch is committed for 2026-02-27.",
+      "project": "Aurora Launch",
+      "people": [
+        "Aarav Menon"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1767794400000-102]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "inferred",
+      "supersedes": null,
+      "updated_at": "2026-01-08T10:00:00Z",
+      "source_fingerprint": "7a6b9f47f124bb56",
+      "source_fingerprints": [
+        "7a6b9f47f124bb56"
+      ]
+    },
+    {
+      "id": "mem-conflict-release-march",
+      "type": "commitment",
+      "text": "Aurora launch is committed for 2026-03-06.",
+      "project": "Aurora Launch",
+      "people": [
+        "Meera Kulkarni"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1769164200000-110]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "source_supported",
+      "supersedes": null,
+      "updated_at": "2026-01-24T10:00:00Z",
+      "source_fingerprint": "0d9879526a4d0da8",
+      "source_fingerprints": [
+        "0d9879526a4d0da8"
+      ]
+    },
+    {
+      "id": "mem-question-glossary",
+      "type": "question",
+      "text": "Should the glossary expand the acronym HCP?",
+      "project": "Mercury Retrieval",
+      "people": [
+        "Sara Thomas"
+      ],
+      "sources": [
+        {
+          "type": "kb",
+          "path": "kb/missing.md",
+          "revision": null
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "proposed",
+      "basis": "unknown",
+      "supersedes": null,
+      "updated_at": "2026-02-01T10:00:00Z",
+      "source_fingerprint": "b244a7f15cdbaf6e",
+      "source_fingerprints": [
+        "b244a7f15cdbaf6e"
+      ]
+    },
+    {
+      "id": "mem-commitment-audit",
+      "type": "commitment",
+      "text": "Umbra audit evidence stays restricted to the named project.",
+      "project": "Umbra Compliance",
+      "people": [
+        "Elena D'Souza"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1768579200000-107]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "active",
+      "basis": "owner_confirmed",
+      "supersedes": null,
+      "updated_at": "2025-09-14T10:00:00Z",
+      "source_fingerprint": "ce40f2596898dcef",
+      "source_fingerprints": [
+        "ce40f2596898dcef"
+      ]
+    },
+    {
+      "id": "mem-story-migration",
+      "type": "story",
+      "project": null,
+      "people": [],
+      "sources": [],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "forgotten",
+      "basis": "unknown",
+      "supersedes": null,
+      "updated_at": "2026-02-05T10:00:00Z",
+      "source_fingerprint": "71be6f7a3b088abc",
+      "source_fingerprints": [
+        "71be6f7a3b088abc"
+      ]
+    },
+    {
+      "id": "mem-story-retired-summaries",
+      "type": "story",
+      "text": "Rolling AI summaries were rejected as the record.",
+      "project": "Mercury Retrieval",
+      "people": [],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1755165600000-113]]"
+        }
+      ],
+      "first_seen": "2026-01-05T10:00:00Z",
+      "last_confirmed": "2026-02-01T10:00:00Z",
+      "status": "retired",
+      "basis": "unknown",
+      "supersedes": null,
+      "updated_at": "2025-08-14T10:00:00Z",
+      "source_fingerprint": "fc41072d8739cb57",
+      "source_fingerprints": [
+        "fc41072d8739cb57"
+      ]
+    }
+  ],
+  "proposals": [
+    {
+      "id": "prop-pending-alias",
+      "op": "add",
+      "target_id": null,
+      "text": "Mira is a confirmed short name for Meera Kulkarni.",
+      "record_type": "story",
+      "project": "Aurora Launch",
+      "people": [
+        "Aarav Menon"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1767605400000-101]]"
+        }
+      ],
+      "rationale": "Synthetic fixture proposal.",
+      "target_updated_at": null,
+      "status": "pending",
+      "created_at": "2026-02-02T09:00:00Z",
+      "decided_at": null
+    },
+    {
+      "id": "prop-accepted-checklist",
+      "op": "confirm",
+      "target_id": "mem-person-aarav-menon",
+      "text": "Aarav Menon confirmed the launch-checklist ownership.",
+      "record_type": "story",
+      "project": "Aurora Launch",
+      "people": [
+        "Aarav Menon"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1767605400000-101]]"
+        }
+      ],
+      "rationale": "Synthetic fixture proposal.",
+      "target_updated_at": null,
+      "status": "accepted",
+      "created_at": "2026-02-02T09:00:00Z",
+      "decided_at": "2026-02-03T09:00:00Z"
+    },
+    {
+      "id": "prop-rejected-shared-index",
+      "op": "add",
+      "target_id": null,
+      "text": "Use one shared index across personal and team workspaces.",
+      "record_type": "story",
+      "project": "Aurora Launch",
+      "people": [
+        "Aarav Menon"
+      ],
+      "sources": [
+        {
+          "type": "meeting",
+          "reference": "[[1767605400000-101]]"
+        }
+      ],
+      "rationale": "Synthetic fixture proposal.",
+      "target_updated_at": null,
+      "status": "rejected",
+      "created_at": "2026-02-02T09:00:00Z",
+      "decided_at": "2026-02-04T09:00:00Z"
+    }
+  ],
+  "events": [],
+  "migration": null
+}
