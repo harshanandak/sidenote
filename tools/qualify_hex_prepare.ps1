@@ -81,7 +81,8 @@ try {
     $step = 'observe'
     $result = Invoke-HexInstallerPreparation $proofRoot $inputsDir $contractJson $sha -ModelSeedPath $modelSeedPath
     if ($result.mode -cne 'prepare' -or $result.status -cne 'prepared' -or
-        $result.seed_verified -isnot [bool] -or !$result.seed_verified) { throw 'Invalid preparation result.' }
+        $result.seed_verified -isnot [bool] -or !$result.seed_verified -or
+        $result.capture_exercised -isnot [bool] -or $result.capture_exercised) { throw 'Invalid preparation result.' }
     $evidenceJson = $result | ConvertTo-Json -Depth 8
 } catch {
     $failure = $step

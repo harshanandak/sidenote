@@ -7,6 +7,8 @@ $cases = [ordered]@{
     pointer_no_lf = 'verify-install'; pointer_other = 'verify-install'; extra_file = 'verify-install'
     ready_timeout = 'ready'; late_ready = 'ready'; status_pid = 'ready'; status_oversize = 'ready'; malformed_preparing = 'ready'
     quit_reply = 'quit'; resident_exit = 'quit'; stray_after_quit = 'quit'; not_stopped = 'stopped'
+    full_listener_off = 'ready'; full_listener_off_relaunch = 'relaunch'
+    capture_recovers = ''; capture_expires = 'ready'
     relaunch_pid = 'relaunch'; probe_failed = 'probe'; probe_exit = 'probe'
 }
 $prepareCases = [ordered]@{
@@ -28,6 +30,12 @@ $seedCases = [ordered]@{
 $ps = Join-Path $PSHOME 'pwsh.exe'
 $wrapper = Join-Path $PSScriptRoot 'qualify_hex_pair.ps1'
 function Assert($condition, $label) { if (!$condition) { throw "FAIL pair.$Scenario ($label)" } }
+function Assert-PreparationListenerOff($Result) {
+    Assert ($Result.capture_exercised -is [bool] -and !$Result.capture_exercised) 'capture was not exercised'
+    foreach ($snapshot in $Result.before, $Result.after) {
+        Assert ($snapshot.listener_running -is [bool] -and !$snapshot.listener_running) 'validated listener-off snapshot'
+    }
+}
 if (!$Scenario) {
     $FixtureRoot = [IO.Directory]::CreateDirectory((Join-Path $env:RUNNER_TEMP ('hex-proof-path-canary-' + [guid]::NewGuid()))).FullName
     . (Join-Path $PSScriptRoot 'hex_qualification_fixture_helpers.ps1')
@@ -113,21 +121,6 @@ function Invoke-SeedFixture {
         $null = New-Item -ItemType SymbolicLink -Path $seedLink -Target $sourceSeed
         $seedInput = $seedLink
     }
-    $invokeSeedCommand = ${function:Invoke-ProofCommand}
-    function Invoke-ProofCommand($Runner, $Image, [string[]]$Argv, $Directory, $Environment, [int]$Limit, [string]$Step,
-        [long]$Until = $Runner.Overall) {
-        if ($Argv[0] -ceq 'settings') {
-            $settingsCommand.Calls++
-            $settingsCommand.Bounded = $Limit -eq $limits.Command -and $Until -eq $Runner.Overall
-            $settingsCommand.Stopped = $Runner.Active -eq 0
-        }
-        $reply = & $invokeSeedCommand @PSBoundParameters
-        if ($Argv[0] -ceq 'settings') {
-            $settingsCommand.Exit = $reply.Exit
-            $settingsCommand.ActiveAfterApply = $Runner.Active
-        }
-        $reply
-    }
     if ($Scenario -ceq 'seed_settings_bom') {
         $openProofFile = ${function:Open-ProofFile}
         function Open-ProofFile($Work, [string]$Path, [long]$Cap, [string]$Expected, [switch]$ExactSize) {
@@ -207,6 +200,15 @@ $quitTrace = @{ Exit = 'unknown' }
 $invokeFixtureCommand = ${function:Invoke-ProofCommand}
 function Invoke-ProofCommand($Runner, $Image, [string[]]$Argv, $Directory, $Environment, [int]$Limit, [string]$Step,
     [long]$Until = $Runner.Overall) {
+    if ($Argv[0] -ceq 'settings') {
+        $settingsCommand.Calls++
+        $settingsCommand.Bounded = $Limit -eq $limits.Command -and $Until -eq $Runner.Overall
+        $settingsCommand.Stopped = $Runner.Active -eq 0
+        $settingsReply = & $invokeFixtureCommand @PSBoundParameters
+        $settingsCommand.Exit = $settingsReply.Exit
+        $settingsCommand.ActiveAfterApply = $Runner.Active
+        return $settingsReply
+    }
     if ($Step -cne 'quit') { return & $invokeFixtureCommand @PSBoundParameters }
     $quitTrace.Until = $Until
     $quitTrace.Exit = 'unknown'
@@ -304,6 +306,7 @@ if ($seeded) {
     } else {
         Assert (!$failure -and $results.Count -eq 1) "expected one seeded preparation result, $failureLabel"
         $seedResult = $results[0]
+        Assert-PreparationListenerOff $seedResult
         $seedJson = $seedResult | ConvertTo-Json -Depth 8
         Assert ($seedResult.seed_verified -ceq $true -and $seedResult.before.model_id -ceq 'parakeet_unified_en' -and
             $seedResult.after.model_id -ceq 'parakeet_unified_en' -and
@@ -314,13 +317,17 @@ if ($seeded) {
         $residents = @($calls | Where-Object { $_.args[0] -ceq 'app' })
         Assert ($calls.Count -eq 17 -and $residents.Count -eq 2 -and $residents[0].pid -ne $residents[1].pid -and
             $seedResult.relaunch_new_pid -ceq $true) 'both seeded lifecycles ran with distinct native PIDs'
+        Assert (@($calls | Where-Object { $_.args[0] -ceq 'quit' }).Count -eq 4 -and
+            !($calls | Where-Object { [IO.Path]::GetFileName($_.image) -ceq 'public-probe.exe' })) 'seeded preparation quit twice without a probe'
         $onlySeed = [IO.Directory]::GetFileSystemEntries($models).Count -eq 1 -and [IO.File]::ReadAllText($copiedSeed) -ceq 'pinned model'
         Assert ([IO.File]::ReadAllText((Join-Path $run 'seed-guards')) -ceq '..' -and $onlySeed) 'guarded seed at exact destination'
         Assert ([IO.File]::Exists((Join-Path $run 'seed-final-quit-guard')) -and $seedGuard.AtClose) 'seed write denied through workspace close'
         [IO.File]::Open($copiedSeed, 'Open', 'Write', 'ReadWrite,Delete').Dispose()
+        Assert (($trace -join ',') -ceq 'empty,close-process,release-files,close-job') 'seeded lifecycle cleaned up'
         'ok seed.guard_lifetime'
         'ok seed.destination'
         'ok seed.settings_apply_bounded'
+        'ok seed.listener_off'
     }
     "ok seed.case.$Scenario"
     return
@@ -345,6 +352,16 @@ if ($step) {
     }
     if ($Scenario -ceq 'ready_timeout') { Assert ($calls.Count -gt 4) "valid preparation did not retry (calls=$($calls.Count))" }
     if ($Scenario -ceq 'malformed_preparing') { Assert ($calls.Count -eq 4) "malformed reply retried (calls=$($calls.Count))" }
+    if ($Scenario -cin 'full_listener_off', 'full_listener_off_relaunch', 'capture_expires') {
+        Assert (!($calls | Where-Object { [IO.Path]::GetFileName($_.image) -ceq 'public-probe.exe' })) 'refused before the probe'
+        if ($Scenario -ceq 'capture_expires') {
+            Assert ([IO.FileInfo]::new((Join-Path $run 'capture-polls')).Length -gt 1 -and
+                !($calls | Where-Object { $_.args[0] -ceq 'quit' })) 'unknown capture polled and expired before quit'
+        } else {
+            $launchCount = if ($Scenario -ceq 'full_listener_off') { 4 } else { 11 }
+            Assert ($calls.Count -eq $launchCount -and $calls[-1].args[0] -ceq 'status') 'listener-off refused at the expected status'
+        }
+    }
     if ($Scenario -ceq 'install_stray') {
         $beat = Join-Path $run 'heartbeat'
         $length = [IO.FileInfo]::new($beat).Length
@@ -395,13 +412,18 @@ $console = Join-Path $install "versions\$($manifest.version)\hex.com"
 $images = @{ i = Join-Path $work 'inputs\HexSetup.exe'; x = $exe; c = $console; p = Join-Path $work 'inputs\public-probe.exe' }
 $steps = 'i/install', 'x/app', 'c/status', 'x/status', 'c/quit', 'x/quit', 'c/status', 'x/status', 'x/app',
     'c/status', 'x/status', 'p/probe', 'c/quit', 'x/quit', 'c/status', 'x/status'
-if ($Preparation) { $steps = @($steps | Where-Object { $_ -cne 'p/probe' }) }
+if ($Preparation) {
+    $steps = @($steps[0], 'c/settings', 'x/settings') + @($steps[1..($steps.Count - 1)] | Where-Object { $_ -cne 'p/probe' })
+} elseif ($Scenario -ceq 'capture_recovers') {
+    $steps = @($steps[0..1]) + @('c/status', 'x/status', 'c/status', 'x/status') + @($steps[2..($steps.Count - 1)])
+}
 Assert ($calls.Count -eq $steps.Count) "launch count=$($calls.Count), expected=$($steps.Count)"
 for ($i = 0; $i -lt $steps.Count; $i++) {
     $key, $verb = $steps[$i].Split('/')
     $argv = switch ($verb) {
         install { '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/CURRENTUSER', "/DIR=$install", "/LOG=$(Join-Path $work 'logs\setup.log')" }
         app { 'app', '--hidden' }
+        settings { 'settings', 'apply', (Join-Path $work 'inputs\model-selection.json'), '--json' }
         probe { (Join-Path $work 'inputs\sidenote.exe'), $console, (Join-Path $work 'inputs\public-audio.wav') }
         default { $verb, '--json' }
     }
@@ -409,15 +431,21 @@ for ($i = 0; $i -lt $steps.Count; $i++) {
         $calls[$i].profile -ceq (Join-Path $work 'profile') -and ($calls[$i].args -join [char]0) -ceq ($argv -join [char]0)) "launch $i ($verb, argc=$($calls[$i].args.Count))"
 }
 $json = $results[0] | ConvertTo-Json -Depth 8
+$residents = @($calls | Where-Object { $_.args[0] -ceq 'app' })
 if ($Preparation) {
     $result = $results[0]
-    $keys = 'mode,status,target,version,source_commit,publish_run,artifacts,before,after,relaunch_new_pid,sidenote_source_commit,public_audio_sha256'
+    $keys = 'mode,status,target,capture_exercised,version,source_commit,publish_run,artifacts,before,after,' +
+        'relaunch_new_pid,sidenote_source_commit,public_audio_sha256'
     Assert (($result.Keys -join ',') -ceq $keys -and $result.mode -ceq 'prepare' -and $result.status -ceq 'prepared' -and
         $result.sidenote_source_commit -ceq $prepareSource -and $result.target -ceq $target -and
         $result.before.app_version -ceq $manifest.version -and $result.after.app_version -ceq $manifest.version -and
         $result.public_audio_sha256 -ceq (Digest (Join-Path $root 'preparation-inputs\public-audio.wav')) -and
         $json -cnotmatch 'hex-proof-(path|output)-canary|"pid"|"probe"') 'sanitized preparation projection'
-    Assert ($calls[1].pid -ne $calls[8].pid -and $result.relaunch_new_pid -ceq $true) 'distinct relaunch'
+    Assert ($residents.Count -eq 2 -and $residents[0].pid -ne $residents[1].pid -and $result.relaunch_new_pid -ceq $true) 'distinct relaunch'
+    Assert-PreparationListenerOff $result
+    Assert ($settingsCommand.Calls -eq 1 -and $settingsCommand.Bounded -and $settingsCommand.Stopped -and
+        $settingsCommand.Exit -eq 0 -and $settingsCommand.ActiveAfterApply -eq 0) 'bounded seedless settings completed before launch'
+    Assert (($trace -join ',') -ceq 'empty,close-process,release-files,close-job') 'seedless lifecycle cleaned up'
     Assert (([IO.File]::ReadAllText((Join-Path $run 'guards'))) -ceq '3') 'installed images and pointer guarded'
     foreach ($name in 'sidenote.exe', 'public-audio.wav', 'public-probe.exe') {
         Assert (!(Test-Path -LiteralPath (Join-Path $work "inputs\$name"))) 'preparation must stage only the installer'
@@ -428,12 +456,18 @@ if ($Preparation) {
     'ok qualification.prepare.install'
     'ok qualification.prepare.lifecycle'
     'ok qualification.prepare.evidence'
+    'ok qualification.prepare.listener_off'
     return
 }
-Assert ($calls[1].pid -ne $calls[8].pid -and $results[0].relaunch_new_pid -ceq $true -and
+Assert ($residents.Count -eq 2 -and $residents[0].pid -ne $residents[1].pid -and $results[0].relaunch_new_pid -ceq $true -and
     ($results[0].Keys -join ',') -ceq 'target,version,source_commit,publish_run,artifacts,before,after,relaunch_new_pid,probe' -and
-    $json -cnotmatch 'hex-proof-path-canary|"pid"') "projection keys=$($results[0].Count), distinct PID=$($calls[1].pid -ne $calls[8].pid)"
+    $json -cnotmatch 'hex-proof-path-canary|"pid"') "projection keys=$($results[0].Count), residents=$($residents.Count)"
 Assert (([IO.File]::ReadAllText((Join-Path $run 'guards'))) -ceq '3') 'resident writes must be refused by all three guards'
+if ($Scenario -ceq 'capture_recovers') {
+    Assert ([IO.FileInfo]::new((Join-Path $run 'capture-polls')).Length -eq 4) 'unknown capture recovered before the full probe'
+    'ok pair.capture_recovers'
+    return
+}
 $writer = [IO.File]::Open($console, 'Open', 'Write', 'ReadWrite, Delete')
 $writer.Dispose()
 'ok pair.guards_hold'

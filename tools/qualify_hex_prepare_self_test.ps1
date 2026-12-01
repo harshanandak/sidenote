@@ -121,6 +121,8 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
         'ready_exit_three' { throw 'Hex pair qualification failed: ready.status_command (3; code=transport).' }
         'ready_exit_legacy' { throw 'Hex pair qualification failed: ready.status_command (7).' }
         'ready_exit_max' { throw 'Hex pair qualification failed: ready.status_command (4294967295; code=unknown).' }
+        'ready_unlisted_listener_field' { throw 'Hex pair qualification failed: ready.reply (field=listenerXrunning; last=unknown).' }
+        'ready_listener_trailing_text' { throw 'Hex pair qualification failed: ready.reply (field=listener.running; last=unknown). hex-proof-output-canary' }
     }
     $mode = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_mode') { 'full' } else { 'prepare' }
     $status = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_status') { 'qualified' } else { 'prepared' }
@@ -140,8 +142,14 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
         'untyped_seed' { 'false' }
         default { $true }
     }
-    @{ mode = $mode; status = $status; sidenote_source_commit = $SourceCommit
-        seed_verified = $verified }
+    $fixtureResult = @{ mode = $mode; status = $status; sidenote_source_commit = $SourceCommit
+        seed_verified = $verified; capture_exercised = $false }
+    switch -CaseSensitive ($env:HEX_ENTRY_FIXTURE_CASE) {
+        'capture_marker_missing' { $null = $fixtureResult.Remove('capture_exercised') }
+        'capture_marker_true' { $fixtureResult.capture_exercised = $true }
+        'capture_marker_string' { $fixtureResult.capture_exercised = 'false' }
+    }
+    $fixtureResult
 }
 '@)
     [IO.File]::WriteAllText((Join-Path $tools 'hex_prepare_entry_tools.ps1'), @'
@@ -254,6 +262,8 @@ time.sleep(60)
         ready_trailing_text = @('observe', $allSteps)
         ready_unlisted_code = @('observe', $allSteps)
         ready_unlisted_field = @('observe', $allSteps)
+        ready_unlisted_listener_field = @('observe', $allSteps)
+        ready_listener_trailing_text = @('observe', $allSteps)
         ready_exit_overflow = @('observe', $allSteps)
         ready_exit_three = @('observe', $allSteps)
         ready_exit_legacy = @('observe', $allSteps)
@@ -262,6 +272,9 @@ time.sleep(60)
         wrong_status = @('observe', $allSteps)
         unverified_seed = @('observe', $allSteps)
         untyped_seed = @('observe', $allSteps)
+        capture_marker_missing = @('observe', $allSteps)
+        capture_marker_true = @('observe', $allSteps)
+        capture_marker_string = @('observe', $allSteps)
         cleanup_blocked = @('cleanup', $allSteps)
         composed_archive = @('archive.digest', 'load archive_http')
         composed_model = @('model.digest', "$beforeModel model_http")
@@ -303,6 +316,8 @@ time.sleep(60)
         composed_capture_unlisted = @('ready.reply (field=capture.state; last=unknown)', $captureSteps)
         composed_capture_pid = @('ready.reply (field=pid; last=unknown)', $captureSteps)
         composed_capture_model_error = @('ready.reply (field=error; last=unknown)', $captureSteps)
+        composed_listener_running = @('ready.reply (field=listener.running; last=unknown)', "$seededSteps listener_status_reached")
+        composed_listener_running_relaunch = @('relaunch', "$seededSteps listener_status_reached")
         composed_success = @('', $seededSteps)
     }
     $cleanedSeedRuns = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -399,7 +414,9 @@ time.sleep(60)
                     'unverified_seed', 'untyped_seed', 'composed_unverified_seed', 'composed_untyped_seed' -or
                     $case -clike 'composed_seed_path_*' -or $case -clike 'composed_ready_reply*' -or
                     $case -clike 'composed_startup_*' -or $case -clike 'ready_exit_*' -or
-                    $case -clike 'composed_capture_*' -or $case -cin 'ready_unlisted_field', 'ready_unlisted_code', 'ready_unlisted_capture_state') {
+                    $case -clike 'composed_capture_*' -or $case -clike 'composed_listener_*' -or $case -clike 'capture_marker_*' -or
+                    $case -cin 'ready_unlisted_field', 'ready_unlisted_code', 'ready_unlisted_capture_state', 'ready_unlisted_listener_field',
+                    'ready_listener_trailing_text') {
                     $fixedLine = '\A' + [regex]::Escape($expectedMessage) + '\r?\n\z'
                     if ($rawOut.Length -or $rawErr -cnotmatch $fixedLine) { throw "FAIL prepare.entry.$case exact streams" }
                 }
@@ -423,7 +440,8 @@ time.sleep(60)
                     }
                 } else {
                     $record = $out | ConvertFrom-Json -AsHashtable
-                    if ($record.Count -ne 4 -or $record.mode -cne 'prepare' -or $record.status -cne 'prepared' -or $record.seed_verified -cne $true -or
+                    if ($record.Count -ne 5 -or $record.mode -cne 'prepare' -or $record.status -cne 'prepared' -or $record.seed_verified -cne $true -or
+                        $record.capture_exercised -isnot [bool] -or $record.capture_exercised -or
                         $record.sidenote_source_commit -cne $sha) { throw "FAIL prepare.entry.$case projection" }
                 }
             }
@@ -433,6 +451,7 @@ time.sleep(60)
                 'ok prepare.readiness_limits_unchanged'
                 'ok prepare.seeded_composed_success'
                 'ok prepare.seeded_stdout_framing'
+                'ok prepare.entry.composed_listener_off'
                 $null = $cleanedSeedRuns.Add($case)
             }
             if ($case -ceq 'composed_ready_expired') {

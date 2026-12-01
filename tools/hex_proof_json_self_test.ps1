@@ -116,14 +116,23 @@ Assert-JsonRefused 'json.status_reply/exit' 'Hex status exited unsuccessfully.' 
 $listenerOff = $status.Replace('"running":true', '"running":false')
 $prepareReady = Read-HexStatusReply $listenerOff 0 $pin 123 -Preparation
 Assert-JsonFixture 'json.status_reply/prepare_listener_off' ($prepareReady.state -ceq 'ready' -and
-    $prepareReady.snapshot.listener_running -ceq $false) 'listener-off plus idle'
+    $prepareReady.snapshot.listener_running -is [bool] -and !$prepareReady.snapshot.listener_running) 'listener-off plus idle'
 
 $listenerMismatch = 'Candidate manifest mismatch: listener.running'
+Assert-JsonRefused 'json.status_reply/full_listener_off' $listenerMismatch {
+    Read-HexStatusReply $listenerOff 0 $pin 123
+}
 Assert-JsonRefused 'json.status_reply/prepare_listener_running' $listenerMismatch {
     Read-HexStatusReply $status 0 $pin 123 -Preparation
 }
 Assert-JsonRefused 'json.status_reply/prepare_listener_quoted' 'Invalid Hex reply property: running' {
     Read-HexStatusReply ($listenerOff.Replace('"running":false', '"running":"false"')) 0 $pin 123 -Preparation
+}
+Assert-JsonRefused 'json.status_reply/prepare_listener_missing' 'Invalid Hex reply property: running' {
+    Read-HexStatusReply ($listenerOff.Replace('"listener":{"running":false}', '"listener":{}')) 0 $pin 123 -Preparation
+}
+Assert-JsonRefused 'json.status_reply/prepare_pid' 'Candidate manifest mismatch: pid' {
+    Read-HexStatusReply $listenerOff 0 $pin 124 -Preparation
 }
 Assert-JsonRefused 'json.status_reply/prepare_capture_recording' 'Candidate manifest mismatch: capture.state' {
     Read-HexStatusReply ($listenerOff.Replace('"capture":{"state":"idle"}', '"capture":{"state":"recording"}')) 0 $pin 123 -Preparation
@@ -140,10 +149,19 @@ Assert-JsonFixture 'json.status_reply/full_unknown' (
     (Read-HexStatusReply $fullUnknown 0 $pin 123).state -ceq 'capture-unknown') 'full unknown is polling-only'
 Assert-JsonFixture 'json.status_reply/listener_field' ((Get-ProofStatusField $listenerMismatch) -ceq 'listener.running' -and
     (Get-ProofStatusField 'Candidate manifest mismatch: listenerXrunning') -ceq 'unknown' -and
+    (Get-ProofStatusField "junk $listenerMismatch") -ceq 'unknown' -and
+    (Get-ProofStatusField ($listenerMismatch + [char]10)) -ceq 'unknown' -and
     (Get-ProofStatusField "$listenerMismatch hex-proof-output-canary") -ceq 'unknown') 'only the exact listener field is recognized'
 
 $seedId = 'parakeet_unified_en'
 $seedStatus = $status.Replace('"preparing":null', '"preparing":null,"language":"en","installed":true,"error":null,"downloaded_bytes":0')
+$prepareSeed = $seedStatus.Replace('"running":true', '"running":false')
+$seedReady = Read-HexStatusReply $prepareSeed 0 $pin 123 $seedId -Preparation
+Assert-JsonFixture 'json.status_reply/prepare_seeded' ($seedReady.state -ceq 'ready' -and
+    $seedReady.snapshot.model_id -ceq $seedId -and $seedReady.snapshot.listener_running -ceq $false) 'seeded preparation ready'
+Assert-JsonRefused 'json.status_reply/prepare_seed_uninstalled' 'Candidate manifest mismatch: model.installed' {
+    Read-HexStatusReply ($prepareSeed.Replace('"installed":true', '"installed":false')) 0 $pin 123 $seedId -Preparation
+}
 foreach ($case in @(
     @('"id":"parakeet_unified_en"', '"id":"parakeet_v3"', 'Candidate manifest mismatch: model.id'),
     @('"language":"en"', '"language":"fr"', 'Candidate manifest mismatch: model.language'),
@@ -257,14 +275,14 @@ Assert-JsonRefused 'json.strict_parse/nullable_shape' 'Invalid manifest null: nu
     Assert-HexManifest (Read-ProofJson 'false') $null 'nullable'
 }
 
-$after = Read-HexStatusReply ($status.Replace('"pid":123', '"pid":124').Replace('"running":true', '"running":false').
+$after = Read-HexStatusReply ($status.Replace('"pid":123', '"pid":124').Replace('parakeet_unified_en', 'parakeet_v2').
     Insert(1, '"extra":{"path":"hex-proof-path-canary"},')) 0 $pin 124
 $projection = New-HexPairProjection $evidence 'windows_x86_64' $before $after $probe
 $expectedProjection = [ordered]@{
     target = 'windows_x86_64'; version = $produced.version; source_commit = $produced.source_commit; publish_run = $produced.publish_run
     artifacts = $produced.artifacts
     before = @{ app_version = $produced.version; protocol = 6; model_id = 'parakeet_unified_en'; listener_running = $true }
-    after = @{ app_version = $produced.version; protocol = 6; model_id = 'parakeet_unified_en'; listener_running = $false }
+    after = @{ app_version = $produced.version; protocol = 6; model_id = 'parakeet_v2'; listener_running = $true }
     relaunch_new_pid = $true; probe = ($probeText | ConvertFrom-Json -AsHashtable)
 }
 $projected = $projection | ConvertTo-Json -Compress -Depth 8

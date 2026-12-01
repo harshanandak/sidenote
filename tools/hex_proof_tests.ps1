@@ -112,6 +112,17 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok json.status_reply/prepare_listener_running_unknown' -or
     $results -cnotcontains 'ok json.status_reply/prepare_unknown' -or $results -cnotcontains 'ok json.status_reply/full_unknown' -or
     $results -cnotcontains 'ok json.status_reply/listener_field' -or
+    $results -cnotcontains 'ok json.status_reply/full_listener_off' -or $results -cnotcontains 'ok json.status_reply/prepare_listener_missing' -or
+    $results -cnotcontains 'ok json.status_reply/prepare_pid' -or $results -cnotcontains 'ok json.status_reply/prepare_seeded' -or
+    $results -cnotcontains 'ok json.status_reply/prepare_seed_uninstalled' -or
+    $results -cnotcontains 'ok pair.full_listener_off' -or $results -cnotcontains 'ok pair.full_listener_off_relaunch' -or
+    $results -cnotcontains 'ok pair.capture_recovers' -or $results -cnotcontains 'ok pair.capture_expires' -or
+    $results -cnotcontains 'ok qualification.prepare.listener_off' -or $results -cnotcontains 'ok seed.listener_off' -or
+    $results -cnotcontains 'ok prepare.entry.composed_listener_off' -or $results -cnotcontains 'ok prepare.entry.composed_listener_running' -or
+    $results -cnotcontains 'ok prepare.entry.composed_listener_running_relaunch' -or
+    $results -cnotcontains 'ok prepare.entry.capture_marker_missing' -or $results -cnotcontains 'ok prepare.entry.capture_marker_true' -or
+    $results -cnotcontains 'ok prepare.entry.capture_marker_string' -or $results -cnotcontains 'ok prepare.entry.ready_unlisted_listener_field' -or
+    $results -cnotcontains 'ok prepare.entry.ready_listener_trailing_text' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
     $results -cnotcontains 'ok qualification.prepare.stop_failure' -or
     $results -cnotcontains 'ok seed.destination' -or $results -cnotcontains 'ok seed.reparse_refused' -or
