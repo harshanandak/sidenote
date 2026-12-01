@@ -1,6 +1,6 @@
 use super::corpus::{fixture_root, hex_ids, read_json, read_text};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 fn questions() -> Value {
@@ -232,6 +232,33 @@ fn questions_references_resolve_and_deleted_ids_are_only_forbidden() {
 }
 
 #[test]
+fn questions_global_labels_are_consistent_for_each_item() {
+    let mut seen = BTreeMap::new();
+    for case in cases() {
+        for hit in case["expected"].as_array().unwrap() {
+            let id = hit["id"].as_str().unwrap();
+            for label in ["stale", "conflict", "unreviewed", "baseline_unknown"] {
+                let present = hit["labels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value.as_str() == Some(label));
+                let key = (id.to_owned(), label.to_owned());
+                if let Some((expected, first_case)) = seen.get(&key) {
+                    assert_eq!(
+                        *expected, present,
+                        "label {label} for {id} differs between {first_case} and {}",
+                        case["id"]
+                    );
+                } else {
+                    seen.insert(key, (present, case["id"].as_str().unwrap().to_owned()));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn questions_expected_items_match_their_operation_answer_schema() {
     let search_schema = read_json("schema/search.answer.schema.json");
     let card_schema = read_json("schema/card.answer.schema.json");
@@ -322,27 +349,26 @@ fn questions_expected_items_match_their_operation_answer_schema() {
                 );
             }
             if let Some(memory_id) = hit["id"].as_str().unwrap().strip_prefix("memory:") {
-                if let Some(record) = memory_records["records"]
+                let record = memory_records["records"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .find(|record| record["id"].as_str() == Some(memory_id))
-                {
-                    assert_eq!(
-                        hit["basis"].as_str().unwrap(),
-                        record["basis"].as_str().unwrap(),
-                        "memory basis mismatch for {} in {}",
-                        hit["id"],
-                        case["id"]
-                    );
-                    assert_eq!(
-                        hit["status"].as_str().unwrap(),
-                        record["status"].as_str().unwrap(),
-                        "memory status mismatch for {} in {}",
-                        hit["id"],
-                        case["id"]
-                    );
-                }
+                    .unwrap_or_else(|| panic!("unresolved memory record {memory_id}"));
+                assert_eq!(
+                    hit["basis"].as_str().unwrap(),
+                    record["basis"].as_str().unwrap(),
+                    "memory basis mismatch for {} in {}",
+                    hit["id"],
+                    case["id"]
+                );
+                assert_eq!(
+                    hit["status"].as_str().unwrap(),
+                    record["status"].as_str().unwrap(),
+                    "memory status mismatch for {} in {}",
+                    hit["id"],
+                    case["id"]
+                );
             }
             for required_key in required {
                 let required_key = required_key.as_str().unwrap();
