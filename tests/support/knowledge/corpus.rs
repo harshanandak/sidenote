@@ -1,7 +1,7 @@
-use meetings_domain::{Actor, ChatMessage, ChatThread, Envelope, TitleSource};
+use meetings_domain::{Actor, ChatMessage, ChatScope, ChatThread, Envelope, TitleSource};
 use serde_json::Value;
 use sidenote::core::Manifest;
-use sidenote::core::memory::{Basis, MemoryFile, ProposalStatus, RecordStatus};
+use sidenote::core::memory::{Basis, MemoryFile, MemorySource, ProposalStatus, RecordStatus};
 use sidenote::core::recording_source::{CompletedMeeting, Source, folders::Discovery};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -537,6 +537,231 @@ fn link_workspace<'a>(assignments: &'a Value, id: &str) -> &'a str {
         .unwrap_or_else(|| panic!("link endpoint {id} has no workspace assignment"))
 }
 
+fn sidecar_edges(group: &Value) -> BTreeMap<String, BTreeSet<String>> {
+    group
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(source, targets)| {
+            (
+                source.clone(),
+                targets
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|target| target.as_str().unwrap().to_owned())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn memory_meeting_capture(reference: &str) -> String {
+    let inner = reference
+        .strip_prefix("[[")
+        .and_then(|inner| inner.strip_suffix("]]"))
+        .unwrap_or_else(|| panic!("memory meeting reference {reference} is not bracketed"));
+    inner
+        .split('@')
+        .next()
+        .unwrap_or_else(|| panic!("memory meeting reference {reference} is empty"))
+        .to_owned()
+}
+
+fn inverse_map(state: &Value, key: &str) -> BTreeMap<String, String> {
+    state[key]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(logical, wire)| {
+            (
+                wire.as_str()
+                    .unwrap_or_else(|| panic!("{key}.{logical} must be a wire id string"))
+                    .to_owned(),
+                logical.clone(),
+            )
+        })
+        .collect()
+}
+
+fn workspace_for_wire<'a>(workspaces: &'a BTreeMap<String, String>, wire: &str) -> &'a str {
+    workspaces
+        .get(wire)
+        .map(String::as_str)
+        .unwrap_or_else(|| panic!("unknown workspace wire id {wire}"))
+}
+
+fn native_memory_edges(
+    state: &Value,
+    memory: &MemoryFile,
+) -> (
+    BTreeMap<String, BTreeSet<String>>,
+    BTreeMap<String, BTreeSet<String>>,
+) {
+    let assignments = &state["item_workspaces"];
+    let live_meetings = hex_ids().into_iter().collect::<BTreeSet<_>>();
+    let missing_kb = state["traps"]["missing_source_path"].as_str().unwrap();
+    let mut meeting_edges = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut kb_edges = BTreeMap::<String, BTreeSet<String>>::new();
+    for record in &memory.records {
+        let memory_workspace = link_workspace(&assignments["memory"], &record.id);
+        for source in &record.sources {
+            match source {
+                MemorySource::Meeting { reference } => {
+                    let capture = memory_meeting_capture(reference);
+                    assert!(
+                        live_meetings.contains(&capture),
+                        "memory {} cites missing meeting capture {capture}",
+                        record.id
+                    );
+                    assert_eq!(
+                        memory_workspace,
+                        link_workspace(&assignments["meetings"], &capture),
+                        "memory {} source {capture} crosses workspaces",
+                        record.id
+                    );
+                    meeting_edges
+                        .entry(capture)
+                        .or_default()
+                        .insert(record.id.clone());
+                }
+                MemorySource::Kb { path, .. } => {
+                    if !fixture_root().join(path).is_file() {
+                        assert_eq!(
+                            path.as_str(),
+                            missing_kb,
+                            "memory {} cites unapproved missing KB source {path}",
+                            record.id
+                        );
+                        continue;
+                    }
+                    assert_eq!(
+                        memory_workspace,
+                        link_workspace(&assignments["kb"], path),
+                        "memory {} source {path} crosses workspaces",
+                        record.id
+                    );
+                    kb_edges
+                        .entry(path.clone())
+                        .or_default()
+                        .insert(record.id.clone());
+                }
+            }
+        }
+    }
+    (meeting_edges, kb_edges)
+}
+
+fn native_chat_edges(state: &Value, chat: &ChatEnvelopes) -> BTreeMap<String, BTreeSet<String>> {
+    let assignments = &state["item_workspaces"];
+    let live_meetings = hex_ids().into_iter().collect::<BTreeSet<_>>();
+    let workspaces = inverse_map(state, "workspace_ids");
+    let meetings = inverse_map(state, "meeting_ids");
+    let projects = inverse_map(state, "project_ids");
+    let threads = chat
+        .threads
+        .values()
+        .map(|thread| (thread.id.to_string(), thread))
+        .collect::<BTreeMap<_, _>>();
+    let mut meeting_edges = BTreeMap::<String, BTreeSet<String>>::new();
+
+    for message in chat.messages.values() {
+        let parent_key = message.data.thread_id.to_string();
+        let parent = threads.get(&parent_key).unwrap_or_else(|| {
+            panic!(
+                "chat message {} has missing parent thread {parent_key}",
+                message.id
+            )
+        });
+        assert_eq!(
+            message.workspace_id, parent.workspace_id,
+            "chat message {} crosses parent thread {parent_key} workspace",
+            message.id
+        );
+        let message_wire = message.workspace_id.to_string();
+        let message_workspace = workspace_for_wire(&workspaces, &message_wire);
+        for citation in &message.data.citations {
+            let wire = citation.meeting_id.to_string();
+            let capture = meetings.get(&wire).unwrap_or_else(|| {
+                panic!("chat message {} cites unknown meeting {wire}", message.id)
+            });
+            assert!(
+                live_meetings.contains(capture),
+                "chat message {} cites deleted/missing capture {capture}",
+                message.id
+            );
+            assert_eq!(
+                message_workspace,
+                link_workspace(&assignments["meetings"], capture),
+                "chat message {} citation {capture} crosses workspaces",
+                message.id
+            );
+        }
+    }
+
+    for thread in chat.threads.values() {
+        let wire_workspace = thread.workspace_id.to_string();
+        let thread_workspace = workspace_for_wire(&workspaces, &wire_workspace);
+        match &thread.data.scope {
+            ChatScope::Meeting(meeting) => {
+                let wire = meeting.to_string();
+                let capture = meetings.get(&wire).unwrap_or_else(|| {
+                    panic!("chat thread {} scopes unknown meeting {wire}", thread.id)
+                });
+                assert!(
+                    live_meetings.contains(capture),
+                    "chat thread {} scopes deleted/missing capture {capture}",
+                    thread.id
+                );
+                assert_eq!(
+                    thread_workspace,
+                    link_workspace(&assignments["meetings"], capture),
+                    "chat thread {} meeting scope {capture} crosses workspaces",
+                    thread.id
+                );
+                meeting_edges
+                    .entry(thread.id.to_string())
+                    .or_default()
+                    .insert(wire);
+            }
+            ChatScope::Project(project) => {
+                let wire = project.to_string();
+                let logical = projects.get(&wire).unwrap_or_else(|| {
+                    panic!("chat thread {} scopes unknown project {wire}", thread.id)
+                });
+                assert_eq!(
+                    thread_workspace,
+                    link_workspace(&assignments["projects"], logical),
+                    "chat thread {} project scope {logical} crosses workspaces",
+                    thread.id
+                );
+            }
+            ChatScope::AllMeetings | ChatScope::None => {}
+        }
+    }
+    meeting_edges
+}
+
+fn validate_native_relationships(state: &Value, links: &Value, chat: &ChatEnvelopes) {
+    let memory = memory();
+    let (meeting_edges, kb_edges) = native_memory_edges(state, &memory);
+    assert_eq!(
+        meeting_edges,
+        sidecar_edges(&links["meeting_to_memory"]),
+        "native memory meeting sources differ from meeting_to_memory sidecar"
+    );
+    assert_eq!(
+        kb_edges,
+        sidecar_edges(&links["kb_to_memory"]),
+        "native memory KB sources differ from kb_to_memory sidecar"
+    );
+    assert_eq!(
+        native_chat_edges(state, chat),
+        sidecar_edges(&links["chat_to_meetings"]),
+        "native chat meeting scopes differ from chat_to_meetings sidecar"
+    );
+}
+
 #[test]
 fn corpus_links_stay_inside_one_workspace() {
     let state = read_json("source-state.json");
@@ -594,4 +819,6 @@ fn corpus_links_stay_inside_one_workspace() {
             );
         }
     }
+
+    validate_native_relationships(&state, &links, &chat);
 }

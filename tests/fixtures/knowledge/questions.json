@@ -1969,18 +1969,6 @@
           ]
         },
         {
-          "id": "memory:mem-decision-sqlite",
-          "cite": "memory:mem-decision-sqlite",
-          "passage": "Synthetic expectation for memory:mem-decision-sqlite",
-          "kind": "memory",
-          "origin": "record",
-          "basis": "source_supported",
-          "status": "active",
-          "labels": [
-            "stale"
-          ]
-        },
-        {
           "id": "memory:mem-person-priya-nair",
           "cite": "memory:mem-person-priya-nair",
           "passage": "Synthetic expectation for memory:mem-person-priya-nair",
@@ -1995,7 +1983,7 @@
       ],
       "must_not": [],
       "flags": {
-        "stale": true,
+        "stale": false,
         "conflict": false,
         "unreviewed": false,
         "suggested": false,
@@ -2016,8 +2004,8 @@
       },
       "ranking": [],
       "coverage": {
-        "expected": 3,
-        "minimum": 3,
+        "expected": 2,
+        "minimum": 2,
         "omissions": []
       },
       "truncation": {

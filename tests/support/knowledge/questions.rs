@@ -160,6 +160,7 @@ fn item_workspace(id: &str, state: &Value) -> Option<String> {
         ("memory:", "memory"),
         ("proposal:", "proposals"),
         ("kb:", "kb"),
+        ("project:", "projects"),
     ] {
         if let Some(key) = id.strip_prefix(prefix) {
             return assignments[kind][key].as_str().map(str::to_owned);
@@ -843,6 +844,37 @@ fn questions_expected_items_stay_inside_granted_workspaces() {
                 "{id} in {} is in {workspace}, outside granted/filtered workspaces {allowed:?}",
                 case["id"]
             );
+        }
+    }
+}
+
+#[test]
+fn questions_card_expansion_stays_in_the_selected_entity_workspace() {
+    let state = source_state();
+    for case in cases() {
+        if case["operation"].as_str().unwrap() != "card" {
+            continue;
+        }
+        let mut entities = Vec::new();
+        if let Some(entity) = case["entity"].as_str() {
+            entities.push(entity.to_owned());
+        }
+        for entity in case["entities"].as_array().into_iter().flatten() {
+            entities.push(entity.as_str().unwrap().to_owned());
+        }
+        for entity in entities {
+            let entity_workspace = item_workspace(&entity, &state)
+                .unwrap_or_else(|| panic!("no explicit workspace for card entity {entity}"));
+            for hit in case["expected"].as_array().unwrap() {
+                let id = hit["id"].as_str().unwrap();
+                let workspace = item_workspace(id, &state)
+                    .unwrap_or_else(|| panic!("no explicit workspace for {id}"));
+                assert_eq!(
+                    workspace, entity_workspace,
+                    "card hit {id} in {} is in {workspace}, outside selected entity {entity} workspace {entity_workspace}",
+                    case["id"]
+                );
+            }
         }
     }
 }
