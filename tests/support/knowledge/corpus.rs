@@ -1,7 +1,9 @@
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sidenote::core::Manifest;
-use sidenote::core::memory::{Basis, MemoryFile, MemorySource, ProposalStatus, RecordStatus};
+use sidenote::core::memory::{
+    Basis, MemoryFile, MemorySource, ProposalStatus, RecordStatus, RecordType,
+};
 use sidenote::core::recording_source::{CompletedMeeting, Source, folders::Discovery};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -324,6 +326,24 @@ fn corpus_trap_inventory_is_present() {
     {
         assert!(!fs::read_to_string(&path).unwrap().contains(transcript_only));
     }
+    let designated = "hex-input/1769002200000-109/transcript.ndjson";
+    for root in ["hex-input", "kb", "memory", "chat"] {
+        for path in walk_files(&fixture_root().join(root)) {
+            let relative = path
+                .strip_prefix(fixture_root())
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if relative == designated {
+                continue;
+            }
+            let contents = String::from_utf8_lossy(&fs::read(&path).unwrap());
+            assert!(
+                !contents.contains(transcript_only),
+                "transcript-only fact leaks into retrievable {relative}"
+            );
+        }
+    }
     assert_eq!(traps["alias"], "Mira");
     assert_eq!(traps["misspelling"], "Pria Nair");
     assert_eq!(traps["ambiguous_attendee"], "Aarav");
@@ -346,28 +366,63 @@ fn corpus_trap_inventory_is_present() {
         2
     );
 
-    let rows = read_text("hex-input/1767952800000-104/transcript.ndjson")
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
-        .collect::<Vec<_>>();
+    let bilingual = &traps["hindi_english_same_timestamp"];
+    let rows = read_text(&format!(
+        "hex-input/{}/transcript.ndjson",
+        bilingual["capture"].as_str().unwrap()
+    ))
+    .lines()
+    .map(|line| serde_json::from_str::<Value>(line).unwrap())
+    .collect::<Vec<_>>();
+    let start_ms = bilingual["start_ms"].as_u64().unwrap();
     assert!(
-        rows.iter()
-            .any(|row| row["language"] == "hi" && row["start_ms"] == 12000)
+        rows
+            .iter()
+            .any(|row| row["language"] == "hi" && row["start_ms"] == start_ms)
     );
     assert!(
-        rows.iter()
-            .any(|row| row["language"] == "en" && row["start_ms"] == 12000)
+        rows
+            .iter()
+            .any(|row| row["language"] == "en" && row["start_ms"] == start_ms)
     );
 
     let memory = memory();
     let conflict = traps["active_conflict_pair"].as_array().unwrap();
-    for id in conflict {
-        let record = memory
-            .records
-            .iter()
-            .find(|record| record.id.as_str() == id.as_str().unwrap())
-            .unwrap();
+    assert_eq!(
+        conflict.len(),
+        2,
+        "active conflict pair must name exactly two records"
+    );
+    let pair = conflict
+        .iter()
+        .map(|id| {
+            let id = id.as_str().unwrap();
+            memory
+                .records
+                .iter()
+                .find(|record| record.id.as_str() == id)
+                .unwrap_or_else(|| panic!("conflict pair member {id} is not a memory record"))
+        })
+        .collect::<Vec<_>>();
+    assert_ne!(pair[0].id, pair[1].id, "conflict pair members must differ");
+    for record in &pair {
         assert_eq!(record.status, RecordStatus::Active);
+        assert_eq!(record.record_type, RecordType::Commitment);
+    }
+    assert_eq!(
+        pair[0].project, pair[1].project,
+        "conflict pair must share one project"
+    );
+    assert_ne!(
+        pair[0].updated_at, pair[1].updated_at,
+        "conflict pair must carry different dates"
+    );
+    for record in &pair {
+        assert!(
+            record.supersedes.is_none(),
+            "conflict pair member {} must not supersede another record",
+            record.id
+        );
     }
     assert!(
         memory
@@ -626,19 +681,18 @@ fn memory_meeting_capture(reference: &str) -> String {
 }
 
 fn inverse_map(state: &Value, key: &str) -> BTreeMap<String, String> {
-    state[key]
-        .as_object()
-        .unwrap()
-        .iter()
-        .map(|(logical, wire)| {
-            (
-                wire.as_str()
-                    .unwrap_or_else(|| panic!("{key}.{logical} must be a wire id string"))
-                    .to_owned(),
-                logical.clone(),
-            )
-        })
-        .collect()
+    let mut inverted = BTreeMap::new();
+    for (logical, wire) in state[key].as_object().unwrap() {
+        let wire = wire
+            .as_str()
+            .unwrap_or_else(|| panic!("{key}.{logical} must be a wire id string"))
+            .to_owned();
+        assert!(
+            inverted.insert(wire.clone(), logical.clone()).is_none(),
+            "{key} wire id {wire} is shared by more than one logical id"
+        );
+    }
+    inverted
 }
 
 fn workspace_for_wire<'a>(workspaces: &'a BTreeMap<String, String>, wire: &str) -> &'a str {

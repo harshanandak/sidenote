@@ -545,7 +545,29 @@ fn case_names_project(case: &Value, project: &Value) -> bool {
 }
 
 #[test]
+fn basis_rank(basis: &str) -> u8 {
+    match basis {
+        "owner_confirmed" => 3,
+        "source_supported" => 2,
+        "inferred" => 1,
+        "unknown" => 0,
+        other => panic!("unknown memory basis {other}"),
+    }
+}
+
+fn memory_basis<'a>(memory_id: &str, memory: &'a Value) -> &'a str {
+    memory["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"].as_str() == Some(memory_id))
+        .unwrap_or_else(|| panic!("ranking references unknown memory {memory_id}"))["basis"]
+        .as_str()
+        .unwrap()
+}
+
 fn questions_cases_are_versioned_counted_and_shaped() {
+    let memory = memory_json();
     let document = questions();
     assert_eq!(document["schema"], 1);
     assert_eq!(document["k"], 5);
@@ -581,6 +603,31 @@ fn questions_cases_are_versioned_counted_and_shaped() {
         assert!(case["truncation"].is_object());
         assert!(case["expected"].as_array().unwrap().len() <= 5);
         assert!(!expected_overlap(case));
+        let expected_len = case["expected"].as_array().unwrap().len();
+        let coverage_expected = case["coverage"]["expected"].as_u64().unwrap() as usize;
+        assert_eq!(
+            coverage_expected, expected_len,
+            "coverage.expected does not match the expected hit count in {}",
+            case["id"]
+        );
+        let minimum = case["coverage"]["minimum"].as_u64().unwrap() as usize;
+        assert!(
+            minimum <= coverage_expected,
+            "coverage.minimum exceeds coverage.expected in {}",
+            case["id"]
+        );
+        if expected_len == 0 {
+            assert!(
+                [
+                    "q005-forgotten-memory",
+                    "q006-deleted-meeting",
+                    "q017-confidential-denied"
+                ]
+                .contains(&case["id"].as_str().unwrap()),
+                "empty expected list outside the deliberate empty cases in {}",
+                case["id"]
+            );
+        }
         for key in [
             "stale",
             "conflict",
@@ -638,7 +685,25 @@ fn questions_cases_are_versioned_counted_and_shaped() {
             }
         }
         for pair in case["ranking"].as_array().unwrap() {
-            assert_eq!(pair.as_array().unwrap().len(), 2);
+            let pair = pair.as_array().unwrap();
+            assert_eq!(pair.len(), 2);
+            let bases = pair
+                .iter()
+                .filter_map(|hit| {
+                    hit.as_str()
+                        .unwrap()
+                        .strip_prefix("memory:")
+                        .map(|memory_id| memory_basis(memory_id, &memory))
+                })
+                .collect::<Vec<_>>();
+            if bases.len() == 2 {
+                assert!(
+                    basis_rank(bases[0]) >= basis_rank(bases[1]),
+                    "ranking pair {:?} in {} orders a weaker basis before a stronger one",
+                    pair,
+                    case["id"]
+                );
+            }
         }
     }
 }
@@ -713,6 +778,43 @@ fn questions_global_labels_are_consistent_for_each_item() {
                 } else {
                     seen.insert(key, (present, case["id"].as_str().unwrap().to_owned()));
                 }
+            }
+        }
+    }
+
+    let memory = memory_json();
+    let state = source_state();
+    let conflict = state["traps"]["active_conflict_pair"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| format!("memory:{}", id.as_str().unwrap()))
+        .collect::<BTreeSet<_>>();
+    for case in cases() {
+        for hit in case["expected"].as_array().unwrap() {
+            let id = hit["id"].as_str().unwrap();
+            if let Some(proposal_id) = id.strip_prefix("proposal:") {
+                let status = memory["proposals"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|proposal| proposal["id"].as_str() == Some(proposal_id))
+                    .unwrap_or_else(|| panic!("unknown proposal {proposal_id}"))["status"]
+                    .as_str()
+                    .unwrap();
+                assert_eq!(
+                    has_label(hit, "unreviewed"),
+                    status == "pending",
+                    "unreviewed label on {id} in {} does not match proposal status {status}",
+                    case["id"]
+                );
+            }
+            if conflict.contains(id) {
+                assert!(
+                    has_label(hit, "conflict"),
+                    "conflict pair member {id} in {} must carry the conflict label",
+                    case["id"]
+                );
             }
         }
     }
