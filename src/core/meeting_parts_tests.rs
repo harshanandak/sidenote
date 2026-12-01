@@ -413,6 +413,195 @@ fn guard2_prepared_baseline_limit_includes_both_frames() {
 }
 
 #[test]
+fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let id = guard2_recording(root, &hex).id;
+    let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    crate::core::recording_guard::keep_in(root, &id).unwrap();
+    let result = ended
+        .admit_ended_notes(root, &hex, Automatic, |_, source, id| {
+            guard2_automatic(root, source, id)
+        })
+        .unwrap();
+    assert!(matches!(result, EndedNotes::Admitted(Admission::Queued(_))));
+    let folder = inputs(root).join(&id);
+    let files = [
+        "manifest.json",
+        "sidenote-parts.json",
+        "transcript.ndjson",
+        input::PART_BASELINES,
+    ]
+    .map(|name| folder.join(name));
+    let snapshot = files.each_ref().map(|file| fs::read(file).unwrap());
+    let sidecar = &files[3];
+    let job = root.join("local/notes-jobs").join(format!("{id}.json"));
+    let calls = Cell::new(0);
+    let submit = || {
+        read(root, &id)
+            .unwrap()
+            .unwrap()
+            .admit_ended_notes(root, &hex, Automatic, |_, _, _| {
+                calls.set(calls.get() + 1);
+                Ok(None::<()>)
+            })
+            .unwrap()
+    };
+
+    let legacy = fs::read(&job).unwrap();
+    fs::remove_file(sidecar).unwrap();
+    assert!(matches!(submit(), EndedNotes::Prepared(None)));
+    assert_saved_bytes(sidecar, &snapshot[3]);
+    assert_saved_bytes(&job, &legacy);
+
+    // Seed the future receipt from the published bytes without using the verifier.
+    let receipt = |bytes: &[Vec<u8>; 4]| {
+        let mut hash = blake3::Hasher::new();
+        for bytes in bytes {
+            hash.update(blake3::hash(bytes).as_bytes());
+        }
+        let mut job: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+        job["input_revision"] = format!("ended:2:{}", hash.finalize().to_hex()).into();
+        job
+    };
+    store_io::write(&job, &receipt(&snapshot)).unwrap();
+    let bound = fs::read(&job).unwrap();
+    ended
+        .clone()
+        .save_progress(root, false, Some(("200-2", 99_000)))
+        .unwrap();
+    let saved = read(root, &id).unwrap().unwrap();
+    assert_eq!(saved.parts[1].duration_ms, 99_000);
+    assert!(matches!(submit(), EndedNotes::Prepared(None)));
+    let record = path(root, &id).unwrap();
+    let record_bytes = fs::read(&record).unwrap();
+    assert_eq!(
+        files.each_ref().map(|file| fs::read(file).unwrap()),
+        snapshot
+    );
+
+    fs::remove_file(sidecar).unwrap();
+    let EndedNotes::Waiting(error) = submit() else {
+        panic!("a bound capture cannot be backfilled");
+    };
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(!sidecar.exists());
+    fs::write(sidecar, []).unwrap();
+    let EndedNotes::Waiting(error) = submit() else {
+        panic!("an empty sidecar has no frames");
+    };
+    assert_eq!(
+        store_io::message(&error),
+        Some("Invalid meeting part baseline framing")
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(sidecar)
+        .unwrap()
+        .set_len(external_baselines::MAX_BYTES + 1)
+        .unwrap();
+    let EndedNotes::Waiting(error) = submit() else {
+        panic!("an oversized bound sidecar cannot be read");
+    };
+    assert_eq!(error.to_string(), "UNSAFE_MEETING_INPUT");
+    fs::write(sidecar, &snapshot[3]).unwrap();
+
+    let mut edited_frame = snapshot[3].clone();
+    let offset = edited_frame
+        .windows(b"Synthetic".len())
+        .position(|bytes| bytes == b"Synthetic")
+        .unwrap();
+    edited_frame[offset..offset + b"Synthetic".len()].copy_from_slice(b"Alternate");
+    for (index, changed) in [
+        (0, [b" ".as_slice(), &snapshot[0]].concat()),
+        (1, [b" ".as_slice(), &snapshot[1]].concat()),
+        (2, [b" ".as_slice(), &snapshot[2]].concat()),
+        (3, edited_frame),
+    ] {
+        fs::write(&files[index], &changed).unwrap();
+        let EndedNotes::Waiting(error) = submit() else {
+            panic!("changed capture reached admission");
+        };
+        assert_eq!(
+            store_io::message(&error),
+            Some("Admitted recording input changed")
+        );
+        assert_saved_bytes(&files[index], &changed);
+        fs::write(&files[index], &snapshot[index]).unwrap();
+    }
+    let mut saved_parts: Vec<Part> = serde_json::from_slice(&snapshot[1]).unwrap();
+    saved_parts.reverse();
+    for (index, bytes, message) in [
+        (
+            1,
+            serde_json::to_vec(&saved_parts).unwrap(),
+            "Prepared recording input changed",
+        ),
+        (
+            2,
+            br#"{"start_ms":0,"text":3}"#.to_vec(),
+            "Invalid preferred transcript row",
+        ),
+    ] {
+        let mut changed = snapshot.clone();
+        changed[index] = bytes;
+        fs::write(&files[index], &changed[index]).unwrap();
+        store_io::write(&job, &receipt(&changed)).unwrap();
+        let invalid_receipt = fs::read(&job).unwrap();
+        let EndedNotes::Waiting(error) = submit() else {
+            panic!("a matching digest cannot authorize invalid input");
+        };
+        assert_eq!(store_io::message(&error), Some(message));
+        assert_saved_bytes(&job, &invalid_receipt);
+        fs::write(&files[index], &snapshot[index]).unwrap();
+    }
+    assert_eq!(calls.get(), 2);
+    fs::write(&job, &bound).unwrap();
+    for after_verification in [false, true] {
+        let mut changed_manifest: serde_json::Value = serde_json::from_slice(&snapshot[0]).unwrap();
+        let requested = changed_manifest["notes_requested_at_ms"].as_i64().unwrap();
+        changed_manifest["notes_requested_at_ms"] = requested.checked_add(1).unwrap().into();
+        let manifest_path = files[0].clone();
+        external_baselines::BEFORE_PREPARED_TRANSCRIPT_READ.set(Some(Box::new(move || {
+            let replace = move || store_io::write(&manifest_path, &changed_manifest).unwrap();
+            if after_verification {
+                external_baselines::BEFORE_PREPARED_TRANSCRIPT_READ.set(Some(Box::new(replace)));
+            } else {
+                replace();
+            }
+        })));
+        let EndedNotes::Waiting(error) = submit() else {
+            panic!("a replaced request timestamp reached admission");
+        };
+        assert_eq!(
+            store_io::message(&error),
+            Some("Admitted recording input changed")
+        );
+        assert_eq!(calls.get(), 2);
+        assert_saved_bytes(&job, &bound);
+        fs::write(&files[0], &snapshot[0]).unwrap();
+    }
+
+    let remove_after_verification = files[3].clone();
+    external_baselines::BEFORE_PREPARED_TRANSCRIPT_READ.set(Some(Box::new(move || {
+        external_baselines::BEFORE_PREPARED_TRANSCRIPT_READ.set(Some(Box::new(move || {
+            fs::remove_file(remove_after_verification).unwrap();
+        })));
+    })));
+    assert!(matches!(submit(), EndedNotes::Prepared(None)));
+    assert!(!sidecar.exists());
+    fs::write(sidecar, &snapshot[3]).unwrap();
+    assert_eq!(calls.get(), 3);
+    assert_saved_bytes(&job, &bound);
+    assert_saved_bytes(&record, &record_bytes);
+    assert_eq!(
+        files.each_ref().map(|file| fs::read(file).unwrap()),
+        snapshot
+    );
+}
+
+#[test]
 fn guard2_prepared_request_survives_retry_without_new_revision() {
     let launches = Cell::new(0);
     for external in [false, true] {

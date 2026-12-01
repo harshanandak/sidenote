@@ -1,6 +1,10 @@
 use super::transcript;
 use crate::core::{
-    file_reads, live::ROLLING_MAX_BYTES, meeting_router::inputs::Snapshot, store_io,
+    file_reads,
+    live::ROLLING_MAX_BYTES,
+    meeting_parts::{Meeting, Part},
+    meeting_router::inputs::Snapshot,
+    store_io,
 };
 use std::{io, path::Path};
 
@@ -64,18 +68,77 @@ pub(crate) fn frames(bytes: &[u8], part_count: usize) -> io::Result<Vec<&str>> {
             .ok_or_else(invalid_frame)?;
         let len = usize::try_from(u64::from_le_bytes(*header)).map_err(|_| invalid_frame())?;
         let (frame, rest) = payload.split_at_checked(len).ok_or_else(invalid_frame)?;
-        let frame = std::str::from_utf8(frame)
-            .map_err(|_| store_io::invalid("Invalid preferred transcript encoding"))?;
-        for line in frame.lines().filter(|line| !line.trim().is_empty()) {
-            if !transcript::valid_external_row(line) {
-                return Err(store_io::invalid("Invalid preferred transcript row"));
-            }
-        }
-        frames.push(frame);
+        frames.push(valid_transcript(frame)?);
         remaining = rest;
     }
     if !remaining.is_empty() {
         return Err(invalid_frame());
     }
     Ok(frames)
+}
+
+fn valid_transcript(bytes: &[u8]) -> io::Result<&str> {
+    let raw = std::str::from_utf8(bytes)
+        .map_err(|_| store_io::invalid("Invalid preferred transcript encoding"))?;
+    for line in raw.lines().filter(|line| !line.trim().is_empty()) {
+        if !transcript::valid_external_row(line) {
+            return Err(store_io::invalid("Invalid preferred transcript row"));
+        }
+    }
+    Ok(raw)
+}
+
+pub(crate) struct Capture {
+    pub(crate) manifest: Vec<u8>,
+    ordered: Vec<u8>,
+    parts: Vec<Part>,
+    transcript: Vec<u8>,
+    pub(crate) baselines: Vec<u8>,
+}
+
+impl Capture {
+    pub fn read(folder: &Path, saved: &Meeting) -> io::Result<Self> {
+        if transcript::capture_transcript_override(folder, 0)?.is_some() {
+            return Err(store_io::invalid("Unexpected transcript override"));
+        }
+        let snapshot = PreparedSnapshot::new(folder);
+        let manifest = snapshot.manifest()?;
+        let parsed: serde_json::Value = serde_json::from_slice(&manifest)?;
+        let ordered = snapshot.parts()?;
+        let parts: Vec<Part> = serde_json::from_slice(&ordered)?;
+        // Progress can update durations in the record. Offsets belong to the captured parts.
+        if parsed["status"] != "complete"
+            || !parsed["notes_requested_at_ms"].is_i64()
+            || !parts
+                .iter()
+                .map(|part| (&part.id, part.started_ms))
+                .eq(saved.parts.iter().map(|part| (&part.id, part.started_ms)))
+        {
+            return Err(store_io::invalid("Prepared recording input changed"));
+        }
+        let transcript = snapshot.transcript()?;
+        valid_transcript(&transcript)?;
+        let baselines = snapshot.baselines()?.ok_or(io::ErrorKind::NotFound)?;
+        frames(&baselines, parts.len())?;
+        Ok(Self {
+            manifest,
+            ordered,
+            parts,
+            transcript,
+            baselines,
+        })
+    }
+
+    pub fn revision(&self) -> String {
+        let mut hash = blake3::Hasher::new();
+        for bytes in [
+            &self.manifest,
+            &self.ordered,
+            &self.transcript,
+            &self.baselines,
+        ] {
+            hash.update(blake3::hash(bytes).as_bytes());
+        }
+        format!("ended:{}:{}", self.parts.len(), hash.finalize().to_hex())
+    }
 }

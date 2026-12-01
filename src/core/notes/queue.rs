@@ -1,6 +1,7 @@
 use super::{
     Admission, Engine, Helper, JobState, Language, NotesSettings, Request,
     attempt::{self, Generation},
+    external_baselines::Capture,
     helper::{self, Failure, Run},
     language, prompt, schema, transcript, translation,
 };
@@ -89,7 +90,29 @@ impl Job {
                 || self.next_try_at.is_none_or(|at| at <= time)))
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
     }
+    fn bound_parts(&self) -> Option<usize> {
+        let revision = self.input_revision.as_deref()?.strip_prefix("ended:")?;
+        revision.split_once(':')?.0.parse().ok()
+    }
 }
+
+pub(crate) fn verified_ended_capture(
+    root: &Path,
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+) -> io::Result<Option<Capture>> {
+    let Some(job) =
+        read(root, &saved.id)?.filter(|job| job.bound_parts() == Some(saved.parts.len()))
+    else {
+        return Ok(None);
+    };
+    let capture = Capture::read(folder, saved)?;
+    if job.input_revision.as_ref() != Some(&capture.revision()) {
+        return Err(store_io::invalid("Admitted recording input changed"));
+    }
+    Ok(Some(capture))
+}
+
 enum Input {
     Original,
     Saved(String),
