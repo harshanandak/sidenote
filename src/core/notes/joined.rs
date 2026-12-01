@@ -75,28 +75,13 @@ pub(super) fn chosen(
     ended_ms: i64,
     now_ms: i64,
 ) -> io::Result<Chosen> {
-    chosen_from(root, hex, id, folder, chosen, (ended_ms, now_ms), None)
-}
-
-pub(super) fn chosen_from(
-    root: &Path,
-    hex: &Path,
-    id: &str,
-    folder: &Path,
-    chosen: Option<&str>,
-    (ended_ms, now_ms): (i64, i64),
-    bound: Option<&queue::EndedInput>,
-) -> io::Result<Chosen> {
     if !core::meeting_router::jobs::notes_enabled(root)? {
         return Ok(None);
     }
-    let manifest: serde_json::Value = match bound {
-        Some(input) => input.manifest.clone(),
-        None => serde_json::from_slice(&file_reads::read(
-            &folder.join("manifest.json"),
-            1024 * 1024,
-        )?)?,
-    };
+    let manifest: serde_json::Value = serde_json::from_slice(&file_reads::read(
+        &folder.join("manifest.json"),
+        1024 * 1024,
+    )?)?;
     let requested = manifest["notes_requested_at_ms"]
         .as_i64()
         .unwrap_or(ended_ms);
@@ -117,23 +102,17 @@ pub(super) fn chosen_from(
             id,
             folder,
             Reading {
-                text: match bound {
-                    Some(input) => transcript::render(&input.transcript),
-                    None => transcript::read(folder)?,
-                },
+                text: transcript::read(folder)?,
                 reasons: vec![RoutingFallback::new(Reason::PinnedRevisionUnavailable)],
                 parts: Vec::new(),
                 language: Some(Language::EnglishOnly),
             },
         );
     }
-    let parts: Vec<core::meeting_parts::Part> = match bound {
-        Some(input) => input.parts.clone(),
-        None => serde_json::from_slice(&file_reads::read(
-            &folder.join("sidenote-parts.json"),
-            file_reads::SUMMARY_MAX,
-        )?)?,
-    };
+    let parts: Vec<core::meeting_parts::Part> = serde_json::from_slice(&file_reads::read(
+        &folder.join("sidenote-parts.json"),
+        file_reads::SUMMARY_MAX,
+    )?)?;
     let mut reading = Reading {
         text: String::new(),
         reasons: Vec::new(),

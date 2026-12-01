@@ -15,6 +15,11 @@ struct Row {
     speaker: Option<String>,
 }
 
+pub(crate) fn valid_external_row(row: &serde_json::Value) -> bool {
+    row.is_object()
+        && Row::deserialize(row).is_ok_and(|row| row.start_ms.is_finite() && row.start_ms >= 0.0)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Source {
@@ -148,7 +153,7 @@ pub(super) fn chosen_sized(
     }
     chosen_part_sized(root, id, folder, chosen, ended_ms, now, duration_ms)
 }
-pub(super) fn joined_selection((revision, rendered, reasons, language): Reading) -> Selection {
+fn joined_selection((revision, rendered, reasons, language): Reading) -> Selection {
     Selection {
         revision,
         transcript: None,

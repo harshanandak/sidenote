@@ -99,7 +99,11 @@ impl Meeting {
         }
         let folder = inputs(root).join(&self.id);
         if external {
-            super::super::notes::queue::verify_ended_input(root, self, &folder)?;
+            match std::fs::symlink_metadata(folder.join("hex-original/transcript.ndjson")) {
+                Ok(_) => return Err(store_io::invalid("Unexpected transcript override")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
         }
         let mut transcript = String::new();
         let mut offset = 0u64;
@@ -121,7 +125,7 @@ impl Meeting {
             let raw = std::str::from_utf8(&raw).map_err(|_| store_io::invalid("Invalid text"))?;
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
                 let mut row: Value = serde_json::from_str(line)?;
-                if external && !row["start_ms"].as_f64().is_some_and(|ms| ms >= 0.0) {
+                if external && !super::super::notes::valid_external_row(&row) {
                     return Err(store_io::invalid("Invalid final transcript row"));
                 }
                 for field in ["start_ms", "end_ms"] {
@@ -136,10 +140,6 @@ impl Meeting {
                 }
             }
             offset = offset.saturating_add(part.duration_ms);
-        }
-        let rendered = super::super::notes::render_joined_transcript(&transcript);
-        if external && rendered.lines().count() != transcript.lines().count() {
-            return Err(store_io::invalid("Invalid final transcript row"));
         }
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
@@ -170,7 +170,10 @@ impl Meeting {
         store_io::atomic_write(&folder.join("transcript.ndjson"), transcript.as_bytes())?;
         store_io::write(&folder.join("manifest.json"), &manifest)?;
         store_io::write(&folder.join("sidenote-parts.json"), &self.parts)?;
-        store_io::atomic_write(&folder.join("english-transcript.md"), rendered.as_bytes())?;
+        store_io::atomic_write(
+            &folder.join("english-transcript.md"),
+            super::super::notes::render_joined_transcript(&transcript).as_bytes(),
+        )?;
         self.phase = Phase::Ended;
         self.requested_parts = self.parts.len();
         self.save_record_locked(record, None)?;
