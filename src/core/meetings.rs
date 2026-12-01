@@ -832,6 +832,8 @@ pub fn scan() -> (Vec<Meeting>, Vec<String>) {
 const SUPPRESSION_ERROR: &str = "Could not read deleted meeting IDs";
 
 pub fn scan_catalog(state: &Path, local: &Path, peers: &Path) -> (Vec<Meeting>, Vec<String>) {
+    use super::meeting_parts::{Phase, TerminalReason};
+
     let Ok(suppressed) = super::meeting_delete::suppressed_ids(state) else {
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
@@ -848,9 +850,10 @@ pub fn scan_catalog(state: &Path, local: &Path, peers: &Path) -> (Vec<Meeting>, 
                 let folder = super::meeting_parts::inputs(state).join(&session.id);
                 if let Ok(mut m) = Meeting::load_pending(&folder) {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
-                    if session.phase != super::meeting_parts::Phase::Ended
-                        && let Ok(text) = session.view_text(local)
-                    {
+                    let show_linked_text = session.phase != Phase::Ended
+                        || (session.terminal_reason == Some(TerminalReason::EndedInHex)
+                            && session.requested_parts < session.parts.len());
+                    if show_linked_text && let Ok(text) = session.view_text(local) {
                         m.lines = parse_transcript(&text);
                         m.transcript_raw = text;
                     }
@@ -1245,6 +1248,9 @@ mod diary_title_tests {
 #[cfg(test)]
 #[path = "meetings/paused_delete_tests.rs"]
 pub(super) mod paused_delete_tests;
+
+#[cfg(test)]
+mod external_end_catalog_tests;
 
 #[cfg(test)]
 pub(crate) fn assert_delete_refusal_log_with_idle_fixture() {

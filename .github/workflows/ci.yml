@@ -370,6 +370,7 @@ jobs:
             core::meeting_parts::tests::retirement_only_clears_its_saved_attempt_and_retains_saved_parts \
             core::meeting_parts::tests::stale_progress_keeps_the_saved_start_marker_and_phase \
             core::summary_edits::tests:: \
+            core::meetings::external_end_catalog_tests:: \
             core::meetings::recycle_tests::busy_and_late_writers_cannot_recreate_recycled_state \
             core::notes::tests::edited_summary:: \
             core::note_edit_tool::tests:: \
