@@ -500,12 +500,13 @@ time.sleep(60)
     'ok prepare.entry.cleanup_forwarding'
     'ok prepare.entry.cleanup_rejects_unlisted'
     'ok prepare.entry.cleanup_exact_streams'
-    $accessCanary = 'Access is denied: hex-proof-path-canary'
+    $accessCanary = 'Access is denied: hex-proof-path-canary delete pending'
     $sharingCanary = 'Sharing violation: The process cannot access the file because it is being used by another process. hex-proof-path-canary'
     foreach ($row in @(
         @('access_type', 'access_denied', [UnauthorizedAccessException]),
         @('access_hresult', 'access_denied', [IO.IOException], 0x80070005),
         @('sharing_hresult', 'sharing_violation', [IO.IOException], 0x80070020),
+        @('sharing_non_io', 'sharing_violation', [Exception], 0x80070020),
         @('not_empty_hresult', 'not_empty', [IO.IOException], 0x80070091),
         @('long_type', 'path_too_long', [IO.PathTooLongException]),
         @('long_hresult', 'path_too_long', [IO.IOException], 0x800700CE),
@@ -518,6 +519,7 @@ time.sleep(60)
         @('invalid_name', 'invalid_name', [IO.IOException], 0x8007007B),
         @('invalid_parameter', 'invalid_parameter', [IO.IOException], 0x80070057),
         @('io_generic', 'io_generic', [IO.IOException], 0x80131620),
+        @('io_generic_non_io', 'non_io', [SystemException], 0x80131620),
         @('io_generic_default', 'io_generic', [IO.IOException]),
         @('io_other', 'io_other', [IO.IOException], 0x80040020),
         @('wrong_delete_pending', 'io_other', [IO.IOException], 0x80070138),
@@ -528,11 +530,12 @@ time.sleep(60)
     )) {
         $name, $reason, $type, $hresult = $row
         foreach ($canary in $accessCanary, $sharingCanary) {
-            $fault = if ($null -ne $hresult) { $type::new($canary, $hresult) }
+            $fault = if ($type -eq [IO.IOException] -and $null -ne $hresult) { $type::new($canary, $hresult) }
                 elseif ($name -ceq 'io_generic_default') { $type::new() }
                 else { $type::new($canary) }
             # The typed cases must take precedence over a conflicting HRESULT.
             if ($name -clike '*_type') { $fault.HResult = 0x80070020 }
+            elseif ($type -ne [IO.IOException] -and $null -ne $hresult) { $fault.HResult = $hresult }
             foreach ($depth in 0..2) {
                 $classified = @(Get-ProofRootCleanupReason $fault)
                 if ($classified.Count -ne 1 -or $classified[0] -cne $reason) { throw "FAIL prepare.entry.cleanup_reason_$name (depth=$depth)" }

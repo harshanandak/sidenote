@@ -201,7 +201,7 @@ $cleanupReports = @('pair.cleanup_full_entry') +
         ForEach-Object { "prepare.entry.cleanup_reject_root_$_" }) +
     @('access_type', 'access_hresult', 'sharing_hresult', 'not_empty_hresult', 'long_type', 'long_hresult', 'path_type', 'path_hresult',
         'file_type', 'file_hresult', 'cant_access', 'delete_pending', 'invalid_name', 'invalid_parameter', 'io_generic', 'io_generic_default',
-        'io_other', 'wrong_delete_pending', 'cancelled', 'argument', 'argument_null', 'other' |
+        'io_other', 'wrong_delete_pending', 'cancelled', 'argument', 'argument_null', 'other', 'sharing_non_io', 'io_generic_non_io' |
         ForEach-Object { "prepare.entry.cleanup_reason_$_" })
 foreach ($report in $cleanupReports) {
     if ($results -cnotcontains "ok $report") { throw "FAIL runner.test_registration (missing $report)" }
