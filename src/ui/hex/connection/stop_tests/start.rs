@@ -259,10 +259,25 @@ fn recording_without_id_keeps_safety_stop() {
     assert_eq!(session(&rt).id, first);
     assert!(session(&rt).pending_start_ms.is_some());
     assert!(element(&rt, "hex-stop").focusable);
+    expire_pending(&mut rt);
+    deliver_status(&mut rt);
+    let root = sidenote::core::state_dir();
+    let notes = meeting_parts::inputs(&root).join(&first).join("notes.md");
+    wait_for_retirement(&mut rt, &notes);
+    let saved = meeting_parts::read(&root, &first).unwrap().unwrap();
+    assert!(saved.pending_start_ms.is_none() && saved.parts.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(notes).unwrap(),
+        "notes before an idless recording"
+    );
+    assert!(rt.state.hex_status_unknown());
+    assert!(element(&rt, "recording-open").label.unwrap().contains("unknown"));
+    assert!(element(&rt, "hex-stop").focusable);
     tap(&mut rt, "hex-stop");
     finish_busy(&mut rt);
     api.assert_stops(1);
-    assert_eq!(rt.state.live_notes.text, "notes before an idless recording");
+    assert!(rt.state.live.is_none());
+    assert_no_finish_words(&rt);
 }
 #[test]
 fn confirmed_recording_without_timing_attaches_after_invalid_id() {
