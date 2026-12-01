@@ -271,7 +271,12 @@ fn recording_without_id_keeps_safety_stop() {
         "notes before an idless recording"
     );
     assert!(rt.state.hex_status_unknown());
-    assert!(element(&rt, "recording-open").label.unwrap().contains("unknown"));
+    assert!(
+        element(&rt, "recording-open")
+            .label
+            .unwrap()
+            .contains("unknown")
+    );
     assert!(element(&rt, "hex-stop").focusable);
     tap(&mut rt, "hex-stop");
     finish_busy(&mut rt);
