@@ -106,6 +106,12 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok qualification.files.model_filename_guard' -or
     $results -cnotcontains 'ok qualification.files.installer_redirect_opt_in_refused' -or
     $results -cnotcontains 'ok workspace.breakaway_denied' -or $results -cnotcontains 'ok json.projection' -or
+    $results -cnotcontains 'ok json.status_reply/prepare_listener_off' -or $results -cnotcontains 'ok json.status_reply/prepare_listener_running' -or
+    $results -cnotcontains 'ok json.status_reply/prepare_listener_quoted' -or
+    $results -cnotcontains 'ok json.status_reply/prepare_capture_recording' -or
+    $results -cnotcontains 'ok json.status_reply/prepare_listener_running_unknown' -or
+    $results -cnotcontains 'ok json.status_reply/prepare_unknown' -or $results -cnotcontains 'ok json.status_reply/full_unknown' -or
+    $results -cnotcontains 'ok json.status_reply/listener_field' -or
     $results -cnotcontains 'ok pair.fixed_messages' -or $results -cnotcontains 'ok qualification.contract' -or
     $results -cnotcontains 'ok qualification.prepare.stop_failure' -or
     $results -cnotcontains 'ok seed.destination' -or $results -cnotcontains 'ok seed.reparse_refused' -or

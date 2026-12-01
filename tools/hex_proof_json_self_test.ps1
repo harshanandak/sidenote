@@ -1,6 +1,7 @@
 #Requires -Version 7.2
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'hex_proof_json.ps1')
+. (Join-Path $PSScriptRoot 'hex_proof_status_field.ps1')
 
 function Assert-JsonFixture([string]$Name, [bool]$Condition, [string]$Observed) {
     if (!$Condition) { throw "FAIL $Name ($Observed)" }
@@ -111,6 +112,35 @@ foreach ($case in @(
     Assert-JsonRefused "json.status_reply/$name" $why { Read-HexStatusReply ($status.Replace($old, $new)) 0 $pin 123 }
 }
 Assert-JsonRefused 'json.status_reply/exit' 'Hex status exited unsuccessfully.' { Read-HexStatusReply $status 1 $pin 123 }
+
+$listenerOff = $status.Replace('"running":true', '"running":false')
+$prepareReady = Read-HexStatusReply $listenerOff 0 $pin 123 -Preparation
+Assert-JsonFixture 'json.status_reply/prepare_listener_off' ($prepareReady.state -ceq 'ready' -and
+    $prepareReady.snapshot.listener_running -ceq $false) 'listener-off plus idle'
+
+$listenerMismatch = 'Candidate manifest mismatch: listener.running'
+Assert-JsonRefused 'json.status_reply/prepare_listener_running' $listenerMismatch {
+    Read-HexStatusReply $status 0 $pin 123 -Preparation
+}
+Assert-JsonRefused 'json.status_reply/prepare_listener_quoted' 'Invalid Hex reply property: running' {
+    Read-HexStatusReply ($listenerOff.Replace('"running":false', '"running":"false"')) 0 $pin 123 -Preparation
+}
+Assert-JsonRefused 'json.status_reply/prepare_capture_recording' 'Candidate manifest mismatch: capture.state' {
+    Read-HexStatusReply ($listenerOff.Replace('"capture":{"state":"idle"}', '"capture":{"state":"recording"}')) 0 $pin 123 -Preparation
+}
+
+$fullUnknown = $status.Replace('"capture":{"state":"idle"}', '"capture":{"state":"unknown"}')
+$prepareUnknown = $fullUnknown.Replace('"running":true', '"running":false')
+Assert-JsonRefused 'json.status_reply/prepare_listener_running_unknown' $listenerMismatch {
+    Read-HexStatusReply $fullUnknown 0 $pin 123 -Preparation
+}
+Assert-JsonFixture 'json.status_reply/prepare_unknown' (
+    (Read-HexStatusReply $prepareUnknown 0 $pin 123 -Preparation).state -ceq 'capture-unknown') 'preparation unknown is polling-only'
+Assert-JsonFixture 'json.status_reply/full_unknown' (
+    (Read-HexStatusReply $fullUnknown 0 $pin 123).state -ceq 'capture-unknown') 'full unknown is polling-only'
+Assert-JsonFixture 'json.status_reply/listener_field' ((Get-ProofStatusField $listenerMismatch) -ceq 'listener.running' -and
+    (Get-ProofStatusField 'Candidate manifest mismatch: listenerXrunning') -ceq 'unknown' -and
+    (Get-ProofStatusField "$listenerMismatch hex-proof-output-canary") -ceq 'unknown') 'only the exact listener field is recognized'
 
 $seedId = 'parakeet_unified_en'
 $seedStatus = $status.Replace('"preparing":null', '"preparing":null,"language":"en","installed":true,"error":null,"downloaded_bytes":0')
