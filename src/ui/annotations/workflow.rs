@@ -101,15 +101,21 @@ fn run_hex_start() -> Result<(), String> {
 pub(super) fn save_latest(root: &Path, a: &ApprovedCapture) -> std::io::Result<()> {
     media::publish_latest(root, a)
 }
+pub(super) fn load_latest_note_link(folder: &Path) -> std::io::Result<Option<Arc<[u8]>>> {
+    let bytes = match file_reads::read(&folder.join("latest.json"), 4096) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(Some(bytes))
+}
 pub(super) fn load_note(
     root: &Path,
     c: &Capture,
 ) -> std::io::Result<Option<(ApprovedCapture, Value)>> {
     let folder = media::note_folder(root, c);
-    let bytes = match file_reads::read(&folder.join("latest.json"), 4096) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    let Some(bytes) = load_latest_note_link(&folder)? else {
+        return Ok(None);
     };
     let latest: Value = serde_json::from_slice(&bytes)?;
     let leaf = latest["approved_folder"]
