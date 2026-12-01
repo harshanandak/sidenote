@@ -19,7 +19,27 @@ fn stamp(meta: &fs::Metadata) -> Stamp {
 #[derive(Default)]
 struct Cache {
     root: PathBuf,
-    jobs: BTreeMap<String, (Stamp, StatusDetail)>,
+    jobs: BTreeMap<String, (Stamp, StatusReceipt)>,
+}
+
+#[derive(Clone, Deserialize)]
+struct StatusReceipt {
+    #[serde(flatten)]
+    detail: StatusDetail,
+    #[serde(default)]
+    input_revision: Option<String>,
+}
+
+impl StatusReceipt {
+    fn with_binding_state(mut self, root: &Path, id: &str) -> StatusDetail {
+        self.detail.state = super::queue::visible_state(
+            root,
+            id,
+            self.input_revision.as_deref(),
+            self.detail.state,
+        );
+        self.detail
+    }
 }
 
 pub fn status_records<'a>(
@@ -116,8 +136,6 @@ pub struct StatusDetail {
     #[serde(flatten)]
     pub state: JobState,
     #[serde(default)]
-    input_revision: Option<String>,
-    #[serde(default)]
     pub generation: Option<super::Generation>,
     #[serde(default)]
     pub helper: Option<Helper>,
@@ -133,18 +151,12 @@ pub struct StatusDetail {
     pub translation: Option<TranslationStatus>,
 }
 impl StatusDetail {
-    fn with_binding_state(mut self, root: &Path, id: &str) -> Self {
-        self.state =
-            super::queue::visible_state(root, id, self.input_revision.as_deref(), self.state);
-        self
-    }
     pub fn retry_request(&self) -> Request {
         self.request.unwrap_or(Request::TryAgain)
     }
     pub fn queued() -> Self {
         Self {
             state: JobState::Queued,
-            input_revision: None,
             generation: None,
             helper: None,
             updated_at: 0,
@@ -184,7 +196,7 @@ pub fn status_record(root: &Path, id: &str) -> Option<StatusDetail> {
     read_status(root, id).map(|job| job.with_binding_state(root, id))
 }
 
-fn read_status(root: &Path, id: &str) -> Option<StatusDetail> {
+fn read_status(root: &Path, id: &str) -> Option<StatusReceipt> {
     if !super::queue::valid_id(id) {
         return None;
     }
