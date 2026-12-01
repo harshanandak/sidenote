@@ -72,10 +72,18 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             [HexProofRunner]::CreateWorkspace($models)
             $null = Copy-ProofInput $work $ModelSeedPath $modelPin.filename $modelPin.bytes $modelPin.sha256 -Destination $models -ExactSize
             Assert-ProofNamespace $work.Root
-
+            $seedModelId = $modelPin.id
+        }
+        if ($Preparation) {
             $step = 'start'
             $patch = [IO.Path]::Combine($work.Inputs, 'model-selection.json')
-            $patchBytes = [Text.Encoding]::UTF8.GetBytes('{"transcription.model":"parakeet_unified_en","transcription.language":"en"}')
+            $settings = [ordered]@{}
+            if ($ModelSeedPath) {
+                $settings['transcription.model'] = $seedModelId
+                $settings['transcription.language'] = 'en'
+            }
+            $settings.enable_on_launch = $false
+            $patchBytes = [Text.Encoding]::UTF8.GetBytes(($settings | ConvertTo-Json -Compress))
             $patchFile = [IO.File]::Open($patch, 'CreateNew', 'Write', 'None')
             try { $patchFile.Write($patchBytes, 0, $patchBytes.Length) } finally { $patchFile.Dispose() }
             $patchHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($patchBytes))
@@ -85,7 +93,6 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
             $reply = Invoke-ProofCommand $runner @launch -Argv $settingsArgs -Limit $Limits.Command -Step $step -Until $runner.Overall
             Read-HexSettingsApplyReply $reply.Output $reply.Exit $Candidate.manifest.protocol
             if ($runner.Active) { throw 'Settings apply left a process running.' }
-            $seedModelId = $modelPin.id
         }
 
         $firstPid = 0
@@ -105,9 +112,9 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
                     Read-HexStatusErrorReply $reply.Output $reply.Exit $Candidate.manifest.protocol $readyDiagnostic
                     return
                 }
-                (Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid $seedModelId).state
+                (Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid $seedModelId -Preparation:$Preparation).state
             } -ValidateLaunch { Assert-ProofNamespace $work.Root } -Diagnostic $readyDiagnostic
-            $status = Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid $seedModelId
+            $status = Read-HexStatusReply $reply.Output $reply.Exit $Candidate $residentPid $seedModelId -Preparation:$Preparation
             if ($turn -ceq 'start') { $before = $status }
             elseif (!$Preparation) {
                 $step = 'probe'
@@ -137,7 +144,7 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
         if ($runner.Active -or !$runner.Remaining($runner.Overall)) { throw 'Proof job is not done.' }
         $projection = if ($Preparation) {
             [ordered]@{
-                mode = 'prepare'; status = 'prepared'; target = $Target
+                mode = 'prepare'; status = 'prepared'; target = $Target; capture_exercised = $false
                 version = $evidence.version; source_commit = $evidence.source_commit; publish_run = $evidence.publish_run
                 artifacts = $evidence.artifacts; before = $before.snapshot; after = $status.snapshot; relaunch_new_pid = $true
             }

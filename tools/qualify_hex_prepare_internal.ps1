@@ -33,7 +33,7 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
     if ($result.seed_verified -isnot [bool] -or !$result.seed_verified) { Throw-ProofFailure 'final' }
 
     $public = [ordered]@{
-        mode = $result.mode; status = $result.status; target = $result.target
+        mode = $result.mode; status = $result.status; target = $result.target; capture_exercised = $result.capture_exercised
         version = $result.version; source_commit = $result.source_commit; publish_run = $result.publish_run
         sidenote_source_commit = $result.sidenote_source_commit; public_audio_sha256 = $result.public_audio_sha256
         seed_verified = $true; relaunch_new_pid = $result.relaunch_new_pid

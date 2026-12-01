@@ -183,7 +183,6 @@ static class HexProofFake {
         var pointer = Path.Combine(install, "current-version");
         var seedFile = Path.Combine(install, "models", "parakeet-unified-en-0.6b-Q8_0.gguf");
         bool seeded = scenario.StartsWith("seed_", StringComparison.Ordinal) || File.Exists(seedFile);
-        bool composedSuccess = scenario == "composed_success" || scenario == "startup_recovers" || scenario == "capture_recovers";
         bool console = Path.GetExtension(image) == ".com";
         if (console && args[0] == "status" && !File.Exists("stopped"))
             while (!File.Exists("resident")) Thread.Sleep(10);
@@ -227,18 +226,20 @@ static class HexProofFake {
                 if (scenario == "install_stray") goto case "stray";
                 return 0;
             case "settings":
-                if (!seeded || args.Length != 4 || args[1] != "apply" || args[3] != "--json" || File.Exists("resident")) return 96;
+                if (args.Length != 4 || args[1] != "apply" || args[3] != "--json" || File.Exists("first-pid")) return 96;
                 if (!IsReadGuarded(args[2])) return 96;
-                var patch = Encoding.UTF8.GetBytes("{\"transcription.model\":\"parakeet_unified_en\",\"transcription.language\":\"en\"}");
+                var patch = Encoding.UTF8.GetBytes(seeded
+                    ? "{\"transcription.model\":\"parakeet_unified_en\",\"transcription.language\":\"en\",\"enable_on_launch\":false}"
+                    : "{\"enable_on_launch\":false}");
                 if (Convert.ToBase64String(File.ReadAllBytes(args[2])) != Convert.ToBase64String(patch)) return 94;
-                if (scenario == "seed_settings_stray" && StartExitChild(image, 0, "heartbeat") != 0) return 96;
-                File.WriteAllText("seed-selection", "");
+                if ((scenario == "seed_settings_stray" || scenario == "settings_stray") && StartExitChild(image, 0, "heartbeat") != 0) return 96;
+                File.WriteAllText("listener-off", "");
                 var replyVersion = scenario == "seed_settings_bad" ? 7 : 6;
                 Console.WriteLine("{\"version\":" + replyVersion + ",\"status\":\"done\",\"message\":\"fixture\",\"changed\":true}");
                 return 0;
             case "app":
                 if (seeded) {
-                    if (!File.Exists("seed-selection") || File.ReadAllText(seedFile) != "pinned model" || !IsReadGuarded(seedFile)) return 96;
+                    if (!File.Exists("listener-off") || File.ReadAllText(seedFile) != "pinned model" || !IsReadGuarded(seedFile)) return 96;
                     if (File.Exists("first-pid")) File.WriteAllText("seed-relaunch", "");
                     File.AppendAllText("seed-guards", ".");
                 }
@@ -249,7 +250,7 @@ static class HexProofFake {
                 }
                 File.WriteAllText("guards", denied.ToString());
                 string pid = Process.GetCurrentProcess().Id.ToString();
-                if (composedSuccess && File.Exists("first-pid")) File.WriteAllText("composed-relaunch", "");
+                if (File.Exists("first-pid")) File.WriteAllText("relaunch", "");
                 if (scenario == "relaunch_pid" && File.Exists("first-pid")) pid = File.ReadAllText("first-pid");
                 File.WriteAllText("first-pid", pid);
                 File.WriteAllText("resident", "");
@@ -305,7 +306,8 @@ static class HexProofFake {
                 }
                 string capture = "idle";
                 bool capturePreparing = false;
-                if (scenario.StartsWith("capture_", StringComparison.Ordinal)) {
+                bool relaunched = File.Exists("relaunch");
+                if (scenario.StartsWith("capture_", StringComparison.Ordinal) && (scenario != "capture_relaunch_expires" || relaunched)) {
                     File.AppendAllText("capture-polls", ".");
                     capture = "unknown";
                     switch (scenario) {
@@ -324,7 +326,7 @@ static class HexProofFake {
                     }
                 }
                 string preparing = scenario == "ready_timeout" ? "\"parakeet_v2\"" : scenario == "malformed_preparing" ? "true" : "null";
-                string model = scenario == "composed_success" && File.Exists("composed-relaunch") ? "parakeet_v2" : "parakeet_v3";
+                string model = scenario == "composed_success" && relaunched ? "parakeet_v2" : "parakeet_v3";
                 string selection = "";
                 if (seeded) {
                     bool wrong = scenario == "seed_wrong_model" || (scenario == "seed_wrong_relaunch" && File.Exists("seed-relaunch"));
@@ -344,7 +346,9 @@ static class HexProofFake {
                         ? new JavaScriptSerializer().Serialize(@"C:\hex-proof-path-canary\seed.gguf: hex-proof-output-canary") : "null";
                     selection = ",\"language\":\"en\",\"installed\":" + installed + ",\"error\":" + error + ",\"downloaded_bytes\":" + seedBytes;
                 }
-                bool listener = !seeded || !composedSuccess || !File.Exists("composed-relaunch");
+                bool listener = !File.Exists("listener-off");
+                if (scenario == "prepare_listener_running" || (scenario == "prepare_listener_running_relaunch" && relaunched)) listener = true;
+                if (scenario == "full_listener_off" || (scenario == "full_listener_off_relaunch" && relaunched)) listener = false;
                 bool wrongPid = scenario == "status_pid" || scenario == "capture_pid";
                 Console.WriteLine("{\"version\":6,\"status\":\"status\",\"app_version\":\"" + version +
                     "\",\"pid\":" + (wrongPid ? "-1" : File.ReadAllText("first-pid")) +

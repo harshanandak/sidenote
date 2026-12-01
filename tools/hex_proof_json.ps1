@@ -95,7 +95,7 @@ function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$Re
     }
     $listener = Get-HexJsonValue $root 'listener' 'Object'
     $listenerRunning = (Get-HexJsonValue $listener 'running' ('True', 'False')).GetBoolean()
-    if ($Preparation -and $listenerRunning) { throw 'Candidate manifest mismatch: listener.running' }
+    if ($listenerRunning -ne (!$Preparation)) { throw 'Candidate manifest mismatch: listener.running' }
     $status = @{
         state = if ($preparing.ValueKind -eq 'Null') { 'ready' } else { 'preparing' }
         snapshot = [ordered]@{

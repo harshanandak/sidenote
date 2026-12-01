@@ -131,6 +131,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
         'composed_ready_reply_uninstalled' { 'seed_status_uninstalled' }
         'composed_ready_reply_unknown' { 'seed_status_error' }
         'composed_ready_expired' { 'ready_timeout' }
+        { $_ -clike 'composed_listener_running*' } { 'prepare_' + $_.Substring('composed_'.Length) }
         { $_ -clike 'composed_startup_*' } { $_.Substring('composed_'.Length) }
         { $_ -clike 'composed_capture_*' } { $_.Substring('composed_'.Length) }
         default { 'composed_success' }
@@ -138,7 +139,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
     [IO.File]::WriteAllText((Join-Path $WorkRoot 'fake-scenario.json'), (ConvertTo-Json $scenario -Compress))
     if ($fixtureCase -ceq 'composed_ready_reply_unknown') {
         $readFixtureStatus = ${function:Read-HexStatusReply}
-        function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid, [string]$SeedModelId) {
+        function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid, [string]$SeedModelId, [switch]$Preparation) {
             try { & $readFixtureStatus @PSBoundParameters }
             catch { throw 'Invalid Hex reply property: modelXinstalled' }
         }
@@ -154,6 +155,15 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
                 $launchChecks.Add(1)
                 if ($launchChecks.Count -eq $failOn) { throw 'hex-proof-path-canary' }
             }
+        }
+    }
+    $relaunchExpiry = @{}
+    if ($scenario -ceq 'capture_relaunch_expires') {
+        $stopComposedJob = ${function:Stop-HexPairJob}
+        function Stop-HexPairJob($Runner) {
+            $relaunchExpiry.Observed = $step -ceq 'relaunch' -and $readyDiagnostic.predicate -ceq 'expired' -and
+                $readyDiagnostic.state -ceq 'capture-unknown'
+            & $stopComposedJob $Runner
         }
     }
     $runFixturePair = ${function:Invoke-HexPairQualification}
@@ -178,6 +188,16 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
     }
     try { & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit -ModelSeedPath $ModelSeedPath }
     finally {
+        if ($fixtureCase -clike 'composed_listener_running*') {
+            $callLogs = @(Get-ChildItem -LiteralPath $WorkRoot -Filter calls.jsonl -File -Recurse)
+            $expectedCount = if ($fixtureCase -ceq 'composed_listener_running') { 6 } else { 13 }
+            if ($callLogs.Count -eq 1) {
+                $nativeCalls = @([IO.File]::ReadLines($callLogs[0].FullName) | ForEach-Object { ConvertFrom-Json -AsHashtable $_ })
+                if ($nativeCalls.Count -eq $expectedCount -and $nativeCalls[-1].args[0] -ceq 'status') {
+                    Add-FixtureStep 'listener_status_reached'
+                }
+            }
+        }
         if ($scenario -clike 'startup_*' -or $scenario -clike 'capture_*') {
             $family = $scenario.Split('_')[0]
             $polls = @(Get-ChildItem -LiteralPath $WorkRoot -Filter "$family-polls" -File -Recurse)
@@ -187,6 +207,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
                     'startup_recovers' { $count -eq 4 }
                     'capture_recovers' { $count -eq 5 }
                     'capture_unknown_then_recording' { $count -eq 2 }
+                    'capture_relaunch_expires' { $count -gt 1 -and $relaunchExpiry.Observed }
                     { $_ -cin 'startup_expires', 'capture_expires' } { $count -gt 1 }
                     default { $count -eq 1 }
                 }
@@ -201,11 +222,10 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
 }
 
 $signature = @{ status = 'Valid'; timestamped = $true }
-$before = @{ app_version = $fixtureManifest.version; protocol = 6; model_id = 'parakeet_unified_en'; listener_running = $true }
+$before = @{ app_version = $fixtureManifest.version; protocol = 6; model_id = 'parakeet_unified_en'; listener_running = $false }
 $after = $before.Clone()
-$after.listener_running = $false
 $expectedProjection = @{
-    mode = 'prepare'; status = 'prepared'; target = 'windows_x86_64'; version = $fixtureManifest.version
+    mode = 'prepare'; status = 'prepared'; target = 'windows_x86_64'; version = $fixtureManifest.version; capture_exercised = $false
     source_commit = $fixtureManifest.source_commit; publish_run = $fixtureCandidate.publish_run
     before = $before; after = $after; relaunch_new_pid = $true; seed_verified = $true
     sidenote_source_commit = $env:GITHUB_SHA; public_audio_sha256 = $waveIdentity.sha256
