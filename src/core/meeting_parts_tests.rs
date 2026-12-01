@@ -1,5 +1,5 @@
 use super::{NotesIntent::Automatic, *};
-use crate::core::notes::{Admission, NotesSettings, queue};
+use crate::core::notes::{Admission, NotesSettings, external_baselines, queue};
 use std::{cell::Cell, fs};
 fn guard2_recording(root: &Path, hex: &Path) -> Meeting {
     let mut m = Meeting::pending(root, 100).unwrap();
@@ -453,7 +453,6 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
             .admit_ended_notes(root, &hex, Automatic, fail)
             .unwrap();
         assert!(matches!(failed, EndedNotes::Prepared(Some(_))));
-        let revision = crate::core::recording_source::revision::input(&folder).unwrap();
         let files = [
             "manifest.json",
             "transcript.ndjson",
@@ -462,8 +461,6 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
             input::PART_BASELINES,
         ];
         let snapshot = files.map(|file| fs::read(folder.join(file)).unwrap());
-        let sidecar = folder.join(input::PART_BASELINES);
-        fs::remove_file(&sidecar).unwrap();
         let admit = |_, source: &Path, id: &str| guard2_automatic(root, source, id);
         let submit = || {
             let reopened = read(root, &id).unwrap().unwrap();
@@ -474,6 +471,43 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         let record = path(root, &id).unwrap();
         let saved_record = fs::read(&record).unwrap();
         let row_path = root.join("local/notes-jobs").join(format!("{id}.json"));
+        let manifest = folder.join("manifest.json");
+        let saved_parts = folder.join("sidenote-parts.json");
+        fs::write(&manifest, b"{").unwrap();
+        fs::remove_file(&saved_parts).unwrap();
+        let EndedNotes::Waiting(error) = submit() else {
+            panic!("expected the saved manifest parse failure");
+        };
+        assert!(error.get_ref().unwrap().is::<serde_json::Error>());
+        fs::write(manifest, &snapshot[0]).unwrap();
+        fs::write(saved_parts, &snapshot[2]).unwrap();
+
+        let sidecar = folder.join(input::PART_BASELINES);
+        fs::File::create(&sidecar)
+            .unwrap()
+            .set_len(external_baselines::MAX_BYTES + 1)
+            .unwrap();
+        let aggregate = folder.join("transcript.ndjson");
+        let changed_aggregate = aggregate.clone();
+        // Bypassing the shared reader would leave only the sidecar error.
+        external_baselines::BEFORE_PREPARED_TRANSCRIPT_READ.set(Some(Box::new(move || {
+            fs::write(changed_aggregate, br#"{"start_ms":0,"text":"changed"}"#).unwrap();
+        })));
+        let EndedNotes::Waiting(error) = submit() else {
+            panic!("expected the prepared aggregate mismatch before reading the sidecar");
+        };
+        assert_eq!(
+            store_io::message(&error),
+            Some("Prepared recording input changed")
+        );
+        fs::write(aggregate, &snapshot[1]).unwrap();
+        let EndedNotes::Waiting(error) = submit() else {
+            panic!("expected the oversized sidecar to be refused");
+        };
+        assert_eq!(error.to_string(), "UNSAFE_MEETING_INPUT");
+        fs::remove_file(&sidecar).unwrap();
+
+        let revision = crate::core::recording_source::revision::input(&folder).unwrap();
         input::FAIL_BACKFILL_AFTER_PUBLISH.set(true);
         let EndedNotes::Waiting(error) = submit() else {
             panic!("expected a post-publication backfill failure");
