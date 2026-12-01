@@ -255,15 +255,34 @@ fn recording_without_id_keeps_safety_stop() {
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Starting);
     no_running_controls(&rt);
     start_fixture(&api, "recording", None);
-    expire_pending(&mut rt);
     deliver_status(&mut rt);
     assert_eq!(session(&rt).id, first);
     assert!(session(&rt).pending_start_ms.is_some());
     assert!(element(&rt, "hex-stop").focusable);
+    expire_pending(&mut rt);
+    deliver_status(&mut rt);
+    let root = sidenote::core::state_dir();
+    let notes = meeting_parts::inputs(&root).join(&first).join("notes.md");
+    wait_for_retirement(&mut rt, &notes);
+    let saved = meeting_parts::read(&root, &first).unwrap().unwrap();
+    assert!(saved.pending_start_ms.is_none() && saved.parts.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(notes).unwrap(),
+        "notes before an idless recording"
+    );
+    assert!(rt.state.hex_status_unknown());
+    assert!(
+        element(&rt, "recording-open")
+            .label
+            .unwrap()
+            .contains("unknown")
+    );
+    assert!(element(&rt, "hex-stop").focusable);
     tap(&mut rt, "hex-stop");
     finish_busy(&mut rt);
     api.assert_stops(1);
-    assert_eq!(rt.state.live_notes.text, "notes before an idless recording");
+    assert!(rt.state.live.is_none());
+    assert_no_finish_words(&rt);
 }
 #[test]
 fn confirmed_recording_without_timing_attaches_after_invalid_id() {
@@ -518,7 +537,6 @@ fn no_id_variant(api: &Fixture, rt: &mut Runtime<State>, id: Option<&'static str
     no_running_controls(rt);
     start_fixture(api, "recording", id);
     api.data.lock().unwrap().omit_id = omit;
-    expire_pending(rt);
     deliver_status(rt);
     assert!(session(rt).pending_start_ms.is_some());
     assert!(element(rt, "hex-stop").focusable);
@@ -928,14 +946,29 @@ fn late_error_matrix(api: &Fixture, rt: &mut Runtime<State>, recording_before_er
     assert!(rt.state.hex.error.is_some());
     deliver_status(rt);
     if !recording_before_error {
-        let pending = session(rt);
-        assert_eq!(pending.id, before);
-        assert!(pending.pending_start_ms.is_some());
-        assert!(pending.parts.is_empty());
-        assert_starting(rt);
+        assert_eq!(session(rt).id, before);
         assert_editor_notes(rt, "matrix late-error notes");
+        assert!(!rt.state.pending_recording_start());
+        no_running_controls(rt);
+        assert_no_finish_words(rt);
+        let root = sidenote::core::state_dir();
+        let notes = meeting_parts::inputs(&root).join(&before).join("notes.md");
+        wait_for_retirement(rt, &notes);
+        let saved = meeting_parts::read(&root, &before).unwrap().unwrap();
+        assert!(saved.pending_start_ms.is_none() && saved.parts.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(notes).unwrap(),
+            "matrix late-error notes"
+        );
         start_fixture(api, "recording", Some("300-3"));
         deliver_status(rt);
+        let active = rt.state.live.as_ref().unwrap();
+        assert_eq!(active.phase, Phase::Recording);
+        assert_ne!(
+            active.session.as_ref().map(|m| m.id.as_str()),
+            Some(before.as_str())
+        );
+        return;
     }
     let after = session(rt);
     assert_eq!(
@@ -1146,6 +1179,98 @@ fn failed_start_retry_keeps_controls(api: &Fixture, rt: &mut Runtime<State>) {
     assert!(rt.find("meeting-resume").is_some());
     let session = rt.state.live.as_ref().unwrap().session.as_ref().unwrap();
     assert!(!session.parts.is_empty(), "pause erased existing parts");
+}
+
+#[test]
+fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
+    if isolated_api_test("start::unconfirmed_starts_retire_and_retry_rejects_a_late_reply") {
+        return;
+    }
+    let refusal = |code| json!({"version":6,"status":"error","code":code}).to_string();
+    let done = |changed| json!({"version":6,"status":"done","changed":changed}).to_string();
+    let expired = "Hex didn't start recording.";
+    let cases = [
+        (200, refusal("busy"), "Hex is busy.", false),
+        (200, refusal("unavailable"), "Hex is unavailable.", false),
+        (200, done(false), expired, false),
+        (504, String::new(), "Hex did not answer in time.", false),
+        (200, done(true), expired, true),
+    ];
+    for (http, reply, message, wait) in cases {
+        let (api, mut rt) = fixture_runtime();
+        api.data.lock().unwrap().start_reply = Some((http, reply));
+        click_new(&mut rt);
+        let id = session(&rt).id;
+        let sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
+        finish_busy(&mut rt);
+        if wait {
+            assert_starting(&rt);
+            api.data.lock().unwrap().status_timeout = true;
+            let sample = sample_status(|| rt.state.hex.engine.status_for_command());
+            assert!(sample.1.is_err());
+            rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(sample)));
+            assert_starting(&rt);
+            expire_pending(&mut rt);
+            rt.update(|s, tx| {
+                s.hex_connection_tick(tx);
+            });
+            rt.frame(0.2);
+        }
+        let root = sidenote::core::state_dir();
+        assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+        assert!(rt.state.live.is_none());
+        assert_eq!(rt.state.hex.error, Some(message));
+        assert!(rt.find("hex-start-retry").is_some());
+        assert_no_finish_words(&rt);
+        assert_eq!(rt.state.install_blocker(), None);
+        let folder = sidenote::core::meetings_dir().join("200-2");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("manifest.json"), r#"{"status":"complete"}"#).unwrap();
+        let other = sidenote::core::Meeting::load_pending(&folder).unwrap();
+        assert_eq!(rt.state.live_delete_refusal(&other), None);
+        let mut restarted = State::new();
+        restarted.parts_sync();
+        assert!(restarted.live.is_none());
+
+        if wait {
+            api.data.lock().unwrap().status_timeout = false;
+            start_fixture(&api, "starting", Some("300-3"));
+            deliver_status(&mut rt);
+            assert!(rt.state.live.is_none());
+            assert!(rt.state.hex_status_unknown());
+            assert!(rt.find("hex-start-retry").is_some());
+            start_fixture(&api, "recording", None);
+            deliver_status(&mut rt);
+            assert!(rt.state.live.is_none());
+            assert!(rt.find("hex-stop").is_some());
+        }
+
+        if message == "Hex is busy." {
+            let release = hold_start(&api, false, false, "idle");
+            tap(&mut rt, "hex-start-retry");
+            let newer = session(&rt).id;
+            let command_sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
+            assert_ne!(command_sequence, sequence);
+            rt.update(|s, _| s.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged)));
+            assert!(rt.state.hex_record_busy());
+            assert_eq!(session(&rt).id, newer);
+            assert!(session(&rt).pending_start_ms.is_some());
+            rt.update(|s, tx| {
+                let live = s.live.as_mut().unwrap();
+                live.age_past_start_timeout();
+                let recording = live.recording_id;
+                s.hex_begin_stop(recording, Instant::now());
+                s.hex_connection_tick(tx);
+            });
+            assert!(meeting_parts::read(&root, &newer).unwrap().is_none());
+            assert!(!rt.state.hex_stop_pending());
+            assert_eq!(rt.state.install_blocker(), INSTALL_WAIT);
+            release.send(()).unwrap();
+            apply_result_for_start(&mut rt, command_sequence);
+            assert_eq!(rt.state.hex.error, Some(expired));
+            assert_eq!(rt.state.install_blocker(), None);
+        }
+    }
 }
 
 fn take_hex_event(rt: &mut Runtime<State>, wanted: impl Fn(&Event) -> bool) -> Event {

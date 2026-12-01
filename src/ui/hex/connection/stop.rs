@@ -10,7 +10,7 @@ const RECEIPT_ERROR: &str = "Could not save the Hex stop receipt.";
 pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishing in Hex.";
 
 pub(super) struct Completion {
-    recording: u64,
+    pub(super) recording: u64,
     pub(super) started: Instant,
     command_finished: Option<Instant>,
     rechecking: bool,

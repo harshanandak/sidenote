@@ -826,12 +826,6 @@ fn owns_live_recording(s: &State, id: &str) -> bool {
         .is_some_and(|part| part.id == id)
 }
 
-fn starting_target(s: &State) -> bool {
-    !s.hex_status_unknown()
-        && matches!(&s.hex.status, Some(Ok(state)) if state.meeting_state == "starting"
-            && state.recording.is_some())
-}
-
 fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
     let words = recording_words(s, narrow);
     use super::live::RecordingStatus;
@@ -895,7 +889,10 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
         .as_ref()
         .and_then(|l| l.session.as_ref())
         .is_some_and(|m| s.selected.as_ref() == Some(&m.id));
-    if starting_target(s) || !s.hex_recording() || ((s.on_live() || current_session) && pause) {
+    if s.hex_has_starting_target()
+        || !s.hex_recording()
+        || ((s.on_live() || current_session) && pause)
+    {
         return open.fill(p.card).radius(13.0);
     }
     let (glyph, name, key, label) = if pause {

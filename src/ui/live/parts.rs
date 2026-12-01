@@ -160,6 +160,7 @@ impl State {
                     }
                 }
             } else if confirmed
+                && !live.start_failed
                 && let Some(m) = &mut live.session
                 && m.pending_start_ms.is_some()
                 && !m.parts.iter().any(|p| p.id == id)
@@ -629,6 +630,7 @@ impl State {
             self.hex.error = Some("Could not save meeting before Resume.");
             return;
         }
+        live.began = Instant::now();
         if show_live {
             self.go_home();
             self.live_open = true;
