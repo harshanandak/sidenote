@@ -465,7 +465,16 @@ fn header(
         .label("Back to Notes")
         .help("Back to Notes")
         .child(icons::draw(&icons::CHEVRON_LEFT, 18.0, p.soft).a11y_hidden())
-        .on_press(State::go_meetings);
+        .on_press(State::go_meetings)
+        .on_key(|s: &mut State, event, tx| {
+            if event.key != Key::Enter || event.mods != rune::Mods::default() {
+                return false;
+            }
+            if !tx.key_repeat() {
+                s.go_meetings();
+            }
+            true
+        });
     let title = row()
         .key("meeting-title-row")
         .w_full()
