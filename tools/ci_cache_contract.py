@@ -13,8 +13,21 @@ PR_CANCEL = "${{ github.event_name == 'pull_request' }}"
 QUEUE = "${{ github.event_name == 'push' && 'max' || 'single' }}"
 SAVE_IF = f"success() && {MAIN_PUSH} && steps.cargo-cache.outputs.cache-hit != 'true'"
 SAVE_KEY = "${{ steps.cargo-cache.outputs.cache-primary-key }}"
+FIXTURE_JOB = "vad-wav"
+FIXTURE_ID = "vad-wav-cache"
+FIXTURE_SAVE_IF = f"success() && {MAIN_PUSH} && steps.vad-wav-cache.outputs.cache-hit != 'true'"
+FIXTURE_SAVE_KEY = "${{ steps.vad-wav-cache.outputs.cache-primary-key }}"
+FIXTURE_PATH = "target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav"
+FIXTURE_KEY = "vad-wav-${{ env.VAD_WAV_SHA256 }}"
+FIXTURE_ARTIFACT = "vad-test-wav-${{ env.VAD_WAV_SHA256 }}"
+FIXTURE_FETCH = "Fetch and verify public VAD wav"
+FIXTURE_VERIFY = "Verify cached public VAD wav"
+FIXTURE_PUBLISH = "Publish public VAD wav"
+SHARD_VERIFY = "Verify public VAD wav fixture"
 RESTORE = "actions/cache/restore"
 SAVE = "actions/cache/save"
+UPLOAD = "actions/upload-artifact"
+DOWNLOAD = "actions/download-artifact"
 CARGO_JOBS = {"linux", "windows", "windows-checks", "windows-integration"}
 RESTORE_ONLY = {"linux", "windows"}
 PATHS = [
@@ -59,6 +72,13 @@ def expression(value):
     if value.startswith("${{") and value.endswith("}}"):
         value = value[3:-2]
     return " ".join(value.split())
+
+
+def require_fatal(step, message):
+    value = step.get("continue-on-error")
+    if isinstance(value, str):
+        value = value.lower()
+    require(value in (None, False, "false"), message)
 
 
 def key_dimensions(runner_label):
@@ -107,6 +127,79 @@ def check_cargo_job(job_id, job):
                 f"{job_id}: cache steps must inherit the schema and build target")
 
 
+def check_fixture_job(job):
+    steps = job.get("steps", [])
+    restores = action_steps(job, RESTORE)
+    saves = action_steps(job, SAVE)
+    require(len(restores) == 1, f"{FIXTURE_JOB}: expected one VAD wav cache restore")
+    require(len(saves) == 1, f"{FIXTURE_JOB}: expected one VAD wav cache save")
+    restore = restores[0]
+    save = saves[0]
+    require(restore.get("id") == FIXTURE_ID, f"{FIXTURE_JOB}: unexpected VAD wav cache restore ID")
+    require(steps.index(restore) < steps.index(save),
+            f"{FIXTURE_JOB}: cache restore must run before save")
+    require(restore.get("with", {}).get("key") == FIXTURE_KEY,
+            f"{FIXTURE_JOB}: cache key must use the pinned wav hash")
+    require(expression(save.get("if", "")) == FIXTURE_SAVE_IF,
+            f"{FIXTURE_JOB}: cache save must require a successful main push and a miss")
+    require(save.get("with", {}).get("key") == FIXTURE_SAVE_KEY,
+            f"{FIXTURE_JOB}: cache save must use the primary restore key")
+    for step in restores + saves:
+        settings = step.get("with", {})
+        require(settings.get("path") == FIXTURE_PATH,
+                f"{FIXTURE_JOB}: cache path must be the hash-named wav")
+        require(not settings.get("restore-keys") and settings.get("enableCrossOsArchive", "false") == "false",
+                f"{FIXTURE_JOB}: cache lookup must stay within the exact pinned hash")
+
+    fetch = [step for step in steps if step.get("name") == FIXTURE_FETCH]
+    verify = [step for step in steps if step.get("name") == FIXTURE_VERIFY]
+    publish = [step for step in steps if step.get("name") == FIXTURE_PUBLISH]
+    require(len(fetch) == 1 and len(verify) == 1, f"{FIXTURE_JOB}: expected cache verify and fetch steps")
+    require(len(publish) == 1 and action(publish[0]) == UPLOAD,
+            f"{FIXTURE_JOB}: expected one VAD wav artifact publish step")
+    require(publish[0].get("with", {}).get("name") == FIXTURE_ARTIFACT,
+            f"{FIXTURE_JOB}: artifact publish must use the pinned wav artifact name")
+    require(publish[0].get("with", {}).get("path") == FIXTURE_PATH,
+            f"{FIXTURE_JOB}: artifact publish must use the hash-named wav")
+    verify_step = verify[0]
+    fetch_step = fetch[0]
+    publish_step = publish[0]
+    require(expression(verify_step.get("if", "")) == f"steps.{FIXTURE_ID}.outputs.cache-hit == 'true'",
+            f"{FIXTURE_JOB}: cached wav must be verified on a hit")
+    require(expression(fetch_step.get("if", "")) == f"steps.{FIXTURE_ID}.outputs.cache-hit != 'true'",
+            f"{FIXTURE_JOB}: wav download must not run on a cache hit")
+    require_fatal(verify_step, f"{FIXTURE_JOB}: cached wav verification must fail the job")
+    require_fatal(fetch_step, f"{FIXTURE_JOB}: wav fetch verification must fail the job")
+    require(steps.index(restore) < steps.index(verify_step),
+            f"{FIXTURE_JOB}: cache restore must run before cached wav verification")
+    require(steps.index(restore) < steps.index(fetch_step),
+            f"{FIXTURE_JOB}: cache restore must run before wav fetch")
+    require(steps.index(verify_step) < steps.index(save),
+            f"{FIXTURE_JOB}: cached wav verification must run before cache save")
+    require(steps.index(fetch_step) < steps.index(save),
+            f"{FIXTURE_JOB}: wav fetch verification must run before cache save")
+    require(steps.index(verify_step) < steps.index(publish_step),
+            f"{FIXTURE_JOB}: cached wav verification must run before artifact publish")
+    require(steps.index(fetch_step) < steps.index(publish_step),
+            f"{FIXTURE_JOB}: wav fetch verification must run before artifact publish")
+
+
+def check_linux_fixture(job):
+    steps = job.get("steps", [])
+    downloads = [step for step in steps
+                 if action(step) == DOWNLOAD and step.get("with", {}).get("name") == FIXTURE_ARTIFACT]
+    verify = [step for step in steps if step.get("name") == SHARD_VERIFY]
+    require(len(downloads) == 1, "linux: expected one VAD wav artifact download")
+    require(len(verify) == 1, "linux: expected VAD wav artifact verification")
+    require(steps.index(verify[0]) == steps.index(downloads[0]) + 1,
+            "linux: VAD wav artifact verification must immediately follow download")
+    require(not verify[0].get("if"), "linux: VAD wav artifact verification must be unconditional")
+    require_fatal(verify[0], "linux: VAD wav artifact verification must fail the job")
+    run = verify[0].get("run", "")
+    require("VAD_WAV_SHA256" in run and "hashlib.sha256" in run and "SystemExit" in run,
+            "linux: VAD wav artifact verification must hash the fixture and fail")
+
+
 def check(workflow):
     triggers = workflow.get("on", {})
     require(set(triggers) == {"push", "pull_request"} and triggers["push"].get("branches") == ["main"],
@@ -128,10 +221,13 @@ def check(workflow):
                 key, expected = SETUP_CACHE_INPUTS[name]
                 require(settings.get(key) == expected, f"{job_id}: {name} caching must be main-push-only")
             if name == "actions/cache" or name.startswith("actions/cache/"):
-                require(job_id in CARGO_JOBS and name in {RESTORE, SAVE},
+                require(job_id in CARGO_JOBS | {FIXTURE_JOB} and name in {RESTORE, SAVE},
                         f"{job_id}: unexpected cache action {name}; combined restore/save can write on PRs")
         if job_id in CARGO_JOBS:
             check_cargo_job(job_id, job)
+    require(FIXTURE_JOB in jobs, "expected the VAD wav fixture job")
+    check_fixture_job(jobs[FIXTURE_JOB])
+    check_linux_fixture(jobs["linux"])
 
 
 def self_test(workflow):
@@ -185,6 +281,90 @@ def self_test(workflow):
     rejects(main_queue_replacement, "max pending queue")
     rejects(incompatible_restore_fallback, "within the compatibility key")
     rejects(included_incremental_directory, "exclude incremental directories")
+
+    def fixture_pr_cache_write(document):
+        action_steps(document["jobs"][FIXTURE_JOB], SAVE)[0]["if"] = "success()"
+
+    def fixture_restore_key(document):
+        action_steps(document["jobs"][FIXTURE_JOB], RESTORE)[0]["with"]["key"] = "vad-test-wav"
+
+    def fixture_download_on_hit(document):
+        fetch = next(step for step in document["jobs"][FIXTURE_JOB]["steps"]
+                     if step.get("name") == FIXTURE_FETCH)
+        fetch["if"] = "true"
+
+    def swap_fixture_steps(document, first, second):
+        steps = document["jobs"][FIXTURE_JOB]["steps"]
+        first_index = steps.index(first)
+        second_index = steps.index(second)
+        steps[first_index], steps[second_index] = steps[second_index], steps[first_index]
+
+    def fixture_verify_before_restore(document):
+        job = document["jobs"][FIXTURE_JOB]
+        verify = next(step for step in job["steps"] if step.get("name") == FIXTURE_VERIFY)
+        swap_fixture_steps(document, verify, action_steps(job, RESTORE)[0])
+
+    def fixture_fetch_before_restore(document):
+        job = document["jobs"][FIXTURE_JOB]
+        steps = job["steps"]
+        fetch = next(step for step in steps if step.get("name") == FIXTURE_FETCH)
+        restore = action_steps(job, RESTORE)[0]
+        steps.remove(fetch)
+        steps.insert(steps.index(restore), fetch)
+
+    def fixture_save_before_verify(document):
+        job = document["jobs"][FIXTURE_JOB]
+        verify = next(step for step in job["steps"] if step.get("name") == FIXTURE_VERIFY)
+        swap_fixture_steps(document, verify, action_steps(job, SAVE)[0])
+
+    def fixture_publish_before_verify(document):
+        job = document["jobs"][FIXTURE_JOB]
+        steps = job["steps"]
+        verify = next(step for step in steps if step.get("name") == FIXTURE_VERIFY)
+        publish = next(step for step in steps if step.get("name") == FIXTURE_PUBLISH)
+        steps.remove(publish)
+        steps.insert(steps.index(verify), publish)
+
+    def linux_verify_before_download(document):
+        steps = document["jobs"]["linux"]["steps"]
+        verify = next(step for step in steps if step.get("name") == SHARD_VERIFY)
+        download = next(step for step in steps
+                        if action(step) == DOWNLOAD and step.get("with", {}).get("name") == FIXTURE_ARTIFACT)
+        verify_index = steps.index(verify)
+        download_index = steps.index(download)
+        steps[verify_index], steps[download_index] = steps[download_index], steps[verify_index]
+
+    def linux_verify_removed(document):
+        steps = document["jobs"]["linux"]["steps"]
+        steps[:] = [step for step in steps if step.get("name") != SHARD_VERIFY]
+
+    def fixture_verify_continue_on_error(document):
+        step = next(step for step in document["jobs"][FIXTURE_JOB]["steps"]
+                    if step.get("name") == FIXTURE_VERIFY)
+        step["continue-on-error"] = True
+
+    def fixture_fetch_continue_on_error(document):
+        step = next(step for step in document["jobs"][FIXTURE_JOB]["steps"]
+                    if step.get("name") == FIXTURE_FETCH)
+        step["continue-on-error"] = True
+
+    def linux_verify_continue_on_error(document):
+        step = next(step for step in document["jobs"]["linux"]["steps"]
+                    if step.get("name") == SHARD_VERIFY)
+        step["continue-on-error"] = True
+
+    rejects(fixture_pr_cache_write, "cache save must require")
+    rejects(fixture_restore_key, "cache key must use the pinned wav hash")
+    rejects(fixture_download_on_hit, "must not run on a cache hit")
+    rejects(fixture_verify_before_restore, "restore must run before cached wav verification")
+    rejects(fixture_fetch_before_restore, "restore must run before wav fetch")
+    rejects(fixture_save_before_verify, "verification must run before cache save")
+    rejects(fixture_publish_before_verify, "verification must run before artifact publish")
+    rejects(linux_verify_before_download, "must immediately follow download")
+    rejects(linux_verify_removed, "expected VAD wav artifact verification")
+    rejects(fixture_verify_continue_on_error, "cached wav verification must fail the job")
+    rejects(fixture_fetch_continue_on_error, "wav fetch verification must fail the job")
+    rejects(linux_verify_continue_on_error, "artifact verification must fail the job")
 
     for job_id, setup in (("relay", "oven-sh/setup-bun"), ("windows", "msys2/setup-msys2")):
         def implicit_cache_write(document):
