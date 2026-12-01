@@ -13,6 +13,12 @@ PR_CANCEL = "${{ github.event_name == 'pull_request' }}"
 QUEUE = "${{ github.event_name == 'push' && 'max' || 'single' }}"
 SAVE_IF = f"success() && {MAIN_PUSH} && steps.cargo-cache.outputs.cache-hit != 'true'"
 SAVE_KEY = "${{ steps.cargo-cache.outputs.cache-primary-key }}"
+FIXTURE_JOB = "vad-wav"
+FIXTURE_ID = "vad-wav-cache"
+FIXTURE_SAVE_IF = f"success() && {MAIN_PUSH} && steps.vad-wav-cache.outputs.cache-hit != 'true'"
+FIXTURE_SAVE_KEY = "${{ steps.vad-wav-cache.outputs.cache-primary-key }}"
+FIXTURE_PATH = "target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav"
+FIXTURE_KEY = "vad-test-wav-${{ env.VAD_WAV_SHA256 }}"
 RESTORE = "actions/cache/restore"
 SAVE = "actions/cache/save"
 CARGO_JOBS = {"linux", "windows", "windows-checks", "windows-integration"}
@@ -107,6 +113,38 @@ def check_cargo_job(job_id, job):
                 f"{job_id}: cache steps must inherit the schema and build target")
 
 
+def check_fixture_job(job):
+    restores = action_steps(job, RESTORE)
+    saves = action_steps(job, SAVE)
+    require(len(restores) == 1, f"{FIXTURE_JOB}: expected one VAD wav cache restore")
+    require(len(saves) == 1, f"{FIXTURE_JOB}: expected one VAD wav cache save")
+    restore = restores[0]
+    save = saves[0]
+    require(restore.get("id") == FIXTURE_ID, f"{FIXTURE_JOB}: unexpected VAD wav cache restore ID")
+    require(job["steps"].index(restore) < job["steps"].index(save),
+            f"{FIXTURE_JOB}: cache restore must run before save")
+    require(restore.get("with", {}).get("key") == FIXTURE_KEY,
+            f"{FIXTURE_JOB}: cache key must use the pinned wav hash")
+    require(expression(save.get("if", "")) == FIXTURE_SAVE_IF,
+            f"{FIXTURE_JOB}: cache save must require a successful main push and a miss")
+    require(save.get("with", {}).get("key") == FIXTURE_SAVE_KEY,
+            f"{FIXTURE_JOB}: cache save must use the primary restore key")
+    for step in restores + saves:
+        settings = step.get("with", {})
+        require(settings.get("path") == FIXTURE_PATH,
+                f"{FIXTURE_JOB}: cache path must be the hash-named wav")
+        require(not settings.get("restore-keys") and settings.get("enableCrossOsArchive", "false") == "false",
+                f"{FIXTURE_JOB}: cache lookup must stay within the exact pinned hash")
+
+    fetch = [step for step in job.get("steps", []) if step.get("name") == "Fetch and verify public VAD wav"]
+    verify = [step for step in job.get("steps", []) if step.get("name") == "Verify cached public VAD wav"]
+    require(len(fetch) == 1 and len(verify) == 1, f"{FIXTURE_JOB}: expected cache verify and fetch steps")
+    require(expression(verify[0].get("if", "")) == f"steps.{FIXTURE_ID}.outputs.cache-hit == 'true'",
+            f"{FIXTURE_JOB}: cached wav must be verified on a hit")
+    require(expression(fetch[0].get("if", "")) == f"steps.{FIXTURE_ID}.outputs.cache-hit != 'true'",
+            f"{FIXTURE_JOB}: wav download must not run on a cache hit")
+
+
 def check(workflow):
     triggers = workflow.get("on", {})
     require(set(triggers) == {"push", "pull_request"} and triggers["push"].get("branches") == ["main"],
@@ -128,10 +166,12 @@ def check(workflow):
                 key, expected = SETUP_CACHE_INPUTS[name]
                 require(settings.get(key) == expected, f"{job_id}: {name} caching must be main-push-only")
             if name == "actions/cache" or name.startswith("actions/cache/"):
-                require(job_id in CARGO_JOBS and name in {RESTORE, SAVE},
+                require(job_id in CARGO_JOBS | {FIXTURE_JOB} and name in {RESTORE, SAVE},
                         f"{job_id}: unexpected cache action {name}; combined restore/save can write on PRs")
         if job_id in CARGO_JOBS:
             check_cargo_job(job_id, job)
+    require(FIXTURE_JOB in jobs, "expected the VAD wav fixture job")
+    check_fixture_job(jobs[FIXTURE_JOB])
 
 
 def self_test(workflow):
@@ -185,6 +225,21 @@ def self_test(workflow):
     rejects(main_queue_replacement, "max pending queue")
     rejects(incompatible_restore_fallback, "within the compatibility key")
     rejects(included_incremental_directory, "exclude incremental directories")
+
+    def fixture_pr_cache_write(document):
+        action_steps(document["jobs"][FIXTURE_JOB], SAVE)[0]["if"] = "success()"
+
+    def fixture_restore_key(document):
+        action_steps(document["jobs"][FIXTURE_JOB], RESTORE)[0]["with"]["key"] = "vad-test-wav"
+
+    def fixture_download_on_hit(document):
+        fetch = next(step for step in document["jobs"][FIXTURE_JOB]["steps"]
+                     if step.get("name") == "Fetch and verify public VAD wav")
+        fetch["if"] = "true"
+
+    rejects(fixture_pr_cache_write, "cache save must require")
+    rejects(fixture_restore_key, "cache key must use the pinned wav hash")
+    rejects(fixture_download_on_hit, "must not run on a cache hit")
 
     for job_id, setup in (("relay", "oven-sh/setup-bun"), ("windows", "msys2/setup-msys2")):
         def implicit_cache_write(document):

@@ -45,7 +45,39 @@ jobs:
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
+      - name: Restore public VAD wav cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        id: vad-wav-cache
+        with:
+          path: target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav
+          key: vad-test-wav-${{ env.VAD_WAV_SHA256 }}
+      - name: Verify cached public VAD wav
+        if: steps.vad-wav-cache.outputs.cache-hit == 'true'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import sys
+
+          expected = os.environ["VAD_WAV_SHA256"]
+          path = Path("target/l1-fixtures") / f"test_silero_vad.{expected}.wav"
+          if not path.is_file():
+              raise SystemExit(f"cached test_silero_vad.wav is missing at {path}")
+          body = path.read_bytes()
+          actual = hashlib.sha256(body).hexdigest()
+          if actual != expected:
+              print(
+                  f"cached test_silero_vad.wav hash mismatch: bytes={len(body)} "
+                  f"sha256={actual} expected={expected}",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          print(f"cached test_silero_vad.wav verified: bytes={len(body)} sha256={actual}")
+          PY
       - name: Fetch and verify public VAD wav
+        if: steps.vad-wav-cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           python3 - <<'PY'
@@ -88,6 +120,15 @@ jobs:
           os.replace(temporary, out)
           print(f"test_silero_vad.wav verified: bytes={len(body)} sha256={actual}")
           PY
+      - name: Save public VAD wav cache
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: >-
+          success() && github.event_name == 'push' &&
+          github.ref == 'refs/heads/main' &&
+          steps.vad-wav-cache.outputs.cache-hit != 'true'
+        with:
+          path: target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav
+          key: ${{ steps.vad-wav-cache.outputs.cache-primary-key }}
       - name: Publish public VAD wav
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
