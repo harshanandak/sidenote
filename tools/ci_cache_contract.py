@@ -74,6 +74,13 @@ def expression(value):
     return " ".join(value.split())
 
 
+def require_fatal(step, message):
+    value = step.get("continue-on-error")
+    if isinstance(value, str):
+        value = value.lower()
+    require(value in (None, False, "false"), message)
+
+
 def key_dimensions(runner_label):
     return [
         "${{ env.CARGO_CACHE_SCHEMA }}",
@@ -161,6 +168,8 @@ def check_fixture_job(job):
             f"{FIXTURE_JOB}: cached wav must be verified on a hit")
     require(expression(fetch_step.get("if", "")) == f"steps.{FIXTURE_ID}.outputs.cache-hit != 'true'",
             f"{FIXTURE_JOB}: wav download must not run on a cache hit")
+    require_fatal(verify_step, f"{FIXTURE_JOB}: cached wav verification must fail the job")
+    require_fatal(fetch_step, f"{FIXTURE_JOB}: wav fetch verification must fail the job")
     require(steps.index(restore) < steps.index(verify_step),
             f"{FIXTURE_JOB}: cache restore must run before cached wav verification")
     require(steps.index(restore) < steps.index(fetch_step),
@@ -185,6 +194,7 @@ def check_linux_fixture(job):
     require(steps.index(verify[0]) == steps.index(downloads[0]) + 1,
             "linux: VAD wav artifact verification must immediately follow download")
     require(not verify[0].get("if"), "linux: VAD wav artifact verification must be unconditional")
+    require_fatal(verify[0], "linux: VAD wav artifact verification must fail the job")
     run = verify[0].get("run", "")
     require("VAD_WAV_SHA256" in run and "hashlib.sha256" in run and "SystemExit" in run,
             "linux: VAD wav artifact verification must hash the fixture and fail")
@@ -328,6 +338,21 @@ def self_test(workflow):
         steps = document["jobs"]["linux"]["steps"]
         steps[:] = [step for step in steps if step.get("name") != SHARD_VERIFY]
 
+    def fixture_verify_continue_on_error(document):
+        step = next(step for step in document["jobs"][FIXTURE_JOB]["steps"]
+                    if step.get("name") == FIXTURE_VERIFY)
+        step["continue-on-error"] = True
+
+    def fixture_fetch_continue_on_error(document):
+        step = next(step for step in document["jobs"][FIXTURE_JOB]["steps"]
+                    if step.get("name") == FIXTURE_FETCH)
+        step["continue-on-error"] = True
+
+    def linux_verify_continue_on_error(document):
+        step = next(step for step in document["jobs"]["linux"]["steps"]
+                    if step.get("name") == SHARD_VERIFY)
+        step["continue-on-error"] = True
+
     rejects(fixture_pr_cache_write, "cache save must require")
     rejects(fixture_restore_key, "cache key must use the pinned wav hash")
     rejects(fixture_download_on_hit, "must not run on a cache hit")
@@ -337,6 +362,9 @@ def self_test(workflow):
     rejects(fixture_publish_before_verify, "verification must run before artifact publish")
     rejects(linux_verify_before_download, "must immediately follow download")
     rejects(linux_verify_removed, "expected VAD wav artifact verification")
+    rejects(fixture_verify_continue_on_error, "cached wav verification must fail the job")
+    rejects(fixture_fetch_continue_on_error, "wav fetch verification must fail the job")
+    rejects(linux_verify_continue_on_error, "artifact verification must fail the job")
 
     for job_id, setup in (("relay", "oven-sh/setup-bun"), ("windows", "msys2/setup-msys2")):
         def implicit_cache_write(document):
