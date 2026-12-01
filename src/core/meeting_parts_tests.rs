@@ -453,7 +453,6 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
             .admit_ended_notes(root, &hex, Automatic, fail)
             .unwrap();
         assert!(matches!(failed, EndedNotes::Prepared(Some(_))));
-        let revision = crate::core::recording_source::revision::input(&folder).unwrap();
         let files = [
             "manifest.json",
             "transcript.ndjson",
@@ -508,6 +507,7 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         assert_eq!(error.to_string(), "UNSAFE_MEETING_INPUT");
         fs::remove_file(&sidecar).unwrap();
 
+        let revision = crate::core::recording_source::revision::input(&folder).unwrap();
         input::FAIL_BACKFILL_AFTER_PUBLISH.set(true);
         let EndedNotes::Waiting(error) = submit() else {
             panic!("expected a post-publication backfill failure");
