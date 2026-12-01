@@ -1513,7 +1513,7 @@ fn questions_batch_cases_are_single_parallel_calls() {
             let canonical = meeting_for_item(id).map_or_else(
                 || id.to_owned(),
                 |capture| {
-                    let canonical = canonical_of.get(capture).unwrap_or(capture);
+                    let canonical = canonical_of.get(capture).map_or(capture, String::as_str);
                     id.replacen(capture, canonical, 1)
                 },
             );
