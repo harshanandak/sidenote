@@ -223,8 +223,8 @@
     "none": []
   },
   "task_completion": {
-    "Aurora launch checklist confirmed by Aarav Menon": false,
-    "Publish workspace isolation checklist": false,
+    "Prepare launch checklist": false,
+    "Review workspace grants": false,
     "Confirm launch date": false,
     "Retire Elasticsearch references": true,
     "Collect confidential audit evidence": false,

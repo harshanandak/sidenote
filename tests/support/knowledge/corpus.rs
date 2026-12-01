@@ -457,10 +457,53 @@ fn corpus_kb_files_and_docx_container_are_valid() {
     let docx = fs::read(fixture_root().join("kb/brief.docx")).unwrap();
     assert!(docx.starts_with(b"PK\x03\x04"));
     let entries = zip_central_entries(&docx);
-    let content_types = zip_entry_text(&docx, &entries, "[Content_Types].xml");
-    assert!(content_types.contains("wordprocessingml.document.main+xml"));
-    let document = zip_entry_text(&docx, &entries, "word/document.xml");
-    assert!(document.contains("Synthetic confidential brief for Umbra Compliance."));
+    assert_eq!(
+        entries.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["[Content_Types].xml", "_rels/.rels", "word/document.xml"],
+        "docx container must hold exactly the canonical parts"
+    );
+    let canonical_content_types = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n",
+        "  <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n",
+        "  <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n",
+        "</Types>\n",
+    );
+    assert_eq!(
+        zip_entry_text(&docx, &entries, "[Content_Types].xml"),
+        canonical_content_types
+    );
+    let canonical_rels = concat!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n",
+        "  <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\n",
+        "</Relationships>\n",
+    );
+    assert_eq!(
+        zip_entry_text(&docx, &entries, "_rels/.rels"),
+        canonical_rels
+    );
+    let canonical_document = format!(
+        concat!(
+            "<?xml version=\"1.0\"?>",
+            "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">",
+            "<w:body><w:p><w:r><w:t>{}</w:t></w:r></w:p></w:body></w:document>"
+        ),
+        xml_escape(expected.trim_end())
+    );
+    assert_eq!(
+        zip_entry_text(&docx, &entries, "word/document.xml"),
+        canonical_document,
+        "word/document.xml must be the canonical part generated from brief.expected.txt"
+    );
+}
+
+fn xml_escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
 }
 
 #[test]
@@ -563,6 +606,27 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
         "kb",
         &workspace_ids,
     );
+    let completion = state["task_completion"].as_object().unwrap();
+    let todos = summary_todos();
+    assert_eq!(todos.len(), 8);
+    let mut titles = BTreeMap::new();
+    for (_, _, title) in &todos {
+        assert!(
+            titles.insert(title.clone(), ()).is_none(),
+            "todo title {title} is ambiguous across summaries"
+        );
+    }
+    assert_eq!(
+        completion.len(),
+        todos.len(),
+        "task_completion must join every current todo exactly once"
+    );
+    for key in completion.keys() {
+        assert!(
+            titles.contains_key(key.as_str()),
+            "task_completion key {key} does not join any current todo"
+        );
+    }
     assert!(links["future_fields"]["search_schema"].is_string());
     assert!(links["future_fields"]["card_schema"].is_string());
 }
@@ -590,6 +654,34 @@ fn sidecar_edges(group: &Value) -> BTreeMap<String, BTreeSet<String>> {
             )
         })
         .collect()
+}
+
+pub fn summary_todos() -> Vec<(String, usize, String)> {
+    let mut todos = Vec::new();
+    for path in walk_files(&fixture_root().join("hex-input"))
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name == "english-summary.json")
+        })
+    {
+        let capture = path
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let summary: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        for (index, todo) in summary["todo"].as_array().unwrap().iter().enumerate() {
+            todos.push((
+                capture.clone(),
+                index + 1,
+                todo["title"].as_str().unwrap().to_owned(),
+            ));
+        }
+    }
+    todos
 }
 
 pub fn cited_source_text(source_ref: &str) -> String {

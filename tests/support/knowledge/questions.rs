@@ -1,5 +1,5 @@
 use super::corpus::{
-    chat_envelopes, cited_source_digest, fixture_root, hex_ids, read_json, read_text,
+    chat_envelopes, cited_source_digest, fixture_root, hex_ids, read_json, read_text, summary_todos,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1407,4 +1407,105 @@ fn questions_readme_coverage_matrix_lists_every_trap_and_category() {
     assert!(readme.contains("k = 5"));
     assert!(readme.contains("36 versioned"));
     assert!(readme.contains("3 batch"));
+}
+
+#[test]
+fn questions_cold_items_require_include_cold() {
+    let state = source_state();
+    let cold_item = state["traps"]["cold_item"].as_str().unwrap();
+    let chat = chat_envelopes();
+    let message = chat
+        .messages
+        .iter()
+        .find(|(path, _)| path.file_stem().unwrap().to_string_lossy() == cold_item)
+        .unwrap_or_else(|| panic!("no chat message envelope for {cold_item}"))
+        .1;
+    let clock =
+        chrono::DateTime::parse_from_rfc3339(state["fixed_clock"].as_str().unwrap()).unwrap();
+    let created =
+        chrono::DateTime::parse_from_rfc3339(message["created_at"].as_str().unwrap()).unwrap();
+    assert!(
+        clock - created > chrono::Duration::days(180),
+        "cold item {cold_item} is not older than 180 days at the fixed clock"
+    );
+    assert!(
+        message["data"]["citations"].as_array().unwrap().is_empty(),
+        "cold item {cold_item} must be unlinked"
+    );
+    let links = read_json("links.json").to_string();
+    assert!(
+        !links.contains(cold_item),
+        "cold item {cold_item} must not appear in any link sidecar edge"
+    );
+    let thread_id = message["data"]["thread_id"].as_str().unwrap();
+    let thread = chat
+        .threads
+        .values()
+        .find(|thread| thread["id"].as_str() == Some(thread_id))
+        .unwrap();
+    assert_eq!(
+        thread["data"]["pinned"].as_bool().unwrap(),
+        false,
+        "cold item {cold_item} must sit in an unpinned thread"
+    );
+    let cold_hit = format!("chat:{cold_item}");
+    for case in cases() {
+        let expects_cold = case["expected"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["id"].as_str() == Some(cold_hit.as_str()));
+        if expects_cold {
+            assert_eq!(
+                case["filters"]["include_cold"].as_bool(),
+                Some(true),
+                "{} expects cold {cold_item} without include_cold",
+                case["id"]
+            );
+        }
+    }
+}
+
+#[test]
+fn questions_task_completion_ticks_match_expected_tasks() {
+    let state = source_state();
+    let completion = state["task_completion"].as_object().unwrap();
+    let todos = summary_todos();
+    let tick_of = |capture: &str, index: usize| {
+        let (_, _, title) = todos
+            .iter()
+            .find(|(todo_capture, todo_index, _)| todo_capture == capture && *todo_index == index)
+            .unwrap_or_else(|| panic!("no todo at {capture} index {index}"));
+        completion
+            .get(title)
+            .unwrap_or_else(|| panic!("todo {title} has no completion tick"))
+            .as_bool()
+            .unwrap()
+    };
+    for case in cases() {
+        let query = case["query"].as_str().unwrap_or_default().to_owned();
+        let expected_tick = if query.contains("completed") {
+            Some(true)
+        } else if query.contains("open") {
+            Some(false)
+        } else {
+            None
+        };
+        for hit in case["expected"].as_array().unwrap() {
+            let id = hit["id"].as_str().unwrap();
+            let Some(rest) = id.strip_prefix("task:") else {
+                continue;
+            };
+            let (capture, index) = rest.rsplit_once(':').unwrap();
+            let index = index.parse::<usize>().unwrap();
+            let tick = tick_of(capture, index);
+            if let Some(expected_tick) = expected_tick {
+                assert_eq!(
+                    tick, expected_tick,
+                    "task hit {id} in {} has completion tick {tick} against its query",
+                    case["id"]
+                );
+            }
+        }
+    }
 }
