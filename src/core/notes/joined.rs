@@ -2,12 +2,20 @@
 use super::*;
 use crate::core::{
     self, file_reads,
+    meeting_parts::Part,
     meeting_router::fallback::{Reason, RoutingFallback},
     store_io,
 };
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 pub(super) type Chosen = Option<(String, String, Vec<RoutingFallback>, Option<Language>)>;
+pub(super) struct Retained<'a> {
+    pub requested_ms: i64,
+    pub parts: &'a [Part],
+    pub frames: &'a [&'a str],
+    pub transcript: &'a str,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Reading {
     text: String,
@@ -75,16 +83,32 @@ pub(super) fn chosen(
     ended_ms: i64,
     now_ms: i64,
 ) -> io::Result<Chosen> {
+    chosen_with(root, hex, id, folder, chosen, (ended_ms, now_ms), None)
+}
+
+pub(super) fn chosen_with(
+    root: &Path,
+    hex: &Path,
+    id: &str,
+    folder: &Path,
+    chosen: Option<&str>,
+    (ended_ms, now_ms): (i64, i64),
+    retained: Option<&Retained<'_>>,
+) -> io::Result<Chosen> {
     if !core::meeting_router::jobs::notes_enabled(root)? {
         return Ok(None);
     }
-    let manifest: serde_json::Value = serde_json::from_slice(&file_reads::read(
-        &folder.join("manifest.json"),
-        1024 * 1024,
-    )?)?;
-    let requested = manifest["notes_requested_at_ms"]
-        .as_i64()
-        .unwrap_or(ended_ms);
+    let requested = if let Some(retained) = retained {
+        retained.requested_ms
+    } else {
+        let manifest: serde_json::Value = serde_json::from_slice(&file_reads::read(
+            &folder.join("manifest.json"),
+            1024 * 1024,
+        )?)?;
+        manifest["notes_requested_at_ms"]
+            .as_i64()
+            .unwrap_or(ended_ms)
+    };
     if let Some(pin) = chosen {
         if let Some(reading) = pinned(root, id, pin)? {
             store_io::atomic_write(&folder.join("english-transcript.md"), reading.1.as_bytes())?;
@@ -102,17 +126,29 @@ pub(super) fn chosen(
             id,
             folder,
             Reading {
-                text: transcript::read(folder)?,
+                text: match retained {
+                    Some(input) => transcript::render(input.transcript),
+                    None => transcript::read(folder)?,
+                },
                 reasons: vec![RoutingFallback::new(Reason::PinnedRevisionUnavailable)],
                 parts: Vec::new(),
                 language: Some(Language::EnglishOnly),
             },
         );
     }
-    let parts: Vec<core::meeting_parts::Part> = serde_json::from_slice(&file_reads::read(
-        &folder.join("sidenote-parts.json"),
-        file_reads::SUMMARY_MAX,
-    )?)?;
+    let legacy_parts: Vec<Part>;
+    let parts = if let Some(input) = retained {
+        if input.parts.len() != input.frames.len() {
+            return Err(store_io::invalid("Invalid meeting part baseline framing"));
+        }
+        input.parts
+    } else {
+        legacy_parts = serde_json::from_slice(&file_reads::read(
+            &folder.join("sidenote-parts.json"),
+            file_reads::SUMMARY_MAX,
+        )?)?;
+        &legacy_parts
+    };
     let mut reading = Reading {
         text: String::new(),
         reasons: Vec::new(),
@@ -122,19 +158,36 @@ pub(super) fn chosen(
     // As for one recording: routed if any part has Hindi or Telugu text, or every part was sure.
     let (mut any_text, mut any_unsure) = (false, false);
     let mut offset = 0u64;
-    for part in parts {
+    for (index, part) in parts.iter().enumerate() {
         if !queue::valid_id(&part.id) {
             return Err(store_io::invalid("Invalid meeting part"));
         }
-        let Some(selection) =
-            transcript::chosen_part(root, &part.id, &hex.join(&part.id), None, requested, now_ms)?
-        else {
+        let selection = match retained {
+            Some(input) => transcript::chosen_part_sized(
+                root,
+                &part.id,
+                || Ok(input.frames[index].as_bytes()),
+                None,
+                requested,
+                &|| now_ms,
+                None,
+            )?,
+            None => transcript::chosen_part(
+                root,
+                &part.id,
+                &hex.join(&part.id),
+                None,
+                requested,
+                now_ms,
+            )?,
+        };
+        let Some(selection) = selection else {
             return Ok(None);
         };
         reading
             .text
             .push_str(&core::notes::shift_transcript(&selection.render(), offset)?);
-        reading.parts.push((part.id, selection.revision));
+        reading.parts.push((part.id.clone(), selection.revision));
         reading.reasons.extend(selection.reasons);
         any_text |= selection
             .transcript

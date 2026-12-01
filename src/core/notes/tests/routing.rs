@@ -23,9 +23,12 @@ pub(super) fn selected(root: &Path, folder: &Path) -> (String, Revision) {
 #[test]
 fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
     let (root, folder, _) = routing_setup();
-    let row = r#"{"start_ms":1000,"end_ms":2000,"source":"microphone","text":"Synthetic original transcript"}"#;
-    let preferred = format!(" \t{row}\r\n \t\r\n");
-    let fallback = format!("\r\n  {row}\r\n\t\r\n");
+    let first_row = r#"{"start_ms":1000,"end_ms":2000,"source":"microphone","text":"Synthetic first-part speech"}"#;
+    let second_row = r#"{"start_ms":2500,"end_ms":3500,"source":"microphone","text":"Synthetic second-part speech"}"#;
+    let preferred = format!(" \t{first_row}\r\n \t\r\n");
+    let fallback = format!("\r\n  {second_row}\r\n\t\r\n");
+    let first_line = "[00:00:01.000] You (English): Synthetic first-part speech\n";
+    let second_line = "[00:00:02.500] You (English): Synthetic second-part speech\n";
     store_io::atomic_write(
         &folder.join("hex-original/transcript.ndjson"),
         preferred.as_bytes(),
@@ -44,9 +47,13 @@ fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
         .unwrap()
         .unwrap();
     let prepared = ended.prepare_notes(&root.0, hex).unwrap();
-    let sidecar = fs::read(prepared.join("sidenote-part-baselines.bin")).unwrap();
+    let sidecar_path = prepared.join("sidenote-part-baselines.bin");
+    let sidecar = fs::read(&sidecar_path).unwrap();
     let mut frames = sidecar.as_slice();
-    for (id, source, expected) in [(ID, &folder, preferred), (second_id, &second, fallback)] {
+    for (id, source, expected, line) in [
+        (ID, &folder, preferred, first_line),
+        (second_id, &second, fallback, second_line),
+    ] {
         let captured = transcript::captured(source).unwrap();
         assert_eq!(captured, expected.as_bytes());
         let (len, rest) = frames.split_at(8);
@@ -61,12 +68,60 @@ fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
             .unwrap()
             .unwrap()
             .render();
-        assert_eq!(
-            rendered,
-            "[00:00:01.000] You (English): Synthetic original transcript\n"
-        );
+        assert_eq!(rendered, line);
     }
     assert!(frames.is_empty());
+
+    let parts: Vec<crate::core::meeting_parts::Part> =
+        store_io::read(&prepared.join("sidenote-parts.json")).unwrap();
+    let manifest: serde_json::Value = store_io::read(&prepared.join("manifest.json")).unwrap();
+    let aggregate = fs::read_to_string(prepared.join("transcript.ndjson")).unwrap();
+    let frames = super::super::external_baselines::frames(&sidecar, parts.len()).unwrap();
+    let retained = super::super::joined::Retained {
+        requested_ms: manifest["notes_requested_at_ms"].as_i64().unwrap(),
+        parts: &parts,
+        frames: &frames,
+        transcript: &aggregate,
+    };
+    let rendered = |at| {
+        super::super::joined::chosen(&root.0, hex, ID, &prepared, None, 0, at)
+            .unwrap()
+            .unwrap()
+            .1
+    };
+    let expected =
+        format!("{first_line}[00:05:02.500] You (English): Synthetic second-part speech\n");
+    assert_eq!(rendered(20_000), expected);
+    let edited = br#"{"start_ms":1000,"text":"Edited physical transcript"}"#;
+    fs::write(folder.join("hex-original/transcript.ndjson"), edited).unwrap();
+    fs::write(second.join("transcript.ndjson"), edited).unwrap();
+    assert!(rendered(30_000).contains("Edited physical transcript"));
+    fs::remove_file(sidecar_path).unwrap();
+    for name in ["manifest.json", "sidenote-parts.json", "transcript.ndjson"] {
+        fs::write(prepared.join(name), b"invalid after capture").unwrap();
+    }
+    let choose = |pin, at| {
+        super::super::joined::chosen_with(
+            &root.0,
+            hex,
+            ID,
+            &prepared,
+            pin,
+            (0, at),
+            Some(&retained),
+        )
+    };
+    assert_eq!(choose(None, 40_000).unwrap().unwrap().1, expected);
+    let missing = "0".repeat(64);
+    let deadline = retained.requested_ms + 360_000;
+    assert!(deadline - 1 > 360_000);
+    let error = choose(Some(&missing), deadline - 1).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+    assert_eq!(store_io::message(&error), Some("routing_pending"));
+    assert_eq!(
+        choose(Some(&missing), deadline).unwrap().unwrap().1,
+        transcript::render(&aggregate)
+    );
 }
 
 #[test]
