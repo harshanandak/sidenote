@@ -108,6 +108,97 @@ fn references(case: &Value) -> Vec<(String, bool, &'static str)> {
     out
 }
 
+fn source_state() -> Value {
+    read_json("source-state.json")
+}
+
+fn has_label(hit: &Value, label: &str) -> bool {
+    hit["labels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|value| value.as_str() == Some(label))
+}
+
+fn memory_freshness(memory_id: &str, state: &Value) -> Option<&'static str> {
+    let hashes = state["confirmed_content_hashes"].as_object().unwrap();
+    let Some(baselines) = hashes.get(memory_id) else {
+        return Some("baseline_unknown");
+    };
+    for source_ref in baselines.as_object().unwrap().keys() {
+        if let Some(path) = source_ref.strip_prefix("kb:") {
+            let path = path.split('@').next().unwrap();
+            let changed = state["source_state"]["changed"].as_array().unwrap();
+            if changed.iter().any(|changed| changed.as_str() == Some(path)) {
+                return Some("stale");
+            }
+        }
+    }
+    None
+}
+
+fn meeting_for_item(id: &str) -> Option<&str> {
+    if let Some(meeting) = id.strip_prefix("meeting:") {
+        return Some(meeting);
+    }
+    if let Some(rest) = id.strip_prefix("task:") {
+        return rest.rsplit_once(':').map(|(meeting, _)| meeting);
+    }
+    id.strip_prefix("notes:")
+}
+
+fn item_workspace(id: &str, state: &Value) -> Option<String> {
+    let assignments = &state["item_workspaces"];
+    if let Some(meeting) = meeting_for_item(id) {
+        return assignments["meetings"][meeting].as_str().map(str::to_owned);
+    }
+    for (prefix, kind) in [
+        ("memory:", "memory"),
+        ("proposal:", "proposals"),
+        ("kb:", "kb"),
+    ] {
+        if let Some(key) = id.strip_prefix(prefix) {
+            return assignments[kind][key].as_str().map(str::to_owned);
+        }
+    }
+    if let Some(stem) = id.strip_prefix("chat:") {
+        let message = read_json(&format!("chat/messages/{stem}.json"));
+        let wire = message["workspace_id"].as_str().unwrap();
+        return state["workspace_ids"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, wire_id)| wire_id.as_str() == Some(wire))
+            .map(|(logical, _)| logical.to_owned());
+    }
+    None
+}
+
+fn workspace_label_ids(state: &Value, label: &str) -> BTreeSet<String> {
+    if let Some(ids) = state["grants"].get(label) {
+        return ids
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_owned())
+            .collect();
+    }
+    assert!(label.starts_with("ws-"), "unknown workspace label {label}");
+    BTreeSet::from([label.to_owned()])
+}
+
+fn allowed_workspaces(case: &Value, state: &Value) -> BTreeSet<String> {
+    let mut allowed = workspace_label_ids(state, case["grant"]["workspace"].as_str().unwrap());
+    if let Some(filters) = case["filters"]["workspaces"].as_array() {
+        let mut filtered = BTreeSet::new();
+        for label in filters {
+            filtered.extend(workspace_label_ids(state, label.as_str().unwrap()));
+        }
+        allowed = allowed.intersection(&filtered).cloned().collect();
+    }
+    allowed
+}
+
 #[test]
 fn questions_cases_are_versioned_counted_and_shaped() {
     let document = questions();
@@ -422,6 +513,48 @@ fn questions_expected_items_match_their_operation_answer_schema() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn questions_freshness_labels_match_confirmation_baselines() {
+    let state = source_state();
+    for case in cases() {
+        for hit in case["expected"].as_array().unwrap() {
+            if let Some(memory_id) = hit["id"].as_str().unwrap().strip_prefix("memory:") {
+                let expected = memory_freshness(memory_id, &state);
+                assert_eq!(
+                    has_label(hit, "stale"),
+                    expected == Some("stale"),
+                    "stale label mismatch for {memory_id} in {}",
+                    case["id"]
+                );
+                assert_eq!(
+                    has_label(hit, "baseline_unknown"),
+                    expected == Some("baseline_unknown"),
+                    "baseline_unknown label mismatch for {memory_id} in {}",
+                    case["id"]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn questions_expected_items_stay_inside_granted_workspaces() {
+    let state = source_state();
+    for case in cases() {
+        let allowed = allowed_workspaces(&case, &state);
+        for hit in case["expected"].as_array().unwrap() {
+            let id = hit["id"].as_str().unwrap();
+            let workspace = item_workspace(id, &state)
+                .unwrap_or_else(|| panic!("no explicit workspace for {id}"));
+            assert!(
+                allowed.contains(&workspace),
+                "{id} in {} is in {workspace}, outside granted/filtered workspaces {allowed:?}",
+                case["id"]
+            );
         }
     }
 }
