@@ -7,7 +7,7 @@ use rune_kit::{Kit, PaletteSeed};
 
 // The Appearance palette consumers in plan row 43 select the saved preset.
 #[cfg(test)]
-use crate::core::ThemePreset;
+use sidenote::core::ThemePreset;
 
 #[derive(Clone, Copy)]
 pub struct Palette {
