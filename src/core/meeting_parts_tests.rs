@@ -586,3 +586,32 @@ fn direct_resume_clears_terminal_state_only_after_the_save_succeeds() {
         assert_eq!(resumed.parts[1].id, "200-2");
     }
 }
+
+#[test]
+fn restoring_ended_meeting_with_a_failed_resume_refreshes_duration_and_view() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let hex = root.join("hex");
+    let id = "100-1";
+    part(&hex, id, 12_000, "complete");
+    Meeting::begin(root, id, 100).unwrap();
+    let mut ended = end_in_hex(root, id, id).unwrap().unwrap();
+    ended.pending_start_ms = Some(200);
+    ended.save(root).unwrap();
+
+    let before = read(root, id).unwrap().unwrap();
+    assert_eq!(before.pending_start_ms, Some(200));
+    assert_eq!(before.elapsed_ms(), 0);
+    let restored = before.restore(root, &hex).unwrap();
+    let saved = read(root, id).unwrap().unwrap();
+    for meeting in [&restored, &saved] {
+        assert_eq!(meeting.phase, Phase::Ended);
+        assert_eq!(meeting.terminal_reason, Some(TerminalReason::EndedInHex));
+        assert_eq!(meeting.pending_start_ms, None);
+        assert_eq!(meeting.elapsed_ms(), 12_000);
+    }
+    assert_saved_bytes(
+        &inputs(root).join(id).join("manifest.json"),
+        &serde_json::to_vec_pretty(&restored.view_manifest()).unwrap(),
+    );
+}

@@ -698,8 +698,12 @@ impl Meeting {
                     "Could not identify the resumed recording",
                 ));
             } else if self.terminal_reason.is_some() {
-                return retire_start(root, &self.id, since, None)?
-                    .ok_or(io::ErrorKind::NotFound.into());
+                let mut saved =
+                    retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
+                saved.refresh(hex)?;
+                saved.save(root)?;
+                saved.write_view(root)?;
+                return Ok(saved);
             }
         }
         self.refresh(hex)?;
