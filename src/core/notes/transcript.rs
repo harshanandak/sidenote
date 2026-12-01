@@ -103,15 +103,20 @@ pub(super) fn render(raw: &str) -> String {
 pub(super) fn read(folder: &Path) -> io::Result<String> {
     Ok(render(&String::from_utf8_lossy(&captured(folder)?)))
 }
-fn captured(folder: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn capture_transcript_override(folder: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
     let original = folder.join("hex-original/transcript.ndjson");
-    let captured = match Snapshot::read_file(&original, file_reads::STORE_MAX) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            Snapshot::read_file(&folder.join("transcript.ndjson"), file_reads::STORE_MAX)
-        }
-        result => result,
-    };
-    let bytes = match captured {
+    match Snapshot::read_file(&original, cap) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+pub(super) fn captured(folder: &Path) -> io::Result<Vec<u8>> {
+    if let Some(original) = capture_transcript_override(folder, file_reads::STORE_MAX)? {
+        return Ok(original);
+    }
+    let bytes = match Snapshot::read_file(&folder.join("transcript.ndjson"), file_reads::STORE_MAX)
+    {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(e),
