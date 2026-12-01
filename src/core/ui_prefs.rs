@@ -2,7 +2,7 @@
 //! folded. They live in `local/ui.json`, which the state share's ignore file leaves out, so a
 //! preference never travels to another device.
 use super::store_io;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
 /// How the Tasks page lays its tasks out. The list stays the default, so a missing key changes
@@ -35,10 +35,53 @@ impl ThemeMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryLayout {
+    #[default]
+    Auto,
+    Deck,
+    Matrix,
+    Ledger,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreset {
+    #[default]
+    Olive,
+    Lime,
+    RoseClay,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarMode {
+    #[default]
+    Projects,
+    Chats,
+}
+
+fn deserialize_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: DeserializeOwned + Default,
+{
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).unwrap_or_default())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
     pub theme_mode: ThemeMode,
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub theme_preset: ThemePreset,
+    /// RGB channels for the Custom preset, kept when a different preset is selected.
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub custom_accent: Option<[u8; 3]>,
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub memory_layout: MemoryLayout,
     pub memory_kind: Option<super::memory::RecordType>,
     pub memory_pending: bool,
     pub memory_scope: String,
@@ -63,6 +106,8 @@ pub struct UiPrefs {
     pub task_titles_notice_seen: bool,
     /// None until the owner folds or opens the sidebar once.
     pub sidebar_collapsed: Option<bool>,
+    #[serde(deserialize_with = "deserialize_or_default")]
+    pub sidebar_mode: SidebarMode,
     pub settings_tabs: std::collections::BTreeMap<String, usize>,
     #[serde(default = "super::ask_options::meeting_thinking_default")]
     pub ask_meeting_thinking: super::ask_options::Thinking,
@@ -76,6 +121,9 @@ impl Default for UiPrefs {
     fn default() -> Self {
         Self {
             theme_mode: ThemeMode::default(),
+            theme_preset: ThemePreset::default(),
+            custom_accent: None,
+            memory_layout: MemoryLayout::default(),
             memory_kind: None,
             memory_pending: false,
             memory_scope: String::new(),
@@ -95,6 +143,7 @@ impl Default for UiPrefs {
             annotations_view: 0,
             task_titles_notice_seen: false,
             sidebar_collapsed: None,
+            sidebar_mode: SidebarMode::default(),
             settings_tabs: Default::default(),
             ask_meeting_thinking: super::ask_options::Thinking::Low,
             ask_chat_thinking: super::ask_options::Thinking::Medium,
@@ -167,8 +216,15 @@ impl UiPrefs {
 
     pub fn save(&self, root: &Path) -> std::io::Result<()> {
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
+        let file = path(root);
         let mut local = self.clone();
-        let prior: std::io::Result<Option<Self>> = store_io::read(&path(root));
+        let (latest, prior) = match store_io::read::<serde_json::Value>(&file) {
+            Ok(latest) => {
+                let prior = Option::<Self>::deserialize(&latest).map_err(std::io::Error::from);
+                (latest, prior)
+            }
+            Err(error) => (serde_json::Value::Null, Err(error)),
+        };
         // Another window may have changed the mode since this snapshot was loaded.
         if let Ok(Some(prior)) = &prior {
             local.theme_mode = prior.theme_mode;
@@ -187,15 +243,47 @@ impl UiPrefs {
             )?;
             local.people_sides = prior.people_sides;
         }
-        store_io::write(&path(root), &local)
+        let mut saved = serde_json::to_value(local)?;
+        // Another window or a newer version may have written these values.
+        for key in [
+            "theme_preset",
+            "custom_accent",
+            "memory_layout",
+            "sidebar_mode",
+        ] {
+            if let Some(value) = latest.get(key) {
+                saved[key] = value.clone();
+            }
+        }
+        store_io::write(&file, &saved)
     }
 
     pub fn save_theme_mode(root: &Path, mode: ThemeMode) -> std::io::Result<()> {
+        Self::save_preference(root, "theme_mode", mode)
+    }
+
+    pub fn save_memory_layout(root: &Path, layout: MemoryLayout) -> std::io::Result<()> {
+        Self::save_preference(root, "memory_layout", layout)
+    }
+
+    pub fn save_theme_preset(root: &Path, preset: ThemePreset) -> std::io::Result<()> {
+        Self::save_preference(root, "theme_preset", preset)
+    }
+
+    pub fn save_custom_accent(root: &Path, accent: Option<[u8; 3]>) -> std::io::Result<()> {
+        Self::save_preference(root, "custom_accent", accent)
+    }
+
+    pub fn save_sidebar_mode(root: &Path, mode: SidebarMode) -> std::io::Result<()> {
+        Self::save_preference(root, "sidebar_mode", mode)
+    }
+
+    fn save_preference(root: &Path, key: &str, value: impl Serialize) -> std::io::Result<()> {
         let file = path(root);
         let _lock = store_io::lock(&root.join("local/ui.lock"))?;
         let latest: Option<serde_json::Map<String, serde_json::Value>> = store_io::read(&file)?;
         let mut latest = latest.unwrap_or_default();
-        latest.insert("theme_mode".into(), serde_json::to_value(mode)?);
+        latest.insert(key.into(), serde_json::to_value(value)?);
         store_io::write(&file, &latest)
     }
 }
@@ -203,6 +291,129 @@ impl UiPrefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_preferences_default_with_no_file_or_old_fields() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(UiPrefs::load(root.path()), UiPrefs::default());
+
+        store_io::write(
+            &path(root.path()),
+            &serde_json::json!({"show_full_titles": true}),
+        )
+        .unwrap();
+        let old = UiPrefs::load(root.path());
+        assert_eq!(old.memory_layout, MemoryLayout::Auto);
+        assert_eq!(old.theme_preset, ThemePreset::Olive);
+        assert_eq!(old.custom_accent, None);
+        assert_eq!(old.sidebar_mode, SidebarMode::Projects);
+        assert!(old.show_full_titles);
+    }
+
+    #[test]
+    fn view_preferences_round_trip_each_choice() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        for (layout, stored) in [
+            (MemoryLayout::Auto, "auto"),
+            (MemoryLayout::Deck, "deck"),
+            (MemoryLayout::Matrix, "matrix"),
+            (MemoryLayout::Ledger, "ledger"),
+        ] {
+            UiPrefs::save_memory_layout(root, layout).unwrap();
+            assert_eq!(UiPrefs::load(root).memory_layout, layout);
+            let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
+            assert_eq!(saved["memory_layout"], stored);
+        }
+        for (preset, stored) in [
+            (ThemePreset::Olive, "olive"),
+            (ThemePreset::Lime, "lime"),
+            (ThemePreset::RoseClay, "rose_clay"),
+            (ThemePreset::Custom, "custom"),
+        ] {
+            UiPrefs::save_theme_preset(root, preset).unwrap();
+            assert_eq!(UiPrefs::load(root).theme_preset, preset);
+            let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
+            assert_eq!(saved["theme_preset"], stored);
+        }
+        for (mode, stored) in [
+            (SidebarMode::Projects, "projects"),
+            (SidebarMode::Chats, "chats"),
+        ] {
+            UiPrefs::save_sidebar_mode(root, mode).unwrap();
+            assert_eq!(UiPrefs::load(root).sidebar_mode, mode);
+            let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
+            assert_eq!(saved["sidebar_mode"], stored);
+        }
+        for accent in [Some([0, 128, 255]), None] {
+            UiPrefs::save_custom_accent(root, accent).unwrap();
+            assert_eq!(UiPrefs::load(root).custom_accent, accent);
+            let saved: serde_json::Value = store_io::read(&path(root)).unwrap();
+            assert_eq!(saved["custom_accent"], serde_json::json!(accent));
+        }
+    }
+
+    #[test]
+    fn unreadable_view_values_default_individually_and_survive_other_saves() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let file = path(root);
+        let original = serde_json::json!({
+            "memory_layout": "future_layout",
+            "theme_preset": "future_preset",
+            "custom_accent": [0, 128, 256],
+            "sidebar_mode": "future_sidebar",
+            "show_full_titles": true,
+        });
+        store_io::write(&file, &original).unwrap();
+        let mut prefs = UiPrefs::load(root);
+        assert_eq!(prefs.memory_layout, MemoryLayout::Auto);
+        assert_eq!(prefs.theme_preset, ThemePreset::Olive);
+        assert_eq!(prefs.custom_accent, None);
+        assert_eq!(prefs.sidebar_mode, SidebarMode::Projects);
+        assert!(prefs.show_full_titles);
+
+        UiPrefs::save_sidebar_mode(root, SidebarMode::Chats).unwrap();
+        let mut expected = original;
+        expected["sidebar_mode"] = serde_json::json!("chats");
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        assert_eq!(saved, expected);
+
+        prefs.show_full_titles = false;
+        prefs.save(root).unwrap();
+        let saved: serde_json::Value = store_io::read(&file).unwrap();
+        for key in [
+            "memory_layout",
+            "theme_preset",
+            "custom_accent",
+            "sidebar_mode",
+        ] {
+            assert_eq!(saved[key], expected[key]);
+        }
+        assert_eq!(saved["show_full_titles"], false);
+    }
+
+    #[test]
+    fn interleaved_view_and_snapshot_saves_keep_other_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        UiPrefs::save_memory_layout(root, MemoryLayout::Deck).unwrap();
+        let mut stale = UiPrefs::load(root);
+
+        UiPrefs::save_custom_accent(root, Some([36, 92, 181])).unwrap();
+        UiPrefs::save_sidebar_mode(root, SidebarMode::Chats).unwrap();
+        UiPrefs::save_theme_preset(root, ThemePreset::Lime).unwrap();
+        UiPrefs::save_memory_layout(root, MemoryLayout::Ledger).unwrap();
+        stale.show_full_titles = true;
+        stale.save(root).unwrap();
+
+        let restored = UiPrefs::load(root);
+        assert_eq!(restored.memory_layout, MemoryLayout::Ledger);
+        assert_eq!(restored.theme_preset, ThemePreset::Lime);
+        assert_eq!(restored.custom_accent, Some([36, 92, 181]));
+        assert_eq!(restored.sidebar_mode, SidebarMode::Chats);
+        assert!(restored.show_full_titles);
+    }
 
     #[test]
     fn theme_mode_defaults_for_old_and_future_preferences() {
