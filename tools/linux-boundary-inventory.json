@@ -1,4 +1,6 @@
 {
+  "crates/meetings-domain/tests/knowledge_chat_fixtures.rs": "a34a43c36df7c918d580b121efbcbab9c579356844d0e7b91532851ab31a7e66",
+
   "crates/sidenote-sync/examples/linux_notes_root.rs": "f50e25e4160f6a61f728d69313148dc66d55d4a9339e9b3fb4979e5e28a08e89",
 
   "crates/sidenote-sync/examples/linux_platform_proof.rs": "4cc2244a6e9f9a65938f01f4c9ba4bec0392a9332d4d714f57f680079515422d",
@@ -228,6 +230,8 @@
   "src/core/notes/external_baselines.rs": "1b269582e3eb74ce59bfe1a246e305061d8e90acee0283d0db4819d310ac3459",
 
   "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
+
+  "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
 
   "src/core/notes/queue.rs": "31d196f8e2e7c6039c4d47c12ce9efa035d4efd19a56d289be606a1853bcd25a",
 

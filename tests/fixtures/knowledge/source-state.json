@@ -1,0 +1,387 @@
+{
+  "schema": 1,
+  "fixed_clock": "2026-02-07T09:00:00Z",
+  "logical_meetings": {
+    "aurora-weekly": {
+      "captures": [
+        "1767605400000-101"
+      ],
+      "calendar_event_id": "cal-evt-aurora-weekly",
+      "project": "Aurora Launch"
+    },
+    "aurora-kickoff-a": {
+      "captures": [
+        "1767794400000-102",
+        "1767860400000-103"
+      ],
+      "calendar_event_id": "cal-evt-aurora-kickoff",
+      "project": "Aurora Launch"
+    },
+    "aurora-hindi": {
+      "captures": [
+        "1767952800000-104"
+      ],
+      "calendar_event_id": "cal-evt-aurora-hindi",
+      "project": "Aurora Launch"
+    },
+    "mercury-planning": {
+      "captures": [
+        "1768230000000-105"
+      ],
+      "calendar_event_id": "cal-evt-mercury-planning",
+      "project": "Mercury Retrieval"
+    },
+    "retrieval-decision": {
+      "captures": [
+        "1768388400000-106"
+      ],
+      "calendar_event_id": "cal-evt-retrieval-decision",
+      "project": "Mercury Retrieval"
+    },
+    "umbra-compliance": {
+      "captures": [
+        "1768579200000-107"
+      ],
+      "calendar_event_id": "cal-evt-umbra-compliance",
+      "project": "Umbra Compliance"
+    },
+    "ranking-review": {
+      "captures": [
+        "1768813200000-108"
+      ],
+      "calendar_event_id": "cal-evt-ranking-review",
+      "project": "Mercury Retrieval"
+    },
+    "vendor-dictation": {
+      "captures": [
+        "1769002200000-109"
+      ],
+      "calendar_event_id": "cal-evt-vendor-dictation",
+      "project": "Aurora Launch"
+    },
+    "workspace-conflict": {
+      "captures": [
+        "1769164200000-110"
+      ],
+      "calendar_event_id": "cal-evt-workspace-conflict",
+      "project": "Mercury Retrieval"
+    },
+    "team-sync": {
+      "captures": [
+        "1769418000000-111"
+      ],
+      "calendar_event_id": "cal-evt-team-sync",
+      "project": "Mercury Retrieval"
+    },
+    "forgotten-proposal": {
+      "captures": [
+        "1769610600000-112"
+      ],
+      "calendar_event_id": "cal-evt-forgotten-proposal",
+      "project": "Mercury Retrieval"
+    },
+    "cold-legacy": {
+      "captures": [
+        "1755165600000-113"
+      ],
+      "calendar_event_id": "cal-evt-cold-legacy",
+      "project": "Mercury Retrieval"
+    }
+  },
+  "captures": [
+    "1767605400000-101",
+    "1767794400000-102",
+    "1767860400000-103",
+    "1767952800000-104",
+    "1768230000000-105",
+    "1768388400000-106",
+    "1768579200000-107",
+    "1768813200000-108",
+    "1769002200000-109",
+    "1769164200000-110",
+    "1769418000000-111",
+    "1769610600000-112",
+    "1755165600000-113"
+  ],
+  "duplicate_captures": {
+    "calendar_event_id": "cal-evt-aurora-kickoff",
+    "captures": [
+      "1767794400000-102",
+      "1767860400000-103"
+    ]
+  },
+  "people": [
+    {
+      "id": "person-01",
+      "canonical": "Aarav Menon",
+      "aliases": [
+        "Aarav"
+      ],
+      "misspellings": []
+    },
+    {
+      "id": "person-02",
+      "canonical": "Aarav Bhatt",
+      "aliases": [
+        "Aarav"
+      ],
+      "misspellings": []
+    },
+    {
+      "id": "person-03",
+      "canonical": "Meera Kulkarni",
+      "aliases": [
+        "Meera",
+        "Mira"
+      ],
+      "misspellings": []
+    },
+    {
+      "id": "person-04",
+      "canonical": "Priya Nair",
+      "aliases": [],
+      "misspellings": [
+        "Pria Nair"
+      ]
+    },
+    {
+      "id": "person-05",
+      "canonical": "Dinesh Rao",
+      "aliases": [
+        "Dino"
+      ],
+      "misspellings": []
+    },
+    {
+      "id": "person-06",
+      "canonical": "Sara Thomas",
+      "aliases": [],
+      "misspellings": [
+        "Sarah Thomas"
+      ]
+    },
+    {
+      "id": "person-07",
+      "canonical": "Kabir Shah",
+      "aliases": [],
+      "misspellings": []
+    },
+    {
+      "id": "person-08",
+      "canonical": "Elena D'Souza",
+      "aliases": [],
+      "misspellings": []
+    }
+  ],
+  "projects": [
+    {
+      "id": "project-aurora",
+      "name": "Aurora Launch",
+      "company": "Zenthar Robotics",
+      "confidential": false
+    },
+    {
+      "id": "project-mercury",
+      "name": "Mercury Retrieval",
+      "company": "Northstar Analytics",
+      "confidential": false
+    },
+    {
+      "id": "project-umbra",
+      "name": "Umbra Compliance",
+      "company": "Umbra Systems",
+      "confidential": true
+    }
+  ],
+  "workspaces": [
+    {
+      "id": "ws-personal",
+      "kind": "personal",
+      "owner": "owner@example.invalid"
+    },
+    {
+      "id": "ws-team",
+      "kind": "team",
+      "members": [
+        "owner@example.invalid",
+        "priya.nair@zenthar.invalid",
+        "kabir.shah@zenthar.invalid"
+      ]
+    }
+  ],
+  "grants": {
+    "personal": [
+      "ws-personal"
+    ],
+    "team": [
+      "ws-team"
+    ],
+    "both": [
+      "ws-personal",
+      "ws-team"
+    ],
+    "none": []
+  },
+  "task_completion": {
+    "Prepare launch checklist": false,
+    "Review workspace grants": false, "Review team workspace grants": true,
+    "Confirm launch date": false,
+    "Retire Elasticsearch references": true,
+    "Collect confidential audit evidence": false,
+    "Rank owner-confirmed memory first": false,
+    "Publish team workspace grants": false,
+    "Archive cold legacy notes": true
+  },
+  "source_state": {
+    "changed": [
+      "kb/decisions.md"
+    ],
+    "unchanged": [
+      "kb/roster.md",
+      "kb/glossary.json"
+    ],
+    "unknown_baseline": [
+      "kb/missing.md"
+    ]
+  },
+  "confirmed_content_hashes": {
+    "mem-person-aarav-menon": {
+      "meeting:1767605400000-101": "f410debddf08f63ef48ec9a6559ec95e6b4f014567893ecebbd4f97336169d9d"
+    },
+    "mem-person-meera-kulkarni": {
+      "meeting:1767952800000-104": "805aec977e859ecd8950af2cddb82e090c1fb7dfdee98fd0b168449d9bc2cf29",
+      "kb:kb/roster.md": "cd3be82c40fc9fe58596587f75bf929db65c2f9eab166a4e55a3a72bfbb5a46a"
+    },
+    "mem-person-elena-dsouza": {
+      "meeting:1768579200000-107": "7f5687297a382401dca3dcd122ee4736c7b3bc9c38cf60f9c8edf1e5271d52cd"
+    },
+    "mem-project-aurora": {
+      "meeting:1767605400000-101": "f410debddf08f63ef48ec9a6559ec95e6b4f014567893ecebbd4f97336169d9d"
+    },
+    "mem-project-umbra": {
+      "meeting:1768579200000-107": "7f5687297a382401dca3dcd122ee4736c7b3bc9c38cf60f9c8edf1e5271d52cd"
+    },
+    "mem-commitment-audit": {
+      "meeting:1768579200000-107": "7f5687297a382401dca3dcd122ee4736c7b3bc9c38cf60f9c8edf1e5271d52cd"
+    },
+    "mem-decision-sqlite": {
+      "meeting:1767605400000-101@00:00:18": "7bbcb4f04db6fb211bd2546b2ce70c503f419381853b1a479e92a4232f291df9",
+      "kb:kb/decisions.md@kb-rev-2026-02-01": "165979f6cf081bbdee999ab2c6834be5723528e6da6cfcbfb0308fb07887e520"
+    }
+  },
+  "deleted_ids": {
+    "meetings": [
+      "1769000000000-999"
+    ],
+    "memory": [
+      "mem-deleted-old-vendor"
+    ],
+    "chats": [
+      "chat-deleted-thread"
+    ]
+  },
+  "traps": {
+    "transcript_only_fact": "The purple octagon launch code is BRAVO-741.",
+    "alias": "Mira",
+    "misspelling": "Pria Nair",
+    "ambiguous_attendee": "Aarav",
+    "unreviewed_proposal": "prop-pending-alias",
+    "superseded": "mem-decision-elasticsearch",
+    "retired": "mem-decision-shared-index",
+    "active_conflict_pair": [
+      "mem-conflict-release-february",
+      "mem-conflict-release-march"
+    ],
+    "cold_item": "chat-005",
+    "missing_source_path": "kb/missing.md",
+    "confidential_project": "project-umbra",
+    "generated_text_distractors": [
+      "english-summary.json",
+      "chat-004.json"
+    ],
+    "hindi_english_same_timestamp": {
+      "capture": "1767952800000-104",
+      "start_ms": 12000
+    }
+  },
+  "meeting_ids": {
+    "1767605400000-101": "17af9487-57a0-5c3b-89ee-af6dfe3d85ed",
+    "1767794400000-102": "fde6bcdc-24cf-5f09-afe9-ba73f0d6d77f",
+    "1767860400000-103": "77d151b1-4183-5f6b-b7c1-4cd4938abc73",
+    "1767952800000-104": "39ceee70-e828-53d2-bd30-b1a5d06c2c4a",
+    "1768230000000-105": "9ab24130-af5b-5455-8c10-33b1eef12adf",
+    "1768388400000-106": "c49bf32d-f6f5-55e5-8c5b-e0319047ca36",
+    "1768579200000-107": "3ddab224-7d1c-5bed-b87c-e5e36ea090ef",
+    "1768813200000-108": "7c58ff22-93b6-5d4d-b488-a07fdc450ac7",
+    "1769002200000-109": "c394cec6-b352-5cf1-a4ee-1cb264218bcb",
+    "1769164200000-110": "50525970-4493-5c0b-a784-e94dffb2618b",
+    "1769418000000-111": "8b6060eb-1230-5b92-9ef0-334ef147a574",
+    "1769610600000-112": "660b99c6-a2da-54f6-9149-aecfed4740b2",
+    "1755165600000-113": "56d3b02a-65b3-55eb-8354-bf4f59882e68"
+  },
+  "project_ids": {
+    "project-aurora": "4fc643c5-408c-5695-9009-276fe1a4640c",
+    "project-mercury": "abdbcd7d-8784-59f5-a049-f94604bfed2b",
+    "project-umbra": "c158a6b7-3217-5c07-a511-cf364d94220b"
+  },
+  "workspace_ids": {
+    "ws-personal": "d9fc5867-70eb-518e-af76-c7eea9bf0d07",
+    "ws-team": "2b2092c7-5b44-558f-8184-870e89014126"
+  },
+  "item_workspaces": {
+    "meetings": {
+      "1755165600000-113": "ws-team",
+      "1767605400000-101": "ws-personal",
+      "1767794400000-102": "ws-personal",
+      "1767860400000-103": "ws-personal",
+      "1767952800000-104": "ws-personal",
+      "1768230000000-105": "ws-team",
+      "1768388400000-106": "ws-personal",
+      "1768579200000-107": "ws-team",
+      "1768813200000-108": "ws-team",
+      "1769002200000-109": "ws-personal",
+      "1769164200000-110": "ws-personal",
+      "1769418000000-111": "ws-team",
+      "1769610600000-112": "ws-team"
+    },
+    "memory": {
+      "mem-commitment-audit": "ws-team",
+      "mem-conflict-release-february": "ws-personal",
+      "mem-conflict-release-march": "ws-personal",
+      "mem-decision-elasticsearch": "ws-personal",
+      "mem-decision-shared-index": "ws-personal",
+      "mem-decision-sqlite": "ws-personal",
+      "mem-person-aarav-bhatt": "ws-team",
+      "mem-person-aarav-menon": "ws-personal",
+      "mem-person-dinesh-rao": "ws-personal",
+      "mem-person-elena-dsouza": "ws-team",
+      "mem-person-kabir-shah": "ws-team",
+      "mem-person-meera-kulkarni": "ws-personal",
+      "mem-person-priya-nair": "ws-team",
+      "mem-person-sara-thomas": "ws-team",
+      "mem-project-aurora": "ws-personal",
+      "mem-project-mercury": "ws-team",
+      "mem-project-umbra": "ws-team",
+      "mem-question-glossary": "ws-team",
+      "mem-story-migration": "ws-team",
+      "mem-story-retired-summaries": "ws-team"
+    },
+    "proposals": {
+      "prop-accepted-checklist": "ws-personal",
+      "prop-pending-alias": "ws-personal",
+      "prop-rejected-shared-index": "ws-personal"
+    },
+    "projects": {
+      "project-aurora": "ws-personal",
+      "project-mercury": "ws-team",
+      "project-umbra": "ws-team"
+    },
+    "kb": {
+      "kb/brief.docx": "ws-team",
+      "kb/brief.expected.txt": "ws-team",
+      "kb/decisions.md": "ws-personal",
+      "kb/glossary.json": "ws-personal",
+      "kb/roster.md": "ws-personal"
+    }
+  }
+}

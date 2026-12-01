@@ -1,0 +1,204 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fixtures.invalid/sidenote/search.answer.schema.json",
+  "title": "Knowledge search answer",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "answer_version",
+    "items",
+    "cut",
+    "coverage",
+    "omissions"
+  ],
+  "properties": {
+    "answer_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "cite",
+          "passage",
+          "kind",
+          "origin",
+          "basis",
+          "status",
+          "labels"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cite": {
+            "type": "string",
+            "minLength": 1
+          },
+          "passage": {
+            "type": "string"
+          },
+          "context": {
+            "type": "string"
+          },
+          "speaker": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "meeting",
+              "notes",
+              "task",
+              "memory",
+              "kb",
+              "chat"
+            ]
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "record",
+              "generated",
+              "external"
+            ]
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "owner_confirmed",
+              "source_supported",
+              "inferred",
+              "unknown"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "active",
+              "superseded",
+              "retired",
+              "forgotten"
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "stale",
+                "baseline_unknown",
+                "conflict",
+                "unreviewed",
+                "suggested",
+                "mentioned",
+                "cut"
+              ]
+            },
+            "uniqueItems": true
+          },
+          "subquery_indexes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "cut": {
+      "type": "boolean"
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected",
+        "returned",
+        "missing"
+      ],
+      "properties": {
+        "expected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "returned": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "omissions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "queries": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {
+        "pattern": "^[0-7]$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item_ids"
+        ],
+        "properties": {
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "required": [
+          "queries"
+        ]
+      },
+      "then": {
+        "properties": {
+          "items": {
+            "items": {
+              "required": [
+                "subquery_indexes"
+              ],
+              "properties": {
+                "subquery_indexes": {
+                  "minItems": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

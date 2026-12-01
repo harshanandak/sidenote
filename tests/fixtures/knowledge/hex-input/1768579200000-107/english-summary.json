@@ -1,0 +1,51 @@
+{
+  "context": [
+    "Umbra Compliance: Umbra Compliance Review"
+  ],
+  "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
+  "people": [
+    "Elena D'Souza"
+  ],
+  "schema": 2,
+  "title": "Umbra Compliance Review",
+  "to_settle": [],
+  "todo": [
+    {
+      "at": [],
+      "description": "Collect confidential audit evidence for Umbra Compliance",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-01-umbra-compliance",
+      "owner": "Elena D'Souza",
+      "span": [],
+      "status": "todo",
+      "subtasks": [],
+      "task": "Collect confidential audit evidence",
+      "team": "Umbra Compliance",
+      "title": "Collect confidential audit evidence",
+      "waiting_on": null
+    }
+  ],
+  "topics": [
+    {
+      "points": [
+        {
+          "at": [],
+          "text": "Umbra Compliance: Umbra Compliance Review",
+          "type": "fact",
+          "who": "Elena D'Souza"
+        }
+      ],
+      "title": "Umbra Compliance"
+    }
+  ],
+  "verify": []
+}

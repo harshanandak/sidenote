@@ -1,0 +1,36 @@
+{
+  "context": [
+    "Aurora Launch: Vendor Dictation"
+  ],
+  "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
+  "people": [
+    "Dinesh Rao",
+    "Priya Nair"
+  ],
+  "schema": 2,
+  "title": "Vendor Dictation",
+  "to_settle": [],
+  "todo": [],
+  "topics": [
+    {
+      "points": [
+        {
+          "at": [],
+          "text": "Aurora Launch: Vendor Dictation",
+          "type": "fact",
+          "who": "Dinesh Rao"
+        }
+      ],
+      "title": "Aurora Launch"
+    }
+  ],
+  "verify": []
+}

@@ -9,6 +9,8 @@ default-runners.json text eol=lf
 tests/fixtures/**/*.json text eol=lf
 tests/fixtures/**/*.ndjson text eol=lf
 tests/fixtures/**/*.txt text eol=lf
+tests/fixtures/knowledge/hex-input/*/notes.md text eol=lf
+tests/fixtures/knowledge/**/*.docx binary
 tools/ui-fixtures/**/*.json text eol=lf
 Cargo.lock text eol=lf
 crates/meetings-domain/tests/fixtures/*.json text eol=lf

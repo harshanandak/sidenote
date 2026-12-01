@@ -1,0 +1,36 @@
+{
+  "context": [
+    "Mercury Retrieval: Retrieval Decision"
+  ],
+  "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
+  "people": [
+    "Aarav Bhatt",
+    "Priya Nair"
+  ],
+  "schema": 2,
+  "title": "Retrieval Decision",
+  "to_settle": [],
+  "todo": [],
+  "topics": [
+    {
+      "points": [
+        {
+          "at": [],
+          "text": "Mercury Retrieval: Retrieval Decision",
+          "type": "fact",
+          "who": "Aarav Bhatt"
+        }
+      ],
+      "title": "Mercury Retrieval"
+    }
+  ],
+  "verify": []
+}

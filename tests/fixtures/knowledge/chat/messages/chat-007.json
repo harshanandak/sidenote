@@ -1,0 +1,24 @@
+{
+  "id": "5cfb6c58-5bf2-5dde-9711-388ca143355f",
+  "workspace_id": "2b2092c7-5b44-558f-8184-870e89014126",
+  "schema": 1,
+  "created_at": "2026-02-06T09:07:00Z",
+  "created_by": {
+    "kind": "device",
+    "id": "1ae07506-c96f-5b36-95ee-efe8e07e8e62"
+  },
+  "updated_at": "2026-02-06T09:07:00Z",
+  "deleted": false,
+  "provenance": null,
+  "data": {
+    "thread_id": "0798b843-0492-594b-b9bc-560e05e336fb",
+    "role": "user",
+    "text": {
+      "kind": "inline",
+      "value": "Do not expose audit evidence outside the project."
+    },
+    "device_id": "5bf2862a-21d6-5919-88a2-24d288224b3e",
+    "status": "complete",
+    "citations": []
+  }
+}

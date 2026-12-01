@@ -1,0 +1,52 @@
+{
+  "context": [
+    "Aurora Launch: Aurora Hindi Review"
+  ],
+  "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
+  "people": [
+    "Meera Kulkarni",
+    "Dinesh Rao"
+  ],
+  "schema": 2,
+  "title": "Aurora Hindi Review",
+  "to_settle": [],
+  "todo": [
+    {
+      "at": [],
+      "description": "Confirm launch date for Aurora Launch",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-01-aurora-launch",
+      "owner": "Meera Kulkarni",
+      "span": [],
+      "status": "todo",
+      "subtasks": [],
+      "task": "Confirm launch date",
+      "team": "Aurora Launch",
+      "title": "Confirm launch date",
+      "waiting_on": null
+    }
+  ],
+  "topics": [
+    {
+      "points": [
+        {
+          "at": [],
+          "text": "Aurora Launch: Aurora Hindi Review",
+          "type": "fact",
+          "who": "Meera Kulkarni"
+        }
+      ],
+      "title": "Aurora Launch"
+    }
+  ],
+  "verify": []
+}
