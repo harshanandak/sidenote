@@ -2,6 +2,7 @@ use super::super::*;
 use serde_json::json;
 use sidenote::hex_engine::CompatibilityReason;
 mod api;
+mod external_end;
 mod finishing;
 #[cfg(windows)]
 mod recovery;
