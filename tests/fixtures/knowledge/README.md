@@ -42,7 +42,7 @@ This fixture tree is invented data only. Names, companies, addresses, events and
 
 ## Flags and labels
 
-Item labels describe why or how that item is returned. `mentioned` is reserved for hits present through derived links, such as an approved person alias; direct transcript, notes, memory, KB or chat content hits and explicit citations are not labelled `mentioned`. Top-level `stale`, `conflict`, `unreviewed`, `suggested` and `mentioned` flags are true exactly when at least one expected item carries that label. Top-level `cut` mirrors the case's explicit truncation expectation.
+Item labels describe why or how that item is returned. `mentioned` is reserved for hits present through derived links, such as an approved person alias; direct transcript, notes, memory, KB or chat content hits and explicit citations are not labelled `mentioned`. `baseline_unknown` means no confirmation baseline exists and is never a substitute for `stale`. Top-level `stale`, `conflict`, `unreviewed`, `suggested`, `mentioned` and `baseline_unknown` flags are true exactly when at least one expected item carries that label. Top-level `cut` mirrors the case's explicit truncation expectation. Answer `kind` is the source/item kind, while `origin` is the ADR provenance class: `record`, `generated` or `external`. Tasks and unaccepted proposals are generated in this fixture; user chat is a record, assistant chat is generated, and accepted external summaries are external.
 
 ## Layout
 

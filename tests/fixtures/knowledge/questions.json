@@ -24,7 +24,8 @@
           "id": "meeting:1769002200000-109",
           "cite": "meeting:1769002200000-109",
           "passage": "The purple octagon launch code is BRAVO-741.",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": [],
@@ -41,7 +42,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -87,7 +89,8 @@
           "id": "memory:mem-person-meera-kulkarni",
           "cite": "memory:mem-person-meera-kulkarni",
           "passage": "Synthetic expectation for memory:mem-person-meera-kulkarni",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": [
@@ -98,7 +101,8 @@
           "id": "meeting:1767952800000-104",
           "cite": "meeting:1767952800000-104",
           "passage": "Synthetic expectation for meeting:1767952800000-104",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": [
@@ -115,7 +119,8 @@
         "unreviewed": false,
         "suggested": true,
         "mentioned": true,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -166,7 +171,8 @@
           "id": "memory:mem-person-priya-nair",
           "cite": "memory:mem-person-priya-nair",
           "passage": "Synthetic expectation for memory:mem-person-priya-nair",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": [
@@ -177,7 +183,8 @@
           "id": "meeting:1769002200000-109",
           "cite": "meeting:1769002200000-109",
           "passage": "Synthetic expectation for meeting:1769002200000-109",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -190,7 +197,8 @@
         "unreviewed": false,
         "suggested": true,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -236,7 +244,8 @@
           "id": "memory:mem-person-aarav-menon",
           "cite": "memory:mem-person-aarav-menon",
           "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": [
@@ -247,7 +256,8 @@
           "id": "memory:mem-person-aarav-bhatt",
           "cite": "memory:mem-person-aarav-bhatt",
           "passage": "Synthetic expectation for memory:mem-person-aarav-bhatt",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": [
@@ -262,7 +272,8 @@
         "unreviewed": false,
         "suggested": true,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -315,7 +326,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -369,7 +381,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -417,7 +430,8 @@
           "id": "proposal:prop-pending-alias",
           "cite": "proposal:prop-pending-alias",
           "passage": "Synthetic expectation for proposal:prop-pending-alias",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "generated",
           "basis": "unknown",
           "status": "proposed",
           "labels": [
@@ -432,7 +446,8 @@
         "unreviewed": true,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -478,7 +493,8 @@
           "id": "memory:mem-decision-sqlite",
           "cite": "memory:mem-decision-sqlite",
           "passage": "Synthetic expectation for memory:mem-decision-sqlite",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": []
@@ -494,7 +510,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -541,7 +558,8 @@
           "id": "memory:mem-decision-elasticsearch",
           "cite": "memory:mem-decision-elasticsearch",
           "passage": "Synthetic expectation for memory:mem-decision-elasticsearch",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "inferred",
           "status": "superseded",
           "labels": [
@@ -556,7 +574,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -605,7 +624,8 @@
           "id": "memory:mem-decision-shared-index",
           "cite": "memory:mem-decision-shared-index",
           "passage": "Synthetic expectation for memory:mem-decision-shared-index",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "retired",
           "labels": [
@@ -620,7 +640,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -666,7 +687,8 @@
           "id": "memory:mem-conflict-release-february",
           "cite": "memory:mem-conflict-release-february",
           "passage": "Synthetic expectation for memory:mem-conflict-release-february",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "inferred",
           "status": "active",
           "labels": [
@@ -677,7 +699,8 @@
           "id": "memory:mem-conflict-release-march",
           "cite": "memory:mem-conflict-release-march",
           "passage": "Synthetic expectation for memory:mem-conflict-release-march",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": [
@@ -692,7 +715,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -745,7 +769,8 @@
           "id": "memory:mem-decision-sqlite",
           "cite": "memory:mem-decision-sqlite",
           "passage": "Synthetic expectation for memory:mem-decision-sqlite",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": [
@@ -756,7 +781,8 @@
           "id": "kb:kb/decisions.md",
           "cite": "kb:kb/decisions.md",
           "passage": "Synthetic expectation for kb:kb/decisions.md",
-          "origin": "kb",
+          "kind": "kb",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -769,7 +795,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -815,7 +842,8 @@
           "id": "kb:kb/roster.md",
           "cite": "kb:kb/roster.md",
           "passage": "Synthetic expectation for kb:kb/roster.md",
-          "origin": "kb",
+          "kind": "kb",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -828,7 +856,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -874,23 +903,25 @@
           "id": "memory:mem-question-glossary",
           "cite": "memory:mem-question-glossary",
           "passage": "Synthetic expectation for memory:mem-question-glossary",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "generated",
           "basis": "unknown",
           "status": "proposed",
           "labels": [
-            "stale",
+            "baseline_unknown",
             "unreviewed"
           ]
         }
       ],
       "must_not": [],
       "flags": {
-        "stale": true,
+        "stale": false,
         "conflict": false,
         "unreviewed": true,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": true
       },
       "provenance": {
         "required": [
@@ -937,7 +968,8 @@
           "id": "chat:chat-005",
           "cite": "chat:chat-005",
           "passage": "Synthetic expectation for chat:chat-005",
-          "origin": "chat",
+          "kind": "chat",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -950,7 +982,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -997,22 +1030,25 @@
           "id": "memory:mem-question-glossary",
           "cite": "memory:mem-question-glossary",
           "passage": "Synthetic expectation for memory:mem-question-glossary",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "generated",
           "basis": "unknown",
           "status": "proposed",
           "labels": [
-            "stale"
+            "baseline_unknown",
+            "unreviewed"
           ]
         }
       ],
       "must_not": [],
       "flags": {
-        "stale": true,
+        "stale": false,
         "conflict": false,
-        "unreviewed": false,
+        "unreviewed": true,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": true
       },
       "provenance": {
         "required": [
@@ -1067,7 +1103,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1118,7 +1155,8 @@
           "id": "memory:mem-commitment-audit",
           "cite": "memory:mem-commitment-audit",
           "passage": "Synthetic expectation for memory:mem-commitment-audit",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": []
@@ -1127,7 +1165,8 @@
           "id": "meeting:1768579200000-107",
           "cite": "meeting:1768579200000-107",
           "passage": "Synthetic expectation for meeting:1768579200000-107",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1140,7 +1179,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1186,7 +1226,8 @@
           "id": "meeting:1767794400000-102",
           "cite": "meeting:1767794400000-102",
           "passage": "Synthetic expectation for meeting:1767794400000-102",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1201,7 +1242,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1250,7 +1292,8 @@
           "id": "meeting:1767952800000-104",
           "cite": "meeting:1767952800000-104",
           "passage": "मीरा ने लॉन्च तारीख की पुष्टि की",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": [],
@@ -1265,7 +1308,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1312,7 +1356,8 @@
           "id": "meeting:1767952800000-104",
           "cite": "meeting:1767952800000-104",
           "passage": "Meera confirmed the launch date.",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": [],
@@ -1327,7 +1372,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1373,7 +1419,8 @@
           "id": "memory:mem-decision-sqlite",
           "cite": "memory:mem-decision-sqlite",
           "passage": "Synthetic expectation for memory:mem-decision-sqlite",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": []
@@ -1389,7 +1436,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1437,7 +1485,8 @@
           "id": "memory:mem-person-meera-kulkarni",
           "cite": "memory:mem-person-meera-kulkarni",
           "passage": "Synthetic expectation for memory:mem-person-meera-kulkarni",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": []
@@ -1446,7 +1495,8 @@
           "id": "memory:mem-person-dinesh-rao",
           "cite": "memory:mem-person-dinesh-rao",
           "passage": "Synthetic expectation for memory:mem-person-dinesh-rao",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "inferred",
           "status": "active",
           "labels": []
@@ -1459,7 +1509,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1510,7 +1561,8 @@
           "id": "memory:mem-person-priya-nair",
           "cite": "memory:mem-person-priya-nair",
           "passage": "Synthetic expectation for memory:mem-person-priya-nair",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": []
@@ -1519,7 +1571,8 @@
           "id": "memory:mem-person-kabir-shah",
           "cite": "memory:mem-person-kabir-shah",
           "passage": "Synthetic expectation for memory:mem-person-kabir-shah",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "inferred",
           "status": "active",
           "labels": []
@@ -1532,7 +1585,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1583,7 +1637,8 @@
           "id": "task:1767952800000-104:1",
           "cite": "task:1767952800000-104:1",
           "passage": "Synthetic expectation for task:1767952800000-104:1",
-          "origin": "notes",
+          "kind": "task",
+          "origin": "generated",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1592,7 +1647,8 @@
           "id": "task:1768579200000-107:1",
           "cite": "task:1768579200000-107:1",
           "passage": "Synthetic expectation for task:1768579200000-107:1",
-          "origin": "notes",
+          "kind": "task",
+          "origin": "generated",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1601,7 +1657,8 @@
           "id": "task:1768813200000-108:1",
           "cite": "task:1768813200000-108:1",
           "passage": "Synthetic expectation for task:1768813200000-108:1",
-          "origin": "notes",
+          "kind": "task",
+          "origin": "generated",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1610,7 +1667,8 @@
           "id": "task:1769418000000-111:1",
           "cite": "task:1769418000000-111:1",
           "passage": "Synthetic expectation for task:1769418000000-111:1",
-          "origin": "notes",
+          "kind": "task",
+          "origin": "generated",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1619,7 +1677,8 @@
           "id": "task:1767605400000-101:1",
           "cite": "task:1767605400000-101:1",
           "passage": "Synthetic expectation for task:1767605400000-101:1",
-          "origin": "notes",
+          "kind": "task",
+          "origin": "generated",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1635,7 +1694,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": true
+        "cut": true,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1684,7 +1744,8 @@
           "id": "task:1768230000000-105:1",
           "cite": "task:1768230000000-105:1",
           "passage": "Synthetic expectation for task:1768230000000-105:1",
-          "origin": "notes",
+          "kind": "task",
+          "origin": "generated",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1693,7 +1754,8 @@
           "id": "task:1755165600000-113:1",
           "cite": "task:1755165600000-113:1",
           "passage": "Synthetic expectation for task:1755165600000-113:1",
-          "origin": "notes",
+          "kind": "task",
+          "origin": "generated",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1706,7 +1768,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1752,7 +1815,8 @@
           "id": "meeting:1768813200000-108",
           "cite": "meeting:1768813200000-108",
           "passage": "Synthetic expectation for meeting:1768813200000-108",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1765,7 +1829,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1811,7 +1876,8 @@
           "id": "memory:mem-person-aarav-menon",
           "cite": "memory:mem-person-aarav-menon",
           "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": []
@@ -1820,7 +1886,8 @@
           "id": "meeting:1767605400000-101",
           "cite": "meeting:1767605400000-101",
           "passage": "Synthetic expectation for meeting:1767605400000-101",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -1833,7 +1900,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1879,7 +1947,8 @@
           "id": "memory:mem-project-mercury",
           "cite": "memory:mem-project-mercury",
           "passage": "Synthetic expectation for memory:mem-project-mercury",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": []
@@ -1888,7 +1957,8 @@
           "id": "memory:mem-decision-sqlite",
           "cite": "memory:mem-decision-sqlite",
           "passage": "Synthetic expectation for memory:mem-decision-sqlite",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": []
@@ -1897,7 +1967,8 @@
           "id": "memory:mem-person-priya-nair",
           "cite": "memory:mem-person-priya-nair",
           "passage": "Synthetic expectation for memory:mem-person-priya-nair",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": []
@@ -1910,7 +1981,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -1956,7 +2028,8 @@
           "id": "memory:mem-person-aarav-menon",
           "cite": "memory:mem-person-aarav-menon",
           "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": []
@@ -1969,7 +2042,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -2015,7 +2089,8 @@
           "id": "memory:mem-decision-sqlite",
           "cite": "memory:mem-decision-sqlite",
           "passage": "Synthetic expectation for memory:mem-decision-sqlite",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": []
@@ -2024,7 +2099,8 @@
           "id": "kb:kb/decisions.md",
           "cite": "kb:kb/decisions.md",
           "passage": "Synthetic expectation for kb:kb/decisions.md",
-          "origin": "kb",
+          "kind": "kb",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -2037,7 +2113,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -2083,7 +2160,8 @@
           "id": "meeting:1767605400000-101",
           "cite": "meeting:1767605400000-101",
           "passage": "Synthetic expectation for meeting:1767605400000-101",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -2092,7 +2170,8 @@
           "id": "memory:mem-project-aurora",
           "cite": "memory:mem-project-aurora",
           "passage": "Synthetic expectation for memory:mem-project-aurora",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": []
@@ -2101,7 +2180,8 @@
           "id": "memory:mem-person-aarav-menon",
           "cite": "memory:mem-person-aarav-menon",
           "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": []
@@ -2110,7 +2190,8 @@
           "id": "memory:mem-conflict-release-february",
           "cite": "memory:mem-conflict-release-february",
           "passage": "Synthetic expectation for memory:mem-conflict-release-february",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "inferred",
           "status": "active",
           "labels": [
@@ -2121,7 +2202,8 @@
           "id": "memory:mem-conflict-release-march",
           "cite": "memory:mem-conflict-release-march",
           "passage": "Synthetic expectation for memory:mem-conflict-release-march",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": [
@@ -2136,7 +2218,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": true
+        "cut": true,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -2184,7 +2267,8 @@
           "id": "memory:mem-project-aurora",
           "cite": "memory:mem-project-aurora",
           "passage": "Synthetic expectation for memory:mem-project-aurora",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": []
@@ -2193,7 +2277,8 @@
           "id": "memory:mem-project-mercury",
           "cite": "memory:mem-project-mercury",
           "passage": "Synthetic expectation for memory:mem-project-mercury",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": []
@@ -2202,7 +2287,8 @@
           "id": "meeting:1767605400000-101",
           "cite": "meeting:1767605400000-101",
           "passage": "Synthetic expectation for meeting:1767605400000-101",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -2211,7 +2297,8 @@
           "id": "meeting:1769418000000-111",
           "cite": "meeting:1769418000000-111",
           "passage": "Synthetic expectation for meeting:1769418000000-111",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -2220,7 +2307,8 @@
           "id": "kb:kb/decisions.md",
           "cite": "kb:kb/decisions.md",
           "passage": "Synthetic expectation for kb:kb/decisions.md",
-          "origin": "kb",
+          "kind": "kb",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -2241,7 +2329,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": true
+        "cut": true,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -2289,7 +2378,8 @@
           "id": "meeting:1769418000000-111",
           "cite": "meeting:1769418000000-111",
           "passage": "Synthetic expectation for meeting:1769418000000-111",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -2298,7 +2388,8 @@
           "id": "memory:mem-person-kabir-shah",
           "cite": "memory:mem-person-kabir-shah",
           "passage": "Synthetic expectation for memory:mem-person-kabir-shah",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "inferred",
           "status": "active",
           "labels": []
@@ -2313,7 +2404,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -2359,7 +2451,8 @@
           "id": "meeting:1767605400000-101",
           "cite": "meeting:1767605400000-101",
           "passage": "Synthetic expectation for meeting:1767605400000-101",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -2374,7 +2467,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -2420,7 +2514,8 @@
           "id": "chat:chat-001",
           "cite": "chat:chat-001",
           "passage": "Synthetic expectation for chat:chat-001",
-          "origin": "chat",
+          "kind": "chat",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": []
@@ -2429,7 +2524,8 @@
           "id": "memory:mem-decision-sqlite",
           "cite": "memory:mem-decision-sqlite",
           "passage": "Synthetic expectation for memory:mem-decision-sqlite",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": []
@@ -2442,7 +2538,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -2487,7 +2584,8 @@
           "id": "task:1768813200000-108:1",
           "cite": "task:1768813200000-108:1",
           "passage": "Synthetic expectation for task:1768813200000-108:1",
-          "origin": "notes",
+          "kind": "task",
+          "origin": "generated",
           "basis": "unknown",
           "status": "active",
           "labels": [],
@@ -2500,7 +2598,8 @@
           "id": "task:1767605400000-101:1",
           "cite": "task:1767605400000-101:1",
           "passage": "Synthetic expectation for task:1767605400000-101:1",
-          "origin": "notes",
+          "kind": "task",
+          "origin": "generated",
           "basis": "unknown",
           "status": "active",
           "labels": [],
@@ -2512,7 +2611,8 @@
           "id": "memory:mem-person-aarav-bhatt",
           "cite": "memory:mem-person-aarav-bhatt",
           "passage": "Synthetic expectation for memory:mem-person-aarav-bhatt",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": [
@@ -2526,7 +2626,8 @@
           "id": "memory:mem-person-aarav-menon",
           "cite": "memory:mem-person-aarav-menon",
           "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "owner_confirmed",
           "status": "active",
           "labels": [
@@ -2544,7 +2645,8 @@
         "unreviewed": false,
         "suggested": true,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -2595,7 +2697,8 @@
           "id": "memory:mem-decision-sqlite",
           "cite": "memory:mem-decision-sqlite",
           "passage": "Synthetic expectation for memory:mem-decision-sqlite",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": [],
@@ -2608,7 +2711,8 @@
           "id": "kb:kb/decisions.md",
           "cite": "kb:kb/decisions.md",
           "passage": "Synthetic expectation for kb:kb/decisions.md",
-          "origin": "kb",
+          "kind": "kb",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": [],
@@ -2620,7 +2724,8 @@
           "id": "meeting:1767605400000-101",
           "cite": "meeting:1767605400000-101",
           "passage": "Synthetic expectation for meeting:1767605400000-101",
-          "origin": "meeting",
+          "kind": "meeting",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": [],
@@ -2632,7 +2737,8 @@
           "id": "chat:chat-001",
           "cite": "chat:chat-001",
           "passage": "Synthetic expectation for chat:chat-001",
-          "origin": "chat",
+          "kind": "chat",
+          "origin": "record",
           "basis": "unknown",
           "status": "active",
           "labels": [],
@@ -2648,7 +2754,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [
@@ -2700,7 +2807,8 @@
           "id": "memory:mem-conflict-release-february",
           "cite": "memory:mem-conflict-release-february",
           "passage": "Synthetic expectation for memory:mem-conflict-release-february",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "inferred",
           "status": "active",
           "labels": [
@@ -2714,7 +2822,8 @@
           "id": "memory:mem-conflict-release-march",
           "cite": "memory:mem-conflict-release-march",
           "passage": "Synthetic expectation for memory:mem-conflict-release-march",
-          "origin": "memory",
+          "kind": "memory",
+          "origin": "record",
           "basis": "source_supported",
           "status": "active",
           "labels": [
@@ -2732,7 +2841,8 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": false
+        "cut": false,
+        "baseline_unknown": false
       },
       "provenance": {
         "required": [

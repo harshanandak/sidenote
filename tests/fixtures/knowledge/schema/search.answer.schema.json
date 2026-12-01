@@ -25,6 +25,7 @@
           "id",
           "cite",
           "passage",
+          "kind",
           "origin",
           "basis",
           "status",
@@ -51,14 +52,23 @@
           "time": {
             "type": "string"
           },
-          "origin": {
+          "kind": {
             "type": "string",
             "enum": [
               "meeting",
               "notes",
+              "task",
               "memory",
               "kb",
               "chat"
+            ]
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "record",
+              "generated",
+              "external"
             ]
           },
           "basis": {
@@ -86,6 +96,7 @@
               "type": "string",
               "enum": [
                 "stale",
+                "baseline_unknown",
                 "conflict",
                 "unreviewed",
                 "suggested",
