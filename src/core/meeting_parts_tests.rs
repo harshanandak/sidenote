@@ -1,4 +1,171 @@
-use super::*;
+use super::{NotesIntent::Automatic, *};
+use crate::core::notes::{Admission, NotesSettings, queue};
+use std::{cell::Cell, fs};
+
+fn guard2_recording(root: &Path, hex: &Path) -> Meeting {
+    let mut m = Meeting::pending(root, 100).unwrap();
+    m.resume(root, "100-1", 100).unwrap();
+    m.pause(root).unwrap();
+    m.resume(root, "200-2", 200).unwrap();
+    part(hex, "100-1", 20_000, "complete");
+    part(hex, "200-2", 20_000, "complete");
+    m
+}
+
+fn guard2_automatic(root: &Path, source: &Path, id: &str) -> io::Result<Option<Admission>> {
+    let settings = NotesSettings {
+        helper: Some(crate::core::notes::Helper::Codex),
+        enabled_at_ms: Some(1),
+        ..NotesSettings::default()
+    };
+    queue::enqueue_request(root, source, id, None, &settings, false)
+        .map(|admission| (admission != Admission::Skipped).then_some(admission))
+}
+
+#[test]
+fn guard2_ended_preparation_waits_for_every_final_part() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let id = guard2_recording(root, &hex).id;
+    let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    let folder = inputs(root).join(&id);
+    let attempts = Cell::new(0);
+    let admit = |mode, source: &Path, id: &str| {
+        assert_eq!(mode, Automatic);
+        attempts.set(attempts.get() + 1);
+        guard2_automatic(root, source, id)
+    };
+    let prepare = || ended.admit_ended_notes(root, &hex, Automatic, admit).unwrap();
+    for (early, late) in [("transcribing", "complete"), ("complete", "transcribing")] {
+        part(&hex, "100-1", 20_000, early);
+        part(&hex, "200-2", 20_000, late);
+        assert!(matches!(prepare(), EndedNotes::Waiting(_)));
+        assert_eq!(attempts.get(), 0);
+        assert!(!folder.join("sidenote-parts.json").exists());
+        assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 0);
+    }
+    part(&hex, "200-2", 20_000, "complete");
+    assert!(matches!(prepare(), EndedNotes::Prepared(None)));
+    assert_eq!(attempts.get(), 1);
+    let raw = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+    assert_eq!(raw.lines().count(), 2);
+    assert!(raw.lines().last().unwrap().contains("\"start_ms\":20000.0"));
+    let saved = read(root, &id).unwrap().unwrap();
+    assert_eq!(saved.requested_parts, 2);
+    assert!(saved.ended_in_hex());
+}
+
+#[test]
+fn guard2_prepared_request_survives_retry_without_new_revision() {
+    let launches = Cell::new(0);
+    for external in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let hex = root.join("hex");
+        let mut m = guard2_recording(root, &hex);
+        let id = m.id.clone();
+        let input = inputs(root);
+        let folder = input.join(&id);
+        let physical = hex.join("100-1/transcript.ndjson");
+        let row = fs::read_to_string(&physical).unwrap();
+        fs::write(physical, row.repeat(13)).unwrap();
+        let pending = Meeting::pending(root, 99).unwrap();
+        let wake = || {
+            queue::start_worker_in(root, &hex, i64::MAX, || {
+                let _lock = store_io::try_lock(&path(root, &id)?.with_extension("lock"))?;
+                launches.set(launches.get() + 1);
+                Ok(())
+            })
+        };
+        if !external {
+            m.prepare_notes(root, &hex).unwrap();
+            let admission = guard2_automatic(root, &input, &id).unwrap();
+            assert!(matches!(admission, Some(Admission::Queued(_))));
+            wake().unwrap();
+            assert_eq!(launches.get(), 0);
+            continue;
+        }
+        let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+        let preserved = [crate::core::live::NOTES_FILE, "previous-summary.json"];
+        for file in preserved {
+            fs::write(folder.join(file), b"synthetic old bytes").unwrap();
+        }
+        let fail =
+            |_, _: &Path, _: &str| Err::<Option<Admission>, _>(io::ErrorKind::WouldBlock.into());
+        let failed = ended.admit_ended_notes(root, &hex, Automatic, fail).unwrap();
+        assert!(matches!(failed, EndedNotes::Prepared(Some(_))));
+        let revision = crate::core::recording_source::revision::input(&folder).unwrap();
+        let files = [
+            "manifest.json",
+            "transcript.ndjson",
+            "sidenote-parts.json",
+            "english-transcript.md",
+        ];
+        let snapshot = files.map(|file| fs::read(folder.join(file)).unwrap());
+        let admit = |_, source: &Path, id: &str| guard2_automatic(root, source, id);
+        let submit = || {
+            let reopened = read(root, &id).unwrap().unwrap();
+            reopened.admit_ended_notes(root, &hex, Automatic, admit).unwrap()
+        };
+        let EndedNotes::Admitted(Admission::Queued(generation)) = submit() else {
+            panic!("expected one durable admission after the failure");
+        };
+        wake().unwrap();
+        assert_eq!(launches.get(), 1);
+        let row_path = root.join("local/notes-jobs").join(format!("{id}.json"));
+        let row = fs::read(&row_path).unwrap();
+        let EndedNotes::Admitted(retry) = submit() else {
+            panic!("expected the same durable admission after reopening");
+        };
+        assert_eq!(retry, Admission::Existing(Some(generation)));
+        assert_saved_bytes(&row_path, &row);
+        let after = crate::core::recording_source::revision::input(&folder).unwrap();
+        assert_eq!(after, revision);
+        assert_eq!(files.map(|file| fs::read(folder.join(file)).unwrap()), snapshot);
+        for file in preserved {
+            assert_saved_bytes(&folder.join(file), b"synthetic old bytes");
+        }
+        let pending = read(root, &pending.id).unwrap().unwrap();
+        assert_eq!(pending.pending_start_ms, Some(99));
+    }
+}
+
+#[test]
+fn guard2_reread_refuses_resume_or_deleted_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let mut m = guard2_recording(root, &hex);
+    let reject = |_: NotesIntent, _: &Path, _: &str| -> io::Result<Option<()>> {
+        panic!("admission ran for a refused meeting");
+    };
+    m.pause(root).unwrap();
+    let paused = m.admit_ended_notes(root, &hex, Automatic, reject).unwrap();
+    assert!(matches!(paused, EndedNotes::Refused));
+    m.resume(root, "300-3", 300).unwrap();
+    let ended = end_in_hex(root, &m.id, "300-3").unwrap().unwrap();
+    let record = path(root, &m.id).unwrap();
+    let before = fs::read(&record).unwrap();
+    let lock = store_io::lock(&record.with_extension("lock")).unwrap();
+    let busy = ended.admit_ended_notes(root, &hex, Automatic, reject).unwrap_err();
+    assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+    assert_saved_bytes(&record, &before);
+    drop(lock);
+    let state = root.to_owned();
+    let id = m.id.clone();
+    input::BEFORE_PREPARE_LOCK.set(Some(Box::new(move || {
+        m.resume(&state, "400-4", 400).unwrap();
+    })));
+    let result = ended.admit_ended_notes(root, &hex, Automatic, reject).unwrap();
+    assert!(matches!(result, EndedNotes::Refused));
+    let resumed = read(root, &id).unwrap().unwrap();
+    assert_eq!(resumed.phase, Phase::Recording);
+    assert_eq!(resumed.parts.last().unwrap().id, "400-4");
+    assert_eq!(resumed.requested_parts, 0);
+    assert!(!inputs(root).join(&id).join("sidenote-parts.json").exists());
+}
+
 fn part(hex: &Path, id: &str, duration: u64, status: &str) {
     store_io::write(&hex.join(id).join("manifest.json"), &serde_json::json!({"status":status,
         "created_at_ms":id.split('-').next().unwrap().parse::<i64>().unwrap(),"duration_ms":duration})).unwrap();

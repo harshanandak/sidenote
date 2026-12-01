@@ -18,7 +18,7 @@ pub enum Phase {
 pub enum TerminalReason {
     EndedInHex,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Part {
     pub id: String,
     pub started_ms: i64,
@@ -50,9 +50,26 @@ fn path(root: &Path, id: &str) -> io::Result<PathBuf> {
 }
 pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let path = path(root, id)?;
-    match file_reads::read(&path, file_reads::SUMMARY_MAX) {
+    read_record(id, file_reads::read(&path, file_reads::SUMMARY_MAX))
+}
+
+fn read_locked(record: &Path, id: &str) -> io::Result<Option<Meeting>> {
+    use super::meeting_router::inputs::Snapshot;
+    read_record(id, Snapshot::read_file(record, file_reads::SUMMARY_MAX))
+}
+
+fn record_busy(error: io::Error) -> io::Error {
+    if super::meeting_delete::busy(&error) {
+        io::ErrorKind::WouldBlock.into()
+    } else {
+        error
+    }
+}
+
+fn read_record(id: &str, raw: io::Result<impl AsRef<[u8]>>) -> io::Result<Option<Meeting>> {
+    match raw {
         Ok(raw) => {
-            let m: Meeting = serde_json::from_slice(&raw)?;
+            let m: Meeting = serde_json::from_slice(raw.as_ref())?;
             if m.id != id || m.parts.iter().any(|p| !valid(&p.id)) {
                 return Err(store_io::invalid("Invalid meeting parts"));
             }
@@ -125,16 +142,9 @@ pub fn pause_failed_submission(
         return Ok(None);
     };
     let _claim = meeting.claim(root)?;
-    let _job = match super::notes::queue::try_job_claim(root, id) {
-        Ok(claim) => claim,
-        Err(error) if super::meeting_delete::busy(&error) => {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        Err(error) => return Err(error),
-    };
     let path = path(root, id)?;
     let _lock = store_io::lock(&path.with_extension("lock"))?;
-    let Some(mut saved) = read(root, id)? else {
+    let Some(mut saved) = read_locked(&path, id)? else {
         return Ok(None);
     };
     if saved.phase != Phase::Ended
@@ -145,6 +155,7 @@ pub fn pause_failed_submission(
     {
         return Ok(None);
     }
+    let _job = super::notes::queue::try_job_claim(root, id).map_err(record_busy)?;
     match super::notes::queue::accepted(root, &inputs(root), id) {
         Ok(true) => return Ok(None),
         Ok(false) => {}
@@ -367,6 +378,13 @@ pub fn source(root: &Path, hex: &Path, id: &str) -> PathBuf {
     }
 }
 impl Meeting {
+    pub(crate) fn ended_in_hex(&self) -> bool {
+        self.phase == Phase::Ended
+            && self.terminal_reason == Some(TerminalReason::EndedInHex)
+            && self.pending_start_ms.is_none()
+            && !self.parts.is_empty()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
             && self.notes_parts == 0
@@ -401,6 +419,11 @@ impl Meeting {
 
     pub fn write_view(&self, root: &Path) -> io::Result<()> {
         let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        if read_locked(&record, &self.id)?.is_some_and(|saved| saved.requested_parts > 0) {
+            return Ok(());
+        }
         self.write_view_claimed(root)
     }
 
@@ -429,15 +452,15 @@ impl Meeting {
         self.save_record(root, resumed)
     }
 
-    fn save_claimed(&self, root: &Path) -> io::Result<()> {
-        self.save_record(root, None).map(|_| ())
-    }
-
     fn save_record(&self, root: &Path, resumed: Option<&str>) -> io::Result<Self> {
         let path = path(root, &self.id)?;
         let _lock = store_io::lock(&path.with_extension("lock"))?;
+        self.save_record_locked(&path, resumed)
+    }
+
+    fn save_record_locked(&self, path: &Path, resumed: Option<&str>) -> io::Result<Self> {
         let mut next = self.clone();
-        if let Some(saved) = read(root, &self.id)? {
+        if let Some(saved) = read_locked(path, &self.id)? {
             let new_recording = resumed.is_some_and(|id| saved.parts.iter().all(|p| p.id != id));
             if !new_recording && (saved.terminal_reason.is_some() || next.terminal_reason.is_some())
             {
@@ -463,8 +486,9 @@ impl Meeting {
             }
             next.parts = parts;
             next.notes_parts = next.notes_parts.max(saved.notes_parts);
+            next.requested_parts = next.requested_parts.max(saved.requested_parts);
         }
-        store_io::write(&path, &next)?;
+        store_io::write(path, &next)?;
         Ok(next)
     }
 
@@ -723,6 +747,7 @@ pub fn held(root: &Path, id: &str) -> io::Result<bool> {
 
 #[path = "meeting_parts_input.rs"]
 mod input;
+pub use input::{EndedNotes, NotesIntent};
 
 #[cfg(test)]
 #[path = "meeting_parts_tests.rs"]

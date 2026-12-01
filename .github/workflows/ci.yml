@@ -366,6 +366,7 @@ jobs:
             core::notes::tests::translation::producer:: core::relay_preview:: core::speech_host:: \
             listener::pipeline_tests:: listener::notes_environment::tests:: \
             service::tests::exclusively_locked_device_file_falls_back_once \
+            core::meeting_parts::tests::guard2_ \
             core::meeting_parts::tests::pending_creation_ \
             core::meeting_parts::tests::retirement_only_clears_its_saved_attempt_and_retains_saved_parts \
             core::meeting_parts::tests::stale_progress_keeps_the_saved_start_marker_and_phase \

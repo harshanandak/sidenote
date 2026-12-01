@@ -128,8 +128,9 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
             Err(error) => return Err(error),
         }
         let revision = core::recording_source::revision::input(&folder)?;
+        let automatic_aggregate = m.ended_in_hex() && m.requested_parts == m.parts.len();
         if m.requested_parts == 0
-            || job.request.is_none()
+            || (job.request.is_none() && !automatic_aggregate)
             || job.input_revision.as_ref() != Some(&revision)
         {
             return Ok(None);
@@ -320,7 +321,7 @@ pub(crate) fn enqueue_in(
     enqueue_request(root, meetings, id, mode, settings, false).map(|_| ())
 }
 
-pub(super) fn enqueue_request(
+pub(crate) fn enqueue_request(
     root: &Path,
     meetings: &Path,
     id: &str,
@@ -332,8 +333,8 @@ pub(super) fn enqueue_request(
     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
         return Ok(Admission::Skipped);
     };
-    if core::meeting_parts::held_in(root, meetings, id)?
-        && meetings != core::meeting_parts::inputs(root)
+    if meetings != core::meeting_parts::inputs(root)
+        && core::meeting_parts::held_in(root, meetings, id)?
     {
         return Ok(Admission::Skipped);
     }
@@ -1314,7 +1315,7 @@ fn start_worker_with(stage: impl Fn(&str)) -> io::Result<()> {
     })
 }
 
-pub(super) fn start_worker_in(
+pub(in crate::core) fn start_worker_in(
     root: &Path,
     meetings: &Path,
     time: i64,

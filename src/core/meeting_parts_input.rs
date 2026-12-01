@@ -1,33 +1,130 @@
+use super::super::meeting_router::inputs::Snapshot;
 use super::*;
+use serde_json::Value;
+
+const TRANSCRIPT_MAX: u64 = super::super::live::ROLLING_MAX_BYTES;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotesIntent {
+    Automatic,
+    Manual,
+}
+
+#[derive(Debug)]
+pub enum EndedNotes<A> {
+    Refused,
+    Waiting(io::Error),
+    Prepared(Option<io::Error>),
+    Admitted(A),
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_PREPARE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl Meeting {
+    fn same_parts(&self, other: &Self) -> bool {
+        self.parts
+            .iter()
+            .map(|p| &p.id)
+            .eq(other.parts.iter().map(|p| &p.id))
+    }
+
+    /// The callback may admit work durably. Wake the worker after this method returns.
+    pub fn admit_ended_notes<A>(
+        &self,
+        root: &Path,
+        hex: &Path,
+        intent: NotesIntent,
+        admit: impl FnOnce(NotesIntent, &Path, &str) -> io::Result<Option<A>>,
+    ) -> io::Result<EndedNotes<A>> {
+        if !self.ended_in_hex() {
+            return Ok(EndedNotes::Refused);
+        }
+        let _claim = match self.claim(root) {
+            Ok(claim) => claim,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(EndedNotes::Refused),
+            Err(error) => return Err(record_busy(error)),
+        };
+        let record = path(root, &self.id)?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_PREPARE_LOCK.take() {
+            hook();
+        }
+        let _lock = store_io::try_lock(&record.with_extension("lock")).map_err(record_busy)?;
+        let Some(mut saved) = read_locked(&record, &self.id)?
+            .filter(|saved| saved.ended_in_hex() && saved.same_parts(self))
+        else {
+            return Ok(EndedNotes::Refused);
+        };
+        if let Err(error) = saved.prepare_locked(root, hex, &record) {
+            return Ok(EndedNotes::Waiting(error));
+        }
+        Ok(match admit(intent, &inputs(root), &saved.id) {
+            Ok(Some(admission)) => EndedNotes::Admitted(admission),
+            Ok(None) => EndedNotes::Prepared(None),
+            Err(error) => EndedNotes::Prepared(Some(error)),
+        })
+    }
+
     /// Snapshot all finished parts, retaining the previous notes until replacement succeeds.
     pub fn prepare_notes(&mut self, root: &Path, hex: &Path) -> io::Result<PathBuf> {
         let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
+        if !saved.same_parts(self) {
+            return Err(store_io::invalid("The saved recording changed"));
+        }
+        if saved.terminal_reason.is_none() && self.terminal_reason.is_none() {
+            return self.prepare_locked(root, hex, &record);
+        }
+        if !saved.ended_in_hex() || !self.ended_in_hex() {
+            return Err(store_io::invalid("The saved recording changed"));
+        }
+        let folder = saved.prepare_locked(root, hex, &record)?;
+        *self = saved;
+        Ok(folder)
+    }
+
+    fn prepare_locked(&mut self, root: &Path, hex: &Path, record: &Path) -> io::Result<PathBuf> {
         if self.parts.is_empty() {
             return Err(store_io::invalid("No recording part yet"));
         }
-        if super::super::notes::queue::active(root, &self.id)? {
+        let external = self.ended_in_hex();
+        let reuse = external && self.requested_parts == self.parts.len();
+        let _job = (external && !reuse)
+            .then(|| super::super::notes::queue::try_job_claim(root, &self.id).map_err(record_busy))
+            .transpose()?;
+        if !reuse && super::super::notes::queue::active(root, &self.id)? {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "notes_busy"));
         }
-        self.refresh(hex)?;
         let folder = inputs(root).join(&self.id);
         let mut transcript = String::new();
         let mut offset = 0u64;
-        for part in &self.parts {
+        for part in &mut self.parts {
             let input = hex.join(&part.id);
-            let manifest: serde_json::Value = serde_json::from_slice(&file_reads::read(
+            let manifest: Value = serde_json::from_slice(&Snapshot::read_file(
                 &input.join("manifest.json"),
                 1024 * 1024,
             )?)?;
             if manifest["status"] != "complete" {
                 return Err(store_io::invalid("Wait for Hex to finish the transcript"));
             }
-            let raw = file_reads::text(
-                &input.join("transcript.ndjson"),
-                super::super::live::ROLLING_MAX_BYTES,
-            )?;
+            if let Some(duration) = manifest["duration_ms"].as_f64().filter(|d| *d >= 0.0) {
+                part.duration_ms = duration as u64;
+            } else if external {
+                return Err(store_io::invalid("Invalid final recording duration"));
+            }
+            let raw = Snapshot::read_file(&input.join("transcript.ndjson"), TRANSCRIPT_MAX)?;
+            let raw = std::str::from_utf8(&raw).map_err(|_| store_io::invalid("Invalid text"))?;
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-                let mut row: serde_json::Value = serde_json::from_str(line)?;
+                let mut row: Value = serde_json::from_str(line)?;
+                if external && !row["text"].is_string() {
+                    return Err(store_io::invalid("Invalid final transcript row"));
+                }
                 for field in ["start_ms", "end_ms"] {
                     if let Some(ms) = row[field].as_f64() {
                         row[field] = (ms + offset as f64).into();
@@ -35,16 +132,38 @@ impl Meeting {
                 }
                 transcript.push_str(&serde_json::to_string(&row)?);
                 transcript.push('\n');
+                if transcript.len() as u64 > TRANSCRIPT_MAX {
+                    return Err(store_io::invalid("Meeting transcript is too large"));
+                }
             }
             offset = offset.saturating_add(part.duration_ms);
         }
-        if transcript.len() as u64 > super::super::live::ROLLING_MAX_BYTES {
-            return Err(store_io::invalid("Meeting transcript is too large"));
-        }
-        let manifest = serde_json::json!({"schema_version":1,"status":"complete",
+        let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
-            "notes_requested_at_ms": chrono::Utc::now().timestamp_millis(),
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
+        if reuse {
+            let raw = Snapshot::read_file(&folder.join("manifest.json"), 1024 * 1024)?;
+            let saved: Value = serde_json::from_slice(&raw)?;
+            manifest["notes_requested_at_ms"] = saved["notes_requested_at_ms"].clone();
+            let parts: Vec<Part> = serde_json::from_slice(&Snapshot::read_file(
+                &folder.join("sidenote-parts.json"),
+                file_reads::SUMMARY_MAX,
+            )?)?;
+            let raw = Snapshot::read_file(&folder.join("transcript.ndjson"), TRANSCRIPT_MAX)?;
+            if !manifest["notes_requested_at_ms"].is_i64()
+                || saved != manifest
+                || parts != self.parts
+                || raw != transcript.as_bytes()
+            {
+                return Err(store_io::invalid("Prepared recording input changed"));
+            }
+            let english = folder.join("english-transcript.md");
+            let english = Snapshot::read_file(&english, file_reads::STORE_MAX)?;
+            std::str::from_utf8(&english)
+                .map_err(|_| store_io::invalid("Invalid prepared transcript"))?;
+            return Ok(folder);
+        }
+        manifest["notes_requested_at_ms"] = chrono::Utc::now().timestamp_millis().into();
         store_io::atomic_write(&folder.join("transcript.ndjson"), transcript.as_bytes())?;
         store_io::write(&folder.join("manifest.json"), &manifest)?;
         store_io::write(&folder.join("sidenote-parts.json"), &self.parts)?;
@@ -54,7 +173,7 @@ impl Meeting {
         )?;
         self.phase = Phase::Ended;
         self.requested_parts = self.parts.len();
-        self.save_claimed(root)?;
+        self.save_record_locked(record, None)?;
         Ok(folder)
     }
     pub fn view_text(&self, hex: &Path) -> io::Result<String> {

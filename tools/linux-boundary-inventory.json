@@ -131,11 +131,11 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "ae88bd7b50920b7b8bb5c1cc586677db9a6ad289fa4a4de2a879b919088df53b",
 
-  "src/core/meeting_parts.rs": "8037877afcb3ecfcd2353a998ff69385a14fea96805169838d57b46e86e2cb30",
+  "src/core/meeting_parts.rs": "2efccb94e95ff4ab8d91a2647624767cb2b13238edde4fa9927419f9d8cb543b",
 
-  "src/core/meeting_parts_input.rs": "318c65610a3fd44fb6dba34ea19b2fa38e08150dc29036c4af09d09338fe9a2d",
+  "src/core/meeting_parts_input.rs": "9d21c4cadf8c3fd82257ee4171744109128b2de739bb99c2c12a56346f88e727",
 
-  "src/core/meeting_parts_tests.rs": "e63640e91102af7086af20b9e5b054de7800b5438df73b5b6ea9fc237d2df23c",
+  "src/core/meeting_parts_tests.rs": "559358618b7f42ca67848a5e14940ff69d3a8241ee56233af2942757f5006cb8",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
