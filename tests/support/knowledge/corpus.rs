@@ -358,9 +358,14 @@ fn corpus_kb_files_and_docx_container_are_valid() {
     for text in [
         "Aarav Menon",
         "Aarav Bhatt",
+        "Meera Kulkarni",
         "Mira",
+        "Priya Nair",
         "Pria Nair",
-        "example.invalid",
+        "Dinesh Rao",
+        "Sara Thomas",
+        "Kabir Shah",
+        "Elena D'Souza",
         "zenthar.invalid",
     ] {
         assert!(roster.contains(text));
