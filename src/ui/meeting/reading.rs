@@ -1694,14 +1694,15 @@ mod tests {
             let mut rt = reading_page(&id, width, None);
             for dark in [false, true] {
                 rt.set_system_dark(dark);
-                for (name, height) in [("Library open house", 32.0), (long, 64.0), (unicode, 64.0)] {
+                for (name, height) in [("Library open house", 32.0), (long, 64.0), (unicode, 64.0)]
+                {
                     rt.update(|s, _| {
                         s.sidebar_open.set(sidebar_open);
                         s.meetings[0].title = name.into();
                     });
                     rt.settle_all();
                     rt.frame(0.0);
-                    let rect = |key| element(&rt, key).rect;
+                    let rect = |key: &str| element(&rt, key).rect;
                     let [row_x, row_y, _, row_h] = rect("meeting-title-row");
                     let title = element(&rt, "meeting-title");
                     assert_eq!(title.help.as_deref(), Some(name));
