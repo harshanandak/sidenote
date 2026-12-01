@@ -3984,8 +3984,7 @@ fn ask_motion_reduced_card_lands_at_once() {
         assert_eq!(element(&rt, "ask-pill").fill, p.raised, "reduced pill paint lands at once");
         assert_eq!(element(&rt, "ask-field").fill, closed_field, "field paint stays unchanged");
         let frames = motion_frames(&mut rt, |rt| {
-            assert_eq!(presented_rect(rt, "ask-pill"), rest);
-            (presented_rect(rt, "ask-wrap"), rt.presented("ask-quick-0").map(|(_, opacity)| opacity))
+            (ask_wrap_rect(rt, rest), rt.presented("ask-quick-0").map(|(_, opacity)| opacity))
         });
         for (frame, opacity) in frames {
             assert_eq!(frame[3], card_height, "the card lands at once");

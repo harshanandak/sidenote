@@ -95,6 +95,7 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     assert_eq!(send.label.as_deref(), Some("Ask (Enter)"));
     assert!(send.focusable && !send.inert);
     assert!(rt.find("ask-attach").is_some());
+    assert_eq!(element(&rt, "ask-pill").rect, rest);
 
     rt.key(Key::Backspace.into());
     settle(&mut rt);
