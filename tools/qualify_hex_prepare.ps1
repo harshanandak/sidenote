@@ -96,7 +96,8 @@ try {
         } elseif ($predicate) { $failure = "archive.$predicate" }
     }
     if ($step -ceq 'observe' -and $_.Exception.Message -cmatch (
-            '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|cleanup|' +
+            '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|' +
+            'cleanup\.(?:stop|processes|files|job|root\.(?:access_denied|sharing_violation|not_empty|path_too_long|other))|' +
             'ready\.(?:(?:launch|expired|status_command \((?:unknown|(?<statusExit>[1-9][0-9]{0,9}); ' +
             'code=(?:transport|version-mismatch|not-ready|json|unknown))\))' +
             '(?: \(last=(?:ready|preparing|not-running|not-ready|capture-unknown)\))?|reply \(field=(?:' +
@@ -110,7 +111,7 @@ try {
 } finally {
     if ($owned) {
         try { [IO.Directory]::Delete($owned, $true) }
-        catch { if (!$failure) { $failure = 'cleanup' } }
+        catch { if (!$failure) { $failure = 'cleanup.root.' + (Get-ProofRootCleanupReason $_.Exception) } }
     }
 }
 if ($failure) {

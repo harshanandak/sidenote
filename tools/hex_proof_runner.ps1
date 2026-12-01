@@ -18,8 +18,8 @@ function Wait-ProofProcess($Runner, $Process, [long]$Until) {
 }
 
 function Throw-ProofFailure([string]$Step) {
-    if ($Step -cnotin 'input', 'admit', 'stage', 'evidence', 'install', 'verify-install', 'start', 'ready',
-        'quit', 'stopped', 'relaunch', 'probe', 'final', 'cleanup') { $Step = 'input' }
+    if ($Step -cnotmatch ('\A(?:input|admit|stage|evidence|install|verify-install|start|ready|' +
+            'quit|stopped|relaunch|probe|final|cleanup\.(?:stop|processes|files|job))\z')) { $Step = 'input' }
     throw "Hex pair qualification failed: $Step."
 }
 

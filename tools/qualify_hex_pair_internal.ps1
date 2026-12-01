@@ -25,6 +25,14 @@ function Stop-HexPairJob($Runner) {
     $Runner.Stop()
 }
 
+function Invoke-HexPairCleanup([hashtable]$Cleanup, [string]$Stage, [scriptblock]$Action) {
+    try { & $Action }
+    catch {
+        if (!$Cleanup.Stage) { $Cleanup.Stage = $Stage }
+        throw
+    }
+}
+
 function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits,
     [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [switch]$Preparation, [string]$ModelSeedPath) {
     if ($ModelSeedPath -and !$Preparation) { Throw-ProofFailure 'input' }
@@ -153,20 +161,22 @@ function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Ta
     } catch { $failure = $step }
     finally {
         if ($runner) {
+            $cleanup = @{}
             try {
-                try { Stop-HexPairJob $runner }
+                try { Invoke-HexPairCleanup $cleanup 'stop' { Stop-HexPairJob $runner } }
                 finally {
-                    try { $runner.CloseProcesses(); $runner.Trace.Add('close-process') }
+                    try { Invoke-HexPairCleanup $cleanup 'processes' { $runner.CloseProcesses(); $runner.Trace.Add('close-process') } }
                     finally {
                         try {
-                            if ($work) { Close-ProofWorkspace $work; $runner.Trace.Add('release-files') }
+                            if ($work) {
+                                Invoke-HexPairCleanup $cleanup 'files' { Close-ProofWorkspace $work; $runner.Trace.Add('release-files') }
+                            }
                         } finally {
-                            $runner.Job.Dispose()
-                            $runner.Trace.Add('close-job')
+                            Invoke-HexPairCleanup $cleanup 'job' { $runner.Job.Dispose(); $runner.Trace.Add('close-job') }
                         }
                     }
                 }
-            } catch { if (!$failure) { $failure = 'cleanup' } }
+            } catch { if (!$failure) { $failure = "cleanup.$($cleanup.Stage)" } }
             finally {
                 if ($null -ne $Trace) { $Trace.AddRange($runner.Trace) }
             }

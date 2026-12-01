@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'hex_qualification_fixture_helpers.ps1')
 . (Join-Path $PSScriptRoot 'hex_proof_json.ps1')
+. (Join-Path $PSScriptRoot 'hex_proof_status_field.ps1')
 
 function Read-SeededPreparationOutput([string]$Text) {
     if ($Text -cnotmatch '(?s)\A\{.*\}\r?\n\z') { throw 'Invalid seeded preparation output framing.' }
@@ -126,8 +127,8 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
     }
     $mode = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_mode') { 'full' } else { 'prepare' }
     $status = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_status') { 'qualified' } else { 'prepared' }
-    if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_blocked') {
-        # Wait for the parent to deny delete sharing before returning a valid result.
+    if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'cleanup_blocked', 'cleanup_readonly', 'cleanup_prior_failure') {
+        # Wait for the parent to block deletion before returning or throwing.
         $readyEvent = [Threading.EventWaitHandle]::OpenExisting("${env:HEX_ENTRY_FIXTURE_CLEANUP}-ready")
         try {
             $lockedEvent = [Threading.EventWaitHandle]::OpenExisting("${env:HEX_ENTRY_FIXTURE_CLEANUP}-locked")
@@ -137,6 +138,7 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
             } finally { $lockedEvent.Dispose() }
         } finally { $readyEvent.Dispose() }
     }
+    if ($env:HEX_ENTRY_FIXTURE_CLEANUP_MESSAGE) { throw $env:HEX_ENTRY_FIXTURE_CLEANUP_MESSAGE }
     $verified = switch -CaseSensitive ($env:HEX_ENTRY_FIXTURE_CASE) {
         'unverified_seed' { $false }
         'untyped_seed' { 'false' }
@@ -279,7 +281,9 @@ time.sleep(60)
         capture_marker_string = @('observe', $allSteps)
         capture_marker_empty = @('observe', $allSteps)
         capture_marker_null = @('observe', $allSteps)
-        cleanup_blocked = @('cleanup', $allSteps)
+        cleanup_blocked = @('cleanup.root.sharing_violation', $allSteps)
+        cleanup_readonly = @('cleanup.root.access_denied', $allSteps)
+        cleanup_prior_failure = @('verify-install', $allSteps, 'Hex pair qualification failed: verify-install.')
         composed_archive = @('archive.digest', 'load archive_http')
         composed_model = @('model.digest', "$beforeModel model_http")
         composed_installer = @('installer', $composedSteps)
@@ -325,8 +329,17 @@ time.sleep(60)
         composed_listener_running_relaunch = @('relaunch', "$seededSteps listener_status_reached")
         composed_success = @('', $seededSteps)
     }
+    foreach ($token in 'stop', 'processes', 'files', 'job', 'root.other') {
+        $cases["cleanup_forward_$token"] = @("cleanup.$token", $allSteps, "Hex pair qualification failed: cleanup.$token.")
+    }
+    $rejectedCleanup = @('cleanup.unlisted.', 'cleanup.root.unlisted.', 'cleanup.stop. hex-proof-output-canary', "cleanup.stop.`n")
+    for ($i = 0; $i -lt $rejectedCleanup.Count; $i++) {
+        $cases["cleanup_reject_$i"] = @('observe', $allSteps, "Hex pair qualification failed: $($rejectedCleanup[$i])")
+    }
     $cleanedSeedRuns = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($case in $cases.Keys) {
+        $expected, $steps, $cleanupMessage = $cases[$case]
+        $blockDeletion = $case -cin 'cleanup_blocked', 'cleanup_readonly', 'cleanup_prior_failure'
         [IO.File]::WriteAllText($traceFile, '')
         [IO.File]::Delete($pidFile)
         $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
@@ -354,12 +367,13 @@ time.sleep(60)
         $start.Environment['HEX_ENTRY_FIXTURE_TOOLS'] = $PSScriptRoot
         $start.Environment['HEX_ENTRY_FIXTURE_PID'] = $pidFile
         $start.Environment['HEX_ENTRY_FIXTURE_CASE'] = $case
+        if ($cleanupMessage) { $start.Environment['HEX_ENTRY_FIXTURE_CLEANUP_MESSAGE'] = $cleanupMessage }
         if ($case -clike 'checkout_*') { $start.Environment['PATH'] = "$suite;$env:PATH" }
         $child = $null
         try {
-            $cleanupReady = $cleanupLocked = $cleanupGuard = $cleanupRoot = $null
+            $cleanupReady = $cleanupLocked = $cleanupGuard = $cleanupRoot = $originalAttributes = $null
             try {
-                if ($case -ceq 'cleanup_blocked') {
+                if ($blockDeletion) {
                     $signalName = 'HexPrepareFixture-' + [guid]::NewGuid().ToString('N')
                     $start.Environment['HEX_ENTRY_FIXTURE_CLEANUP'] = $signalName
                     $cleanupReady = [Threading.EventWaitHandle]::new($false, 'ManualReset', "$signalName-ready")
@@ -377,23 +391,26 @@ time.sleep(60)
                     }
                     $cleanupRoot = $stages[0]
                     $lockedFile = Join-Path $cleanupRoot 'inputs/HexSetup.exe'
-                    $cleanupGuard = [IO.File]::Open($lockedFile, 'Open', 'Read', 'None')
+                    if ($case -ceq 'cleanup_readonly') {
+                        $originalAttributes = [IO.File]::GetAttributes($lockedFile)
+                        [IO.File]::SetAttributes($lockedFile, ($originalAttributes -bor [IO.FileAttributes]::ReadOnly))
+                    } else { $cleanupGuard = [IO.File]::Open($lockedFile, 'Open', 'Read', 'None') }
                     $null = $cleanupLocked.Set()
                 }
                 if (!$child.WaitForExit(30000)) { $child.Kill($true); $child.WaitForExit(); throw "FAIL prepare.entry.$case timeout" }
                 $rawOut = $stdout.GetAwaiter().GetResult()
                 $rawErr = $stderr.GetAwaiter().GetResult()
-                if ($cleanupGuard -and ![IO.File]::Exists($lockedFile)) { throw 'FAIL prepare.entry.cleanup_blocked missing residue' }
+                if ($blockDeletion -and ![IO.File]::Exists($lockedFile)) { throw "FAIL prepare.entry.$case missing residue" }
             } finally {
                 if ($cleanupGuard) { $cleanupGuard.Dispose() }
                 if ($cleanupLocked) { $cleanupLocked.Dispose() }
                 if ($cleanupReady) { $cleanupReady.Dispose() }
-                if ($case -ceq 'cleanup_blocked' -and $child -and !$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
+                if ($blockDeletion -and $child -and !$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
+                if ($null -ne $originalAttributes -and [IO.File]::Exists($lockedFile)) { [IO.File]::SetAttributes($lockedFile, $originalAttributes) }
                 if ($cleanupRoot -and [IO.Directory]::Exists($cleanupRoot)) { [IO.Directory]::Delete($cleanupRoot, $true) }
             }
             $out = $rawOut.Trim()
             $err = $rawErr.Trim()
-            $expected, $steps = $cases[$case]
             if ([IO.File]::ReadAllText($traceFile).Trim() -cne $steps -or [IO.Directory]::GetFileSystemEntries($root).Length) {
                 throw "FAIL prepare.entry.$case ordering or cleanup"
             }
@@ -415,11 +432,12 @@ time.sleep(60)
                 if ($child.ExitCode -ne 1 -or $out -or $err -cne $expectedMessage) {
                     throw "FAIL prepare.entry.$case fixed failure"
                 }
-                if ($case -cin 'composed_model', 'model_failure_canaries', 'model_wrong_error_family', 'composed_ready_expired', 'cleanup_blocked',
+                if ($case -cin 'composed_model', 'model_failure_canaries', 'model_wrong_error_family', 'composed_ready_expired',
                     'unverified_seed', 'untyped_seed', 'composed_unverified_seed', 'composed_untyped_seed' -or
                     $case -clike 'composed_seed_path_*' -or $case -clike 'composed_ready_reply*' -or
                     $case -clike 'composed_startup_*' -or $case -clike 'ready_exit_*' -or
                     $case -clike 'composed_capture_*' -or $case -clike 'composed_listener_*' -or $case -clike 'capture_marker_*' -or
+                    $case -clike 'cleanup_*' -or
                     $case -cin 'ready_unlisted_field', 'ready_unlisted_code', 'ready_unlisted_capture_state', 'ready_unlisted_listener_field',
                     'ready_listener_trailing_text') {
                     $fixedLine = '\A' + [regex]::Escape($expectedMessage) + '\r?\n\z'
@@ -466,6 +484,23 @@ time.sleep(60)
             "ok prepare.entry.$case"
         } finally { if ($child) { $child.Dispose() } }
     }
+    'ok prepare.entry.cleanup_forwarding'
+    'ok prepare.entry.cleanup_rejects_unlisted'
+    'ok prepare.entry.cleanup_exact_streams'
+    $canary = 'Access is denied: hex-proof-path-canary'
+    foreach ($row in @(
+        @('access_denied', [UnauthorizedAccessException]::new($canary)),
+        @('access_denied', [IO.IOException]::new($canary, 0x80070005)),
+        @('sharing_violation', [IO.IOException]::new($canary, 0x80070020)),
+        @('not_empty', [IO.IOException]::new($canary, 0x80070091)),
+        @('path_too_long', [IO.PathTooLongException]::new($canary)),
+        @('path_too_long', [IO.IOException]::new($canary, 0x800700CE)),
+        @('other', [IO.IOException]::new($canary, 0x80040020))
+    )) {
+        $wrapped = [Management.Automation.MethodInvocationException]::new($canary, $row[1])
+        if ((Get-ProofRootCleanupReason $wrapped) -cne $row[0]) { throw "FAIL prepare.entry.cleanup_reason_classes ($($row[0]))" }
+    }
+    'ok prepare.entry.cleanup_reason_classes'
     if ($cleanedSeedRuns.Contains('composed_success') -and $cleanedSeedRuns.Contains('composed_ready_expired')) {
         'ok prepare.seeded_cleanup'
     }

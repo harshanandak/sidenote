@@ -20,6 +20,8 @@ $prepareCases = [ordered]@{
     quit_reply = 'quit'; not_stopped = 'stopped'
     settings_stray = 'start'
 }
+foreach ($stage in 'stop', 'processes', 'files', 'job') { $prepareCases["cleanup_$stage"] = "cleanup.$stage" }
+$prepareCases.cleanup_first_failure = 'cleanup.stop'
 $seedCases = [ordered]@{
     seed_success = ''; seed_full_refused = 'input'; seed_bad_image = 'verify-install'
     seed_reparse = 'stage'; seed_collision = 'stage'; seed_changed = 'stage'; seed_short = 'stage'
@@ -257,6 +259,21 @@ function Stop-HexPairJob($Runner) {
     $Runner.Trace.Add('stop-threw')
     throw 'Synthetic stop failure.'
 }
+$cleanupFaults = if ($Scenario -ceq 'cleanup_first_failure') { 'stop', 'files' }
+    elseif ($Scenario -clike 'cleanup_*') { $Scenario.Substring('cleanup_'.Length) }
+$cleanupWitness = @{ Attempts = [Collections.Generic.List[string]]::new() }
+if ($cleanupFaults) {
+    $invokeFixtureCleanup = ${function:Invoke-HexPairCleanup}
+    function Invoke-HexPairCleanup($Cleanup, $Stage, [scriptblock]$Action) {
+        $cleanupWitness.Attempts.Add($Stage)
+        $cleanupWitness.Job = $runner.Job
+        if ($Stage -cin $cleanupFaults) {
+            $releaseFixtureStage = $Action
+            $Action = { & $releaseFixtureStage; throw 'hex-proof-path-canary' }
+        }
+        & $invokeFixtureCleanup $Cleanup $Stage $Action
+    }
+}
 $failure = ''
 try {
     & {
@@ -268,7 +285,7 @@ try {
 catch { $failure = $_.Exception.Message }
 $finished = [DateTime]::UtcNow.Ticks
 function Get-PairFixtureFailure([string]$Message) {
-    $steps = 'input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|probe|final|cleanup'
+    $steps = 'input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|probe|final|cleanup\.(?:stop|processes|files|job)'
     if ($Message -cmatch "\AHex pair qualification failed: ($steps)\.\z") { return $Matches[1] }
     if ($Message) { 'unrecognized' } else { 'none' }
 }
@@ -411,6 +428,35 @@ if ($step) {
         if ($Preparation) { 'ok qualification.prepare.cleanup' } else { 'ok pair.cleanup_order' }
     }
     if ($Preparation) {
+        if ($cleanupFaults) {
+            Assert (($cleanupWitness.Attempts -join ',') -ceq 'stop,processes,files,job' -and $cleanupWitness.Job.IsClosed -and
+                ($trace -join ',') -ceq 'empty,close-process,release-files,close-job') 'all cleanup stages attempted in order'
+        }
+        if ($Scenario -ceq 'cleanup_files') {
+            $fullTools = [IO.Directory]::CreateDirectory((Join-Path $root 'full-entry')).FullName
+            $fullEntry = Join-Path $fullTools 'qualify_hex_pair.ps1'
+            Copy-Item -LiteralPath $wrapper -Destination $fullEntry
+            [IO.File]::WriteAllText((Join-Path $fullTools 'candidate.json'), ($candidate | ConvertTo-Json -Depth 8))
+            [IO.File]::WriteAllText((Join-Path $fullTools 'qualify_hex_pair_internal.ps1'), @'
+. (Join-Path $env:HEX_PAIR_CLEANUP_FIXTURE_TOOLS 'qualify_hex_pair_internal.ps1')
+function Get-HexCandidate { [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'candidate.json')) | ConvertFrom-Json -AsHashtable }
+$releaseFullWorkspace = ${function:Close-ProofWorkspace}
+function Close-ProofWorkspace($Work) {
+    & $releaseFullWorkspace $Work
+    throw 'hex-proof-path-canary'
+}
+'@)
+            $fullArgs = '-WorkRoot', $root, '-ArtifactEvidence', $paths.Evidence, '-Installer', $paths.Installer,
+                '-Sidenote', $paths.Sidenote, '-PublicAudio', $paths.Audio, '-PublicProbe', $paths.Probe,
+                '-SidenoteSha256', $hashes.Sidenote, '-PublicAudioSha256', $hashes.Audio, '-PublicProbeSha256', $hashes.Probe
+            $previousTools = $env:HEX_PAIR_CLEANUP_FIXTURE_TOOLS
+            try {
+                $env:HEX_PAIR_CLEANUP_FIXTURE_TOOLS = $PSScriptRoot
+                $fullLines = @(& $ps -NoProfile -File $fullEntry @fullArgs 2>&1)
+                Assert ($LASTEXITCODE -eq 1 -and ($fullLines -join [char]10) -ceq 'Hex pair qualification failed: cleanup.files.') 'full cleanup forwarding'
+            } finally { $env:HEX_PAIR_CLEANUP_FIXTURE_TOOLS = $previousTools }
+            'ok pair.cleanup_full_entry'
+        }
         if ($Scenario -ceq 'settings_stray') { Assert-SettingsStrayRefused }
         if ($Scenario -ceq 'stop_failure') {
             Assert ([IO.File]::ReadAllText((Join-Path $run 'guards')) -ceq '3') 'installed file guards were held'
@@ -419,6 +465,7 @@ if ($step) {
             Assert-ProofNamespace $work
             [IO.Directory]::Delete($work, $true)
             Assert (![IO.Directory]::Exists($work)) 'owned tree removed'
+            'ok qualification.prepare.cleanup_prior_failure'
         }
         if ($Scenario -ceq 'relaunch_pid') {
             Assert ($fixtureResidentPids.Count -eq 2 -and $fixtureResidentPids[0] -gt 0 -and
