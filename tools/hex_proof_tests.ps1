@@ -193,7 +193,9 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
 }
 $cleanupReports = @('pair.cleanup_full_entry') +
     @('stop', 'processes', 'files', 'job', 'first_failure', 'prior_failure' | ForEach-Object { "qualification.prepare.cleanup_$_" }) +
-    @('readonly', 'reason_classes', 'forwarding', 'rejects_unlisted', 'exact_streams', 'prior_failure' |
+    @('readonly', 'reason_classes', 'forwarding', 'rejects_unlisted', 'exact_streams', 'prior_failure',
+        'forward_stop', 'forward_processes', 'forward_files', 'forward_job',
+        'reject_0', 'reject_1', 'reject_2', 'reject_3', 'reject_root' |
         ForEach-Object { "prepare.entry.cleanup_$_" })
 foreach ($report in $cleanupReports) {
     if ($results -cnotcontains "ok $report") { throw "FAIL runner.test_registration (missing $report)" }

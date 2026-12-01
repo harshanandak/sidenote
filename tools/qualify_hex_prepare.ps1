@@ -97,7 +97,7 @@ try {
     }
     if ($step -ceq 'observe' -and $_.Exception.Message -cmatch (
             '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|final|' +
-            'cleanup\.(?:stop|processes|files|job|root\.(?:access_denied|sharing_violation|not_empty|path_too_long|other))|' +
+            'cleanup\.(?:stop|processes|files|job)|' +
             'ready\.(?:(?:launch|expired|status_command \((?:unknown|(?<statusExit>[1-9][0-9]{0,9}); ' +
             'code=(?:transport|version-mismatch|not-ready|json|unknown))\))' +
             '(?: \(last=(?:ready|preparing|not-running|not-ready|capture-unknown)\))?|reply \(field=(?:' +

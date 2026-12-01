@@ -329,13 +329,14 @@ time.sleep(60)
         composed_listener_running_relaunch = @('relaunch', "$seededSteps listener_status_reached")
         composed_success = @('', $seededSteps)
     }
-    foreach ($token in 'stop', 'processes', 'files', 'job', 'root.other') {
+    foreach ($token in 'stop', 'processes', 'files', 'job') {
         $cases["cleanup_forward_$token"] = @("cleanup.$token", $allSteps, "Hex pair qualification failed: cleanup.$token.")
     }
     $rejectedCleanup = @('cleanup.unlisted.', 'cleanup.root.unlisted.', 'cleanup.stop. hex-proof-output-canary', "cleanup.stop.`n")
     for ($i = 0; $i -lt $rejectedCleanup.Count; $i++) {
         $cases["cleanup_reject_$i"] = @('observe', $allSteps, "Hex pair qualification failed: $($rejectedCleanup[$i])")
     }
+    $cases.cleanup_reject_root = @('observe', $allSteps, 'Hex pair qualification failed: cleanup.root.other.')
     $cleanedSeedRuns = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($case in $cases.Keys) {
         $expected, $steps, $cleanupMessage = $cases[$case]
@@ -487,8 +488,9 @@ time.sleep(60)
     'ok prepare.entry.cleanup_forwarding'
     'ok prepare.entry.cleanup_rejects_unlisted'
     'ok prepare.entry.cleanup_exact_streams'
-    $canary = 'Access is denied: hex-proof-path-canary'
-    foreach ($row in @(
+    $reasonRows = foreach ($canary in 'Access is denied: hex-proof-path-canary',
+        'Sharing violation: The process cannot access the file because it is being used by another process. hex-proof-path-canary') {
+        @(
         @('access_denied', [UnauthorizedAccessException]::new($canary)),
         @('access_denied', [IO.IOException]::new($canary, 0x80070005)),
         @('sharing_violation', [IO.IOException]::new($canary, 0x80070020)),
@@ -496,8 +498,10 @@ time.sleep(60)
         @('path_too_long', [IO.PathTooLongException]::new($canary)),
         @('path_too_long', [IO.IOException]::new($canary, 0x800700CE)),
         @('other', [IO.IOException]::new($canary, 0x80040020))
-    )) {
-        $wrapped = [Management.Automation.MethodInvocationException]::new($canary, $row[1])
+        )
+    }
+    foreach ($row in $reasonRows) {
+        $wrapped = [Management.Automation.MethodInvocationException]::new($row[1].Message, $row[1])
         if ((Get-ProofRootCleanupReason $wrapped) -cne $row[0]) { throw "FAIL prepare.entry.cleanup_reason_classes ($($row[0]))" }
     }
     'ok prepare.entry.cleanup_reason_classes'
