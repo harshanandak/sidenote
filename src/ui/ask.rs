@@ -513,13 +513,11 @@ fn error_controls(s: &State, id: &str, error: &str, p: Palette) -> El {
                     ButtonRole::Secondary,
                     p,
                 )
-                .on_press(|s: &mut State| {
+                .on_press_tx(|s: &mut State, tx| {
                     if s.ask_settings.connection.settings.enabled {
                         s.open_connection_settings();
                     } else {
-                        s.runner_open = true;
-                        s.ask_settings.scope_open = false;
-                        s.reload_runners();
+                        open_model_picker(s, tx);
                     }
                 }),
             );
@@ -634,7 +632,7 @@ pub(super) enum PickerPage {
 #[derive(Default)]
 struct AskMenu {
     rows: Vec<El>,
-    agents: Option<Vec<El>>,
+    agents: Option<El>,
 }
 
 impl AskMenu {
@@ -686,25 +684,15 @@ fn mount_ask_menu(
     } else {
         Transition::opacity().springs(pair::SNAP)
     };
-    let preferred: f32 = match (key, menu.agents.is_some()) {
-        (_, true) => 424.0,
-        (OPTIONS_KEY, _) => 300.0,
-        _ => 240.0,
-    };
+    let preferred: f32 = if key == OPTIONS_KEY { 300.0 } else { 240.0 };
     let width = preferred.min((s.app_w.get() - 16.0).max(0.0));
+    let width = if menu.agents.is_some() { 424.0 } else { width };
     let rows = col()
         .padding(4.0)
         .items_stretch()
         .children(menu.rows)
         .instant_changes();
-    let content = if let Some(agents) = menu.agents {
-        let agents = col()
-            .w(166.0)
-            .padding(4.0)
-            .role("menu")
-            .label("Agents")
-            .focus_group()
-            .children(agents);
+    let rows = if let Some(agents) = menu.agents {
         row()
             .items_stretch()
             .child(agents)
@@ -713,7 +701,7 @@ fn mount_ask_menu(
     } else {
         rows
     };
-    let scroll = rune_kit::popover::fit_scroll(content);
+    let scroll = rune_kit::popover::fit_scroll(rows);
     let surface = col()
         .key(format!("{key}-menu"))
         .w(width)
@@ -739,12 +727,9 @@ fn mount_ask_menu(
         .transition(motion)
         .token_motion(k.motion.overlay)
         .focus_return(OPTIONS_KEY)
-        .on_key(move |s, e, tx| {
-            if key == OPTIONS_KEY {
-                type_in_question(s, e, tx)
-            } else {
-                picker_key(s, e, tx)
-            }
+        .on_key(move |s, e, tx| match key {
+            OPTIONS_KEY => type_in_question(s, e, tx),
+            _ => picker_key(s, e, tx),
         })
         .modal(true, close);
     layer.push(rune_kit::scrim(format!("{key}-scrim"), close).fill(rune::Color::TRANSPARENT));
@@ -1053,22 +1038,16 @@ fn choice_label(s: &State, name: Option<&str>, model: Option<&str>) -> String {
     }
 }
 
-fn picker_choice(
-    name: &str,
-    p: Palette,
-    detail: Option<&str>,
-    checked: bool,
-    mark: Option<&'static rune::Icon>,
-) -> El {
+fn picker_choice(name: &str, p: Palette, detail: Option<&str>, checked: bool) -> El {
     // The pointer can still be over a row when the options menu becomes the picker.
-    let row = menu_row_base(name, p, detail, mark, None)
+    let row = menu_row_base(name, p, detail, None, None)
         .hover(p.chip)
         .focus_within_flat();
     ask_menu_checked(ask_menu_focus(row, p), p, checked)
 }
 
 pub(super) fn picker_model_row(label: &str, p: Palette, chosen: bool) -> El {
-    picker_choice(label, p, None, chosen, None).help(label.to_owned())
+    picker_choice(label, p, None, chosen).help(label.to_owned())
 }
 
 fn picker_group(s: &State, agent: &str) -> Option<PickerGroup> {
@@ -1083,6 +1062,11 @@ fn effort_key(level: Thinking) -> String {
     format!("{PICKER_KEY}-thinking-{}", level.label())
 }
 
+fn effort_index(group: &PickerGroup, model: Option<&str>) -> Option<usize> {
+    group.3.then_some(())?;
+    group.2.iter().position(|(_, id)| id.as_deref() == model)
+}
+
 fn open_picker_models(s: &mut State, tx: &mut Tx, agent: &'static str, index: usize) {
     s.ask_settings.picker_page = PickerPage::Models(agent);
     if picker_group(s, agent).is_some() {
@@ -1093,20 +1077,22 @@ fn open_picker_models(s: &mut State, tx: &mut Tx, agent: &'static str, index: us
 }
 
 fn picker_back(s: &mut State, tx: &mut Tx) -> bool {
-    match &s.ask_settings.picker_page {
+    let agent = match &s.ask_settings.picker_page {
         PickerPage::Effort(agent, id) => {
             let agent = *agent;
-            let index = picker_group(s, agent)
-                .and_then(|group| group.2.iter().position(|(_, model)| model == id))
-                .unwrap_or(0);
-            open_picker_models(s, tx, agent, index);
+            if let Some(index) =
+                picker_group(s, agent).and_then(|g| effort_index(&g, id.as_deref()))
+            {
+                open_picker_models(s, tx, agent, index);
+                return true;
+            }
+            agent
         }
-        PickerPage::Models(agent) => {
-            tx.focus_when_shown(format!("{PICKER_KEY}-agent-{agent}"), tx.by_keys());
-            s.ask_settings.picker_page = PickerPage::Agents;
-        }
+        PickerPage::Models(agent) => *agent,
         PickerPage::Agents => return false,
-    }
+    };
+    s.ask_settings.picker_page = PickerPage::Agents;
+    tx.focus_when_shown(format!("{PICKER_KEY}-agent-{agent}"), tx.by_keys());
     true
 }
 
@@ -1117,17 +1103,27 @@ fn picker_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     match (&s.ask_settings.picker_page, &e.key) {
         (_, Key::Left | Key::Backspace) => return picker_back(s, tx),
         (PickerPage::Effort(..), Key::Text(key)) => {
-            let index = match key.as_str() {
-                "1" => 0,
-                "2" => 1,
-                "3" => 2,
+            let level = match key.as_str() {
+                "1" => Thinking::Low,
+                "2" => Thinking::Medium,
+                "3" => Thinking::High,
                 _ => return false,
             };
-            tx.focus_when_shown(effort_key(Thinking::ALL[index]), true);
+            tx.focus_when_shown(effort_key(level), true);
         }
         _ => return false,
     }
     true
+}
+
+fn picker_press(row: El, key: Key, press: impl Fn(&mut State, &mut Tx) + Clone + 'static) -> El {
+    row.on_press_tx(press.clone()).on_key(move |s, e, tx| {
+        if e.key != key || e.mods != rune::Mods::default() {
+            return false;
+        }
+        press(s, tx);
+        true
+    })
 }
 
 fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
@@ -1140,24 +1136,15 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
     let mut menu = AskMenu::default();
     let default = choice_label(s, default_runner.as_deref(), default_model.as_deref());
     menu.item(
-        picker_choice(
-            "Auto",
-            p,
-            Some(&default),
-            !overridden,
-            Some(icons::provider_mark("auto")),
-        )
-        .key(PICKER_DEFAULT_KEY)
-        .on_press(State::choose_ask_default),
+        picker_choice("Auto", p, Some(&default), !overridden)
+            .key(PICKER_DEFAULT_KEY)
+            .child(icons::draw(icons::provider_mark("auto"), 16.0, p.soft).a11y_hidden())
+            .on_press(|s: &mut State| s.choose_ask_default()),
     );
-    let mut agents: Vec<_> = picker_groups(s).into_iter().map(|g| (g.0, None)).collect();
-    for runner in &s.runners {
-        let agent = core::ask_options::agent_name(runner);
-        if !agents.iter().any(|(name, _)| *name == agent) {
-            agents.push((agent, Some("Not installed")));
-        }
-    }
-    agents.push(("Local", Some("Set up")));
+    let available = picker_groups(s).into_iter().map(|g| (g.0, None));
+    let missing = missing_agents(s);
+    let missing = missing.iter().map(|&name| (name, Some("Not installed")));
+    let agents = available.chain(missing).chain([("Local", Some("Set up"))]);
     for (agent, detail) in agents {
         let provider = match agent {
             "Claude Code" => "claude",
@@ -1174,17 +1161,10 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
         if selected == Some(agent) {
             item = item.fill(p.sel);
         }
-        menu.item(
-            item.key(format!("{PICKER_KEY}-agent-{agent}"))
-                .on_press_tx(move |s, tx| open_picker_models(s, tx, agent, 0))
-                .on_key(move |s, e, tx| {
-                    if e.key != Key::Right || e.mods != rune::Mods::default() {
-                        return false;
-                    }
-                    open_picker_models(s, tx, agent, 0);
-                    true
-                }),
-        );
+        let item = item.key(format!("{PICKER_KEY}-agent-{agent}"));
+        menu.item(picker_press(item, Key::Right, move |s, tx| {
+            open_picker_models(s, tx, agent, 0)
+        }));
     }
     menu
 }
@@ -1197,21 +1177,25 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
     };
     let mut menu = AskMenu::default();
     let group = picker_group(s, agent);
-    if let (Some(model), Some((_, runner, models))) = (effort, &group) {
-        let label = models
-            .iter()
-            .find(|(_, id)| id == model)
-            .map_or(agent, |(label, _)| label.as_str());
-        menu.section(format!("Effort for {label}"), p);
+    if let Some((model, group)) = effort.zip(group.as_ref())
+        && let Some(index) = effort_index(group, model.as_deref())
+    {
+        menu.section(format!("Effort for {}", group.2[index].0), p);
         let current = s.ask_thinking();
         let details = ["Quick answers", "Speed and care", "More time to check"];
         for (level, detail) in Thinking::ALL.into_iter().zip(details) {
-            let (runner, model) = (runner.clone(), model.clone());
+            let model = model.clone();
             menu.item(
-                picker_choice(level.label(), p, Some(detail), level == current, None)
+                picker_choice(level.label(), p, Some(detail), level == current)
                     .key(effort_key(level))
-                    .on_press(move |s: &mut State| {
-                        s.choose_ask_pick(runner.clone(), model.clone());
+                    .on_press_tx(move |s: &mut State, tx| {
+                        let Some(group) = picker_group(s, agent)
+                            .filter(|g| effort_index(g, model.as_deref()).is_some())
+                        else {
+                            open_picker_models(s, tx, agent, 0);
+                            return;
+                        };
+                        s.choose_ask_pick(group.1, model.clone());
                         if level != s.ask_thinking() {
                             s.set_ask_thinking(level);
                         }
@@ -1223,39 +1207,34 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         return menu;
     }
     if s.app_w.get() >= 456.0 {
-        menu.agents = Some(picker_agents(s, p, Some(agent)).rows);
+        menu.agents = Some(
+            col()
+                .w(166.0)
+                .padding(4.0)
+                .role("menu")
+                .label("Agents")
+                .focus_group()
+                .children(picker_agents(s, p, Some(agent)).rows),
+        );
     } else {
         menu.item(picker_back_row("Back to agents", p));
     }
     menu.section(format!("{agent} models"), p);
-    if let Some((_, runner, models)) = group {
-        let thinks = s
-            .runners
-            .iter()
-            .any(|r| r.name == runner && core::ask_options::supports_thinking(r));
+    if let Some((_, runner, models, thinks)) = group {
         let current = s.ask_model();
         for (index, (label, id)) in models.into_iter().enumerate() {
             let chosen = s.ask_runner_name() == Some(runner.as_str()) && current == id;
             let row = picker_model_row(&label, p, chosen);
             let row = if thinks {
-                let open = move |s: &mut State, tx: &mut Tx| {
+                picker_press(row, Key::Text("e".into()), move |s, tx| {
                     s.ask_settings.picker_page = PickerPage::Effort(agent, id.clone());
                     tx.focus_when_shown(effort_key(s.ask_thinking()), tx.by_keys());
-                };
-                row.on_press_tx(open.clone()).on_key(move |s, e, tx| {
-                    if !matches!(&e.key, Key::Text(t) if t.eq_ignore_ascii_case("e"))
-                        || e.mods != rune::Mods::default()
-                    {
-                        return false;
-                    }
-                    open(s, tx);
-                    true
                 })
             } else {
                 let runner = runner.clone();
                 row.on_press(move |s: &mut State| s.choose_ask_pick(runner.clone(), id.clone()))
             };
-            menu.item(row.key(model_key(index)));
+            menu.item(row.key(model_key(index)).autofocus());
         }
         if thinks {
             menu.section("E Effort · ← Back", p);
@@ -1273,6 +1252,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         menu.item(
             ask_menu_row(action, p, None)
                 .key(PICKER_RECOVERY)
+                .autofocus()
                 .on_press_tx(move |s: &mut State, tx| {
                     if local {
                         s.runner_open = false;
@@ -1290,6 +1270,24 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         );
     }
     menu
+}
+
+fn missing_agents(s: &State) -> Vec<&'static str> {
+    // Helpers that are not installed stay listed, marked, so a missing one is not a mystery.
+    let mut missing: Vec<&str> = s
+        .runners
+        .iter()
+        .filter(|r| !s.runner_found.contains(&r.name))
+        .map(core::ask_options::agent_name)
+        .filter(|agent| {
+            !s.runners.iter().any(|r| {
+                s.runner_found.contains(&r.name) && core::ask_options::agent_name(r) == *agent
+            })
+        })
+        .collect();
+    missing.sort_unstable();
+    missing.dedup();
+    missing
 }
 
 fn picker_back_row(label: &str, p: Palette) -> El {
