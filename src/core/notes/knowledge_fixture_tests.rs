@@ -50,14 +50,18 @@ const TRANSCRIPT_NDJSON: &str = concat!(
 
 const USER_NOTES: &str = "# Owner notes\n\n- Check the launch-risk owner before Friday.\n- Umbra details stay out of the general project search.\n";
 
+struct ChunkSpeech<'a> {
+    speaker: &'a str,
+    turn: &'a str,
+    english: &'a str,
+}
+
 fn chunk(
     id: &str,
     start: f64,
     end: f64,
     track: &str,
-    speaker: &str,
-    turn: &str,
-    english: &str,
+    speech: ChunkSpeech<'_>,
     words: Vec<CapturedWord>,
 ) -> Chunk {
     Chunk {
@@ -65,9 +69,9 @@ fn chunk(
         start,
         end,
         track: track.into(),
-        speaker: Some(speaker.into()),
-        turn: Some(turn.into()),
-        english: english.into(),
+        speaker: Some(speech.speaker.into()),
+        turn: Some(speech.turn.into()),
+        english: speech.english.into(),
         audio_start: Some(start),
         words,
     }
@@ -88,9 +92,11 @@ fn baseline() -> Vec<Chunk> {
             0.0,
             8.0,
             "microphone",
-            "Aarav Menon",
-            "turn-1",
-            "We need the Aurora launch checklist ready before Friday.",
+            ChunkSpeech {
+                speaker: "Aarav Menon",
+                turn: "turn-1",
+                english: "We need the Aurora launch checklist ready before Friday.",
+            },
             vec![
                 word("We", 0.0, 0.4),
                 word("need", 0.4, 0.8),
@@ -103,9 +109,11 @@ fn baseline() -> Vec<Chunk> {
             8.0,
             16.0,
             "microphone",
-            "Meera Kulkarni",
-            "turn-2",
-            "Hindi capture placeholder for the launch risk.",
+            ChunkSpeech {
+                speaker: "Meera Kulkarni",
+                turn: "turn-2",
+                english: "Hindi capture placeholder for the launch risk.",
+            },
             vec![
                 word("Hindi", 8.0, 8.5),
                 word("capture", 8.5, 9.2),
@@ -117,9 +125,11 @@ fn baseline() -> Vec<Chunk> {
             16.0,
             24.0,
             "system",
-            "Priya Nair",
-            "turn-3",
-            "The retrieval index must respect workspace grants.",
+            ChunkSpeech {
+                speaker: "Priya Nair",
+                turn: "turn-3",
+                english: "The retrieval index must respect workspace grants.",
+            },
             vec![
                 word("The", 16.0, 16.3),
                 word("retrieval", 16.3, 17.0),
@@ -328,6 +338,12 @@ fn kb_source(path: &str, revision: Option<&str>) -> MemorySource {
     }
 }
 
+struct RecordMeta<'a> {
+    status: RecordStatus,
+    basis: Basis,
+    updated_at: &'a str,
+}
+
 fn record(
     id: &str,
     record_type: RecordType,
@@ -335,9 +351,7 @@ fn record(
     project: Option<&str>,
     people: &[&str],
     sources: Vec<MemorySource>,
-    status: RecordStatus,
-    basis: Basis,
-    updated_at: &str,
+    meta: RecordMeta<'_>,
 ) -> MemoryRecord {
     MemoryRecord {
         assignment: None,
@@ -354,10 +368,10 @@ fn record(
         sources,
         first_seen: Some("2026-01-05T10:00:00Z".into()),
         last_confirmed: Some("2026-02-01T10:00:00Z".into()),
-        status,
-        basis,
+        status: meta.status,
+        basis: meta.basis,
         supersedes: None,
-        updated_at: updated_at.into(),
+        updated_at: meta.updated_at.into(),
     }
 }
 
@@ -404,9 +418,11 @@ fn memory_file() -> MemoryFile {
             Some("Aurora Launch"),
             &["Aarav Menon"],
             vec![m(MEETING_ID)],
-            RecordStatus::Active,
-            Basis::OwnerConfirmed,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::OwnerConfirmed,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-person-aarav-bhatt",
@@ -415,9 +431,11 @@ fn memory_file() -> MemoryFile {
             Some("Mercury Retrieval"),
             &["Aarav Bhatt"],
             vec![m("1768813200000-108")],
-            RecordStatus::Active,
-            Basis::SourceSupported,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::SourceSupported,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-person-meera-kulkarni",
@@ -426,9 +444,11 @@ fn memory_file() -> MemoryFile {
             Some("Aurora Launch"),
             &["Meera Kulkarni"],
             vec![m("1767952800000-104")],
-            RecordStatus::Active,
-            Basis::OwnerConfirmed,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::OwnerConfirmed,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-person-priya-nair",
@@ -437,9 +457,11 @@ fn memory_file() -> MemoryFile {
             Some("Mercury Retrieval"),
             &["Priya Nair"],
             vec![m(MEETING_ID)],
-            RecordStatus::Active,
-            Basis::SourceSupported,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::SourceSupported,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-person-dinesh-rao",
@@ -448,9 +470,11 @@ fn memory_file() -> MemoryFile {
             Some("Aurora Launch"),
             &["Dinesh Rao"],
             vec![m("1769002200000-109")],
-            RecordStatus::Active,
-            Basis::Inferred,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::Inferred,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-person-sara-thomas",
@@ -459,9 +483,11 @@ fn memory_file() -> MemoryFile {
             Some("Mercury Retrieval"),
             &["Sara Thomas"],
             vec![m("1768230000000-105")],
-            RecordStatus::Active,
-            Basis::Unknown,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::Unknown,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-person-kabir-shah",
@@ -470,9 +496,11 @@ fn memory_file() -> MemoryFile {
             None,
             &["Kabir Shah"],
             vec![m("1769418000000-111")],
-            RecordStatus::Active,
-            Basis::Inferred,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::Inferred,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-person-elena-dsouza",
@@ -481,9 +509,11 @@ fn memory_file() -> MemoryFile {
             Some("Umbra Compliance"),
             &["Elena D'Souza"],
             vec![m("1768579200000-107")],
-            RecordStatus::Active,
-            Basis::OwnerConfirmed,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::OwnerConfirmed,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-project-aurora",
@@ -492,9 +522,11 @@ fn memory_file() -> MemoryFile {
             Some("Aurora Launch"),
             &[],
             vec![m(MEETING_ID)],
-            RecordStatus::Active,
-            Basis::OwnerConfirmed,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::OwnerConfirmed,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-project-mercury",
@@ -503,9 +535,11 @@ fn memory_file() -> MemoryFile {
             Some("Mercury Retrieval"),
             &[],
             vec![m("1768230000000-105")],
-            RecordStatus::Active,
-            Basis::SourceSupported,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::SourceSupported,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-project-umbra",
@@ -514,9 +548,11 @@ fn memory_file() -> MemoryFile {
             Some("Umbra Compliance"),
             &["Elena D'Souza"],
             vec![m("1768579200000-107")],
-            RecordStatus::Active,
-            Basis::OwnerConfirmed,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::OwnerConfirmed,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-decision-sqlite",
@@ -525,9 +561,11 @@ fn memory_file() -> MemoryFile {
             Some("Mercury Retrieval"),
             &["Priya Nair"],
             sqlite_sources,
-            RecordStatus::Active,
-            Basis::SourceSupported,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::SourceSupported,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-decision-elasticsearch",
@@ -536,9 +574,11 @@ fn memory_file() -> MemoryFile {
             Some("Mercury Retrieval"),
             &["Aarav Bhatt"],
             vec![m("1768388400000-106")],
-            RecordStatus::Superseded,
-            Basis::Inferred,
-            "2026-01-15T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Superseded,
+                basis: Basis::Inferred,
+                updated_at: "2026-01-15T10:00:00Z",
+            },
         ),
         record(
             "mem-decision-shared-index",
@@ -547,9 +587,11 @@ fn memory_file() -> MemoryFile {
             Some("Mercury Retrieval"),
             &[],
             vec![m("1769164200000-110")],
-            RecordStatus::Retired,
-            Basis::SourceSupported,
-            "2026-01-24T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Retired,
+                basis: Basis::SourceSupported,
+                updated_at: "2026-01-24T10:00:00Z",
+            },
         ),
         record(
             "mem-conflict-release-february",
@@ -558,9 +600,11 @@ fn memory_file() -> MemoryFile {
             Some("Aurora Launch"),
             &["Aarav Menon"],
             vec![m("1767794400000-102")],
-            RecordStatus::Active,
-            Basis::Inferred,
-            "2026-01-08T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::Inferred,
+                updated_at: "2026-01-08T10:00:00Z",
+            },
         ),
         record(
             "mem-conflict-release-march",
@@ -569,9 +613,11 @@ fn memory_file() -> MemoryFile {
             Some("Aurora Launch"),
             &["Meera Kulkarni"],
             vec![m("1769164200000-110")],
-            RecordStatus::Active,
-            Basis::SourceSupported,
-            "2026-01-24T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::SourceSupported,
+                updated_at: "2026-01-24T10:00:00Z",
+            },
         ),
         record(
             "mem-question-glossary",
@@ -580,9 +626,11 @@ fn memory_file() -> MemoryFile {
             Some("Mercury Retrieval"),
             &["Sara Thomas"],
             vec![kb_source("kb/missing.md", None)],
-            RecordStatus::Proposed,
-            Basis::Unknown,
-            "2026-02-01T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Proposed,
+                basis: Basis::Unknown,
+                updated_at: "2026-02-01T10:00:00Z",
+            },
         ),
         record(
             "mem-commitment-audit",
@@ -591,9 +639,11 @@ fn memory_file() -> MemoryFile {
             Some("Umbra Compliance"),
             &["Elena D'Souza"],
             vec![m("1768579200000-107")],
-            RecordStatus::Active,
-            Basis::OwnerConfirmed,
-            "2025-09-14T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Active,
+                basis: Basis::OwnerConfirmed,
+                updated_at: "2025-09-14T10:00:00Z",
+            },
         ),
         record(
             "mem-story-migration",
@@ -602,9 +652,11 @@ fn memory_file() -> MemoryFile {
             None,
             &[],
             vec![],
-            RecordStatus::Forgotten,
-            Basis::Unknown,
-            "2026-02-05T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Forgotten,
+                basis: Basis::Unknown,
+                updated_at: "2026-02-05T10:00:00Z",
+            },
         ),
         record(
             "mem-story-retired-summaries",
@@ -613,9 +665,11 @@ fn memory_file() -> MemoryFile {
             Some("Mercury Retrieval"),
             &[],
             vec![m("1755165600000-113")],
-            RecordStatus::Retired,
-            Basis::Unknown,
-            "2025-08-14T10:00:00Z",
+            RecordMeta {
+                status: RecordStatus::Retired,
+                basis: Basis::Unknown,
+                updated_at: "2025-08-14T10:00:00Z",
+            },
         ),
     ];
     records[11].supersedes = Some("mem-decision-elasticsearch".to_owned());
@@ -677,7 +731,7 @@ fn generate(fixture: &Path, work: &Path) -> io::Result<String> {
     let summary = summary(&revision_id);
     let summary_bytes = serde_json::to_vec_pretty(&summary)?;
     store.publish_summary(MEETING_ID, &serde_json::from_slice(&summary_bytes)?, true)?;
-    let tasks = serde_json::to_value(&tasks_file())?;
+    let tasks = serde_json::to_value(tasks_file())?;
     store.publish_projects(MEETING_ID, "Aurora launch kickoff", &tasks)?;
 
     let memory = memory_file();

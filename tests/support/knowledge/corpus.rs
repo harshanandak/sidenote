@@ -229,12 +229,7 @@ fn corpus_trap_inventory_is_present() {
     assert_eq!(traps["cold_item"], "chat-005");
     let cold = read_json("chat/messages/chat-005.json");
     assert_eq!(cold["created_at"], "2025-08-01T09:05:00Z");
-    assert!(
-        cold["data"]["citations"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    assert!(cold["data"]["citations"].as_array().unwrap().is_empty());
     assert_eq!(traps["missing_source_path"], "kb/missing.md");
     assert!(!fixture_root().join("kb/missing.md").exists());
     assert!(read_text("memory/records.json").contains("kb/missing.md"));
@@ -266,7 +261,7 @@ fn corpus_trap_inventory_is_present() {
         let record = memory
             .records
             .iter()
-            .find(|record| &record.id == id.as_str().unwrap())
+            .find(|record| record.id.as_str() == id.as_str().unwrap())
             .unwrap();
         assert_eq!(record.status, RecordStatus::Active);
     }
@@ -334,9 +329,7 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
         let baselines = baselines.as_object().unwrap();
         assert!(!baselines.is_empty());
         for (source_ref, digest) in baselines.iter() {
-            assert!(
-                source_ref.starts_with("meeting:") || source_ref.starts_with("kb:")
-            );
+            assert!(source_ref.starts_with("meeting:") || source_ref.starts_with("kb:"));
             let digest = digest.as_str().unwrap();
             assert_eq!(digest.len(), 64);
             assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
