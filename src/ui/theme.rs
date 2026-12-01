@@ -5,6 +5,10 @@
 use rune::{Color, Family, TextStyle};
 use rune_kit::{Kit, PaletteSeed};
 
+// The Appearance palette consumers in plan row 43 select the saved preset.
+#[cfg(test)]
+use crate::core::ThemePreset;
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     /// The reading page.
@@ -396,7 +400,10 @@ pub fn palette(dark: bool) -> Palette {
 }
 
 pub fn sidebar_palette(dark: bool, page: Palette) -> Palette {
-    let sidebar = default_tokens(dark).sidebar;
+    component_sidebar_palette(default_tokens(dark).sidebar, page)
+}
+
+fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
     Palette {
         side: sidebar.fill,
         ink: sidebar.text.primary,
@@ -410,6 +417,114 @@ pub fn sidebar_palette(dark: bool, page: Palette) -> Palette {
         sel: sidebar.selected_fill,
         ..page
     }
+}
+
+// Appearance and palette selection consume these palettes in plan row 43.
+#[cfg(test)]
+pub(super) struct PresetPalettes {
+    pub page: Palette,
+    pub sidebar: Palette,
+    pub logo_accent: LogoAccent,
+}
+
+// In-app and runtime icon drawing consume these tips in plan row 45.
+#[cfg(test)]
+pub(super) struct LogoAccent {
+    pub page: Color,
+    pub sidebar: Color,
+    pub card: Color,
+    pub tile: Color,
+}
+
+// Logo contrast in plan row 45 uses the minimum for graphical marks.
+#[cfg(test)]
+const MIN_ACCENT_CONTRAST: f32 = 3.0;
+
+// Appearance and palette selection consume this lookup in plan row 43.
+#[cfg(test)]
+pub(super) fn preset_palettes(
+    preset: ThemePreset,
+    custom_accent: Option<[u8; 3]>,
+    dark: bool,
+) -> PresetPalettes {
+    let constructor: PresetConstructor = match preset {
+        ThemePreset::Olive | ThemePreset::Custom => olive,
+        ThemePreset::Lime => lime,
+        ThemePreset::RoseClay => rose_clay,
+    };
+    let mut tokens = constructor(dark);
+    if dark {
+        // Every preset shares the olive-charcoal layers in dark mode.
+        let line = hex("#3f4337");
+        tokens.page.fill = hex("#1b1d17");
+        tokens.sidebar.fill = hex("#252820");
+        tokens.surface = hex("#2b2e25");
+        tokens.floating_surface = hex("#32352c");
+        tokens.page.border_subtle = line;
+        tokens.sidebar.border_subtle = line;
+        tokens.border_strong = line;
+    }
+
+    // The runtime logo uses the same face as the centred tile artwork.
+    let tile = hex("#1e1e1c");
+    if let (ThemePreset::Custom, Some([r, g, b])) = (preset, custom_accent) {
+        let linear = |channel| rune::color::srgb_decode(f32::from(channel) / 255.0);
+        let accent = Color {
+            r: linear(r),
+            g: linear(g),
+            b: linear(b),
+            a: 1.0,
+        };
+        let fills = [
+            tokens.page.fill,
+            tokens.sidebar.fill,
+            tokens.surface,
+            tokens.floating_surface,
+            tile,
+        ];
+        // Keep Olive's accents if the custom colour fails 3:1 anywhere.
+        if fills
+            .into_iter()
+            .all(|fill| ratio(accent, fill) >= MIN_ACCENT_CONTRAST)
+        {
+            tokens.page.focus_ring = accent;
+            tokens.accent_solid = accent;
+            tokens.accent_on = Color::BLACK;
+            tokens.switch_track = accent;
+            tokens.switch_knob = Color::BLACK;
+        }
+    }
+
+    // On dark fills in light mode, try the same preset's dark accent before amber.
+    let accent = tokens.accent_solid;
+    let dark_accent = constructor(true).accent_solid;
+    let logo = |fill| {
+        [accent, dark_accent]
+            .into_iter()
+            .find(|&candidate| ratio(candidate, fill) >= MIN_ACCENT_CONTRAST)
+            .unwrap_or_else(|| hex("#b27b1e"))
+    };
+    let page = component_palette(&tokens);
+    PresetPalettes {
+        page,
+        sidebar: component_sidebar_palette(tokens.sidebar, page),
+        logo_accent: LogoAccent {
+            page: logo(page.bg),
+            sidebar: logo(tokens.sidebar.fill),
+            card: logo(page.card),
+            tile: logo(tile),
+        },
+    }
+}
+
+// Appearance accents and logo tips share this contrast calculation in plan rows 43 and 45.
+#[cfg(test)]
+fn ratio(a: Color, b: Color) -> f32 {
+    let (hi, lo) = (
+        a.luminance().max(b.luminance()),
+        a.luminance().min(b.luminance()),
+    );
+    (hi + 0.05) / (lo + 0.05)
 }
 
 #[cfg(test)]
@@ -722,6 +837,155 @@ mod token_tests {
 }
 
 #[cfg(test)]
+mod preset_role_tests {
+    use super::*;
+
+    const PRESETS: [ThemePreset; 4] = [
+        ThemePreset::Olive,
+        ThemePreset::Lime,
+        ThemePreset::RoseClay,
+        ThemePreset::Custom,
+    ];
+
+    #[test]
+    fn lookup_maps_each_preset_and_mode_to_component_roles() {
+        use ThemePreset::{Custom, Lime, Olive, RoseClay};
+
+        for (preset, dark, focus, button, switch) in [
+            (Olive, false, "#55682a", "#55682a", "#55682a"),
+            (Olive, true, "#a9c25a", "#a9c25a", "#a9c25a"),
+            (Lime, false, "#3f6212", "#c8f53a", "#14160f"),
+            (Lime, true, "#c8f53a", "#c8f53a", "#c8f53a"),
+            (RoseClay, false, "#a3244f", "#a3244f", "#a3244f"),
+            (RoseClay, true, "#f07aa0", "#f07aa0", "#f07aa0"),
+            (Custom, false, "#808080", "#808080", "#808080"),
+            (Custom, true, "#47a2d2", "#47a2d2", "#47a2d2"),
+        ] {
+            let rgb = if dark { [71, 162, 210] } else { [128; 3] };
+            let page = preset_palettes(preset, Some(rgb), dark).page;
+            assert_eq!(
+                [page.accent, page.button_fill, page.switch_on],
+                [focus, button, switch].map(hex),
+                "{preset:?}, dark={dark}"
+            );
+            if preset == Custom {
+                assert_eq!(page.button_ink, Color::BLACK);
+                assert_eq!(page.switch_knob, Color::BLACK);
+            }
+        }
+
+        for (preset, page, sidebar, card) in [
+            (Olive, "#f5f0e6", "#2f3a28", "#fffdf8"),
+            (Lime, "#fbfcf7", "#f1f3ea", "#ffffff"),
+            (RoseClay, "#fbf4f2", "#f4e6e2", "#fffbfa"),
+            (Custom, "#f5f0e6", "#2f3a28", "#fffdf8"),
+        ] {
+            let p = preset_palettes(preset, None, false);
+            assert_eq!(
+                [p.page.bg, p.sidebar.side, p.page.card],
+                [page, sidebar, card].map(hex),
+                "{preset:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_dark_preset_has_the_approved_layers() {
+        for preset in PRESETS {
+            let p = preset_palettes(preset, None, true);
+            assert_eq!(
+                [
+                    p.page.bg,
+                    p.sidebar.side,
+                    p.page.card,
+                    p.page.raised,
+                    p.page.line
+                ],
+                ["#1b1d17", "#252820", "#2b2e25", "#32352c", "#3f4337"].map(hex),
+                "{preset:?}"
+            );
+            assert_eq!(p.sidebar.line, hex("#3f4337"));
+            assert_eq!(p.page.button_border, hex("#3f4337"));
+        }
+    }
+
+    #[test]
+    fn logo_roles_match_the_preset_and_clear_three_to_one_on_each_surface() {
+        use ThemePreset::{Custom, Lime, Olive, RoseClay};
+
+        for (preset, dark, custom, expected) in [
+            (
+                Olive,
+                false,
+                None,
+                ["#55682a", "#a9c25a", "#55682a", "#a9c25a"],
+            ),
+            (Olive, true, None, ["#a9c25a"; 4]),
+            (
+                Lime,
+                false,
+                None,
+                ["#b27b1e", "#b27b1e", "#b27b1e", "#c8f53a"],
+            ),
+            (Lime, true, None, ["#c8f53a"; 4]),
+            (
+                RoseClay,
+                false,
+                None,
+                ["#a3244f", "#a3244f", "#a3244f", "#f07aa0"],
+            ),
+            (RoseClay, true, None, ["#f07aa0"; 4]),
+            (Custom, false, Some([128; 3]), ["#808080"; 4]),
+            (Custom, true, Some([71, 162, 210]), ["#47a2d2"; 4]),
+        ] {
+            let p = preset_palettes(preset, custom, dark);
+            let logo = p.logo_accent;
+            for ((surface, tip, fill), expected) in [
+                ("page", logo.page, p.page.bg),
+                ("sidebar", logo.sidebar, p.sidebar.side),
+                ("card", logo.card, p.page.card),
+                ("tile", logo.tile, hex("#1e1e1c")),
+            ]
+            .into_iter()
+            .zip(expected)
+            {
+                assert_eq!(tip, hex(expected), "{preset:?}, dark={dark}, {surface}");
+                let contrast = ratio(tip, fill);
+                assert!(
+                    contrast >= 3.0,
+                    "{preset:?}, dark={dark}, {surface}: {contrast:.2}:1"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn custom_falls_back_to_olive_if_any_surface_fails() {
+        for (dark, accent, fallback, dark_tip) in [
+            (false, Some([238; 3]), "#55682a", "#a9c25a"),
+            (false, Some([35, 125, 163]), "#55682a", "#a9c25a"), // Fails only the sidebar.
+            (true, Some([20; 3]), "#a9c25a", "#a9c25a"),
+            (true, Some([66, 131, 146]), "#a9c25a", "#a9c25a"), // Fails only the raised card.
+            (false, None, "#55682a", "#a9c25a"),
+            (true, None, "#a9c25a", "#a9c25a"),
+        ] {
+            let p = preset_palettes(ThemePreset::Custom, accent, dark);
+            let logo = p.logo_accent;
+            assert_eq!(
+                [p.page.accent, p.page.button_fill, p.page.switch_on],
+                [hex(fallback); 3],
+                "{accent:?}, dark={dark}"
+            );
+            assert_eq!(
+                [logo.page, logo.sidebar, logo.card, logo.tile],
+                [fallback, dark_tip, fallback, dark_tip].map(hex),
+                "{accent:?}, dark={dark}"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
 mod quiet_ink_switch_tests {
     use super::*;
 
@@ -886,14 +1150,6 @@ mod type_and_contrast_tests {
         }
         assert_eq!(fonts().len(), bundled().len() + 2);
         assert!(SANS.contains("Noto Sans Devanagari") && SANS.contains("Noto Sans Telugu"));
-    }
-
-    fn ratio(a: Color, b: Color) -> f32 {
-        let (hi, lo) = (
-            a.luminance().max(b.luminance()),
-            a.luminance().min(b.luminance()),
-        );
-        (hi + 0.05) / (lo + 0.05)
     }
 
     #[test]
