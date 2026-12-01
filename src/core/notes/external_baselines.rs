@@ -7,32 +7,46 @@ use std::{io, path::Path};
 pub(crate) const FILE: &str = "sidenote-part-baselines.bin";
 pub(crate) const MAX_BYTES: u64 = ROLLING_MAX_BYTES;
 
-pub(crate) struct PreparedSnapshot {
-    pub manifest: Vec<u8>,
-    pub parts: Vec<u8>,
-    pub transcript: Vec<u8>,
-    pub baselines: Option<Vec<u8>>,
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_PREPARED_TRANSCRIPT_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 
-impl PreparedSnapshot {
-    pub fn read(folder: &Path) -> io::Result<Self> {
-        Ok(Self {
-            manifest: Snapshot::read_file(&folder.join("manifest.json"), 1024 * 1024)?,
-            parts: Snapshot::read_file(
-                &folder.join("sidenote-parts.json"),
-                file_reads::SUMMARY_MAX,
-            )?,
-            transcript: Snapshot::read_file(&folder.join("transcript.ndjson"), MAX_BYTES)?,
-            baselines: read_baselines(folder)?,
-        })
+pub(crate) struct PreparedSnapshot<'a> {
+    folder: &'a Path,
+}
+
+impl<'a> PreparedSnapshot<'a> {
+    pub fn new(folder: &'a Path) -> Self {
+        Self { folder }
     }
-}
 
-pub(crate) fn read_baselines(folder: &Path) -> io::Result<Option<Vec<u8>>> {
-    match Snapshot::read_file(&folder.join(FILE), MAX_BYTES) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
+    pub fn manifest(&self) -> io::Result<Vec<u8>> {
+        Snapshot::read_file(&self.folder.join("manifest.json"), 1024 * 1024)
+    }
+
+    pub fn parts(&self) -> io::Result<Vec<u8>> {
+        Snapshot::read_file(
+            &self.folder.join("sidenote-parts.json"),
+            file_reads::SUMMARY_MAX,
+        )
+    }
+
+    pub fn transcript(&self) -> io::Result<Vec<u8>> {
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_PREPARED_TRANSCRIPT_READ.take() {
+            hook();
+        }
+        Snapshot::read_file(&self.folder.join("transcript.ndjson"), MAX_BYTES)
+    }
+
+    pub fn baselines(&self) -> io::Result<Option<Vec<u8>>> {
+        match Snapshot::read_file(&self.folder.join(FILE), MAX_BYTES) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 }
 

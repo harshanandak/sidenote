@@ -189,15 +189,16 @@ impl Meeting {
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
+        let snapshot = external_baselines::PreparedSnapshot::new(&folder);
         if reuse {
-            let snapshot = external_baselines::PreparedSnapshot::read(&folder)?;
-            let saved: Value = serde_json::from_slice(&snapshot.manifest)?;
+            let saved: Value = serde_json::from_slice(&snapshot.manifest()?)?;
             manifest["notes_requested_at_ms"] = saved["notes_requested_at_ms"].clone();
-            let parts: Vec<Part> = serde_json::from_slice(&snapshot.parts)?;
+            let parts: Vec<Part> = serde_json::from_slice(&snapshot.parts()?)?;
+            let raw = snapshot.transcript()?;
             if !manifest["notes_requested_at_ms"].is_i64()
                 || saved != manifest
                 || parts != self.parts
-                || snapshot.transcript != transcript.as_bytes()
+                || raw != transcript.as_bytes()
             {
                 return Err(store_io::invalid("Prepared recording input changed"));
             }
@@ -206,7 +207,7 @@ impl Meeting {
             std::str::from_utf8(&english)
                 .map_err(|_| store_io::invalid("Invalid prepared transcript"))?;
             let path = folder.join(PART_BASELINES);
-            match snapshot.baselines {
+            match snapshot.baselines()? {
                 Some(saved) if saved == baselines => {}
                 Some(saved) => {
                     external_baselines::frames(&saved, self.parts.len())?;
@@ -225,7 +226,7 @@ impl Meeting {
             return Ok(folder);
         }
         let sidecar = folder.join(PART_BASELINES);
-        let previous = external_baselines::read_baselines(&folder)?;
+        let previous = snapshot.baselines()?;
         let result = store_io::atomic_write(&sidecar, &baselines)
             .and_then(|()| self.publish_prepared(&folder, &manifest, &transcript, record));
         if result.is_err() {
