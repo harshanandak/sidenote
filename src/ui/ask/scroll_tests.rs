@@ -22,7 +22,7 @@ fn page_scroll_keeps_the_pill_fixed_through_focus_and_typing() {
     }
 }
 
-fn check_scroll(rt: &mut Runtime<State>, viewport: &str) {
+fn check_scroll(rt: &mut Runtime<State>, viewport: &'static str) {
     let bounds = |rt: &Runtime<State>| element(rt, "ask-pill").rect;
     let rest = bounds(rt);
     assert!(rt.find("ask-attach").is_none());
