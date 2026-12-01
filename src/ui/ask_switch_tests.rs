@@ -90,9 +90,13 @@ fn ask_option_menu_keyboard_selects_and_escape_closes() {
         (Key::Enter, "All notes", true, true),
         (Key::Escape, "Ask options", false, true),
     ] {
-        rt.key(key.into());
+        rt.key(key.clone().into());
         rt.frame(0.2);
-        let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .unwrap_or_else(|| panic!("No focus after {key:?}; expected {label}"));
         assert_eq!(focused.label.as_deref(), Some(label));
         assert_eq!(rt.find("ask-options-menu").is_some(), open);
         assert_eq!(rt.state.ask_settings.saved_all, all);
@@ -104,15 +108,22 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     if in_parent("ask_options_read_only_and_history_use_the_current_conversation") {
         return;
     }
-    let mut rt = page();
-    rt.update(|s, _| {
-        s.saved.messages.push(Message {
-            role: "user".into(),
-            text: "Synthetic saved question".into(),
-            ..Default::default()
-        });
-        s.thread_hidden = true;
+    let mut rt = page_with_cited_point_at((360.0, 480.0));
+    rt.update(|s, tx| {
+        s.saved.messages.resize(
+            8,
+            Message {
+                role: "user".into(),
+                text: "Synthetic saved question".into(),
+                ..Default::default()
+            },
+        );
+        s.meeting_ui.tabs = false;
+        s.jump("00:27", "pt-0-0".into(), tx);
     });
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.transcript_open && element(&rt, "ask-thread").inert);
+    rt.update(|s, _| s.thread_hidden = true);
     focus_ask_card(&mut rt);
     tap(&mut rt, "ask-options");
     tap(&mut rt, "ask-options-mode");
@@ -124,6 +135,8 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     tap(&mut rt, "ask-options");
     tap(&mut rt, "ask-options-history");
     assert!(!rt.state.thread_hidden && !rt.state.ask_settings.scope_open);
+    let thread = element(&rt, "ask-thread");
+    assert!(!rt.state.transcript_open && !thread.inert && thread.visible[3] > 0.0);
     assert!(element(&rt, "ask-options").focused);
 }
 
@@ -803,8 +816,7 @@ fn meeting_model_hint_reveals_on_hover_and_keyboard_focus() {
         s.ask_open = true;
     });
     rt.frame(0.0);
-    tap(&mut rt, "ask-options");
-    let hint = "ask-options-model";
+    let hint = "ask-options";
     let tip = "help-hint-model-tip";
     assert_eq!(rt.presented(tip).unwrap().1, 0.0);
     let (x, y) = rt.find(hint).unwrap();
@@ -4332,8 +4344,13 @@ fn ask_menu_transparent_dismissal_keeps_escape_and_focus_return() {
                         rt.key(Key::Text(" ".into()).into());
                     }
                     if menu == "ask-model-picker-menu" {
-                        rt.update(|_, tx| tx.focus("ask-options-model", true));
-                        rt.key(Key::Enter.into());
+                        if outside {
+                            tap(&mut rt, "ask-options-model");
+                        } else {
+                            rt.frame(0.2);
+                            rt.key(Key::Down.into());
+                            rt.key(Key::Enter.into());
+                        }
                     }
                     settle_ask_bar(&mut rt);
                     rt.frame(0.5);

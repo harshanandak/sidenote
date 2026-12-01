@@ -733,20 +733,17 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
             },
         );
     } else if s.ask_settings.scope_open && !no_agent && card_open(s) {
-        let mut hints = Vec::new();
-        let menu = options_choices(s, k, p, &mut hints, shown);
         mount_ask_menu(
             s,
             k,
             p,
             layer,
-            menu,
+            options_choices(s, p, shown),
             (OPTIONS_KEY, "Ask options", "ask-pill", 8.0),
             |s| {
                 s.ask_settings.scope_open = false;
             },
         );
-        layer.extend(hints);
     }
 }
 
@@ -769,7 +766,7 @@ fn shown_quick_chips(s: &State, pending: bool, reading: bool) -> usize {
     }
     quick_chip_count(s, reading).min(prompt_list(s).len())
 }
-fn options_choices(s: &State, k: &Kit, p: Palette, hints: &mut Vec<El>, shown: usize) -> AskMenu {
+fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
     use AskOptionsSection::{Mode, Prompts, Scope};
     let mut menu = AskMenu::default();
     let scope_item = if s.companies.open {
@@ -797,17 +794,10 @@ fn options_choices(s: &State, k: &Kit, p: Palette, hints: &mut Vec<El>, shown: u
             menu.item(
                 ask_menu_row("Scope", p, Some(scope_text(s)))
                     .key("ask-options-scope")
+                    .autofocus()
                     .on_press_tx(open(Scope, scope_item)),
             );
-            let hint = super::widgets::HelpHint::Model
-                .build(k, p, hints)
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .inert()
-                .dim(0.0);
-            let model = ask_menu_row("Model", p, Some(&picker_label(s)))
-                .key("ask-options-model")
-                .hover_group_shared("help-hint-model")
-                .child(hint);
+            let model = ask_menu_row("Model", p, Some(&picker_label(s))).key("ask-options-model");
             let connected = s.ask_settings.connection.settings.enabled;
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
@@ -838,6 +828,9 @@ fn options_choices(s: &State, k: &Kit, p: Palette, hints: &mut Vec<El>, shown: u
             } else {
                 history.on_press(|s: &mut State| {
                     s.ask_settings.scope_open = false;
+                    if s.transcript_open && s.selected.is_some() && !s.meeting_ui.tabs {
+                        s.close_transcript_sheet();
+                    }
                     s.thread_hidden = false;
                 })
             });
@@ -870,27 +863,28 @@ fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
 }
 
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
-    if s.companies.open {
+    if !s.companies.open {
+        let this = s.ask_current_live() || s.ask_meeting_id().is_some();
+        let this_meeting = ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
+            .key("ask-options-this-meeting");
+        let this_meeting = if s.selected.is_none() && !s.live_scope_available() {
+            ask_menu_disabled(this_meeting)
+        } else {
+            this_meeting.on_press(|s: &mut State| s.set_ask_scope(false))
+        };
+        menu.item(this_meeting);
+        menu.item(
+            ask_menu_checked(ask_menu_row("All notes", p, None), p, !this)
+                .key("ask-options-all-meetings")
+                .on_press(|s: &mut State| s.set_ask_scope(true)),
+        );
+    } else {
         menu.item(
             ask_menu_checked(ask_menu_row("This company", p, None), p, true)
                 .key("ask-options-this-company")
                 .on_press(|s: &mut State| s.ask_settings.scope_open = false),
         );
-        return;
     }
-    let this = s.ask_current_live() || s.ask_meeting_id().is_some();
-    let this_meeting = ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
-        .key("ask-options-this-meeting");
-    menu.item(if s.selected.is_none() && !s.live_scope_available() {
-        ask_menu_disabled(this_meeting)
-    } else {
-        this_meeting.on_press(|s: &mut State| s.set_ask_scope(false))
-    });
-    menu.item(
-        ask_menu_checked(ask_menu_row("All notes", p, None), p, !this)
-            .key("ask-options-all-meetings")
-            .on_press(|s: &mut State| s.set_ask_scope(true)),
-    );
 }
 
 fn open_model_picker(s: &mut State, tx: &mut Tx) {
@@ -907,10 +901,19 @@ fn open_model_picker(s: &mut State, tx: &mut Tx) {
     tx.focus_when_shown(PICKER_DEFAULT_KEY, tx.by_keys());
 }
 
-fn options_button(s: &State, p: Palette, icon_only: bool) -> El {
+fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut Vec<El>) -> El {
     let scope = scope_text(s);
     let label = roles::MEETING_META.line(scope, p.soft).key("ask-scope");
-    let trigger = pressable(
+    let hint = super::widgets::HelpHint::Model.build(k, p, layer);
+    let toggle = |s: &mut State, tx: &mut Tx| {
+        let settings = &mut s.ask_settings;
+        settings.scope_open = !settings.scope_open;
+        settings.options_section = None;
+        if settings.scope_open {
+            tx.focus_when_shown("ask-options-scope", tx.by_keys());
+        }
+    };
+    pressable(
         row()
             .items_center()
             .gap(4.0)
@@ -924,10 +927,24 @@ fn options_button(s: &State, p: Palette, icon_only: bool) -> El {
     .px(5.0)
     .radius(12.0)
     .hover(p.button_hover)
-    .preserve_focus_on_press(true);
-    super::widgets::menu_trigger(trigger, s.ask_settings.scope_open, p, |s| {
-        s.ask_settings.scope_open = !s.ask_settings.scope_open;
-        s.ask_settings.options_section = None;
+    .preserve_focus_on_press(true)
+    .expanded(s.ask_settings.scope_open)
+    .focus_ring(1.0, 0.0, p.line)
+    .hover_group_shared("help-hint-model")
+    .child(
+        hint.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .inert()
+            .dim(0.0),
+    )
+    .on_press_tx(toggle)
+    .on_key(move |s, event, tx| {
+        if event.key != Key::Enter || event.mods != rune::Mods::default() {
+            return false;
+        }
+        if !tx.key_repeat() {
+            toggle(s, tx);
+        }
+        true
     })
 }
 
@@ -1458,7 +1475,9 @@ fn overlay_at(
         80.0
     };
     let compact_lead = open && compact && lead.is_some();
-    let (left, right, gap) = if compact_lead || (compact && !open) {
+    let (left, right, gap) = if compact_lead {
+        (3.0, 3.0, 1.0)
+    } else if compact && !open {
         (8.0, 6.0, 1.0)
     } else if compact {
         (18.0, 8.0, 6.0)
@@ -1468,10 +1487,9 @@ fn overlay_at(
     let show_mic = open && empty && !pending;
     let editor_min = if compact_lead {
         let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
-        let field_overhead =
-            left + right + 4.0 * gap + DOCK_BUTTON + ATTACH_BUTTON + 24.0 + mic_room;
+        let field_overhead = left + right + 4.0 * gap + DOCK_BUTTON + ATTACH_BUTTON + mic_room;
         let room = ask_width.min(pane_width - 2.0 * gutter) - lead_width - field_overhead;
-        room.clamp(0.0, 90.0)
+        (room - 24.0).clamp(0.0, 90.0)
     } else {
         0.0
     };
@@ -1637,7 +1655,7 @@ fn overlay_at(
     let field = field
         .children(lead)
         .child(input)
-        .children(open.then(|| options_button(s, p, compact_lead)))
+        .children(open.then(|| options_button(s, k, p, compact_lead, layer)))
         .children(open.then(|| attach_button(p)))
         .children(show_mic.then(|| microphone(p)))
         .child(action(s, p, pending, empty));
