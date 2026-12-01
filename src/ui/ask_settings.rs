@@ -17,6 +17,13 @@ use std::{
 
 pub const OPENCODE_THINKING: &str = "OpenCode has no separate effort flag. Choose a thinking variant with provider/model#variant in Models and agents.";
 
+#[derive(Clone, Copy)]
+pub(super) enum AskOptionsSection {
+    Scope,
+    Mode,
+    Prompts,
+}
+
 pub struct AskSettings {
     pub connection: super::cloud_ask::Connection,
     pub meeting: Thinking,
@@ -31,6 +38,7 @@ pub struct AskSettings {
     pub fallback_notice: Option<String>,
     pub live_all: bool,
     pub scope_open: bool,
+    pub(super) options_section: Option<AskOptionsSection>,
     pub reduced_motion: Cell<bool>,
     pub details_open: Option<String>,
     pub retry_questions: HashMap<String, core::Message>,
@@ -74,6 +82,7 @@ impl AskSettings {
             fallback_notice: None,
             live_all: false,
             scope_open: false,
+            options_section: None,
             reduced_motion: Cell::default(),
             details_open: None,
             retry_questions: HashMap::new(),

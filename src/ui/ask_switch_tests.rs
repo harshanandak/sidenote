@@ -77,14 +77,17 @@ fn ask_option_menu_keyboard_selects_and_escape_closes() {
     rt.update(|_, tx| tx.focus("ask-options", true));
     rt.frame(0.0);
     for (key, label, open, all) in [
-        (Key::Text(" ".into()), "This meeting", true, false),
-        (Key::Down, "All meetings", true, false),
+        (Key::Text(" ".into()), "Scope", true, false),
+        (Key::Enter, "This meeting", true, false),
+        (Key::Down, "All notes", true, false),
         (Key::Up, "This meeting", true, false),
-        (Key::Down, "All meetings", true, false),
+        (Key::Down, "All notes", true, false),
         (Key::Enter, "Ask options", false, true),
-        (Key::Text(" ".into()), "All meetings", true, true),
+        (Key::Text(" ".into()), "Scope", true, true),
+        (Key::Enter, "All notes", true, true),
         (Key::Text(" ".into()), "Ask options", false, true),
-        (Key::Text(" ".into()), "All meetings", true, true),
+        (Key::Text(" ".into()), "Scope", true, true),
+        (Key::Enter, "All notes", true, true),
         (Key::Escape, "Ask options", false, true),
     ] {
         rt.key(key.into());
@@ -94,6 +97,34 @@ fn ask_option_menu_keyboard_selects_and_escape_closes() {
         assert_eq!(rt.find("ask-options-menu").is_some(), open);
         assert_eq!(rt.state.ask_settings.saved_all, all);
     }
+}
+
+#[test]
+fn ask_options_read_only_and_history_use_the_current_conversation() {
+    if in_parent("ask_options_read_only_and_history_use_the_current_conversation") {
+        return;
+    }
+    let mut rt = page();
+    rt.update(|s, _| {
+        s.saved.messages.push(Message {
+            role: "user".into(),
+            text: "Synthetic saved question".into(),
+            ..Default::default()
+        });
+        s.thread_hidden = true;
+    });
+    focus_ask_card(&mut rt);
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-mode");
+    let mode = element(&rt, "ask-options-read-only");
+    assert_eq!(mode.label.as_deref(), Some("Read only"));
+    tap(&mut rt, "ask-options-read-only");
+    assert!(!rt.state.ask_settings.scope_open);
+    assert!(element(&rt, "ask-options").focused);
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-history");
+    assert!(!rt.state.thread_hidden && !rt.state.ask_settings.scope_open);
+    assert!(element(&rt, "ask-options").focused);
 }
 
 #[test]
@@ -124,11 +155,10 @@ fn ask_option_menu_keyboard_focus_has_contrast_in_both_themes() {
         rt.frame(0.0);
         rt.key(Key::Enter.into());
         rt.frame(0.2);
-        rt.key(Key::Up.into());
         rt.settle_all();
         rt.frame(0.0);
         let focused = rt.elements().into_iter().find(|e| e.focus_visible).unwrap();
-        assert_eq!(focused.label.as_deref(), Some("All prompts"));
+        assert_eq!(focused.label.as_deref(), Some("Scope"));
         let p = theme::palette(dark);
         let on_row = |rect: [f32; 4]| {
             rect.into_iter()
@@ -240,7 +270,8 @@ fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
     rt.settle_all();
     rt.frame(0.0);
     focus_ask_card(&mut rt);
-    tap(&mut rt, "ask-model");
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-model");
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.state.runner_open && !rt.state.ask_settings.scope_open);
@@ -772,7 +803,8 @@ fn meeting_model_hint_reveals_on_hover_and_keyboard_focus() {
         s.ask_open = true;
     });
     rt.frame(0.0);
-    let hint = "ask-model";
+    tap(&mut rt, "ask-options");
+    let hint = "ask-options-model";
     let tip = "help-hint-model-tip";
     assert_eq!(rt.presented(tip).unwrap().1, 0.0);
     let (x, y) = rt.find(hint).unwrap();
@@ -1765,14 +1797,10 @@ fn the_model_picker_shows_on_a_meeting_the_live_screen_and_a_new_chat() {
         rt.frame(0.0);
         assert!(rt.find("ask-options-menu").is_none(), "{context}");
         focus_ask_card(&mut rt);
-        assert!(
-            element(&rt, "ask-model")
-                .label
-                .unwrap()
-                .starts_with("Model: "),
-            "{context}"
-        );
-        tap(&mut rt, "ask-model");
+        tap(&mut rt, "ask-options");
+        let model = element(&rt, "ask-options-model");
+        assert_eq!(model.label.as_deref(), Some("Model"), "{context}");
+        tap(&mut rt, "ask-options-model");
         assert!(rt.state.runner_open, "{context}");
         assert!(rt.find("ask-model-picker-menu").is_some(), "{context}");
         rt.update(|s, tx| assert!(ask::focus_open(s, tx), "{context}"));
@@ -2032,7 +2060,7 @@ fn tab_from_the_ask_editor_focuses_the_model_picker() {
     rt.update_if(|s, tx| poll(s, 0.0, tx));
     rt.frame(0.0);
     rt.update_if(|s, tx| {
-        assert_eq!(tx.focused(), Some("ask-model"));
+        assert_eq!(tx.focused(), Some("ask-options"));
         assert!(s.ask_open);
         false
     });
@@ -2107,6 +2135,7 @@ fn ask_pressing_send_and_a_suggestion_keeps_the_editor_focused() {
     rt.frame(0.2);
     focus_ask_card(&mut rt);
     tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-more-prompts");
     let first_suggestion = rt
         .elements()
         .into_iter()
@@ -3024,7 +3053,7 @@ fn ask_card_focus_opens_one_surface_with_a_model_chip() {
         assert_eq!(presented_rect(&rt, "ask-pill"), rest);
         assert_eq!(card[3], focused_card_geometry(&rt).0);
         assert_ask_bar_edge(&rt, p.accent, (12.0, 32.0), p);
-        for key in ["ask-input", "ask-model", "ask-send"] {
+        for key in ["ask-input", "ask-options", "ask-send"] {
             assert!(inside(rect_of(&rt, key), card), "{key}");
         }
         assert_no_ask_hint(&rt.elements());
@@ -3103,13 +3132,9 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
             });
             settle_ask_bar(&mut rt);
             focus_ask_card(&mut rt);
-            assert!(
-                element(&rt, "ask-model")
-                    .label
-                    .unwrap()
-                    .starts_with("Model: ")
-            );
-            tap(&mut rt, "ask-model");
+            tap(&mut rt, "ask-options");
+            assert_eq!(element(&rt, "ask-options-model").label.unwrap(), "Model");
+            tap(&mut rt, "ask-options-model");
             settle_ask_bar(&mut rt);
             assert!(rt.state.runner_open);
             assert!(bottom(rect_of(&rt, "ask-model-picker-menu")) <= rect_of(&rt, "ask-pill")[1]);
@@ -3124,11 +3149,9 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
         });
         settle_ask_bar(&mut rt);
         focus_ask_card(&mut rt);
-        assert_eq!(
-            element(&rt, "ask-model").label.as_deref(),
-            Some("Model: local-fixture-model")
-        );
-        tap(&mut rt, "ask-model");
+        tap(&mut rt, "ask-options");
+        assert_rendered(&rt, "local-fixture-model", true);
+        tap(&mut rt, "ask-options-model");
         assert!(rt.state.on_hex());
         assert_eq!(
             rt.state
@@ -3143,7 +3166,7 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
             s.runner_error = Some("Synthetic model error".into());
         });
         settle_ask_bar(&mut rt);
-        assert!(rt.find("ask-model").is_some());
+        assert!(rt.find("ask-options").is_some());
     }
 }
 
@@ -3245,7 +3268,7 @@ fn ask_card_fits_at_the_minimum_window_width_while_recording() {
         "meeting-pause",
         "meeting-transcript",
         "ask-input",
-        "ask-model",
+        "ask-options",
         "ask-send",
     ] {
         let control = rect_of(&rt, key);
@@ -3270,7 +3293,7 @@ fn ask_card_hover_does_not_take_keyboard_focus() {
         focus_ask_card(&mut rt);
         rt.key(Key::Text("A".into()).into());
         rt.frame(0.0);
-        for key in ["ask-model", "ask-pill", "ask-send"] {
+        for key in ["ask-options", "ask-pill", "ask-send"] {
             let (x, y) = rt.find(key).unwrap();
             rt.pointer_move(x, y);
             settle_ask_bar(&mut rt);
@@ -3336,28 +3359,28 @@ fn ask_card_typing_keeps_the_scope_label_on_top_with_no_hint() {
         rt.frame(0.0);
         settle_ask_bar(&mut rt);
         let card = element(&rt, "ask-wrap");
+        let scope = element(&rt, "ask-scope");
         if wide {
             assert_eq!(card.rect[3], 96.0);
             assert_eq!(rect_of(&rt, "ask-top-slot")[3], 48.0);
-            let scope = element(&rt, "ask-scope");
             let field = rect_of(&rt, "ask-field");
             assert_eq!(rt.state.question.text, "A draft");
-            // ask_card_pages covers Home and Tasks, both "All meetings" scope.
-            assert_eq!(scope.text.as_deref(), Some("All meetings"), "scope text");
+            // ask_card_pages covers Home and Tasks, both "All notes" scope.
+            assert_eq!(scope.text.as_deref(), Some("All notes"), "scope text");
             assert!(inside(scope.rect, card.rect), "scope inside card");
-            assert!(scope.rect[1] + scope.rect[3] <= field[1] + 1.0);
+            assert!(inside(scope.rect, field));
             assert!(
                 scope.rect[0] >= card.rect[0] + card.rect[2] / 2.0,
                 "scope on the right"
             );
             assert!(
-                card.rect[0] + card.rect[2] - scope.rect[0] - scope.rect[2] <= 20.0,
+                inside(scope.rect, rect_of(&rt, "ask-options")),
                 "scope at the right edge"
             );
             assert!(!scope.focusable && !scope.focused);
         } else {
             assert_eq!(card.rect[3], MOTION_PILL_H);
-            assert!(rt.find("ask-scope").is_none());
+            assert_eq!(scope.text.as_deref(), Some("All notes"));
         }
         assert!(!element(&rt, "ask-send").inert);
         assert_no_ask_hint(&rt.elements());
@@ -3374,19 +3397,25 @@ fn check_ask_scope_label(rt: &mut Runtime<State>, wide: bool, want: &str) {
         let scope = element(rt, "ask-scope");
         assert_eq!(scope.text.as_deref(), Some(want), "scope text");
         assert!(inside(scope.rect, card.rect), "scope inside card");
-        assert!(scope.rect[1] + scope.rect[3] <= field[1] + 1.0);
+        assert!(inside(scope.rect, field));
         assert!(
             scope.rect[0] >= card.rect[0] + card.rect[2] / 2.0,
             "scope on the right"
         );
         assert!(
-            card.rect[0] + card.rect[2] - scope.rect[0] - scope.rect[2] <= 20.0,
+            inside(scope.rect, rect_of(rt, "ask-options")),
             "scope at the right edge"
         );
         assert!(!scope.focusable && !scope.focused);
     } else {
         assert_eq!(card.rect[3], 82.0, "{want}");
-        assert!(rt.find("ask-scope").is_none(), "{want}");
+        let tree = rt.accessibility_tree();
+        let (_, options) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.author_id() == Some("ask-options"))
+            .unwrap();
+        assert_eq!(options.description(), Some(want));
     }
     assert_no_ask_hint(&rt.elements());
 }
@@ -3408,10 +3437,10 @@ fn ask_card_scope_label_follows_the_page() {
         let wide = rt.state.app_w.get() - super::nav::width(&rt.state) >= 600.0;
         rt.update(|s, _| s.go_home());
         settle_ask_bar(&mut rt);
-        check_ask_scope_label(&mut rt, wide, "All meetings");
+        check_ask_scope_label(&mut rt, wide, "All notes");
         rt.update(|s, _| s.set_view(tasks::View::Tasks));
         settle_ask_bar(&mut rt);
-        check_ask_scope_label(&mut rt, wide, "All meetings");
+        check_ask_scope_label(&mut rt, wide, "All notes");
         rt.update(|s, tx| {
             s.go_home();
             s.select(MEETING, tx);
@@ -3456,14 +3485,13 @@ fn ask_card_focus_shows_quick_asks_and_more_on_every_page() {
         let (height, _) = focused_card_geometry(&rt);
         assert_eq!((card[3], bottom(card)), (height, bottom(field)));
         assert!(inside(row, card) && bottom(row) <= field[1] + 1.0);
+        let more = rect_of(&rt, "ask-options");
+        assert!(inside(more, field));
         if wide {
-            let more = rect_of(&rt, "ask-options");
             let scope = rect_of(&rt, "ask-scope");
-            assert!(scope[0] >= more[0] + more[2] && inside(scope, card));
-            assert!(bottom(scope) <= field[1] + 1.0);
+            assert!(inside(scope, more) && inside(scope, card));
+            assert!(bottom(scope) <= bottom(field) + 1.0);
             assert!((scope[1] + scope[3] / 2.0 - more[1] - more[3] / 2.0).abs() <= 1.0);
-        } else {
-            assert!(rt.find("ask-scope").is_none());
         }
     });
 }
@@ -3473,7 +3501,7 @@ fn assert_quick_row_fits(rt: &Runtime<State>) {
     let mut end = slot[0];
     for e in rt.elements() {
         let Some(key) = e.key else { continue };
-        if key != "ask-options" && key != "ask-scope" && !key.starts_with("ask-quick-") {
+        if !key.starts_with("ask-quick-") {
             continue;
         }
         let rect = e.rect;
@@ -3535,6 +3563,11 @@ fn ask_card_more_menu_lists_the_rest_scope_and_all_prompts() {
             }
             let menu = rect_of(&rt, "ask-options-menu");
             assert!(bottom(menu) <= rect_of(&rt, "ask-options")[1] + 0.5);
+            assert!(rt.find("ask-options-scope").is_some());
+            assert!(rt.find("ask-options-model").is_some());
+            assert!(rt.find("ask-options-mode").is_some());
+            assert!(!element(&rt, "ask-options-history").focusable);
+            tap(&mut rt, "ask-options-more-prompts");
             let shown = quick_want(&rt);
             let got = rt
                 .elements()
@@ -3544,8 +3577,7 @@ fn ask_card_more_menu_lists_the_rest_scope_and_all_prompts() {
                 .collect::<Vec<_>>()
                 .join("|");
             let want = core::ask_all::SUGGESTIONS[shown..].join("|");
-            assert_eq!(got, want + "|All prompts|This meeting|All meetings");
-            assert!(rt.find("ask-options-model").is_none());
+            assert_eq!(got, want + "|All prompts");
             assert!(rt.find("ask-options-connection").is_none());
             if keyboard {
                 rt.key(Key::Escape.into());
@@ -3905,7 +3937,7 @@ fn ask_motion_typing_collapses_chips_and_enables_send_at_once() {
         let more = element(&rt, "ask-options");
         assert!(!element(&rt, "ask-send").inert, "eligibility is synchronous");
         assert!(chip.inert && !chip.exiting && chip.opacity == 1.0, "chip hides in place");
-        assert!(more.inert && !more.exiting && more.opacity == 1.0, "More hides in place");
+        assert!(!more.inert && !more.exiting && more.opacity == 1.0, "Options stays available");
         if wide {
             let scope = element(&rt, "ask-scope");
             assert!(!scope.exiting && scope.opacity == 1.0, "scope stays mounted");
@@ -3933,7 +3965,7 @@ fn ask_motion_hover_preserves_keyboard_focus() {
     for (mut rt, _) in ask_card_pages() {
         press_ask_input_for_motion(&mut rt);
         rt.frame(0.064);
-        for key in ["ask-model", "ask-pill", "ask-send"] {
+        for key in ["ask-options", "ask-pill", "ask-send"] {
             let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
             rt.pointer_move(x, y);
             rt.frame(0.016);
@@ -4099,7 +4131,7 @@ fn ask_bar_error_rings_the_pill_in_warn() {
 const QUIET_ASK_SIZES: [(f32, f32); 2] = [DEFAULT_SIZE, (390.0, 844.0)];
 const ASK_MENU_TRIGGERS: [(&str, &str); 2] = [
     ("ask-options", "ask-options-menu"),
-    ("ask-model", "ask-model-picker-menu"),
+    ("ask-options", "ask-model-picker-menu"),
 ];
 
 fn quiet_ask_home(size: (f32, f32), dark: bool) -> Runtime<State> {
@@ -4194,6 +4226,9 @@ fn ask_focus_and_ask_menus_leave_page_paint_unchanged() {
 
             for (trigger, menu) in ASK_MENU_TRIGGERS {
                 tap(&mut rt, trigger);
+                if menu == "ask-model-picker-menu" {
+                    tap(&mut rt, "ask-options-model");
+                }
                 settle_ask_bar(&mut rt);
                 rt.frame(0.5);
                 let panel = element(&rt, menu);
@@ -4298,6 +4333,10 @@ fn ask_menu_transparent_dismissal_keeps_escape_and_focus_return() {
                         tap(&mut rt, trigger);
                     } else {
                         rt.key(Key::Text(" ".into()).into());
+                    }
+                    if menu == "ask-model-picker-menu" {
+                        rt.update(|_, tx| tx.focus("ask-options-model", true));
+                        rt.key(Key::Enter.into());
                     }
                     settle_ask_bar(&mut rt);
                     rt.frame(0.5);

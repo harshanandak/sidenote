@@ -77,7 +77,7 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     );
     assert_eq!((attach.rect[2], attach.rect[3]), (30.0, 30.0));
     assert_eq!((mic.rect[2], mic.rect[3]), (32.0, 32.0));
-    rt.update(|_, tx| tx.focus("ask-model", true));
+    rt.update(|_, tx| tx.focus("ask-options", true));
     settle(&mut rt);
     for key in ["ask-attach", "ask-mic"] {
         let (x, y) = rt.find(key).unwrap();
@@ -85,7 +85,7 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(&mut rt);
-        assert!(element(&rt, "ask-model").focused, "{key} moved focus");
+        assert!(element(&rt, "ask-options").focused, "{key} moved focus");
     }
     focus_question(&mut rt);
 
