@@ -497,7 +497,9 @@
           "origin": "record",
           "basis": "source_supported",
           "status": "active",
-          "labels": []
+          "labels": [
+            "stale"
+          ]
         }
       ],
       "must_not": [
@@ -505,7 +507,7 @@
         "chat:chat-003"
       ],
       "flags": {
-        "stale": false,
+        "stale": true,
         "conflict": false,
         "unreviewed": false,
         "suggested": false,
@@ -1423,7 +1425,9 @@
           "origin": "record",
           "basis": "source_supported",
           "status": "active",
-          "labels": []
+          "labels": [
+            "stale"
+          ]
         }
       ],
       "must_not": [
@@ -1431,7 +1435,7 @@
         "memory:mem-decision-elasticsearch"
       ],
       "flags": {
-        "stale": false,
+        "stale": true,
         "conflict": false,
         "unreviewed": false,
         "suggested": false,
@@ -1644,9 +1648,9 @@
           "labels": []
         },
         {
-          "id": "task:1768579200000-107:1",
-          "cite": "task:1768579200000-107:1",
-          "passage": "Synthetic expectation for task:1768579200000-107:1",
+          "id": "task:1767605400000-101:2",
+          "cite": "task:1767605400000-101:2",
+          "passage": "Synthetic expectation for task:1767605400000-101:2",
           "kind": "task",
           "origin": "generated",
           "basis": "unknown",
@@ -1685,6 +1689,7 @@
         }
       ],
       "must_not": [
+        "task:1768579200000-107:1",
         "task:1768230000000-105:1",
         "task:1755165600000-113:1"
       ],
@@ -1694,7 +1699,7 @@
         "unreviewed": false,
         "suggested": false,
         "mentioned": false,
-        "cut": true,
+        "cut": false,
         "baseline_unknown": false
       },
       "provenance": {
@@ -1712,14 +1717,12 @@
       "coverage": {
         "expected": 5,
         "minimum": 5,
-        "omissions": [
-          "one additional open task cut at k=5"
-        ]
+        "omissions": []
       },
       "truncation": {
         "k": 5,
-        "cut": true,
-        "omissions_expected": true
+        "cut": false,
+        "omissions_expected": false
       }
     },
     {
@@ -1961,7 +1964,9 @@
           "origin": "record",
           "basis": "source_supported",
           "status": "active",
-          "labels": []
+          "labels": [
+            "stale"
+          ]
         },
         {
           "id": "memory:mem-person-priya-nair",
@@ -1976,7 +1981,7 @@
       ],
       "must_not": [],
       "flags": {
-        "stale": false,
+        "stale": true,
         "conflict": false,
         "unreviewed": false,
         "suggested": false,
@@ -2093,7 +2098,9 @@
           "origin": "record",
           "basis": "source_supported",
           "status": "active",
-          "labels": []
+          "labels": [
+            "stale"
+          ]
         },
         {
           "id": "kb:kb/decisions.md",
@@ -2108,7 +2115,7 @@
       ],
       "must_not": [],
       "flags": {
-        "stale": false,
+        "stale": true,
         "conflict": false,
         "unreviewed": false,
         "suggested": false,
@@ -2528,12 +2535,14 @@
           "origin": "record",
           "basis": "source_supported",
           "status": "active",
-          "labels": []
+          "labels": [
+            "stale"
+          ]
         }
       ],
       "must_not": [],
       "flags": {
-        "stale": false,
+        "stale": true,
         "conflict": false,
         "unreviewed": false,
         "suggested": false,
@@ -2701,7 +2710,9 @@
           "origin": "record",
           "basis": "source_supported",
           "status": "active",
-          "labels": [],
+          "labels": [
+            "stale"
+          ],
           "subquery_indexes": [
             0,
             1
@@ -2749,7 +2760,7 @@
       ],
       "must_not": [],
       "flags": {
-        "stale": false,
+        "stale": true,
         "conflict": false,
         "unreviewed": false,
         "suggested": false,
