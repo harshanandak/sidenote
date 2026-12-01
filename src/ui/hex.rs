@@ -899,6 +899,7 @@ impl State {
         if self.hex_stop_pending() {
             self.hex_finish_stops();
         }
+        super::recording_end::reconcile_accepted_status(self, now);
         self.live_sync();
         self.hex_refresh_if_due();
         // A minimize can slip past the focus event; this catches it on the next sample.

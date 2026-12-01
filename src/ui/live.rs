@@ -968,6 +968,7 @@ impl State {
                 self.parts_paused();
             }
         }
+        let recording_end_owned = super::recording_end::owns_recording(self);
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -976,7 +977,13 @@ impl State {
         }
         match live.phase {
             Phase::Starting if confirmed && !live.start_failed => live.phase = Phase::Recording,
-            Phase::Recording if running && !recording && !busy && !live.pause_save_pending => {
+            Phase::Recording
+                if running
+                    && !recording
+                    && !busy
+                    && !live.pause_save_pending
+                    && !recording_end_owned =>
+            {
                 self.live_stopped();
             }
             // A cached Stop target cannot confirm that another recording began.
