@@ -1,4 +1,5 @@
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use sidenote::core::Manifest;
 use sidenote::core::memory::{Basis, MemoryFile, MemorySource, ProposalStatus, RecordStatus};
 use sidenote::core::recording_source::{CompletedMeeting, Source, folders::Discovery};
@@ -424,10 +425,20 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
     assert!(!hashes.is_empty());
     for (id, baselines) in hashes.iter() {
         assert!(memory_ids.contains(id.as_str()));
+        let record = memory
+            .records
+            .iter()
+            .find(|record| record.id == id.as_str())
+            .unwrap();
         let baselines = baselines.as_object().unwrap();
         assert!(!baselines.is_empty());
         for (source_ref, digest) in baselines.iter() {
             assert!(source_ref.starts_with("meeting:") || source_ref.starts_with("kb:"));
+            assert!(
+                memory_cites_source(&record.sources, source_ref),
+                "baseline {source_ref} for {id} is not a cited source of the record"
+            );
+            cited_source_text(source_ref);
             let digest = digest.as_str().unwrap();
             assert_eq!(digest.len(), 64);
             assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
@@ -525,6 +536,81 @@ fn sidecar_edges(group: &Value) -> BTreeMap<String, BTreeSet<String>> {
             )
         })
         .collect()
+}
+
+pub fn cited_source_text(source_ref: &str) -> String {
+    if let Some(rest) = source_ref.strip_prefix("meeting:") {
+        let (capture, at) = match rest.split_once('@') {
+            Some((capture, at)) => (capture, Some(at)),
+            None => (rest, None),
+        };
+        let passages = read_text(&format!("hex-input/{capture}/transcript.ndjson"))
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| {
+                let row: Value = serde_json::from_str(line).unwrap();
+                (
+                    row["start_ms"].as_u64().unwrap(),
+                    row["end_ms"].as_u64().unwrap(),
+                    row["text"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        if let Some(at) = at {
+            let mut parts = at.split(':').map(|part| part.parse::<u64>().unwrap());
+            let (hours, minutes, seconds) = (
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+                parts.next().unwrap(),
+            );
+            let ms = (hours * 3600 + minutes * 60 + seconds) * 1000;
+            return passages
+                .iter()
+                .find(|(start, end, _)| *start <= ms && ms < *end)
+                .unwrap_or_else(|| panic!("no transcript passage at {at} in capture {capture}"))
+                .2
+                .clone();
+        }
+        return passages
+            .iter()
+            .map(|(_, _, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    if let Some(rest) = source_ref.strip_prefix("kb:") {
+        let path = rest.split('@').next().unwrap();
+        return read_text(path).replace("\r\n", "\n").trim().to_owned();
+    }
+    panic!("unsupported baseline source {source_ref}");
+}
+
+pub fn cited_source_digest(source_ref: &str) -> String {
+    hex::encode(Sha256::digest(cited_source_text(source_ref).as_bytes()))
+}
+
+fn memory_cites_source(record_sources: &[MemorySource], source_ref: &str) -> bool {
+    record_sources.iter().any(|source| match source {
+        MemorySource::Meeting { reference } => {
+            let Some(inner) = reference
+                .strip_prefix("[[")
+                .and_then(|inner| inner.strip_suffix("]]"))
+            else {
+                return false;
+            };
+            source_ref.strip_prefix("meeting:") == Some(inner)
+        }
+        MemorySource::Kb { path, revision } => {
+            let Some(rest) = source_ref.strip_prefix("kb:") else {
+                return false;
+            };
+            match rest.split_once('@') {
+                Some((key_path, key_revision)) => {
+                    key_path == path && revision.as_deref() == Some(key_revision)
+                }
+                None => rest == path && revision.is_none(),
+            }
+        }
+    })
 }
 
 fn memory_meeting_capture(reference: &str) -> String {

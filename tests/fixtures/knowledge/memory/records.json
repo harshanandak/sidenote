@@ -63,6 +63,11 @@
         {
           "type": "meeting",
           "reference": "[[1767952800000-104]]"
+        },
+        {
+          "type": "kb",
+          "path": "kb/roster.md",
+          "revision": null
         }
       ],
       "first_seen": "2026-01-05T10:00:00Z",
@@ -71,9 +76,10 @@
       "basis": "owner_confirmed",
       "supersedes": null,
       "updated_at": "2026-02-01T10:00:00Z",
-      "source_fingerprint": "9af05ec255be9044",
+      "source_fingerprint": "e4172b990beb4b1f",
       "source_fingerprints": [
-        "9af05ec255be9044"
+        "9af05ec255be9044",
+        "b3c8d56455da58ca"
       ]
     },
     {

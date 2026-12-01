@@ -1,4 +1,6 @@
-use super::corpus::{chat_envelopes, fixture_root, hex_ids, read_json, read_text};
+use super::corpus::{
+    chat_envelopes, cited_source_digest, fixture_root, hex_ids, read_json, read_text,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -129,13 +131,9 @@ fn memory_freshness(memory_id: &str, state: &Value) -> Option<&'static str> {
     let Some(baselines) = hashes.get(memory_id) else {
         return Some("baseline_unknown");
     };
-    for source_ref in baselines.as_object().unwrap().keys() {
-        if let Some(path) = source_ref.strip_prefix("kb:") {
-            let path = path.split('@').next().unwrap();
-            let changed = state["source_state"]["changed"].as_array().unwrap();
-            if changed.iter().any(|changed| changed.as_str() == Some(path)) {
-                return Some("stale");
-            }
+    for (source_ref, digest) in baselines.as_object().unwrap() {
+        if cited_source_digest(source_ref) != digest.as_str().unwrap() {
+            return Some("stale");
         }
     }
     None
@@ -891,9 +889,12 @@ fn questions_expected_items_match_their_operation_answer_schema() {
 #[test]
 fn questions_freshness_labels_match_confirmation_baselines() {
     let state = source_state();
+    let hashes = state["confirmed_content_hashes"].as_object().unwrap();
+    let mut unchanged_kb_memory = false;
     for case in cases() {
         for hit in case["expected"].as_array().unwrap() {
-            if let Some(memory_id) = hit["id"].as_str().unwrap().strip_prefix("memory:") {
+            let id = hit["id"].as_str().unwrap();
+            if let Some(memory_id) = id.strip_prefix("memory:") {
                 let expected = memory_freshness(memory_id, &state);
                 assert_eq!(
                     has_label(hit, "stale"),
@@ -907,9 +908,28 @@ fn questions_freshness_labels_match_confirmation_baselines() {
                     "baseline_unknown label mismatch for {memory_id} in {}",
                     case["id"]
                 );
+                if let Some(baselines) = hashes.get(memory_id) {
+                    for (source_ref, digest) in baselines.as_object().unwrap() {
+                        if source_ref.starts_with("kb:")
+                            && cited_source_digest(source_ref) == digest.as_str().unwrap()
+                        {
+                            unchanged_kb_memory = true;
+                        }
+                    }
+                }
+            } else {
+                assert!(
+                    !has_label(hit, "stale") && !has_label(hit, "baseline_unknown"),
+                    "raw hit {id} in {} carries a freshness label unsupported for its kind",
+                    case["id"]
+                );
             }
         }
     }
+    assert!(
+        unchanged_kb_memory,
+        "no expected memory has an unchanged KB baseline"
+    );
 }
 
 #[test]

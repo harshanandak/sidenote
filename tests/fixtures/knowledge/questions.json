@@ -845,6 +845,16 @@
       },
       "expected": [
         {
+          "id": "memory:mem-person-meera-kulkarni",
+          "cite": "memory:mem-person-meera-kulkarni",
+          "passage": "Synthetic expectation for memory:mem-person-meera-kulkarni",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": []
+        },
+        {
           "id": "kb:kb/roster.md",
           "cite": "kb:kb/roster.md",
           "passage": "Synthetic expectation for kb:kb/roster.md",
@@ -878,8 +888,8 @@
       },
       "ranking": [],
       "coverage": {
-        "expected": 1,
-        "minimum": 1,
+        "expected": 2,
+        "minimum": 2,
         "omissions": []
       },
       "truncation": {

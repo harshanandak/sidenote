@@ -45,6 +45,9 @@
   "kb_to_memory": {
     "kb/decisions.md": [
       "mem-decision-sqlite"
+    ],
+    "kb/roster.md": [
+      "mem-person-meera-kulkarni"
     ]
   },
   "chat_to_meetings": {

@@ -613,7 +613,7 @@ fn memory_file() -> MemoryFile {
             Some("Meera Kulkarni answers to Meera or Mira."),
             Some("Aurora Launch"),
             &["Meera Kulkarni"],
-            vec![m("1767952800000-104")],
+            vec![m("1767952800000-104"), kb_source("kb/roster.md", None)],
             RecordMeta {
                 status: RecordStatus::Active,
                 basis: Basis::OwnerConfirmed,
