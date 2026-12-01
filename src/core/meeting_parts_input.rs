@@ -3,13 +3,11 @@ use super::*;
 use serde_json::Value;
 
 const TRANSCRIPT_MAX: u64 = super::super::live::ROLLING_MAX_BYTES;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotesIntent {
     Automatic,
     Manual,
 }
-
 #[derive(Debug)]
 pub enum EndedNotes<A> {
     Refused,
@@ -17,7 +15,6 @@ pub enum EndedNotes<A> {
     Prepared(Option<io::Error>),
     Admitted(A),
 }
-
 #[cfg(test)]
 thread_local! {
     pub(super) static BEFORE_PREPARE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
@@ -31,7 +28,6 @@ impl Meeting {
             .map(|p| &p.id)
             .eq(other.parts.iter().map(|p| &p.id))
     }
-
     /// The callback may admit work durably. Wake the worker after this method returns.
     pub fn admit_ended_notes<A>(
         &self,
@@ -45,7 +41,9 @@ impl Meeting {
         }
         let _claim = match self.claim(root) {
             Ok(claim) => claim,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(EndedNotes::Refused),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(EndedNotes::Refused);
+            }
             Err(error) => return Err(record_busy(error)),
         };
         let record = path(root, &self.id)?;
@@ -68,7 +66,6 @@ impl Meeting {
             Err(error) => EndedNotes::Prepared(Some(error)),
         })
     }
-
     /// Snapshot all finished parts, retaining the previous notes until replacement succeeds.
     pub fn prepare_notes(&mut self, root: &Path, hex: &Path) -> io::Result<PathBuf> {
         let _claim = self.claim(root)?;
@@ -88,7 +85,6 @@ impl Meeting {
         *self = saved;
         Ok(folder)
     }
-
     fn prepare_locked(&mut self, root: &Path, hex: &Path, record: &Path) -> io::Result<PathBuf> {
         if self.parts.is_empty() {
             return Err(store_io::invalid("No recording part yet"));

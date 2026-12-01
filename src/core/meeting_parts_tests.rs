@@ -1,7 +1,6 @@
 use super::{NotesIntent::Automatic, *};
 use crate::core::notes::{Admission, NotesSettings, queue};
 use std::{cell::Cell, fs};
-
 fn guard2_recording(root: &Path, hex: &Path) -> Meeting {
     let mut m = Meeting::pending(root, 100).unwrap();
     m.resume(root, "100-1", 100).unwrap();
@@ -11,7 +10,6 @@ fn guard2_recording(root: &Path, hex: &Path) -> Meeting {
     part(hex, "200-2", 20_000, "complete");
     m
 }
-
 fn guard2_automatic(root: &Path, source: &Path, id: &str) -> io::Result<Option<Admission>> {
     let settings = NotesSettings {
         helper: Some(crate::core::notes::Helper::Codex),
@@ -21,7 +19,6 @@ fn guard2_automatic(root: &Path, source: &Path, id: &str) -> io::Result<Option<A
     queue::enqueue_request(root, source, id, None, &settings, false)
         .map(|admission| (admission != Admission::Skipped).then_some(admission))
 }
-
 #[test]
 fn guard2_ended_preparation_waits_for_every_final_part() {
     let temp = tempfile::tempdir().unwrap();
@@ -36,7 +33,11 @@ fn guard2_ended_preparation_waits_for_every_final_part() {
         attempts.set(attempts.get() + 1);
         guard2_automatic(root, source, id)
     };
-    let prepare = || ended.admit_ended_notes(root, &hex, Automatic, admit).unwrap();
+    let prepare = || {
+        ended
+            .admit_ended_notes(root, &hex, Automatic, admit)
+            .unwrap()
+    };
     for (early, late) in [("transcribing", "complete"), ("complete", "transcribing")] {
         part(&hex, "100-1", 20_000, early);
         part(&hex, "200-2", 20_000, late);
@@ -93,7 +94,9 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         }
         let fail =
             |_, _: &Path, _: &str| Err::<Option<Admission>, _>(io::ErrorKind::WouldBlock.into());
-        let failed = ended.admit_ended_notes(root, &hex, Automatic, fail).unwrap();
+        let failed = ended
+            .admit_ended_notes(root, &hex, Automatic, fail)
+            .unwrap();
         assert!(matches!(failed, EndedNotes::Prepared(Some(_))));
         let revision = crate::core::recording_source::revision::input(&folder).unwrap();
         let files = [
@@ -106,7 +109,9 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         let admit = |_, source: &Path, id: &str| guard2_automatic(root, source, id);
         let submit = || {
             let reopened = read(root, &id).unwrap().unwrap();
-            reopened.admit_ended_notes(root, &hex, Automatic, admit).unwrap()
+            reopened
+                .admit_ended_notes(root, &hex, Automatic, admit)
+                .unwrap()
         };
         let EndedNotes::Admitted(Admission::Queued(generation)) = submit() else {
             panic!("expected one durable admission after the failure");
@@ -122,7 +127,10 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         assert_saved_bytes(&row_path, &row);
         let after = crate::core::recording_source::revision::input(&folder).unwrap();
         assert_eq!(after, revision);
-        assert_eq!(files.map(|file| fs::read(folder.join(file)).unwrap()), snapshot);
+        assert_eq!(
+            files.map(|file| fs::read(folder.join(file)).unwrap()),
+            snapshot
+        );
         for file in preserved {
             assert_saved_bytes(&folder.join(file), b"synthetic old bytes");
         }
@@ -148,7 +156,9 @@ fn guard2_reread_refuses_resume_or_deleted_owner() {
     let record = path(root, &m.id).unwrap();
     let before = fs::read(&record).unwrap();
     let lock = store_io::lock(&record.with_extension("lock")).unwrap();
-    let busy = ended.admit_ended_notes(root, &hex, Automatic, reject).unwrap_err();
+    let busy = ended
+        .admit_ended_notes(root, &hex, Automatic, reject)
+        .unwrap_err();
     assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
     assert_saved_bytes(&record, &before);
     drop(lock);
@@ -157,7 +167,9 @@ fn guard2_reread_refuses_resume_or_deleted_owner() {
     input::BEFORE_PREPARE_LOCK.set(Some(Box::new(move || {
         m.resume(&state, "400-4", 400).unwrap();
     })));
-    let result = ended.admit_ended_notes(root, &hex, Automatic, reject).unwrap();
+    let result = ended
+        .admit_ended_notes(root, &hex, Automatic, reject)
+        .unwrap();
     assert!(matches!(result, EndedNotes::Refused));
     let resumed = read(root, &id).unwrap().unwrap();
     assert_eq!(resumed.phase, Phase::Recording);
@@ -165,7 +177,6 @@ fn guard2_reread_refuses_resume_or_deleted_owner() {
     assert_eq!(resumed.requested_parts, 0);
     assert!(!inputs(root).join(&id).join("sidenote-parts.json").exists());
 }
-
 fn part(hex: &Path, id: &str, duration: u64, status: &str) {
     store_io::write(&hex.join(id).join("manifest.json"), &serde_json::json!({"status":status,
         "created_at_ms":id.split('-').next().unwrap().parse::<i64>().unwrap(),"duration_ms":duration})).unwrap();

@@ -52,12 +52,10 @@ pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     let path = path(root, id)?;
     read_record(id, file_reads::read(&path, file_reads::SUMMARY_MAX))
 }
-
 fn read_locked(record: &Path, id: &str) -> io::Result<Option<Meeting>> {
     use super::meeting_router::inputs::Snapshot;
     read_record(id, Snapshot::read_file(record, file_reads::SUMMARY_MAX))
 }
-
 fn record_busy(error: io::Error) -> io::Error {
     if super::meeting_delete::busy(&error) {
         io::ErrorKind::WouldBlock.into()
@@ -65,7 +63,6 @@ fn record_busy(error: io::Error) -> io::Error {
         error
     }
 }
-
 fn read_record(id: &str, raw: io::Result<impl AsRef<[u8]>>) -> io::Result<Option<Meeting>> {
     match raw {
         Ok(raw) => {
@@ -384,7 +381,6 @@ impl Meeting {
             && self.pending_start_ms.is_none()
             && !self.parts.is_empty()
     }
-
     pub fn is_empty(&self) -> bool {
         self.parts.is_empty()
             && self.notes_parts == 0
@@ -457,7 +453,6 @@ impl Meeting {
         let _lock = store_io::lock(&path.with_extension("lock"))?;
         self.save_record_locked(&path, resumed)
     }
-
     fn save_record_locked(&self, path: &Path, resumed: Option<&str>) -> io::Result<Self> {
         let mut next = self.clone();
         if let Some(saved) = read_locked(path, &self.id)? {
