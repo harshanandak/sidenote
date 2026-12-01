@@ -1,7 +1,7 @@
 use serde_json::Value;
 use sidenote::core::memory::{Basis, MemoryFile, ProposalStatus, RecordStatus};
 use sidenote::core::recording_source::{CompletedMeeting, Source, folders::Discovery};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -44,33 +44,97 @@ pub fn memory() -> MemoryFile {
     serde_json::from_str(&read_text("memory/records.json")).unwrap()
 }
 
-fn zip_local_names(bytes: &[u8]) -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-    let mut at = 0usize;
-    while bytes.len() >= at + 30 && bytes[at..at + 4] == [0x50, 0x4b, 0x03, 0x04] {
-        let le16 = |offset: usize| u16::from_le_bytes([bytes[offset], bytes[offset + 1]]) as usize;
-        let le32 = |offset: usize| {
-            u32::from_le_bytes([
-                bytes[offset],
-                bytes[offset + 1],
-                bytes[offset + 2],
-                bytes[offset + 3],
-            ]) as usize
-        };
-        let compressed = le32(at + 18);
-        let name_len = le16(at + 26);
-        let extra_len = le16(at + 28);
-        let name_start = at + 30;
+fn le16(bytes: &[u8], at: usize) -> usize {
+    u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize
+}
+
+fn le32(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]) as usize
+}
+
+#[derive(Debug)]
+struct ZipEntry {
+    local_offset: usize,
+    compressed_size: usize,
+    uncompressed_size: usize,
+    compression_method: usize,
+}
+
+fn zip_central_entries(bytes: &[u8]) -> BTreeMap<String, ZipEntry> {
+    assert!(bytes.len() >= 22);
+    let search_start = bytes.len().saturating_sub(22 + 65_535);
+    let mut end_record = None;
+    for at in (search_start..=bytes.len() - 22).rev() {
+        if bytes[at..at + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            end_record = Some(at);
+            break;
+        }
+    }
+    let end_record = end_record.expect("missing ZIP end of central directory record");
+    let entry_count = le16(bytes, end_record + 10);
+    let central_size = le32(bytes, end_record + 12);
+    let central_offset = le32(bytes, end_record + 16);
+    assert!(central_offset + central_size <= end_record);
+
+    let mut entries = BTreeMap::new();
+    let mut at = central_offset;
+    for _ in 0..entry_count {
+        assert!(bytes.len() >= at + 46);
+        assert_eq!(bytes[at..at + 4], [0x50, 0x4b, 0x01, 0x02]);
+        let compression_method = le16(bytes, at + 10);
+        let compressed_size = le32(bytes, at + 20);
+        let uncompressed_size = le32(bytes, at + 24);
+        let name_len = le16(bytes, at + 28);
+        let extra_len = le16(bytes, at + 30);
+        let comment_len = le16(bytes, at + 32);
+        let local_offset = le32(bytes, at + 42);
+        let name_start = at + 46;
         let name_end = name_start + name_len;
         assert!(bytes.len() >= name_end);
-        names.insert(
-            std::str::from_utf8(&bytes[name_start..name_end])
-                .unwrap()
-                .to_owned(),
+        let name = std::str::from_utf8(&bytes[name_start..name_end])
+            .unwrap()
+            .to_owned();
+        entries.insert(
+            name,
+            ZipEntry {
+                local_offset,
+                compressed_size,
+                uncompressed_size,
+                compression_method,
+            },
         );
-        at = name_end + extra_len + compressed;
+        at = name_end + extra_len + comment_len;
     }
-    names
+    assert_eq!(at, central_offset + central_size);
+    entries
+}
+
+fn zip_entry_text<'a>(
+    bytes: &'a [u8],
+    entries: &BTreeMap<String, ZipEntry>,
+    name: &str,
+) -> &'a str {
+    let entry = entries
+        .get(name)
+        .unwrap_or_else(|| panic!("missing ZIP entry {name}"));
+    assert_eq!(
+        entry.compression_method, 0,
+        "{name} must be stored uncompressed"
+    );
+    assert_eq!(entry.compressed_size, entry.uncompressed_size);
+    let at = entry.local_offset;
+    assert!(bytes.len() >= at + 30);
+    assert_eq!(bytes[at..at + 4], [0x50, 0x4b, 0x03, 0x04]);
+    let name_len = le16(bytes, at + 26);
+    let extra_len = le16(bytes, at + 28);
+    let name_start = at + 30;
+    let name_end = name_start + name_len;
+    assert!(bytes.len() >= name_end);
+    assert_eq!(&bytes[name_start..name_end], name.as_bytes());
+    let data_start = name_end + extra_len;
+    let data_end = data_start + entry.compressed_size;
+    assert!(bytes.len() >= data_end);
+    std::str::from_utf8(&bytes[data_start..data_end]).unwrap()
 }
 
 #[test]
@@ -187,8 +251,21 @@ fn corpus_chat_envelopes_use_c1_wire_shapes() {
         assert!(envelope["id"].as_str().unwrap().len() == 36);
         assert!(envelope["workspace_id"].as_str().unwrap().len() == 36);
         assert_eq!(envelope["created_by"]["kind"], "device");
+        let directory = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .unwrap()
+            .to_string_lossy();
+        let is_message = directory == "messages";
+        let is_thread = directory == "threads";
+        assert_ne!(is_message, is_thread, "unexpected chat path {path:?}");
         let data = &envelope["data"];
-        if data.get("thread_id").is_some() {
+        assert_eq!(
+            data.get("thread_id").is_some(),
+            is_message,
+            "chat wire shape does not match directory for {path:?}"
+        );
+        if is_message {
             assert!(
                 ["user", "assistant", "external_summary", "note"]
                     .contains(&data["role"].as_str().unwrap())
@@ -213,12 +290,14 @@ fn corpus_trap_inventory_is_present() {
     let transcript_only = traps["transcript_only_fact"].as_str().unwrap();
     let transcript = read_text("hex-input/1769002200000-109/transcript.ndjson");
     assert!(transcript.contains(transcript_only));
-    for relative in [
-        "kb/decisions.md",
-        "kb/roster.md",
-        "hex-input/1769002200000-109/notes.md",
-    ] {
+    for relative in ["kb/decisions.md", "kb/roster.md"] {
         assert!(!read_text(relative).contains(transcript_only));
+    }
+    for path in walk_files(&fixture_root().join("hex-input"))
+        .into_iter()
+        .filter(|path| path.file_name().is_some_and(|name| name == "notes.md"))
+    {
+        assert!(!fs::read_to_string(&path).unwrap().contains(transcript_only));
     }
     assert_eq!(traps["alias"], "Mira");
     assert_eq!(traps["misspelling"], "Pria Nair");
@@ -293,9 +372,11 @@ fn corpus_kb_files_and_docx_container_are_valid() {
     assert!(expected.contains("Umbra Compliance"));
     let docx = fs::read(fixture_root().join("kb/brief.docx")).unwrap();
     assert!(docx.starts_with(b"PK\x03\x04"));
-    let names = zip_local_names(&docx);
-    assert!(names.contains("[Content_Types].xml"));
-    assert!(names.contains("word/document.xml"));
+    let entries = zip_central_entries(&docx);
+    let content_types = zip_entry_text(&docx, &entries, "[Content_Types].xml");
+    assert!(content_types.contains("wordprocessingml.document.main+xml"));
+    let document = zip_entry_text(&docx, &entries, "word/document.xml");
+    assert!(document.contains("Synthetic confidential brief for Umbra Compliance."));
 }
 
 #[test]
@@ -317,7 +398,12 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
             assert!(memory_ids.contains(id.as_str().unwrap()));
         }
     }
-    for ids in links["meeting_to_memory"].as_object().unwrap().values() {
+    let live_meetings = hex_ids().into_iter().collect::<BTreeSet<_>>();
+    for (meeting, ids) in links["meeting_to_memory"].as_object().unwrap() {
+        assert!(
+            live_meetings.contains(meeting),
+            "meeting_to_memory key {meeting} is not a live capture"
+        );
         for id in ids.as_array().unwrap() {
             assert!(memory_ids.contains(id.as_str().unwrap()));
         }
