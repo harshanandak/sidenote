@@ -3,6 +3,7 @@ use super::*;
 use serde_json::Value;
 
 const TRANSCRIPT_MAX: u64 = super::super::live::ROLLING_MAX_BYTES;
+pub(super) const PART_BASELINES: &str = "sidenote-part-baselines.bin";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotesIntent {
     Automatic,
@@ -106,6 +107,7 @@ impl Meeting {
             }
         }
         let mut transcript = String::new();
+        let mut baselines = Vec::new();
         let mut offset = 0u64;
         for part in &mut self.parts {
             let input = hex.join(&part.id);
@@ -122,6 +124,17 @@ impl Meeting {
                 return Err(store_io::invalid("Invalid final recording duration"));
             }
             let raw = Snapshot::read_file(&input.join("transcript.ndjson"), TRANSCRIPT_MAX)?;
+            if external {
+                let preferred =
+                    super::super::notes::capture_transcript_override(&input, TRANSCRIPT_MAX)?;
+                let baseline = preferred.as_deref().unwrap_or(&raw);
+                let len = (baseline.len() as u64).to_le_bytes();
+                if (baselines.len() + len.len() + baseline.len()) as u64 > TRANSCRIPT_MAX {
+                    return Err(store_io::invalid("Meeting part baselines are too large"));
+                }
+                baselines.extend_from_slice(&len);
+                baselines.extend_from_slice(baseline);
+            }
             let raw = std::str::from_utf8(&raw).map_err(|_| store_io::invalid("Invalid text"))?;
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
                 let mut row: Value = serde_json::from_str(line)?;
@@ -164,9 +177,22 @@ impl Meeting {
             let english = Snapshot::read_file(&english, file_reads::STORE_MAX)?;
             std::str::from_utf8(&english)
                 .map_err(|_| store_io::invalid("Invalid prepared transcript"))?;
+            let path = folder.join(PART_BASELINES);
+            match Snapshot::read_file(&path, TRANSCRIPT_MAX) {
+                Ok(saved) if saved == baselines => {}
+                // Preparations saved before part baselines existed can still be admitted.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    store_io::atomic_write(&path, &baselines)?;
+                }
+                Ok(_) => return Err(store_io::invalid("Prepared recording input changed")),
+                Err(error) => return Err(error),
+            }
             return Ok(folder);
         }
         manifest["notes_requested_at_ms"] = chrono::Utc::now().timestamp_millis().into();
+        if external {
+            store_io::atomic_write(&folder.join(PART_BASELINES), &baselines)?;
+        }
         store_io::atomic_write(&folder.join("transcript.ndjson"), transcript.as_bytes())?;
         store_io::write(&folder.join("manifest.json"), &manifest)?;
         store_io::write(&folder.join("sidenote-parts.json"), &self.parts)?;

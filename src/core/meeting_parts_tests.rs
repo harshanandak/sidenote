@@ -119,6 +119,84 @@ fn guard2_no_speech_rows_preserve_real_admission() {
 }
 
 #[test]
+fn guard2_preparation_captures_preferred_part_baselines() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let id = guard2_recording(root, &hex).id;
+    let first = hex.join("100-1/transcript.ndjson");
+    let original = fs::read_to_string(&first).unwrap().repeat(13);
+    fs::write(first, &original).unwrap();
+    let preferred = b" { \"start_ms\": 2, \"text\": \"Synthetic preferred transcript\" }\r\n";
+    store_io::atomic_write(&hex.join("200-2/hex-original/transcript.ndjson"), preferred).unwrap();
+    let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    let admit = |_, source: &Path, id: &str| guard2_automatic(root, source, id);
+    let result = ended
+        .admit_ended_notes(root, &hex, Automatic, admit)
+        .unwrap();
+    assert!(matches!(result, EndedNotes::Admitted(Admission::Queued(_))));
+    let folder = inputs(root).join(&id);
+    let bytes = fs::read(folder.join(input::PART_BASELINES)).unwrap();
+    let mut frames = bytes.as_slice();
+    for baseline in [original.as_bytes(), preferred.as_slice()] {
+        let (len, rest) = frames.split_at(8);
+        assert_eq!(
+            u64::from_le_bytes(len.try_into().unwrap()),
+            baseline.len() as u64
+        );
+        let (captured, rest) = rest.split_at(baseline.len());
+        assert_eq!(captured, baseline);
+        frames = rest;
+    }
+    assert!(frames.is_empty());
+}
+
+#[test]
+fn guard2_failed_baseline_capture_or_write_leaves_preparation_unchanged() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let id = guard2_recording(root, &hex).id;
+    let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    let folder = inputs(root).join(&id);
+    let files = [
+        "manifest.json",
+        "transcript.ndjson",
+        "english-transcript.md",
+        "sidenote-parts.json",
+    ];
+    let before = files.map(|name| fs::read(folder.join(name)).ok());
+    let record = path(root, &id).unwrap();
+    let saved = fs::read(&record).unwrap();
+    let sidecar = folder.join(input::PART_BASELINES);
+    for unavailable in [
+        hex.join("200-2/hex-original/transcript.ndjson"),
+        sidecar.clone(),
+    ] {
+        fs::create_dir_all(&unavailable).unwrap();
+        let reject = |_, _: &Path, _: &str| -> io::Result<Option<()>> {
+            panic!("admission ran without a writable baseline capture");
+        };
+        let result = ended
+            .admit_ended_notes(root, &hex, Automatic, reject)
+            .unwrap();
+        assert!(matches!(result, EndedNotes::Waiting(_)));
+        assert_eq!(files.map(|name| fs::read(folder.join(name)).ok()), before);
+        assert_saved_bytes(&record, &saved);
+        fs::remove_dir(unavailable).unwrap();
+        assert!(!sidecar.exists());
+    }
+    let result = ended
+        .admit_ended_notes(root, &hex, Automatic, |_, source, id| {
+            guard2_automatic(root, source, id)
+        })
+        .unwrap();
+    assert!(matches!(result, EndedNotes::Prepared(None)));
+    assert!(sidecar.is_file());
+    assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 2);
+}
+
+#[test]
 fn guard2_prepared_request_survives_retry_without_new_revision() {
     let launches = Cell::new(0);
     for external in [false, true] {
@@ -165,8 +243,10 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
             "transcript.ndjson",
             "sidenote-parts.json",
             "english-transcript.md",
+            input::PART_BASELINES,
         ];
         let snapshot = files.map(|file| fs::read(folder.join(file)).unwrap());
+        fs::remove_file(folder.join(input::PART_BASELINES)).unwrap();
         let admit = |_, source: &Path, id: &str| guard2_automatic(root, source, id);
         let submit = || {
             let reopened = read(root, &id).unwrap().unwrap();

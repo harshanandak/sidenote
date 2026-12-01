@@ -133,9 +133,9 @@
 
   "src/core/meeting_parts.rs": "2efccb94e95ff4ab8d91a2647624767cb2b13238edde4fa9927419f9d8cb543b",
 
-  "src/core/meeting_parts_input.rs": "9d21c4cadf8c3fd82257ee4171744109128b2de739bb99c2c12a56346f88e727",
+  "src/core/meeting_parts_input.rs": "adfc4e78c65467263cb3dcb53273b6ed1b12b7ff07e41215ef0d84a09688edfc",
 
-  "src/core/meeting_parts_tests.rs": "be3ebefd4e8658d8250e4c98b7ee8f7a4be329124f17aea738b1d4287dd2019b",
+  "src/core/meeting_parts_tests.rs": "05c202609a247fe20eda7c5d532a60b830c7948af96d9673e3724c7cbb1e90e6",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
@@ -267,7 +267,7 @@
 
   "src/core/notes/tests/translation/qualification.rs": "1c990da814a4ecd3e75ce5956636d29035d2d02058a4bf13f62b446550c632d1",
 
-  "src/core/notes/transcript.rs": "7904e31e5e1f040043232160b69af0a010fa9eb40499bb90cda73f833e5a9011",
+  "src/core/notes/transcript.rs": "0e9bef092a0ab4ff28d51ab712bbc80f969e07d5dc6bf406c2c26753462daa1f",
 
   "src/core/people.rs": "812fb39111ed23031b8d6e573a46b7e1c8a63e061d2d616184d6ef40ac27730e",
 

@@ -21,6 +21,25 @@ pub(super) fn selected(root: &Path, folder: &Path) -> (String, Revision) {
     (id, data)
 }
 #[test]
+fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
+    let (root, folder, _) = routing_setup();
+    let original = br#"{"start_ms":1000,"end_ms":2000,"source":"microphone","text":"Synthetic original transcript"}"#;
+    let override_path = folder.join("hex-original/transcript.ndjson");
+    store_io::atomic_write(&override_path, original).unwrap();
+    let render = |now_ms| {
+        transcript::chosen_part(&root.0, ID, &folder, None, 0, now_ms)
+            .unwrap()
+            .unwrap()
+            .render()
+    };
+    let expected = "[00:00:01.000] You (English): Synthetic original transcript\n";
+    assert_eq!(render(10_000), expected);
+    fs::remove_file(override_path).unwrap();
+    fs::write(folder.join("transcript.ndjson"), original).unwrap();
+    assert_eq!(render(11_000), expected);
+}
+
+#[test]
 fn chosen_revision_reaches_helper_and_busy_retry_and_notes_rerun_do_no_asr() {
     let (root, folder, s) = routing_setup();
     let (first, data) = selected(&root.0, &folder);
