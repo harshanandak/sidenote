@@ -173,7 +173,7 @@ _PICKER_CTX=None
 def _probe_picker_tree(events):
  global OUT,STATE
  keep=OUT,STATE
- tmp=Path(tempfile.mkdtemp(prefix='sidenote-picker-probe-'))
+ tmp=Path(tempfile.mkdtemp(prefix='sidenote-picker-probe-',dir=ROOT))
  try:
   OUT=tmp;STATE=tmp/'state'
   if render(('__picker_probe__',PICKER_SCENE,1320,'dark',900,events),True) is None:
@@ -217,23 +217,23 @@ def assert_picker_tree(name,tree,base):
  quoted=any(k.startswith('ask-model-picker-model-"') for k in keys)
  agents=any(k.startswith('ask-model-picker-agent-') for k in keys)
  if layout=='legacy':
-  if phase!='before':raise RuntimeError(base+': after requires the hierarchical picker, this base is legacy')
-  if agents:raise RuntimeError(base+': unexpected agent rows in the legacy before equivalent')
-  if not quoted:raise RuntimeError(base+': legacy before equivalent lost its flat model rows')
+  if phase!='before':raise RuntimeError(f'{base.name}: after requires the hierarchical picker, this base is legacy')
+  if agents:raise RuntimeError(f'{base.name}: unexpected agent rows in the legacy before equivalent')
+  if not quoted:raise RuntimeError(f'{base.name}: legacy before equivalent lost its flat model rows')
   return
- if quoted:raise RuntimeError(base+': legacy flat rows on a hierarchical picker')
+ if quoted:raise RuntimeError(f'{base.name}: legacy flat rows on a hierarchical picker')
  if name=='ask-picker-agents':
   need={'ask-model-picker-default','ask-model-picker-agent-Claude Code','ask-model-picker-agent-Codex','ask-model-picker-agent-OpenCode','ask-model-picker-agent-Local'}
-  if not need<=keys:raise RuntimeError((base,sorted(need-keys)))
+  if not need<=keys:raise RuntimeError(f'{base.name}: missing agent rows {sorted(need-keys)}')
  elif name=='ask-picker-models':
-  if PICKER_MODELS_HEADING not in texts:raise RuntimeError((base,'missing '+PICKER_MODELS_HEADING))
-  if PICKER_MODEL0_KEY not in keys:raise RuntimeError((base,'missing '+PICKER_MODEL0_KEY))
-  if PICKER_MODEL0_TEXT not in texts:raise RuntimeError((base,'missing model row '+PICKER_MODEL0_TEXT))
+  if PICKER_MODELS_HEADING not in texts:raise RuntimeError(f'{base.name}: missing {PICKER_MODELS_HEADING}')
+  if PICKER_MODEL0_KEY not in keys:raise RuntimeError(f'{base.name}: missing {PICKER_MODEL0_KEY}')
+  if PICKER_MODEL0_TEXT not in texts:raise RuntimeError(f'{base.name}: missing model row {PICKER_MODEL0_TEXT}')
  elif name=='ask-picker-effort':
-  if PICKER_EFFORT_HEADING not in texts:raise RuntimeError((base,'missing '+PICKER_EFFORT_HEADING))
+  if PICKER_EFFORT_HEADING not in texts:raise RuntimeError(f'{base.name}: missing {PICKER_EFFORT_HEADING}')
   checked=[k for k in PICKER_THINKING_KEYS if bykey.get(k,{}).get('itemSelected') is True]
-  if len(checked)!=1:raise RuntimeError((base,'effort checked rows',checked))
-  print(base+': effort checked '+checked[0].rsplit('-',1)[-1],flush=True)
+  if len(checked)!=1:raise RuntimeError(f'{base.name}: effort checked rows {checked}')
+  print(f'{base.name}: effort checked '+checked[0].rsplit('-',1)[-1],flush=True)
  else:raise AssertionError(name)
 
 def meeting_lift(phase, output, exe):
@@ -486,7 +486,7 @@ def main():
     for alias in PICKER_ALIASES:
      if alias in selected:print(f'{alias}: legacy flat picker is the before equivalent for all three aliases',flush=True)
    _PICKER_CTX=dict(layout=layout,phase=args.picker_phase)
-   jobs=[(n,s,w,t,h,_picker_events(n) if n in PICKER_ALIASES else e) for n,s,w,t,h,e in jobs]
+   jobs=[(n,s,w,t,h,(_picker_events(n) if layout=='hierarchical' else None) if n in PICKER_ALIASES else e) for n,s,w,t,h,e in jobs]
  if args.review_pictures:
   jobs=list(review_jobs(jobs))
  if args.validate_only:
