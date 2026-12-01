@@ -77,7 +77,7 @@ mock_upload() {
 
 curl() {
     [[ $1 == --disable && -z $GH_TOKEN$GITHUB_TOKEN$GH_ENTERPRISE_TOKEN$GITHUB_ENTERPRISE_TOKEN &&
-        $* != *Authorization:* ]] || return 1
+        "${*,,}" != *authorization:* ]] || return 1
     local url=${*: -1} name title="Sidenote latest $RELEASE_TAG" target=$RELEASE_SHA
     name=${url##*/}
     local notes="$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" fault= inventory release_id=1 tag_id=1111111111111111111111111111111111111111
@@ -112,9 +112,9 @@ curl() {
                 inventory=$(jq -c '(.assets[]|select(.name=="sidenote-latest-Setup.exe").digest) = ("sha256:" + "0"*64)' <<< "$inventory") || return 1
             elif [[ $fault == asset-replaced && -f $REMOTE_STATE/readback-setup ]]; then
                 inventory=$(jq -c '(.assets[]|select(.name=="sidenote-latest-Setup.exe").id) += 10000' <<< "$inventory") || return 1
-            elif [[ $fault == unknown-id ]]; then
-                inventory=$(jq -c '(.assets | map(.id) | max + 1) as $missing |
-                    (.assets[] | select(.name == "sidenote-latest-Setup.exe").id) = $missing' <<< "$inventory") || return 1
+            elif [[ $fault == unknown-id:* ]]; then
+                inventory=$(jq -c --arg name "${fault#*:}" '(.assets | map(.id) | max + 1) as $missing |
+                    (.assets[] | select(.name == $name).id) = $missing' <<< "$inventory") || return 1
             fi
             if [[ ${SNAPSHOT_ID_CHANGE:-0} == 1 && ${MOCK_AUTHENTICATED:-0} == 1 && -f $REMOTE_STATE/snapshot-read ]]; then
                 inventory=$(jq -c '(.assets[]|select(.name=="SHA256SUMS").id) += 10000' <<< "$inventory") || return 1
@@ -161,15 +161,17 @@ curl() {
                     name=${asset##*/}
                 done
                 if [[ -z $name ]]; then
-                    if [[ $fault == unknown-id ]]; then : > "$REMOTE_STATE/unknown-id-request"; fi
+                    if [[ $fault == unknown-id:* ]]; then : > "$REMOTE_STATE/unknown-id-request"; fi
                     return 1
                 fi
                 if [[ -n ${STALE_ALIAS_MANIFEST:-} && -s $WRITE_LOG ]]; then
                     printf '%s %s\n' "$id" "$name" >> "$REMOTE_STATE/asset-id-reads"
                 fi
-            elif [[ -n ${STALE_ALIAS_MANIFEST:-} ]]; then
+            elif [[ -n ${STALE_ALIAS_MANIFEST:-} || ${READBACK_FAULT:-} == unknown-id:* ]]; then
                 printf '%s\n' "$name" >> "$REMOTE_STATE/asset-alias-reads"
-                if [[ $name == SHA256SUMS && -s $WRITE_LOG ]]; then cat -- "$STALE_ALIAS_MANIFEST"; return; fi
+                if [[ $name == SHA256SUMS && -s $WRITE_LOG && -n ${STALE_ALIAS_MANIFEST:-} ]]; then
+                    cat -- "$STALE_ALIAS_MANIFEST"; return
+                fi
             fi
             if [[ $fault == download && $name == sidenote-latest-Setup.exe ]]; then return 1; fi
             if [[ $fault == stale && $name == releases.latest.json ]]; then cat "$STALE_FEED"; return; fi
@@ -1063,7 +1065,7 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
     echo "Passed: $name"
 
     for fault in "$feed" "$setup" "$sums" "$full" "$delta" tag notes title stale download \
-            inventory-id inventory-stale asset-replaced metadata-transport foreign-name wrong-checksum unknown-id; do
+            inventory-id inventory-stale asset-replaced metadata-transport foreign-name wrong-checksum "unknown-id:$setup" "unknown-id:$sums"; do
         name="public-readback-detects-mismatch:$fault"
         seed_readback_case
         case $fault in
@@ -1079,14 +1081,14 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
             metadata-transport) failure='final release metadata' ;;
             foreign-name) failure='SHA256SUMS contents' ;;
             wrong-checksum) failure="asset digest $setup" ;;
-            unknown-id) failure="asset download $setup" ;;
+            unknown-id:*) failure="asset download ${fault#*:}" ;;
             *) failure="asset digest $fault" ;;
         esac
         run_retention_attempt 1 "Public Latest readback failed for the proved generation at $failure." \
             "$writes"$'\nPATCH\nedit' ASSET_DIR="$candidate" \
             READBACK_FAULT="$fault" STALE_FEED="$tmp/retained-134/releases.latest.json"
         [[ -f $remote/$oldest && -f $remote/$pending ]]
-        if [[ $fault == unknown-id ]]; then [[ -f $state/unknown-id-request ]]; fi
+        if [[ $fault == unknown-id:* ]]; then [[ -f $state/unknown-id-request && ! -e $state/asset-alias-reads ]]; fi
         echo "Passed: $name"
     done
 
