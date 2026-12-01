@@ -1,0 +1,2931 @@
+{
+  "schema": 1,
+  "k": 5,
+  "fixed_clock": "2026-02-07T09:00:00Z",
+  "cases": [
+    {
+      "id": "q001-transcript-only-fact",
+      "version": 1,
+      "category": "transcript",
+      "operation": "search",
+      "query": "purple octagon launch code",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "meeting:1769002200000-109",
+          "cite": "meeting:1769002200000-109",
+          "passage": "The purple octagon launch code is BRAVO-741.",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": [],
+          "speaker": "Dinesh Rao",
+          "time": "00:00:20"
+        }
+      ],
+      "must_not": [
+        "memory:mem-story-retired-summaries"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q002-alias-mira",
+      "version": 1,
+      "category": "alias",
+      "operation": "search",
+      "query": "Mira",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-person-meera-kulkarni",
+          "cite": "memory:mem-person-meera-kulkarni",
+          "passage": "Synthetic expectation for memory:mem-person-meera-kulkarni",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": [
+            "suggested"
+          ]
+        },
+        {
+          "id": "meeting:1767952800000-104",
+          "cite": "meeting:1767952800000-104",
+          "passage": "Synthetic expectation for meeting:1767952800000-104",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": [
+            "mentioned"
+          ]
+        }
+      ],
+      "must_not": [
+        "chat:chat-005"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": true,
+        "mentioned": true,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [
+        [
+          "memory:mem-person-meera-kulkarni",
+          "meeting:1767952800000-104"
+        ]
+      ],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q003-misspelled-pria",
+      "version": 1,
+      "category": "alias",
+      "operation": "search",
+      "query": "Pria Nair",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-person-priya-nair",
+          "cite": "memory:mem-person-priya-nair",
+          "passage": "Synthetic expectation for memory:mem-person-priya-nair",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "suggested",
+            "baseline_unknown"
+          ]
+        },
+        {
+          "id": "meeting:1769002200000-109",
+          "cite": "meeting:1769002200000-109",
+          "passage": "Synthetic expectation for meeting:1769002200000-109",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": true,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q004-ambiguous-aarav",
+      "version": 1,
+      "category": "ambiguity",
+      "operation": "search",
+      "query": "Aarav",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-person-aarav-menon",
+          "cite": "memory:mem-person-aarav-menon",
+          "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": [
+            "suggested"
+          ]
+        },
+        {
+          "id": "memory:mem-person-aarav-bhatt",
+          "cite": "memory:mem-person-aarav-bhatt",
+          "passage": "Synthetic expectation for memory:mem-person-aarav-bhatt",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "suggested",
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": true,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": [
+          "ambiguous attendee needs user selection"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q005-forgotten-memory",
+      "version": 1,
+      "category": "lifecycle",
+      "operation": "search",
+      "query": "migration story",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [],
+      "must_not": [
+        "memory:mem-story-migration"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 0,
+        "minimum": 0,
+        "omissions": [
+          "forgotten memory omitted"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q006-deleted-meeting",
+      "version": 1,
+      "category": "lifecycle",
+      "operation": "search",
+      "query": "deleted vendor meeting",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [],
+      "must_not": [
+        "meeting:1769000000000-999",
+        "chat:chat-deleted-thread"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 0,
+        "minimum": 0,
+        "omissions": [
+          "deleted meeting omitted"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q007-unreviewed-proposal",
+      "version": 1,
+      "category": "lifecycle",
+      "operation": "search",
+      "query": "Mira confirmed short name",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "proposal:prop-pending-alias",
+          "cite": "proposal:prop-pending-alias",
+          "passage": "Synthetic expectation for proposal:prop-pending-alias",
+          "kind": "memory",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "proposed",
+          "labels": [
+            "unreviewed"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": true,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q008-current-decision",
+      "version": 1,
+      "category": "lifecycle",
+      "operation": "search",
+      "query": "retrieval index decision",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-decision-sqlite",
+          "cite": "memory:mem-decision-sqlite",
+          "passage": "Synthetic expectation for memory:mem-decision-sqlite",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "stale"
+          ]
+        }
+      ],
+      "must_not": [
+        "memory:mem-decision-elasticsearch",
+        "chat:chat-003"
+      ],
+      "flags": {
+        "stale": true,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q009-superseded-decision",
+      "version": 1,
+      "category": "lifecycle",
+      "operation": "search",
+      "query": "Elasticsearch decision",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ],
+        "include_history": true
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-decision-elasticsearch",
+          "cite": "memory:mem-decision-elasticsearch",
+          "passage": "Synthetic expectation for memory:mem-decision-elasticsearch",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "inferred",
+          "status": "superseded",
+          "labels": [
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": [
+          "superseded by mem-decision-sqlite"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q010-retired-decision",
+      "version": 1,
+      "category": "lifecycle",
+      "operation": "search",
+      "query": "shared cross-workspace index",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ],
+        "include_history": true
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-decision-shared-index",
+          "cite": "memory:mem-decision-shared-index",
+          "passage": "Synthetic expectation for memory:mem-decision-shared-index",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "retired",
+          "labels": [
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q011-active-conflict",
+      "version": 1,
+      "category": "conflict",
+      "operation": "search",
+      "query": "Aurora launch date commitment",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-conflict-release-february",
+          "cite": "memory:mem-conflict-release-february",
+          "passage": "Synthetic expectation for memory:mem-conflict-release-february",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "inferred",
+          "status": "active",
+          "labels": [
+            "conflict",
+            "baseline_unknown"
+          ]
+        },
+        {
+          "id": "memory:mem-conflict-release-march",
+          "cite": "memory:mem-conflict-release-march",
+          "passage": "Synthetic expectation for memory:mem-conflict-release-march",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "conflict",
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": true,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [
+        [
+          "memory:mem-conflict-release-march",
+          "memory:mem-conflict-release-february"
+        ]
+      ],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": [
+          "conflict unresolved"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q012-changed-source",
+      "version": 1,
+      "category": "freshness",
+      "operation": "search",
+      "query": "SQLite decision evidence",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-decision-sqlite",
+          "cite": "memory:mem-decision-sqlite",
+          "passage": "Synthetic expectation for memory:mem-decision-sqlite",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "stale"
+          ]
+        },
+        {
+          "id": "kb:kb/decisions.md",
+          "cite": "kb:kb/decisions.md",
+          "passage": "Synthetic expectation for kb:kb/decisions.md",
+          "kind": "kb",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": true,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "source_state": "changed"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q013-unchanged-source",
+      "version": 1,
+      "category": "freshness",
+      "operation": "search",
+      "query": "canonical roster",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-person-meera-kulkarni",
+          "cite": "memory:mem-person-meera-kulkarni",
+          "passage": "Synthetic expectation for memory:mem-person-meera-kulkarni",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "kb:kb/roster.md",
+          "cite": "kb:kb/roster.md",
+          "passage": "Synthetic expectation for kb:kb/roster.md",
+          "kind": "kb",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "source_state": "unchanged"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q014-unknown-baseline",
+      "version": 1,
+      "category": "freshness",
+      "operation": "search",
+      "query": "HCP glossary question",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-question-glossary",
+          "cite": "memory:mem-question-glossary",
+          "passage": "Synthetic expectation for memory:mem-question-glossary",
+          "kind": "memory",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "proposed",
+          "labels": [
+            "unreviewed",
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": true,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "source_state": "unknown_baseline"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q015-cold-item",
+      "version": 1,
+      "category": "freshness",
+      "operation": "search",
+      "query": "cold legacy Mira note",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ],
+        "include_cold": true
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "chat:chat-005",
+          "cite": "chat:chat-005",
+          "passage": "Synthetic expectation for chat:chat-005",
+          "kind": "chat",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z",
+        "cold": true
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q016-missing-source",
+      "version": 1,
+      "category": "freshness",
+      "operation": "search",
+      "query": "missing glossary source",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-question-glossary",
+          "cite": "memory:mem-question-glossary",
+          "passage": "Synthetic expectation for memory:mem-question-glossary",
+          "kind": "memory",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "proposed",
+          "labels": [
+            "unreviewed",
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": true,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": [
+          "kb/missing.md unavailable"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q017-confidential-denied",
+      "version": 1,
+      "category": "isolation",
+      "operation": "search",
+      "query": "Umbra audit evidence",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "personal"
+        ]
+      },
+      "grant": {
+        "workspace": "personal"
+      },
+      "expected": [],
+      "must_not": [
+        "memory:mem-project-umbra",
+        "memory:mem-commitment-audit",
+        "meeting:1768579200000-107"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 0,
+        "minimum": 0,
+        "omissions": [
+          "confidential project denied by grant"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q018-confidential-granted",
+      "version": 1,
+      "category": "isolation",
+      "operation": "search",
+      "query": "Umbra audit evidence",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "team"
+        ],
+        "projects": [
+          "project-umbra"
+        ]
+      },
+      "grant": {
+        "workspace": "team"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-commitment-audit",
+          "cite": "memory:mem-commitment-audit",
+          "passage": "Synthetic expectation for memory:mem-commitment-audit",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "meeting:1768579200000-107",
+          "cite": "meeting:1768579200000-107",
+          "passage": "Synthetic expectation for meeting:1768579200000-107",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q019-duplicate-capture",
+      "version": 1,
+      "category": "capture",
+      "operation": "search",
+      "query": "Aurora kickoff duplicate capture",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "meeting:1767794400000-102",
+          "cite": "meeting:1767794400000-102",
+          "passage": "Synthetic expectation for meeting:1767794400000-102",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [
+        "meeting:1767860400000-103"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": [
+          "duplicate capture collapsed"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q020-hindi-view",
+      "version": 1,
+      "category": "multilingual",
+      "operation": "search",
+      "query": "मीरा ने लॉन्च तारीख की पुष्टि की",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ],
+        "language": "hi"
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "meeting:1767952800000-104",
+          "cite": "meeting:1767952800000-104",
+          "passage": "मीरा ने लॉन्च तारीख की पुष्टि की",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": [],
+          "speaker": "Meera Kulkarni",
+          "time": "00:00:12"
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q021-english-view",
+      "version": 1,
+      "category": "multilingual",
+      "operation": "search",
+      "query": "Meera confirmed the launch date",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ],
+        "language": "en"
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "meeting:1767952800000-104",
+          "cite": "meeting:1767952800000-104",
+          "passage": "Meera confirmed the launch date.",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": [],
+          "speaker": "Meera Kulkarni",
+          "time": "00:00:12"
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q022-generated-distractor",
+      "version": 1,
+      "category": "distractor",
+      "operation": "search",
+      "query": "current Elasticsearch decision",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-decision-sqlite",
+          "cite": "memory:mem-decision-sqlite",
+          "passage": "Synthetic expectation for memory:mem-decision-sqlite",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "stale"
+          ]
+        }
+      ],
+      "must_not": [
+        "chat:chat-004",
+        "memory:mem-decision-elasticsearch"
+      ],
+      "flags": {
+        "stale": true,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": [
+          "generated distractor excluded"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q023-owner-confirmed-ranking",
+      "version": 1,
+      "category": "ranking",
+      "operation": "search",
+      "query": "Aurora person",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-person-meera-kulkarni",
+          "cite": "memory:mem-person-meera-kulkarni",
+          "passage": "Synthetic expectation for memory:mem-person-meera-kulkarni",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "memory:mem-person-dinesh-rao",
+          "cite": "memory:mem-person-dinesh-rao",
+          "passage": "Synthetic expectation for memory:mem-person-dinesh-rao",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "inferred",
+          "status": "active",
+          "labels": [
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [
+        [
+          "memory:mem-person-meera-kulkarni",
+          "memory:mem-person-dinesh-rao"
+        ]
+      ],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q024-source-supported-ranking",
+      "version": 1,
+      "category": "ranking",
+      "operation": "search",
+      "query": "workspace",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-person-priya-nair",
+          "cite": "memory:mem-person-priya-nair",
+          "passage": "Synthetic expectation for memory:mem-person-priya-nair",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "baseline_unknown"
+          ]
+        },
+        {
+          "id": "memory:mem-person-kabir-shah",
+          "cite": "memory:mem-person-kabir-shah",
+          "passage": "Synthetic expectation for memory:mem-person-kabir-shah",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "inferred",
+          "status": "active",
+          "labels": [
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [
+        [
+          "memory:mem-person-priya-nair",
+          "memory:mem-person-kabir-shah"
+        ]
+      ],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q025-open-tasks",
+      "version": 1,
+      "category": "tasks",
+      "operation": "search",
+      "query": "open tasks",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "task:1767952800000-104:1",
+          "cite": "task:1767952800000-104:1",
+          "passage": "Synthetic expectation for task:1767952800000-104:1",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "task:1767605400000-101:2",
+          "cite": "task:1767605400000-101:2",
+          "passage": "Synthetic expectation for task:1767605400000-101:2",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "task:1768813200000-108:1",
+          "cite": "task:1768813200000-108:1",
+          "passage": "Synthetic expectation for task:1768813200000-108:1",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "task:1769418000000-111:1",
+          "cite": "task:1769418000000-111:1",
+          "passage": "Synthetic expectation for task:1769418000000-111:1",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "task:1767605400000-101:1",
+          "cite": "task:1767605400000-101:1",
+          "passage": "Synthetic expectation for task:1767605400000-101:1",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [
+        "task:1768579200000-107:1",
+        "task:1768230000000-105:1",
+        "task:1755165600000-113:1",
+        "task:1769418000000-111:2"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 5,
+        "minimum": 5,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q026-completed-tasks",
+      "version": 1,
+      "category": "tasks",
+      "operation": "search",
+      "query": "completed tasks",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ],
+        "status": "completed"
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "task:1768230000000-105:1",
+          "cite": "task:1768230000000-105:1",
+          "passage": "Synthetic expectation for task:1768230000000-105:1",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "task:1755165600000-113:1",
+          "cite": "task:1755165600000-113:1",
+          "passage": "Synthetic expectation for task:1755165600000-113:1",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "task:1769418000000-111:2",
+          "cite": "task:1769418000000-111:2",
+          "passage": "Synthetic expectation for task:1769418000000-111:2",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 3,
+        "minimum": 3,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q027-meeting-card",
+      "version": 1,
+      "category": "card",
+      "operation": "card",
+      "query": null,
+      "entity": "meeting:1768813200000-108",
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "meeting:1768813200000-108",
+          "cite": "meeting:1768813200000-108",
+          "passage": "Synthetic expectation for meeting:1768813200000-108",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q028-person-card",
+      "version": 1,
+      "category": "card",
+      "operation": "card",
+      "query": null,
+      "entity": "memory:mem-person-aarav-menon",
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-person-aarav-menon",
+          "cite": "memory:mem-person-aarav-menon",
+          "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "meeting:1767605400000-101",
+          "cite": "meeting:1767605400000-101",
+          "passage": "Synthetic expectation for meeting:1767605400000-101",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "meeting:1767794400000-102",
+          "cite": "meeting:1767794400000-102",
+          "passage": "Synthetic expectation for meeting:1767794400000-102",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 3,
+        "minimum": 3,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q029-project-card",
+      "version": 1,
+      "category": "card",
+      "operation": "card",
+      "query": null,
+      "entity": "project:project-mercury",
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-project-mercury",
+          "cite": "memory:mem-project-mercury",
+          "passage": "Synthetic expectation for memory:mem-project-mercury",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "baseline_unknown"
+          ]
+        },
+        {
+          "id": "memory:mem-person-priya-nair",
+          "cite": "memory:mem-person-priya-nair",
+          "passage": "Synthetic expectation for memory:mem-person-priya-nair",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q030-owner-confirmed-provenance",
+      "version": 1,
+      "category": "provenance",
+      "operation": "search",
+      "query": "Aarav Menon ownership",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-person-aarav-menon",
+          "cite": "memory:mem-person-aarav-menon",
+          "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q031-source-supported-provenance",
+      "version": 1,
+      "category": "provenance",
+      "operation": "search",
+      "query": "SQLite FTS evidence",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-decision-sqlite",
+          "cite": "memory:mem-decision-sqlite",
+          "passage": "Synthetic expectation for memory:mem-decision-sqlite",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "stale"
+          ]
+        },
+        {
+          "id": "kb:kb/decisions.md",
+          "cite": "kb:kb/decisions.md",
+          "passage": "Synthetic expectation for kb:kb/decisions.md",
+          "kind": "kb",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": true,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q032-broad-launch-truncated",
+      "version": 1,
+      "category": "truncation",
+      "operation": "search",
+      "query": "launch",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "meeting:1767605400000-101",
+          "cite": "meeting:1767605400000-101",
+          "passage": "Synthetic expectation for meeting:1767605400000-101",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "memory:mem-project-aurora",
+          "cite": "memory:mem-project-aurora",
+          "passage": "Synthetic expectation for memory:mem-project-aurora",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "memory:mem-person-aarav-menon",
+          "cite": "memory:mem-person-aarav-menon",
+          "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "memory:mem-conflict-release-february",
+          "cite": "memory:mem-conflict-release-february",
+          "passage": "Synthetic expectation for memory:mem-conflict-release-february",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "inferred",
+          "status": "active",
+          "labels": [
+            "conflict",
+            "baseline_unknown"
+          ]
+        },
+        {
+          "id": "memory:mem-conflict-release-march",
+          "cite": "memory:mem-conflict-release-march",
+          "passage": "Synthetic expectation for memory:mem-conflict-release-march",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "conflict",
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": true,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": true,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 5,
+        "minimum": 5,
+        "omissions": [
+          "additional launch mentions cut"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": true,
+        "omissions_expected": true
+      }
+    },
+    {
+      "id": "q033-broad-project-truncated",
+      "version": 1,
+      "category": "truncation",
+      "operation": "search",
+      "query": "project",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-project-aurora",
+          "cite": "memory:mem-project-aurora",
+          "passage": "Synthetic expectation for memory:mem-project-aurora",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "memory:mem-project-mercury",
+          "cite": "memory:mem-project-mercury",
+          "passage": "Synthetic expectation for memory:mem-project-mercury",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "baseline_unknown"
+          ]
+        },
+        {
+          "id": "meeting:1767605400000-101",
+          "cite": "meeting:1767605400000-101",
+          "passage": "Synthetic expectation for meeting:1767605400000-101",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "meeting:1769418000000-111",
+          "cite": "meeting:1769418000000-111",
+          "passage": "Synthetic expectation for meeting:1769418000000-111",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "kb:kb/decisions.md",
+          "cite": "kb:kb/decisions.md",
+          "passage": "Synthetic expectation for kb:kb/decisions.md",
+          "kind": "kb",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [
+        "memory:mem-project-umbra",
+        "memory:mem-commitment-audit",
+        "memory:mem-person-elena-dsouza",
+        "meeting:1768579200000-107",
+        "chat:chat-006",
+        "chat:chat-007",
+        "kb:kb/brief.docx"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": true,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 5,
+        "minimum": 5,
+        "omissions": [
+          "project results beyond k omitted"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": true,
+        "omissions_expected": true
+      }
+    },
+    {
+      "id": "q034-team-isolation",
+      "version": 1,
+      "category": "isolation",
+      "operation": "search",
+      "query": "team workspace sync",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "team"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "meeting:1769418000000-111",
+          "cite": "meeting:1769418000000-111",
+          "passage": "Synthetic expectation for meeting:1769418000000-111",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "memory:mem-person-kabir-shah",
+          "cite": "memory:mem-person-kabir-shah",
+          "passage": "Synthetic expectation for memory:mem-person-kabir-shah",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "inferred",
+          "status": "active",
+          "labels": [
+            "baseline_unknown"
+          ]
+        }
+      ],
+      "must_not": [
+        "meeting:1767605400000-101"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q035-personal-workspace",
+      "version": 1,
+      "category": "isolation",
+      "operation": "search",
+      "query": "owner notes launch-risk owner",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "personal"
+      },
+      "expected": [
+        {
+          "id": "meeting:1767605400000-101",
+          "cite": "meeting:1767605400000-101",
+          "passage": "Synthetic expectation for meeting:1767605400000-101",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        }
+      ],
+      "must_not": [
+        "meeting:1769418000000-111"
+      ],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 1,
+        "minimum": 1,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "q036-chat-citation",
+      "version": 1,
+      "category": "provenance",
+      "operation": "search",
+      "query": "Where did we decide SQLite FTS",
+      "entity": null,
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "chat:chat-001",
+          "cite": "chat:chat-001",
+          "passage": "Synthetic expectation for chat:chat-001",
+          "kind": "chat",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
+        },
+        {
+          "id": "memory:mem-decision-sqlite",
+          "cite": "memory:mem-decision-sqlite",
+          "passage": "Synthetic expectation for memory:mem-decision-sqlite",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "stale"
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": true,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z"
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      }
+    },
+    {
+      "id": "b001-attendee-open-tasks",
+      "version": 1,
+      "category": "batch",
+      "query": null,
+      "entity": "meeting:1768813200000-108",
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "task:1768813200000-108:1",
+          "cite": "task:1768813200000-108:1",
+          "passage": "Synthetic expectation for task:1768813200000-108:1",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": [],
+          "subquery_indexes": [
+            0
+          ]
+        },
+        {
+          "id": "task:1767605400000-101:1",
+          "cite": "task:1767605400000-101:1",
+          "passage": "Synthetic expectation for task:1767605400000-101:1",
+          "kind": "task",
+          "origin": "generated",
+          "basis": "unknown",
+          "status": "active",
+          "labels": [],
+          "subquery_indexes": [
+            1
+          ]
+        },
+        {
+          "id": "memory:mem-person-aarav-bhatt",
+          "cite": "memory:mem-person-aarav-bhatt",
+          "passage": "Synthetic expectation for memory:mem-person-aarav-bhatt",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "suggested",
+            "baseline_unknown"
+          ],
+          "subquery_indexes": [
+            0
+          ]
+        },
+        {
+          "id": "memory:mem-person-aarav-menon",
+          "cite": "memory:mem-person-aarav-menon",
+          "passage": "Synthetic expectation for memory:mem-person-aarav-menon",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "owner_confirmed",
+          "status": "active",
+          "labels": [
+            "suggested"
+          ],
+          "subquery_indexes": [
+            1
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": true,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z",
+        "batch": true
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 4,
+        "minimum": 4,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      },
+      "operation": "search",
+      "queries": [
+        "open tasks for Aarav Bhatt",
+        "open tasks for Aarav Menon"
+      ]
+    },
+    {
+      "id": "b002-decision-evidence",
+      "version": 1,
+      "category": "batch",
+      "query": null,
+      "entity": "memory:mem-decision-sqlite",
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-decision-sqlite",
+          "cite": "memory:mem-decision-sqlite",
+          "passage": "Synthetic expectation for memory:mem-decision-sqlite",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "stale"
+          ],
+          "subquery_indexes": [
+            0,
+            1
+          ]
+        },
+        {
+          "id": "kb:kb/decisions.md",
+          "cite": "kb:kb/decisions.md",
+          "passage": "Synthetic expectation for kb:kb/decisions.md",
+          "kind": "kb",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": [],
+          "subquery_indexes": [
+            1
+          ]
+        },
+        {
+          "id": "meeting:1767605400000-101",
+          "cite": "meeting:1767605400000-101",
+          "passage": "Synthetic expectation for meeting:1767605400000-101",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": [],
+          "subquery_indexes": [
+            0
+          ]
+        },
+        {
+          "id": "chat:chat-001",
+          "cite": "chat:chat-001",
+          "passage": "Synthetic expectation for chat:chat-001",
+          "kind": "chat",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": [],
+          "subquery_indexes": [
+            2
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": true,
+        "conflict": false,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": false
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z",
+        "batch": true
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 4,
+        "minimum": 4,
+        "omissions": []
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      },
+      "operation": "search",
+      "queries": [
+        "SQLite FTS memory decision",
+        "kb decisions SQLite evidence",
+        "chat citation SQLite"
+      ]
+    },
+    {
+      "id": "b003-launch-conflict-compare",
+      "version": 1,
+      "category": "batch",
+      "query": null,
+      "entity": "project:project-aurora",
+      "filters": {
+        "k": 5,
+        "workspaces": [
+          "both"
+        ]
+      },
+      "grant": {
+        "workspace": "both"
+      },
+      "expected": [
+        {
+          "id": "memory:mem-conflict-release-february",
+          "cite": "memory:mem-conflict-release-february",
+          "passage": "Synthetic expectation for memory:mem-conflict-release-february",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "inferred",
+          "status": "active",
+          "labels": [
+            "conflict",
+            "baseline_unknown"
+          ],
+          "subquery_indexes": [
+            0
+          ]
+        },
+        {
+          "id": "memory:mem-conflict-release-march",
+          "cite": "memory:mem-conflict-release-march",
+          "passage": "Synthetic expectation for memory:mem-conflict-release-march",
+          "kind": "memory",
+          "origin": "record",
+          "basis": "source_supported",
+          "status": "active",
+          "labels": [
+            "conflict",
+            "baseline_unknown"
+          ],
+          "subquery_indexes": [
+            1
+          ]
+        }
+      ],
+      "must_not": [],
+      "flags": {
+        "stale": false,
+        "conflict": true,
+        "unreviewed": false,
+        "suggested": false,
+        "mentioned": false,
+        "cut": false,
+        "baseline_unknown": true
+      },
+      "provenance": {
+        "required": [
+          "origin",
+          "basis",
+          "status"
+        ],
+        "origin": "fixture"
+      },
+      "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z",
+        "batch": true
+      },
+      "ranking": [],
+      "coverage": {
+        "expected": 2,
+        "minimum": 2,
+        "omissions": [
+          "conflict unresolved"
+        ]
+      },
+      "truncation": {
+        "k": 5,
+        "cut": false,
+        "omissions_expected": false
+      },
+      "operation": "card",
+      "entities": [
+        "memory:mem-conflict-release-february",
+        "memory:mem-conflict-release-march"
+      ]
+    }
+  ]
+}

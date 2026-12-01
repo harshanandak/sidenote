@@ -1,0 +1,23 @@
+{
+  "id": "73c8f5e8-b48c-568d-aa75-6694a72f0c44",
+  "workspace_id": "2b2092c7-5b44-558f-8184-870e89014126",
+  "schema": 1,
+  "created_at": "2026-02-01T08:00:00Z",
+  "created_by": {
+    "kind": "device",
+    "id": "e2871a3b-935d-564e-ae3b-e7e9b22d57cb"
+  },
+  "updated_at": "2026-02-01T08:00:00Z",
+  "deleted": false,
+  "provenance": null,
+  "data": {
+    "title": "Mercury retrieval thread",
+    "title_source": "user",
+    "scope": {
+      "kind": "project",
+      "id": "abdbcd7d-8784-59f5-a049-f94604bfed2b"
+    },
+    "pinned": false,
+    "archived": false
+  }
+}

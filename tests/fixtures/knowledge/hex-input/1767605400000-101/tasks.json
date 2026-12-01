@@ -1,0 +1,17 @@
+{
+  "meeting_project": "Aurora Launch",
+  "tasks": [
+    {
+      "i": 0,
+      "mine": true,
+      "new": false,
+      "project": "Aurora Launch"
+    },
+    {
+      "i": 1,
+      "mine": false,
+      "new": false,
+      "project": "Aurora Launch"
+    }
+  ]
+}
