@@ -112,6 +112,10 @@ fn source_state() -> Value {
     read_json("source-state.json")
 }
 
+fn memory_json() -> Value {
+    read_json("memory/records.json")
+}
+
 fn has_label(hit: &Value, label: &str) -> bool {
     hit["labels"]
         .as_array()
@@ -197,6 +201,244 @@ fn allowed_workspaces(case: &Value, state: &Value) -> BTreeSet<String> {
         allowed = allowed.intersection(&filtered).cloned().collect();
     }
     allowed
+}
+
+fn person_terms(person: &Value) -> BTreeSet<String> {
+    let mut terms = BTreeSet::from([person["canonical"].as_str().unwrap().to_owned()]);
+    for key in ["aliases", "misspellings"] {
+        for term in person[key].as_array().unwrap() {
+            terms.insert(term.as_str().unwrap().to_owned());
+        }
+    }
+    terms
+}
+
+fn resolve_person(text: &str, state: &Value) -> Option<String> {
+    let lower = text.to_lowercase();
+    let people = state["people"].as_array().unwrap();
+    let canonical = people
+        .iter()
+        .filter(|person| lower.contains(&person["canonical"].as_str().unwrap().to_lowercase()))
+        .map(|person| person["canonical"].as_str().unwrap().to_owned())
+        .collect::<BTreeSet<_>>();
+    if canonical.len() == 1 {
+        return canonical.into_iter().next();
+    }
+    let mut matches = BTreeSet::new();
+    for person in people {
+        let canonical_name = person["canonical"].as_str().unwrap();
+        for key in ["aliases", "misspellings"] {
+            for term in person[key].as_array().unwrap() {
+                let term = term.as_str().unwrap();
+                if !term.is_empty() && lower.contains(&term.to_lowercase()) {
+                    matches.insert(canonical_name.to_owned());
+                }
+            }
+        }
+    }
+    if matches.len() == 1 {
+        matches.into_iter().next()
+    } else {
+        None
+    }
+}
+
+fn mentions_person(text: &str, person: &str, state: &Value) -> bool {
+    let lower = text.to_lowercase();
+    let person = state["people"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|candidate| candidate["canonical"].as_str() == Some(person))
+        .unwrap_or_else(|| panic!("unknown roster person {person}"));
+    person_terms(person)
+        .iter()
+        .any(|term| lower.contains(&term.to_lowercase()))
+}
+
+fn meeting_people(meeting: &str) -> BTreeSet<String> {
+    let mut people = BTreeSet::new();
+    let folder = fixture_root().join("hex-input").join(meeting);
+    let summary_path = folder.join("english-summary.json");
+    if summary_path.exists() {
+        let summary: Value =
+            serde_json::from_str(&fs::read_to_string(summary_path).unwrap()).unwrap();
+        for person in summary["people"].as_array().unwrap() {
+            people.insert(person.as_str().unwrap().to_owned());
+        }
+    }
+    for line in fs::read_to_string(folder.join("transcript.ndjson"))
+        .unwrap()
+        .lines()
+    {
+        let row: Value = serde_json::from_str(line).unwrap();
+        if let Some(speaker) = row["speaker"].as_str() {
+            people.insert(speaker.to_owned());
+        }
+    }
+    people
+}
+
+fn kb_text(path: &str) -> String {
+    if path == "kb/brief.docx" {
+        read_text("kb/brief.expected.txt")
+    } else {
+        read_text(path)
+    }
+}
+
+fn hit_involves_person(id: &str, person: &str, state: &Value, memory: &Value) -> bool {
+    if let Some(rest) = id.strip_prefix("task:") {
+        let (meeting, index) = rest.rsplit_once(':').unwrap();
+        let summary = read_json(&format!("hex-input/{meeting}/english-summary.json"));
+        let todo = &summary["todo"].as_array().unwrap()[index.parse::<usize>().unwrap() - 1];
+        return todo["owner"].as_str() == Some(person)
+            || mentions_person(&serde_json::to_string(todo).unwrap(), person, state);
+    }
+    if let Some(memory_id) = id.strip_prefix("memory:") {
+        let record = memory["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["id"].as_str() == Some(memory_id))
+            .unwrap();
+        return record["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value.as_str() == Some(person))
+            || mentions_person(record["text"].as_str().unwrap_or_default(), person, state);
+    }
+    if let Some(proposal_id) = id.strip_prefix("proposal:") {
+        let proposal = memory["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|proposal| proposal["id"].as_str() == Some(proposal_id))
+            .unwrap();
+        return proposal["people"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| value.as_str() == Some(person))
+            || mentions_person(proposal["text"].as_str().unwrap(), person, state);
+    }
+    if let Some(meeting) = meeting_for_item(id) {
+        if meeting_people(meeting).contains(person) {
+            return true;
+        }
+        let transcript = read_text(&format!("hex-input/{meeting}/transcript.ndjson"));
+        return mentions_person(&transcript, person, state);
+    }
+    if let Some(stem) = id.strip_prefix("chat:") {
+        let message = read_json(&format!("chat/messages/{stem}.json"));
+        return mentions_person(
+            message["data"]["text"]["value"].as_str().unwrap(),
+            person,
+            state,
+        );
+    }
+    if let Some(path) = id.strip_prefix("kb:") {
+        return mentions_person(&kb_text(path), person, state);
+    }
+    false
+}
+
+fn meeting_projects(state: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for logical in state["logical_meetings"].as_object().unwrap().values() {
+        for capture in logical["captures"].as_array().unwrap() {
+            out.insert(
+                capture.as_str().unwrap().to_owned(),
+                logical["project"].as_str().unwrap().to_owned(),
+            );
+        }
+    }
+    out
+}
+
+fn project_for_item(
+    id: &str,
+    state: &Value,
+    memory: &Value,
+    meeting_projects: &BTreeMap<String, String>,
+) -> Option<String> {
+    if let Some(meeting) = meeting_for_item(id) {
+        return meeting_projects.get(meeting).cloned();
+    }
+    if let Some(memory_id) = id.strip_prefix("memory:") {
+        let record = memory["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|record| record["id"].as_str() == Some(memory_id))
+            .unwrap();
+        return record["project"].as_str().map(str::to_owned);
+    }
+    if let Some(proposal_id) = id.strip_prefix("proposal:") {
+        let proposal = memory["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|proposal| proposal["id"].as_str() == Some(proposal_id))
+            .unwrap();
+        return proposal["project"].as_str().map(str::to_owned);
+    }
+    if let Some(path) = id.strip_prefix("kb:") {
+        let text = kb_text(path);
+        return state["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|project| text.contains(project["name"].as_str().unwrap()))
+            .map(|project| project["name"].as_str().unwrap().to_owned());
+    }
+    if let Some(stem) = id.strip_prefix("chat:") {
+        let message = read_json(&format!("chat/messages/{stem}.json"));
+        let thread_id = message["data"]["thread_id"].as_str().unwrap();
+        for path in fs::read_dir(fixture_root().join("chat/threads")).unwrap() {
+            let thread: Value =
+                serde_json::from_str(&fs::read_to_string(path.unwrap().path()).unwrap()).unwrap();
+            if thread["id"].as_str() == Some(thread_id) {
+                let scope_id = thread["data"]["scope"]["id"].as_str().unwrap_or_default();
+                let project_id = state["project_ids"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .find(|(_, uuid)| uuid.as_str() == Some(scope_id))
+                    .map(|(id, _)| id.as_str());
+                return project_id.and_then(|project_id| {
+                    state["projects"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|project| project["id"].as_str() == Some(project_id))
+                        .map(|project| project["name"].as_str().unwrap().to_owned())
+                });
+            }
+        }
+    }
+    None
+}
+
+fn case_names_project(case: &Value, project: &Value) -> bool {
+    if case["filters"]["projects"]
+        .as_array()
+        .is_some_and(|projects| projects.contains(&project["id"]))
+    {
+        return true;
+    }
+    let mut text = case["query"].as_str().unwrap_or_default().to_owned();
+    if let Some(queries) = case.get("queries") {
+        for query in queries.as_array().unwrap() {
+            text.push(' ');
+            text.push_str(query.as_str().unwrap());
+        }
+    }
+    let text = text.to_lowercase();
+    let name = project["name"].as_str().unwrap().to_lowercase();
+    let first = name.split_whitespace().next().unwrap();
+    text.contains(&name) || text.contains(first)
 }
 
 #[test]
@@ -542,6 +784,52 @@ fn questions_freshness_labels_match_confirmation_baselines() {
 }
 
 #[test]
+fn questions_person_queries_stay_with_the_named_person() {
+    let state = source_state();
+    let memory = memory_json();
+    for case in cases() {
+        let inputs = if let Some(queries) = case.get("queries") {
+            queries
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|query| query.as_str().unwrap())
+                .collect::<Vec<_>>()
+        } else if let Some(query) = case["query"].as_str() {
+            vec![query]
+        } else {
+            Vec::new()
+        };
+        let resolved = inputs
+            .iter()
+            .map(|query| resolve_person(query, &state))
+            .collect::<Vec<_>>();
+        for hit in case["expected"].as_array().unwrap() {
+            let indexes = hit
+                .get("subquery_indexes")
+                .and_then(Value::as_array)
+                .map(|indexes| {
+                    indexes
+                        .iter()
+                        .map(|index| index.as_u64().unwrap() as usize)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_else(|| vec![0]);
+            for index in indexes {
+                if let Some(person) = resolved.get(index).and_then(Option::as_ref) {
+                    assert!(
+                        hit_involves_person(hit["id"].as_str().unwrap(), person, &state, &memory),
+                        "{} in {} does not belong to or attend with {person}",
+                        hit["id"],
+                        case["id"]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn questions_expected_items_stay_inside_granted_workspaces() {
     let state = source_state();
     for case in cases() {
@@ -555,6 +843,34 @@ fn questions_expected_items_stay_inside_granted_workspaces() {
                 "{id} in {} is in {workspace}, outside granted/filtered workspaces {allowed:?}",
                 case["id"]
             );
+        }
+    }
+}
+
+#[test]
+fn questions_unnamed_searches_exclude_confidential_projects() {
+    let state = source_state();
+    let memory = memory_json();
+    let meeting_projects = meeting_projects(&state);
+    for case in cases() {
+        for project in state["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|project| project["confidential"] == true)
+        {
+            if case_names_project(&case, project) {
+                continue;
+            }
+            for hit in case["expected"].as_array().unwrap() {
+                let id = hit["id"].as_str().unwrap();
+                assert_ne!(
+                    project_for_item(id, &state, &memory, &meeting_projects).as_deref(),
+                    Some(project["name"].as_str().unwrap()),
+                    "unnamed query {} returns confidential project item {id}",
+                    case["id"]
+                );
+            }
         }
     }
 }
