@@ -15,9 +15,10 @@ struct Row {
     speaker: Option<String>,
 }
 
-pub(crate) fn valid_external_row(row: &serde_json::Value) -> bool {
-    row.is_object()
-        && Row::deserialize(row).is_ok_and(|row| row.start_ms.is_finite() && row.start_ms >= 0.0)
+pub(crate) fn valid_external_row(line: &str) -> bool {
+    line.trim_start().starts_with('{')
+        && serde_json::from_str::<Row>(line)
+            .is_ok_and(|row| row.start_ms.is_finite() && row.start_ms >= 0.0)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, Deserialize)]
