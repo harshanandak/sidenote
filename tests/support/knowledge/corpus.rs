@@ -226,7 +226,15 @@ fn corpus_trap_inventory_is_present() {
     assert_eq!(traps["unreviewed_proposal"], "prop-pending-alias");
     assert_eq!(traps["superseded"], "mem-decision-elasticsearch");
     assert_eq!(traps["retired"], "mem-decision-shared-index");
-    assert_eq!(traps["cold_item"], "mem-commitment-audit");
+    assert_eq!(traps["cold_item"], "chat-005");
+    let cold = read_json("chat/messages/chat-005.json");
+    assert_eq!(cold["created_at"], "2025-08-01T09:05:00Z");
+    assert!(
+        cold["data"]["citations"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(traps["missing_source_path"], "kb/missing.md");
     assert!(!fixture_root().join("kb/missing.md").exists());
     assert!(read_text("memory/records.json").contains("kb/missing.md"));
@@ -321,9 +329,26 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
     }
     let hashes = state["confirmed_content_hashes"].as_object().unwrap();
     assert!(!hashes.is_empty());
-    for id in hashes.keys() {
+    for (id, baselines) in hashes.iter() {
         assert!(memory_ids.contains(id.as_str()));
+        let baselines = baselines.as_object().unwrap();
+        assert!(!baselines.is_empty());
+        for (source_ref, digest) in baselines.iter() {
+            assert!(
+                source_ref.starts_with("meeting:") || source_ref.starts_with("kb:")
+            );
+            let digest = digest.as_str().unwrap();
+            assert_eq!(digest.len(), 64);
+            assert!(digest.chars().all(|c| c.is_ascii_hexdigit()));
+        }
     }
+    assert!(
+        hashes
+            .get("mem-decision-sqlite")
+            .unwrap()
+            .get("kb:kb/decisions.md@kb-rev-2026-02-01")
+            .is_some()
+    );
     assert!(!read_text("memory/records.json").contains("confirmed_content"));
     for workspace in state["workspaces"].as_array().unwrap() {
         assert!(["personal", "team"].contains(&workspace["kind"].as_str().unwrap()));
