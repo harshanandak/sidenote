@@ -654,3 +654,168 @@ fn memory_file() -> MemoryFile {
         migration: None,
     }
 }
+
+fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, bytes)
+}
+
+fn generate(fixture: &Path, work: &Path) -> io::Result<String> {
+    let meetings = fixture.join("hex-input");
+    let folder = meetings.join(MEETING_ID);
+    write(&folder.join("manifest.json"), MANIFEST)?;
+    write(&folder.join("transcript.ndjson"), TRANSCRIPT_NDJSON)?;
+    write(&folder.join("notes.md"), USER_NOTES)?;
+
+    revision::begin(&folder, GENERATION)?;
+    let revision_id = revision::commit(&folder, &revision())?;
+
+    let state = work.join("state");
+    let store = settle::Store::new(state, meetings.clone());
+    let summary = summary(&revision_id);
+    let summary_bytes = serde_json::to_vec_pretty(&summary)?;
+    store.publish_summary(MEETING_ID, &serde_json::from_slice(&summary_bytes)?, true)?;
+    let tasks = serde_json::to_value(&tasks_file())?;
+    store.publish_projects(MEETING_ID, "Aurora launch kickoff", &tasks)?;
+
+    let memory = memory_file();
+    write(
+        &fixture.join("memory/records.json"),
+        serde_json::to_vec_pretty(&memory)?,
+    )?;
+    Ok(revision_id)
+}
+
+fn generated_paths(revision_id: &str) -> Vec<PathBuf> {
+    [
+        format!("hex-input/{MEETING_ID}/manifest.json"),
+        format!("hex-input/{MEETING_ID}/transcript.ndjson"),
+        format!("hex-input/{MEETING_ID}/notes.md"),
+        format!("hex-input/{MEETING_ID}/generation.json"),
+        format!("hex-input/{MEETING_ID}/transcript.segments.v1.json"),
+        format!("hex-input/{MEETING_ID}/revisions/{revision_id}.json"),
+        format!("hex-input/{MEETING_ID}/english-summary.json"),
+        format!("hex-input/{MEETING_ID}/tasks.json"),
+        "memory/records.json".into(),
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
+fn fixture_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/knowledge")
+}
+
+fn write_target() -> (PathBuf, PathBuf) {
+    let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
+    (
+        target.join("knowledge-fixtures"),
+        target.join("knowledge-fixtures-work"),
+    )
+}
+
+fn generate_in_temp() -> (tempfile::TempDir, PathBuf, String) {
+    let temp = tempfile::tempdir().expect("create fixture scratch");
+    let fixture = temp.path().join("fixture");
+    let work = temp.path().join("work");
+    let revision = generate(&fixture, &work).expect("generate engine fixture tree");
+    (temp, fixture, revision)
+}
+
+#[test]
+fn engine_fixture_generation_matches_committed_snapshots() {
+    if std::env::var_os("SIDENOTE_WRITE_FIXTURES").is_some() {
+        let (fixture, work) = write_target();
+        if fixture.exists() {
+            fs::remove_dir_all(&fixture).expect("replace generated fixture tree");
+        }
+        if work.exists() {
+            fs::remove_dir_all(&work).expect("replace generated fixture work tree");
+        }
+        let revision = generate(&fixture, &work).expect("write engine fixture tree");
+        eprintln!(
+            "wrote knowledge fixtures to {} (revision {revision})",
+            fixture.display()
+        );
+        return;
+    }
+
+    let (_temp, generated_root, revision) = generate_in_temp();
+    for relative in generated_paths(&revision) {
+        let generated_path = generated_root.join(&relative);
+        let committed_path = fixture_root().join(&relative);
+        let generated = fs::read(&generated_path)
+            .unwrap_or_else(|e| panic!("read generated {}: {e}", relative.display()));
+        let committed = fs::read(&committed_path)
+            .unwrap_or_else(|e| panic!("read committed {}: {e}", relative.display()));
+        if generated != committed {
+            let position = generated
+                .iter()
+                .zip(&committed)
+                .position(|(a, b)| a != b)
+                .unwrap_or_else(|| generated.len().min(committed.len()));
+            panic!(
+                "engine fixture drift at {}: generated {} bytes, committed {} bytes, first difference at byte {position}",
+                relative.display(),
+                generated.len(),
+                committed.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn engine_fixture_revision_round_trips_through_publication() {
+    let (_temp, fixture, revision_id) = generate_in_temp();
+    let folder = fixture.join("hex-input").join(MEETING_ID);
+    let (loaded_id, loaded) = revision::load(&folder, None)
+        .expect("load selected revision")
+        .expect("selected revision exists");
+    assert_eq!(loaded_id, revision_id);
+    assert_eq!(loaded.generation, GENERATION.to_string());
+    assert!(loaded.transcript.segments.iter().any(|segment| {
+        segment.lang == "hi"
+            && segment.text_en.as_deref() == Some("Review the launch risk before Friday.")
+    }));
+    let pinned = revision::load(&folder, Some(&revision_id))
+        .expect("load pinned revision")
+        .expect("pinned revision exists");
+    assert_eq!(pinned.0, revision_id);
+}
+
+#[test]
+fn engine_fixture_summary_tasks_and_memory_decode_as_engine_types() {
+    let (_temp, fixture, revision_id) = generate_in_temp();
+    let folder = fixture.join("hex-input").join(MEETING_ID);
+    let summary_bytes = fs::read(folder.join("english-summary.json")).unwrap();
+    let summary: schema::Summary = serde_json::from_slice(&summary_bytes).unwrap();
+    assert_eq!(summary.schema, 2);
+    assert_eq!(
+        summary
+            .made_by
+            .as_ref()
+            .and_then(|by| by.get("transcript_revision"))
+            .and_then(|value| value.as_str()),
+        Some(revision_id.as_str())
+    );
+    assert_eq!(summary.todo.len(), 2);
+
+    let tasks: crate::core::TasksFile =
+        serde_json::from_slice(&fs::read(folder.join("tasks.json")).unwrap()).unwrap();
+    assert_eq!(tasks.tasks.len(), 2);
+    assert_eq!(tasks.meeting_project.as_deref(), Some("Aurora Launch"));
+
+    let memory: MemoryFile =
+        serde_json::from_slice(&fs::read(fixture.join("memory/records.json")).unwrap()).unwrap();
+    assert_eq!(memory.schema_version, 1);
+    assert_eq!(memory.records.len(), 20);
+    assert!(
+        memory
+            .proposals
+            .iter()
+            .any(|proposal| proposal.status == ProposalStatus::Pending)
+    );
+}
