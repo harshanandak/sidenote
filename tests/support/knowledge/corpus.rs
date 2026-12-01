@@ -44,6 +44,26 @@ pub fn memory() -> MemoryFile {
     serde_json::from_str(&read_text("memory/records.json")).unwrap()
 }
 
+fn validate_workspace_map(
+    assignments: &Value,
+    expected: BTreeSet<String>,
+    kind: &str,
+    workspace_ids: &BTreeSet<String>,
+) {
+    let assignments = assignments
+        .as_object()
+        .unwrap_or_else(|| panic!("item_workspaces.{kind} must be an object"));
+    let actual = assignments.keys().cloned().collect::<BTreeSet<_>>();
+    assert_eq!(actual, expected, "item_workspaces.{kind} keys differ");
+    for (id, workspace) in assignments {
+        let workspace = workspace.as_str().unwrap();
+        assert!(
+            workspace_ids.contains(workspace),
+            "item_workspaces.{kind}.{id} uses unknown workspace {workspace}"
+        );
+    }
+}
+
 fn le16(bytes: &[u8], at: usize) -> usize {
     u16::from_le_bytes([bytes[at], bytes[at + 1]]) as usize
 }
@@ -392,7 +412,7 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
     let memory_ids = memory
         .records
         .iter()
-        .map(|record| record.id.as_str())
+        .map(|record| record.id.clone())
         .collect::<BTreeSet<_>>();
     assert_eq!(memory_ids.len(), 20);
     for (path, ids) in links["kb_to_memory"].as_object().unwrap() {
@@ -434,9 +454,63 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
             .is_some()
     );
     assert!(!read_text("memory/records.json").contains("confirmed_content"));
+    let workspace_ids = state["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|workspace| workspace["id"].as_str().unwrap().to_owned())
+        .collect::<BTreeSet<_>>();
     for workspace in state["workspaces"].as_array().unwrap() {
         assert!(["personal", "team"].contains(&workspace["kind"].as_str().unwrap()));
     }
+    let item_workspaces = &state["item_workspaces"];
+    validate_workspace_map(
+        &item_workspaces["meetings"],
+        live_meetings.clone(),
+        "meetings",
+        &workspace_ids,
+    );
+    validate_workspace_map(
+        &item_workspaces["memory"],
+        memory_ids.clone(),
+        "memory",
+        &workspace_ids,
+    );
+    validate_workspace_map(
+        &item_workspaces["proposals"],
+        memory
+            .proposals
+            .iter()
+            .map(|proposal| proposal.proposal.id.clone())
+            .collect(),
+        "proposals",
+        &workspace_ids,
+    );
+    validate_workspace_map(
+        &item_workspaces["projects"],
+        state["projects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|project| project["id"].as_str().unwrap().to_owned())
+            .collect(),
+        "projects",
+        &workspace_ids,
+    );
+    validate_workspace_map(
+        &item_workspaces["kb"],
+        walk_files(&fixture_root().join("kb"))
+            .into_iter()
+            .map(|path| {
+                format!(
+                    "kb/{}",
+                    path.file_name().unwrap().to_string_lossy().into_owned()
+                )
+            })
+            .collect(),
+        "kb",
+        &workspace_ids,
+    );
     assert!(links["future_fields"]["search_schema"].is_string());
     assert!(links["future_fields"]["card_schema"].is_string());
 }
