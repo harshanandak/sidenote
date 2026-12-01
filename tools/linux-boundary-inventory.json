@@ -227,6 +227,8 @@
 
   "src/core/notes/joined.rs": "6556e1d17963d44dd2ec4ffd88607ecca040a20b2c53aa226f9afa6968fc3a13",
 
+  "src/core/notes/knowledge_fixture_tests.rs": "3dca6526c1f4e21f07070266aa17d493c3efcd0e271530189710604cb0c15a98",
+
   "src/core/notes/queue.rs": "7a356b2cfa3beea2e117f6b8033b8a5a8758764c9f807684bd4d197646342660",
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
