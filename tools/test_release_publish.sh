@@ -844,7 +844,7 @@ baseline_advance_cases() {
         assert_public_generation "$previous" "$old_version" "$old_sha"
         if [[ $mode == split ]]; then
             run_retention_attempt 1 'Previous Latest generation could not be restored and verified.' "$writes"$'\nPATCH' \
-                ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_CHANGE=transport
+                ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_CHANGE=transport GH_TOKEN=fixture-redaction-canary
             served=$candidate expected_ref=$old_sha
             advance=(ASSET_DIR="$tmp/newer" RELEASE_TAG="$newer_tag" RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98)
         else
