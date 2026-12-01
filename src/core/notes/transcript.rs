@@ -157,7 +157,15 @@ pub(super) fn chosen_sized(
         )
         .map(|reading| reading.map(joined_selection));
     }
-    chosen_part_sized(root, id, folder, chosen, ended_ms, now, duration_ms)
+    chosen_part_sized(
+        root,
+        id,
+        || captured(folder),
+        chosen,
+        ended_ms,
+        now,
+        duration_ms,
+    )
 }
 fn joined_selection((revision, rendered, reasons, language): Reading) -> Selection {
     Selection {
@@ -196,12 +204,20 @@ pub(super) fn chosen_part(
     ended_ms: i64,
     now_ms: i64,
 ) -> io::Result<Option<Selection>> {
-    chosen_part_sized(root, id, folder, chosen, ended_ms, &|| now_ms, None)
+    chosen_part_sized(
+        root,
+        id,
+        || captured(folder),
+        chosen,
+        ended_ms,
+        &|| now_ms,
+        None,
+    )
 }
-fn chosen_part_sized(
+pub(super) fn chosen_part_sized<B: AsRef<[u8]>>(
     root: &Path,
     id: &str,
-    folder: &Path,
+    capture: impl FnOnce() -> io::Result<B>,
     chosen: Option<&str>,
     ended_ms: i64,
     now: &dyn Fn() -> i64,
@@ -214,7 +230,7 @@ fn chosen_part_sized(
     }
     // Healthy pins never need originals; failed pins can request Hex at the deadline.
     let baseline = || -> io::Result<Vec<Chunk>> {
-        Ok(String::from_utf8_lossy(&captured(folder)?)
+        Ok(String::from_utf8_lossy(capture()?.as_ref())
             .lines()
             .enumerate()
             .filter_map(|(i, line)| {

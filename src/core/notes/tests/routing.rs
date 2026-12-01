@@ -67,6 +67,53 @@ fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
         );
     }
     assert!(frames.is_empty());
+
+    let parts: Vec<crate::core::meeting_parts::Part> =
+        store_io::read(&prepared.join("sidenote-parts.json")).unwrap();
+    let manifest: serde_json::Value = store_io::read(&prepared.join("manifest.json")).unwrap();
+    let aggregate = fs::read_to_string(prepared.join("transcript.ndjson")).unwrap();
+    let frames = super::super::external_baselines::frames(&sidecar, parts.len()).unwrap();
+    let retained = super::super::joined::Retained {
+        requested_ms: manifest["notes_requested_at_ms"].as_i64().unwrap(),
+        parts: &parts,
+        frames: &frames,
+        transcript: &aggregate,
+    };
+    let rendered = |at| {
+        super::super::joined::chosen(&root.0, hex, ID, &prepared, None, 0, at)
+            .unwrap()
+            .unwrap()
+            .1
+    };
+    let expected = rendered(20_000);
+    assert_eq!(expected.lines().count(), 2);
+    let edited = br#"{"start_ms":1000,"text":"Edited physical transcript"}"#;
+    fs::write(folder.join("hex-original/transcript.ndjson"), edited).unwrap();
+    fs::write(second.join("transcript.ndjson"), edited).unwrap();
+    assert!(rendered(30_000).contains("Edited physical transcript"));
+    for name in ["manifest.json", "sidenote-parts.json", "transcript.ndjson"] {
+        fs::write(prepared.join(name), b"invalid after capture").unwrap();
+    }
+    let choose = |pin, at| {
+        super::super::joined::chosen_with(
+            &root.0,
+            hex,
+            ID,
+            &prepared,
+            pin,
+            (0, at),
+            Some(&retained),
+        )
+        .unwrap()
+        .unwrap()
+        .1
+    };
+    assert_eq!(choose(None, 40_000), expected);
+    let missing = "0".repeat(64);
+    assert_eq!(
+        choose(Some(&missing), retained.requested_ms + 360_001),
+        transcript::render(&aggregate)
+    );
 }
 
 #[test]
