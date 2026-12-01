@@ -624,6 +624,7 @@ time.sleep(60)
         if ($originalAcl) { Set-Acl -LiteralPath $target -AclObject $originalAcl }
         if ($null -ne $fileAttributes -and [IO.File]::Exists($readonlyFile)) { [IO.File]::SetAttributes($readonlyFile, $fileAttributes) }
         [IO.File]::SetAttributes($targetChild, $attributes)
+        if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction) }
         if ([IO.Directory]::Exists($sample)) { [IO.Directory]::Delete($sample, $true) }
     }
     if ([IO.Directory]::GetFileSystemEntries($root).Length) { throw 'FAIL prepare.entry.cleanup_observation_teardown' }
