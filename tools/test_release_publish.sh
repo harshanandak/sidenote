@@ -183,6 +183,10 @@ curl() {
                 cat -- "$PUBLIC_ASSET_OVERLAY/$name"
                 return $?
             fi
+            if [[ ${SNAPSHOT_DOWNLOAD_FAIL:-0} == 1 && ! -s $WRITE_LOG && $name == sidenote-latest-Setup.exe ]]; then
+                : > "$REMOTE_STATE/snapshot-download-failed"
+                return 1
+            fi
             if [[ -n ${SNAPSHOT_CACHE:-} && ! -s $WRITE_LOG ]]; then cat -- "$SNAPSHOT_CACHE/$name"; return $?; fi
             if [[ $name == SHA256SUMS && ( ${SNAPSHOT_ID_CHANGE:-0} == 1 || ${SNAPSHOT_HANG:-0} == 1 ) ]]; then
                 : > "$REMOTE_STATE/snapshot-read"
@@ -519,19 +523,23 @@ run_recovery_case() {
     local name=$1 candidate=$2 candidate_tag=$3 damage=$4
     local expected_exit=$5 expected_output=$6 expected_writes=$7
     local output status=0
-    local remote="$tmp/remote-$damage" log="$tmp/writes-$damage"
+    local remote="$tmp/remote-$damage" state="$tmp/recovery-state-$damage" log="$tmp/writes-$damage"
     local full="sidenote-${RELEASE_TAG#v}-latest-full.nupkg"
+    local old_sha=abcdef0123456789abcdef0123456789abcdef01
     local candidate_sha=$RELEASE_SHA candidate_version=${candidate_tag#v}
     if [[ $candidate_tag != "$RELEASE_TAG" ]]; then
         candidate_sha=fedcba9876543210fedcba9876543210fedcba98
     fi
     local rolling_uploads=$'upload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json'
 
-    mkdir "$remote"
+    mkdir "$remote" "$state"
     cp -- "$tmp/older"/* "$remote/"
+    printf '%s\n' "$old_sha" > "$state/tag-sha"
+    printf 'Sidenote latest %s\n' "$older_tag" > "$state/title"
+    seed_notes "$older_tag" "$old_sha" > "$state/notes"
     : > "$log"
     output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
-        ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" WRITE_LOG="$log" FAIL_FEED_UPLOAD=1 \
+        ASSET_DIR="$tmp/proved" REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" FAIL_FEED_UPLOAD=1 \
         bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
     if [[ $status != 1 || $output != *'Simulated failed feed upload after deletion'* ||
         $(<"$log") != "upload $full"$'\n'"$rolling_uploads" ||
@@ -542,14 +550,18 @@ run_recovery_case() {
 
     case $damage in
         package) echo corrupted > "$remote/$full" ;;
-        installer) echo corrupted > "$remote/sidenote-latest-Setup.exe" ;;
+        installer)
+            echo corrupted > "$remote/sidenote-latest-Setup.exe"
+            # A newer release title rules out resuming this candidate's shared upload.
+            printf 'Sidenote latest %s\n' "$newer_tag" > "$state/title"
+            ;;
         delta) echo corrupted > "$remote/sidenote-$candidate_version-latest-delta.nupkg" ;;
         checksum)
             : > "$log"
             status=0
             output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
                 ASSET_DIR="$candidate" RELEASE_TAG="$candidate_tag" RELEASE_SHA="$candidate_sha" \
-                REMOTE_ASSETS="$remote" WRITE_LOG="$log" FAIL_CHECKSUM_UPLOAD=1 \
+                REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" FAIL_CHECKSUM_UPLOAD=1 \
                 bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
             if [[ $status != 1 || $output != *'Simulated failed checksum upload after deletion'* ||
                 $(<"$log") != $'upload sidenote-latest-Setup.exe\nupload SHA256SUMS' ||
@@ -565,7 +577,7 @@ run_recovery_case() {
     status=0
     output=$(MAIN_STATUS=ahead TAG_RESPONSE=exact LATEST_STATUS=ahead RELEASE_STATE=exists DRY_RUN=0 \
         ASSET_DIR="$candidate" RELEASE_TAG="$candidate_tag" RELEASE_SHA="$candidate_sha" \
-        REMOTE_ASSETS="$remote" WRITE_LOG="$log" \
+        REMOTE_ASSETS="$remote" REMOTE_STATE="$state" WRITE_LOG="$log" \
         bash "$(dirname "$0")/release_publish.sh" 2>&1) || status=$?
     if [[ $status != "$expected_exit" || $output != *"$expected_output"* || $(<"$log") != "$expected_writes" ]]; then
         printf '%s failed (exit %s):\n%s\n' "$name" "$status" "$output" >&2
@@ -624,7 +636,8 @@ run_retention_case() {
     local name=$1 failure=$2
     local remote="$tmp/assets-$failure" state="$tmp/state-$failure" log="$tmp/write-log-$failure"
     local old_sha=abcdef0123456789abcdef0123456789abcdef01
-    local old_title='Sidenote latest v0.1.1-dev.2.main.134' old_notes='previous release notes'
+    local old_title='Sidenote latest v0.1.1-dev.2.main.134' old_notes
+    old_notes=$(seed_notes v0.1.1-dev.2.main.134 "$old_sha")
     local oldest=sidenote-0.1.1-dev.2.main.132-latest-full.nupkg pending=releases.latest.json.pending
     local full="sidenote-${RELEASE_TAG#v}-latest-full.nupkg"
     local feed_upload='upload releases.latest.json' finish=$'PATCH\nedit'
@@ -696,6 +709,7 @@ run_completed_retention_case() {
     cp -- "$tmp/retained-134"/* "$tmp/retained-133"/*.nupkg "$remote/"
     echo abcdef0123456789abcdef0123456789abcdef01 > "$state/tag-sha"
     echo 'Sidenote latest v0.1.1-dev.2.main.134' > "$state/title"
+    seed_notes v0.1.1-dev.2.main.134 "$(<"$state/tag-sha")" > "$state/notes"
     run_retention_attempt 0 'Rolling latest-main release branch: exists' \
         "upload $full"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\nupload releases.latest.json\nPATCH\nedit'
 
@@ -773,6 +787,82 @@ read_public_asset() {
         curl --disable "https://github.com/fixture/sidenote/releases/download/latest-main/$1" 2>/dev/null
 }
 
+assert_public_assets() {
+    local asset
+    for asset in "$1"/*; do read_public_asset "${asset##*/}" | cmp -- - "$asset" || return 1; done
+}
+
+assert_public_generation() {
+    matches_generation "$@" && assert_public_assets "$1"
+}
+
+baseline_refusal_cases() {
+    local name mode before start
+    local previous="$tmp/retained-134" old_version=v0.1.1-dev.2.main.134
+    for mode in unavailable missing stale nul identity snapshot-timeout; do
+        name="baseline-refuses-before-writes/$mode"
+        seed_readback_case
+        local -a fault=()
+        case $mode in
+            unavailable) fault=(SNAPSHOT_DOWNLOAD_FAIL=1) ;;
+            missing) rm -- "$remote/$setup" ;;
+            stale)
+                fault=(SNAPSHOT_CACHE="$previous")
+                echo 'different Setup bytes in the authenticated inventory' > "$remote/$setup"
+                (cd "$remote" && sha256sum -- "$setup" "$feed" "sidenote-${old_version#v}-latest-full.nupkg") > "$remote/$sums"
+                ;;
+            nul) sed -i '1s/  /\x00  /' "$remote/$sums" ;;
+            identity) fault=(SNAPSHOT_ID_CHANGE=1) ;;
+            snapshot-timeout) fault=(SNAPSHOT_HANG=1) ;;
+        esac
+        before=$(RELEASE_STATE=exists asset_inventory "$remote"/*)
+        start=$SECONDS
+        run_retention_attempt 1 "$baseline_error" '' ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 "${fault[@]}"
+        [[ $(RELEASE_STATE=exists asset_inventory "$remote"/*) == "$before" && $(<"$state/tag-sha") == "$old_sha" &&
+            $(<"$state/title") == "Sidenote latest $old_version" ]]
+        cmp -- "$state/notes" <(seed_notes "$old_version" "$old_sha")
+        if [[ $mode == unavailable ]]; then [[ -f $state/snapshot-download-failed ]]; fi
+        if [[ $mode == snapshot-timeout ]]; then [[ -f $state/snapshot-hung && $((SECONDS-start)) -lt 15 ]]; fi
+        if [[ $mode == @(unavailable|identity|snapshot-timeout) ]]; then assert_public_generation "$previous" "$old_version" "$old_sha"; fi
+        echo "Passed: $name"
+        if [[ $mode == @(unavailable|snapshot-timeout) ]]; then
+            name="baseline-retry-after-$mode"
+            run_retention_attempt 0 "Verified public Latest feed, Setup, checksums, packages, tag and notes for $RELEASE_TAG ($RELEASE_SHA)." \
+                "$writes"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
+            assert_public_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
+            echo "Passed: $name"
+        fi
+    done
+}
+
+baseline_advance_cases() {
+    local name mode served expected_ref before
+    local -a advance
+    for mode in split missing-ref; do
+        name="baseline-refuses-newer-advance/$mode"
+        seed_readback_case
+        assert_public_generation "$previous" "$old_version" "$old_sha"
+        if [[ $mode == split ]]; then
+            run_retention_attempt 1 'Previous Latest generation could not be restored and verified.' "$writes"$'\nPATCH' \
+                ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_CHANGE=transport GH_TOKEN=fixture-redaction-canary
+            served=$candidate expected_ref=$old_sha
+            advance=(ASSET_DIR="$tmp/newer" RELEASE_TAG="$newer_tag" RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98)
+        else
+            : > "$state/tag-sha"
+            served=$previous expected_ref=
+            advance=(ASSET_DIR="$candidate" TAG_RESPONSE=absent)
+        fi
+        assert_public_assets "$served"
+        before=$(RELEASE_STATE=exists asset_inventory "$remote"/*)
+        run_retention_attempt 1 "$baseline_error" '' "${advance[@]}"
+        [[ $(RELEASE_STATE=exists asset_inventory "$remote"/*) == "$before" && $(<"$state/tag-sha") == "$expected_ref" &&
+            $(<"$state/title") == "Sidenote latest $old_version" ]]
+        cmp -- "$state/notes" <(seed_notes "$old_version" "$old_sha")
+        assert_public_assets "$served"
+        echo "Passed: $name"
+    done
+}
+
 assert_asset_id_reads() {
     local asset name id
     [[ ! -e $state/asset-alias-reads && -s $state/asset-id-reads ]]
@@ -784,15 +874,14 @@ assert_asset_id_reads() {
 }
 
 restore_cases() {
-    local name mode asset operation expected boundary previous="$tmp/retained-134" start repair
+    local name mode asset operation expected boundary previous="$tmp/retained-134" repair
     local refused="$writes"$'\nPATCH' attempted
     local -a refusal=(FAIL_REF_UPDATE=1 GH_TOKEN=fixture-redaction-canary ANNOTATED_REF=1)
     name=ref-update-403-restores-previous
     seed_readback_case
     run_retention_attempt 1 'Previous Latest generation restored and verified.' "$refused"$'\n'"$retry" \
         ASSET_DIR="$candidate" "${refusal[@]}"
-    matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha"
-    for asset in "$previous"/*; do read_public_asset "${asset##*/}" | cmp -- - "$asset"; done
+    assert_public_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha"
     echo "Passed: $name"
 
     name=restore-public-readback-ignores-stale-alias
@@ -813,14 +902,9 @@ restore_cases() {
     matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha"
     echo "Passed: $name"
 
-    for mode in unavailable stale nul identity ref release package transport restore-next restore-read \
-            uncertain conflict message no-status snapshot-timeout; do
+    for mode in ref release package transport restore-next restore-read uncertain conflict message no-status; do
         local -a fault=()
         case $mode in
-            unavailable) name=restore-refused-unverifiable-baseline ;;
-            stale) name=stale-snapshot-rejected; fault=(SNAPSHOT_CACHE="$previous") ;;
-            nul) name=nul-manifest-snapshot-rejected ;;
-            identity) name=snapshot-identity-changed; fault=(SNAPSHOT_ID_CHANGE=1) ;;
             ref) name=ref-changed-before-restore; fault=(REFUSAL_CHANGE=ref) ;;
             release) name=release-changed-before-restore; fault=(REFUSAL_CHANGE=release) ;;
             package) name=package-changed-before-restore; fault=(REFUSAL_CHANGE=package) ;;
@@ -829,18 +913,11 @@ restore_cases() {
             restore-read) name=restore-public-readback-failed; fault=(REFUSAL_CHANGE=restore-read) ;;
             uncertain) name=uncertain-ref-update-does-not-restore; fault=(REFUSAL_HTTP=500) ;;
             conflict|message|no-status) name="refusal-authority/$mode"; fault=(REFUSAL_CHANGE="$mode") ;;
-            snapshot-timeout) name=snapshot-timeout-keeps-forward-repair; fault=(SNAPSHOT_HANG=1) ;;
         esac
         seed_readback_case
         expected='Previous Latest generation could not be restored and verified.'
         attempted=$refused
         case $mode in
-            unavailable) rm -- "$remote/$setup" ;;
-            nul) sed -i '1s/  /\x00  /' "$remote/$sums" ;;
-            stale)
-                echo 'different Setup bytes in the authenticated inventory' > "$remote/$setup"
-                (cd "$remote" && sha256sum -- "$setup" "$feed" 'sidenote-0.1.1-dev.2.main.134-latest-full.nupkg') > "$remote/$sums"
-                ;;
             uncertain) expected='(HTTP 500)' ;;
             conflict|message) expected='Update Latest tag ref failed.' ;;
             no-status) expected='gh: transport failed' ;;
@@ -850,7 +927,6 @@ restore_cases() {
                 expected=$'Public Latest restore observation failed at SHA256SUMS contents.\n'"$expected"
                 ;;
         esac
-        start=$SECONDS
         run_retention_attempt 1 "$expected" "$attempted" ASSET_DIR="$candidate" "${refusal[@]}" "${fault[@]}"
         case $mode in
             restore-read) matches_generation "$previous" v0.1.1-dev.2.main.134 "$old_sha" ;;
@@ -861,11 +937,6 @@ restore_cases() {
             *) read_public_asset "$setup" | cmp -- - "$candidate/$setup" ;;
         esac
         [[ $(<"$state/tag-sha") == "$old_sha" && -f $remote/$oldest && -f $remote/$pending ]]
-        if [[ $mode == snapshot-timeout ]]; then [[ -f $state/snapshot-hung && $((SECONDS-start)) -lt 15 ]]; fi
-        if [[ $mode == unavailable || $mode == snapshot-timeout ]]; then
-            run_retention_attempt 0 'Latest publish completed' $'PATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
-            matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
-        fi
         echo "Passed: $name"
     done
 
@@ -933,6 +1004,8 @@ restore_cases() {
 readback_cases() {
     local name=ref-update-403-diagnostics old_sha=abcdef0123456789abcdef0123456789abcdef01
     local remote state log candidate="$tmp/readback-candidate" observed= boundary generation operation fault failure retry cleanup
+    local previous="$tmp/retained-134" old_version=v0.1.1-dev.2.main.134
+    local baseline_error='Could not verify the previous Latest rollback baseline; refusing to publish.'
     local full="sidenote-${RELEASE_TAG#v}-latest-full.nupkg" delta="sidenote-${RELEASE_TAG#v}-latest-delta.nupkg"
     local setup=sidenote-latest-Setup.exe sums=SHA256SUMS feed=releases.latest.json
     local oldest=sidenote-0.1.1-dev.2.main.132-latest-full.nupkg pending=releases.latest.json.pending writes
@@ -940,12 +1013,14 @@ readback_cases() {
     writes=$(printf 'upload %s\n' "$delta" "$full" "$setup" "$sums" "$feed")
     cleanup=$'\n'"delete-asset $oldest"$'\n'"delete-asset $pending"
     retry=$(printf 'upload %s\n' "$setup" "$sums" "$feed")
+    local refused_and_restored="$writes"$'\nPATCH\n'"$retry"
     seed_readback_case
-    rm -- "$remote/$setup"
     run_retention_attempt 1 \
-        $'Update Latest tag ref failed.\ngh: Resource not accessible by integration [redacted] (HTTP 403)' "$writes"$'\nPATCH' \
+        $'Update Latest tag ref failed.\ngh: Resource not accessible by integration [redacted] (HTTP 403)\nPrevious Latest generation restored and verified.' \
+        "$refused_and_restored" \
         ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 GH_TOKEN=fixture-redaction-canary
     [[ $(<"$state/tag-sha") == "$old_sha" && -f $remote/$oldest ]]
+    assert_public_generation "$previous" "$old_version" "$old_sha"
     echo "Passed: $name"
 
     (
@@ -953,19 +1028,22 @@ readback_cases() {
         export GH_TOKEN=fixture-redaction-canary
         name=ref-update-403-allowlisted-headers
         seed_readback_case
-        rm -- "$remote/$setup"
         expected_ref_headers=$'X-GitHub-Request-Id: D6F1:517AA:1EEA9:30DFE:67ABC234\n'\
 $'X-Accepted-GitHub-Permissions: contents=write; contents=write, workflows=write'
         headers=$'x-github-request-id: D6F1:517AA:1EEA9:30DFE:67ABC234\r\n'\
 $'x-accepted-github-permissions: contents=write; contents=write, workflows=write\r\n'
-        run_retention_attempt 1 '(HTTP 403)' "$writes"$'\nPATCH' ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_HEADERS="$headers"
+        local restored='Previous Latest generation restored and verified.'
+        run_retention_attempt 1 $'(HTTP 403)\n'"$expected_ref_headers"$'\n'"$restored" "$refused_and_restored" \
+            ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_HEADERS="$headers"
+        assert_public_generation "$previous" "$old_version" "$old_sha"
         echo "Passed: $name"
         name=ref-update-403-malformed-headers
         seed_readback_case
-        rm -- "$remote/$setup"
         expected_ref_headers=
         headers=$'X-GitHub-Request-Id: AB:ZZ\r\nX-Accepted-GitHub-Permissions: contents=owner\r\n'
-        run_retention_attempt 1 '(HTTP 403)' "$writes"$'\nPATCH' ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_HEADERS="$headers"
+        run_retention_attempt 1 $'(HTTP 403)\n'"$restored" "$refused_and_restored" \
+            ASSET_DIR="$candidate" FAIL_REF_UPDATE=1 REFUSAL_HEADERS="$headers"
+        assert_public_generation "$previous" "$old_version" "$old_sha"
         echo "Passed: $name"
 
         local mode token request_id_header='X-GitHub-Request-Id: AB:CD'
@@ -974,7 +1052,6 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
                 space-before-colon tab-before-colon; do
             name="ref-update-403-$mode"
             seed_readback_case
-            rm -- "$remote/$setup"
             headers=
             expected_ref_headers=
             token=$GH_TOKEN
@@ -1003,13 +1080,14 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
                 space-before-colon) headers=$'X-GitHub-Request-Id : 3C:4D\r\n'"$request_id_header$crlf" ;;
                 tab-before-colon) headers=$'X-GitHub-Request-Id\t: 3C:4D\r\n'"$request_id_header$crlf" ;;
             esac
-            run_retention_attempt 1 '(HTTP 403)' "$writes"$'\nPATCH' ASSET_DIR="$candidate" \
+            run_retention_attempt 1 $'(HTTP 403)\n'"${expected_ref_headers:+$expected_ref_headers$'\n'}$restored" "$refused_and_restored" ASSET_DIR="$candidate" \
                 FAIL_REF_UPDATE=1 GH_TOKEN="$token" REFUSAL_HEADERS="$headers"
+            assert_public_generation "$previous" "$old_version" "$old_sha"
             echo "Passed: $name"
         done
     )
 
-    name=forward-repair/after-checksum-failure
+    name=retry-after-checksum-failure
     seed_readback_case
     run_retention_attempt 1 'Simulated failed checksum upload after deletion' \
         "${writes%$'\n'*}" ASSET_DIR="$candidate" FAIL_CHECKSUM_UPLOAD=1
@@ -1018,6 +1096,12 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
     if read_public_asset "$sums" >/dev/null; then
         echo "$name left the checksum available." >&2; return 1
     fi
+    run_retention_attempt 1 "$baseline_error" '' ASSET_DIR="$candidate"
+    [[ ! -e $remote/$sums && $(<"$state/tag-sha") == "$old_sha" ]]
+    read_public_asset "$setup" | cmp -- - "$candidate/$setup"
+    read_public_asset "$feed" | cmp -- - "$previous/$feed"
+    cp -- "$previous/$setup" "$previous/$sums" "$remote/"
+    assert_public_generation "$previous" "$old_version" "$old_sha"
     run_retention_attempt 0 'Latest publish completed' "$retry"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
     matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
     echo "Passed: $name"
@@ -1032,10 +1116,13 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
 
     name=public-readback-delayed-visibility
     seed_readback_case
-    run_retention_attempt 0 'Public Latest observation 1/4 failed at release metadata.' "$writes"$'\nPATCH\nedit'"$cleanup" \
-        ASSET_DIR="$candidate" READBACK_FAULT=delayed
+    run_retention_attempt 0 $'Public Latest observation 1/4 failed at release metadata.\n'\
+"Verified public Latest feed, Setup, checksums, packages, tag and notes for $RELEASE_TAG ($RELEASE_SHA)." \
+        "$writes"$'\nPATCH\nedit'"$cleanup" \
+        ASSET_DIR="$candidate" READBACK_FAULT=delayed STALE_ALIAS_MANIFEST="$previous/$sums"
     [[ $(<"$state/readback-pauses") == 5 ]]
-    matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
+    assert_asset_id_reads "$candidate"
+    assert_public_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
     echo "Passed: $name"
 
     name=public-readback-attempt-cap
@@ -1130,7 +1217,9 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
         seed_readback_case
         local tag_response=exact
         if [[ $boundary == ref-post ]]; then
-            observed="$writes"
+            # This path creates a missing ref while repairing a missing feed.
+            rm -- "$remote/$feed"
+            observed=$(printf 'upload %s\n' "$setup" "$sums" "$delta" "$full" "$feed")
             tag_response=absent
             : > "$state/tag-sha"
         fi
@@ -1142,7 +1231,10 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
                 echo "$name left the removed asset available." >&2; return 1
             fi ;;
             upload:*) read_public_asset "${boundary#*:}" | cmp -- - "$candidate/${boundary#*:}" ;;
-            ref|ref-post) [[ $(<"$state/tag-sha") == "$RELEASE_SHA" ]] ;;
+            ref|ref-post)
+                [[ $(<"$state/tag-sha") == "$RELEASE_SHA" ]]
+                assert_public_assets "$candidate"
+                ;;
         esac
         case $generation in
             old) matches_generation "$tmp/retained-134" v0.1.1-dev.2.main.134 "$old_sha" ;;
@@ -1156,8 +1248,14 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
         esac
         echo "Passed: $name ($generation)"
         if [[ $boundary == "clobber:$setup" ]]; then
-            name=forward-repair/after-setup-deletion
+            name=retry-after-setup-deletion
             read_public_asset "$feed" | cmp -- - "$tmp/retained-134/$feed"
+            run_retention_attempt 1 "$baseline_error" '' ASSET_DIR="$candidate"
+            [[ ! -e $remote/$setup && $(<"$state/tag-sha") == "$old_sha" ]]
+            read_public_asset "$sums" | cmp -- - "$previous/$sums"
+            read_public_asset "$feed" | cmp -- - "$previous/$feed"
+            cp -- "$previous/$setup" "$remote/"
+            assert_public_generation "$previous" "$old_version" "$old_sha"
             run_retention_attempt 0 'Latest publish completed' "$retry"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate"
             matches_generation "$candidate" "$RELEASE_TAG" "$RELEASE_SHA"
             echo "Passed: $name"
@@ -1184,6 +1282,8 @@ delete:$oldest|new|delete-asset $oldest
 delete:$pending|new|delete-asset $pending
 ref-post|partial|POST
 BOUNDARIES
+    baseline_refusal_cases
+    baseline_advance_cases
     restore_cases
 }
 

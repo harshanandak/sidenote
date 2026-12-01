@@ -677,10 +677,9 @@ refresh_latest_release() {
             packages+=("$asset")
         fi
     done
-    if [[ $DRY_RUN == 0 && $latest_tag_exists == true && $published_cmp == 1 && $feed_missing == false &&
-        $rolling_name == "Sidenote latest v$published_version" ]]; then
+    if [[ $DRY_RUN == 0 && $published_cmp == 1 && $feed_missing == false ]]; then
         local baseline
-        if baseline=$(
+        if [[ $latest_tag_exists == true ]] && baseline=$(
             export inventory published_version readback_dir notes_file public_api
             export -f capture_latest_baseline latest_ref latest_release_meta latest_release_observation authenticated_latest_read \
                 verify_public_latest check_public_latest_identity record_latest_readback_failure public_read public_read_asset latest_file_proof
@@ -688,7 +687,8 @@ refresh_latest_release() {
         ); then
             { read -r baseline_ref; read -r baseline_proof; read -r baseline_meta; } <<< "$baseline"
         else
-            echo 'Previous Latest generation is unavailable for restoration.' >&2
+            echo 'Could not verify the previous Latest rollback baseline; refusing to publish.' >&2
+            exit 1
         fi
     fi
     if [[ $feed_missing == true ]]; then
