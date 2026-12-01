@@ -436,7 +436,7 @@ pub(super) struct LogoAccent {
     pub tile: Color,
 }
 
-// Logo contrast in plan row 45 uses the minimum for graphical marks.
+// Appearance controls and logo tips use the graphical contrast minimum in plan rows 43 and 45.
 #[cfg(test)]
 const MIN_ACCENT_CONTRAST: f32 = 3.0;
 
@@ -465,56 +465,86 @@ pub(super) fn preset_palettes(
         tokens.border_strong = line;
     }
 
+    let page = component_palette(&tokens);
+    let sidebar = Palette {
+        accent: tokens.sidebar.focus_ring,
+        ..component_sidebar_palette(tokens.sidebar, page)
+    };
+    let (page, sidebar, tile_accent) = if preset == ThemePreset::Custom {
+        let custom = custom_accent.map(|[r, g, b]| {
+            let linear = |channel| rune::color::srgb_decode(f32::from(channel) / 255.0);
+            Color {
+                r: linear(r),
+                g: linear(g),
+                b: linear(b),
+                a: 1.0,
+            }
+        });
+        (
+            custom_palette(page, custom, &[page.bg, page.card, page.raised]),
+            custom_palette(sidebar, custom, &[sidebar.side]),
+            custom,
+        )
+    } else {
+        (page, sidebar, None)
+    };
+
     // The runtime logo uses the same face as the centred tile artwork.
     let tile = hex("#1e1e1c");
-    if let (ThemePreset::Custom, Some([r, g, b])) = (preset, custom_accent) {
-        let linear = |channel| rune::color::srgb_decode(f32::from(channel) / 255.0);
-        let accent = Color {
-            r: linear(r),
-            g: linear(g),
-            b: linear(b),
-            a: 1.0,
-        };
-        let fills = [
-            tokens.page.fill,
-            tokens.sidebar.fill,
-            tokens.surface,
-            tokens.floating_surface,
-            tile,
-        ];
-        // Keep Olive's accents if the custom colour fails 3:1 anywhere.
-        if fills
-            .into_iter()
-            .all(|fill| ratio(accent, fill) >= MIN_ACCENT_CONTRAST)
-        {
-            tokens.page.focus_ring = accent;
-            tokens.accent_solid = accent;
-            tokens.accent_on = Color::BLACK;
-            tokens.switch_track = accent;
-            tokens.switch_knob = Color::BLACK;
-        }
-    }
-
-    // On dark fills in light mode, try the same preset's dark accent before amber.
-    let accent = tokens.accent_solid;
-    let dark_accent = constructor(true).accent_solid;
-    let logo = |fill| {
-        [accent, dark_accent]
-            .into_iter()
-            .find(|&candidate| ratio(candidate, fill) >= MIN_ACCENT_CONTRAST)
-            .unwrap_or_else(|| hex("#b27b1e"))
+    let dark_tokens = constructor(true);
+    let logo = |fill, focus| {
+        readable_accent(
+            [
+                focus,
+                tokens.accent_solid,
+                dark_tokens.accent_solid,
+                hex("#b27b1e"),
+            ],
+            &[fill],
+        )
     };
-    let page = component_palette(&tokens);
     PresetPalettes {
         page,
-        sidebar: component_sidebar_palette(tokens.sidebar, page),
+        sidebar,
         logo_accent: LogoAccent {
-            page: logo(page.bg),
-            sidebar: logo(tokens.sidebar.fill),
-            card: logo(page.card),
-            tile: logo(tile),
+            page: logo(page.bg, page.accent),
+            sidebar: logo(sidebar.side, sidebar.accent),
+            card: logo(page.card, page.accent),
+            tile: logo(tile, tile_accent.unwrap_or(dark_tokens.page.focus_ring)),
         },
     }
+}
+
+// Appearance uses separate page and sidebar control accents in plan row 43.
+#[cfg(test)]
+fn custom_palette(palette: Palette, custom: Option<Color>, fills: &[Color]) -> Palette {
+    let accent = readable_accent(custom.into_iter().chain([palette.accent]), fills);
+    let ink = if ratio(Color::BLACK, accent) >= ratio(Color::WHITE, accent) {
+        Color::BLACK
+    } else {
+        Color::WHITE
+    };
+    Palette {
+        accent,
+        button_fill: accent,
+        button_ink: ink,
+        switch_on: accent,
+        switch_knob: ink,
+        ..palette
+    }
+}
+
+// Appearance and logo drawing check every candidate in plan rows 43 and 45.
+#[cfg(test)]
+fn readable_accent(candidates: impl IntoIterator<Item = Color>, fills: &[Color]) -> Color {
+    candidates
+        .into_iter()
+        .find(|&accent| {
+            fills
+                .iter()
+                .all(|&fill| ratio(accent, fill) >= MIN_ACCENT_CONTRAST)
+        })
+        .expect("the preset fallback has sufficient contrast")
 }
 
 // Appearance accents and logo tips share this contrast calculation in plan rows 43 and 45.
@@ -858,10 +888,10 @@ mod preset_role_tests {
             (Lime, true, "#c8f53a", "#c8f53a", "#c8f53a"),
             (RoseClay, false, "#a3244f", "#a3244f", "#a3244f"),
             (RoseClay, true, "#f07aa0", "#f07aa0", "#f07aa0"),
-            (Custom, false, "#808080", "#808080", "#808080"),
+            (Custom, false, "#3a63c9", "#3a63c9", "#3a63c9"),
             (Custom, true, "#47a2d2", "#47a2d2", "#47a2d2"),
         ] {
-            let rgb = if dark { [71, 162, 210] } else { [128; 3] };
+            let rgb = if dark { [71, 162, 210] } else { [58, 99, 201] };
             let page = preset_palettes(preset, Some(rgb), dark).page;
             assert_eq!(
                 [page.accent, page.button_fill, page.switch_on],
@@ -869,8 +899,9 @@ mod preset_role_tests {
                 "{preset:?}, dark={dark}"
             );
             if preset == Custom {
-                assert_eq!(page.button_ink, Color::BLACK);
-                assert_eq!(page.switch_knob, Color::BLACK);
+                let ink = if dark { Color::BLACK } else { Color::WHITE };
+                assert_eq!(page.button_ink, ink);
+                assert_eq!(page.switch_knob, ink);
             }
         }
 
@@ -918,14 +949,14 @@ mod preset_role_tests {
                 Olive,
                 false,
                 None,
-                ["#55682a", "#a9c25a", "#55682a", "#a9c25a"],
+                ["#55682a", "#b8cf6c", "#55682a", "#a9c25a"],
             ),
             (Olive, true, None, ["#a9c25a"; 4]),
             (
                 Lime,
                 false,
                 None,
-                ["#b27b1e", "#b27b1e", "#b27b1e", "#c8f53a"],
+                ["#3f6212", "#3f6212", "#3f6212", "#c8f53a"],
             ),
             (Lime, true, None, ["#c8f53a"; 4]),
             (
@@ -935,7 +966,12 @@ mod preset_role_tests {
                 ["#a3244f", "#a3244f", "#a3244f", "#f07aa0"],
             ),
             (RoseClay, true, None, ["#f07aa0"; 4]),
-            (Custom, false, Some([128; 3]), ["#808080"; 4]),
+            (
+                Custom,
+                false,
+                Some([58, 99, 201]),
+                ["#3a63c9", "#b8cf6c", "#3a63c9", "#3a63c9"],
+            ),
             (Custom, true, Some([71, 162, 210]), ["#47a2d2"; 4]),
         ] {
             let p = preset_palettes(preset, custom, dark);
@@ -960,27 +996,50 @@ mod preset_role_tests {
     }
 
     #[test]
-    fn custom_falls_back_to_olive_if_any_surface_fails() {
-        for (dark, accent, fallback, dark_tip) in [
-            (false, Some([238; 3]), "#55682a", "#a9c25a"),
-            (false, Some([35, 125, 163]), "#55682a", "#a9c25a"), // Fails only the sidebar.
-            (true, Some([20; 3]), "#a9c25a", "#a9c25a"),
-            (true, Some([66, 131, 146]), "#a9c25a", "#a9c25a"), // Fails only the raised card.
-            (false, None, "#55682a", "#a9c25a"),
-            (true, None, "#a9c25a", "#a9c25a"),
+    fn custom_guards_the_page_sidebar_and_tile_independently() {
+        for (dark, accent, page, sidebar, tile) in [
+            (false, Some([58, 99, 201]), "#3a63c9", "#b8cf6c", "#3a63c9"),
+            (false, Some([238; 3]), "#55682a", "#eeeeee", "#eeeeee"),
+            (true, Some([20; 3]), "#a9c25a", "#a9c25a", "#a9c25a"),
+            (false, None, "#55682a", "#b8cf6c", "#a9c25a"),
+            (true, None, "#a9c25a", "#a9c25a", "#a9c25a"),
         ] {
             let p = preset_palettes(ThemePreset::Custom, accent, dark);
+            for (palette, expected, fills) in [
+                (p.page, page, &[p.page.bg, p.page.card, p.page.raised][..]),
+                (p.sidebar, sidebar, &[p.sidebar.side][..]),
+            ] {
+                assert_eq!(
+                    [palette.accent, palette.button_fill, palette.switch_on],
+                    [hex(expected); 3],
+                    "{accent:?}, dark={dark}"
+                );
+                assert!(fills.iter().all(|&fill| ratio(palette.accent, fill) >= 3.0));
+                assert!(ratio(palette.button_ink, palette.button_fill) >= 4.5);
+                assert!(ratio(palette.switch_knob, palette.switch_on) >= 4.5);
+            }
             let logo = p.logo_accent;
             assert_eq!(
-                [p.page.accent, p.page.button_fill, p.page.switch_on],
-                [hex(fallback); 3],
-                "{accent:?}, dark={dark}"
-            );
-            assert_eq!(
                 [logo.page, logo.sidebar, logo.card, logo.tile],
-                [fallback, dark_tip, fallback, dark_tip].map(hex),
+                [page, sidebar, page, tile].map(hex),
                 "{accent:?}, dark={dark}"
             );
+        }
+    }
+
+    #[test]
+    fn custom_page_accent_has_a_three_to_one_boundary() {
+        // The raised card is the limiting fill for these dark accents.
+        for (rgb, candidate, expected, boundary) in [
+            ([124; 3], "#7c7c7c", "#a9c25a", 2.95..3.0),
+            ([125; 3], "#7d7d7d", "#7d7d7d", 3.0..3.05),
+        ] {
+            let p = preset_palettes(ThemePreset::Custom, Some(rgb), true).page;
+            assert!(boundary.contains(&ratio(hex(candidate), p.raised)));
+            assert_eq!([p.accent, p.button_fill, p.switch_on], [hex(expected); 3]);
+            assert!(ratio(p.accent, p.raised) >= 3.0);
+            assert!(ratio(p.button_ink, p.button_fill) >= 4.5);
+            assert!(ratio(p.switch_knob, p.switch_on) >= 4.5);
         }
     }
 }
