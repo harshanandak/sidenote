@@ -218,10 +218,16 @@ fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
     retained_capture_after_change(&changed, auth.clone());
     retained_capture_after_change("Wrong speech", auth);
     retained_capture_after_change("", JobState::NoHelper);
-    retained_capture_after_change("", JobState::InputBlocked);
+    retained_capture_after_change(
+        "",
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        },
+    );
 }
 
-fn retained_capture_after_change(speech_after_capture: &str, expected: JobState) {
+fn retained_capture_after_change(speech_after_capture: &str, mut expected: JobState) {
     use super::super::external_baselines::Capture;
     let (temp, first, settings) = routing_setup();
     let root = &temp.0;
@@ -300,7 +306,7 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
     let outcome = expected.clone();
     queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || match outcome {
         JobState::NoHelper => store_io::write(&suppression, &deleted).unwrap(),
-        JobState::InputBlocked => fs::write(guard, b"{broken").unwrap(),
+        JobState::BackendError { .. } => fs::write(guard, b"{broken").unwrap(),
         _ => {
             let path = modified.join("manifest.json");
             let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
@@ -321,10 +327,14 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
         "unexpected helper count after capture for {expected:?} and {speech_after_capture:?}"
     );
     let job = queue::read(root, ID).unwrap().unwrap();
-    assert_eq!(job.state, expected);
-    if expected == JobState::InputBlocked {
-        assert_eq!(fs::read_to_string(&export).unwrap(), "stale export");
+    if let JobState::BackendError { next_try_ms, .. } = &mut expected {
+        assert!(
+            job.next_try_at.is_some_and(|at| at > job.updated_at),
+            "a damaged guard must schedule a future retry"
+        );
+        *next_try_ms = job.next_try_at;
     }
+    assert_eq!(job.state, expected);
     if speech_after_capture.is_empty() {
         return;
     }
@@ -429,6 +439,14 @@ fn damaged_capture_refuses_and_recovers_after_exact_repair() {
             assert_eq!(fs::read(&tasks).unwrap(), saved_tasks.as_bytes());
         }
         fs::write(capture, original).unwrap();
+        let detail = &super::super::status_records(root, [ID])[ID];
+        assert_eq!(detail.state, JobState::Queued);
+        assert_eq!(
+            super::super::status_record(root, ID).unwrap().state,
+            JobState::Queued
+        );
+        assert!(queue::active(root, ID).unwrap());
+        assert_eq!(fs::read(&receipt_path).unwrap(), receipt);
         assert_launches(root);
         let mut fake = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
         drain(root, &settings, &mut fake);
@@ -443,9 +461,10 @@ fn damaged_capture_refuses_and_recovers_after_exact_repair() {
 }
 
 #[test]
-fn prompt_guard_failure_resumes_sorting_after_exact_repair() {
-    struct BreakGuard<'a>(&'a Path, usize);
-    impl Run for BreakGuard<'_> {
+fn owned_running_capture_keeps_its_status_when_prepared_bytes_change() {
+    use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+    struct PausedRun(SyncSender<()>, Receiver<()>);
+    impl Run for PausedRun {
         fn installed(&self, _: Helper) -> bool {
             true
         }
@@ -453,71 +472,56 @@ fn prompt_guard_failure_resumes_sorting_after_exact_repair() {
             &mut self,
             _: Helper,
             _: &str,
-            _: String,
+            prompt: String,
             timeout: Duration,
         ) -> Result<String, Failure> {
-            assert_eq!(timeout, helper::NOTES_TIMEOUT);
-            self.1 += 1;
-            fs::write(self.0, b"{broken").unwrap();
-            Ok(summary())
+            if timeout == helper::NOTES_TIMEOUT {
+                assert!(prompt.contains(PRIVATE));
+                self.0.send(()).unwrap();
+                self.1.recv_timeout(Duration::from_secs(2)).unwrap();
+                Ok(summary())
+            } else {
+                assert_eq!(timeout, helper::TASKS_TIMEOUT);
+                Ok(sorted())
+            }
         }
     }
     let (temp, folder, settings, generation) = blocked_capture_setup();
     let root = &temp.0;
-    crate::core::recording_guard::keep_in(root, ID).unwrap();
-    let guard = root.join(format!("local/recording-guard/{ID}.json"));
-    let original_guard = fs::read(&guard).unwrap();
-    let binding = folder.join("sidenote-notes-binding-1");
-    let marker = fs::read(&binding).unwrap();
-    let original = queue::read(root, ID).unwrap().unwrap();
-    let mut first = BreakGuard(&guard, 0);
-    assert_launches(root);
-    queue::drain(root, &root.join("meetings"), &mut first, || {
-        Ok(settings.clone())
-    })
-    .unwrap();
-    assert_eq!(first.1, 1);
-    let blocked = queue::read(root, ID).unwrap().unwrap();
-    assert_eq!(blocked.state, JobState::InputBlocked);
-    assert!(blocked.sorting_pending);
-    assert_eq!(blocked.generation.as_ref(), Some(&generation));
-    assert_eq!(blocked.input_revision, original.input_revision);
-
-    let receipt_path = root.join("local/notes-jobs").join(format!("{ID}.json"));
-    let notes = folder.join("english-summary.json");
-    let export = folder.join("english-transcript.md");
-    let tasks = folder.join("tasks.json");
-    let receipt = fs::read(&receipt_path).unwrap();
-    let published = fs::read(&notes).unwrap();
-    let saved_export = fs::read(&export).unwrap();
-    for _ in 0..2 {
-        assert_refused(root, &settings, &generation);
-        assert_eq!(fs::read(&receipt_path).unwrap(), receipt);
-        assert_eq!(fs::read(&binding).unwrap(), marker);
-        assert_eq!(fs::read(&notes).unwrap(), published);
-        assert_eq!(fs::read(&export).unwrap(), saved_export);
-        assert!(!tasks.exists());
-    }
-    fs::write(guard, original_guard).unwrap();
-    assert_launches(root);
-    let mut fake = Fake::new(vec![Ok(sorted())]);
-    drain(root, &settings, &mut fake);
-    assert_eq!(fake.calls.len(), 1);
-    assert_eq!(fake.calls[0].1, helper::TASKS_TIMEOUT);
-    let recovered = queue::read(root, ID).unwrap().unwrap();
-    assert_eq!(recovered.input_revision, original.input_revision);
-    assert_eq!(recovered.generation, Some(generation));
-    assert_eq!(
-        recovered.state,
+    let (entered, waiting) = sync_channel(1);
+    let (resume, released) = sync_channel(1);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            queue::drain(
+                root,
+                &root.join("meetings"),
+                &mut PausedRun(entered, released),
+                || Ok(settings.clone()),
+            )
+            .unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        fs::write(
+            folder.join("sidenote-part-baselines.bin"),
+            b"changed during helper",
+        )
+        .unwrap();
+        let visible = super::super::status_records(root, [ID])[ID].state.clone();
+        let active = queue::active(root, ID).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(visible, JobState::Running);
+        assert!(active);
+    });
+    assert!(folder.join("english-summary.json").is_file());
+    let job = queue::read(root, ID).unwrap().unwrap();
+    assert_eq!(job.generation, Some(generation));
+    assert!(matches!(
+        job.state,
         JobState::Done {
-            fallback: false,
-            tasks_failed: false
+            tasks_failed: false,
+            ..
         }
-    );
-    assert_eq!(fs::read(binding).unwrap(), marker);
-    assert_eq!(fs::read(notes).unwrap(), published);
-    assert_eq!(fs::read(export).unwrap(), saved_export);
-    assert!(tasks.is_file());
+    ));
 }
 
 #[test]

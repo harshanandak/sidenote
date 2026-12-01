@@ -297,9 +297,12 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&
             }
             walk_checked(&path, out, depth + 1, None);
         } else if core::file_reads::regular(&m)
-            && path
+            && (path
                 .extension()
                 .is_some_and(|e| matches!(e.to_str(), Some("json" | "md" | "ndjson")))
+                || path
+                    .file_name()
+                    .is_some_and(|n| n == "sidenote-part-baselines.bin"))
         {
             out.files.push((path, m.len(), m.modified().ok()));
         } else if !m.is_file() {
@@ -312,7 +315,10 @@ fn walk_checked(path: &Path, out: &mut Metadata, depth: usize, watched: Option<&
     }
 }
 fn meeting_metadata(watched: &Watched) -> Metadata {
-    let root = core::state_dir();
+    meeting_metadata_in(&core::state_dir(), &core::meetings_dir(), watched)
+}
+
+fn meeting_metadata_in(root: &Path, meetings: &Path, watched: &Watched) -> Metadata {
     let mut out = Metadata::default();
     let suppression = root.join("local/deleted-meeting-ids.json");
     if let Ok(m) = core::file_reads::checked_metadata(&suppression) {
@@ -327,9 +333,70 @@ fn meeting_metadata(watched: &Watched) -> Metadata {
     ] {
         walk(&folder, &mut out, None);
     }
-    walk(&core::meetings_dir(), &mut out, Some(watched));
+    walk(meetings, &mut out, Some(watched));
     out.files.sort();
     out
+}
+
+#[cfg(test)]
+#[test]
+fn prepared_baselines_invalidate_notes_status_on_damage_and_repair() {
+    use core::notes::{JobState, status_records};
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let id = "1793955600000-1";
+    let meetings = root.join("meetings");
+    let folder = root.join("local/meeting-inputs").join(id);
+    let parts = root.join("local/meeting-parts");
+    let jobs = root.join("local/notes-jobs");
+    for path in [&folder, &parts, &jobs, &meetings] {
+        fs::create_dir_all(path).unwrap();
+    }
+    let record = include_bytes!(
+        "../../tools/ui-fixtures/notes-input-refusal/meeting-parts/1793955600000-1.json"
+    );
+    fs::write(parts.join(format!("{id}.json")), record).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(record).unwrap();
+    let ordered = record["parts"].to_string();
+    let manifest = br#"{"status":"complete","notes_requested_at_ms":1,"duration_ms":60000}"#;
+    let transcript = br#"{"start_ms":1000,"text":"Synthetic capture"}"#;
+    let mut frames = (transcript.len() as u64).to_le_bytes().to_vec();
+    frames.extend_from_slice(transcript);
+    let mut revision = blake3::Hasher::new();
+    for (name, bytes) in [
+        ("manifest.json", manifest.as_slice()),
+        ("sidenote-parts.json", ordered.as_bytes()),
+        ("transcript.ndjson", transcript.as_slice()),
+        ("sidenote-part-baselines.bin", frames.as_slice()),
+    ] {
+        revision.update(blake3::hash(bytes).as_bytes());
+        fs::write(folder.join(name), bytes).unwrap();
+    }
+    let revision = format!("ended:1:{}", revision.finalize().to_hex());
+    fs::write(folder.join("sidenote-notes-binding-1"), &revision).unwrap();
+    let receipt = serde_json::json!({"state":"queued", "input_revision":revision}).to_string();
+    let job = jobs.join(format!("{id}.json"));
+    fs::write(&job, &receipt).unwrap();
+    let metadata = || meeting_metadata_in(root, &meetings, &Watched::default());
+    let mut previous = metadata();
+    assert_eq!(status_records(root, [id])[id].state, JobState::Queued);
+    let baselines = folder.join("sidenote-part-baselines.bin");
+    for (contents, expected) in [
+        (b"invalid frames".as_slice(), JobState::InputBlocked),
+        (frames.as_slice(), JobState::Queued),
+    ] {
+        fs::write(&baselines, contents).unwrap();
+        let current = metadata();
+        assert!(refresh_needed(
+            false,
+            current != previous,
+            &Retry::default()
+        ));
+        assert_eq!(status_records(root, [id])[id].state, expected);
+        assert_eq!(fs::read(&job).unwrap(), receipt.as_bytes());
+        previous = current;
+    }
 }
 
 fn background_metadata() -> Metadata {

@@ -89,7 +89,6 @@ impl Job {
             && (self.message != "waiting for transcript revision"
                 || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
                 || self.next_try_at.is_none_or(|at| at <= time)))
-            || self.state == JobState::InputBlocked
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
     }
     fn bound_parts(&self) -> Option<usize> {
@@ -203,7 +202,10 @@ pub(super) fn visible_state(
     // Project the refusal from the admitted files without rewriting the receipt.
     let refused = match current_binding(root, id, revision) {
         Err(error) => error.kind() == io::ErrorKind::InvalidData,
-        Ok(Some((folder, saved))) if matches!(state, JobState::Queued | JobState::Running) => {
+        Ok(Some((folder, saved)))
+            if state == JobState::Queued
+                || (state == JobState::Running && !job_owned(root, id).unwrap_or(false)) =>
+        {
             verify_capture(&folder, &saved, revision).is_err_and(|error| {
                 !core::meeting_delete::busy(&error)
                     && matches!(
@@ -272,12 +274,9 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
         if automatic_aggregate {
             match (retained_capture(&folder, &m, job), receipt) {
                 (Ok(Some(capture)), Some(revision)) => {
-                    return match capture.eligible(root, id, revision) {
-                        Ok(true) => Ok(Some(Input::Original(Some(Box::new(capture))))),
-                        Ok(false) => Ok(None),
-                        Err(_) if job.state == JobState::InputBlocked => Ok(None),
-                        Err(error) => Err(error),
-                    };
+                    return Ok(capture
+                        .eligible(root, id, revision)?
+                        .then(|| Input::Original(Some(Box::new(capture)))));
                 }
                 (Ok(None), _) => {}
                 _ => return Ok(None),
@@ -648,7 +647,6 @@ fn failure(root: &Path, id: &str, job: &mut Job, error: Failure) -> io::Result<(
             "HELPER_UNAVAILABLE_LINUX",
         ),
         Failure::Consent => (JobState::NoHelper, "notes permission changed"),
-        Failure::InputBlocked => (JobState::InputBlocked, "recording guard could not be read"),
         Failure::Missing => (JobState::HelperMissing, "agent missing"),
         Failure::Limit { exit } => (JobState::HelperLimit { exit }, "HELPER_LIMIT"),
         Failure::Auth { exit } => (JobState::HelperAuth { exit }, "HELPER_AUTH"),
@@ -815,20 +813,6 @@ fn process(
     pinned.helper = Some(helper);
     pinned.model = job.model.clone();
     let settings = &pinned;
-    let capture_revision = captured.map(Capture::revision);
-    let prompt_source = captured.zip(capture_revision.as_deref()).map_or(
-        prompt::Source::File(&folder, id),
-        |(input, revision)| prompt::Source::Captured {
-            input,
-            id,
-            revision,
-        },
-    );
-    if captured.is_some()
-        && let Err(error) = prompt_source.check(root)
-    {
-        return failure(root, id, job, error);
-    }
     let attempt = attempt::Attempt::start(root, id, job)?;
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
@@ -1008,7 +992,16 @@ fn process(
         .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|d| d.with_timezone(&chrono::Local).date_naive())
         .ok_or_else(|| store_io::invalid("Missing meeting date"))?;
-    if job.request == Some(Request::RedoTasks) && !job.sorting_pending {
+    let capture_revision = captured.map(Capture::revision);
+    let prompt_source = captured.zip(capture_revision.as_deref()).map_or(
+        prompt::Source::File(&folder, id),
+        |(input, revision)| prompt::Source::Captured {
+            input,
+            id,
+            revision,
+        },
+    );
+    if job.request == Some(Request::RedoTasks) {
         // The automatic Tasks switch does not apply to an explicit redo.
         return redo_tasks(
             job,
@@ -1036,15 +1029,10 @@ fn process(
         }
         (
             existing_summary(summary)?,
-            job.sorting_pending && job.instructions == "default-fallback",
+            replacement && job.instructions == "default-fallback",
         )
     } else {
         if !folder.join("quick-title.json").exists() {
-            if captured.is_some()
-                && let Err(error) = prompt_source.check(root)
-            {
-                return failure(root, id, job, error);
-            }
             stage(root, id, job, JobStage::Title)?;
             let title_model = if helper == Helper::Claude {
                 "claude-haiku-5-5"
@@ -1182,7 +1170,7 @@ fn process(
             );
         }
     };
-    if !tasks_enabled && job.request != Some(Request::RedoTasks) {
+    if !tasks_enabled {
         return write(
             root,
             id,
@@ -1210,10 +1198,6 @@ fn process(
     });
     let tasks_failed = match answer {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
-        Err(Failure::InputBlocked) => {
-            job.sorting_pending = true;
-            return failure(root, id, job, Failure::InputBlocked);
-        }
         Ok(answer) => {
             if answer.fallback {
                 let _ = log(root, id, "tasks used default fallback");
@@ -1334,8 +1318,6 @@ pub(super) fn drain_locked(
                 Ok(Some(job)) if job.ready(now(), root) => {
                     if job_input(root, meetings, id, &job)?.is_some() {
                         ready.push(id.to_owned());
-                    } else if job.state == JobState::InputBlocked {
-                        deferred.insert(id.to_owned());
                     }
                 }
                 Ok(Some(job))
@@ -1407,9 +1389,6 @@ pub(super) fn drain_locked(
         }
         // Keep the input read under the claims so processing cannot fall back to the capture.
         let Some(mut input) = job_input(root, meetings, &id, &job)? else {
-            if job.state == JobState::InputBlocked {
-                deferred.insert(id);
-            }
             continue;
         };
         #[cfg(test)]
@@ -1470,9 +1449,6 @@ pub(super) fn drain_locked(
                 },
                 "local notes data could not be read or written",
             )?;
-        }
-        if job.state == JobState::InputBlocked {
-            deferred.insert(id);
         }
     }
 }
@@ -1779,10 +1755,6 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
     );
     let tasks_failed = match sorted {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
-        Err(Failure::InputBlocked) => {
-            job.sorting_pending = true;
-            return failure(root, id, job, Failure::InputBlocked);
-        }
         Ok(sorted) => {
             core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
                 .publish_projects(

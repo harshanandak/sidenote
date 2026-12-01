@@ -125,7 +125,7 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   expected='This often means you need to sign in again.' if picture_phase=='before' else 'Restore the original notes receipt'
   assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in tree['elements']),(base.name,expected)
  if name=='notes-capture-refusal':
-  expected='Summary queued' if picture_phase=='before' else 'Restore the original notes receipt'
+  expected='Summary queued' if picture_phase=='before' else 'recording state files'
   assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in tree['elements']),(base.name,expected)
  if scene == 'settings-general':
   name_field = next(element for element in tree['elements'] if element.get('key') == 'notes-name')

@@ -18,6 +18,10 @@ const JSON_MAX: u64 = 16 * 1024 * 1024;
 const AUDIO_MAX: u64 = 2 * 1024 * 1024 * 1024;
 #[cfg(test)]
 thread_local! {static BODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static AFTER_FILE_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
 #[cfg(test)]
 pub(crate) fn body_reads() -> usize {
     BODY_READS.get()
@@ -301,8 +305,15 @@ impl Snapshot {
         let mut bytes = Vec::new();
         (&mut file).take(cap + 1).read_to_end(&mut bytes)?;
         read.bytes(bytes.len());
-        if bytes.len() as u64 > cap || stamp(&file, false)? != before {
+        if bytes.len() as u64 > cap {
             return Err(invalid());
+        }
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(hook) = AFTER_FILE_READ.take() {
+            hook(path);
+        }
+        if stamp(&file, false)? != before {
+            return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(bytes)
     }
@@ -448,6 +459,29 @@ impl Snapshot {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    #[test]
+    fn unstable_single_file_sample_defers_and_retries() {
+        let (_root, folder) = fixture();
+        let path = folder.join("transcript.ndjson");
+        let original = fs::read(&path).unwrap();
+        AFTER_FILE_READ.set(Some(|path| {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        }));
+        assert_eq!(
+            Snapshot::read_file(&path, JSON_MAX).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert_eq!(Snapshot::read_file(&path, JSON_MAX).unwrap(), original);
+        assert_eq!(
+            Snapshot::read_file(&path, 1).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
     fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("meetings/123-4");
