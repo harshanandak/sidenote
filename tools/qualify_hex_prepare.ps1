@@ -111,7 +111,20 @@ try {
 } finally {
     if ($owned) {
         try { [IO.Directory]::Delete($owned, $true) }
-        catch { if (!$failure) { $failure = 'cleanup.root.' + (Get-ProofRootCleanupReason $_.Exception) } }
+        catch {
+            if (!$failure) {
+                $reason = Get-ProofRootCleanupReason $_.Exception
+                $failure = 'cleanup.root.' + $reason
+                if ($reason -ceq 'io_generic') {
+                    try {
+                        $suffix = @(Get-ProofRootCleanupResidual $owned 2>$null 3>$null 4>$null 5>$null 6>$null)
+                        $pattern = '\A(?:(?:root|inputs|venv|proof|child_profile|other)\.readonly_dir|' +
+                            '(?:inputs|venv|proof|child_profile|other|none|unknown)\.unknown)\z'
+                        if ($suffix.Count -eq 1 -and $suffix[0] -is [string] -and $suffix[0] -cmatch $pattern) { $failure += '.' + $suffix[0] }
+                    } catch { }
+                }
+            }
+        }
     }
 }
 if ($failure) {

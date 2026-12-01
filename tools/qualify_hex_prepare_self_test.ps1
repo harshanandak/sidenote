@@ -45,6 +45,19 @@ function Add-FixtureStep([string]$Name) {
 }
 Add-FixtureStep 'load'
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'loader_boundary') { throw 'hex-proof-path-canary' }
+if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'cleanup_blocked', 'cleanup_readonly', 'cleanup_missing_root', 'cleanup_residue_throws',
+    'cleanup_residue_unlisted', 'cleanup_residue_prior', 'cleanup_residue_unknown_part', 'cleanup_residue_multiple') {
+    function Get-ProofRootCleanupResidual([string]$Root) {
+        Add-FixtureStep 'inspect'
+        if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_residue_unlisted') {
+            Write-Warning 'hex-proof-output-canary'
+            return "proof.readonly_dir.$Root"
+        }
+        if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_residue_unknown_part') { return 'surprise.readonly_dir' }
+        if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_residue_multiple') { return 'proof.readonly_dir', 'root.readonly_dir' }
+        throw "hex-proof-output-canary $Root"
+    }
+}
 if ($env:HEX_ENTRY_FIXTURE_CASE -clike 'composed_*') {
     . (Join-Path $env:HEX_ENTRY_FIXTURE_TOOLS 'hex_prepare_composed_fixture.ps1')
     return
@@ -127,7 +140,7 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
     }
     $mode = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_mode') { 'full' } else { 'prepare' }
     $status = if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'wrong_status') { 'qualified' } else { 'prepared' }
-    if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'cleanup_blocked', 'cleanup_readonly', 'cleanup_prior_failure') {
+    if ($env:HEX_ENTRY_FIXTURE_CLEANUP) {
         # Wait for the parent to block deletion before returning or throwing.
         $readyEvent = [Threading.EventWaitHandle]::OpenExisting("${env:HEX_ENTRY_FIXTURE_CLEANUP}-ready")
         try {
@@ -292,6 +305,14 @@ time.sleep(60)
         cleanup_readonly = @('cleanup.root.access_denied', $allSteps)
         cleanup_missing_root = @('cleanup.root.path_not_found', "$allSteps removed_owned_root")
         cleanup_prior_failure = @('verify-install', $allSteps, 'Hex pair qualification failed: verify-install.')
+        cleanup_residue_root = @('cleanup.root.io_generic.root.readonly_dir', $allSteps)
+        cleanup_residue_nested = @('cleanup.root.io_generic.proof.readonly_dir', $allSteps)
+        cleanup_residue_throws = @('cleanup.root.io_generic', "$allSteps inspect")
+        cleanup_residue_unlisted = @('cleanup.root.io_generic', "$allSteps inspect")
+        cleanup_residue_unknown_part = @('cleanup.root.io_generic', "$allSteps inspect")
+        cleanup_residue_multiple = @('cleanup.root.io_generic', "$allSteps inspect")
+        cleanup_residue_prior = @('verify-install', $allSteps, 'Hex pair qualification failed: verify-install.')
+        cleanup_residue_forged = @('observe', $allSteps, 'Hex pair qualification failed: cleanup.root.io_generic.proof.readonly_dir.')
         composed_archive = @('archive.digest', 'load archive_http')
         composed_model = @('model.digest', "$beforeModel model_http")
         composed_installer = @('installer', $composedSteps)
@@ -352,7 +373,8 @@ time.sleep(60)
     $cleanedSeedRuns = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($case in $cases.Keys) {
         $expected, $steps, $cleanupMessage = $cases[$case]
-        $blockDeletion = $case -cin 'cleanup_blocked', 'cleanup_readonly', 'cleanup_prior_failure'
+        $readonlyDirectory = $case -clike 'cleanup_residue_*' -and $case -cne 'cleanup_residue_forged'
+        $blockDeletion = $readonlyDirectory -or $case -cin 'cleanup_blocked', 'cleanup_readonly', 'cleanup_prior_failure'
         [IO.File]::WriteAllText($traceFile, '')
         [IO.File]::Delete($pidFile)
         $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
@@ -384,7 +406,7 @@ time.sleep(60)
         if ($case -clike 'checkout_*') { $start.Environment['PATH'] = "$suite;$env:PATH" }
         $child = $null
         try {
-            $cleanupReady = $cleanupLocked = $cleanupGuard = $cleanupRoot = $originalAttributes = $null
+            $cleanupReady = $cleanupLocked = $cleanupGuard = $cleanupRoot = $originalAttributes = $attributePath = $null
             try {
                 if ($blockDeletion) {
                     $signalName = 'HexPrepareFixture-' + [guid]::NewGuid().ToString('N')
@@ -404,22 +426,30 @@ time.sleep(60)
                     }
                     $cleanupRoot = $stages[0]
                     $lockedFile = Join-Path $cleanupRoot 'inputs/HexSetup.exe'
-                    if ($case -ceq 'cleanup_readonly') {
-                        $originalAttributes = [IO.File]::GetAttributes($lockedFile)
-                        [IO.File]::SetAttributes($lockedFile, ($originalAttributes -bor [IO.FileAttributes]::ReadOnly))
+                    if ($readonlyDirectory -or $case -ceq 'cleanup_readonly') {
+                        $attributePath = switch -CaseSensitive ($case) {
+                            'cleanup_readonly' { $lockedFile }
+                            'cleanup_residue_nested' { [IO.Directory]::CreateDirectory((Join-Path $cleanupRoot 'proof/hex-proof-path-canary')).FullName }
+                            default { $cleanupRoot }
+                        }
+                        $originalAttributes = [IO.File]::GetAttributes($attributePath)
+                        [IO.File]::SetAttributes($attributePath, ($originalAttributes -bor [IO.FileAttributes]::ReadOnly))
                     } else { $cleanupGuard = [IO.File]::Open($lockedFile, 'Open', 'Read', 'None') }
                     $null = $cleanupLocked.Set()
                 }
                 if (!$child.WaitForExit(30000)) { $child.Kill($true); $child.WaitForExit(); throw "FAIL prepare.entry.$case timeout" }
                 $rawOut = $stdout.GetAwaiter().GetResult()
                 $rawErr = $stderr.GetAwaiter().GetResult()
-                if ($blockDeletion -and ![IO.File]::Exists($lockedFile)) { throw "FAIL prepare.entry.$case missing residue" }
+                if (($readonlyDirectory -and ![IO.Directory]::Exists($attributePath)) -or
+                    ($blockDeletion -and !$readonlyDirectory -and ![IO.File]::Exists($lockedFile))) { throw "FAIL prepare.entry.$case missing residue" }
             } finally {
                 if ($cleanupGuard) { $cleanupGuard.Dispose() }
                 if ($cleanupLocked) { $cleanupLocked.Dispose() }
                 if ($cleanupReady) { $cleanupReady.Dispose() }
                 if ($blockDeletion -and $child -and !$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
-                if ($null -ne $originalAttributes -and [IO.File]::Exists($lockedFile)) { [IO.File]::SetAttributes($lockedFile, $originalAttributes) }
+                if ($null -ne $originalAttributes -and (Test-Path -LiteralPath $attributePath)) {
+                    [IO.File]::SetAttributes($attributePath, $originalAttributes)
+                }
                 if ($cleanupRoot -and [IO.Directory]::Exists($cleanupRoot)) { [IO.Directory]::Delete($cleanupRoot, $true) }
             }
             $out = $rawOut.Trim()
@@ -545,6 +575,59 @@ time.sleep(60)
         "ok prepare.entry.cleanup_reason_$name"
     }
     'ok prepare.entry.cleanup_reason_classes'
+    $sample = Join-Path $root 'hex-proof-path-canary'
+    $junction = Join-Path $sample 'proof'
+    $target = Join-Path $suite 'residue-target'
+    $targetChild = [IO.Directory]::CreateDirectory((Join-Path $target 'nested')).FullName
+    $attributes = [IO.File]::GetAttributes($targetChild)
+    $originalAcl = $fileAttributes = $null
+    $readonlyFile = Join-Path $sample 'CHILD-PROFILE/readonly-canary'
+    try {
+        [IO.File]::SetAttributes($targetChild, ($attributes -bor [IO.FileAttributes]::ReadOnly))
+        $cases = [ordered]@{ missing = 'none.unknown'; empty = 'none.unknown'; normal = 'child_profile.unknown'
+            reparse_root = 'unknown.unknown'; reparse_child = 'proof.unknown'
+            budget = 'unknown.unknown'; inaccessible = 'unknown.unknown' }
+        foreach ($name in $cases.Keys) {
+            $inspect = $sample
+            switch -CaseSensitive ($name) {
+                'empty' { $null = [IO.Directory]::CreateDirectory($sample) }
+                'normal' {
+                    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($readonlyFile))
+                    [IO.File]::WriteAllText($readonlyFile, '')
+                    $fileAttributes = [IO.File]::GetAttributes($readonlyFile)
+                    [IO.File]::SetAttributes($readonlyFile, ($fileAttributes -bor [IO.FileAttributes]::ReadOnly))
+                }
+                'reparse_root' {
+                    [IO.Directory]::Delete((Join-Path $sample 'CHILD-PROFILE'))
+                    $null = New-Item -ItemType Junction -Path $junction -Target $target
+                    $inspect = $junction
+                }
+                'budget' { foreach ($i in 1..129) { [IO.File]::WriteAllText((Join-Path $sample "file-$i"), '') } }
+                'inaccessible' {
+                    $inspect = $target
+                    $originalAcl = Get-Acl -LiteralPath $target
+                    $restricted = Get-Acl -LiteralPath $target
+                    $everyone = [Security.Principal.SecurityIdentifier]::new('S-1-1-0')
+                    $restricted.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($everyone, 'ListDirectory', 'Deny'))
+                    Set-Acl -LiteralPath $target -AclObject $restricted
+                }
+            }
+            $residue = @(Get-ProofRootCleanupResidual $inspect)
+            if ($residue.Count -ne 1 -or $residue[0] -cne $cases[$name]) { throw "FAIL prepare.entry.cleanup_observation_$name" }
+            if ($name -ceq 'normal') {
+                [IO.File]::SetAttributes($readonlyFile, $fileAttributes)
+                [IO.File]::Delete($readonlyFile)
+            }
+            "ok prepare.entry.cleanup_observation_$name"
+        }
+    } finally {
+        if ($originalAcl) { Set-Acl -LiteralPath $target -AclObject $originalAcl }
+        if ($null -ne $fileAttributes -and [IO.File]::Exists($readonlyFile)) { [IO.File]::SetAttributes($readonlyFile, $fileAttributes) }
+        [IO.File]::SetAttributes($targetChild, $attributes)
+        if ([IO.Directory]::Exists($junction)) { [IO.Directory]::Delete($junction) }
+        if ([IO.Directory]::Exists($sample)) { [IO.Directory]::Delete($sample, $true) }
+    }
+    if ([IO.Directory]::GetFileSystemEntries($root).Length) { throw 'FAIL prepare.entry.cleanup_observation_teardown' }
     if ($cleanedSeedRuns.Contains('composed_success') -and $cleanedSeedRuns.Contains('composed_ready_expired')) {
         'ok prepare.seeded_cleanup'
     }

@@ -192,6 +192,10 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     throw 'FAIL runner.test_registration (expected fixture reports were absent)'
 }
 $cleanupReports = @('pair.cleanup_full_entry') +
+    @('root', 'nested', 'throws', 'unlisted', 'prior', 'forged', 'unknown_part', 'multiple' |
+        ForEach-Object { "prepare.entry.cleanup_residue_$_" }) +
+    @('missing', 'empty', 'normal', 'reparse_root', 'reparse_child', 'budget', 'inaccessible' |
+        ForEach-Object { "prepare.entry.cleanup_observation_$_" }) +
     @('stop', 'processes', 'files', 'job', 'first_failure', 'prior_failure' | ForEach-Object { "qualification.prepare.cleanup_$_" }) +
     @('readonly', 'reason_classes', 'forwarding', 'rejects_unlisted', 'exact_streams', 'prior_failure',
         'forward_stop', 'forward_processes', 'forward_files', 'forward_job',
