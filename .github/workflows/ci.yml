@@ -50,7 +50,7 @@ jobs:
         id: vad-wav-cache
         with:
           path: target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav
-          key: vad-test-wav-${{ env.VAD_WAV_SHA256 }}
+          key: vad-wav-${{ env.VAD_WAV_SHA256 }}
       - name: Verify cached public VAD wav
         if: steps.vad-wav-cache.outputs.cache-hit == 'true'
         shell: bash

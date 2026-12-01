@@ -18,7 +18,7 @@ FIXTURE_ID = "vad-wav-cache"
 FIXTURE_SAVE_IF = f"success() && {MAIN_PUSH} && steps.vad-wav-cache.outputs.cache-hit != 'true'"
 FIXTURE_SAVE_KEY = "${{ steps.vad-wav-cache.outputs.cache-primary-key }}"
 FIXTURE_PATH = "target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav"
-FIXTURE_KEY = "vad-test-wav-${{ env.VAD_WAV_SHA256 }}"
+FIXTURE_KEY = "vad-wav-${{ env.VAD_WAV_SHA256 }}"
 RESTORE = "actions/cache/restore"
 SAVE = "actions/cache/save"
 CARGO_JOBS = {"linux", "windows", "windows-checks", "windows-integration"}
