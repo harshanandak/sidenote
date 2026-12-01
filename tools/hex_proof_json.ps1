@@ -76,7 +76,7 @@ function Test-HexProofModelId([string]$Id) {
     [Array]::IndexOf($catalog, $Id) -ge 0 -or $Id -cmatch '\Acustom-[0-9a-f]{16}\z'
 }
 
-function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid, [string]$SeedModelId) {
+function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$ResidentPid, [string]$SeedModelId, [switch]$Preparation) {
     if ($ExitCode -ne 0) { throw 'Hex status exited unsuccessfully.' }
     $root = Read-ProofJson $Text
     $manifest = $Candidate.manifest
@@ -94,11 +94,13 @@ function Read-HexStatusReply([string]$Text, [int]$ExitCode, $Candidate, [int]$Re
         throw 'Invalid Hex model ID.'
     }
     $listener = Get-HexJsonValue $root 'listener' 'Object'
+    $listenerRunning = (Get-HexJsonValue $listener 'running' ('True', 'False')).GetBoolean()
+    if ($Preparation -and $listenerRunning) { throw 'Candidate manifest mismatch: listener.running' }
     $status = @{
         state = if ($preparing.ValueKind -eq 'Null') { 'ready' } else { 'preparing' }
         snapshot = [ordered]@{
             app_version = $manifest.version; protocol = $manifest.protocol; model_id = $modelId
-            listener_running = (Get-HexJsonValue $listener 'running' ('True', 'False')).GetBoolean()
+            listener_running = $listenerRunning
         }
     }
     if ($SeedModelId) {

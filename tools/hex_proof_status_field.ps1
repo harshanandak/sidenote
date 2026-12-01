@@ -1,6 +1,6 @@
 function Get-ProofStatusFieldPattern {
     'status|version|app_version|pid|meeting|capture|state|meeting\.state|capture\.state|model|id|preparing|listener|running|' +
-        'language|installed|error|code|model\.id|model\.language|model\.installed|model\.preparing|json|model_id|status_exit|unknown'
+        'language|installed|error|code|model\.id|model\.language|model\.installed|model\.preparing|listener\.running|json|model_id|status_exit|unknown'
 }
 
 function Get-ProofStatusField([string]$Message) {
