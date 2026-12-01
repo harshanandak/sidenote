@@ -1129,6 +1129,13 @@ impl State {
                 && self.hex_recording()
                 && !self.hex_confirmed_recording())
     }
+
+    pub(super) fn hex_has_starting_target(&self) -> bool {
+        !self.hex.connection.expired()
+            && matches!(&self.hex.status, Some(Ok(state)) if state.meeting_state == "starting"
+                && state.recording.is_some())
+    }
+
     pub(super) fn hex_connection_tick(&mut self, tx: &mut Tx) -> bool {
         let now = Instant::now();
         let expired = self.hex_expire_start();
