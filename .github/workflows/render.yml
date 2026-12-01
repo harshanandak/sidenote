@@ -14,6 +14,9 @@ on:
         description: Comma-separated render page names, e.g. general,appearance
         required: true
         type: string
+      video_flows:
+        description: Optional comma-separated flow names, e.g. ask-picker-flow
+        type: string
   pull_request:
     types: [labeled]
 
@@ -39,6 +42,7 @@ jobs:
     outputs:
       scenes: ${{ steps.request.outputs.scenes }}
       missing-before: ${{ steps.before.outputs.missing }}
+      videos: ${{ steps.videos.outputs.receipts }}
     steps:
       - name: Start render clock
         id: clock
@@ -50,19 +54,27 @@ jobs:
           path: render-tools
           sparse-checkout: tools
           persist-credentials: false
-      - name: Check scene validation
+      - name: Check render validation
         run: |
           python -I render-tools/tools/render_settings_build.py --only=general --review-pictures --validate-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -I render-tools/tools/render_settings_build.py --only=not-a-render-scene --review-pictures --validate-only
           if ($LASTEXITCODE -ne 2) { throw 'An unknown scene must exit with argparse status 2.' }
+          $failure = python -I render-tools/tools/render_settings_build.py --video-flow=not-a-video-flow --validate-only 2>&1
+          if ($LASTEXITCODE -ne 2 -or "$failure" -notmatch 'invalid choice.*not-a-video-flow') {
+            throw 'An unknown video flow must exit with argparse status 2 and name the invalid choice.'
+          }
+          python -I render-tools/tools/render_settings_build.py --self-test-video
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           exit 0
-      - name: Validate requested scenes
+      - name: Validate requested scenes and videos
         id: request
         env:
           INPUT_SCENES: ${{ inputs.scenes }}
+          INPUT_VIDEO_FLOWS: ${{ inputs.video_flows }}
         run: |
           $selection = $env:INPUT_SCENES
+          $videoSelection = $env:INPUT_VIDEO_FLOWS
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             $event = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
             $fence = '(?m)^ {0,3}```[A-Za-z0-9_-]*[ \t]*\r?\n[ \t]*render-pictures:[ \t]*([^\r\n]+)\r?\n {0,3}```[ \t]*\r?$'
@@ -71,6 +83,10 @@ jobs:
               throw 'Add one fenced block containing a render-pictures: general,appearance line to the PR body.'
             }
             $selection = $blocks[0].Groups[1].Value
+            $videoFence = $fence.Replace('render-pictures:', 'video-flows:')
+            $videoBlocks = [regex]::Matches([string]$event.pull_request.body, $videoFence)
+            if ($videoBlocks.Count -gt 1) { throw 'Use one fenced video-flows block.' }
+            if ($videoBlocks.Count -eq 1) { $videoSelection = $videoBlocks[0].Groups[1].Value }
           }
           $scenes = ($selection -split ',' | ForEach-Object { $_.Trim() }) -join ','
           if ($scenes -cnotmatch '\A[A-Za-z0-9-]+(?:,[A-Za-z0-9-]+)*\z') {
@@ -79,6 +95,15 @@ jobs:
           python -I render-tools/tools/render_settings_build.py "--only=$scenes" --review-pictures --validate-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           "scenes=$scenes" >> $env:GITHUB_OUTPUT
+          if (-not [string]::IsNullOrWhiteSpace($videoSelection)) {
+            $flows = @($videoSelection -split ',' | ForEach-Object { $_.Trim() } | Select-Object -Unique)
+            foreach ($flow in $flows) {
+              if ($flow -cnotmatch '\A[A-Za-z0-9-]+\z') { throw 'Use comma-separated video flow names.' }
+              python -I render-tools/tools/render_settings_build.py "--video-flow=$flow" --validate-only
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
+            "video-flows=$($flows -join ',')" >> $env:GITHUB_OUTPUT
+          }
 
       - name: Check out base
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -136,6 +161,36 @@ jobs:
         env:
           SCENES: ${{ steps.request.outputs.scenes }}
         run: python -I render-tools/tools/render_settings_build.py "--only=$env:SCENES" --review-pictures --picker-phase after --output artifacts/render-pictures/after
+      - name: Install pinned FFmpeg and ffprobe
+        if: steps.request.outputs.video-flows != ''
+        run: |
+          $bundle = Join-Path $env:RUNNER_TEMP 'render-ffmpeg'
+          $zip = "$bundle.zip"
+          $url = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-27-12-42/ffmpeg-n8.1.3-41-ga8029b6528-win64-gpl-shared-8.1.zip'
+          $expected = '87e091692f509c13b86d90c6a5b93865e1493bd416d43eb9d2d0397ce360bd64'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) {
+            throw 'FFmpeg archive SHA-256 mismatch.'
+          }
+          Expand-Archive -LiteralPath $zip -DestinationPath $bundle
+          $encoders = @(Get-ChildItem -LiteralPath $bundle -Filter ffmpeg.exe -File -Recurse)
+          if ($encoders.Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $encoders[0].DirectoryName ffprobe.exe))) {
+            throw 'The pinned archive must contain ffmpeg.exe and ffprobe.exe in the same directory.'
+          }
+          $encoders[0].DirectoryName >> $env:GITHUB_PATH
+      - name: Render synthetic flow videos
+        id: videos
+        if: steps.request.outputs.video-flows != ''
+        env:
+          VIDEO_FLOWS: ${{ steps.request.outputs.video-flows }}
+        run: |
+          $videos = foreach ($flow in ($env:VIDEO_FLOWS -split ',')) {
+            $receipt = python -I render-tools/tools/render_settings_build.py "--video-flow=$flow" --output artifacts/render-pictures/videos
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host $receipt
+            $receipt | ConvertFrom-Json
+          }
+          "receipts=$(ConvertTo-Json -InputObject @($videos) -Compress)" >> $env:GITHUB_OUTPUT
       - name: Name artifact
         id: artifact
         env:
@@ -155,13 +210,14 @@ jobs:
             "render-pictures-$ref-$sha"
           }
           "name=$name" >> $env:GITHUB_OUTPUT
-      - name: Upload PNGs and render trees
+      - name: Upload render evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.artifact.outputs.name }}
           path: |
             artifacts/render-pictures/*/settings-*.png
             artifacts/render-pictures/*/settings-*.json
+            artifacts/render-pictures/videos/*.mp4
           if-no-files-found: error
           overwrite: ${{ env.REPLACE_PR_ARTIFACT == 'true' }}
           retention-days: ${{ env.REPLACE_PR_ARTIFACT == 'true' && '1' || '7' }}
@@ -192,6 +248,7 @@ jobs:
       STAGING: render-stage-${{ github.run_id }}
       SCENES: ${{ needs.render.outputs.scenes }}
       MISSING_BEFORE: ${{ needs.render.outputs.missing-before }}
+      VIDEOS: ${{ needs.render.outputs.videos }}
     steps:
       - name: Validate render archive and prepare receipt
         if: needs.render.result == 'success'
@@ -205,7 +262,7 @@ jobs:
           [[ "$id" =~ ^[0-9]+$ ]]
           gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$RUNNER_TEMP/render.zip"
           python3 -I - <<'PY'
-          import hashlib, os, re, shutil, stat
+          import hashlib, json, os, re, shutil, stat
           from pathlib import Path
           from zipfile import ZipFile
 
@@ -219,6 +276,16 @@ jobs:
               for scene in names for width in (1320, 360)
               for theme in ('dark', 'light') for extension in ('png', 'json')
           }
+          videos = {}
+          for video in json.loads(os.environ['VIDEOS'] or '[]'):
+              name, size, duration = video['name'], video['bytes'], video['duration']
+              path = f'videos/{name}'
+              if (not re.fullmatch(r'[A-Za-z0-9-]+\.mp4', name) or path in videos
+                      or type(size) is not int or size <= 0
+                      or type(duration) not in (int, float) or not 5 <= duration <= 20):
+                  raise SystemExit('Invalid video receipt metadata')
+              videos[path] = (size, duration)
+          expected.update(videos)
           temp = Path(os.environ['RUNNER_TEMP'])
           with ZipFile(temp / 'render.zip') as archive:
               entries = {}
@@ -230,8 +297,8 @@ jobs:
                       raise SystemExit('Unexpected or unsafe render archive entry')
                   entries[name] = entry
               if entries.keys() != expected:
-                  raise SystemExit('Render archive is missing expected pictures or trees')
-              if sum(len(name) + 66 for name in entries) + 2 * len(os.environ['SCENES']) > 64000:
+                  raise SystemExit('Render archive is missing expected evidence')
+              if sum(len(name) + 66 for name in entries) + 50 * len(videos) + 2 * len(os.environ['SCENES']) > 64000:
                   raise SystemExit('The receipt is too long for one PR comment. Request fewer scenes.')
               Path('pictures').mkdir()
               with (temp / 'render-receipt').open('w', encoding='utf-8') as receipt:
@@ -242,7 +309,13 @@ jobs:
                           shutil.copyfileobj(source, output)
                       with destination.open('rb') as source:
                           digest = hashlib.file_digest(source, 'sha256').hexdigest()
-                      print(name, digest, file=receipt)
+                      if name in videos:
+                          size, duration = videos[name]
+                          if destination.stat().st_size != size:
+                              raise SystemExit('Video byte count differs from its receipt')
+                          print(name, digest, f'{size} bytes', f'{duration:g}s', file=receipt)
+                      else:
+                          print(name, digest, file=receipt)
           PY
           echo "name=render-pictures-PR-$PR_NUMBER-${HEAD_SHA:0:7}" >> "$GITHUB_OUTPUT"
           echo "stage-id=$id" >> "$GITHUB_OUTPUT"
@@ -296,9 +369,11 @@ jobs:
             ')
           id=$(jq -r '.id // empty' <<< "$comment")
           body=$(printf '%s\n\nBase `%s` · Head `%s`\n' "$marker" "$BASE_SHA" "$HEAD_SHA")
+          artifact_label='Pictures'
+          [[ -z "$VIDEOS" ]] || artifact_label='Pictures and videos'
           if [[ "$UPLOAD_OUTCOME" == success && "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
-            body+=$(printf '\n<!-- render-evidence %s %s %s -->\n\n[Workflow run](%s) | [Pictures](%s/artifacts/%s) (7 days)\n\nScenes: %s' \
-              "$HEAD_SHA" "$GITHUB_RUN_ID" "$ARTIFACT_ID" "$run_url" "$run_url" "$ARTIFACT_ID" "$SCENES")
+            body+=$(printf '\n<!-- render-evidence %s %s %s -->\n\n[Workflow run](%s) | [%s](%s/artifacts/%s) (7 days)\n\nScenes: %s' \
+              "$HEAD_SHA" "$GITHUB_RUN_ID" "$ARTIFACT_ID" "$run_url" "$artifact_label" "$run_url" "$ARTIFACT_ID" "$SCENES")
             if [[ -n "$MISSING_BEFORE" ]]; then
               body+=$(printf '\n\n%s (new in this PR, no before)' "$MISSING_BEFORE")
             fi
