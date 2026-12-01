@@ -125,10 +125,14 @@ jobs:
               const release = run.path.split('@')[0] === releasePath;
               const pr = pullFor(run);
               const entry = {artifact, run, pr, release};
+              if (pr?.state === 'closed' && run.status === 'completed') {
+                artifactDeletes.set(artifact.id, entry);
+                continue;
+              }
               if (release) {
-                if (run.event === 'pull_request' && artifact.name.startsWith('sidenote-windows-pull_request-')) {
-                  if (pr?.state === 'closed' && run.status === 'completed') artifactDeletes.set(artifact.id, entry);
-                  if (pr?.state === 'open') openPackages.push(entry);
+                if (pr?.state === 'open' && run.event === 'pull_request' &&
+                    artifact.name.startsWith('sidenote-windows-pull_request-')) {
+                  openPackages.push(entry);
                 }
                 if (run.event === 'workflow_run' && run.head_branch === repository.default_branch &&
                     run.head_repository?.id === repository.id && artifact.name.startsWith('sidenote-windows-workflow_run-')) {
@@ -142,7 +146,7 @@ jobs:
                 run.head_branch?.startsWith('refs/heads/') || run.path.includes('@refs/heads/');
               const oldMedia = branchRun && /^(render|video)-/.test(artifact.name) &&
                 Date.parse(artifact.created_at) < sevenDaysAgo;
-              if (pr?.state === 'closed' || oldMedia) artifactDeletes.set(artifact.id, entry);
+              if (oldMedia) artifactDeletes.set(artifact.id, entry);
             }
             core.info(`Artifacts without identifiable runs: ${unidentified}`);
 
@@ -152,7 +156,11 @@ jobs:
 
             for (const packages of groupBy(openPackages, entry => entry.pr.number).values()) {
               const head = packages[0].pr.head.sha;
-              packages.sort((a, b) => Number(b.run.head_sha === head) - Number(a.run.head_sha === head) || newestRun(a, b));
+              packages.sort((a, b) =>
+                Number(b.run.head_sha === head) - Number(a.run.head_sha === head) ||
+                Date.parse(b.artifact.created_at) - Date.parse(a.artifact.created_at) ||
+                b.artifact.id - a.artifact.id
+              );
               for (const entry of packages.slice(1)) {
                 if (entry.run.status === 'completed') artifactDeletes.set(entry.artifact.id, entry);
               }
