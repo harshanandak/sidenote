@@ -1,0 +1,24 @@
+{
+  "id": "d68eb1e4-d323-5ed9-8095-6c3f98db1119",
+  "workspace_id": "2b2092c7-5b44-558f-8184-870e89014126",
+  "schema": 1,
+  "created_at": "2025-08-01T09:05:00Z",
+  "created_by": {
+    "kind": "device",
+    "id": "b16d966b-a8f5-50b9-a0a7-9745bf280ef1"
+  },
+  "updated_at": "2025-08-01T09:05:00Z",
+  "deleted": false,
+  "provenance": null,
+  "data": {
+    "thread_id": "73c8f5e8-b48c-568d-aa75-6694a72f0c44",
+    "role": "user",
+    "text": {
+      "kind": "inline",
+      "value": "Cold legacy Mira note: Mira is only an alias here."
+    },
+    "device_id": "5bf2862a-21d6-5919-88a2-24d288224b3e",
+    "status": "complete",
+    "citations": []
+  }
+}

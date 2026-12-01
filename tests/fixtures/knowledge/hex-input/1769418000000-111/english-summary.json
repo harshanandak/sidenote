@@ -1,0 +1,67 @@
+{
+  "context": [
+    "Mercury Retrieval: Team Workspace Sync"
+  ],
+  "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
+  "people": [
+    "Kabir Shah",
+    "Priya Nair"
+  ],
+  "schema": 2,
+  "title": "Team Workspace Sync",
+  "to_settle": [],
+  "todo": [
+    {
+      "at": [],
+      "description": "Publish team workspace grants for Mercury Retrieval",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-01-mercury-retrieval",
+      "owner": "Kabir Shah",
+      "span": [],
+      "status": "todo",
+      "subtasks": [],
+      "task": "Publish team workspace grants",
+      "team": "Mercury Retrieval",
+      "title": "Publish team workspace grants",
+      "waiting_on": null
+    },
+    {
+      "at": [],
+      "description": "Review team workspace grants for Mercury Retrieval",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-02-mercury-retrieval",
+      "owner": "Priya Nair",
+      "span": [],
+      "status": "todo",
+      "subtasks": [],
+      "task": "Review team workspace grants",
+      "team": "Mercury Retrieval",
+      "title": "Review team workspace grants",
+      "waiting_on": null
+    }
+  ],
+  "topics": [
+    {
+      "points": [
+        {
+          "at": [],
+          "text": "Mercury Retrieval: Team Workspace Sync",
+          "type": "fact",
+          "who": "Kabir Shah"
+        }
+      ],
+      "title": "Mercury Retrieval"
+    }
+  ],
+  "verify": []
+}

@@ -1,0 +1,35 @@
+{
+  "context": [
+    "Mercury Retrieval: Forgetting Review"
+  ],
+  "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
+  "people": [
+    "Priya Nair"
+  ],
+  "schema": 2,
+  "title": "Forgetting Review",
+  "to_settle": [],
+  "todo": [],
+  "topics": [
+    {
+      "points": [
+        {
+          "at": [],
+          "text": "Mercury Retrieval: Forgetting Review",
+          "type": "fact",
+          "who": "Priya Nair"
+        }
+      ],
+      "title": "Mercury Retrieval"
+    }
+  ],
+  "verify": []
+}

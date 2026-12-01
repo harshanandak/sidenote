@@ -1,0 +1,51 @@
+{
+  "context": [
+    "Mercury Retrieval: Cold Legacy Review"
+  ],
+  "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
+  "people": [
+    "Sara Thomas"
+  ],
+  "schema": 2,
+  "title": "Cold Legacy Review",
+  "to_settle": [],
+  "todo": [
+    {
+      "at": [],
+      "description": "Archive cold legacy notes for Mercury Retrieval",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-01-mercury-retrieval",
+      "owner": "Sara Thomas",
+      "span": [],
+      "status": "todo",
+      "subtasks": [],
+      "task": "Archive cold legacy notes",
+      "team": "Mercury Retrieval",
+      "title": "Archive cold legacy notes",
+      "waiting_on": null
+    }
+  ],
+  "topics": [
+    {
+      "points": [
+        {
+          "at": [],
+          "text": "Mercury Retrieval: Cold Legacy Review",
+          "type": "fact",
+          "who": "Sara Thomas"
+        }
+      ],
+      "title": "Mercury Retrieval"
+    }
+  ],
+  "verify": []
+}
