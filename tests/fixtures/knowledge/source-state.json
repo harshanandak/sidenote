@@ -326,5 +326,61 @@
   "workspace_ids": {
     "ws-personal": "d9fc5867-70eb-518e-af76-c7eea9bf0d07",
     "ws-team": "2b2092c7-5b44-558f-8184-870e89014126"
+  },
+  "item_workspaces": {
+    "meetings": {
+      "1755165600000-113": "ws-team",
+      "1767605400000-101": "ws-personal",
+      "1767794400000-102": "ws-personal",
+      "1767860400000-103": "ws-personal",
+      "1767952800000-104": "ws-personal",
+      "1768230000000-105": "ws-team",
+      "1768388400000-106": "ws-team",
+      "1768579200000-107": "ws-team",
+      "1768813200000-108": "ws-team",
+      "1769002200000-109": "ws-personal",
+      "1769164200000-110": "ws-team",
+      "1769418000000-111": "ws-team",
+      "1769610600000-112": "ws-team"
+    },
+    "memory": {
+      "mem-commitment-audit": "ws-team",
+      "mem-conflict-release-february": "ws-personal",
+      "mem-conflict-release-march": "ws-personal",
+      "mem-decision-elasticsearch": "ws-team",
+      "mem-decision-shared-index": "ws-team",
+      "mem-decision-sqlite": "ws-team",
+      "mem-person-aarav-bhatt": "ws-team",
+      "mem-person-aarav-menon": "ws-personal",
+      "mem-person-dinesh-rao": "ws-personal",
+      "mem-person-elena-dsouza": "ws-team",
+      "mem-person-kabir-shah": "ws-team",
+      "mem-person-meera-kulkarni": "ws-personal",
+      "mem-person-priya-nair": "ws-team",
+      "mem-person-sara-thomas": "ws-team",
+      "mem-project-aurora": "ws-personal",
+      "mem-project-mercury": "ws-team",
+      "mem-project-umbra": "ws-team",
+      "mem-question-glossary": "ws-team",
+      "mem-story-migration": "ws-team",
+      "mem-story-retired-summaries": "ws-team"
+    },
+    "proposals": {
+      "prop-accepted-checklist": "ws-personal",
+      "prop-pending-alias": "ws-personal",
+      "prop-rejected-shared-index": "ws-personal"
+    },
+    "projects": {
+      "project-aurora": "ws-personal",
+      "project-mercury": "ws-team",
+      "project-umbra": "ws-team"
+    },
+    "kb": {
+      "kb/brief.docx": "ws-team",
+      "kb/brief.expected.txt": "ws-team",
+      "kb/decisions.md": "ws-personal",
+      "kb/glossary.json": "ws-personal",
+      "kb/roster.md": "ws-personal"
+    }
   }
 }
