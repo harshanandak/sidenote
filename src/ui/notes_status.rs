@@ -32,6 +32,7 @@ pub fn is_failure(state: &JobState) -> bool {
         state,
         JobState::HelperUnavailableOnLinux
             | JobState::HelperMissing
+            | JobState::InputBlocked
             | JobState::BackendError { .. }
             | JobState::HelperLimit { .. }
             | JobState::HelperAuth { .. }
@@ -63,6 +64,7 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
         JobState::Running => running_message(job.updated_at),
         JobState::HelperUnavailableOnLinux => core::notes::LINUX_HELPER_UNAVAILABLE.into(),
         JobState::HelperMissing => format!("{name} was not found on this PC. Install {name}, then choose it in Settings. Your transcript is saved."),
+        JobState::InputBlocked => "Restore the original notes receipt and prepared transcript files, and give Sidenote read access to them. Your saved notes are kept.".into(),
         JobState::BackendError { next_try_ms, .. } => {
             let command = match helper { Some(Helper::Claude) => "claude", Some(Helper::Codex) => "codex", Some(Helper::OpenCode) => "opencode", None => "your agent" };
             let retry = next_try_ms.and_then(chrono::DateTime::from_timestamp_millis).map(|t| format!(" Sidenote tries again at {}.", t.with_timezone(&chrono::Local).format("%H:%M"))).unwrap_or_else(|| " Press Try again when you are ready.".into());
@@ -146,6 +148,7 @@ pub fn label(state: &JobState) -> &'static str {
         JobState::Running => "Writing notes",
         JobState::HelperUnavailableOnLinux => "Summaries not available on Linux yet",
         JobState::HelperMissing => "Summary tool not found",
+        JobState::InputBlocked => "Notes files need attention",
         JobState::BackendError {
             next_try_ms: Some(_),
             ..
@@ -664,6 +667,56 @@ pub fn provenance(m: &Meeting, p: Palette) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn projected_input_refusal_offers_no_helper_actions() {
+        const ID: &str = "1793955600000-1";
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tools/ui-fixtures/notes-input-refusal");
+        for relative in [
+            "meeting-parts/1793955600000-1.json",
+            "meeting-inputs/1793955600000-1/sidenote-notes-binding-1",
+            "notes-jobs/1793955600000-1.json",
+        ] {
+            let target = root.join("local").join(relative);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::copy(fixture.join(relative), target).unwrap();
+        }
+        let job = core::notes::status_record(root, ID).unwrap();
+        assert_eq!(list_label(&job), Some("Notes files need attention"));
+        assert!(message(&job, None).contains("Restore the original notes receipt"));
+        let mut state = State::new();
+        state.ai_notes.jobs.insert(ID.into(), job);
+        let view = |s: &State, _: &mut rune::Cx<State>| {
+            banner_for(
+                s,
+                ID,
+                &s.ai_notes.jobs[ID],
+                super::super::theme::palette(false),
+            )
+            .unwrap()
+        };
+        let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
+        rt.frame(0.0);
+        for key in [
+            "notes-state-retry",
+            "notes-state-settings",
+            "notes-use-codex",
+        ] {
+            assert!(rt.find(key).is_none(), "{key}");
+        }
+        rt.update(|s, _| {
+            s.ai_notes.jobs.get_mut(ID).unwrap().state = JobState::BackendError {
+                next_try_ms: None,
+                exit: None,
+            }
+        });
+        rt.frame(0.0);
+        assert!(rt.find("notes-state-retry").is_some());
+        assert!(rt.find("notes-state-settings").is_some());
+    }
 
     #[test]
     fn pending_banner_only_offers_supported_retry() {
