@@ -218,16 +218,10 @@ fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
     retained_capture_after_change(&changed, auth.clone());
     retained_capture_after_change("Wrong speech", auth);
     retained_capture_after_change("", JobState::NoHelper);
-    retained_capture_after_change(
-        "",
-        JobState::BackendError {
-            next_try_ms: None,
-            exit: None,
-        },
-    );
+    retained_capture_after_change("", JobState::InputBlocked);
 }
 
-fn retained_capture_after_change(speech_after_capture: &str, mut expected: JobState) {
+fn retained_capture_after_change(speech_after_capture: &str, expected: JobState) {
     use super::super::external_baselines::Capture;
     let (temp, first, settings) = routing_setup();
     let root = &temp.0;
@@ -306,7 +300,7 @@ fn retained_capture_after_change(speech_after_capture: &str, mut expected: JobSt
     let outcome = expected.clone();
     queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || match outcome {
         JobState::NoHelper => store_io::write(&suppression, &deleted).unwrap(),
-        JobState::BackendError { .. } => fs::write(guard, b"{broken").unwrap(),
+        JobState::InputBlocked => fs::write(guard, b"{broken").unwrap(),
         _ => {
             let path = modified.join("manifest.json");
             let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
@@ -327,14 +321,10 @@ fn retained_capture_after_change(speech_after_capture: &str, mut expected: JobSt
         "unexpected helper count after capture for {expected:?} and {speech_after_capture:?}"
     );
     let job = queue::read(root, ID).unwrap().unwrap();
-    if let JobState::BackendError { next_try_ms, .. } = &mut expected {
-        assert!(
-            job.next_try_at.is_some_and(|at| at > job.updated_at),
-            "a damaged guard must schedule a future retry"
-        );
-        *next_try_ms = job.next_try_at;
-    }
     assert_eq!(job.state, expected);
+    if expected == JobState::InputBlocked {
+        assert_eq!(fs::read_to_string(&export).unwrap(), "stale export");
+    }
     if speech_after_capture.is_empty() {
         return;
     }
@@ -346,6 +336,188 @@ fn retained_capture_after_change(speech_after_capture: &str, mut expected: JobSt
     );
     assert!(fs::read_to_string(export).unwrap().contains(PRIVATE));
     assert_eq!(job.generation, Some(generation));
+}
+
+fn blocked_capture_setup() -> (Temp, PathBuf, NotesSettings, Generation) {
+    let (temp, first, settings) = routing_setup();
+    let root = &temp.0;
+    let config_path = root.join("config.json");
+    let mut config: crate::core::Config = store_io::read(&config_path).unwrap();
+    config.labs.after_stop_language_routing = false;
+    store_io::write(&config_path, &config).unwrap();
+    Meeting::begin(root, ID, 1793946600000).unwrap();
+    let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
+    let folder = ended.prepare_notes(root, first.parent().unwrap()).unwrap();
+    let generation = queue::bind_fixture(root, &folder, &ended, &settings).unwrap();
+    fs::copy(
+        first.join("quick-title.json"),
+        folder.join("quick-title.json"),
+    )
+    .unwrap();
+    (temp, folder, settings, generation)
+}
+
+fn assert_refused(root: &Path, settings: &NotesSettings, generation: &Generation) {
+    queue::start_worker_in(root, &root.join("meetings"), i64::MAX, || {
+        panic!("blocked input launched a worker")
+    })
+    .unwrap();
+    let mut fake = Fake::new(vec![]);
+    drain(root, settings, &mut fake);
+    assert!(fake.calls.is_empty());
+    assert!(!queue::active(root, ID).unwrap());
+    let detail = &super::super::status_records(root, [ID])[ID];
+    assert_eq!(detail.state, JobState::InputBlocked);
+    assert_eq!(detail.generation.as_ref(), Some(generation));
+    assert_eq!(
+        super::super::status_record(root, ID).unwrap().state,
+        JobState::InputBlocked
+    );
+}
+
+fn assert_launches(root: &Path) {
+    let mut launches = 0;
+    queue::start_worker_in(root, &root.join("meetings"), i64::MAX, || {
+        launches += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(launches, 1, "the repaired job must become ready");
+}
+
+#[test]
+fn damaged_capture_refuses_and_recovers_after_exact_repair() {
+    for (name, damaged) in [
+        (
+            "transcript.ndjson",
+            br#"{"start_ms":1,"text":"Different valid synthetic speech"}"#.as_slice(),
+        ),
+        ("sidenote-part-baselines.bin", b"invalid frames".as_slice()),
+    ] {
+        let (temp, folder, settings, generation) = blocked_capture_setup();
+        let root = &temp.0;
+        let receipt_path = root.join("local/notes-jobs").join(format!("{ID}.json"));
+        let mut job = queue::read(root, ID).unwrap().unwrap();
+        job.request = Some(Request::SortAgain);
+        store_io::write(&receipt_path, &job).unwrap();
+        let receipt = fs::read(&receipt_path).unwrap();
+        let binding = folder.join("sidenote-notes-binding-1");
+        let marker = fs::read(&binding).unwrap();
+        let notes = folder.join("english-summary.json");
+        let tasks = folder.join("tasks.json");
+        let saved_summary = summary();
+        let saved_tasks = sorted();
+        fs::write(&notes, &saved_summary).unwrap();
+        fs::write(&tasks, &saved_tasks).unwrap();
+        let capture = folder.join(name);
+        let original = fs::read(&capture).unwrap();
+        fs::write(&capture, damaged).unwrap();
+        let saved = meeting_parts::read(root, ID).unwrap().unwrap();
+        let verified = super::super::external_baselines::Capture::read(&folder, &saved);
+        if name == "transcript.ndjson" {
+            assert_ne!(Some(verified.unwrap().revision()), job.input_revision);
+        } else {
+            assert!(verified.is_err_and(|error| {
+                store_io::message(&error) == Some("Invalid meeting part baseline framing")
+            }));
+        }
+        for _ in 0..2 {
+            assert_refused(root, &settings, &generation);
+            assert_eq!(fs::read(&receipt_path).unwrap(), receipt);
+            assert_eq!(fs::read(&binding).unwrap(), marker);
+            assert_eq!(fs::read(&notes).unwrap(), saved_summary.as_bytes());
+            assert_eq!(fs::read(&tasks).unwrap(), saved_tasks.as_bytes());
+        }
+        fs::write(capture, original).unwrap();
+        assert_launches(root);
+        let mut fake = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
+        drain(root, &settings, &mut fake);
+        assert_eq!(fake.calls.len(), 1);
+        let recovered = queue::read(root, ID).unwrap().unwrap();
+        assert_eq!(recovered.generation, Some(generation));
+        assert_eq!(recovered.input_revision, job.input_revision);
+        assert_eq!(fs::read(binding).unwrap(), marker);
+        assert_eq!(fs::read(notes).unwrap(), saved_summary.as_bytes());
+        assert_eq!(fs::read(tasks).unwrap(), saved_tasks.as_bytes());
+    }
+}
+
+#[test]
+fn prompt_guard_failure_resumes_sorting_after_exact_repair() {
+    struct BreakGuard<'a>(&'a Path, usize);
+    impl Run for BreakGuard<'_> {
+        fn installed(&self, _: Helper) -> bool {
+            true
+        }
+        fn run(
+            &mut self,
+            _: Helper,
+            _: &str,
+            _: String,
+            timeout: Duration,
+        ) -> Result<String, Failure> {
+            assert_eq!(timeout, helper::NOTES_TIMEOUT);
+            self.1 += 1;
+            fs::write(self.0, b"{broken").unwrap();
+            Ok(summary())
+        }
+    }
+    let (temp, folder, settings, generation) = blocked_capture_setup();
+    let root = &temp.0;
+    crate::core::recording_guard::keep_in(root, ID).unwrap();
+    let guard = root.join(format!("local/recording-guard/{ID}.json"));
+    let original_guard = fs::read(&guard).unwrap();
+    let binding = folder.join("sidenote-notes-binding-1");
+    let marker = fs::read(&binding).unwrap();
+    let original = queue::read(root, ID).unwrap().unwrap();
+    let mut first = BreakGuard(&guard, 0);
+    assert_launches(root);
+    queue::drain(root, &root.join("meetings"), &mut first, || {
+        Ok(settings.clone())
+    })
+    .unwrap();
+    assert_eq!(first.1, 1);
+    let blocked = queue::read(root, ID).unwrap().unwrap();
+    assert_eq!(blocked.state, JobState::InputBlocked);
+    assert!(blocked.sorting_pending);
+    assert_eq!(blocked.generation.as_ref(), Some(&generation));
+    assert_eq!(blocked.input_revision, original.input_revision);
+
+    let receipt_path = root.join("local/notes-jobs").join(format!("{ID}.json"));
+    let notes = folder.join("english-summary.json");
+    let export = folder.join("english-transcript.md");
+    let tasks = folder.join("tasks.json");
+    let receipt = fs::read(&receipt_path).unwrap();
+    let published = fs::read(&notes).unwrap();
+    let saved_export = fs::read(&export).unwrap();
+    for _ in 0..2 {
+        assert_refused(root, &settings, &generation);
+        assert_eq!(fs::read(&receipt_path).unwrap(), receipt);
+        assert_eq!(fs::read(&binding).unwrap(), marker);
+        assert_eq!(fs::read(&notes).unwrap(), published);
+        assert_eq!(fs::read(&export).unwrap(), saved_export);
+        assert!(!tasks.exists());
+    }
+    fs::write(guard, original_guard).unwrap();
+    assert_launches(root);
+    let mut fake = Fake::new(vec![Ok(sorted())]);
+    drain(root, &settings, &mut fake);
+    assert_eq!(fake.calls.len(), 1);
+    assert_eq!(fake.calls[0].1, helper::TASKS_TIMEOUT);
+    let recovered = queue::read(root, ID).unwrap().unwrap();
+    assert_eq!(recovered.input_revision, original.input_revision);
+    assert_eq!(recovered.generation, Some(generation));
+    assert_eq!(
+        recovered.state,
+        JobState::Done {
+            fallback: false,
+            tasks_failed: false
+        }
+    );
+    assert_eq!(fs::read(binding).unwrap(), marker);
+    assert_eq!(fs::read(notes).unwrap(), published);
+    assert_eq!(fs::read(export).unwrap(), saved_export);
+    assert!(tasks.is_file());
 }
 
 #[test]

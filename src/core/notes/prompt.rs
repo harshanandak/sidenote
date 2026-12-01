@@ -177,6 +177,30 @@ pub(super) enum Source<'a> {
     },
 }
 
+impl Source<'_> {
+    pub(super) fn check(self, root: &Path) -> Result<(), Failure> {
+        let eligible = match self {
+            Self::File(folder, id) => !crate::core::recording_guard::hidden(root, folder, id),
+            Self::Captured {
+                input,
+                id,
+                revision,
+            } => input.eligible(root, id, revision).map_err(|error| {
+                if crate::core::meeting_delete::busy(&error) {
+                    Failure::Busy
+                } else {
+                    Failure::InputBlocked
+                }
+            })?,
+        };
+        if eligible {
+            Ok(())
+        } else {
+            Err(Failure::Consent)
+        }
+    }
+}
+
 pub(super) struct Call<'a> {
     pub base_override: Option<(String, bool)>,
     pub root: &'a Path,
@@ -220,21 +244,8 @@ impl Call<'_> {
                 if attempt == 1 { reason } else { None },
                 output,
             );
-            let eligible = match self.source {
-                Some(Source::File(folder, id)) => {
-                    !crate::core::recording_guard::hidden(self.root, folder, id)
-                }
-                Some(Source::Captured {
-                    input,
-                    id,
-                    revision,
-                }) => input
-                    .eligible(self.root, id, revision)
-                    .map_err(|_| Failure::Backend { exit: None })?,
-                None => true,
-            };
-            if !eligible {
-                return Err(Failure::Consent);
+            if let Some(source) = self.source {
+                source.check(self.root)?;
             }
             let raw = run.run(self.helper, self.model, prompt, self.timeout)?;
             match validate(&raw) {
