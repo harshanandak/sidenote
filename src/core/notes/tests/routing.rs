@@ -279,8 +279,12 @@ fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
     fs::write(folder.join("quick-title.json"), r#"{"title":"Synthetic"}"#).unwrap();
     let mut fake = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
     drain(root, &settings, &mut fake);
-    assert!(fake.calls[0].0.contains(PRIVATE));
-    assert!(fake.calls[0].0.contains("Length: about 1 minutes\n"));
+    let (prompt, _) = fake
+        .calls
+        .first()
+        .expect("verified capture did not reach the helper");
+    assert!(prompt.contains(PRIVATE));
+    assert!(prompt.contains("Length: about 1 minutes\n"));
     assert!(
         fs::read_to_string(folder.join("english-transcript.md"))
             .unwrap()

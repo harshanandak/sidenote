@@ -950,6 +950,15 @@ fn process(
         .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|d| d.with_timezone(&chrono::Local).date_naive())
         .ok_or_else(|| store_io::invalid("Missing meeting date"))?;
+    let capture_revision = captured.map(Capture::revision);
+    let prompt_source = captured.zip(capture_revision.as_deref()).map_or(
+        prompt::Source::File(&folder, id),
+        |(input, revision)| prompt::Source::Captured {
+            input,
+            id,
+            revision,
+        },
+    );
     if job.request == Some(Request::RedoTasks) {
         // The automatic Tasks switch does not apply to an explicit redo.
         return redo_tasks(
@@ -959,6 +968,7 @@ fn process(
                 root,
                 folder: &folder,
                 id,
+                prompt_source,
                 settings,
                 transcript: &transcript,
                 typed: &typed,
@@ -1033,7 +1043,7 @@ fn process(
             }
         }
         let call = prompt::Call {
-            source: Some((&folder, id)),
+            source: Some(prompt_source),
             base_override: crate::core::UiPrefs::load(root)
                 .meeting_summary_templates
                 .get(id)
@@ -1134,7 +1144,7 @@ fn process(
     let material = prompt::task_material(&summary, &projects)?;
     let call = prompt::Call {
         base_override: None,
-        source: Some((&folder, id)),
+        source: Some(prompt_source),
         root,
         helper,
         model,
@@ -1626,6 +1636,7 @@ struct Redo<'a> {
     root: &'a Path,
     folder: &'a Path,
     id: &'a str,
+    prompt_source: prompt::Source<'a>,
     settings: &'a NotesSettings,
     transcript: &'a str,
     typed: &'a str,
@@ -1638,6 +1649,7 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
         root,
         folder,
         id,
+        prompt_source,
         settings,
         transcript,
         typed,
@@ -1672,7 +1684,7 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
         helper,
         model,
         timeout: helper::TASKS_TIMEOUT,
-        source: Some((folder, id)),
+        source: Some(prompt_source),
     };
     stage(root, id, job, JobStage::Tasks)?;
     let answer = match call.ladder_output(run,Agent::Tasks,&material,|raw| {

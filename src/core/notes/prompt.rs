@@ -1,5 +1,6 @@
 use super::{
     Helper,
+    external_baselines::Capture,
     helper::{Failure, Run},
     schema::{self, Summary, Team},
 };
@@ -166,10 +167,20 @@ pub(super) struct Answer<T> {
     pub custom: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    File(&'a Path, &'a str),
+    Captured {
+        input: &'a Capture,
+        id: &'a str,
+        revision: &'a str,
+    },
+}
+
 pub(super) struct Call<'a> {
     pub base_override: Option<(String, bool)>,
     pub root: &'a Path,
-    pub source: Option<(&'a Path, &'a str)>,
+    pub source: Option<Source<'a>>,
     pub helper: Helper,
     pub model: &'a str,
     pub timeout: Duration,
@@ -209,9 +220,20 @@ impl Call<'_> {
                 if attempt == 1 { reason } else { None },
                 output,
             );
-            if self.source.is_some_and(|(folder, id)| {
-                crate::core::recording_guard::hidden(self.root, folder, id)
-            }) {
+            let eligible = match self.source {
+                Some(Source::File(folder, id)) => {
+                    !crate::core::recording_guard::hidden(self.root, folder, id)
+                }
+                Some(Source::Captured {
+                    input,
+                    id,
+                    revision,
+                }) => input
+                    .eligible(self.root, id, revision)
+                    .map_err(|_| Failure::Backend { exit: None })?,
+                None => true,
+            };
+            if !eligible {
                 return Err(Failure::Consent);
             }
             let raw = run.run(self.helper, self.model, prompt, self.timeout)?;
