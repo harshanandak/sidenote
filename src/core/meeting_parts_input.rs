@@ -190,18 +190,14 @@ impl Meeting {
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
         if reuse {
-            let raw = Snapshot::read_file(&folder.join("manifest.json"), 1024 * 1024)?;
-            let saved: Value = serde_json::from_slice(&raw)?;
+            let snapshot = external_baselines::PreparedSnapshot::read(&folder)?;
+            let saved: Value = serde_json::from_slice(&snapshot.manifest)?;
             manifest["notes_requested_at_ms"] = saved["notes_requested_at_ms"].clone();
-            let parts: Vec<Part> = serde_json::from_slice(&Snapshot::read_file(
-                &folder.join("sidenote-parts.json"),
-                file_reads::SUMMARY_MAX,
-            )?)?;
-            let raw = Snapshot::read_file(&folder.join("transcript.ndjson"), TRANSCRIPT_MAX)?;
+            let parts: Vec<Part> = serde_json::from_slice(&snapshot.parts)?;
             if !manifest["notes_requested_at_ms"].is_i64()
                 || saved != manifest
                 || parts != self.parts
-                || raw != transcript.as_bytes()
+                || snapshot.transcript != transcript.as_bytes()
             {
                 return Err(store_io::invalid("Prepared recording input changed"));
             }
@@ -210,17 +206,16 @@ impl Meeting {
             std::str::from_utf8(&english)
                 .map_err(|_| store_io::invalid("Invalid prepared transcript"))?;
             let path = folder.join(PART_BASELINES);
-            match external_baselines::read(&folder) {
-                Ok(saved) if saved == baselines => {}
-                Ok(saved) => {
+            match snapshot.baselines {
+                Some(saved) if saved == baselines => {}
+                Some(saved) => {
                     external_baselines::frames(&saved, self.parts.len())?;
                     return Err(store_io::invalid("Prepared recording input changed"));
                 }
                 // Backfill a missing legacy capture only after the prepared inputs match.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                None => {
                     backfill_baselines(&path, &baselines)?;
                 }
-                Err(error) => return Err(error),
             }
             return Ok(folder);
         }
@@ -230,11 +225,7 @@ impl Meeting {
             return Ok(folder);
         }
         let sidecar = folder.join(PART_BASELINES);
-        let previous = match external_baselines::read(&folder) {
-            Ok(bytes) => Some(bytes),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error),
-        };
+        let previous = external_baselines::read_baselines(&folder)?;
         let result = store_io::atomic_write(&sidecar, &baselines)
             .and_then(|()| self.publish_prepared(&folder, &manifest, &transcript, record));
         if result.is_err() {

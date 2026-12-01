@@ -122,6 +122,15 @@ fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
         choose(Some(&missing), deadline).unwrap().unwrap().1,
         transcript::render(&aggregate)
     );
+
+    // A regression cannot reach the catalog scan while this migration lock is held.
+    let _migration_lock = store_io::lock(&root.0.join("local/config.lock")).unwrap();
+    super::super::joined::BEFORE_RETAINED_CONFIG.set(Some(|root| {
+        fs::remove_file(root.join("config.json")).unwrap();
+    }));
+    let error = choose(Some(&missing), deadline).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+    assert!(!root.0.join("config.json").exists());
 }
 
 #[test]

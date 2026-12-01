@@ -16,6 +16,12 @@ pub(super) struct Retained<'a> {
     pub transcript: &'a str,
 }
 
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(super) static BEFORE_RETAINED_CONFIG: std::cell::Cell<Option<fn(&Path)>> =
+        const { std::cell::Cell::new(None) };
+}
+
 #[derive(Serialize, Deserialize)]
 struct Reading {
     text: String,
@@ -114,7 +120,15 @@ pub(super) fn chosen_with(
             store_io::atomic_write(&folder.join("english-transcript.md"), reading.1.as_bytes())?;
             return Ok(Some(reading));
         }
-        let config = core::Config::load_in(root)?;
+        let config = if retained.is_some() {
+            #[cfg(all(test, windows))]
+            if let Some(checkpoint) = BEFORE_RETAINED_CONFIG.take() {
+                checkpoint(root);
+            }
+            core::Config::read_config(root)?.ok_or(io::ErrorKind::NotFound)?
+        } else {
+            core::Config::load_in(root)?
+        };
         let deadline = requested.saturating_add(
             i64::from(config.engine_settings.stages.routing_deadline_seconds) * 1000,
         );

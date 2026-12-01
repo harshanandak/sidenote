@@ -462,8 +462,20 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
             input::PART_BASELINES,
         ];
         let snapshot = files.map(|file| fs::read(folder.join(file)).unwrap());
+        let captured =
+            crate::core::notes::external_baselines::PreparedSnapshot::read(&folder).unwrap();
+        assert_eq!(captured.manifest, snapshot[0]);
+        assert_eq!(captured.transcript, snapshot[1]);
+        assert_eq!(captured.parts, snapshot[2]);
+        assert_eq!(captured.baselines.as_deref(), Some(snapshot[4].as_slice()));
         let sidecar = folder.join(input::PART_BASELINES);
         fs::remove_file(&sidecar).unwrap();
+        assert!(
+            crate::core::notes::external_baselines::PreparedSnapshot::read(&folder)
+                .unwrap()
+                .baselines
+                .is_none()
+        );
         let admit = |_, source: &Path, id: &str| guard2_automatic(root, source, id);
         let submit = || {
             let reopened = read(root, &id).unwrap().unwrap();
