@@ -101,70 +101,138 @@ pub(in crate::ui) fn tab_group(p: Palette) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::super::reading::tests::{header_fixture, reading_page};
+    use crate::ui::{State, hex, scene_agents, theme, view};
+    use rune::{Env, Runtime, text::TextSystem};
+    use sidenote::core::{Meeting, StateStore};
+
+    fn meeting_page(
+        store: &StateStore,
+        meeting: &Meeting,
+        width: f32,
+        desktop: bool,
+    ) -> Runtime<State> {
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new_in(Some(store.clone()), false);
+        hex::SKIP_INSTALL_DETECT.set(detect);
+        state.meeting_ui.tabs = false;
+        state.sidebar_open.set(desktop);
+        state.config.features.projects = false;
+        scene_agents(&mut state, &["codex"]);
+        state.meetings = vec![meeting.clone()];
+        state.selected = Some(meeting.id.clone());
+        state.load_saved();
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (width, 600.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
 
     #[test]
     fn meeting_note_frame_matches_the_pinned_desktop_and_phone_rectangles() {
-        crate::test_paths::isolate();
-        let id = header_fixture(97, false, true, Some("routed"));
-        for (width, desktop) in [(1320.0, true), (390.0, false)] {
-            let mut rt = reading_page(&id, width, None);
-            rt.update(|s, _| {
-                s.sidebar_open.set(desktop);
-                s.config.features.projects = false;
-            });
-            rt.settle_all();
-            rt.frame(0.0);
+        // Keep this meeting out of the catalog shared by other UI tests.
+        let root = tempfile::tempdir().unwrap();
+        let store = StateStore::new(root.path().join("state"));
+        let id = "1700000001234-337";
+        let folder = root.path().join(id);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("manifest.json"),
+            r#"{"title":"Library open house","status":"complete","created_at_ms":1700000001234,"duration_ms":1320000}"#,
+        )
+        .unwrap();
+        for (stamp, status_height) in [("routed", 0.0), ("english_only", 27.0)] {
+            std::fs::write(
+                folder.join("english-summary.json"),
+                serde_json::json!({
+                    "title": "Library open house",
+                    "made_by": {"language_passes": stamp},
+                    "context": ["Set up the library open house."],
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let meeting = Meeting::load(&folder).unwrap();
+            for (width, desktop) in [(1320.0, true), (390.0, false)] {
+                let rt = meeting_page(&store, &meeting, width, desktop);
 
-            let rect = |key: &str| {
-                rt.elements()
-                    .into_iter()
-                    .find(|element| element.key.as_deref() == Some(key))
-                    .unwrap_or_else(|| panic!("{width}: missing {key}"))
-                    .rect
-            };
-            let pane = rect("meeting-pane");
-            let (left, content_width, title_y, back_x, title_x) = if desktop {
-                let left = pane[0] + 61.5;
-                (left, 640.0, 50.0, left - 38.0, left)
-            } else {
-                let left = pane[0] + 16.0;
-                (left, pane[2] - 32.0, 48.0, left, left + 38.0)
-            };
-            let more_x = left + content_width - 28.0;
-            let view_y = title_y + 32.0 + 4.0 + 16.0 + 8.0;
-            let (header_x, header_width) = if desktop {
-                (left, content_width)
-            } else {
-                (pane[0], pane[2])
-            };
+                let elements = rt.elements();
+                let element = |key: &str| {
+                    elements
+                        .iter()
+                        .find(|element| element.key.as_deref() == Some(key))
+                        .unwrap_or_else(|| panic!("{width}, {stamp}: missing {key}"))
+                };
+                let rect = |key: &str| element(key).rect;
+                let pane = rect("meeting-pane");
+                let (left, content_width, title_y, back_x, title_x) = if desktop {
+                    let left = pane[0] + 61.5;
+                    (left, 640.0, 50.0, left - 38.0, left)
+                } else {
+                    let left = pane[0] + 16.0;
+                    (left, pane[2] - 32.0, 48.0, left, left + 38.0)
+                };
+                let more_x = left + content_width - 28.0;
+                let view_y = title_y + 32.0 + 4.0 + 16.0 + 8.0;
+                let status_y = view_y + 28.0;
+                let status = [left, status_y, content_width, status_height];
+                let (header_x, header_width) = if desktop {
+                    (left, content_width)
+                } else {
+                    (pane[0], pane[2])
+                };
 
-            for (key, expected) in [
-                (
-                    "meeting-header",
-                    [header_x, 48.0, header_width, view_y + 28.0 + 14.0 - 48.0],
-                ),
-                ("meeting-title-row", [left, title_y, content_width, 32.0]),
-                ("meeting-back", [back_x, title_y + 1.0, 30.0, 30.0]),
-                (
-                    "meeting-title",
-                    [title_x, title_y, more_x - title_x - 8.0, 32.0],
-                ),
-                (
-                    "meeting-facts-row",
-                    [left, title_y + 36.0, content_width, 16.0],
-                ),
-                ("meeting-view-row", [left, view_y, content_width, 28.0]),
-            ] {
-                assert_eq!(rect(key), expected, "{width}: {key}");
+                for (key, expected) in [
+                    (
+                        "meeting-header",
+                        [
+                            header_x,
+                            48.0,
+                            header_width,
+                            status_y + status_height + 14.0 - 48.0,
+                        ],
+                    ),
+                    ("meeting-title-row", [left, title_y, content_width, 32.0]),
+                    ("meeting-back", [back_x, title_y + 1.0, 30.0, 30.0]),
+                    (
+                        "meeting-title",
+                        [title_x, title_y, more_x - title_x - 8.0, 32.0],
+                    ),
+                    (
+                        "meeting-facts-row",
+                        [left, title_y + 36.0, content_width, 16.0],
+                    ),
+                    ("meeting-view-row", [left, view_y, content_width, 28.0]),
+                    ("meeting-status-slot", status),
+                ] {
+                    assert_eq!(rect(key), expected, "{width}, {stamp}: {key}");
+                }
+                let more_y = title_y + if desktop { 2.0 } else { 0.0 };
+                assert_eq!(
+                    rect(&format!("more-meeting-{id}-button")),
+                    [more_x, more_y, 28.0, 28.0]
+                );
+                let view = rect("meeting-view");
+                assert_eq!((view[0], view[1], view[3]), (left, view_y, 28.0));
+                let label_width: f32 = (0..3)
+                    .map(|index| rect(&format!("meeting-view-label-{index}"))[2])
+                    .sum();
+                let view_width = label_width + 3.0 * 24.0 + 4.0;
+                assert!((view[2] - view_width).abs() < 0.01, "{width}: {view:?}");
+
+                if status_height > 0.0 {
+                    let chip = element("meeting-status");
+                    assert_eq!(chip.rect, status);
+                    assert_eq!(chip.visible, status);
+                } else {
+                    assert!(rt.find("meeting-status").is_none());
+                }
             }
-            let more_y = title_y + if desktop { 2.0 } else { 0.0 };
-            assert_eq!(
-                rect(&format!("more-meeting-{id}-button")),
-                [more_x, more_y, 28.0, 28.0]
-            );
-            let view = rect("meeting-view");
-            assert_eq!((view[0], view[1], view[3]), (left, view_y, 28.0));
         }
     }
 }

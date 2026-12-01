@@ -1298,7 +1298,7 @@ pub fn scene_publication(s: &mut State, home: bool) {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use super::*;
     use crate::ui::{live, theme, view};
     use rune::{Env, Runtime, text::TextSystem};
@@ -1435,11 +1435,7 @@ pub(super) mod tests {
             .unwrap_or_else(|| panic!("missing {key}"))
     }
 
-    pub(in crate::ui::meeting) fn reading_page(
-        id: &str,
-        width: f32,
-        session: Option<live::Live>,
-    ) -> Runtime<State> {
+    fn reading_page(id: &str, width: f32, session: Option<live::Live>) -> Runtime<State> {
         reading_page_at(Some(id), (width, 600.0), session)
     }
 
@@ -1470,12 +1466,7 @@ pub(super) mod tests {
 
     const HEADER_VIEWPORTS: [(f32, f32); 2] = [(1334.0, 900.0), (390.0, 844.0)];
 
-    pub(in crate::ui::meeting) fn header_fixture(
-        index: u64,
-        long: bool,
-        summary: bool,
-        stamp: Option<&str>,
-    ) -> String {
+    fn header_fixture(index: u64, long: bool, summary: bool, stamp: Option<&str>) -> String {
         let start = 1_800_001_000_000 + 60_000 * index;
         let id = format!("{start}-337");
         let folder = core::meetings_dir().join(&id);
