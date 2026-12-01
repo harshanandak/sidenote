@@ -127,6 +127,32 @@ function Close-ProofWorkspace($Work) {
     $Work.Guards.Clear()
 }
 
+function Clear-ProofShellDirectoryReadOnly([string]$WorkspaceRoot) {
+    Assert-ProofPathSyntax $WorkspaceRoot
+    $menu = Join-Path $WorkspaceRoot 'profile\AppData\Roaming\Microsoft\Windows\Start Menu'
+    $programs = Join-Path $menu 'Programs'
+    $chain = [Collections.Generic.Stack[string]]::new()
+    for ($path = $programs; $path; $path = [IO.Path]::GetDirectoryName($path)) { $chain.Push($path) }
+
+    # Validate from the volume root before changing either directory.
+    $attributes = @{}
+    while ($chain.Count) {
+        $path = $chain.Pop()
+        try { $flags = [IO.File]::GetAttributes($path) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { break }
+        if (($flags -band [IO.FileAttributes]::ReparsePoint) -or !($flags -band [IO.FileAttributes]::Directory)) {
+            throw 'Invalid proof shell directory.'
+        }
+        if ($path -cin $menu, $programs) { $attributes[$path] = $flags }
+    }
+    $readOnly = [IO.FileAttributes]::ReadOnly
+    foreach ($path in $programs, $menu) {
+        if ($attributes.ContainsKey($path) -and ($attributes[$path] -band $readOnly)) {
+            [IO.File]::SetAttributes($path, ($attributes[$path] -band (-bnot $readOnly)))
+        }
+    }
+}
+
 function Get-ProofEnvironment($Work, [switch]$Probe) {
     $windows = [Environment]::GetFolderPath('Windows')
     $block = @{

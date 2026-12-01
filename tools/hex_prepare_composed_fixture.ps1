@@ -92,7 +92,7 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
 }
 
 $observeFixture = ${function:Invoke-HexInstallerPreparation}
-function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJson, $SourceCommit, [string]$ModelSeedPath) {
+function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJson, $SourceCommit, [string]$ModelSeedPath, [string]$Leaf) {
     Add-FixtureStep 'observe'
     if ($ModelSeedPath -cne (Join-Path $InputDirectory $fixtureModel.filename)) { throw 'Missing staged model handoff.' }
     Assert-HexQualificationFile $InputDirectory $fixtureModel.filename $seedIdentity
@@ -186,7 +186,20 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
         $PSBoundParameters.Limits = @{ Overall = 20000; Install = 5000; Command = 5000; Ready = 5000; Quit = 5000 }
         & $runFixturePair @PSBoundParameters
     }
-    try { & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit -ModelSeedPath $ModelSeedPath }
+    try {
+        $projection = & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit -Leaf $Leaf -ModelSeedPath $ModelSeedPath
+        if ($fixtureCase -ceq 'composed_success') {
+            $profilePath = Join-Path (Join-Path $WorkRoot $Leaf) 'profile'
+            if (![IO.Directory]::Exists($profilePath)) { throw 'Expected proof profile was not created.' }
+            $menu = Join-Path $profilePath 'AppData\Roaming\Microsoft\Windows\Start Menu'
+            $null = [IO.Directory]::CreateDirectory((Join-Path $menu 'Programs'))
+            foreach ($folder in $menu, (Join-Path $menu 'Programs')) {
+                [IO.File]::SetAttributes($folder, ([IO.File]::GetAttributes($folder) -bor [IO.FileAttributes]::ReadOnly))
+            }
+            Add-FixtureStep 'shell_dirs'
+        }
+        $projection
+    }
     finally {
         if ($fixtureCase -clike 'composed_listener_running*') {
             $callLogs = @(Get-ChildItem -LiteralPath $WorkRoot -Filter calls.jsonl -File -Recurse)
