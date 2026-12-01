@@ -1,5 +1,7 @@
 use super::*;
 
+mod regression;
+
 enum Caller {
     Member,
     Other,
@@ -8,6 +10,7 @@ enum Caller {
 struct Fixture {
     grant: Option<KnowledgeGrant>,
     memberships: BTreeMap<String, BTreeMap<String, ProjectMembership>>,
+    membership_error: bool,
 }
 
 impl KnowledgeScopeResolver for Fixture {
@@ -26,6 +29,9 @@ impl KnowledgeScopeResolver for Fixture {
         _: &Caller,
         workspace: &str,
     ) -> Result<Option<BTreeMap<String, ProjectMembership>>, KnowledgeDenied> {
+        if self.membership_error {
+            return Err(KnowledgeDenied);
+        }
         Ok(self.memberships.get(workspace).cloned())
     }
 }
@@ -39,6 +45,7 @@ fn membership(alias: &str, confidential: bool) -> ProjectMembership {
 
 fn fixture(consent: ProjectConsent) -> Fixture {
     Fixture {
+        membership_error: false,
         grant: Some(KnowledgeGrant {
             revision: "rev-2".into(),
             workspaces: Some(BTreeMap::from([("alpha".into(), consent)])),
