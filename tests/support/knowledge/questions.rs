@@ -131,8 +131,14 @@ fn memory_freshness(memory_id: &str, state: &Value) -> Option<&'static str> {
     let Some(baselines) = hashes.get(memory_id) else {
         return Some("baseline_unknown");
     };
+    let generated = read_json("memory/freshness-baselines.json");
     for (source_ref, digest) in baselines.as_object().unwrap() {
-        if cited_source_digest(source_ref) != digest.as_str().unwrap() {
+        let current = generated
+            .get(source_ref)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| cited_source_digest(source_ref));
+        if current != digest.as_str().unwrap() {
             return Some("stale");
         }
     }

@@ -16,6 +16,7 @@ use crate::core::{
     settle,
 };
 use serde_json::json;
+use sha2::Digest;
 use std::{
     collections::BTreeMap,
     fs, io,
@@ -23,6 +24,9 @@ use std::{
 };
 
 const MEETING_ID: &str = "1767605400000-101";
+const MEETING_ID_HINDI: &str = "1767952800000-104";
+const INPUT_CHECKSUM_HINDI: &str =
+    "1000000000000000000000000000000000000000000000000000000000000104";
 const FIXED_TIME: &str = "2026-02-15T12:00:00Z";
 const INPUT_CHECKSUM: &str = "1000000000000000000000000000000000000000000000000000000000000001";
 const CONFIG_CHECKSUM: &str = "2000000000000000000000000000000000000000000000000000000000000002";
@@ -45,6 +49,15 @@ const TRANSCRIPT_NDJSON: &str = concat!(
     r#"{"start_ms":8000,"end_ms":16000,"source":"microphone","text":"Hindi capture placeholder for the launch risk."}"#,
     "\n",
     r#"{"start_ms":16000,"end_ms":24000,"source":"system","text":"The retrieval index must respect workspace grants."}"#,
+    "\n"
+);
+
+const TRANSCRIPT_NDJSON_HINDI: &str = concat!(
+    r#"{"source":"mic","track":"mic","start_ms":12000,"end_ms":24000,"speaker":"Meera Kulkarni","language":"hi","text":"मीरा ने लॉन्च तारीख की पुष्टि की"}"#,
+    "\n",
+    r#"{"source":"mic","track":"mic","start_ms":12000,"end_ms":24000,"speaker":"Meera Kulkarni","language":"en","text":"Meera confirmed the launch date."}"#,
+    "\n",
+    r#"{"source":"mic","track":"mic","start_ms":24000,"end_ms":40000,"speaker":"Dinesh Rao","text":"Dino will check the launch checklist."}"#,
     "\n"
 );
 
@@ -203,6 +216,139 @@ fn revision() -> Revision {
             "fixture": "knowledge-writer-guard",
             "fixture_clock": FIXED_TIME,
             "input": format!("hex-input/{MEETING_ID}"),
+            "language_pass": {
+                "provider": "local",
+                "model": "fixture-indicconformer-hi",
+                "timing": "validated-samples"
+            }
+        }),
+    }
+}
+
+fn baseline_hindi() -> Vec<Chunk> {
+    vec![
+        chunk(
+            "capture-d-000",
+            12.0,
+            24.0,
+            "mic",
+            ChunkSpeech {
+                speaker: "Meera Kulkarni",
+                turn: "turn-1",
+                english: "मीरा ने लॉन्च तारीख की पुष्टि की",
+            },
+            vec![
+                word("मीरा", 12.0, 12.6),
+                word("ने", 12.6, 13.0),
+                word("लॉन्च", 13.0, 13.8),
+            ],
+        ),
+        chunk(
+            "capture-d-001",
+            12.0,
+            24.0,
+            "mic",
+            ChunkSpeech {
+                speaker: "Meera Kulkarni",
+                turn: "turn-1",
+                english: "Meera confirmed the launch date.",
+            },
+            vec![
+                word("Meera", 12.0, 12.5),
+                word("confirmed", 12.5, 13.2),
+                word("the", 13.2, 13.5),
+            ],
+        ),
+        chunk(
+            "capture-d-002",
+            24.0,
+            40.0,
+            "mic",
+            ChunkSpeech {
+                speaker: "Dinesh Rao",
+                turn: "turn-2",
+                english: "Dino will check the launch checklist.",
+            },
+            vec![
+                word("Dino", 24.0, 24.5),
+                word("will", 24.5, 25.0),
+                word("check", 25.0, 25.6),
+            ],
+        ),
+    ]
+}
+
+fn transcript_hindi() -> Transcript {
+    let baseline = baseline_hindi();
+    let reason = "fixture language pass unavailable";
+    let mut transcript = english_fallback(
+        &baseline,
+        &RoutingConfig::default(),
+        INPUT_CHECKSUM_HINDI.into(),
+        reason,
+    );
+    transcript.config_checksum = CONFIG_CHECKSUM.into();
+    let hindi = Segment {
+        start: 12.0,
+        end: 24.0,
+        track: "mic".into(),
+        route: "hi".into(),
+        lang: "hi".into(),
+        lang_conf: Some(0.97),
+        text_original: "मीरा ने लॉन्च तारीख की पुष्टि की".into(),
+        text_en: Some("Meera confirmed the launch date.".into()),
+        english_reading: "मीरा ने लॉन्च तारीख की पुष्टि की Meera confirmed the launch date.".into(),
+        provider: "local".into(),
+        model: "fixture-indicconformer-hi".into(),
+        status: "validated-samples".into(),
+        sources: vec![
+            Offset {
+                chunk: baseline[0].clone(),
+                joined_start: 0.0,
+                joined_end: 12.0,
+                scores: None,
+            },
+            Offset {
+                chunk: baseline[1].clone(),
+                joined_start: 0.0,
+                joined_end: 12.0,
+                scores: None,
+            },
+        ],
+        translate: true,
+    };
+    transcript.segments.retain(|segment| segment.start != 12.0);
+    transcript.segments.insert(0, hindi);
+    transcript
+}
+
+fn revision_hindi() -> Revision {
+    let mut evidence = BTreeMap::new();
+    evidence.insert(
+        "capture-d-000".into(),
+        json!({
+            "route": "hi",
+            "language": "hi",
+            "start_sample": 192000,
+            "end_sample": 384000,
+            "timing": "validated-samples",
+            "tokens": [
+                {"text":"मीरा","start_sample":0,"end_sample":9600},
+                {"text":" ने","start_sample":9600,"end_sample":14400},
+                {"text":" लॉन्च तारीख की पुष्टि की","start_sample":14400,"end_sample":192000}
+            ]
+        }),
+    );
+    Revision {
+        generation: GENERATION.to_string(),
+        plan_revision: PLAN_REVISION.into(),
+        transcript: transcript_hindi(),
+        alternatives: Vec::new(),
+        evidence,
+        provenance: json!({
+            "fixture": "knowledge-writer-guard",
+            "fixture_clock": FIXED_TIME,
+            "input": format!("hex-input/{MEETING_ID_HINDI}"),
             "language_pass": {
                 "provider": "local",
                 "model": "fixture-indicconformer-hi",
@@ -886,7 +1032,7 @@ fn write(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     fs::write(path, bytes)
 }
 
-fn generate(fixture: &Path, work: &Path) -> io::Result<String> {
+fn generate(fixture: &Path, work: &Path) -> io::Result<(String, String)> {
     let meetings = fixture.join("hex-input");
     let folder = meetings.join(MEETING_ID);
     write(&folder.join("manifest.json"), MANIFEST)?;
@@ -895,6 +1041,14 @@ fn generate(fixture: &Path, work: &Path) -> io::Result<String> {
 
     revision::begin(&folder, GENERATION)?;
     let revision_id = revision::commit(&folder, &revision())?;
+
+    let hindi_folder = meetings.join(MEETING_ID_HINDI);
+    write(
+        &hindi_folder.join("transcript.ndjson"),
+        TRANSCRIPT_NDJSON_HINDI,
+    )?;
+    revision::begin(&hindi_folder, GENERATION)?;
+    let hindi_revision_id = revision::commit(&hindi_folder, &revision_hindi())?;
 
     let state = work.join("state");
     let store = settle::Store::new(state, meetings.clone());
@@ -912,10 +1066,36 @@ fn generate(fixture: &Path, work: &Path) -> io::Result<String> {
         &fixture.join("memory/records.json"),
         serde_json::to_vec_pretty(&memory)?,
     )?;
-    Ok(revision_id)
+    let mut baselines = BTreeMap::new();
+    for (capture, capture_folder) in [(MEETING_ID, &folder), (MEETING_ID_HINDI, &hindi_folder)] {
+        let (_id, loaded) = revision::load(capture_folder, None)?
+            .unwrap_or_else(|| panic!("selected revision exists for {capture}"));
+        let text = loaded
+            .transcript
+            .segments
+            .iter()
+            .map(|segment| {
+                segment
+                    .text_original
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        baselines.insert(
+            format!("meeting:{capture}"),
+            hex::encode(sha2::Sha256::digest(text.as_bytes())),
+        );
+    }
+    write(
+        &fixture.join("memory/freshness-baselines.json"),
+        serde_json::to_vec_pretty(&baselines)?,
+    )?;
+    Ok((revision_id, hindi_revision_id))
 }
 
-fn generated_paths(revision_id: &str) -> Vec<PathBuf> {
+fn generated_paths(revision_id: &str, hindi_revision_id: &str) -> Vec<PathBuf> {
     let mut paths = [
         format!("hex-input/{MEETING_ID}/manifest.json"),
         format!("hex-input/{MEETING_ID}/transcript.ndjson"),
@@ -925,7 +1105,12 @@ fn generated_paths(revision_id: &str) -> Vec<PathBuf> {
         format!("hex-input/{MEETING_ID}/revisions/{revision_id}.json"),
         format!("hex-input/{MEETING_ID}/english-summary.json"),
         format!("hex-input/{MEETING_ID}/tasks.json"),
+        format!("hex-input/{MEETING_ID_HINDI}/transcript.ndjson"),
+        format!("hex-input/{MEETING_ID_HINDI}/generation.json"),
+        format!("hex-input/{MEETING_ID_HINDI}/transcript.segments.v1.json"),
+        format!("hex-input/{MEETING_ID_HINDI}/revisions/{hindi_revision_id}.json"),
         "memory/records.json".into(),
+        "memory/freshness-baselines.json".into(),
     ]
     .into_iter()
     .map(PathBuf::from)
@@ -950,12 +1135,12 @@ fn write_target() -> (PathBuf, PathBuf) {
     )
 }
 
-fn generate_in_temp() -> (tempfile::TempDir, PathBuf, String) {
+fn generate_in_temp() -> (tempfile::TempDir, PathBuf, (String, String)) {
     let temp = tempfile::tempdir().expect("create fixture scratch");
     let fixture = temp.path().join("fixture");
     let work = temp.path().join("work");
-    let revision = generate(&fixture, &work).expect("generate engine fixture tree");
-    (temp, fixture, revision)
+    let revisions = generate(&fixture, &work).expect("generate engine fixture tree");
+    (temp, fixture, revisions)
 }
 
 #[test]
@@ -968,16 +1153,17 @@ fn engine_fixture_generation_matches_committed_snapshots() {
         if work.exists() {
             fs::remove_dir_all(&work).expect("replace generated fixture work tree");
         }
-        let revision = generate(&fixture, &work).expect("write engine fixture tree");
+        let revisions = generate(&fixture, &work).expect("write engine fixture tree");
         eprintln!(
-            "wrote knowledge fixtures to {} (revision {revision})",
-            fixture.display()
+            "wrote knowledge fixtures to {} (revision {})",
+            fixture.display(),
+            revisions.0
         );
         return;
     }
 
-    let (_temp, generated_root, revision) = generate_in_temp();
-    for relative in generated_paths(&revision) {
+    let (_temp, generated_root, revisions) = generate_in_temp();
+    for relative in generated_paths(&revisions.0, &revisions.1) {
         let generated_path = generated_root.join(&relative);
         let committed_path = fixture_root().join(&relative);
         let generated = fs::read(&generated_path)
@@ -1002,26 +1188,28 @@ fn engine_fixture_generation_matches_committed_snapshots() {
 
 #[test]
 fn engine_fixture_revision_round_trips_through_publication() {
-    let (_temp, fixture, revision_id) = generate_in_temp();
+    let (_temp, fixture, revisions) = generate_in_temp();
+    let revision_id = &revisions.0;
     let folder = fixture.join("hex-input").join(MEETING_ID);
     let (loaded_id, loaded) = revision::load(&folder, None)
         .expect("load selected revision")
         .expect("selected revision exists");
-    assert_eq!(loaded_id, revision_id);
+    assert_eq!(&loaded_id, revision_id);
     assert_eq!(loaded.generation, GENERATION.to_string());
     assert!(loaded.transcript.segments.iter().any(|segment| {
         segment.lang == "hi"
             && segment.text_en.as_deref() == Some("Review the launch risk before Friday.")
     }));
-    let pinned = revision::load(&folder, Some(&revision_id))
+    let pinned = revision::load(&folder, Some(revision_id))
         .expect("load pinned revision")
         .expect("pinned revision exists");
-    assert_eq!(pinned.0, revision_id);
+    assert_eq!(&pinned.0, revision_id);
 }
 
 #[test]
 fn engine_fixture_summary_tasks_and_memory_decode_as_engine_types() {
-    let (_temp, fixture, revision_id) = generate_in_temp();
+    let (_temp, fixture, revisions) = generate_in_temp();
+    let revision_id = &revisions.0;
     let folder = fixture.join("hex-input").join(MEETING_ID);
     let summary_bytes = fs::read(folder.join("english-summary.json")).unwrap();
     let summary: schema::Summary = serde_json::from_slice(&summary_bytes).unwrap();
@@ -1065,5 +1253,67 @@ fn engine_fixture_summary_tasks_and_memory_decode_as_engine_types() {
             .proposals
             .iter()
             .any(|proposal| proposal.status == ProposalStatus::Pending)
+    );
+}
+
+#[test]
+fn engine_fixture_hindi_capture_reads_both_views_through_the_transcript_reader() {
+    let (_temp, fixture, revisions) = generate_in_temp();
+    let hindi_revision_id = &revisions.1;
+    let root = fixture.join("reader-root");
+    let dir = root.join("local/transcripts").join("104");
+    let source = fixture.join("hex-input").join(MEETING_ID_HINDI);
+    for path in fs::read_dir(&source).unwrap() {
+        let path = path.unwrap().path();
+        if path.is_file() {
+            write(
+                &dir.join(path.file_name().unwrap()),
+                fs::read(&path).unwrap(),
+            )
+            .unwrap();
+        }
+    }
+    for path in fs::read_dir(source.join("revisions")).unwrap() {
+        let path = path.unwrap().path();
+        write(
+            &dir.join("revisions").join(path.file_name().unwrap()),
+            fs::read(&path).unwrap(),
+        )
+        .unwrap();
+    }
+    let selection = super::transcript::pinned(&root, "104", hindi_revision_id)
+        .expect("the reader selects the pinned hindi revision");
+
+    let original = selection.render();
+    assert!(
+        original.contains("[00:00:12.000] Meera_Kulkarni (Hindi): मीरा ने लॉन्च तारीख की पुष्टि की"),
+        "original view must carry the Hindi passage at the trap timestamp: {original}"
+    );
+    assert!(
+        original
+            .contains("[00:00:24.000] Dinesh_Rao (English): Dino will check the launch checklist."),
+        "original view must keep the following English passage: {original}"
+    );
+    assert_eq!(
+        original.matches("(English)").count(),
+        1,
+        "legacy rows would render two English lines at the same timestamp: {original}"
+    );
+
+    let transcript = selection.transcript.as_ref().expect("routed selection");
+    let english = transcript
+        .segments
+        .iter()
+        .enumerate()
+        .filter_map(|(index, segment)| segment.text_en.clone().map(|text| (index, text)))
+        .collect::<BTreeMap<_, _>>();
+    let english_view = selection.render_english(&english);
+    assert!(
+        english_view.contains(", translated): Meera confirmed the launch date."),
+        "english view must carry the translated passage: {english_view}"
+    );
+    assert!(
+        !english_view.contains("मीरा ने"),
+        "english view must not retain the Hindi original: {english_view}"
     );
 }
