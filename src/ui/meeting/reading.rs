@@ -1,4 +1,6 @@
 //! Reading keeps the narrative, actions and transcript in their own scroll areas.
+#[cfg(test)]
+use super::note_frame::title_style;
 use super::*;
 use crate::ui::roles::{
     MEETING_CONTROL as CONTROL, MEETING_META as META, MEETING_READ as READ, MEETING_REPLY as REPLY,
@@ -253,15 +255,9 @@ fn view_switch(s: &State, k: &Kit, p: Palette) -> El {
     } else {
         usize::from(s.meeting_tab == Tab::Notes)
     };
-    row()
+    note_frame::tab_group(p)
         .key("meeting-view")
-        .role("radiogroup")
         .label("Meeting view")
-        .focus_group()
-        .h(28.0)
-        .padding(2.0)
-        .radius(9.0)
-        .fill(p.chip)
         .children(
             ["Summary", "Your notes", "Transcript"]
                 .into_iter()
@@ -442,10 +438,6 @@ fn people_fact(names: String, p: Palette) -> El {
         .shrink()
 }
 
-fn title_style() -> rune::TextStyle {
-    crate::ui::theme::display(26.0).lh(32.0)
-}
-
 fn header(
     s: &State,
     k: &Kit,
@@ -455,8 +447,6 @@ fn header(
     layer: &mut Vec<El>,
     sections: Option<El>,
 ) -> El {
-    let phone = super::phone(s);
-    let strip = super::strip(s);
     let menu = more::menu(s, k, m, "meeting", p, layer);
     let back = widgets::button("", "meeting-back", widgets::ButtonRole::Ghost, p)
         .size(30.0, 30.0)
@@ -475,31 +465,6 @@ fn header(
             }
             true
         });
-    let title = row()
-        .key("meeting-title-row")
-        .w_full()
-        .mt(if strip { 2.0 } else { 0.0 })
-        .gap(8.0)
-        .items_start()
-        .child(if strip {
-            back.pin(Some(-38.0), Some(1.0), None, None)
-        } else {
-            back.mt(1.0)
-        })
-        .child(
-            text(&m.title)
-                .font(title_style())
-                .color(p.ink)
-                .wrap()
-                .wrap_anywhere()
-                .max_lines(2)
-                .key("meeting-title")
-                .help(&m.title)
-                .grow(1.0)
-                .shrink()
-                .min_w(0.0),
-        )
-        .child(if phone { menu } else { menu.self_center() });
     let mut facts_items = Vec::new();
     facts_items.extend(meeting_facts(m, p));
     let mut people = Vec::new();
@@ -513,43 +478,22 @@ fn header(
         facts_items.push(people_fact(people.join(", "), p));
     }
     facts_items.extend(project::reading_chip(s, k, &m.id, p, layer));
-    let facts = (!facts_items.is_empty()).then(|| {
-        row()
-            .key("meeting-facts-row")
-            .w_full()
-            .flex_wrap()
-            .gaps(2.0, 14.0)
-            .items_center()
-            .children(facts_items)
-    });
-    let views = row()
-        .key("meeting-view-row")
-        .w_full()
-        .flex_wrap()
-        .gaps(6.0, 6.0)
-        .items_center()
-        .child(view_switch(s, k, p))
-        .child(row().key("meeting-sections-slot").children(sections));
-    let mut controls = col().key("meeting-controls").w_full();
-    if let Some(facts) = facts {
-        controls = controls.child(facts.mt(4.0));
+    note_frame::NoteFrame {
+        key_prefix: "meeting",
+        title: &m.title,
+        back,
+        pin_back: super::strip(s),
+        title_action: menu,
+        align_action_to_top: super::phone(s),
+        gutter: side,
+        facts: facts_items,
+        tabs: view_switch(s, k, p),
+        sections,
+        status: status_chip(s, k, m, p, layer),
     }
-    col()
-        .key("meeting-header")
-        .w_full()
-        .px(side)
-        .pb(14.0)
-        .child(title)
-        .child(
-            controls.child(views.mt(8.0)).child(
-                col()
-                    .key("meeting-status-slot")
-                    .w_full()
-                    .children(status_chip(s, k, m, p, layer)),
-            ),
-        )
-        .children(crate::ui::live::parts_status(s, p))
-        .children(project::form(s, k, &m.id, p))
+    .build(p)
+    .children(crate::ui::live::parts_status(s, p))
+    .children(project::form(s, k, &m.id, p))
 }
 
 fn bullet(kind: &str, origin: &str, p: Palette) -> El {
