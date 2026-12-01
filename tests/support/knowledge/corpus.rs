@@ -415,24 +415,7 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
         .map(|record| record.id.clone())
         .collect::<BTreeSet<_>>();
     assert_eq!(memory_ids.len(), 20);
-    for (path, ids) in links["kb_to_memory"].as_object().unwrap() {
-        if path != "kb/missing.md" {
-            assert!(fixture_root().join(path).exists());
-        }
-        for id in ids.as_array().unwrap() {
-            assert!(memory_ids.contains(id.as_str().unwrap()));
-        }
-    }
     let live_meetings = hex_ids().into_iter().collect::<BTreeSet<_>>();
-    for (meeting, ids) in links["meeting_to_memory"].as_object().unwrap() {
-        assert!(
-            live_meetings.contains(meeting),
-            "meeting_to_memory key {meeting} is not a live capture"
-        );
-        for id in ids.as_array().unwrap() {
-            assert!(memory_ids.contains(id.as_str().unwrap()));
-        }
-    }
     let hashes = state["confirmed_content_hashes"].as_object().unwrap();
     assert!(!hashes.is_empty());
     for (id, baselines) in hashes.iter() {
@@ -466,13 +449,13 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
     let item_workspaces = &state["item_workspaces"];
     validate_workspace_map(
         &item_workspaces["meetings"],
-        live_meetings.clone(),
+        live_meetings,
         "meetings",
         &workspace_ids,
     );
     validate_workspace_map(
         &item_workspaces["memory"],
-        memory_ids.clone(),
+        memory_ids,
         "memory",
         &workspace_ids,
     );
@@ -513,4 +496,68 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
     );
     assert!(links["future_fields"]["search_schema"].is_string());
     assert!(links["future_fields"]["card_schema"].is_string());
+}
+
+fn link_workspace<'a>(assignments: &'a Value, id: &str) -> &'a str {
+    assignments[id]
+        .as_str()
+        .unwrap_or_else(|| panic!("link endpoint {id} has no workspace assignment"))
+}
+
+#[test]
+fn corpus_links_stay_inside_one_workspace() {
+    let state = read_json("source-state.json");
+    let links = read_json("links.json");
+    let assignments = &state["item_workspaces"];
+    let link_groups = ["kb_to_memory", "meeting_to_memory", "chat_to_meetings"];
+    for key in links.as_object().unwrap().keys() {
+        assert!(
+            link_groups.contains(&key.as_str())
+                || ["schema", "future_fields"].contains(&key.as_str()),
+            "unvalidated link group {key}"
+        );
+    }
+    for (group, kind) in [("kb_to_memory", "kb"), ("meeting_to_memory", "meetings")] {
+        for (source, targets) in links[group].as_object().unwrap() {
+            let source_workspace = link_workspace(&assignments[kind], source);
+            for target in targets.as_array().unwrap() {
+                let target = target.as_str().unwrap();
+                assert_eq!(
+                    source_workspace,
+                    link_workspace(&assignments["memory"], target),
+                    "{group} links {source} to {target} across workspaces"
+                );
+            }
+        }
+    }
+
+    let mut threads = BTreeMap::new();
+    for path in walk_files(&fixture_root().join("chat/threads")) {
+        let thread: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        threads.insert(thread["id"].as_str().unwrap().to_owned(), thread);
+    }
+    let meeting_ids = state["meeting_ids"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(id, wire_id)| (wire_id.as_str().unwrap(), id.as_str()))
+        .collect::<BTreeMap<_, _>>();
+    for (source, targets) in links["chat_to_meetings"].as_object().unwrap() {
+        let thread = threads
+            .get(source)
+            .unwrap_or_else(|| panic!("chat_to_meetings endpoint {source} is not a live thread"));
+        let source_workspace = thread["workspace_id"].as_str().unwrap();
+        for target in targets.as_array().unwrap() {
+            let target = target.as_str().unwrap();
+            let meeting = meeting_ids
+                .get(target)
+                .unwrap_or_else(|| panic!("chat_to_meetings endpoint {target} is not a meeting"));
+            let workspace = link_workspace(&assignments["meetings"], meeting);
+            assert_eq!(
+                source_workspace,
+                link_workspace(&state["workspace_ids"], workspace),
+                "chat_to_meetings links {source} to {target} across workspaces"
+            );
+        }
+    }
 }

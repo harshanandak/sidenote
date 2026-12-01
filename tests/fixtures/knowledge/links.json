@@ -19,14 +19,11 @@
   "kb_to_memory": {
     "kb/decisions.md": [
       "mem-decision-sqlite"
-    ],
-    "kb/missing.md": [
-      "mem-question-glossary"
     ]
   },
   "chat_to_meetings": {
     "5d1cb5e6-13b1-57b6-a466-781acff3e38f": [
-      "7c58ff22-93b6-5d4d-b488-a07fdc450ac7"
+      "17af9487-57a0-5c3b-89ee-af6dfe3d85ed"
     ]
   },
   "future_fields": {
