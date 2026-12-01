@@ -1,6 +1,7 @@
 //! The Ask pill keeps its place while prompts, scope, models and answers open above it.
 //!
 //! The panel and thread use Rune's shared motion tokens and follow the system's reduced motion setting.
+use super::ask_settings::AskOptionsSection;
 use super::{
     AskRun, State, icons,
     meeting::COLUMN,
@@ -244,15 +245,14 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
             let live_transcript = key == "meeting-transcript" && s.on_live();
             matches!(
                 key,
-                "ask-model" | "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop"
+                "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop"
             ) || matches!(key, "meeting-pause" | "meeting-resume" | "meeting-generate")
                 || live_transcript
                 || key.starts_with("ask-options-")
                 || key.starts_with("ask-quick-")
                 || key.starts_with("ask-model-picker-")
         });
-    let anchored = open && s.question.text.trim().is_empty() && !s.asks.contains_key(&s.ask_key());
-    if s.ask_settings.scope_open && !anchored {
+    if s.ask_settings.scope_open && !open {
         s.ask_settings.scope_open = false;
         keep_question_focus(s, tx);
     }
@@ -678,7 +678,8 @@ fn mount_ask_menu(
     } else {
         Transition::opacity().springs(pair::SNAP)
     };
-    let width = 240.0_f32.min((s.app_w.get() - 16.0).max(0.0));
+    let preferred: f32 = if key == OPTIONS_KEY { 300.0 } else { 240.0 };
+    let width = preferred.min((s.app_w.get() - 16.0).max(0.0));
     let rows = col()
         .padding(4.0)
         .items_stretch()
@@ -709,11 +710,7 @@ fn mount_ask_menu(
         .anchored_fit(anchor, Side::Top, Align::End, gutter)
         .transition(motion)
         .token_motion(k.motion.overlay)
-        .focus_return(if key == PICKER_KEY && model_chip_visible(s) {
-            "ask-model"
-        } else {
-            OPTIONS_KEY
-        })
+        .focus_return(OPTIONS_KEY)
         .on_key(move |s, e, tx| key == OPTIONS_KEY && type_in_question(s, e, tx))
         .modal(true, close);
     layer.push(rune_kit::scrim(format!("{key}-scrim"), close).fill(rune::Color::TRANSPARENT));
@@ -721,8 +718,7 @@ fn mount_ask_menu(
 }
 
 fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: usize) {
-    // The no-agent branch builds neither the model chip nor the More chip, so neither
-    // menu has an anchor there.
+    // The no-agent branch does not build the options trigger.
     let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
     if s.runner_open && !s.ask_settings.connection.settings.enabled && !no_agent {
         mount_ask_menu(
@@ -736,14 +732,14 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
                 s.runner_open = false;
             },
         );
-    } else if s.ask_settings.scope_open && shown > 0 {
+    } else if s.ask_settings.scope_open && !no_agent && card_open(s) {
         mount_ask_menu(
             s,
             k,
             p,
             layer,
-            scope_choices(s, p, shown),
-            (OPTIONS_KEY, "Ask options", OPTIONS_KEY, 6.0),
+            options_choices(s, p, shown),
+            (OPTIONS_KEY, "Ask options", "ask-pill", 8.0),
             |s| {
                 s.ask_settings.scope_open = false;
             },
@@ -770,9 +766,80 @@ fn shown_quick_chips(s: &State, pending: bool, reading: bool) -> usize {
     }
     quick_chip_count(s, reading).min(prompt_list(s).len())
 }
-fn scope_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
+fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
+    use AskOptionsSection::{Mode, Prompts, Scope};
     let mut menu = AskMenu::default();
-    menu.section("Prompts", p);
+    let scope_item = if s.companies.open {
+        "ask-options-this-company"
+    } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
+        "ask-options-this-meeting"
+    } else {
+        "ask-options-all-meetings"
+    };
+    let open = |section, first| {
+        move |s: &mut State, tx: &mut Tx| {
+            s.ask_settings.options_section = Some(section);
+            tx.focus_when_shown(first, tx.by_keys());
+        }
+    };
+    match s.ask_settings.options_section {
+        Some(Scope) => scope_choices(s, p, &mut menu),
+        Some(Prompts) => prompt_choices(s, p, shown, &mut menu),
+        Some(Mode) => menu.item(
+            ask_menu_checked(ask_menu_row("Read only", p, None), p, true)
+                .key("ask-options-read-only")
+                .on_press(|s: &mut State| s.ask_settings.scope_open = false),
+        ),
+        None => {
+            menu.item(
+                ask_menu_row("Scope", p, Some(scope_text(s)))
+                    .key("ask-options-scope")
+                    .autofocus()
+                    .on_press_tx(open(Scope, scope_item)),
+            );
+            let model = ask_menu_row("Model", p, Some(&picker_label(s))).key("ask-options-model");
+            let connected = s.ask_settings.connection.settings.enabled;
+            menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
+                ask_menu_disabled(model)
+            } else {
+                model.on_press_tx(move |s: &mut State, tx| {
+                    s.ask_settings.scope_open = false;
+                    if connected {
+                        s.open_connection_settings();
+                    } else {
+                        open_model_picker(s, tx);
+                    }
+                })
+            });
+            menu.item(
+                ask_menu_row("Mode", p, Some("Read only"))
+                    .key("ask-options-mode")
+                    .on_press_tx(open(Mode, "ask-options-read-only")),
+            );
+            menu.rows.push(menu_separator(p));
+            menu.item(
+                ask_menu_row("More prompts", p, None)
+                    .key("ask-options-more-prompts")
+                    .on_press_tx(open(Prompts, "ask-options-all-prompts")),
+            );
+            let history = ask_menu_row("History", p, None).key("ask-options-history");
+            menu.item(if s.saved.messages.is_empty() {
+                ask_menu_disabled(history)
+            } else {
+                history.on_press(|s: &mut State| {
+                    s.ask_settings.scope_open = false;
+                    if s.transcript_open && s.selected.is_some() && !s.meeting_ui.tabs {
+                        s.close_transcript_sheet();
+                    }
+                    s.thread_hidden = false;
+                })
+            });
+        }
+    }
+    menu
+}
+
+fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
     for prompt in prompt_list(s).into_iter().skip(shown) {
         menu.item(
             ask_menu_row(prompt, p, None)
@@ -793,6 +860,9 @@ fn scope_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
                 super::scene_scroll(s, "agent-instructions");
             }),
     );
+}
+
+fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     if !s.companies.open {
         let this = s.ask_current_live() || s.ask_meeting_id().is_some();
         let this_meeting = ask_menu_checked(ask_menu_row("This meeting", p, None), p, this)
@@ -802,16 +872,19 @@ fn scope_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
         } else {
             this_meeting.on_press(|s: &mut State| s.set_ask_scope(false))
         };
-        menu.rows.push(menu_separator(p));
-        menu.section("Ask scope", p);
         menu.item(this_meeting);
         menu.item(
-            ask_menu_checked(ask_menu_row("All meetings", p, None), p, !this)
+            ask_menu_checked(ask_menu_row("All notes", p, None), p, !this)
                 .key("ask-options-all-meetings")
                 .on_press(|s: &mut State| s.set_ask_scope(true)),
         );
+    } else {
+        menu.item(
+            ask_menu_checked(ask_menu_row("This company", p, None), p, true)
+                .key("ask-options-this-company")
+                .on_press(|s: &mut State| s.ask_settings.scope_open = false),
+        );
     }
-    menu
 }
 
 fn open_model_picker(s: &mut State, tx: &mut Tx) {
@@ -820,7 +893,7 @@ fn open_model_picker(s: &mut State, tx: &mut Tx) {
     s.reload_runners();
     if !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none() {
         // The reload left no agent: the card renders its no-agent branch, which has
-        // no model chip for the picker to return focus to.
+        // no options trigger for the picker to return focus to.
         s.runner_open = false;
         tx.focus(no_agent_focus_key(s), tx.by_keys());
         return;
@@ -828,53 +901,51 @@ fn open_model_picker(s: &mut State, tx: &mut Tx) {
     tx.focus_when_shown(PICKER_DEFAULT_KEY, tx.by_keys());
 }
 
-fn model_chip_visible(s: &State) -> bool {
-    card_open(s) && (s.ask_settings.connection.settings.enabled || s.runner_error.is_none())
-}
-
-fn model_chip(
-    s: &State,
-    k: &Kit,
-    p: Palette,
-    pending: bool,
-    width: f32,
-    layer: &mut Vec<El>,
-) -> El {
-    let connection = s.ask_settings.connection.settings.enabled;
+fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut Vec<El>) -> El {
+    let scope = scope_text(s);
+    let label = roles::MEETING_META.line(scope, p.soft).key("ask-scope");
     let hint = super::widgets::HelpHint::Model.build(k, p, layer);
-    let label = roles::MEETING_CONTROL.medium().line(short_model(s), p.soft);
+    let toggle = |s: &mut State, tx: &mut Tx| {
+        let settings = &mut s.ask_settings;
+        settings.scope_open = !settings.scope_open;
+        settings.options_section = None;
+        if settings.scope_open {
+            tx.focus_when_shown("ask-options-scope", tx.by_keys());
+        }
+    };
     pressable(
         row()
             .items_center()
-            .gap(2.0)
-            .child(label.shrink())
-            .child(icons::draw(&icons::CHEVRON_DOWN, 12.0, p.soft)),
+            .gap(4.0)
+            .child(icons::draw(icons::provider_mark("claude"), icons::INLINE, p.soft).a11y_hidden())
+            .children((!icon_only).then_some(label)),
     )
-    .key("ask-model")
-    .label(format!("Model: {}", picker_label(s)))
-    .h(26.0)
-    .max_w(width)
-    .shrink()
-    .pl(if width < 30.0 { 0.0 } else { 10.0 })
-    .pr(if width < 30.0 { 0.0 } else { 6.0 })
-    .radius(13.0)
+    .key(OPTIONS_KEY)
+    .label("Ask options")
+    .description(scope)
+    .h(24.0)
+    .px(5.0)
+    .radius(12.0)
     .hover(p.button_hover)
-    .focus_ring(1.0, 1.0, p.faint)
     .preserve_focus_on_press(true)
+    .expanded(s.ask_settings.scope_open)
+    .focus_ring(1.0, 0.0, p.line)
     .hover_group_shared("help-hint-model")
     .child(
         hint.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
             .inert()
             .dim(0.0),
     )
-    .on_press_tx(move |s: &mut State, tx| {
-        if connection {
-            s.open_connection_settings();
-        } else {
-            open_model_picker(s, tx);
+    .on_press_tx(toggle)
+    .on_key(move |s, event, tx| {
+        if event.key != Key::Enter || event.mods != rune::Mods::default() {
+            return false;
         }
+        if !tx.key_repeat() {
+            toggle(s, tx);
+        }
+        true
     })
-    .button_disabled(connection && pending)
 }
 
 fn short_model(s: &State) -> String {
@@ -1039,7 +1110,7 @@ fn scope_text(s: &State) -> &'static str {
     } else if s.ask_current_live() || s.ask_meeting_id().is_some() {
         "This meeting"
     } else {
-        "All meetings"
+        "All notes"
     }
 }
 
@@ -1122,9 +1193,6 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
             .hover(p.button_hover).preserve_focus_on_press(true);
         if shown { e } else { e.w(0.0).px(0.0).inert().a11y_hidden() }
     };
-    let more = chip(row().items_center().gap(2.0).child(roles::MEETING_CONTROL.line("More", p.soft)).child(icons::draw(&icons::CHEVRON_DOWN, 12.0, p.soft)))
-        .key(OPTIONS_KEY).label("Ask options").description("Choose the question scope or a suggested prompt.");
-    let more = super::widgets::menu_trigger(more, s.ask_settings.scope_open, p, |s| { s.ask_settings.scope_open = !s.ask_settings.scope_open; }).focus_ring(1.0, 1.0, p.faint);
     let chips = prompt_list(s).into_iter().take(quick_chip_count(s, reading)).enumerate().map(|(index, prompt)| {
         chip(row().items_center().child(roles::MEETING_CONTROL.line(prompt, p.ink)))
             .key(format!("ask-quick-{index}")).label(format!("Ask: {prompt}"))
@@ -1142,8 +1210,7 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
         .pl(left).pr(right).pb(bottom)
         .items_center().gap(if shown { 6.0 } else { 0.0 })
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
-        .children(chips).child(more).child(rune::el().grow(1.0))
-        .children(label.then(|| roles::MEETING_META.line(scope_text(s), p.faint).key("ask-scope").transition(Transition::none())))
+        .children(chips)
 }
 static ATTACH: rune::Icon = rune::Icon {
     name: "ask-paperclip",
@@ -1408,7 +1475,9 @@ fn overlay_at(
         80.0
     };
     let compact_lead = open && compact && lead.is_some();
-    let (left, right, gap) = if compact_lead || (compact && !open) {
+    let (left, right, gap) = if compact_lead {
+        (3.0, 3.0, 1.0)
+    } else if compact && !open {
         (8.0, 6.0, 1.0)
     } else if compact {
         (18.0, 8.0, 6.0)
@@ -1416,18 +1485,13 @@ fn overlay_at(
         (20.0, 8.0, 4.0)
     };
     let show_mic = open && empty && !pending;
-    let (editor_min, model_max) = if compact_lead {
+    let editor_min = if compact_lead {
         let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
         let field_overhead = left + right + 4.0 * gap + DOCK_BUTTON + ATTACH_BUTTON + mic_room;
         let room = ask_width.min(pane_width - 2.0 * gutter) - lead_width - field_overhead;
-        let editor = if paused_live {
-            (room - 30.0).clamp(40.0, 90.0)
-        } else {
-            (room - 12.0).clamp(40.0, 90.0)
-        };
-        (editor, (room - editor).clamp(12.0, 140.0))
+        (room - 24.0).clamp(0.0, 90.0)
     } else {
-        (0.0, 140.0)
+        0.0
     };
     let wrap_radius = match (open, compact) {
         (false, _) => ASK_HEIGHT / 2.0,
@@ -1539,11 +1603,8 @@ fn overlay_at(
         })
         .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
             if e.key == Key::Tab && e.mods == rune::Mods::default() {
-                if model_chip_visible(s)
-                    && !(s.ask_settings.connection.settings.enabled
-                        && s.asks.contains_key(&s.ask_key()))
-                {
-                    tx.focus("ask-model", true);
+                if card_open(s) {
+                    tx.focus(OPTIONS_KEY, true);
                 } else if !s.question.text.trim().is_empty() && !s.asks.contains_key(&s.ask_key()) {
                     tx.focus("ask-send", true);
                 } else {
@@ -1594,7 +1655,7 @@ fn overlay_at(
     let field = field
         .children(lead)
         .child(input)
-        .children(model_chip_visible(s).then(|| model_chip(s, k, p, pending, model_max, layer)))
+        .children(open.then(|| options_button(s, k, p, compact_lead, layer)))
         .children(open.then(|| attach_button(p)))
         .children(show_mic.then(|| microphone(p)))
         .child(action(s, p, pending, empty));
