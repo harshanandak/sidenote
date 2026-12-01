@@ -21,11 +21,26 @@ function Get-ProofRootCleanupReason([Exception]$Exception) {
     }
     if ($Exception -is [UnauthorizedAccessException]) { return 'access_denied' }
     if ($Exception -is [IO.PathTooLongException]) { return 'path_too_long' }
+    if ($Exception -is [IO.DirectoryNotFoundException]) { return 'path_not_found' }
+    if ($Exception -is [IO.FileNotFoundException]) { return 'file_not_found' }
     switch ($Exception.HResult) {
-        0x80070005 { 'access_denied' }
-        0x80070020 { 'sharing_violation' }
-        0x80070091 { 'not_empty' }
-        0x800700CE { 'path_too_long' }
-        default { 'other' }
+        0x80070005 { return 'access_denied' }
+        0x80070020 { return 'sharing_violation' }
+        0x80070091 { return 'not_empty' }
+        0x800700CE { return 'path_too_long' }
+        0x80070003 { return 'path_not_found' }
+        0x80070002 { return 'file_not_found' }
+        0x80070780 { return 'cant_access' }
+        0x8007012F { return 'delete_pending' }
+        0x8007007B { return 'invalid_name' }
     }
+    if ($Exception -is [IO.IOException]) {
+        switch ($Exception.HResult) {
+            0x80070057 { return 'invalid_parameter' }
+            0x80131620 { return 'io_generic' }
+            default { return 'io_other' }
+        }
+    }
+    if ($Exception -is [SystemException]) { return 'non_io' }
+    return 'other'
 }

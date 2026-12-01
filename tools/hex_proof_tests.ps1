@@ -195,8 +195,14 @@ $cleanupReports = @('pair.cleanup_full_entry') +
     @('stop', 'processes', 'files', 'job', 'first_failure', 'prior_failure' | ForEach-Object { "qualification.prepare.cleanup_$_" }) +
     @('readonly', 'reason_classes', 'forwarding', 'rejects_unlisted', 'exact_streams', 'prior_failure',
         'forward_stop', 'forward_processes', 'forward_files', 'forward_job',
-        'reject_0', 'reject_1', 'reject_2', 'reject_3', 'reject_root' |
-        ForEach-Object { "prepare.entry.cleanup_$_" })
+        'reject_0', 'reject_1', 'reject_2', 'reject_3', 'reject_root', 'missing_root' |
+        ForEach-Object { "prepare.entry.cleanup_$_" }) +
+    @('path_not_found', 'file_not_found', 'cant_access', 'delete_pending', 'invalid_name', 'invalid_parameter', 'io_generic', 'io_other', 'non_io' |
+        ForEach-Object { "prepare.entry.cleanup_reject_root_$_" }) +
+    @('access_type', 'access_hresult', 'sharing_hresult', 'not_empty_hresult', 'long_type', 'long_hresult', 'path_type', 'path_hresult',
+        'file_type', 'file_hresult', 'cant_access', 'delete_pending', 'invalid_name', 'invalid_parameter', 'io_generic', 'io_generic_default',
+        'io_other', 'wrong_delete_pending', 'cancelled', 'argument', 'argument_null', 'other' |
+        ForEach-Object { "prepare.entry.cleanup_reason_$_" })
 foreach ($report in $cleanupReports) {
     if ($results -cnotcontains "ok $report") { throw "FAIL runner.test_registration (missing $report)" }
 }
