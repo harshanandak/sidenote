@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 mod engine;
 #[cfg(windows)]
 mod host;
+mod registry;
 
 pub(in crate::ui) const DRAWER_AT: f32 = 600.0;
 const LIST_ROW_H: f32 = 32.0;
@@ -1201,7 +1202,7 @@ fn app_index() -> Vec<Destination> {
             false,
         ),
         entry(
-            "update-source",
+            registry::SOURCE_KEY,
             "Update source",
             "update folder diagnostics",
             Page::Diagnostics,
@@ -1265,7 +1266,7 @@ fn app_index() -> Vec<Destination> {
             true,
         ),
         entry(
-            "updates-section",
+            registry::APPLICATION_KEY,
             "Check for updates",
             "version what changed",
             Page::Updates,
@@ -1404,11 +1405,8 @@ fn legacy_aliases() -> &'static [LegacyAlias] {
     &ALIASES
 }
 fn matches(item: &Destination, query: &str) -> bool {
-    let hay = format!("{} {} {}", item.name, item.words, item.page.name()).to_lowercase();
-    query
-        .to_lowercase()
-        .split_whitespace()
-        .all(|word| hay.contains(word))
+    let text = format!("{} {} {}", item.name, item.words, item.page.name());
+    registry::matches_text(&text, query)
 }
 fn results(s: &State) -> Vec<Destination> {
     let words = s.hex.filter.text.to_lowercase();
@@ -3102,7 +3100,7 @@ fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: us
                 hex_rows(s, k, p, layer, page, 0, false),
                 p,
             )),
-        (Page::Updates, _) => super::super::updates::section(s, p),
+        (Page::Updates, _) => registry::render_updates(s, p, registry::APPLICATION_KEY),
         (Page::Diagnostics, _) => col()
             .w_full()
             .key("helper-advanced")
@@ -3111,8 +3109,8 @@ fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: us
             .child(ai_notes::section(s, k, p, ai_notes::Part::Advanced))
             .child(settings_card(
                 "Update source",
-                super::super::updates::source(s, p)
-                    .key("update-source")
+                registry::render_updates(s, p, registry::SOURCE_KEY)
+                    .key(registry::SOURCE_KEY)
                     .padding(14.0),
                 p,
             ))
