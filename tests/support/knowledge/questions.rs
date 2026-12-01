@@ -205,16 +205,6 @@ fn allowed_workspaces(case: &Value, state: &Value) -> BTreeSet<String> {
     allowed
 }
 
-fn person_terms(person: &Value) -> BTreeSet<String> {
-    let mut terms = BTreeSet::from([person["canonical"].as_str().unwrap().to_owned()]);
-    for key in ["aliases", "misspellings"] {
-        for term in person[key].as_array().unwrap() {
-            terms.insert(term.as_str().unwrap().to_owned());
-        }
-    }
-    terms
-}
-
 fn resolve_person(text: &str, state: &Value) -> Option<String> {
     let lower = text.to_lowercase();
     let people = state["people"].as_array().unwrap();
@@ -225,6 +215,9 @@ fn resolve_person(text: &str, state: &Value) -> Option<String> {
         .collect::<BTreeSet<_>>();
     if canonical.len() == 1 {
         return canonical.into_iter().next();
+    }
+    if canonical.len() > 1 {
+        return None;
     }
     let mut matches = BTreeSet::new();
     for person in people {
@@ -245,28 +238,17 @@ fn resolve_person(text: &str, state: &Value) -> Option<String> {
     }
 }
 
-fn mentions_person(text: &str, person: &str, state: &Value) -> bool {
-    let lower = text.to_lowercase();
-    let person = state["people"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|candidate| candidate["canonical"].as_str() == Some(person))
-        .unwrap_or_else(|| panic!("unknown roster person {person}"));
-    person_terms(person)
-        .iter()
-        .any(|term| lower.contains(&term.to_lowercase()))
-}
-
-fn meeting_people(meeting: &str) -> BTreeSet<String> {
-    let mut people = BTreeSet::new();
+fn meeting_attendees(meeting: &str, state: &Value) -> BTreeSet<String> {
+    let mut attendees = BTreeSet::new();
     let folder = fixture_root().join("hex-input").join(meeting);
     let summary_path = folder.join("english-summary.json");
     if summary_path.exists() {
         let summary: Value =
             serde_json::from_str(&fs::read_to_string(summary_path).unwrap()).unwrap();
-        for person in summary["people"].as_array().unwrap() {
-            people.insert(person.as_str().unwrap().to_owned());
+        for entry in summary["people"].as_array().unwrap() {
+            if let Some(canonical) = resolve_person(entry.as_str().unwrap(), state) {
+                attendees.insert(canonical);
+            }
         }
     }
     for line in fs::read_to_string(folder.join("transcript.ndjson"))
@@ -274,11 +256,13 @@ fn meeting_people(meeting: &str) -> BTreeSet<String> {
         .lines()
     {
         let row: Value = serde_json::from_str(line).unwrap();
-        if let Some(speaker) = row["speaker"].as_str() {
-            people.insert(speaker.to_owned());
+        if let Some(speaker) = row["speaker"].as_str()
+            && let Some(canonical) = resolve_person(speaker, state)
+        {
+            attendees.insert(canonical);
         }
     }
-    people
+    attendees
 }
 
 fn kb_text(path: &str) -> String {
@@ -289,61 +273,120 @@ fn kb_text(path: &str) -> String {
     }
 }
 
+fn people_entries_include(entries: Option<&Vec<Value>>, person: &str, state: &Value) -> bool {
+    entries.is_some_and(|entries| {
+        entries.iter().any(|value| {
+            value
+                .as_str()
+                .and_then(|entry| resolve_person(entry, state))
+                .as_deref()
+                == Some(person)
+        })
+    })
+}
+
 fn hit_involves_person(id: &str, person: &str, state: &Value, memory: &Value) -> bool {
     if let Some(rest) = id.strip_prefix("task:") {
         let (meeting, index) = rest.rsplit_once(':').unwrap();
         let summary = read_json(&format!("hex-input/{meeting}/english-summary.json"));
         let todo = &summary["todo"].as_array().unwrap()[index.parse::<usize>().unwrap() - 1];
-        return todo["owner"].as_str() == Some(person)
-            || mentions_person(&serde_json::to_string(todo).unwrap(), person, state);
+        return todo["owner"]
+            .as_str()
+            .and_then(|owner| resolve_person(owner, state))
+            .as_deref()
+            == Some(person);
     }
-    if let Some(memory_id) = id.strip_prefix("memory:") {
-        let record = memory["records"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|record| record["id"].as_str() == Some(memory_id))
-            .unwrap();
-        return record["people"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|value| value.as_str() == Some(person))
-            || mentions_person(record["text"].as_str().unwrap_or_default(), person, state);
-    }
-    if let Some(proposal_id) = id.strip_prefix("proposal:") {
-        let proposal = memory["proposals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|proposal| proposal["id"].as_str() == Some(proposal_id))
-            .unwrap();
-        return proposal["people"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|value| value.as_str() == Some(person))
-            || mentions_person(proposal["text"].as_str().unwrap(), person, state);
+    for (prefix, kind) in [("memory:", "records"), ("proposal:", "proposals")] {
+        if let Some(key) = id.strip_prefix(prefix) {
+            let entry = memory[kind]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["id"].as_str() == Some(key))
+                .unwrap_or_else(|| panic!("unknown {kind} entry {key}"));
+            if people_entries_include(entry["people"].as_array(), person, state) {
+                return true;
+            }
+            return entry["text"]
+                .as_str()
+                .and_then(|text| resolve_person(text, state))
+                .as_deref()
+                == Some(person);
+        }
     }
     if let Some(meeting) = meeting_for_item(id) {
-        if meeting_people(meeting).contains(person) {
-            return true;
-        }
-        let transcript = read_text(&format!("hex-input/{meeting}/transcript.ndjson"));
-        return mentions_person(&transcript, person, state);
+        return meeting_attendees(meeting, state).contains(person);
     }
     if let Some(stem) = id.strip_prefix("chat:") {
         let message = read_json(&format!("chat/messages/{stem}.json"));
-        return mentions_person(
-            message["data"]["text"]["value"].as_str().unwrap(),
-            person,
-            state,
-        );
+        return resolve_person(message["data"]["text"]["value"].as_str().unwrap(), state)
+            .as_deref()
+            == Some(person);
     }
     if let Some(path) = id.strip_prefix("kb:") {
-        return mentions_person(&kb_text(path), person, state);
+        return resolve_person(&kb_text(path), state).as_deref() == Some(person);
     }
     false
+}
+
+fn resolve_entity_person(entity: &str, state: &Value, memory: &Value) -> Option<String> {
+    for (prefix, kind) in [("memory:", "records"), ("proposal:", "proposals")] {
+        if let Some(key) = entity.strip_prefix(prefix) {
+            let entry = memory[kind]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["id"].as_str() == Some(key))
+                .unwrap_or_else(|| panic!("unknown {kind} entity {key}"));
+            let resolved = entry["people"]
+                .as_array()
+                .map(|people| {
+                    people
+                        .iter()
+                        .filter_map(|value| {
+                            value
+                                .as_str()
+                                .and_then(|entry| resolve_person(entry, state))
+                        })
+                        .collect::<BTreeSet<_>>()
+                })
+                .unwrap_or_default();
+            if resolved.len() == 1 {
+                return resolved.into_iter().next();
+            }
+        }
+    }
+    None
+}
+
+fn required_person_meetings(person: &str, workspace: &str, state: &Value) -> Vec<String> {
+    let mut logicals = Vec::new();
+    for logical in state["logical_meetings"].as_object().unwrap().values() {
+        let captures = logical["captures"].as_array().unwrap();
+        let mut newest = 0_u64;
+        let mut attended = false;
+        for capture in captures {
+            let capture = capture.as_str().unwrap();
+            let timestamp = capture.split('-').next().unwrap().parse::<u64>().unwrap();
+            newest = newest.max(timestamp);
+            let capture_workspace = state["item_workspaces"]["meetings"][capture]
+                .as_str()
+                .unwrap_or_default();
+            if capture_workspace == workspace && meeting_attendees(capture, state).contains(person)
+            {
+                attended = true;
+            }
+        }
+        if attended {
+            logicals.push((captures[0].as_str().unwrap().to_owned(), newest));
+        }
+    }
+    logicals.sort_by_key(|entry| std::cmp::Reverse(entry.1));
+    logicals
+        .into_iter()
+        .take(5)
+        .map(|(canonical, _)| canonical)
+        .collect()
 }
 
 fn meeting_projects(state: &Value) -> BTreeMap<String, String> {
@@ -875,6 +918,16 @@ fn questions_freshness_labels_match_confirmation_baselines() {
 fn questions_person_queries_stay_with_the_named_person() {
     let state = source_state();
     let memory = memory_json();
+    let mut canonical_of = BTreeMap::new();
+    for logical in state["logical_meetings"].as_object().unwrap().values() {
+        let captures = logical["captures"].as_array().unwrap();
+        for capture in captures {
+            canonical_of.insert(
+                capture.as_str().unwrap().to_owned(),
+                captures[0].as_str().unwrap().to_owned(),
+            );
+        }
+    }
     for case in cases() {
         let inputs = if let Some(queries) = case.get("queries") {
             queries
@@ -911,6 +964,80 @@ fn questions_person_queries_stay_with_the_named_person() {
                         hit["id"],
                         case["id"]
                     );
+                }
+            }
+        }
+
+        if case["operation"].as_str().unwrap() == "card"
+            && let Some(entity) = case["entity"].as_str()
+            && let Some(person) = resolve_entity_person(entity, &state, &memory)
+        {
+            for hit in case["expected"].as_array().unwrap() {
+                let id = hit["id"].as_str().unwrap();
+                assert!(
+                    hit_involves_person(id, &person, &state, &memory),
+                    "{id} in {} is not evidence for card person {person}",
+                    case["id"]
+                );
+                if let Some(capture) = meeting_for_item(id)
+                    && let Some(canonical) = canonical_of.get(capture)
+                {
+                    assert_eq!(
+                        capture, canonical,
+                        "{id} in {} is a duplicate capture; the card must use canonical {canonical}",
+                        case["id"]
+                    );
+                }
+            }
+            let workspace = item_workspace(entity, &state)
+                .unwrap_or_else(|| panic!("no explicit workspace for card entity {entity}"));
+            let hit_ids = case["expected"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|hit| hit["id"].as_str().unwrap())
+                .collect::<BTreeSet<_>>();
+            for canonical in required_person_meetings(&person, &workspace, &state) {
+                let required = format!("meeting:{canonical}");
+                assert!(
+                    hit_ids.contains(required.as_str()),
+                    "person card {} omits recent {workspace} meeting {required} for {person}",
+                    case["id"]
+                );
+            }
+        }
+        if case["operation"].as_str().unwrap() == "card"
+            && let Some(entities) = case.get("entities").and_then(Value::as_array)
+        {
+            let resolved_entities = entities
+                .iter()
+                .map(|entity| resolve_entity_person(entity.as_str().unwrap(), &state, &memory))
+                .collect::<Vec<_>>();
+            for hit in case["expected"].as_array().unwrap() {
+                let indexes = hit
+                    .get("subquery_indexes")
+                    .and_then(Value::as_array)
+                    .map(|indexes| {
+                        indexes
+                            .iter()
+                            .map(|index| index.as_u64().unwrap() as usize)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|| vec![0]);
+                for index in indexes {
+                    if let Some(person) = resolved_entities.get(index).and_then(Option::as_ref) {
+                        assert!(
+                            hit_involves_person(
+                                hit["id"].as_str().unwrap(),
+                                person,
+                                &state,
+                                &memory
+                            ),
+                            "{} in {} is not evidence for card person {person}",
+                            hit["id"],
+                            case["id"]
+                        );
+                    }
                 }
             }
         }

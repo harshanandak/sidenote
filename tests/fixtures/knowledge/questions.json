@@ -1904,6 +1904,16 @@
           "basis": "unknown",
           "status": "active",
           "labels": []
+        },
+        {
+          "id": "meeting:1767794400000-102",
+          "cite": "meeting:1767794400000-102",
+          "passage": "Synthetic expectation for meeting:1767794400000-102",
+          "kind": "meeting",
+          "origin": "record",
+          "basis": "unknown",
+          "status": "active",
+          "labels": []
         }
       ],
       "must_not": [],
@@ -1929,8 +1939,8 @@
       },
       "ranking": [],
       "coverage": {
-        "expected": 2,
-        "minimum": 2,
+        "expected": 3,
+        "minimum": 3,
         "omissions": []
       },
       "truncation": {
