@@ -445,6 +445,10 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
     if state != JobState::Running {
         job.active_attempt = None;
     }
+    let sorting_pending = job.sorting_pending;
+    if matches!(state, JobState::Done { .. }) {
+        job.sorting_pending = false;
+    }
     job.state = state;
     job.updated_at = now();
     job.message = message.into();
@@ -452,7 +456,8 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
         JobState::BackendError { next_try_ms, .. } => next_try_ms,
         _ => None,
     };
-    store_io::write(&job_path(root, id), job)?;
+    store_io::write(&job_path(root, id), job)
+        .inspect_err(|_| job.sorting_pending = sorting_pending)?;
     let _ = log(root, id, message);
     Ok(())
 }
@@ -737,6 +742,7 @@ fn process(
         _ => None,
     };
     let resume_sorting = captured.is_some() && job.sorting_pending;
+    let extract_redo = job.request == Some(Request::RedoTasks) && !resume_sorting;
     if !resume_sorting
         && !matches!(input, Input::Pinned(_))
         && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
@@ -839,13 +845,12 @@ fn process(
     let attempt = attempt::Attempt::start(root, id, job)?;
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
-    let saved_redo =
-        if !resume_sorting && captured.is_some() && job.request == Some(Request::RedoTasks) {
-            let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
-            (!saved.trim().is_empty()).then_some(saved)
-        } else {
-            None
-        };
+    let saved_redo = if captured.is_some() && extract_redo {
+        let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
+        (!saved.trim().is_empty()).then_some(saved)
+    } else {
+        None
+    };
     let (routed, saved) = match input {
         _ if resume_sorting => (None, None),
         Input::Original(Some(_)) if saved_redo.is_some() => (None, saved_redo),
@@ -1034,7 +1039,7 @@ fn process(
             revision,
         },
     );
-    if job.request == Some(Request::RedoTasks) && !resume_sorting {
+    if extract_redo {
         // The automatic Tasks switch does not apply to an explicit redo.
         return redo_tasks(
             job,
