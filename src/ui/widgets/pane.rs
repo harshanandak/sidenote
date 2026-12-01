@@ -1,7 +1,10 @@
 //! Shared layout for list pages with an optional detail pane and Ask bar.
 use crate::ui::theme::Palette;
-use rune::{El, el};
-use std::f32::consts::{FRAC_PI_2, PI};
+use rune::{
+    Color, El, Shadow,
+    color::{srgb_decode, srgb_encode},
+    el,
+};
 
 const PANE_WIDTH: f32 = 372.0;
 // Keep the existing split threshold for the usable page width after navigation.
@@ -74,31 +77,33 @@ pub fn pane_layout(width: f32, height: f32, narrow: bool, detail_open: bool) -> 
     }
 }
 
-/// Tint a side pane and blend its left edge into the adjacent list.
+/// Paint the side pane's tint, left shadow and solid divider.
 pub fn pane_edge(pane: El, p: Palette) -> El {
-    let tint = p.bg.mix(p.sel, 0.2);
-    let hairline = p.line.alpha(0.75);
-    let edge = el()
-        .key("detail-pane-edge")
-        .pin(Some(0.0), Some(0.0), None, Some(0.0))
-        .w(16.0)
-        .linear_gradient(FRAC_PI_2, [(0.0, p.bg), (1.0, tint)])
-        .inert()
-        .a11y_hidden()
+    // Rune stores colors in linear light, and the design mixes the two fills in sRGB.
+    let channel = |bg, sel| srgb_decode(0.8 * srgb_encode(bg) + 0.2 * srgb_encode(sel));
+    let tint = Color {
+        r: channel(p.bg.r, p.sel.r),
+        g: channel(p.bg.g, p.sel.g),
+        b: channel(p.bg.b, p.sel.b),
+        ..p.bg
+    };
+    pane.fill(tint)
+        .box_shadow(Shadow {
+            x: -16.0,
+            y: 0.0,
+            blur: 22.0,
+            spread: -18.0,
+            color: p.shadow,
+            inset: false,
+        })
         .child(
-            el().pin(Some(0.0), Some(0.0), None, Some(0.0))
+            el().key("detail-pane-edge")
+                .pin(Some(0.0), Some(0.0), None, Some(0.0))
                 .w(1.0)
-                .linear_gradient(
-                    PI,
-                    [
-                        (0.0, hairline.alpha(0.0)),
-                        (0.2, hairline),
-                        (0.8, hairline),
-                        (1.0, hairline.alpha(0.0)),
-                    ],
-                ),
-        );
-    pane.fill(tint).child(edge)
+                .fill(p.line.alpha(p.line.a * 0.75))
+                .inert()
+                .a11y_hidden(),
+        )
 }
 
 #[cfg(test)]
@@ -107,7 +112,10 @@ mod tests {
         theme::palette,
         widgets::{PaneLayout, PaneRect, pane_edge, pane_layout},
     };
-    use rune::{Cx, El, Env, Runtime, el};
+    use rune::{
+        Color, Cx, El, Env, Runtime, Shadow, el,
+        render::{KIND_RECT, KIND_SHADOW},
+    };
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> PaneRect {
         PaneRect {
@@ -184,25 +192,66 @@ mod tests {
     }
 
     #[test]
-    fn edge_is_pinned_to_the_pane_and_leaves_presses_available() {
+    fn edge_paints_solid_tint_and_divider_with_a_left_shadow_and_passes_presses() {
         fn view(_: &usize, _: &mut Cx<usize>) -> El {
+            let mut p = palette(false);
+            p.bg = Color::BLACK;
+            p.sel = Color::WHITE;
             let pane = el()
+                .key("detail-pane")
                 .size(372.0, 120.0)
                 .on_press(|hits: &mut usize| *hits += 1);
-            pane_edge(pane, palette(false))
+            el().child(pane_edge(pane, p).absolute(32.0, 0.0))
         }
-        let mut runtime = Runtime::new(0, view, (372.0, 120.0), Env::default());
+        let mut runtime = Runtime::new(0, view, (404.0, 120.0), Env::default());
         runtime.frame(0.0);
-        let edge = runtime
-            .elements()
-            .into_iter()
-            .find(|element| element.key.as_deref() == Some("detail-pane-edge"))
-            .unwrap();
-        assert_eq!(edge.rect, [0.0, 0.0, 16.0, 120.0]);
+        let elements = runtime.elements();
+        let element = |key| {
+            elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some(key))
+                .unwrap()
+        };
+        let p = palette(false);
+        let pane = element("detail-pane");
+        let edge = element("detail-pane-edge");
+        assert_eq!(pane.fill.hex(), "#333333ff");
+        assert_eq!(edge.rect, [32.0, 0.0, 1.0, 120.0]);
+        assert_eq!(edge.visible, edge.rect);
+        assert_eq!(edge.fill, p.line.alpha(0.75));
         assert!(edge.inert);
-        runtime.pointer_move(6.0, 60.0);
-        runtime.pointer_down(6.0, 60.0);
-        runtime.pointer_up(6.0, 60.0);
+        assert_eq!(
+            runtime.presented_pose("detail-pane").unwrap().shadows(),
+            &[Shadow {
+                x: -16.0,
+                y: 0.0,
+                blur: 22.0,
+                spread: -18.0,
+                color: p.shadow,
+                inset: false,
+            }]
+        );
+        assert!(runtime.instances.iter().any(|instance| {
+            instance.params[1] == KIND_SHADOW
+                && instance.params[2] == 11.0
+                && instance.rect == [34.0, 18.0, 336.0, 84.0]
+        }));
+        let paint: Vec<_> = runtime
+            .instances
+            .iter()
+            .filter(|instance| instance.params[1] != KIND_SHADOW)
+            .map(|instance| (instance.params[1], instance.rect, instance.fade))
+            .collect();
+        assert_eq!(
+            paint,
+            [
+                (KIND_RECT, [32.0, 0.0, 372.0, 120.0], [0; 4]),
+                (KIND_RECT, [32.0, 0.0, 1.0, 120.0], [0; 4]),
+            ]
+        );
+        runtime.pointer_move(32.5, 60.0);
+        runtime.pointer_down(32.5, 60.0);
+        runtime.pointer_up(32.5, 60.0);
         runtime.frame(0.0);
         assert_eq!(runtime.state, 1);
     }
