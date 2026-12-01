@@ -1443,9 +1443,8 @@ fn questions_cold_items_require_include_cold() {
         .values()
         .find(|thread| thread["id"].as_str() == Some(thread_id))
         .unwrap();
-    assert_eq!(
-        thread["data"]["pinned"].as_bool().unwrap(),
-        false,
+    assert!(
+        !thread["data"]["pinned"].as_bool().unwrap(),
         "cold item {cold_item} must sit in an unpinned thread"
     );
     let cold_hit = format!("chat:{cold_item}");
