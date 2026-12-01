@@ -16,6 +16,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: '0'
   # Bump when build settings or the workload of a cache job change.
   CARGO_CACHE_SCHEMA: v4
+  VAD_WAV_URL: https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/test_silero_vad.wav
+  VAD_WAV_SHA256: 89f17d9c94c4b31eb320f424628bcbc920abaddbee6e2760fd868bfb1d9a2e47
 
 jobs:
   changes:
@@ -36,9 +38,67 @@ jobs:
           python3 -I .github/ci_changes.py --self-test
           python3 -I .github/ci_changes.py
 
+  vad-wav:
+    name: public VAD wav fixture
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Fetch and verify public VAD wav
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import sys
+          import urllib.error
+          import urllib.request
+
+          expected = os.environ["VAD_WAV_SHA256"]
+          request = urllib.request.Request(
+              os.environ["VAD_WAV_URL"], headers={"User-Agent": "sidenote-ci"}
+          )
+          try:
+              response = urllib.request.urlopen(request, timeout=30)
+          except urllib.error.HTTPError as error:
+              response = error
+          except Exception as error:
+              raise SystemExit(f"test_silero_vad.wav download failed before hash verification: {error}")
+          with response:
+              status = response.getcode()
+              content_type = response.headers.get("content-type", "<missing>")
+              body = response.read((256 << 20) + 1)
+          if len(body) > 256 << 20:
+              raise SystemExit("test_silero_vad.wav exceeds the 256 MiB fixture limit")
+          actual = hashlib.sha256(body).hexdigest()
+          if actual != expected:
+              print(
+                  "test_silero_vad.wav hash mismatch: "
+                  f"status={status} content-type={content_type} bytes={len(body)} "
+                  f"sha256={actual} expected={expected}",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          out = Path("target/l1-fixtures") / f"test_silero_vad.{expected}.wav"
+          out.parent.mkdir(parents=True, exist_ok=True)
+          temporary = out.with_name(out.name + ".tmp")
+          temporary.write_bytes(body)
+          os.replace(temporary, out)
+          print(f"test_silero_vad.wav verified: bytes={len(body)} sha256={actual}")
+          PY
+      - name: Publish public VAD wav
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vad-test-wav-${{ env.VAD_WAV_SHA256 }}
+          path: target/l1-fixtures/test_silero_vad.${{ env.VAD_WAV_SHA256 }}.wav
+          if-no-files-found: error
+          retention-days: 7
+
   linux:
     name: linux (${{ matrix.shard }})
-    needs: changes
+    needs: [changes, vad-wav]
     if: needs.changes.outputs.linux == 'true'
     strategy:
       fail-fast: false
@@ -50,10 +110,16 @@ jobs:
       RUSTUP_TOOLCHAIN: stable
       CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
       CI_TEST_SHARD: ${{ matrix.shard }}
+      SIDENOTE_TEST_WAV_OFFLINE: '1'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+      - name: Restore public VAD wav fixture
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: vad-test-wav-${{ env.VAD_WAV_SHA256 }}
+          path: target/l1-fixtures
       - name: Check Linux process and filesystem boundaries
         if: matrix.shard == 'stable-asr'
         run: python3 -I tools/prove_linux_boundaries.py . --self-test
