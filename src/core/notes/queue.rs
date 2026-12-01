@@ -623,7 +623,6 @@ fn failure(root: &Path, id: &str, job: &mut Job, error: Failure) -> io::Result<(
             "HELPER_UNAVAILABLE_LINUX",
         ),
         Failure::Consent => (JobState::NoHelper, "notes permission changed"),
-        Failure::InputBlocked => (JobState::InputBlocked, "could not verify notes permission"),
         Failure::Missing => (JobState::HelperMissing, "agent missing"),
         Failure::Limit { exit } => (JobState::HelperLimit { exit }, "HELPER_LIMIT"),
         Failure::Auth { exit } => (JobState::HelperAuth { exit }, "HELPER_AUTH"),
@@ -1174,9 +1173,7 @@ fn process(
         schema::sorting(raw, &summary, &projects, &settings.your_name)
     });
     let tasks_failed = match answer {
-        Err(error @ (Failure::Busy | Failure::InputBlocked)) => {
-            return failure(root, id, job, error);
-        }
+        Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
         Ok(answer) => {
             if answer.fallback {
                 let _ = log(root, id, "tasks used default fallback");
@@ -1733,9 +1730,7 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
         |raw| schema::sorting(raw, &answer.value, projects, &settings.your_name),
     );
     let tasks_failed = match sorted {
-        Err(error @ (Failure::Busy | Failure::InputBlocked)) => {
-            return failure(root, id, job, error);
-        }
+        Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
         Ok(sorted) => {
             core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
                 .publish_projects(

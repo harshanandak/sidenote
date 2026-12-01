@@ -230,7 +230,7 @@ impl Call<'_> {
                     revision,
                 }) => input
                     .eligible(self.root, id, revision)
-                    .map_err(|_| Failure::InputBlocked)?,
+                    .map_err(|_| Failure::Backend { exit: None })?,
                 None => true,
             };
             if !eligible {

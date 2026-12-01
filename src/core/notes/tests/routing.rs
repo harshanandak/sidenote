@@ -218,10 +218,16 @@ fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
     retained_capture_after_change(&changed, auth.clone());
     retained_capture_after_change("Wrong speech", auth);
     retained_capture_after_change("", JobState::NoHelper);
-    retained_capture_after_change("", JobState::InputBlocked);
+    retained_capture_after_change(
+        "",
+        JobState::BackendError {
+            next_try_ms: None,
+            exit: None,
+        },
+    );
 }
 
-fn retained_capture_after_change(speech_after_capture: &str, expected: JobState) {
+fn retained_capture_after_change(speech_after_capture: &str, mut expected: JobState) {
     use super::super::external_baselines::Capture;
     let (temp, first, settings) = routing_setup();
     let root = &temp.0;
@@ -300,7 +306,7 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
     let outcome = expected.clone();
     queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || match outcome {
         JobState::NoHelper => store_io::write(&suppression, &deleted).unwrap(),
-        JobState::InputBlocked => fs::write(guard, b"{broken").unwrap(),
+        JobState::BackendError { .. } => fs::write(guard, b"{broken").unwrap(),
         _ => {
             let path = modified.join("manifest.json");
             let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
@@ -320,7 +326,15 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
         usize::from(!speech_after_capture.is_empty()),
         "unexpected helper count after capture for {expected:?} and {speech_after_capture:?}"
     );
-    assert_eq!(state(root), expected);
+    let job = queue::read(root, ID).unwrap().unwrap();
+    if let JobState::BackendError { next_try_ms, .. } = &mut expected {
+        assert!(
+            job.next_try_at.is_some_and(|at| at > job.updated_at),
+            "a damaged guard must schedule a future retry"
+        );
+        *next_try_ms = job.next_try_at;
+    }
+    assert_eq!(job.state, expected);
     if speech_after_capture.is_empty() {
         return;
     }
@@ -331,10 +345,7 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
         "prompt lost retained duration"
     );
     assert!(fs::read_to_string(export).unwrap().contains(PRIVATE));
-    assert_eq!(
-        queue::read(root, ID).unwrap().unwrap().generation,
-        Some(generation)
-    );
+    assert_eq!(job.generation, Some(generation));
 }
 
 #[test]
