@@ -108,7 +108,9 @@
           ]
         }
       ],
-      "must_not": [],
+      "must_not": [
+        "chat:chat-005"
+      ],
       "flags": {
         "stale": false,
         "conflict": false,
@@ -531,7 +533,8 @@
         "k": 5,
         "workspaces": [
           "both"
-        ]
+        ],
+        "include_history": true
       },
       "grant": {
         "workspace": "both"
@@ -594,7 +597,8 @@
         "k": 5,
         "workspaces": [
           "both"
-        ]
+        ],
+        "include_history": true
       },
       "grant": {
         "workspace": "both"
@@ -919,33 +923,32 @@
       "version": 1,
       "category": "freshness",
       "operation": "search",
-      "query": "Umbra audit evidence commitment",
+      "query": "cold legacy Mira note",
       "entity": null,
       "filters": {
         "k": 5,
         "workspaces": [
           "both"
-        ]
+        ],
+        "include_cold": true
       },
       "grant": {
         "workspace": "both"
       },
       "expected": [
         {
-          "id": "memory:mem-commitment-audit",
-          "cite": "memory:mem-commitment-audit",
-          "passage": "Synthetic expectation for memory:mem-commitment-audit",
-          "origin": "memory",
-          "basis": "owner_confirmed",
+          "id": "chat:chat-005",
+          "cite": "chat:chat-005",
+          "passage": "Synthetic expectation for chat:chat-005",
+          "origin": "chat",
+          "basis": "unknown",
           "status": "active",
-          "labels": [
-            "stale"
-          ]
+          "labels": []
         }
       ],
       "must_not": [],
       "flags": {
-        "stale": true,
+        "stale": false,
         "conflict": false,
         "unreviewed": false,
         "suggested": false,
@@ -961,6 +964,7 @@
         "origin": "fixture"
       },
       "context": {
+        "fixed_clock": "2026-02-07T09:00:00Z",
         "cold": true
       },
       "ranking": [],
@@ -2212,13 +2216,15 @@
           "labels": []
         },
         {
-          "id": "memory:mem-project-umbra",
-          "cite": "memory:mem-project-umbra",
-          "passage": "Synthetic expectation for memory:mem-project-umbra",
-          "origin": "memory",
+          "id": "meeting:1767605400000-101",
+          "cite": "meeting:1767605400000-101",
+          "passage": "Synthetic expectation for meeting:1767605400000-101",
+          "origin": "meeting",
           "basis": "unknown",
           "status": "active",
-          "labels": []
+          "labels": [
+            "mentioned"
+          ]
         },
         {
           "id": "meeting:1769418000000-111",
@@ -2241,7 +2247,15 @@
           "labels": []
         }
       ],
-      "must_not": [],
+      "must_not": [
+        "memory:mem-project-umbra",
+        "memory:mem-commitment-audit",
+        "memory:mem-person-elena-dsouza",
+        "meeting:1768579200000-107",
+        "chat:chat-006",
+        "chat:chat-007",
+        "kb:kb/brief.docx"
+      ],
       "flags": {
         "stale": false,
         "conflict": false,

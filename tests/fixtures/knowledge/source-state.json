@@ -245,12 +245,28 @@
     ]
   },
   "confirmed_content_hashes": {
-    "mem-person-aarav-menon": "1a94eda180ce3d077df8e5acfc4a47cb50a4492f8c2921d60a3ac4b0e38872e0",
-    "mem-person-meera-kulkarni": "8ec7ee5580876657571322e42c574ef5cffa431c0891ca2edca24e072f58d09f",
-    "mem-person-elena-dsouza": "ba78c6fede150c98727912aa7a6e11374147925427e6a75b94f613f93209eee8",
-    "mem-project-aurora": "c6cb0c0204ce087a473f1a1426c8d511c84adf19c20184294364391a5fa0652a",
-    "mem-project-umbra": "d04a93801240989d4c6138fc9a7c6cd50c24fb35f67391a84ddff4973e83fafc",
-    "mem-commitment-audit": "7f5687297a382401dca3dcd122ee4736c7b3bc9c38cf60f9c8edf1e5271d52cd"
+    "mem-person-aarav-menon": {
+      "meeting:1767605400000-101": "e66726f39e751937278b9fd9d82ef655d1645cbdc59c6cb11e2f3a23267d5412"
+    },
+    "mem-person-meera-kulkarni": {
+      "meeting:1767952800000-104": "86f2a4ba4b06cfb6bd011117052e6611dc8a9f9289bc0594578f038b7031ed5d"
+    },
+    "mem-person-elena-dsouza": {
+      "meeting:1768579200000-107": "7f5687297a382401dca3dcd122ee4736c7b3bc9c38cf60f9c8edf1e5271d52cd"
+    },
+    "mem-project-aurora": {
+      "meeting:1767605400000-101": "e66726f39e751937278b9fd9d82ef655d1645cbdc59c6cb11e2f3a23267d5412"
+    },
+    "mem-project-umbra": {
+      "meeting:1768579200000-107": "7f5687297a382401dca3dcd122ee4736c7b3bc9c38cf60f9c8edf1e5271d52cd"
+    },
+    "mem-commitment-audit": {
+      "meeting:1768579200000-107": "7f5687297a382401dca3dcd122ee4736c7b3bc9c38cf60f9c8edf1e5271d52cd"
+    },
+    "mem-decision-sqlite": {
+      "meeting:1767605400000-101@00:00:18": "7bbcb4f04db6fb211bd2546b2ce70c503f419381853b1a479e92a4232f291df9",
+      "kb:kb/decisions.md@kb-rev-2026-02-01": "165979f6cf081bbdee999ab2c6834be5723528e6da6cfcbfb0308fb07887e520"
+    }
   },
   "deleted_ids": {
     "meetings": [
@@ -275,7 +291,7 @@
       "mem-conflict-release-february",
       "mem-conflict-release-march"
     ],
-    "cold_item": "mem-commitment-audit",
+    "cold_item": "chat-005",
     "missing_source_path": "kb/missing.md",
     "confidential_project": "project-umbra",
     "generated_text_distractors": [
