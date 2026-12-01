@@ -8,7 +8,7 @@ $cases = [ordered]@{
     ready_timeout = 'ready'; late_ready = 'ready'; status_pid = 'ready'; status_oversize = 'ready'; malformed_preparing = 'ready'
     quit_reply = 'quit'; resident_exit = 'quit'; stray_after_quit = 'quit'; not_stopped = 'stopped'
     full_listener_off = 'ready'; full_listener_off_relaunch = 'relaunch'
-    capture_recovers = ''; capture_expires = 'ready'
+    capture_recovers = ''; capture_expires = 'ready'; capture_relaunch_expires = 'relaunch'
     relaunch_pid = 'relaunch'; probe_failed = 'probe'; probe_exit = 'probe'
 }
 $prepareCases = [ordered]@{
@@ -18,12 +18,14 @@ $prepareCases = [ordered]@{
     pointer_crlf = 'verify-install'; status_pid = 'ready.reply (field=pid; last=unknown)'; relaunch_pid = 'relaunch'
     stop_failure = 'ready.reply (field=pid; last=unknown)'
     quit_reply = 'quit'; not_stopped = 'stopped'
+    settings_stray = 'start'
 }
 $seedCases = [ordered]@{
     seed_success = ''; seed_full_refused = 'input'; seed_bad_image = 'verify-install'
     seed_reparse = 'stage'; seed_collision = 'stage'; seed_changed = 'stage'; seed_short = 'stage'
     seed_settings_bad = 'start'; seed_wrong_model = 'ready.reply (field=model.id; last=unknown)'; seed_wrong_relaunch = 'relaunch'
     seed_settings_stray = 'start'; seed_settings_bom = 'start'
+    seed_settings_exists = 'start'; seed_settings_tamper = 'start'
     seed_bytes_preparing = 'ready.expired (last=preparing)'
     seed_bytes_exact = 'ready.expired (last=preparing)'
 }
@@ -103,6 +105,7 @@ $fixtureInstallDrain = @{}
 $seeded = $seedCases.Contains($Scenario)
 $settingsCommand = @{ Calls = 0 }
 $seedGuard = @{}
+$patchFault = @{}
 function Invoke-SeedFixture {
     $sourceSeed = Join-Path $root 'source-model.gguf'
     [IO.File]::WriteAllText($sourceSeed, 'pinned model')
@@ -121,14 +124,30 @@ function Invoke-SeedFixture {
         $null = New-Item -ItemType SymbolicLink -Path $seedLink -Target $sourceSeed
         $seedInput = $seedLink
     }
-    if ($Scenario -ceq 'seed_settings_bom') {
+    if ($Scenario -ceq 'seed_settings_exists') {
+        $openSeedWorkspace = ${function:Open-ProofWorkspace}
+        function Open-ProofWorkspace([string]$WorkRoot, [string]$Leaf) {
+            $seedWorkspace = & $openSeedWorkspace @PSBoundParameters
+            [IO.File]::WriteAllText((Join-Path $seedWorkspace.Inputs 'model-selection.json'), 'existing patch')
+            $seedWorkspace
+        }
+    }
+    if ($Scenario -cin 'seed_settings_bom', 'seed_settings_tamper') {
         $openProofFile = ${function:Open-ProofFile}
         function Open-ProofFile($Work, [string]$Path, [long]$Cap, [string]$Expected, [switch]$ExactSize) {
             if ([IO.Path]::GetFileName($Path) -ceq 'model-selection.json') {
-                $bytes = [byte[]](@(0xef, 0xbb, 0xbf) + [IO.File]::ReadAllBytes($Path))
-                [IO.File]::WriteAllBytes($Path, $bytes)
-                $PSBoundParameters.Cap = $bytes.Length
-                $PSBoundParameters.Expected = Digest $Path
+                $bytes = [IO.File]::ReadAllBytes($Path)
+                if ($Scenario -ceq 'seed_settings_bom') {
+                    $bytes = [byte[]](@(0xef, 0xbb, 0xbf) + $bytes)
+                    [IO.File]::WriteAllBytes($Path, $bytes)
+                    $PSBoundParameters.Cap = $bytes.Length
+                    $PSBoundParameters.Expected = Digest $Path
+                } else {
+                    $patchFault.OriginalMatched = $bytes.Length -eq $Cap -and (Digest $Path) -ieq $Expected
+                    $bytes[0] = $bytes[0] -bxor 1
+                    [IO.File]::WriteAllBytes($Path, $bytes)
+                    $patchFault.Applied = [IO.FileInfo]::new($Path).Length -eq $Cap -and (Digest $Path) -ine $Expected
+                }
             }
             & $openProofFile @PSBoundParameters
         }
@@ -219,6 +238,10 @@ function Invoke-ProofCommand($Runner, $Image, [string[]]$Argv, $Directory, $Envi
 $stopWitness = @{}
 $stopFixtureJob = ${function:Stop-HexPairJob}
 function Stop-HexPairJob($Runner) {
+    if ($Scenario -ceq 'capture_relaunch_expires') {
+        $stopWitness.Expired = $step -ceq 'relaunch' -and $readyDiagnostic.predicate -ceq 'expired' -and
+            $readyDiagnostic.state -ceq 'capture-unknown'
+    }
     if ($step -ceq 'quit') {
         # Sample the resident before final job cleanup can terminate it.
         if ($quitTrace.Until -ne $until) { $quitTrace.Exit = 'unknown' }
@@ -260,6 +283,12 @@ $calls = @(if ([IO.File]::Exists((Join-Path $run 'calls.jsonl'))) {
     [IO.File]::ReadLines((Join-Path $run 'calls.jsonl')) | ForEach-Object { ConvertFrom-Json -AsHashtable $_ }
 })
 $step = if ($seeded) { $seedCases[$Scenario] } elseif ($Preparation) { $prepareCases[$Scenario] } else { $cases[$Scenario] }
+function Assert-SettingsStrayRefused {
+    Assert ($settingsCommand.Calls -eq 1 -and $settingsCommand.Bounded -and $settingsCommand.Stopped -and
+        $settingsCommand.Exit -eq 0 -and $settingsCommand.ActiveAfterApply -gt 0 -and $calls.Count -eq 3 -and
+        $calls[1].args[0] -ceq 'settings' -and $calls[2].args[0] -ceq 'settings') 'live child refused before resident launch'
+    Assert (($trace -join ',') -ceq 'terminate,empty,close-process,release-files,close-job') 'stray settings child was drained'
+}
 if ($seeded) {
     $models = Join-Path $work 'profile\roaming\hex\models'
     $copiedSeed = Join-Path $models 'parakeet-unified-en-0.6b-Q8_0.gguf'
@@ -281,8 +310,14 @@ if ($seeded) {
             seed_bad_image { Assert ($calls.Count -eq 1 -and ![IO.Directory]::Exists($models)) 'image verification precedes seed staging' }
             seed_collision { Assert ($calls.Count -eq 1 -and [IO.File]::ReadAllText($copiedSeed) -ceq 'existing model') 'collision preserved' }
             seed_settings_bad { Assert ($calls.Count -eq 3) 'wrong settings protocol refused before launch' }
-            seed_settings_stray {
-                Assert ($settingsCommand.Exit -eq 0 -and $settingsCommand.ActiveAfterApply -gt 0 -and $calls.Count -eq 3) 'live child refused before launch'
+            seed_settings_stray { Assert-SettingsStrayRefused }
+            { $_ -cin 'seed_settings_exists', 'seed_settings_tamper' } {
+                Assert ($calls.Count -eq 1 -and $calls[0].args[0] -ceq '/VERYSILENT' -and $settingsCommand.Calls -eq 0) 'no settings or resident launch'
+                if ($Scenario -ceq 'seed_settings_exists') {
+                    Assert ([IO.File]::ReadAllText((Join-Path $work 'inputs\model-selection.json')) -ceq 'existing patch') 'existing patch kept'
+                } else {
+                    Assert ($patchFault.OriginalMatched -and $patchFault.Applied) 'same-length patch tamper presented to original digest guard'
+                }
             }
             seed_settings_bom { Assert ($settingsCommand.Exit -eq 94 -and $calls.Count -eq 3) 'guarded BOM patch refused before launch' }
             seed_wrong_model { Assert ($calls.Count -eq 6) 'wrong first selection refused before quit' }
@@ -352,9 +387,14 @@ if ($step) {
     }
     if ($Scenario -ceq 'ready_timeout') { Assert ($calls.Count -gt 4) "valid preparation did not retry (calls=$($calls.Count))" }
     if ($Scenario -ceq 'malformed_preparing') { Assert ($calls.Count -eq 4) "malformed reply retried (calls=$($calls.Count))" }
-    if ($Scenario -cin 'full_listener_off', 'full_listener_off_relaunch', 'capture_expires') {
+    if ($Scenario -cin 'full_listener_off', 'full_listener_off_relaunch', 'capture_expires', 'capture_relaunch_expires') {
         Assert (!($calls | Where-Object { [IO.Path]::GetFileName($_.image) -ceq 'public-probe.exe' })) 'refused before the probe'
-        if ($Scenario -ceq 'capture_expires') {
+        if ($Scenario -ceq 'capture_relaunch_expires') {
+            Assert ($stopWitness.Expired -and [IO.FileInfo]::new((Join-Path $run 'capture-polls')).Length -gt 1 -and
+                @($calls | Where-Object { $_.args[0] -ceq 'app' }).Count -eq 2 -and
+                @($calls | Where-Object { $_.args[0] -ceq 'quit' }).Count -eq 2) 'second launch alone expired with unknown capture'
+            Assert (($trace -join ',') -clike 'terminate,empty,*,close-process,release-files,close-job') 'expired relaunch cleaned up'
+        } elseif ($Scenario -ceq 'capture_expires') {
             Assert ([IO.FileInfo]::new((Join-Path $run 'capture-polls')).Length -gt 1 -and
                 !($calls | Where-Object { $_.args[0] -ceq 'quit' })) 'unknown capture polled and expired before quit'
         } else {
@@ -371,6 +411,7 @@ if ($step) {
         if ($Preparation) { 'ok qualification.prepare.cleanup' } else { 'ok pair.cleanup_order' }
     }
     if ($Preparation) {
+        if ($Scenario -ceq 'settings_stray') { Assert-SettingsStrayRefused }
         if ($Scenario -ceq 'stop_failure') {
             Assert ([IO.File]::ReadAllText((Join-Path $run 'guards')) -ceq '3') 'installed file guards were held'
             Assert ($stopWitness.job.IsClosed -and

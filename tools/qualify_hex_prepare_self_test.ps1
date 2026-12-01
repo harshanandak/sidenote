@@ -148,6 +148,8 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
         'capture_marker_missing' { $null = $fixtureResult.Remove('capture_exercised') }
         'capture_marker_true' { $fixtureResult.capture_exercised = $true }
         'capture_marker_string' { $fixtureResult.capture_exercised = 'false' }
+        'capture_marker_empty' { $fixtureResult.capture_exercised = '' }
+        'capture_marker_null' { $fixtureResult.capture_exercised = $null }
     }
     $fixtureResult
 }
@@ -275,6 +277,8 @@ time.sleep(60)
         capture_marker_missing = @('observe', $allSteps)
         capture_marker_true = @('observe', $allSteps)
         capture_marker_string = @('observe', $allSteps)
+        capture_marker_empty = @('observe', $allSteps)
+        capture_marker_null = @('observe', $allSteps)
         cleanup_blocked = @('cleanup', $allSteps)
         composed_archive = @('archive.digest', 'load archive_http')
         composed_model = @('model.digest', "$beforeModel model_http")
@@ -310,6 +314,7 @@ time.sleep(60)
         composed_startup_wrong_exit = @('ready.status_command (7; code=not-ready)', $startupSteps)
         composed_capture_recovers = @('', $captureSteps)
         composed_capture_expires = @('ready.expired (last=capture-unknown)', $captureSteps)
+        composed_capture_relaunch_expires = @('relaunch', $captureSteps)
         composed_capture_recording = @('ready.reply (field=capture.state; last=unknown)', $captureSteps)
         composed_capture_unknown_then_recording = @('ready.reply (field=capture.state; last=capture-unknown)', $captureSteps)
         composed_capture_transcribing = @('ready.reply (field=capture.state; last=unknown)', $captureSteps)

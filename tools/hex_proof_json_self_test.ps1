@@ -159,6 +159,9 @@ $prepareSeed = $seedStatus.Replace('"running":true', '"running":false')
 $seedReady = Read-HexStatusReply $prepareSeed 0 $pin 123 $seedId -Preparation
 Assert-JsonFixture 'json.status_reply/prepare_seeded' ($seedReady.state -ceq 'ready' -and
     $seedReady.snapshot.model_id -ceq $seedId -and $seedReady.snapshot.listener_running -ceq $false) 'seeded preparation ready'
+Assert-JsonRefused 'json.status_reply/prepare_seed_wrong_model' 'Candidate manifest mismatch: model.id' {
+    Read-HexStatusReply ($prepareSeed.Replace('"id":"parakeet_unified_en"', '"id":"parakeet_v3"')) 0 $pin 123 $seedId -Preparation
+}
 Assert-JsonRefused 'json.status_reply/prepare_seed_uninstalled' 'Candidate manifest mismatch: model.installed' {
     Read-HexStatusReply ($prepareSeed.Replace('"installed":true', '"installed":false')) 0 $pin 123 $seedId -Preparation
 }

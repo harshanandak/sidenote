@@ -157,6 +157,15 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
             }
         }
     }
+    $relaunchExpiry = @{}
+    if ($scenario -ceq 'capture_relaunch_expires') {
+        $stopComposedJob = ${function:Stop-HexPairJob}
+        function Stop-HexPairJob($Runner) {
+            $relaunchExpiry.Observed = $step -ceq 'relaunch' -and $readyDiagnostic.predicate -ceq 'expired' -and
+                $readyDiagnostic.state -ceq 'capture-unknown'
+            & $stopComposedJob $Runner
+        }
+    }
     $runFixturePair = ${function:Invoke-HexPairQualification}
     function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits, $Trace, $Leaf,
         [switch]$Preparation, [string]$ModelSeedPath) {
@@ -198,6 +207,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
                     'startup_recovers' { $count -eq 4 }
                     'capture_recovers' { $count -eq 5 }
                     'capture_unknown_then_recording' { $count -eq 2 }
+                    'capture_relaunch_expires' { $count -gt 1 -and $relaunchExpiry.Observed }
                     { $_ -cin 'startup_expires', 'capture_expires' } { $count -gt 1 }
                     default { $count -eq 1 }
                 }

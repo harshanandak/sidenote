@@ -232,7 +232,7 @@ static class HexProofFake {
                     ? "{\"transcription.model\":\"parakeet_unified_en\",\"transcription.language\":\"en\",\"enable_on_launch\":false}"
                     : "{\"enable_on_launch\":false}");
                 if (Convert.ToBase64String(File.ReadAllBytes(args[2])) != Convert.ToBase64String(patch)) return 94;
-                if (scenario == "seed_settings_stray" && StartExitChild(image, 0, "heartbeat") != 0) return 96;
+                if ((scenario == "seed_settings_stray" || scenario == "settings_stray") && StartExitChild(image, 0, "heartbeat") != 0) return 96;
                 File.WriteAllText("listener-off", "");
                 var replyVersion = scenario == "seed_settings_bad" ? 7 : 6;
                 Console.WriteLine("{\"version\":" + replyVersion + ",\"status\":\"done\",\"message\":\"fixture\",\"changed\":true}");
@@ -306,7 +306,8 @@ static class HexProofFake {
                 }
                 string capture = "idle";
                 bool capturePreparing = false;
-                if (scenario.StartsWith("capture_", StringComparison.Ordinal)) {
+                bool relaunched = File.Exists("relaunch");
+                if (scenario.StartsWith("capture_", StringComparison.Ordinal) && (scenario != "capture_relaunch_expires" || relaunched)) {
                     File.AppendAllText("capture-polls", ".");
                     capture = "unknown";
                     switch (scenario) {
@@ -325,7 +326,6 @@ static class HexProofFake {
                     }
                 }
                 string preparing = scenario == "ready_timeout" ? "\"parakeet_v2\"" : scenario == "malformed_preparing" ? "true" : "null";
-                bool relaunched = File.Exists("relaunch");
                 string model = scenario == "composed_success" && relaunched ? "parakeet_v2" : "parakeet_v3";
                 string selection = "";
                 if (seeded) {
