@@ -1,4 +1,5 @@
-use super::corpus::{fixture_root, hex_ids, read_json, read_text};
+use super::corpus::{chat_envelopes, fixture_root, hex_ids, read_json, read_text};
+use meetings_domain::ChatScope;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -395,31 +396,93 @@ fn project_for_item(
             .map(|project| project["name"].as_str().unwrap().to_owned());
     }
     if let Some(stem) = id.strip_prefix("chat:") {
-        let message = read_json(&format!("chat/messages/{stem}.json"));
-        let thread_id = message["data"]["thread_id"].as_str().unwrap();
-        for path in fs::read_dir(fixture_root().join("chat/threads")).unwrap() {
-            let thread: Value =
-                serde_json::from_str(&fs::read_to_string(path.unwrap().path()).unwrap()).unwrap();
-            if thread["id"].as_str() == Some(thread_id) {
-                let scope_id = thread["data"]["scope"]["id"].as_str().unwrap_or_default();
-                let project_id = state["project_ids"]
+        let chat = chat_envelopes();
+        let Some((_, message)) = chat
+            .messages
+            .iter()
+            .find(|(path, _)| path.file_stem().unwrap().to_string_lossy() == stem)
+        else {
+            panic!("no chat message envelope for {stem}");
+        };
+        let thread_id = message.data.thread_id.to_string();
+        let thread = chat
+            .threads
+            .values()
+            .find(|thread| thread.id.to_string() == thread_id)
+            .unwrap_or_else(|| panic!("chat message {stem} has no live parent thread"));
+        return match &thread.data.scope {
+            ChatScope::Project(project) => {
+                let wire = project.to_string();
+                let logical = state["project_ids"]
                     .as_object()
                     .unwrap()
                     .iter()
-                    .find(|(_, uuid)| uuid.as_str() == Some(scope_id))
+                    .find(|(_, uuid)| uuid.as_str() == Some(wire.as_str()))
                     .map(|(id, _)| id.as_str());
-                return project_id.and_then(|project_id| {
+                logical.and_then(|project_id| {
                     state["projects"]
                         .as_array()
                         .unwrap()
                         .iter()
-                        .find(|project| project["id"].as_str() == Some(project_id))
-                        .map(|project| project["name"].as_str().unwrap().to_owned())
-                });
+                        .find(|entry| entry["id"].as_str() == Some(project_id))
+                        .map(|entry| entry["name"].as_str().unwrap().to_owned())
+                })
+            }
+            ChatScope::Meeting(meeting) => {
+                let wire = meeting.to_string();
+                state["meeting_ids"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .find(|(_, uuid)| uuid.as_str() == Some(wire.as_str()))
+                    .map(|(capture, _)| capture.as_str())
+                    .and_then(|capture| meeting_projects.get(capture).cloned())
+            }
+            ChatScope::AllMeetings | ChatScope::None => None,
+        };
+    }
+    None
+}
+
+fn supporting_citations(id: &str, memory: &Value) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Some(rest) = id.strip_prefix("task:")
+        && let Some((meeting, _)) = rest.rsplit_once(':')
+    {
+        out.insert(format!("meeting:{meeting}"));
+    }
+    if let Some(meeting) = id.strip_prefix("notes:") {
+        out.insert(format!("meeting:{meeting}"));
+    }
+    for (prefix, kind) in [("memory:", "records"), ("proposal:", "proposals")] {
+        if let Some(key) = id.strip_prefix(prefix) {
+            let entries = memory[kind].as_array().unwrap();
+            if let Some(entry) = entries
+                .iter()
+                .find(|entry| entry["id"].as_str() == Some(key))
+                && let Some(sources) = entry.get("sources").and_then(Value::as_array)
+            {
+                for source in sources {
+                    match source["type"].as_str() {
+                        Some("meeting") => {
+                            let reference = source["reference"].as_str().unwrap();
+                            let inner = reference
+                                .strip_prefix("[[")
+                                .and_then(|inner| inner.strip_suffix("]]"))
+                                .unwrap_or(reference);
+                            let capture = inner.split('@').next().unwrap();
+                            out.insert(format!("meeting:{capture}"));
+                        }
+                        Some("kb") => {
+                            out.insert(format!("kb:{}", source["path"].as_str().unwrap()));
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
-    None
+    out
 }
 
 fn case_names_project(case: &Value, project: &Value) -> bool {
@@ -559,6 +622,30 @@ fn questions_references_resolve_and_deleted_ids_are_only_forbidden() {
             }
             panic!(
                 "unresolved {use_kind} reference {reference} in {}",
+                case["id"]
+            );
+        }
+    }
+
+    let memory = memory_json();
+    for case in cases() {
+        let forbidden = case["must_not"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap())
+            .collect::<BTreeSet<_>>();
+        for hit in case["expected"].as_array().unwrap() {
+            let id = hit["id"].as_str().unwrap();
+            let cite = hit["cite"].as_str().unwrap();
+            assert!(
+                cite == id || supporting_citations(id, &memory).contains(cite),
+                "citation {cite} in {} is neither hit {id} nor one of its supporting sources",
+                case["id"]
+            );
+            assert!(
+                !forbidden.contains(cite),
+                "citation {cite} in {} is forbidden by must_not",
                 case["id"]
             );
         }
@@ -833,19 +920,48 @@ fn questions_person_queries_stay_with_the_named_person() {
 #[test]
 fn questions_expected_items_stay_inside_granted_workspaces() {
     let state = source_state();
+    let mut filter_binds = false;
+    let mut grant_binds = false;
     for case in cases() {
+        let grant = workspace_label_ids(&state, case["grant"]["workspace"].as_str().unwrap());
+        let filter = case["filters"]["workspaces"]
+            .as_array()
+            .map(|labels| {
+                let mut set = BTreeSet::new();
+                for label in labels {
+                    set.extend(workspace_label_ids(&state, label.as_str().unwrap()));
+                }
+                set
+            })
+            .unwrap_or_else(|| grant.clone());
+        if filter != grant && filter.is_subset(&grant) {
+            filter_binds = true;
+        }
+        if filter != grant && grant.is_subset(&filter) {
+            grant_binds = true;
+        }
         let allowed = allowed_workspaces(&case, &state);
         for hit in case["expected"].as_array().unwrap() {
-            let id = hit["id"].as_str().unwrap();
-            let workspace = item_workspace(id, &state)
-                .unwrap_or_else(|| panic!("no explicit workspace for {id}"));
-            assert!(
-                allowed.contains(&workspace),
-                "{id} in {} is in {workspace}, outside granted/filtered workspaces {allowed:?}",
-                case["id"]
-            );
+            for key in ["id", "cite"] {
+                let target = hit[key].as_str().unwrap();
+                let workspace = item_workspace(target, &state)
+                    .unwrap_or_else(|| panic!("no explicit workspace for {target}"));
+                assert!(
+                    allowed.contains(&workspace),
+                    "{key} {target} in {} is in {workspace}, outside granted/filtered workspaces {allowed:?}",
+                    case["id"]
+                );
+            }
         }
     }
+    assert!(
+        filter_binds,
+        "no case where the workspace filter is narrower than the grant"
+    );
+    assert!(
+        grant_binds,
+        "no case where the workspace grant is narrower than the filter"
+    );
 }
 
 #[test]
@@ -895,11 +1011,60 @@ fn questions_unnamed_searches_exclude_confidential_projects() {
                 continue;
             }
             for hit in case["expected"].as_array().unwrap() {
-                let id = hit["id"].as_str().unwrap();
-                assert_ne!(
-                    project_for_item(id, &state, &memory, &meeting_projects).as_deref(),
-                    Some(project["name"].as_str().unwrap()),
-                    "unnamed query {} returns confidential project item {id}",
+                for key in ["id", "cite"] {
+                    let target = hit[key].as_str().unwrap();
+                    assert_ne!(
+                        project_for_item(target, &state, &memory, &meeting_projects).as_deref(),
+                        Some(project["name"].as_str().unwrap()),
+                        "unnamed query {} returns confidential project {key} {target}",
+                        case["id"]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn questions_project_restrictions_intersect_filter_and_grant() {
+    let state = source_state();
+    let memory = memory_json();
+    let meeting_projects = meeting_projects(&state);
+    for case in cases() {
+        let project_set = |value: &Value| {
+            value.as_array().map(|projects| {
+                projects
+                    .iter()
+                    .map(|project| project.as_str().unwrap().to_owned())
+                    .collect::<BTreeSet<_>>()
+            })
+        };
+        let filter = project_set(&case["filters"]["projects"]);
+        let grant = project_set(&case["grant"]["projects"]);
+        if filter.is_none() && grant.is_none() {
+            continue;
+        }
+        let restriction = match (filter, grant) {
+            (Some(filter), Some(grant)) => filter.intersection(&grant).cloned().collect(),
+            (Some(filter), None) => filter,
+            (None, Some(grant)) => grant,
+            (None, None) => unreachable!(),
+        };
+        for hit in case["expected"].as_array().unwrap() {
+            for key in ["id", "cite"] {
+                let target = hit[key].as_str().unwrap();
+                let project = project_for_item(target, &state, &memory, &meeting_projects);
+                let project_id = project.as_deref().and_then(|name| {
+                    state["projects"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|entry| entry["name"].as_str() == Some(name))
+                        .map(|entry| entry["id"].as_str().unwrap())
+                });
+                assert!(
+                    project_id.is_some_and(|id| restriction.contains(id)),
+                    "project-restricted case {} returns {key} {target} in project {project:?}, outside restriction {restriction:?}",
                     case["id"]
                 );
             }

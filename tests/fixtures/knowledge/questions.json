@@ -2384,7 +2384,7 @@
         ]
       },
       "grant": {
-        "workspace": "team"
+        "workspace": "both"
       },
       "expected": [
         {
@@ -2455,7 +2455,7 @@
       "filters": {
         "k": 5,
         "workspaces": [
-          "personal"
+          "both"
         ]
       },
       "grant": {

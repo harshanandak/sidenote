@@ -46,12 +46,12 @@ pub fn memory() -> MemoryFile {
     serde_json::from_str(&read_text("memory/records.json")).unwrap()
 }
 
-struct ChatEnvelopes {
-    messages: BTreeMap<PathBuf, Envelope<ChatMessage>>,
-    threads: BTreeMap<PathBuf, Envelope<ChatThread>>,
+pub struct ChatEnvelopes {
+    pub messages: BTreeMap<PathBuf, Envelope<ChatMessage>>,
+    pub threads: BTreeMap<PathBuf, Envelope<ChatThread>>,
 }
 
-fn chat_envelopes() -> ChatEnvelopes {
+pub fn chat_envelopes() -> ChatEnvelopes {
     let mut messages = BTreeMap::new();
     let mut threads = BTreeMap::new();
     for path in walk_files(&fixture_root().join("chat")) {
