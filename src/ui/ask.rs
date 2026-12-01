@@ -1190,7 +1190,6 @@ fn microphone(p: Palette) -> El {
     )
 }
 
-/// Keep Send in the right slot until a running question needs Stop.
 fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
     let motion = motion_policy(s);
     let slot = col()
@@ -1321,7 +1320,7 @@ fn overlay_at(
     let compact = pane_width < 600.0;
     let pane = pane_layout(pane_width, s.pane_h.get(), compact, false);
     let ask_width = if reading.is_some() || s.page() == super::nav::Page::Home {
-        ORDINARY_ASK_WIDTH
+        ORDINARY_ASK_WIDTH.min((pane_width - 2.0 * super::meeting::PHONE_SIDE).max(0.0))
     } else {
         pane.ask.width
     };

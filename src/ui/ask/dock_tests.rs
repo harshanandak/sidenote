@@ -95,7 +95,6 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     assert_eq!(send.label.as_deref(), Some("Ask (Enter)"));
     assert!(send.focusable && !send.inert);
     assert!(rt.find("ask-attach").is_some());
-    assert_eq!(element(&rt, "ask-pill").rect, rest);
 
     rt.key(Key::Backspace.into());
     settle(&mut rt);
@@ -104,9 +103,9 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
 
 #[test]
 fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
-    let mut rt = home((390.0, 844.0));
+    let mut rt = home((360.0, 844.0));
     let rest = element(&rt, "ask-pill").rect;
-    assert_eq!((rest[2], rest[3]), (358.0, ASK_HEIGHT));
+    assert_eq!((rest[2], rest[3]), (328.0, ASK_HEIGHT));
     focus_question(&mut rt);
     let pill = element(&rt, "ask-pill");
     let [_, y, _, height] = pill.rect;

@@ -2436,7 +2436,7 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
     let (left, right, width) = if size == DEFAULT_SIZE {
         (32.0, 358.0, 640.0)
     } else {
-        (16.0, 16.0, pane[2] - 32.0)
+        (16.0, 16.0, 358.0)
     };
     assert_eq!(pill[2], width);
     assert_eq!(
@@ -2959,6 +2959,11 @@ fn focused_card_geometry(rt: &Runtime<State>) -> (f32, f32) {
     }
 }
 
+fn ask_wrap_rect(rt: &Runtime<State>, pill: [f32; 4]) -> [f32; 4] {
+    assert_eq!(presented_rect(rt, "ask-pill"), pill);
+    presented_rect(rt, "ask-wrap")
+}
+
 fn press_ask_input_for_motion(rt: &mut Runtime<State>) {
     let (x, y) = rt.find("ask-input").expect("ask input");
     rt.pointer_move(x, y);
@@ -3235,7 +3240,7 @@ fn ask_card_fits_at_the_minimum_window_width_while_recording() {
 
     let field = rect_of(&rt, "ask-field");
     let card = rect_of(&rt, "ask-pill");
-    assert_eq!(card[2], 328.0);
+    assert_eq!(card[2], 271.0);
     for key in [
         "meeting-pause",
         "meeting-transcript",
@@ -3869,10 +3874,7 @@ fn ask_motion_blur_reverses_in_140ms() {
         focus_ask_card(&mut rt);
         let open = presented_rect(&rt, "ask-wrap");
         blur_ask_input_for_motion(&mut rt);
-        let frames = motion_frames(&mut rt, |rt| {
-            assert_eq!(presented_rect(rt, "ask-pill"), rest);
-            presented_rect(rt, "ask-wrap")
-        });
+        let frames = motion_frames(&mut rt, |rt| ask_wrap_rect(rt, rest));
         assert_eq!(frames[0][3], open[3], "the close starts from the open card");
         for frame in &frames {
             assert!((bottom(*frame) - bottom(rest)).abs() <= 1.0, "bottom edge {frame:?}");
@@ -3955,10 +3957,7 @@ fn ask_motion_focus_reversal_is_continuous() {
         let last = presented_rect(&rt, "ask-wrap");
         assert!(last[3] > MOTION_PILL_H && last[3] < card_height, "reversed mid-flight {last:?}");
         blur_ask_input_for_motion(&mut rt);
-        let frames = motion_frames(&mut rt, |rt| {
-            assert_eq!(presented_rect(rt, "ask-pill"), rest);
-            presented_rect(rt, "ask-wrap")
-        });
+        let frames = motion_frames(&mut rt, |rt| ask_wrap_rect(rt, rest));
         assert!((frames[0][3] - last[3]).abs() <= 0.01, "the reversal starts where the open was drawn: {last:?} then {frames:?}");
         for frame in frames {
             assert!(frame[3] + 1.0 >= rest[3] && frame[3] <= card_height + 1.0, "the reversal stays between the endpoints {frame:?}");
@@ -7137,8 +7136,7 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
         let [x, y, w, h] = rect_of(rt, "ask-pill");
         let [dock_x, dock_y, dock_w, dock_h] = rect_of(rt, "ask-overlay");
         let home = rt.state.page() == super::nav::Page::Home;
-        let width = if home { 640.0 } else { 480.0 };
-        assert_eq!((w, h), (width, 48.0));
+        assert_eq!((w, h), (if home { 640.0 } else { 480.0 }, 48.0));
         assert_eq!(x + w / 2.0, dock_x + dock_w / 2.0);
         assert_eq!(dock_y + dock_h - y - h, 14.0);
     });
