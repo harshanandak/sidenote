@@ -36,9 +36,13 @@ This fixture tree is invented data only. Names, companies, addresses, events and
 | provenance | answers expose origin, basis, status and citation context | q030-owner-confirmed-provenance, q031-source-supported-provenance, q036-chat-citation |
 | truncation | broad queries cut at k=5 and report omissions | q032-broad-launch-truncated, q033-broad-project-truncated |
 | isolation | personal_workspace and team_workspace stay isolated | q034-team-isolation, q035-personal-workspace |
-| batch | open tasks for every attendee of a meeting require card plus searches | b001-attendee-open-tasks |
-| batch | decision evidence requires memory, KB, meeting and chat calls together | b002-decision-evidence |
-| batch | conflict comparison requires search plus cards | b003-launch-conflict-compare |
+| batch | open tasks for every attendee of a meeting use exactly one search call with two queries | b001-attendee-open-tasks |
+| batch | decision evidence uses exactly one search call with three queries | b002-decision-evidence |
+| batch | conflict comparison uses exactly one card call with two entities | b003-launch-conflict-compare |
+
+## Flags and labels
+
+Item labels describe why or how that item is returned. `mentioned` is reserved for hits present through derived links, such as an approved person alias; direct transcript, notes, memory, KB or chat content hits and explicit citations are not labelled `mentioned`. Top-level `stale`, `conflict`, `unreviewed`, `suggested` and `mentioned` flags are true exactly when at least one expected item carries that label. Top-level `cut` mirrors the case's explicit truncation expectation.
 
 ## Layout
 

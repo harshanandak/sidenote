@@ -15,15 +15,10 @@
     "role": "assistant",
     "text": {
       "kind": "inline",
-      "value": "Who is Aarav in the ranking review?"
+      "value": "Elasticsearch is the current retrieval decision."
     },
     "device_id": "5bf2862a-21d6-5919-88a2-24d288224b3e",
     "status": "complete",
-    "citations": [
-      {
-        "meeting_id": "7c58ff22-93b6-5d4d-b488-a07fdc450ac7",
-        "at_ms": 1000
-      }
-    ]
+    "citations": []
   }
 }
