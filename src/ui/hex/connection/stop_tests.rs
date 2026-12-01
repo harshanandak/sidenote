@@ -790,6 +790,8 @@ fn first_part_waits_for_confirmed_hex_recording() {
     }
     let (api, mut state, _) = Fixture::start_idle();
     crate::ui::updates::settings_fixture(&mut state);
+    // Keep the first poll from starting a separate Labs settings request.
+    state.hex.shell.labs_loading = true;
     let id = "100-1";
     let root = core::state_dir();
     let folder = core::meetings_dir().join(id);
