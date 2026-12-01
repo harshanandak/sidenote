@@ -28,6 +28,8 @@ pub(super) use workflow::agents_section;
 pub(super) use workflow::new_button;
 use workflow::*;
 
+const SOURCE_UNAVAILABLE: &str = "Source unavailable. Sidenote could not find this capture in Hex.";
+
 #[derive(Default)]
 pub struct Annotations {
     pub(super) response_time: u64,
@@ -275,7 +277,7 @@ impl State {
     pub fn refresh_annotations(&mut self) {
         if !self.config.features.annotations
             || self.annotations.loading
-            || self.annotations.busy
+            || (self.annotations.busy && self.annotations.selected.is_none())
             || self.annotations.review.is_some()
             || rune::tooling::headless_run().is_some()
         {
@@ -314,6 +316,9 @@ impl State {
             return;
         };
         self.cancel_annotation_note();
+        if self.annotations.status == SOURCE_UNAVAILABLE {
+            self.annotations.status.clear();
+        }
         self.annotations.review = None;
         self.annotations.approved = None;
         self.annotations.note = None;
@@ -391,8 +396,13 @@ impl State {
                 if let Some(folder) = self.annotations.selected.clone()
                     && !self.annotations.captures.iter().any(|c| c.folder == folder)
                 {
+                    self.cancel_annotation_note();
                     self.annotations.selected = None;
                     self.annotations.images.clear();
+                    self.annotations.review = None;
+                    self.annotations.note_open = false;
+                    self.annotations.notebooks.pending = None;
+                    self.annotations.status = SOURCE_UNAVAILABLE.into();
                 }
             }
             Msg::Images {
@@ -1249,6 +1259,84 @@ pub fn scene(s: &mut State, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vanished_source_cancels_job_and_explains_why() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("sample.hexannotation");
+        std::fs::create_dir_all(folder.join("frames")).unwrap();
+        std::fs::write(
+            folder.join("annotation.json"),
+            r#"{"formatVersion":1,"annotation":{"id":"sample","keyframes":[
+                {"index":1,"file":"frames/frame-01.png","reason":"Materials marked"}
+            ]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("frames/frame-01.png"),
+            include_bytes!("../../tests/fixtures/annotations/synthetic.scrawl/frames/frame-01.png"),
+        )
+        .unwrap();
+
+        let store = sidenote::core::StateStore::new(root.path().join("state"));
+        let mut s = State::new_in(Some(store), false);
+        s.annotations.open = true;
+        s.annotations.captures = annotations::scan(root.path()).captures;
+        let capture = &s.annotations.captures[0];
+        assert_eq!(capture.folder, folder);
+        let approved = media::approve(
+            capture,
+            &[ReviewFrame {
+                index: 1,
+                included: true,
+                masks: Vec::new(),
+            }],
+            &s.store.root,
+        )
+        .unwrap();
+        let saved = note::synthetic_note(&approved);
+        let note_folder = approved.folder.clone();
+        note::save(&note_folder, &saved).unwrap();
+        s.annotations.approved = Some(approved);
+        s.annotations.selected = Some(folder.clone());
+        s.annotations.note_open = true;
+        s.annotations.note = Some(saved.clone());
+        let ticket = s.begin_annotation_note();
+        assert!(s.annotations.working());
+        assert!(ticket.current());
+
+        std::fs::rename(folder, root.path().join("trashed")).unwrap();
+        s.apply_event(Event::Annotations(Msg::Scanned {
+            scan: annotations::scan(root.path()),
+            shortcut: None,
+            disabled: false,
+            can_record: true,
+        }));
+        assert!(ticket.cancel.stopped());
+        assert!(!ticket.current());
+        assert!(s.annotations.ticket.is_none());
+        assert!(!s.annotations.working());
+        assert!(s.annotations.selected.is_none());
+        assert!(!s.annotations.note_open);
+
+        s.apply_event(Event::Annotations(Msg::Progress {
+            id: ticket.id,
+            progress: Progress::Final {
+                note: serde_json::json!({"title": "Late note"}),
+                seconds: 0.0,
+            },
+        }));
+        s.apply_event(Event::Annotations(Msg::Finished {
+            id: ticket.id,
+            result: Err("Late worker error".into()),
+        }));
+        assert_eq!(
+            s.annotations.status,
+            "Source unavailable. Sidenote could not find this capture in Hex."
+        );
+        assert_eq!(s.annotations.note.as_ref(), Some(&saved));
+        assert_eq!(note::load(&note_folder).unwrap(), Some(saved));
+    }
 
     #[cfg(windows)]
     #[test]
