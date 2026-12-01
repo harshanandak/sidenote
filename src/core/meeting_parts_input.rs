@@ -1,9 +1,10 @@
 use super::super::meeting_router::inputs::Snapshot;
+use super::super::notes::external_baselines;
 use super::*;
 use serde_json::Value;
 
 const TRANSCRIPT_MAX: u64 = super::super::live::ROLLING_MAX_BYTES;
-pub(super) const PART_BASELINES: &str = "sidenote-part-baselines.bin";
+pub(super) use external_baselines::FILE as PART_BASELINES;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotesIntent {
     Automatic,
@@ -131,7 +132,9 @@ impl Meeting {
                     super::super::notes::capture_transcript_override(&input, TRANSCRIPT_MAX)?;
                 let baseline = preferred.as_deref().unwrap_or(&raw);
                 let len = (baseline.len() as u64).to_le_bytes();
-                if (baselines.len() + len.len() + baseline.len()) as u64 > TRANSCRIPT_MAX {
+                if (baselines.len() + len.len() + baseline.len()) as u64
+                    > external_baselines::MAX_BYTES
+                {
                     return Err(store_io::invalid("Meeting part baselines are too large"));
                 }
                 baselines.extend_from_slice(&len);
@@ -155,6 +158,9 @@ impl Meeting {
                 }
             }
             offset = offset.saturating_add(part.duration_ms);
+        }
+        if external {
+            external_baselines::frames(&baselines, self.parts.len())?;
         }
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
@@ -180,13 +186,16 @@ impl Meeting {
             std::str::from_utf8(&english)
                 .map_err(|_| store_io::invalid("Invalid prepared transcript"))?;
             let path = folder.join(PART_BASELINES);
-            match Snapshot::read_file(&path, TRANSCRIPT_MAX) {
+            match external_baselines::read(&folder) {
                 Ok(saved) if saved == baselines => {}
-                // Preparations saved before part baselines existed can still be admitted.
+                Ok(saved) => {
+                    external_baselines::frames(&saved, self.parts.len())?;
+                    return Err(store_io::invalid("Prepared recording input changed"));
+                }
+                // Backfill a missing legacy capture only after the prepared inputs match.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
                     store_io::atomic_write(&path, &baselines)?;
                 }
-                Ok(_) => return Err(store_io::invalid("Prepared recording input changed")),
                 Err(error) => return Err(error),
             }
             return Ok(folder);
@@ -197,7 +206,7 @@ impl Meeting {
             return Ok(folder);
         }
         let sidecar = folder.join(PART_BASELINES);
-        let previous = match Snapshot::read_file(&sidecar, TRANSCRIPT_MAX) {
+        let previous = match external_baselines::read(&folder) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),

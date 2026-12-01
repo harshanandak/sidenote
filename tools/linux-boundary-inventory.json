@@ -133,9 +133,9 @@
 
   "src/core/meeting_parts.rs": "2efccb94e95ff4ab8d91a2647624767cb2b13238edde4fa9927419f9d8cb543b",
 
-  "src/core/meeting_parts_input.rs": "831fc717e258c79ef889753c7267bcccaa7a840168677cf392fe1e687934b90f",
+  "src/core/meeting_parts_input.rs": "9d21c4cadf8c3fd82257ee4171744109128b2de739bb99c2c12a56346f88e727",
 
-  "src/core/meeting_parts_tests.rs": "452e5fad5ca86b0db2dd946009845d3c193edf06084b8d17221fe153662d9ca7",
+  "src/core/meeting_parts_tests.rs": "e7b434e8f9aa8450c8deaad4980e86be6e8e5c1b92844ab1112eb31009695bd5",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
@@ -224,6 +224,8 @@
   "src/core/notes/attempt.rs": "de50736629e84261e97e9c956d92c1fa701bd8901b68e608c6d68fd22855523d",
 
   "src/core/notes/draft.rs": "35f5f608ec64261d33eafe96f987a8b505055235b762223c5f38085870dad0f4",
+
+  "src/core/notes/external_baselines.rs": "9f723da910a60c81a7de2ba2b4544beb0ede8fafaf0cc3faadfd9d0133025f85",
 
   "src/core/notes/joined.rs": "6556e1d17963d44dd2ec4ffd88607ecca040a20b2c53aa226f9afa6968fc3a13",
 
