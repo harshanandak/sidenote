@@ -68,7 +68,7 @@ runs:
 
     - name: Save verified FFmpeg archive
       id: save
-      if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+      if: github.job == 'ffmpeg-cache' && steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
       uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
       with:
         path: .cache/render-ffmpeg/archive.zip
@@ -76,7 +76,7 @@ runs:
         enableCrossOsArchive: false
 
     - name: Remove local ZIP before cache read-back
-      if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+      if: github.job == 'ffmpeg-cache' && steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
       shell: pwsh
       run: |
         $workspace = (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).ProviderPath
@@ -96,7 +96,7 @@ runs:
 
     - name: Read back saved FFmpeg archive
       id: readback
-      if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+      if: github.job == 'ffmpeg-cache' && steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
       uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
       with:
         path: .cache/render-ffmpeg/archive.zip
@@ -111,7 +111,7 @@ runs:
         RESTORE_HIT: ${{ steps.restore.outputs.cache-hit }}
         READBACK_HIT: ${{ steps.readback.outputs.cache-hit }}
       run: |
-        $saveAttempted = $env:RESTORE_HIT -ne 'true' -and ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -or $env:GITHUB_EVENT_NAME -eq 'schedule')
+        $saveAttempted = $env:GITHUB_JOB -eq 'ffmpeg-cache' -and $env:RESTORE_HIT -ne 'true' -and ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -or $env:GITHUB_EVENT_NAME -eq 'schedule')
         if ($saveAttempted -and $env:READBACK_HIT -ne 'true') {
           throw 'The verified FFmpeg archive was not read back from the exact saved cache entry.'
         }
