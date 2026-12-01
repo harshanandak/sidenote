@@ -54,39 +54,32 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     assert_eq!(field.radius, ASK_HEIGHT / 2.0);
     assert_eq!(suggestions.rect[3], 48.0);
     assert_eq!(suggestions.rect[1] + suggestions.rect[3], field.rect[1]);
-    let attach = element(&rt, "ask-attach");
+    assert!(rt.find("ask-attach").is_none());
     let mic = element(&rt, "ask-mic");
     let send = element(&rt, "ask-send");
     let [left, _, width, _] = field.rect;
     assert_eq!(element(&rt, "ask-input").rect[0] - left, 20.0);
     assert_eq!(left + width - send.rect[0] - send.rect[2], 8.0);
     assert_eq!(send.rect[0] - mic.rect[0] - mic.rect[2], 4.0);
-    assert_eq!(mic.rect[0] - attach.rect[0] - attach.rect[2], 4.0);
-    assert_eq!(attach.label.as_deref(), Some("Attach"));
+    let options = element(&rt, "ask-options");
+    assert_eq!(mic.rect[0] - options.rect[0] - options.rect[2], 4.0);
     assert_eq!(mic.label.as_deref(), Some("Microphone"));
-    assert!(!attach.focusable && !mic.focusable);
-    assert!(attach.rect[2] > 0.0 && attach.opacity > 0.0);
+    assert!(!mic.focusable);
     assert!(mic.rect[2] > 0.0 && mic.opacity > 0.0);
-    assert_eq!(
-        attach.help.as_deref(),
-        Some("File attachments are unavailable in Ask")
-    );
     assert_eq!(
         mic.help.as_deref(),
         Some("Voice input is unavailable in Ask")
     );
-    assert_eq!((attach.rect[2], attach.rect[3]), (30.0, 30.0));
     assert_eq!((mic.rect[2], mic.rect[3]), (32.0, 32.0));
     rt.update(|_, tx| tx.focus("ask-options", true));
     settle(&mut rt);
-    for key in ["ask-attach", "ask-mic"] {
-        let (x, y) = rt.find(key).unwrap();
-        rt.pointer_move(x, y);
-        rt.pointer_down(x, y);
-        rt.pointer_up(x, y);
-        settle(&mut rt);
-        assert!(element(&rt, "ask-options").focused, "{key} moved focus");
-    }
+    let key = "ask-mic";
+    let (x, y) = rt.find(key).unwrap();
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle(&mut rt);
+    assert!(element(&rt, "ask-options").focused, "{key} moved focus");
     focus_question(&mut rt);
 
     rt.key(Key::Text("x".into()).into());
@@ -94,7 +87,7 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     let send = element(&rt, "ask-send");
     assert_eq!(send.label.as_deref(), Some("Ask (Enter)"));
     assert!(send.focusable && !send.inert);
-    assert!(rt.find("ask-attach").is_some());
+    assert!(rt.find("ask-attach").is_none());
     assert_eq!(element(&rt, "ask-pill").rect, rest);
 
     rt.key(Key::Backspace.into());
