@@ -1,36 +1,36 @@
 {
-  "title": "Aurora Kickoff",
+  "context": [
+    "Aurora Launch: Aurora Kickoff"
+  ],
   "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
   "people": [
     "Aarav Menon",
     "Meera Kulkarni"
   ],
-  "context": [
-    "Aurora Launch: Aurora Kickoff"
-  ],
+  "schema": 2,
+  "title": "Aurora Kickoff",
+  "to_settle": [],
+  "todo": [],
   "topics": [
     {
-      "title": "Aurora Launch",
       "points": [
         {
-          "type": "fact",
+          "at": [],
           "text": "Aurora Launch: Aurora Kickoff",
-          "who": "Aarav Menon",
-          "at": []
+          "type": "fact",
+          "who": "Aarav Menon"
         }
-      ]
+      ],
+      "title": "Aurora Launch"
     }
   ],
-  "todo": [],
-  "to_settle": [],
-  "verify": [],
-  "schema": 2,
-  "made_by": {
-    "tool": "sidenote",
-    "version": "0.1.0-dev.2",
-    "mode": "fixture-generator",
-    "batch": 1,
-    "revision": 1,
-    "generated_at": "2026-02-07T09:00:00Z"
-  }
+  "verify": []
 }

@@ -305,6 +305,176 @@ fn summary(transcript_revision: &str) -> schema::Summary {
     }
 }
 
+struct StandardSummary {
+    id: &'static str,
+    title: &'static str,
+    project: &'static str,
+    people: &'static [&'static str],
+    speaker: &'static str,
+    task: Option<&'static str>,
+}
+
+const STANDARD_SUMMARIES: &[StandardSummary] = &[
+    StandardSummary {
+        id: "1755165600000-113",
+        title: "Cold Legacy Review",
+        project: "Mercury Retrieval",
+        people: &["Sara Thomas"],
+        speaker: "Sara Thomas",
+        task: Some("Archive cold legacy notes"),
+    },
+    StandardSummary {
+        id: "1767794400000-102",
+        title: "Aurora Kickoff",
+        project: "Aurora Launch",
+        people: &["Aarav Menon", "Meera Kulkarni"],
+        speaker: "Aarav Menon",
+        task: None,
+    },
+    StandardSummary {
+        id: "1767952800000-104",
+        title: "Aurora Hindi Review",
+        project: "Aurora Launch",
+        people: &["Meera Kulkarni", "Dinesh Rao"],
+        speaker: "Meera Kulkarni",
+        task: Some("Confirm launch date"),
+    },
+    StandardSummary {
+        id: "1768230000000-105",
+        title: "Mercury Planning",
+        project: "Mercury Retrieval",
+        people: &["Sara Thomas", "Aarav Bhatt"],
+        speaker: "Sara Thomas",
+        task: Some("Retire Elasticsearch references"),
+    },
+    StandardSummary {
+        id: "1768388400000-106",
+        title: "Retrieval Decision",
+        project: "Mercury Retrieval",
+        people: &["Aarav Bhatt", "Priya Nair"],
+        speaker: "Aarav Bhatt",
+        task: None,
+    },
+    StandardSummary {
+        id: "1768579200000-107",
+        title: "Umbra Compliance Review",
+        project: "Umbra Compliance",
+        people: &["Elena D'Souza"],
+        speaker: "Elena D'Souza",
+        task: Some("Collect confidential audit evidence"),
+    },
+    StandardSummary {
+        id: "1768813200000-108",
+        title: "Ranking Review",
+        project: "Mercury Retrieval",
+        people: &["Aarav Bhatt", "Aarav Menon"],
+        speaker: "Aarav Bhatt",
+        task: Some("Rank owner-confirmed memory first"),
+    },
+    StandardSummary {
+        id: "1769002200000-109",
+        title: "Vendor Dictation",
+        project: "Aurora Launch",
+        people: &["Dinesh Rao", "Priya Nair"],
+        speaker: "Dinesh Rao",
+        task: None,
+    },
+    StandardSummary {
+        id: "1769164200000-110",
+        title: "Workspace Conflict",
+        project: "Mercury Retrieval",
+        people: &["Meera Kulkarni", "Kabir Shah"],
+        speaker: "Meera Kulkarni",
+        task: None,
+    },
+    StandardSummary {
+        id: "1769418000000-111",
+        title: "Team Workspace Sync",
+        project: "Mercury Retrieval",
+        people: &["Kabir Shah", "Priya Nair"],
+        speaker: "Kabir Shah",
+        task: Some("Publish team workspace grants"),
+    },
+    StandardSummary {
+        id: "1769610600000-112",
+        title: "Forgetting Review",
+        project: "Mercury Retrieval",
+        people: &["Priya Nair"],
+        speaker: "Priya Nair",
+        task: None,
+    },
+];
+
+fn standard_summary(spec: &StandardSummary) -> schema::Summary {
+    let context = format!("{}: {}", spec.project, spec.title);
+    let task = spec.task.map(|task| schema::Todo {
+        title: task.into(),
+        task: task.into(),
+        description: format!("{task} for {}", spec.project),
+        status: "todo".into(),
+        waiting_on: None,
+        subtasks: Vec::new(),
+        team: Some(spec.project.into()),
+        owner: Some(spec.speaker.into()),
+        due: Some("2026-02-20".into()),
+        due_default: false,
+        at: Vec::new(),
+        span: Vec::new(),
+        id: format!(
+            "task-01-{}",
+            spec.project.to_ascii_lowercase().replace(' ', "-")
+        ),
+        reference: String::new(),
+    });
+    schema::Summary {
+        title: spec.title.into(),
+        kind: "meeting".into(),
+        people: spec
+            .people
+            .iter()
+            .map(|person| (*person).to_owned())
+            .collect(),
+        context: vec![context.clone()],
+        topics: vec![schema::Topic {
+            title: spec.project.into(),
+            points: vec![schema::Point {
+                kind: "fact".into(),
+                text: context,
+                who: Some(spec.speaker.into()),
+                at: Vec::new(),
+            }],
+        }],
+        todo: task.into_iter().collect(),
+        to_settle: Vec::new(),
+        verify: Vec::new(),
+        schema: 2,
+        made_by: Some(json!({
+            "tool": "sidenote",
+            "version": "0.1.0-dev.2",
+            "mode": "fixture-generator",
+            "batch": 1,
+            "revision": 1,
+            "generated_at": "2026-02-07T09:00:00Z"
+        })),
+    }
+}
+
+fn publish_summary(
+    store: &settle::Store,
+    meeting: &str,
+    summary: &schema::Summary,
+) -> io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(summary)?;
+    store.publish_summary(meeting, &serde_json::from_slice(&bytes)?, true)
+}
+
+fn write_summary_input(meetings: &Path, id: &str) -> io::Result<()> {
+    write(
+        &meetings.join(id).join("manifest.json"),
+        "{\"status\":\"complete\"}\n",
+    )
+}
+
 fn tasks_file() -> crate::core::TasksFile {
     crate::core::TasksFile {
         meeting_project: Some("Aurora Launch".into()),
@@ -729,8 +899,11 @@ fn generate(fixture: &Path, work: &Path) -> io::Result<String> {
     let state = work.join("state");
     let store = settle::Store::new(state, meetings.clone());
     let summary = summary(&revision_id);
-    let summary_bytes = serde_json::to_vec_pretty(&summary)?;
-    store.publish_summary(MEETING_ID, &serde_json::from_slice(&summary_bytes)?, true)?;
+    publish_summary(&store, MEETING_ID, &summary)?;
+    for spec in STANDARD_SUMMARIES {
+        write_summary_input(&meetings, spec.id)?;
+        publish_summary(&store, spec.id, &standard_summary(spec))?;
+    }
     let tasks = serde_json::to_value(tasks_file())?;
     store.publish_projects(MEETING_ID, "Aurora launch kickoff", &tasks)?;
 
@@ -743,7 +916,7 @@ fn generate(fixture: &Path, work: &Path) -> io::Result<String> {
 }
 
 fn generated_paths(revision_id: &str) -> Vec<PathBuf> {
-    [
+    let mut paths = [
         format!("hex-input/{MEETING_ID}/manifest.json"),
         format!("hex-input/{MEETING_ID}/transcript.ndjson"),
         format!("hex-input/{MEETING_ID}/notes.md"),
@@ -756,7 +929,13 @@ fn generated_paths(revision_id: &str) -> Vec<PathBuf> {
     ]
     .into_iter()
     .map(PathBuf::from)
-    .collect()
+    .collect::<Vec<_>>();
+    paths.extend(
+        STANDARD_SUMMARIES
+            .iter()
+            .map(|spec| PathBuf::from(format!("hex-input/{}/english-summary.json", spec.id))),
+    );
+    paths
 }
 
 fn fixture_root() -> PathBuf {
@@ -856,6 +1035,21 @@ fn engine_fixture_summary_tasks_and_memory_decode_as_engine_types() {
         Some(revision_id.as_str())
     );
     assert_eq!(summary.todo.len(), 2);
+
+    assert_eq!(STANDARD_SUMMARIES.len(), 11);
+    for spec in STANDARD_SUMMARIES {
+        let path = fixture
+            .join("hex-input")
+            .join(spec.id)
+            .join("english-summary.json");
+        let bytes =
+            fs::read(&path).unwrap_or_else(|e| panic!("read summary {}: {e}", path.display()));
+        let summary: schema::Summary = serde_json::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("decode summary {}: {e}", path.display()));
+        assert_eq!(summary.schema, 2);
+        assert_eq!(summary.title, spec.title);
+        assert!(!summary.topics.is_empty());
+    }
 
     let tasks: crate::core::TasksFile =
         serde_json::from_slice(&fs::read(folder.join("tasks.json")).unwrap()).unwrap();

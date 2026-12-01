@@ -1,52 +1,52 @@
 {
-  "title": "Mercury Planning",
+  "context": [
+    "Mercury Retrieval: Mercury Planning"
+  ],
   "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
   "people": [
     "Sara Thomas",
     "Aarav Bhatt"
   ],
-  "context": [
-    "Mercury Retrieval: Mercury Planning"
+  "schema": 2,
+  "title": "Mercury Planning",
+  "to_settle": [],
+  "todo": [
+    {
+      "at": [],
+      "description": "Retire Elasticsearch references for Mercury Retrieval",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-01-mercury-retrieval",
+      "owner": "Sara Thomas",
+      "span": [],
+      "status": "todo",
+      "subtasks": [],
+      "task": "Retire Elasticsearch references",
+      "team": "Mercury Retrieval",
+      "title": "Retire Elasticsearch references",
+      "waiting_on": null
+    }
   ],
   "topics": [
     {
-      "title": "Mercury Retrieval",
       "points": [
         {
-          "type": "fact",
+          "at": [],
           "text": "Mercury Retrieval: Mercury Planning",
-          "who": "Sara Thomas",
-          "at": []
+          "type": "fact",
+          "who": "Sara Thomas"
         }
-      ]
+      ],
+      "title": "Mercury Retrieval"
     }
   ],
-  "todo": [
-    {
-      "title": "Retire Elasticsearch references",
-      "task": "Retire Elasticsearch references",
-      "description": "Retire Elasticsearch references for Mercury Retrieval",
-      "status": "todo",
-      "waiting_on": null,
-      "subtasks": [],
-      "team": "Mercury Retrieval",
-      "owner": "Sara Thomas",
-      "due": "2026-02-20",
-      "due_default": false,
-      "at": [],
-      "span": [],
-      "id": "task-01-mercury-retrieval"
-    }
-  ],
-  "to_settle": [],
-  "verify": [],
-  "schema": 2,
-  "made_by": {
-    "tool": "sidenote",
-    "version": "0.1.0-dev.2",
-    "mode": "fixture-generator",
-    "batch": 1,
-    "revision": 1,
-    "generated_at": "2026-02-07T09:00:00Z"
-  }
+  "verify": []
 }

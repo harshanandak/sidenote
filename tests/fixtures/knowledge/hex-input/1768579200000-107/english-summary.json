@@ -1,51 +1,51 @@
 {
-  "title": "Umbra Compliance Review",
-  "kind": "meeting",
-  "people": [
-    "Elena D'Souza"
-  ],
   "context": [
     "Umbra Compliance: Umbra Compliance Review"
   ],
-  "topics": [
-    {
-      "title": "Umbra Compliance",
-      "points": [
-        {
-          "type": "fact",
-          "text": "Umbra Compliance: Umbra Compliance Review",
-          "who": "Elena D'Souza",
-          "at": []
-        }
-      ]
-    }
+  "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
+  "people": [
+    "Elena D'Souza"
   ],
+  "schema": 2,
+  "title": "Umbra Compliance Review",
+  "to_settle": [],
   "todo": [
     {
-      "title": "Collect confidential audit evidence",
-      "task": "Collect confidential audit evidence",
+      "at": [],
       "description": "Collect confidential audit evidence for Umbra Compliance",
-      "status": "todo",
-      "waiting_on": null,
-      "subtasks": [],
-      "team": "Umbra Compliance",
-      "owner": "Elena D'Souza",
       "due": "2026-02-20",
       "due_default": false,
-      "at": [],
+      "id": "task-01-umbra-compliance",
+      "owner": "Elena D'Souza",
       "span": [],
-      "id": "task-01-umbra-compliance"
+      "status": "todo",
+      "subtasks": [],
+      "task": "Collect confidential audit evidence",
+      "team": "Umbra Compliance",
+      "title": "Collect confidential audit evidence",
+      "waiting_on": null
     }
   ],
-  "to_settle": [],
-  "verify": [],
-  "schema": 2,
-  "made_by": {
-    "tool": "sidenote",
-    "version": "0.1.0-dev.2",
-    "mode": "fixture-generator",
-    "batch": 1,
-    "revision": 1,
-    "generated_at": "2026-02-07T09:00:00Z"
-  }
+  "topics": [
+    {
+      "points": [
+        {
+          "at": [],
+          "text": "Umbra Compliance: Umbra Compliance Review",
+          "type": "fact",
+          "who": "Elena D'Souza"
+        }
+      ],
+      "title": "Umbra Compliance"
+    }
+  ],
+  "verify": []
 }

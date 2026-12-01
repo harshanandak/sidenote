@@ -1,4 +1,6 @@
+use meetings_domain::{Actor, ChatMessage, ChatThread, Envelope, TitleSource};
 use serde_json::Value;
+use sidenote::core::Manifest;
 use sidenote::core::memory::{Basis, MemoryFile, ProposalStatus, RecordStatus};
 use sidenote::core::recording_source::{CompletedMeeting, Source, folders::Discovery};
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +44,43 @@ pub fn walk_files(root: &Path) -> Vec<PathBuf> {
 
 pub fn memory() -> MemoryFile {
     serde_json::from_str(&read_text("memory/records.json")).unwrap()
+}
+
+struct ChatEnvelopes {
+    messages: BTreeMap<PathBuf, Envelope<ChatMessage>>,
+    threads: BTreeMap<PathBuf, Envelope<ChatThread>>,
+}
+
+fn chat_envelopes() -> ChatEnvelopes {
+    let mut messages = BTreeMap::new();
+    let mut threads = BTreeMap::new();
+    for path in walk_files(&fixture_root().join("chat")) {
+        let bytes = fs::read(&path)
+            .unwrap_or_else(|e| panic!("read chat envelope {}: {e}", path.display()));
+        let directory = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        match directory.as_str() {
+            "messages" => {
+                let envelope = serde_json::from_slice::<Envelope<ChatMessage>>(&bytes)
+                    .unwrap_or_else(|e| {
+                        panic!("decode chat message envelope {}: {e}", path.display())
+                    });
+                messages.insert(path, envelope);
+            }
+            "threads" => {
+                let envelope = serde_json::from_slice::<Envelope<ChatThread>>(&bytes)
+                    .unwrap_or_else(|e| {
+                        panic!("decode chat thread envelope {}: {e}", path.display())
+                    });
+                threads.insert(path, envelope);
+            }
+            _ => panic!("unexpected chat envelope path {}", path.display()),
+        }
+    }
+    ChatEnvelopes { messages, threads }
 }
 
 fn validate_workspace_map(
@@ -165,10 +204,34 @@ fn corpus_hex_inputs_validate_through_capture_and_discovery() {
     for id in &ids {
         let completed = CompletedMeeting::capture(&root, id).unwrap();
         assert_eq!(completed.id(), id);
-        let manifest = read_json(&format!("hex-input/{id}/manifest.json"));
-        assert_eq!(manifest["status"], "complete");
-        assert!(manifest["title"].is_string());
-        assert!(manifest["duration_ms"].is_number());
+        let raw = read_json(&format!("hex-input/{id}/manifest.json"));
+        let manifest: Manifest =
+            serde_json::from_str(&read_text(&format!("hex-input/{id}/manifest.json")))
+                .unwrap_or_else(|e| panic!("decode hex manifest {id}: {e}"));
+        assert_eq!(manifest.status.as_deref(), Some("complete"));
+        assert!(
+            manifest
+                .title
+                .as_deref()
+                .is_some_and(|title| !title.is_empty()),
+            "hex manifest {id} needs a title"
+        );
+        let created_at_ms = manifest
+            .created_at_ms
+            .unwrap_or_else(|| panic!("hex manifest {id} needs numeric created_at_ms"));
+        if let Some(start_ms) = raw.get("start_ms") {
+            let start_ms = start_ms
+                .as_i64()
+                .unwrap_or_else(|| panic!("hex manifest {id} start_ms must be numeric"));
+            assert_eq!(
+                created_at_ms, start_ms,
+                "hex manifest {id} created_at_ms must come from start_ms"
+            );
+        }
+        assert!(
+            manifest.duration_ms.is_some_and(|duration| duration > 0.0),
+            "hex manifest {id} needs positive numeric duration_ms"
+        );
         for line in read_text(&format!("hex-input/{id}/transcript.ndjson")).lines() {
             let row: Value = serde_json::from_str(line).unwrap();
             assert!(row["text"].is_string());
@@ -253,53 +316,23 @@ fn corpus_required_counts_and_enum_coverage() {
 
 #[test]
 fn corpus_chat_envelopes_use_c1_wire_shapes() {
-    for path in walk_files(&fixture_root().join("chat")) {
-        let envelope: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        for key in [
-            "id",
-            "workspace_id",
-            "schema",
-            "created_at",
-            "created_by",
-            "updated_at",
-            "deleted",
-            "data",
-        ] {
-            assert!(envelope.get(key).is_some(), "missing {key} in {path:?}");
-        }
-        assert_eq!(envelope["schema"], 1);
-        assert!(envelope["id"].as_str().unwrap().len() == 36);
-        assert!(envelope["workspace_id"].as_str().unwrap().len() == 36);
-        assert_eq!(envelope["created_by"]["kind"], "device");
-        let directory = path
-            .parent()
-            .and_then(|parent| parent.file_name())
-            .unwrap()
-            .to_string_lossy();
-        let is_message = directory == "messages";
-        let is_thread = directory == "threads";
-        assert_ne!(is_message, is_thread, "unexpected chat path {path:?}");
-        let data = &envelope["data"];
-        assert_eq!(
-            data.get("thread_id").is_some(),
-            is_message,
-            "chat wire shape does not match directory for {path:?}"
-        );
-        if is_message {
-            assert!(
-                ["user", "assistant", "external_summary", "note"]
-                    .contains(&data["role"].as_str().unwrap())
-            );
-            assert_eq!(data["text"]["kind"], "inline");
-            assert!(data["text"]["value"].is_string());
-            assert!(data["citations"].is_array());
-        } else {
-            assert_eq!(data["title_source"], "user");
-            assert!(
-                ["meeting", "all_meetings", "project", "none"]
-                    .contains(&data["scope"]["kind"].as_str().unwrap())
-            );
-        }
+    let chat = chat_envelopes();
+    assert_eq!(chat.messages.len(), 12);
+    assert_eq!(chat.threads.len(), 3);
+    for envelope in chat.messages.values() {
+        assert_eq!(envelope.schema(), 1);
+        assert_eq!(envelope.id.to_string().len(), 36);
+        assert_eq!(envelope.workspace_id.to_string().len(), 36);
+        assert!(matches!(&envelope.created_by, Actor::Device(_)));
+        assert!(envelope.data.text.as_inline().is_some());
+    }
+    for envelope in chat.threads.values() {
+        assert_eq!(envelope.schema(), 1);
+        assert_eq!(envelope.id.to_string().len(), 36);
+        assert_eq!(envelope.workspace_id.to_string().len(), 36);
+        assert!(matches!(&envelope.created_by, Actor::Device(_)));
+        assert!(!envelope.data.title.is_empty());
+        assert!(matches!(envelope.data.title_source, TitleSource::User));
     }
 }
 
@@ -531,11 +564,12 @@ fn corpus_links_stay_inside_one_workspace() {
         }
     }
 
-    let mut threads = BTreeMap::new();
-    for path in walk_files(&fixture_root().join("chat/threads")) {
-        let thread: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
-        threads.insert(thread["id"].as_str().unwrap().to_owned(), thread);
-    }
+    let chat = chat_envelopes();
+    let threads = chat
+        .threads
+        .values()
+        .map(|thread| (thread.id.to_string(), thread))
+        .collect::<BTreeMap<_, _>>();
     let meeting_ids = state["meeting_ids"]
         .as_object()
         .unwrap()
@@ -546,7 +580,7 @@ fn corpus_links_stay_inside_one_workspace() {
         let thread = threads
             .get(source)
             .unwrap_or_else(|| panic!("chat_to_meetings endpoint {source} is not a live thread"));
-        let source_workspace = thread["workspace_id"].as_str().unwrap();
+        let source_workspace = thread.workspace_id.to_string();
         for target in targets.as_array().unwrap() {
             let target = target.as_str().unwrap();
             let meeting = meeting_ids
@@ -554,7 +588,7 @@ fn corpus_links_stay_inside_one_workspace() {
                 .unwrap_or_else(|| panic!("chat_to_meetings endpoint {target} is not a meeting"));
             let workspace = link_workspace(&assignments["meetings"], meeting);
             assert_eq!(
-                source_workspace,
+                source_workspace.as_str(),
                 link_workspace(&state["workspace_ids"], workspace),
                 "chat_to_meetings links {source} to {target} across workspaces"
             );

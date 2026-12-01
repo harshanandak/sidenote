@@ -1,52 +1,52 @@
 {
-  "title": "Team Workspace Sync",
+  "context": [
+    "Mercury Retrieval: Team Workspace Sync"
+  ],
   "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
   "people": [
     "Kabir Shah",
     "Priya Nair"
   ],
-  "context": [
-    "Mercury Retrieval: Team Workspace Sync"
+  "schema": 2,
+  "title": "Team Workspace Sync",
+  "to_settle": [],
+  "todo": [
+    {
+      "at": [],
+      "description": "Publish team workspace grants for Mercury Retrieval",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-01-mercury-retrieval",
+      "owner": "Kabir Shah",
+      "span": [],
+      "status": "todo",
+      "subtasks": [],
+      "task": "Publish team workspace grants",
+      "team": "Mercury Retrieval",
+      "title": "Publish team workspace grants",
+      "waiting_on": null
+    }
   ],
   "topics": [
     {
-      "title": "Mercury Retrieval",
       "points": [
         {
-          "type": "fact",
+          "at": [],
           "text": "Mercury Retrieval: Team Workspace Sync",
-          "who": "Kabir Shah",
-          "at": []
+          "type": "fact",
+          "who": "Kabir Shah"
         }
-      ]
+      ],
+      "title": "Mercury Retrieval"
     }
   ],
-  "todo": [
-    {
-      "title": "Publish team workspace grants",
-      "task": "Publish team workspace grants",
-      "description": "Publish team workspace grants for Mercury Retrieval",
-      "status": "todo",
-      "waiting_on": null,
-      "subtasks": [],
-      "team": "Mercury Retrieval",
-      "owner": "Kabir Shah",
-      "due": "2026-02-20",
-      "due_default": false,
-      "at": [],
-      "span": [],
-      "id": "task-01-mercury-retrieval"
-    }
-  ],
-  "to_settle": [],
-  "verify": [],
-  "schema": 2,
-  "made_by": {
-    "tool": "sidenote",
-    "version": "0.1.0-dev.2",
-    "mode": "fixture-generator",
-    "batch": 1,
-    "revision": 1,
-    "generated_at": "2026-02-07T09:00:00Z"
-  }
+  "verify": []
 }

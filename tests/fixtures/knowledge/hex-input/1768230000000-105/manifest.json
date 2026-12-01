@@ -3,6 +3,7 @@
   "id": "1768230000000-105",
   "title": "Mercury Planning",
   "start_ms": 1768230000000,
+  "created_at_ms": 1768230000000,
   "duration_ms": 1800000,
   "status": "complete",
   "calendar_event_id": "cal-evt-mercury-planning"

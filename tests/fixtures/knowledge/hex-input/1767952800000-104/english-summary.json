@@ -1,52 +1,52 @@
 {
-  "title": "Aurora Hindi Review",
+  "context": [
+    "Aurora Launch: Aurora Hindi Review"
+  ],
   "kind": "meeting",
+  "made_by": {
+    "batch": 1,
+    "generated_at": "2026-02-07T09:00:00Z",
+    "mode": "fixture-generator",
+    "revision": 1,
+    "tool": "sidenote",
+    "version": "0.1.0-dev.2"
+  },
   "people": [
     "Meera Kulkarni",
     "Dinesh Rao"
   ],
-  "context": [
-    "Aurora Launch: Aurora Hindi Review"
+  "schema": 2,
+  "title": "Aurora Hindi Review",
+  "to_settle": [],
+  "todo": [
+    {
+      "at": [],
+      "description": "Confirm launch date for Aurora Launch",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-01-aurora-launch",
+      "owner": "Meera Kulkarni",
+      "span": [],
+      "status": "todo",
+      "subtasks": [],
+      "task": "Confirm launch date",
+      "team": "Aurora Launch",
+      "title": "Confirm launch date",
+      "waiting_on": null
+    }
   ],
   "topics": [
     {
-      "title": "Aurora Launch",
       "points": [
         {
-          "type": "fact",
+          "at": [],
           "text": "Aurora Launch: Aurora Hindi Review",
-          "who": "Meera Kulkarni",
-          "at": []
+          "type": "fact",
+          "who": "Meera Kulkarni"
         }
-      ]
+      ],
+      "title": "Aurora Launch"
     }
   ],
-  "todo": [
-    {
-      "title": "Confirm launch date",
-      "task": "Confirm launch date",
-      "description": "Confirm launch date for Aurora Launch",
-      "status": "todo",
-      "waiting_on": null,
-      "subtasks": [],
-      "team": "Aurora Launch",
-      "owner": "Meera Kulkarni",
-      "due": "2026-02-20",
-      "due_default": false,
-      "at": [],
-      "span": [],
-      "id": "task-01-aurora-launch"
-    }
-  ],
-  "to_settle": [],
-  "verify": [],
-  "schema": 2,
-  "made_by": {
-    "tool": "sidenote",
-    "version": "0.1.0-dev.2",
-    "mode": "fixture-generator",
-    "batch": 1,
-    "revision": 1,
-    "generated_at": "2026-02-07T09:00:00Z"
-  }
+  "verify": []
 }
