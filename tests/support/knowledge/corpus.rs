@@ -376,13 +376,11 @@ fn corpus_trap_inventory_is_present() {
     .collect::<Vec<_>>();
     let start_ms = bilingual["start_ms"].as_u64().unwrap();
     assert!(
-        rows
-            .iter()
+        rows.iter()
             .any(|row| row["language"] == "hi" && row["start_ms"] == start_ms)
     );
     assert!(
-        rows
-            .iter()
+        rows.iter()
             .any(|row| row["language"] == "en" && row["start_ms"] == start_ms)
     );
 
