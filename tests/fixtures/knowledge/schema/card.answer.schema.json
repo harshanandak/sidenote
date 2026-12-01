@@ -1,0 +1,168 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fixtures.invalid/sidenote/card.answer.schema.json",
+  "title": "Knowledge card answer",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "answer_version",
+    "items",
+    "cut",
+    "coverage",
+    "omissions"
+  ],
+  "properties": {
+    "answer_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "cite",
+          "passage",
+          "origin",
+          "basis",
+          "status",
+          "labels"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "cite": {
+            "type": "string",
+            "minLength": 1
+          },
+          "passage": {
+            "type": "string"
+          },
+          "context": {
+            "type": "string"
+          },
+          "speaker": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "meeting",
+              "notes",
+              "memory",
+              "kb",
+              "chat"
+            ]
+          },
+          "basis": {
+            "type": "string",
+            "enum": [
+              "owner_confirmed",
+              "source_supported",
+              "inferred",
+              "unknown"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "proposed",
+              "active",
+              "superseded",
+              "retired",
+              "forgotten"
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "stale",
+                "conflict",
+                "unreviewed",
+                "suggested",
+                "mentioned",
+                "cut"
+              ]
+            },
+            "uniqueItems": true
+          },
+          "subquery_indexes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 7
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "cut": {
+      "type": "boolean"
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "expected",
+        "returned",
+        "missing"
+      ],
+      "properties": {
+        "expected": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "returned": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "omissions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "entities": {
+      "type": "object",
+      "maxProperties": 8,
+      "propertyNames": {
+        "pattern": "^[0-7]$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item_ids"
+        ],
+        "properties": {
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    }
+  }
+}
