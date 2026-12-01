@@ -1,0 +1,170 @@
+//! Shared header layout for note reading pages.
+use super::Palette;
+use rune::{El, col, row, text};
+
+pub(super) fn title_style() -> rune::TextStyle {
+    crate::ui::theme::display(26.0).lh(32.0)
+}
+
+pub(in crate::ui) struct NoteFrame<'a> {
+    pub key_prefix: &'a str,
+    pub title: &'a str,
+    pub back: El,
+    pub pin_back: bool,
+    pub title_action: El,
+    pub align_action_to_top: bool,
+    pub gutter: f32,
+    pub facts: Vec<El>,
+    pub tabs: El,
+    pub sections: Option<El>,
+    pub status: Option<El>,
+}
+
+impl NoteFrame<'_> {
+    pub(in crate::ui) fn build(self, p: Palette) -> El {
+        let key = |part| format!("{}-{part}", self.key_prefix);
+        let back = if self.pin_back {
+            self.back.pin(Some(-38.0), Some(1.0), None, None)
+        } else {
+            self.back.mt(1.0)
+        };
+        let action = if self.align_action_to_top {
+            self.title_action
+        } else {
+            self.title_action.self_center()
+        };
+        let title = row()
+            .key(key("title-row"))
+            .w_full()
+            .mt(if self.pin_back { 2.0 } else { 0.0 })
+            .gap(8.0)
+            .items_start()
+            .child(back)
+            .child(
+                text(self.title)
+                    .font(title_style())
+                    .color(p.ink)
+                    .wrap()
+                    .wrap_anywhere()
+                    .max_lines(2)
+                    .key(key("title"))
+                    .help(self.title)
+                    .grow(1.0)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(action);
+        let facts = (!self.facts.is_empty()).then(|| {
+            row()
+                .key(key("facts-row"))
+                .w_full()
+                .flex_wrap()
+                .gaps(2.0, 14.0)
+                .items_center()
+                .mt(4.0)
+                .children(self.facts)
+        });
+        let tabs = row()
+            .key(key("view-row"))
+            .w_full()
+            .flex_wrap()
+            .gaps(6.0, 6.0)
+            .items_center()
+            .mt(8.0)
+            .child(self.tabs)
+            .child(row().key(key("sections-slot")).children(self.sections));
+        let controls = col()
+            .key(key("controls"))
+            .w_full()
+            .children(facts)
+            .child(tabs)
+            .child(col().key(key("status-slot")).w_full().children(self.status));
+        col()
+            .key(key("header"))
+            .w_full()
+            .px(self.gutter)
+            .pb(14.0)
+            .child(title)
+            .child(controls)
+    }
+}
+
+pub(in crate::ui) fn tab_group(p: Palette) -> El {
+    row()
+        .role("radiogroup")
+        .focus_group()
+        .h(28.0)
+        .padding(2.0)
+        .radius(9.0)
+        .fill(p.chip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::reading::tests::{header_fixture, reading_page};
+
+    #[test]
+    fn meeting_note_frame_matches_the_pinned_desktop_and_phone_rectangles() {
+        crate::test_paths::isolate();
+        let id = header_fixture(97, false, true, Some("routed"));
+        for (width, desktop) in [(1320.0, true), (390.0, false)] {
+            let mut rt = reading_page(&id, width, None);
+            rt.update(|s, _| {
+                s.sidebar_open.set(desktop);
+                s.config.features.projects = false;
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let rect = |key: &str| {
+                rt.elements()
+                    .into_iter()
+                    .find(|element| element.key.as_deref() == Some(key))
+                    .unwrap_or_else(|| panic!("{width}: missing {key}"))
+                    .rect
+            };
+            let pane = rect("meeting-pane");
+            let (left, content_width, title_y, back_x, title_x) = if desktop {
+                let left = pane[0] + 61.5;
+                (left, 640.0, 50.0, left - 38.0, left)
+            } else {
+                let left = pane[0] + 16.0;
+                (left, pane[2] - 32.0, 48.0, left, left + 38.0)
+            };
+            let more_x = left + content_width - 28.0;
+            let view_y = title_y + 32.0 + 4.0 + 16.0 + 8.0;
+            let (header_x, header_width) = if desktop {
+                (left, content_width)
+            } else {
+                (pane[0], pane[2])
+            };
+
+            for (key, expected) in [
+                (
+                    "meeting-header",
+                    [header_x, 48.0, header_width, view_y + 28.0 + 14.0 - 48.0],
+                ),
+                ("meeting-title-row", [left, title_y, content_width, 32.0]),
+                ("meeting-back", [back_x, title_y + 1.0, 30.0, 30.0]),
+                (
+                    "meeting-title",
+                    [title_x, title_y, more_x - title_x - 8.0, 32.0],
+                ),
+                (
+                    "meeting-facts-row",
+                    [left, title_y + 36.0, content_width, 16.0],
+                ),
+                ("meeting-view-row", [left, view_y, content_width, 28.0]),
+            ] {
+                assert_eq!(rect(key), expected, "{width}: {key}");
+            }
+            let more_y = title_y + if desktop { 2.0 } else { 0.0 };
+            assert_eq!(
+                rect(&format!("more-meeting-{id}-button")),
+                [more_x, more_y, 28.0, 28.0]
+            );
+            let view = rect("meeting-view");
+            assert_eq!((view[0], view[1], view[3]), (left, view_y, 28.0));
+        }
+    }
+}

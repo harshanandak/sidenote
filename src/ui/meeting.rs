@@ -15,6 +15,7 @@ use rune::{El, Key, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{self, Meeting, Point};
 use std::ops::Range;
+pub(super) mod note_frame;
 pub(super) mod paragraphs;
 pub(super) mod reading;
 mod sections;
