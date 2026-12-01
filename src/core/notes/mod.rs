@@ -69,6 +69,7 @@ pub enum JobState {
     NeedsClick,
     HelperMissing,
     HelperUnavailableOnLinux,
+    InputBlocked,
     BackendError {
         next_try_ms: Option<i64>,
         exit: Option<i32>,
@@ -280,10 +281,11 @@ pub fn detect() -> Vec<(Helper, bool)> {
         .collect()
 }
 pub fn status(meeting_id: &str) -> Option<JobState> {
-    queue::read(&super::state_dir(), meeting_id)
+    let root = super::state_dir();
+    queue::read(&root, meeting_id)
         .ok()
         .flatten()
-        .map(|j| j.state)
+        .map(|j| queue::visible_state(&root, meeting_id, j.input_revision.as_deref(), j.state))
 }
 /// Explain the correction and review behavior before calling regenerate.
 pub const REGENERATE_CONFIRM: &str = "Regenerate notes? Your edits will be sent as corrections. Edits that no longer match will be kept for review.";

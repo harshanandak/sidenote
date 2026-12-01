@@ -265,6 +265,7 @@ fn enqueue_with(root: &Path, meetings: &Path, id: &str, automatic: bool) -> Resu
         id,
         &input.manifest,
         &input.transcript,
+        None,
     )? != super::super::recording_guard::Eligibility::Eligible
     {
         return Ok(());
@@ -442,6 +443,7 @@ fn snapshot_in(root: &Path, meetings: &Path, id: &str) -> Result<Option<Job>> {
         id,
         &input.manifest,
         &input.transcript,
+        None,
     )? != super::super::recording_guard::Eligibility::Eligible
     {
         return Ok(None);

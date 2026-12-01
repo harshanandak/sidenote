@@ -19,7 +19,27 @@ fn stamp(meta: &fs::Metadata) -> Stamp {
 #[derive(Default)]
 struct Cache {
     root: PathBuf,
-    jobs: BTreeMap<String, (Stamp, StatusDetail)>,
+    jobs: BTreeMap<String, (Stamp, StatusReceipt)>,
+}
+
+#[derive(Clone, Deserialize)]
+struct StatusReceipt {
+    #[serde(flatten)]
+    detail: StatusDetail,
+    #[serde(default)]
+    input_revision: Option<String>,
+}
+
+impl StatusReceipt {
+    fn with_binding_state(mut self, root: &Path, id: &str) -> StatusDetail {
+        self.detail.state = super::queue::visible_state(
+            root,
+            id,
+            self.input_revision.as_deref(),
+            self.detail.state,
+        );
+        self.detail
+    }
 }
 
 pub fn status_records<'a>(
@@ -87,7 +107,7 @@ pub fn status_records<'a>(
             Some(job.clone())
         } else {
             cache.jobs.remove(id);
-            let job = status_record(root, id);
+            let job = read_status(root, id);
             let path = directory.join(format!("{id}.json"));
             if before.1.is_some()
                 && let Some(job) = &job
@@ -99,7 +119,7 @@ pub fn status_records<'a>(
             job
         };
         if let Some(job) = job {
-            result.insert(id.to_owned(), job);
+            result.insert(id.to_owned(), job.with_binding_state(root, id));
         }
     }
     result
@@ -173,6 +193,10 @@ impl StatusDetail {
     }
 }
 pub fn status_record(root: &Path, id: &str) -> Option<StatusDetail> {
+    read_status(root, id).map(|job| job.with_binding_state(root, id))
+}
+
+fn read_status(root: &Path, id: &str) -> Option<StatusReceipt> {
     if !super::queue::valid_id(id) {
         return None;
     }

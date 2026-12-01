@@ -233,7 +233,7 @@
 
   "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
 
-  "src/core/notes/queue.rs": "7a356b2cfa3beea2e117f6b8033b8a5a8758764c9f807684bd4d197646342660",
+  "src/core/notes/queue.rs": "31d196f8e2e7c6039c4d47c12ce9efa035d4efd19a56d289be606a1853bcd25a",
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
@@ -255,7 +255,7 @@
 
   "src/core/notes/tests/review.rs": "857fcf69160dfae6a0741873e6ce298b255b0f35dff05969f61510fccb2487fd",
 
-  "src/core/notes/tests/routing.rs": "93ccb86fbf6fe74d3922332932f0f97a5c2c8b68d00c45ff1ef47e34a1880538",
+  "src/core/notes/tests/routing.rs": "f987b2a020be650472bf43f3b356b6a2812ebce7ecb5705c976b76591ce6ddde",
 
   "src/core/notes/tests/translated/claude.rs": "f39973c8924cf54194c5a13de1612054d4c8dbdf4c7d12d11759831fd5d0ba74",
 

@@ -134,6 +134,84 @@ fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
 }
 
 #[test]
+fn damaged_bound_receipt_stays_visible_and_inactive_without_rewriting_it() {
+    use crate::core::meeting_parts::{self, Meeting};
+    let (temp, first, settings) = routing_setup();
+    let root = &temp.0;
+    let hex = first.parent().unwrap();
+    Meeting::begin(root, ID, 1793946600000).unwrap();
+    let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
+    let folder = ended.prepare_notes(root, hex).unwrap();
+    queue::bind_fixture(root, &folder, &ended, &settings).unwrap();
+    let job_path = root.join("local/notes-jobs").join(format!("{ID}.json"));
+    let original = fs::read(&job_path).unwrap();
+    let mut job: serde_json::Value = serde_json::from_slice(&original).unwrap();
+    let legacy = crate::core::recording_source::revision::input(&folder).unwrap();
+    let notes = folder.join("notes.md");
+    fs::write(&notes, b"Synthetic prior notes").unwrap();
+    let scan = || {
+        queue::start_worker_in(root, hex, i64::MAX, || panic!("refused job launched")).unwrap();
+        drain(root, &settings, &mut Fake::new(vec![]));
+    };
+    for revision in ["ended:1", legacy.as_str()] {
+        job["input_revision"] = revision.into();
+        store_io::write(&job_path, &job).unwrap();
+        let damaged = fs::read(&job_path).unwrap();
+        for _ in 0..2 {
+            scan();
+            assert!(!queue::active(root, ID).unwrap());
+            assert_eq!(
+                super::super::status_records(root, [ID])[ID].state,
+                JobState::InputBlocked
+            );
+        }
+        assert!(
+            queue::enqueue_in(
+                root,
+                folder.parent().unwrap(),
+                ID,
+                Some(Request::TryAgain),
+                &settings
+            )
+            .is_err()
+        );
+        assert_eq!(fs::read(&job_path).unwrap(), damaged);
+        assert_eq!(fs::read(&notes).unwrap(), b"Synthetic prior notes");
+    }
+    fs::write(&job_path, &original).unwrap();
+    for (error, active) in [(5, false), (32, true)] {
+        queue::BINDING_READ_ERROR.set(Some(error));
+        for _ in 0..2 {
+            scan();
+            assert_eq!(queue::active(root, ID).unwrap(), active);
+            assert_eq!(
+                super::super::status_records(root, [ID])[ID].state,
+                if active {
+                    JobState::Queued
+                } else {
+                    JobState::InputBlocked
+                }
+            );
+        }
+        assert_eq!(fs::read(&job_path).unwrap(), original);
+        assert_eq!(fs::read(&notes).unwrap(), b"Synthetic prior notes");
+    }
+    queue::BINDING_READ_ERROR.set(None);
+    assert!(queue::active(root, ID).unwrap());
+    assert_eq!(
+        super::super::status_records(root, [ID])[ID].state,
+        JobState::Queued
+    );
+    fs::remove_file(folder.join("sidenote-part-baselines.bin")).unwrap();
+    scan();
+    assert!(queue::active(root, ID).unwrap());
+    assert_eq!(
+        super::super::status_records(root, [ID])[ID].state,
+        JobState::Queued
+    );
+}
+
+#[test]
 fn chosen_revision_reaches_helper_and_busy_retry_and_notes_rerun_do_no_asr() {
     let (root, folder, s) = routing_setup();
     let (first, data) = selected(&root.0, &folder);

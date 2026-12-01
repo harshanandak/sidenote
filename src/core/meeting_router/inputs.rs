@@ -639,6 +639,7 @@ mod tests {
             "123-4",
             &captured.manifest,
             &captured.transcript,
+            None,
         )
         .unwrap();
         assert_eq!(

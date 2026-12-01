@@ -7,6 +7,7 @@ use super::{
 };
 use crate::core::failure::{AtStage, Stage};
 use crate::core::meeting_job::{self, Stage as JobStage};
+use crate::core::meeting_router::inputs::Snapshot;
 use crate::core::{self, agent_instructions::Agent, file_reads, store_io};
 use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
@@ -129,7 +130,88 @@ fn saved_redo(folder: &Path, job: &Job) -> Option<Input> {
     let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX).ok()?;
     (!saved.trim().is_empty()).then_some(Input::Saved(saved))
 }
+
+fn binding_path(folder: &Path, parts: usize) -> PathBuf {
+    folder.join(format!("sidenote-notes-binding-{parts}"))
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(super) static BINDING_READ_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+fn read_binding_marker(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(all(test, windows))]
+    if let Some(code) = BINDING_READ_ERROR.get() {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    Snapshot::read_file(path, 128)
+}
+
+fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<bool> {
+    let ended = revision.and_then(|r| r.strip_prefix("ended:"));
+    let current = ended.is_some_and(|r| {
+        r.split(':')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .is_none_or(|n: usize| n == parts)
+    });
+    let valid = ended
+        .and_then(|r| r.split_once(':'))
+        .is_some_and(|(_, digest)| {
+            current && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+    match read_binding_marker(&binding_path(folder, parts)) {
+        Ok(bytes) if valid && revision.map(str::as_bytes) == Some(bytes.as_slice()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !current => Ok(false),
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && !core::meeting_delete::busy(&error) =>
+        {
+            Err(store_io::invalid(
+                "Restore read access to the original notes binding",
+            ))
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Err(store_io::invalid(
+            "Restore the original notes receipt and prepared input",
+        )),
+    }
+}
+
+fn current_binding(root: &Path, id: &str, revision: Option<&str>) -> io::Result<bool> {
+    let Some(saved) = core::meeting_parts::read(root, id)?
+        .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len())
+    else {
+        return Ok(false);
+    };
+    binding(
+        &core::meeting_parts::inputs(root).join(id),
+        saved.parts.len(),
+        revision,
+    )
+}
+
+fn binding_refused(root: &Path, id: &str, revision: Option<&str>) -> bool {
+    current_binding(root, id, revision).is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
+}
+
+pub(super) fn visible_state(
+    root: &Path,
+    id: &str,
+    revision: Option<&str>,
+    state: JobState,
+) -> JobState {
+    // The persisted marker and receipt establish the refusal without rewriting either.
+    if binding_refused(root, id, revision) {
+        JobState::InputBlocked
+    } else {
+        state
+    }
+}
+
 fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Option<Input>> {
+    let receipt = job.input_revision.as_deref();
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
     if let Some(m) = core::meeting_parts::read(root, id)? {
@@ -152,12 +234,18 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
         }
         let revision = core::recording_source::revision::input(&folder)?;
         let automatic_aggregate = m.ended_in_hex() && m.requested_parts == m.parts.len();
+        if automatic_aggregate && !matches!(binding(&folder, m.parts.len(), receipt), Ok(false)) {
+            return Ok(None);
+        }
         if m.requested_parts == 0
             || (job.request.is_none() && !automatic_aggregate)
             || job.input_revision.as_ref() != Some(&revision)
         {
             return Ok(None);
         }
+    }
+    if receipt.is_some_and(|revision| revision.starts_with("ended:")) {
+        return Ok(None);
     }
     use core::recording_guard::Eligibility;
     let folder = meetings.join(id);
@@ -392,7 +480,12 @@ pub(crate) fn enqueue_request(
         (mode.is_none() && unchanged(job))
             || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
     };
-    if let Some(job) = read(root, id)?.filter(keep) {
+    let previous = read(root, id)?;
+    let check = |job: Option<&Job>| {
+        current_binding(root, id, job.and_then(|j| j.input_revision.as_deref()))
+    };
+    check(previous.as_ref())?;
+    if let Some(job) = previous.filter(keep) {
         return Ok(Admission::Existing(job.generation));
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
@@ -401,6 +494,11 @@ pub(crate) fn enqueue_request(
         checkpoint();
     }
     let previous = read(root, id)?;
+    if check(previous.as_ref())? {
+        return Err(store_io::invalid(
+            "This notes request is already bound to its prepared input",
+        ));
+    }
     if let Some(job) = previous.as_ref().filter(|job| keep(job)) {
         return Ok(Admission::Existing(job.generation.clone()));
     }
@@ -1108,7 +1206,10 @@ pub(super) fn drain_locked(
                         ready.push(id.to_owned());
                     }
                 }
-                Ok(Some(job)) if job.state == JobState::HelperMissing => {
+                Ok(Some(job))
+                    if job.state == JobState::HelperMissing
+                        && !binding_refused(root, id, job.input_revision.as_deref()) =>
+                {
                     missing.push((id.to_owned(), job.as_ref().clone()))
                 }
                 Err(_) => {
@@ -1577,8 +1678,30 @@ pub(crate) fn recycle_busy(
 }
 
 pub fn active(root: &Path, id: &str) -> io::Result<bool> {
-    Ok(
-        read(root, id)?
-            .is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running)),
-    )
+    Ok(read(root, id)?.is_some_and(|job| {
+        matches!(
+            visible_state(root, id, job.input_revision.as_deref(), job.state),
+            JobState::Queued | JobState::Running
+        )
+    }))
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn bind_fixture(
+    root: &Path,
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    settings: &NotesSettings,
+) -> io::Result<Generation> {
+    let revision = Capture::read(folder, saved)?.revision();
+    let generation = Generation::new()?;
+    let mut job = Job::new(None, settings);
+    job.generation = Some(generation.clone());
+    store_io::atomic_write(
+        &binding_path(folder, saved.parts.len()),
+        revision.as_bytes(),
+    )?;
+    job.input_revision = Some(revision);
+    store_io::write(&job_path(root, &saved.id), &job)?;
+    Ok(generation)
 }
