@@ -1,9 +1,8 @@
 //! Small shared pieces: text, chips, links, headings, bullets and the drawn icons.
-// The first side-pane consumer removes the test gate.
-#[cfg(test)]
 mod pane;
+pub(super) use pane::{ASK_HEIGHT, pane_layout};
 #[cfg(test)]
-pub use pane::{PaneLayout, PaneRect, pane_edge, pane_layout};
+pub use pane::{PaneLayout, PaneRect, pane_edge};
 
 use super::{
     State, icons, roles,

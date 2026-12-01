@@ -1,11 +1,11 @@
 use super::{
-    SHORT_PILL_WIDTH, State,
+    State, dock_scroll_key,
     dock_tests::{element, focus_question, home, settle},
 };
 use rune::{Key, Runtime};
 
 #[test]
-fn page_scroll_shortens_the_pill_and_focus_or_text_expands_it() {
+fn page_scroll_keeps_the_pill_fixed_through_focus_and_typing() {
     let mut rt = home((900.0, 220.0));
     for (open, viewport) in [
         (State::go_home as fn(&mut State), "home-scroll"),
@@ -23,24 +23,28 @@ fn page_scroll_shortens_the_pill_and_focus_or_text_expands_it() {
 }
 
 fn check_scroll(rt: &mut Runtime<State>, viewport: &str) {
-    let width = |rt: &Runtime<State>| element(rt, "ask-pill").rect[2];
-    let full = width(rt);
-    assert!(full > SHORT_PILL_WIDTH);
+    let bounds = |rt: &Runtime<State>| element(rt, "ask-pill").rect;
+    let rest = bounds(rt);
     assert!(rt.find("ask-attach").is_none());
     let [x, y, w, h] = element(rt, viewport).rect;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
-    for (dy, wanted) in [
-        (-24.0, full),
-        (-2.0, SHORT_PILL_WIDTH),
-        (2.0, SHORT_PILL_WIDTH),
-        (16.0, SHORT_PILL_WIDTH),
-        (1.0, full),
-        (7.0, full),
-        (-200.0, SHORT_PILL_WIDTH),
+    for (dy, scrolled) in [
+        (-24.0, false),
+        (-2.0, true),
+        (2.0, true),
+        (16.0, true),
+        (1.0, false),
+        (7.0, false),
+        (-200.0, true),
     ] {
         rt.wheel(x, y, dy);
         settle(rt);
-        assert_eq!(width(rt), wanted, "{viewport}: scroll {dy}");
+        assert_eq!(
+            rt.state.ask_scroll.shown == Some(dock_scroll_key(&rt.state, viewport)),
+            scrolled,
+            "{viewport}: scroll {dy}"
+        );
+        assert_eq!(bounds(rt), rest, "{viewport}: scroll {dy}");
     }
     let [_, top, _, height] = element(rt, "ask-overlay").rect;
     let [_, pill_top, _, pill_height] = element(rt, "ask-pill").rect;
@@ -53,21 +57,21 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &str) {
             .insert(s.ask_key(), crate::ui::AskRun::stand_in("Codex", &[], 0));
     });
     settle(rt);
-    assert_eq!(width(rt), full, "{viewport}: answer running");
+    assert_eq!(bounds(rt), rest, "{viewport}: answer running");
     assert!(rt.find("ask-stop").is_some());
     rt.update(|s, _| s.asks.clear());
     settle(rt);
 
     focus_question(rt);
-    assert_eq!(width(rt), full);
+    assert_eq!(bounds(rt), rest);
     rt.key(Key::Text("x".into()).into());
     settle(rt);
     rt.update(|_, tx| tx.blur());
     settle(rt);
-    assert_eq!(width(rt), full);
+    assert_eq!(bounds(rt), rest);
     assert!(element(rt, "ask-send").focusable);
 
     rt.update(|s, _| s.question = rune::TextEdit::new(""));
     settle(rt);
-    assert_eq!(width(rt), SHORT_PILL_WIDTH);
+    assert_eq!(bounds(rt), rest);
 }

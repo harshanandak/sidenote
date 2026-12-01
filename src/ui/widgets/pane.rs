@@ -1,5 +1,7 @@
 //! Shared layout for list pages with an optional detail pane and Ask bar.
+#[cfg(test)]
 use crate::ui::theme::Palette;
+#[cfg(test)]
 use rune::{
     Color, El, Shadow,
     color::{srgb_decode, srgb_encode},
@@ -10,7 +12,7 @@ const PANE_WIDTH: f32 = 372.0;
 // Keep the existing split threshold for the usable page width after navigation.
 const SPLIT_WIDTH: f32 = 780.0;
 const ASK_WIDTH: f32 = 480.0;
-const ASK_HEIGHT: f32 = 48.0;
+pub(in crate::ui) const ASK_HEIGHT: f32 = 48.0;
 const ASK_GUTTER: f32 = 16.0;
 const ASK_BOTTOM: f32 = 20.0;
 
@@ -78,6 +80,8 @@ pub fn pane_layout(width: f32, height: f32, narrow: bool, detail_open: bool) -> 
 }
 
 /// Paint the side pane's tint, left shadow and solid divider.
+// The side-pane lane will be the first production consumer.
+#[cfg(test)]
 pub fn pane_edge(pane: El, p: Palette) -> El {
     // Rune stores colors in linear light, and the design mixes the two fills in sRGB.
     let channel = |bg, sel| srgb_decode(0.8 * srgb_encode(bg) + 0.2 * srgb_encode(sel));
