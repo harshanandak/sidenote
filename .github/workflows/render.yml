@@ -119,7 +119,7 @@ jobs:
         env:
           SCENES: ${{ steps.request.outputs.scenes }}
         run: |
-          python -I render-tools/tools/render_settings_build.py "--only=$env:SCENES" --review-pictures --allow-missing-scenes --output artifacts/render-pictures/before
+          python -I render-tools/tools/render_settings_build.py "--only=$env:SCENES" --review-pictures --allow-missing-scenes --picker-phase before --output artifacts/render-pictures/before
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $missing = Get-Content -Raw -LiteralPath artifacts/render-pictures/before/missing-scenes.txt
           "missing=$missing" >> $env:GITHUB_OUTPUT
@@ -135,7 +135,7 @@ jobs:
       - name: Render after pictures
         env:
           SCENES: ${{ steps.request.outputs.scenes }}
-        run: python -I render-tools/tools/render_settings_build.py "--only=$env:SCENES" --review-pictures --output artifacts/render-pictures/after
+        run: python -I render-tools/tools/render_settings_build.py "--only=$env:SCENES" --review-pictures --picker-phase after --output artifacts/render-pictures/after
       - name: Name artifact
         id: artifact
         env:

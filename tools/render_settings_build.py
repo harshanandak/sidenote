@@ -146,10 +146,95 @@ def render(job, allow_missing_scene=False):
   elements=tree['elements']
   assert any(n.get('text')=='Suggested: Our team' for n in elements), 'Suggestion missing'
   assert any(n.get('key')=='person-confirm-jamie' for n in elements), 'Confirm missing'
+ if name in PICKER_ALIASES and _PICKER_CTX is not None:
+  assert_picker_tree(name,tree,base)
  print(base.name,flush=True)
  return os.path.relpath(base.with_suffix('.png'), ROOT)
 
 def tap(key,t=.3):return dict(type='tap',key=key,t=t)
+
+# PR 696 pilot: the Ask picker levels as opt-in aliases (B1 agents, B2 models, B3 effort).
+# All three render the long-standing executable scene 'ask-picker', which exists on both
+# pinned trees, driven by tap events through the production transitions; never new scenes.
+# They stay out of the default batch and are only selectable through an explicit --only.
+# A temporary initial probe (deleted afterwards, never uploaded) recognizes the legacy
+# flat menu versus the hierarchical picker; the layout is never inferred from a branch.
+PICKER_ALIASES=('ask-picker-agents','ask-picker-models','ask-picker-effort')
+PICKER_SCENE='ask-picker'
+PICKER_AGENT_KEY='ask-model-picker-agent-Claude Code'
+PICKER_MODEL0_KEY='ask-model-picker-model-0'
+PICKER_MODEL0_TEXT='Sonnet 5.5'
+PICKER_MODELS_HEADING='Claude Code models'
+PICKER_EFFORT_HEADING='Effort for Sonnet 5.5'
+PICKER_THINKING_KEYS=('ask-model-picker-thinking-Low','ask-model-picker-thinking-Medium','ask-model-picker-thinking-High')
+PICKER_JOBS=[('ask-picker-agents',PICKER_SCENE,1280,'dark',900,None),('ask-picker-models',PICKER_SCENE,1280,'dark',900,None),('ask-picker-effort',PICKER_SCENE,1280,'dark',900,None)]
+_PICKER_CTX=None
+
+def _probe_picker_tree(events):
+ global OUT,STATE
+ keep=OUT,STATE
+ tmp=Path(tempfile.mkdtemp(prefix='sidenote-picker-probe-'))
+ try:
+  OUT=tmp;STATE=tmp/'state'
+  if render(('__picker_probe__',PICKER_SCENE,1320,'dark',900,events),True) is None:
+   raise RuntimeError('picker probe: scene '+PICKER_SCENE+' is missing from this executable')
+  return json.loads((tmp/'settings-__picker_probe__-1320-dark.json').read_text(encoding='utf-8-sig'))
+ finally:
+  OUT,STATE=keep
+  shutil.rmtree(tmp,ignore_errors=True)
+
+def _probe_picker_layout():
+ tree=_probe_picker_tree(None)
+ keys={e.get('key') for e in tree['elements'] if e.get('key')}
+ texts=[e.get('text','') for e in tree['elements']]
+ agent=any(k.startswith('ask-model-picker-agent-') for k in keys)
+ legacy=any(k.startswith('ask-model-picker-model-"') for k in keys) or 'Thinking effort' in texts
+ if agent and not legacy:return 'hierarchical'
+ if legacy and not agent:return 'legacy'
+ raise RuntimeError('picker probe: unknown picker layout, neither agent rows nor flat model rows')
+
+def _verify_picker_models_route():
+ # Check the expected model-0 row text on the Models page before any B3 event uses its index.
+ tree=_probe_picker_tree([tap(PICKER_AGENT_KEY,.3)])
+ texts=[e.get('text','') for e in tree['elements']]
+ keys={e.get('key') for e in tree['elements'] if e.get('key')}
+ if PICKER_MODELS_HEADING not in texts:raise RuntimeError('picker B2 route: missing '+PICKER_MODELS_HEADING)
+ if PICKER_MODEL0_KEY not in keys:raise RuntimeError('picker B3 route: missing '+PICKER_MODEL0_KEY)
+ if PICKER_MODEL0_TEXT not in texts:raise RuntimeError('picker B3 route: expected model row '+PICKER_MODEL0_TEXT)
+ print('picker route verified: '+PICKER_MODELS_HEADING+', model 0 '+PICKER_MODEL0_TEXT+' (claude-sonnet-5-5)',flush=True)
+
+def _picker_events(alias):
+ if alias=='ask-picker-agents':return None
+ if alias=='ask-picker-models':return [tap(PICKER_AGENT_KEY,.3)]
+ if alias=='ask-picker-effort':return [tap(PICKER_AGENT_KEY,.3),tap(PICKER_MODEL0_KEY,.9)]
+ raise AssertionError(alias)
+
+def assert_picker_tree(name,tree,base):
+ layout,phase=_PICKER_CTX['layout'],_PICKER_CTX['phase']
+ bykey={e.get('key'):e for e in tree['elements'] if e.get('key')}
+ keys=set(bykey)
+ texts=[e.get('text','') for e in tree['elements']]
+ quoted=any(k.startswith('ask-model-picker-model-"') for k in keys)
+ agents=any(k.startswith('ask-model-picker-agent-') for k in keys)
+ if layout=='legacy':
+  if phase!='before':raise RuntimeError(base+': after requires the hierarchical picker, this base is legacy')
+  if agents:raise RuntimeError(base+': unexpected agent rows in the legacy before equivalent')
+  if not quoted:raise RuntimeError(base+': legacy before equivalent lost its flat model rows')
+  return
+ if quoted:raise RuntimeError(base+': legacy flat rows on a hierarchical picker')
+ if name=='ask-picker-agents':
+  need={'ask-model-picker-default','ask-model-picker-agent-Claude Code','ask-model-picker-agent-Codex','ask-model-picker-agent-OpenCode','ask-model-picker-agent-Local'}
+  if not need<=keys:raise RuntimeError((base,sorted(need-keys)))
+ elif name=='ask-picker-models':
+  if PICKER_MODELS_HEADING not in texts:raise RuntimeError((base,'missing '+PICKER_MODELS_HEADING))
+  if PICKER_MODEL0_KEY not in keys:raise RuntimeError((base,'missing '+PICKER_MODEL0_KEY))
+  if PICKER_MODEL0_TEXT not in texts:raise RuntimeError((base,'missing model row '+PICKER_MODEL0_TEXT))
+ elif name=='ask-picker-effort':
+  if PICKER_EFFORT_HEADING not in texts:raise RuntimeError((base,'missing '+PICKER_EFFORT_HEADING))
+  checked=[k for k in PICKER_THINKING_KEYS if bykey.get(k,{}).get('itemSelected') is True]
+  if len(checked)!=1:raise RuntimeError((base,'effort checked rows',checked))
+  print(base+': effort checked '+checked[0].rsplit('-',1)[-1],flush=True)
+ else:raise AssertionError(name)
 
 def meeting_lift(phase, output, exe):
  global OUT, STATE, EXE
@@ -307,11 +392,12 @@ def review_jobs(jobs):
 
 
 def main():
- global OUT, STATE, EXE
+ global OUT, STATE, EXE, _PICKER_CTX
  parser=argparse.ArgumentParser();parser.add_argument('--cloud-ask',action='store_true');parser.add_argument('--quick',action='store_true');parser.add_argument('--only');parser.add_argument('--search-keys',action='store_true')
  parser.add_argument('--review-pictures',action='store_true',help='render the named pages at 1320 and 360 pixels in both themes')
  parser.add_argument('--validate-only',action='store_true',help='validate --only against the render jobs and exit')
  parser.add_argument('--allow-missing-scenes',action='store_true',help='record scenes absent from the base executable')
+ parser.add_argument('--picker-phase',choices=('before','after'),default=None,help='before or after pictures for the picker aliases; inert for other jobs')
  parser.add_argument('--channel', choices=('stable','dev'), default='dev')
  modes=parser.add_mutually_exclusive_group()
  modes.add_argument('--meeting-lift',choices=['before','after'])
@@ -365,13 +451,6 @@ def main():
     if args.channel=='stable' and name=='sync-expanded':continue
     jobs.append((name,scene,width,theme,2200 if 'expanded' in name or 'editor' in name else 900,events))
  jobs.append(('people-suggestion','people-suggestion',1280,'dark',1800,None))
- # PR 696 pilot: the Ask picker levels (B1 agents, B2 models, B3 effort). B1 reuses the
- # long-standing ask-picker scene, so the base has a before picture; B2/B3 are new scenes
- # the base lacks, recorded by --allow-missing-scenes. --review-pictures expands each to
- # 1320/360 in both themes.
- jobs.append(('ask-picker-agents','ask-picker',1280,'dark',900,None))
- jobs.append(('ask-picker-models','ask-picker-models',1280,'dark',900,None))
- jobs.append(('ask-picker-effort','ask-picker-effort',1280,'dark',900,None))
  # Existing legacy search proof keeps its original 800px viewport and exact interaction.
  events=json.loads((ROOT/'tools/ui-scripts/settings-search.json').read_text())['events'][:-1]
  jobs.append(('search','settings-search',1280,'light',800,events))
@@ -391,9 +470,23 @@ def main():
  if args.quick:jobs=[j for j in jobs if j[0] in ('updates','hex-dictation','meetings-recording') and j[2]==1280 and j[3]=='dark']
  if args.only:
   selected={name.strip() for name in args.only.split(',')}
-  if not selected <= {job[0] for job in jobs}:
-   parser.error('unknown name in --only; choose from: '+', '.join(sorted({job[0] for job in jobs})))
-  jobs=[job for job in jobs if job[0] in selected]
+  universe={job[0] for job in jobs}|{job[0] for job in PICKER_JOBS}
+  if not selected <= universe:
+   parser.error('unknown name in --only; choose from: '+', '.join(sorted(universe)))
+  jobs=[job for job in jobs if job[0] in selected]+[job for job in PICKER_JOBS if job[0] in selected]
+  if any(job[0] in PICKER_ALIASES for job in jobs) and not args.validate_only:
+   if args.picker_phase is None:
+    parser.error('--picker-phase before|after is required to render the picker aliases')
+   layout=_probe_picker_layout()
+   if layout=='legacy' and args.picker_phase=='after':
+    raise RuntimeError('picker after requires the hierarchical picker; this base is legacy')
+   if layout=='hierarchical':
+    _verify_picker_models_route()
+   else:
+    for alias in PICKER_ALIASES:
+     if alias in selected:print(f'{alias}: legacy flat picker is the before equivalent for all three aliases',flush=True)
+   _PICKER_CTX=dict(layout=layout,phase=args.picker_phase)
+   jobs=[(n,s,w,t,h,_picker_events(n) if n in PICKER_ALIASES else e) for n,s,w,t,h,e in jobs]
  if args.review_pictures:
   jobs=list(review_jobs(jobs))
  if args.validate_only:
