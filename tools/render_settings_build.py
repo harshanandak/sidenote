@@ -85,7 +85,7 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None):
   flow_tree=state/'flow-tree.json'
   args+=['--fps','30','--tree',str(flow_tree)]
   if video is not None:
-   args+=['--video',str(video),'--duration','10','--pointer']
+   args+=['--video',str(video),'--duration','16','--pointer']
  if events:
   script=state/'events.json';script.write_text(json.dumps(dict(events=events+[dict(t=max(e['t'] for e in events)+1,type='mark',name='end')])),encoding='utf-8')
   args+=['--script',str(script),'--at','mark:end' if flow_at is None else str(flow_at)]
