@@ -47,6 +47,26 @@ fn guard2_ended_preparation_waits_for_every_final_part() {
         assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 0);
     }
     part(&hex, "200-2", 20_000, "complete");
+    let physical = hex.join("200-2/transcript.ndjson");
+    let correct = fs::read(&physical).unwrap();
+    let published = folder.join("transcript.ndjson");
+    let before = fs::read(&published).ok();
+    for (field, invalid) in [
+        ("start_ms", serde_json::json!("0")),
+        ("start_ms", serde_json::json!(-1)),
+        ("speaker", serde_json::json!(9)),
+        ("source", serde_json::Value::Null),
+    ] {
+        let mut row: serde_json::Value = serde_json::from_slice(&correct).unwrap();
+        row[field] = invalid;
+        store_io::write(&physical, &row).unwrap();
+        assert!(matches!(prepare(), EndedNotes::Waiting(_)));
+        assert_eq!(fs::read(&published).ok(), before);
+        assert!(!folder.join("sidenote-parts.json").exists());
+        assert_eq!(read(root, &id).unwrap().unwrap().requested_parts, 0);
+    }
+    assert_eq!(attempts.get(), 0);
+    fs::write(physical, correct).unwrap();
     assert!(matches!(prepare(), EndedNotes::Prepared(None)));
     assert_eq!(attempts.get(), 1);
     let raw = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
@@ -113,6 +133,10 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
                 .admit_ended_notes(root, &hex, Automatic, admit)
                 .unwrap()
         };
+        let override_path = folder.join("hex-original/transcript.ndjson");
+        store_io::atomic_write(&override_path, row.as_bytes()).unwrap();
+        assert!(matches!(submit(), EndedNotes::Waiting(_)));
+        fs::remove_file(&override_path).unwrap();
         let EndedNotes::Admitted(Admission::Queued(generation)) = submit() else {
             panic!("expected one durable admission after the failure");
         };
@@ -134,9 +158,113 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         for file in preserved {
             assert_saved_bytes(&folder.join(file), b"synthetic old bytes");
         }
+        check_admitted_input(root, &hex, &id, submit);
         let pending = read(root, &pending.id).unwrap().unwrap();
         assert_eq!(pending.pending_start_ms, Some(99));
     }
+}
+
+#[test]
+fn guard2_reread_refuses_resume_or_deleted_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let mut m = guard2_recording(root, &hex);
+    let reject = |_: NotesIntent, _: &Path, _: &str| -> io::Result<Option<()>> {
+        panic!("admission ran for a refused meeting");
+    };
+    m.pause(root).unwrap();
+    let paused = m.admit_ended_notes(root, &hex, Automatic, reject).unwrap();
+    assert!(matches!(paused, EndedNotes::Refused));
+    m.resume(root, "300-3", 300).unwrap();
+    part(&hex, "300-3", 20_000, "complete");
+    let ended = end_in_hex(root, &m.id, "300-3").unwrap().unwrap();
+    let record = path(root, &m.id).unwrap();
+    let before = fs::read(&record).unwrap();
+    let lock = store_io::lock(&record.with_extension("lock")).unwrap();
+    let busy = ended
+        .admit_ended_notes(root, &hex, Automatic, reject)
+        .unwrap_err();
+    assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+    assert_saved_bytes(&record, &before);
+    drop(lock);
+    let state = root.to_owned();
+    let id = m.id.clone();
+    input::BEFORE_PREPARE_LOCK.set(Some(Box::new(move || {
+        m.resume(&state, "400-4", 400).unwrap();
+    })));
+    let result = ended
+        .admit_ended_notes(root, &hex, Automatic, reject)
+        .unwrap();
+    assert!(matches!(result, EndedNotes::Refused));
+    let resumed = read(root, &id).unwrap().unwrap();
+    assert_eq!(resumed.phase, Phase::Recording);
+    assert_eq!(resumed.parts.last().unwrap().id, "400-4");
+    assert_eq!(resumed.requested_parts, 0);
+    assert!(!inputs(root).join(&id).join("sidenote-parts.json").exists());
+}
+
+fn check_admitted_input(
+    root: &Path,
+    hex: &Path,
+    id: &str,
+    submit: impl Fn() -> EndedNotes<Admission>,
+) {
+    let folder = inputs(root).join(id);
+    let mut config = crate::core::Config::default();
+    config.pipeline.profile = "experimental".into();
+    config.features.indic_engine = true;
+    config.labs.after_stop_language_routing = true;
+    store_io::write(&root.join("config.json"), &config).unwrap();
+    let override_path = folder.join("hex-original/transcript.ndjson");
+    let row = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+    let job = root.join("local/notes-jobs").join(format!("{id}.json"));
+    let before = fs::read(&job).unwrap();
+    let parts = folder.join("sidenote-parts.json");
+    let manifest = folder.join("manifest.json");
+    let mut earlier: Vec<Part> = serde_json::from_slice(&fs::read(&parts).unwrap()).unwrap();
+    earlier.truncate(1);
+    let mut edited: serde_json::Value =
+        serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    edited["notes_requested_at_ms"] = 123.into();
+    let settings = NotesSettings {
+        helper: Some(crate::core::notes::Helper::Codex),
+        enabled_at_ms: Some(1),
+        ..NotesSettings::default()
+    };
+    let typed = folder.join(crate::core::live::NOTES_FILE);
+    for (file, change) in [
+        (parts, serde_json::to_vec(&earlier).unwrap()),
+        (
+            override_path,
+            row.replace("Synthetic transcript", "Alternate synthetic text")
+                .into_bytes(),
+        ),
+        (manifest, serde_json::to_vec(&edited).unwrap()),
+    ] {
+        let original = fs::read(&file).ok();
+        fs::write(&file, &change).unwrap();
+        queue::drain_fake_summary(root, hex, &settings).unwrap();
+        assert!(!root.join("local/joined-transcripts").join(id).exists());
+        assert!(!folder.join("english-summary.json").exists());
+        queue::start_worker_in(root, hex, i64::MAX, || unreachable!()).unwrap();
+        assert!(matches!(submit(), EndedNotes::Waiting(_)));
+        assert_saved_bytes(&job, &before);
+        assert_saved_bytes(&file, &change);
+        assert_saved_bytes(&typed, b"synthetic old bytes");
+        if let Some(original) = original {
+            fs::write(file, original).unwrap();
+        } else {
+            fs::remove_file(file).unwrap();
+        }
+    }
+    assert!(matches!(
+        submit(),
+        EndedNotes::Admitted(Admission::Existing(_))
+    ));
+    assert_saved_bytes(&job, &before);
+    queue::drain_fake_summary(root, hex, &settings).unwrap();
+    assert!(folder.join("english-summary.json").is_file());
 }
 
 fn part(hex: &Path, id: &str, duration: u64, status: &str) {

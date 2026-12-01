@@ -15,6 +15,12 @@ pub enum EndedNotes<A> {
     Prepared(Option<io::Error>),
     Admitted(A),
 }
+#[cfg(test)]
+thread_local! {
+    pub(super) static BEFORE_PREPARE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 impl Meeting {
     fn same_parts(&self, other: &Self) -> bool {
         self.parts
@@ -41,6 +47,10 @@ impl Meeting {
             Err(error) => return Err(record_busy(error)),
         };
         let record = path(root, &self.id)?;
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_PREPARE_LOCK.take() {
+            hook();
+        }
         let _lock = store_io::try_lock(&record.with_extension("lock")).map_err(record_busy)?;
         let Some(mut saved) = read_locked(&record, &self.id)?
             .filter(|saved| saved.ended_in_hex() && saved.same_parts(self))
@@ -88,6 +98,9 @@ impl Meeting {
             return Err(io::Error::new(io::ErrorKind::WouldBlock, "notes_busy"));
         }
         let folder = inputs(root).join(&self.id);
+        if external {
+            super::super::notes::queue::verify_ended_input(root, self, &folder)?;
+        }
         let mut transcript = String::new();
         let mut offset = 0u64;
         for part in &mut self.parts {
@@ -108,7 +121,7 @@ impl Meeting {
             let raw = std::str::from_utf8(&raw).map_err(|_| store_io::invalid("Invalid text"))?;
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
                 let mut row: Value = serde_json::from_str(line)?;
-                if external && !row["text"].is_string() {
+                if external && !row["start_ms"].as_f64().is_some_and(|ms| ms >= 0.0) {
                     return Err(store_io::invalid("Invalid final transcript row"));
                 }
                 for field in ["start_ms", "end_ms"] {
@@ -123,6 +136,10 @@ impl Meeting {
                 }
             }
             offset = offset.saturating_add(part.duration_ms);
+        }
+        let rendered = super::super::notes::render_joined_transcript(&transcript);
+        if external && rendered.lines().count() != transcript.lines().count() {
+            return Err(store_io::invalid("Invalid final transcript row"));
         }
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
@@ -153,10 +170,7 @@ impl Meeting {
         store_io::atomic_write(&folder.join("transcript.ndjson"), transcript.as_bytes())?;
         store_io::write(&folder.join("manifest.json"), &manifest)?;
         store_io::write(&folder.join("sidenote-parts.json"), &self.parts)?;
-        store_io::atomic_write(
-            &folder.join("english-transcript.md"),
-            super::super::notes::render_joined_transcript(&transcript).as_bytes(),
-        )?;
+        store_io::atomic_write(&folder.join("english-transcript.md"), rendered.as_bytes())?;
         self.phase = Phase::Ended;
         self.requested_parts = self.parts.len();
         self.save_record_locked(record, None)?;
