@@ -23,6 +23,30 @@ thread_local! {
         const { std::cell::Cell::new(None) };
     pub(super) static FAIL_PREPARE_COMMIT: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    pub(super) static FAIL_BACKFILL_AFTER_PUBLISH: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+fn remove_new_sidecar(path: &Path) -> io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn backfill_baselines(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let result = store_io::atomic_write_checked(path, bytes, |_stage| {
+        #[cfg(test)]
+        if _stage == store_io::WriteStage::Published && FAIL_BACKFILL_AFTER_PUBLISH.replace(false) {
+            assert!(path.is_file());
+            return Err(io::Error::other("Synthetic backfill publication failure"));
+        }
+        Ok(())
+    });
+    if result.is_err() {
+        remove_new_sidecar(path)?;
+    }
+    result
 }
 
 impl Meeting {
@@ -142,10 +166,10 @@ impl Meeting {
             }
             let raw = std::str::from_utf8(&raw).map_err(|_| store_io::invalid("Invalid text"))?;
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-                let mut row: Value = serde_json::from_str(line)?;
-                if external && !super::super::notes::valid_external_row(&row) {
+                if external && !super::super::notes::valid_external_row(line) {
                     return Err(store_io::invalid("Invalid final transcript row"));
                 }
+                let mut row: Value = serde_json::from_str(line)?;
                 for field in ["start_ms", "end_ms"] {
                     if let Some(ms) = row[field].as_f64() {
                         row[field] = (ms + offset as f64).into();
@@ -194,7 +218,7 @@ impl Meeting {
                 }
                 // Backfill a missing legacy capture only after the prepared inputs match.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    store_io::atomic_write(&path, &baselines)?;
+                    backfill_baselines(&path, &baselines)?;
                 }
                 Err(error) => return Err(error),
             }
@@ -216,10 +240,8 @@ impl Meeting {
         if result.is_err() {
             if let Some(previous) = previous {
                 store_io::atomic_write(&sidecar, &previous)?;
-            } else if let Err(error) = std::fs::remove_file(&sidecar)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                return Err(error);
+            } else {
+                remove_new_sidecar(&sidecar)?;
             }
         }
         result?;

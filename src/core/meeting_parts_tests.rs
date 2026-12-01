@@ -171,6 +171,7 @@ fn guard2_rejects_malformed_preferred_rows_before_publication() {
     let rows: &[&[u8]] = &[
         b"{\r\n",
         br#"{"start_ms":0,"text":8}"#,
+        br#"{"start_ms":0,"text":"first","text":"second"}"#,
         br#"{"start_ms":"0","text":"Synthetic"}"#,
         br#"{"start_ms":0,"text":"Synthetic","source":null}"#,
         br#"{"start_ms":0,"text":"Synthetic","speaker":8}"#,
@@ -461,7 +462,8 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
             input::PART_BASELINES,
         ];
         let snapshot = files.map(|file| fs::read(folder.join(file)).unwrap());
-        fs::remove_file(folder.join(input::PART_BASELINES)).unwrap();
+        let sidecar = folder.join(input::PART_BASELINES);
+        fs::remove_file(&sidecar).unwrap();
         let admit = |_, source: &Path, id: &str| guard2_automatic(root, source, id);
         let submit = || {
             let reopened = read(root, &id).unwrap().unwrap();
@@ -469,6 +471,21 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
                 .admit_ended_notes(root, &hex, Automatic, admit)
                 .unwrap()
         };
+        let record = path(root, &id).unwrap();
+        let saved_record = fs::read(&record).unwrap();
+        let row_path = root.join("local/notes-jobs").join(format!("{id}.json"));
+        input::FAIL_BACKFILL_AFTER_PUBLISH.set(true);
+        let EndedNotes::Waiting(error) = submit() else {
+            panic!("expected a post-publication backfill failure");
+        };
+        assert_eq!(error.to_string(), "Synthetic backfill publication failure");
+        assert!(!input::FAIL_BACKFILL_AFTER_PUBLISH.get());
+        assert!(!sidecar.exists());
+        assert!(!row_path.exists());
+        assert_saved_bytes(&record, &saved_record);
+        for (file, bytes) in files[..4].iter().zip(&snapshot) {
+            assert_saved_bytes(&folder.join(file), bytes);
+        }
         let override_path = folder.join("hex-original/transcript.ndjson");
         store_io::atomic_write(&override_path, row.as_bytes()).unwrap();
         assert!(matches!(submit(), EndedNotes::Waiting(_)));
@@ -478,7 +495,6 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         };
         wake().unwrap();
         assert_eq!(launches.get(), 1);
-        let row_path = root.join("local/notes-jobs").join(format!("{id}.json"));
         let row = fs::read(&row_path).unwrap();
         let EndedNotes::Admitted(retry) = submit() else {
             panic!("expected the same durable admission after reopening");

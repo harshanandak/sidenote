@@ -26,10 +26,8 @@ pub(crate) fn frames(bytes: &[u8], part_count: usize) -> io::Result<Vec<&str>> {
         let frame = std::str::from_utf8(frame)
             .map_err(|_| store_io::invalid("Invalid preferred transcript encoding"))?;
         for line in frame.lines().filter(|line| !line.trim().is_empty()) {
-            let invalid_row = || store_io::invalid("Invalid preferred transcript row");
-            let row = serde_json::from_str(line).map_err(|_| invalid_row())?;
-            if !transcript::valid_external_row(&row) {
-                return Err(invalid_row());
+            if !transcript::valid_external_row(line) {
+                return Err(store_io::invalid("Invalid preferred transcript row"));
             }
         }
         frames.push(frame);
