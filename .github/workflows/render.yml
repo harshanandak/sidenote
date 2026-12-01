@@ -38,6 +38,7 @@ jobs:
       REPLACE_PR_ARTIFACT: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     outputs:
       scenes: ${{ steps.request.outputs.scenes }}
+      missing-before: ${{ steps.before.outputs.missing }}
     steps:
       - name: Start render clock
         id: clock
@@ -114,9 +115,14 @@ jobs:
         working-directory: source
         run: cargo build --locked --features dev -p sidenote --bin sidenote
       - name: Render before pictures
+        id: before
         env:
           SCENES: ${{ steps.request.outputs.scenes }}
-        run: python -I render-tools/tools/render_settings_build.py "--only=$env:SCENES" --review-pictures --output artifacts/render-pictures/before
+        run: |
+          python -I render-tools/tools/render_settings_build.py "--only=$env:SCENES" --review-pictures --allow-missing-scenes --output artifacts/render-pictures/before
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $missing = Get-Content -Raw -LiteralPath artifacts/render-pictures/before/missing-scenes.txt
+          "missing=$missing" >> $env:GITHUB_OUTPUT
       - name: Check out head
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -169,7 +175,7 @@ jobs:
 
   publish:
     needs: render
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.label.name == 'render-pictures' && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
@@ -181,36 +187,67 @@ jobs:
     env:
       GH_REPO: ${{ github.repository }}
       PR_NUMBER: ${{ github.event.number }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       STAGING: render-stage-${{ github.run_id }}
       SCENES: ${{ needs.render.outputs.scenes }}
+      MISSING_BEFORE: ${{ needs.render.outputs.missing-before }}
     steps:
-      # Keep the previous evidence until both renders have passed. This job only reads artifact data.
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          name: ${{ env.STAGING }}
-          path: pictures
-      - name: Prepare receipt
+      - name: Validate render archive and prepare receipt
+        if: needs.render.result == 'success'
         id: evidence
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           [[ "$PR_NUMBER" =~ ^[0-9]+$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$SCENES" =~ ^[A-Za-z0-9-]+(,[A-Za-z0-9-]+)*$ ]]
+          id=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts?name=$STAGING" \
+            --jq '.artifacts | if length == 1 then .[0].id else empty end')
+          [[ "$id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GH_REPO/actions/artifacts/$id/zip" > "$RUNNER_TEMP/render.zip"
+          python3 -I - <<'PY'
+          import hashlib, os, re, shutil, stat
+          from pathlib import Path
+          from zipfile import ZipFile
+
+          scenes = set(os.environ['SCENES'].split(','))
+          missing = set(filter(None, os.environ['MISSING_BEFORE'].split(',')))
+          if not all(re.fullmatch(r'[A-Za-z0-9-]+', name) for name in scenes) or not missing <= scenes:
+              raise SystemExit('Invalid render scene metadata')
+          expected = {
+              f'{side}/settings-{scene}-{width}-{theme}.{extension}'
+              for side, names in (('before', scenes - missing), ('after', scenes))
+              for scene in names for width in (1320, 360)
+              for theme in ('dark', 'light') for extension in ('png', 'json')
+          }
+          temp = Path(os.environ['RUNNER_TEMP'])
+          with ZipFile(temp / 'render.zip') as archive:
+              entries = {}
+              for entry in archive.infolist():
+                  name = entry.orig_filename
+                  kind = stat.S_IFMT(entry.external_attr >> 16)
+                  if (name not in expected or name in entries or kind not in (0, stat.S_IFREG)
+                          or entry.external_attr & 0x410):
+                      raise SystemExit('Unexpected or unsafe render archive entry')
+                  entries[name] = entry
+              if entries.keys() != expected:
+                  raise SystemExit('Render archive is missing expected pictures or trees')
+              if sum(len(name) + 66 for name in entries) + 2 * len(os.environ['SCENES']) > 64000:
+                  raise SystemExit('The receipt is too long for one PR comment. Request fewer scenes.')
+              Path('pictures').mkdir()
+              with (temp / 'render-receipt').open('w', encoding='utf-8') as receipt:
+                  for name, entry in sorted(entries.items()):
+                      destination = Path('pictures') / name
+                      destination.parent.mkdir(exist_ok=True)
+                      with archive.open(entry) as source, destination.open('xb') as output:
+                          shutil.copyfileobj(source, output)
+                      with destination.open('rb') as source:
+                          digest = hashlib.file_digest(source, 'sha256').hexdigest()
+                      print(name, digest, file=receipt)
+          PY
           echo "name=render-pictures-PR-$PR_NUMBER-${HEAD_SHA:0:7}" >> "$GITHUB_OUTPUT"
-          cd pictures
-          find before after ! -type d -print0 | LC_ALL=C sort -z > "$RUNNER_TEMP/render-files"
-          while IFS= read -r -d '' file; do
-            [[ "$file" =~ ^(before|after)/settings-[A-Za-z0-9-]+\.(png|json)$ ]]
-            [[ -f "$file" && ! -L "$file" ]]
-            hash=$(sha256sum -- "$file")
-            printf '%s %s\n' "$file" "${hash%% *}"
-          done < "$RUNNER_TEMP/render-files" > "$RUNNER_TEMP/render-receipt"
-          test -s "$RUNNER_TEMP/render-receipt"
-          # Leave room for the links and headings in GitHub's 65,536-character comment.
-          if (( $(wc -c < "$RUNNER_TEMP/render-receipt") + ${#SCENES} > 64000 )); then
-            echo 'The per-file receipt is too long for one PR comment. Request fewer scenes.'
-            exit 1
-          fi
+          echo "stage-id=$id" >> "$GITHUB_OUTPUT"
       - name: Delete previous render artifact
+        if: steps.evidence.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -227,40 +264,64 @@ jobs:
             fi
           done <<< "$candidates"
       - name: Upload current PR render artifact
+        if: steps.evidence.outcome == 'success'
         id: upload
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.evidence.outputs.name }}
-          path: |
-            pictures/*/settings-*.png
-            pictures/*/settings-*.json
+          path: pictures
           if-no-files-found: error
           retention-days: 7
+      - name: Delete staging artifact
+        if: steps.upload.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STAGING_ID: ${{ steps.evidence.outputs.stage-id }}
+        run: |
+          gh api --method DELETE "repos/$GH_REPO/actions/artifacts/$STAGING_ID" ||
+            echo '::warning::Staging artifact cleanup failed. It expires after one day.'
       - name: Update PR render comment
+        if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+          RENDER_RESULT: ${{ needs.render.result }}
         run: |
-          [[ "$ARTIFACT_ID" =~ ^[0-9]+$ ]]
           run_url="$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID"
           marker='<!-- sidenote-render-pictures -->'
-          body=$(printf '%s\n[Workflow run](%s) | [Before and after pictures](%s/artifacts/%s) (7 days)\n\nScenes: %s\n\nFile and SHA-256\n```text\n%s\n```' \
-            "$marker" "$run_url" "$run_url" "$ARTIFACT_ID" "$SCENES" "$(cat "$RUNNER_TEMP/render-receipt")")
-          comments=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments?per_page=100" |
-            jq -r --arg marker "$marker" '
-              .[] | select(.user.login == "github-actions[bot]" and (.body | startswith($marker))) | .id
+          comment=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments?per_page=100" |
+            jq -cs --arg marker "$marker" '
+              first(.[][] | select(.user.login == "github-actions[bot]" and (.body | startswith($marker)))) // {}
             ')
-          id=${comments%%$'\n'*}
+          id=$(jq -r '.id // empty' <<< "$comment")
+          body=$(printf '%s\n\nBase `%s` · Head `%s`\n' "$marker" "$BASE_SHA" "$HEAD_SHA")
+          if [[ "$UPLOAD_OUTCOME" == success && "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            body+=$(printf '\n<!-- render-evidence %s %s %s -->\n\n[Workflow run](%s) | [Pictures](%s/artifacts/%s) (7 days)\n\nScenes: %s' \
+              "$HEAD_SHA" "$GITHUB_RUN_ID" "$ARTIFACT_ID" "$run_url" "$run_url" "$ARTIFACT_ID" "$SCENES")
+            if [[ -n "$MISSING_BEFORE" ]]; then
+              body+=$(printf '\n\n%s (new in this PR, no before)' "$MISSING_BEFORE")
+            fi
+            body+=$(printf '\n\nFile and SHA-256\n```text\n%s\n```' "$(cat "$RUNNER_TEMP/render-receipt")")
+          else
+            failure='Publication failed'
+            [[ "$RENDER_RESULT" == success ]] || failure='Render failed'
+            body+=$(printf '\n\n[%s](%s).' "$failure" "$run_url")
+            old=$(jq -r '.body // ""' <<< "$comment")
+            read -r sha run artifact <<< "$(sed -nE 's/^<!-- render-evidence ([0-9a-f]{40}) ([0-9]+) ([0-9]+) -->$/\1 \2 \3/p' <<< "$old")"
+            if [[ -n "$sha" ]]; then
+              body+=$(printf '\n<!-- render-evidence %s %s %s -->\n\nPrevious successful render (%s).' "$sha" "$run" "$artifact" "$sha")
+              if [[ "$(gh api "repos/$GH_REPO/actions/artifacts/$artifact" --jq '.expired' 2>/dev/null)" == false ]]; then
+                body+=$(printf ' [Pictures](%s/%s/actions/runs/%s/artifacts/%s).' "$GITHUB_SERVER_URL" "$GH_REPO" "$run" "$artifact")
+              fi
+              receipt=${old#*$'\nFile and SHA-256\n'}
+              if [[ "$receipt" != "$old" ]]; then
+                body+=$(printf '\n\nFile and SHA-256\n%s' "$receipt")
+              fi
+            fi
+          fi
           if [[ "$id" =~ ^[0-9]+$ ]]; then
             gh api --method PATCH "repos/$GH_REPO/issues/comments/$id" -f body="$body" --silent
           else
             gh api --method POST "repos/$GH_REPO/issues/$PR_NUMBER/comments" -f body="$body" --silent
           fi
-      - name: Delete staging artifact
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          id=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/artifacts?name=$STAGING" \
-            --jq '.artifacts[0].id')
-          [[ "$id" =~ ^[0-9]+$ ]]
-          gh api --method DELETE "repos/$GH_REPO/actions/artifacts/$id"

@@ -14,7 +14,7 @@ PAGES=[('general','settings-general',900),('meetings-recording','settings-record
 
 PAGES.append(('experimental', 'settings-experimental', 900))
 
-def render(job):
+def render(job, allow_missing_scene=False):
  name,scene,width,theme,height,events=job
  tool_path=os.pathsep.join((str(gnu_bin()),os.environ.get('PATH','')))
  base=OUT/f'settings-{name}-{width}-{theme}'
@@ -71,7 +71,12 @@ def render(job):
   args+=['--script',str(script),'--at','mark:end']
  with (state/'render.log').open('w') as log:
   result=subprocess.run(args,cwd=ROOT,env=env,stdout=log,stderr=log,creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),timeout=180)
- assert result.returncode==0,(base.name,(state/'render.log').read_text()[-2000:])
+ if result.returncode:
+  log=(state/'render.log').read_text(encoding='utf-8',errors='replace')
+  if allow_missing_scene and result.returncode==2 and any(
+      line.startswith(f'no scene {json.dumps(scene)}; scenes: ') for line in log.splitlines()):
+   return None
+  raise RuntimeError((base.name,log[-2000:]))
  assert base.with_suffix('.png').is_file(),base
  tree=json.loads(base.with_suffix('.json').read_text(encoding='utf-8-sig'))
  assert not tree['warnings'],(base.name,tree['warnings'])
@@ -306,6 +311,7 @@ def main():
  parser=argparse.ArgumentParser();parser.add_argument('--cloud-ask',action='store_true');parser.add_argument('--quick',action='store_true');parser.add_argument('--only');parser.add_argument('--search-keys',action='store_true')
  parser.add_argument('--review-pictures',action='store_true',help='render the named pages at 1320 and 360 pixels in both themes')
  parser.add_argument('--validate-only',action='store_true',help='validate --only against the render jobs and exit')
+ parser.add_argument('--allow-missing-scenes',action='store_true',help='record scenes absent from the base executable')
  parser.add_argument('--channel', choices=('stable','dev'), default='dev')
  modes=parser.add_mutually_exclusive_group()
  modes.add_argument('--meeting-lift',choices=['before','after'])
@@ -322,6 +328,8 @@ def main():
  args=parser.parse_args()
  if (args.review_pictures or args.validate_only) and not args.only:
   parser.error('--review-pictures and --validate-only require --only')
+ if args.allow_missing_scenes and not args.review_pictures:
+  parser.error('--allow-missing-scenes requires --review-pictures')
  if args.meeting_lift:
   return meeting_lift(args.meeting_lift,args.output,args.exe)
  if args.refine_p1:
@@ -379,7 +387,11 @@ def main():
   if not selected <= {job[0] for job in jobs}:
    parser.error('unknown name in --only; choose from: '+', '.join(sorted({job[0] for job in jobs})))
   jobs=[job for job in jobs if job[0] in selected]
+ if args.review_pictures:
+  jobs=list(review_jobs(jobs))
  if args.validate_only:
+  for name,_,width,theme,_,_ in jobs:
+   print(f'{name} {width}px {theme}')
   print('PASS: render page names validated')
   return
  OUT.mkdir(parents=True,exist_ok=True)
@@ -387,7 +399,15 @@ def main():
   with tempfile.TemporaryDirectory(prefix='sidenote-review-render-') as state:
    STATE=Path(state)
    with ThreadPoolExecutor(max_workers=2) as pool:
-    paths=list(pool.map(render,review_jobs(jobs)))
+    paths=list(pool.map(lambda job: render(job,args.allow_missing_scenes),jobs))
+  if args.allow_missing_scenes:
+   missing={job[0] for job,path in zip(jobs,paths) if path is None}
+   if any(path and job[0] in missing for job,path in zip(jobs,paths)):
+    raise RuntimeError('Base scene availability differed across picture variants')
+   (OUT/'missing-scenes.txt').write_text(','.join(sorted(missing)),encoding='utf-8')
+   for name in sorted(missing):
+    print(f'{name}: new in this PR, no before')
+   paths=[path for path in paths if path is not None]
  else:
   with ThreadPoolExecutor(max_workers=2) as pool:paths=list(pool.map(render,jobs))
  for name in ('updates','hex-dictation','meetings-recording'):
