@@ -63,6 +63,12 @@ pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_END_RECORD_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Return the saved terminal record, or None if the observation no longer applies.
 pub fn end_in_hex(root: &Path, id: &str, expected_part: &str) -> io::Result<Option<Meeting>> {
     let Some(before_claim) = read(root, id)? else {
@@ -74,10 +80,15 @@ pub fn end_in_hex(root: &Path, id: &str, expected_part: &str) -> io::Result<Opti
         Err(err) => return Err(err),
     };
     let record = path(root, id)?;
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_END_RECORD_LOCK.take() {
+        hook();
+    }
     let _lock = store_io::lock(&record.with_extension("lock"))?;
     let Some(mut saved) = read(root, id)? else {
         return Ok(None);
     };
+    // A part attached before the record lock would be outside our claims.
     if saved.pending_start_ms.is_some()
         || saved
             .parts
@@ -567,15 +578,15 @@ impl Meeting {
         let Some(mut saved) = read(root, &self.id)? else {
             return Ok(false);
         };
+        let attached = saved.parts.iter().any(|part| part.id == id);
+        if saved.terminal_reason.is_some() && attached {
+            return Ok(false);
+        }
         if saved.pending_start_ms != Some(expected) {
-            let attached = saved.parts.iter().any(|part| part.id == id);
             if attached {
                 *self = saved;
             }
             return Ok(attached);
-        }
-        if saved.terminal_reason.is_some() && saved.parts.iter().any(|part| part.id == id) {
-            return Ok(false);
         }
         saved.resume_part(id, started_ms);
         store_io::write(&record, &saved)?;

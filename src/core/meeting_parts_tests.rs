@@ -354,6 +354,24 @@ fn empty_restore_cleanup_rereads_and_retains_the_record_lock() {
     *RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() = None;
 }
 
+fn compact_record(root: &Path, id: &str) -> Vec<u8> {
+    let saved = read(root, id).unwrap().unwrap();
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    store_io::atomic_write(&path(root, id).unwrap(), &bytes).unwrap();
+    bytes
+}
+
+fn assert_saved_bytes(path: &Path, expected: &[u8]) {
+    let bytes = file_reads::read(path, file_reads::SUMMARY_MAX).unwrap();
+    assert_eq!(bytes.as_ref(), expected);
+}
+
+fn assert_end_refused(root: &Path, id: &str, expected_part: &str) {
+    let bytes = compact_record(root, id);
+    assert!(end_in_hex(root, id, expected_part).unwrap().is_none());
+    assert_saved_bytes(&path(root, id).unwrap(), &bytes);
+}
+
 #[test]
 fn legacy_record_without_terminal_reason_loads() {
     let root = tempfile::tempdir().unwrap();
@@ -394,16 +412,10 @@ fn ended_in_hex_preserves_the_saved_record_and_typed_notes() {
     assert_eq!(serde_json::to_value(&ended).unwrap(), expected);
 
     let record = path(root, &recording.id).unwrap();
-    let compact = serde_json::to_vec(&ended).unwrap();
-    store_io::atomic_write(&record, &compact).unwrap();
+    let compact = compact_record(root, &recording.id);
     let repeated = end_in_hex(root, &recording.id, "200-2").unwrap().unwrap();
     assert_eq!(serde_json::to_value(repeated).unwrap(), expected);
-    assert_eq!(
-        file_reads::read(&record, file_reads::SUMMARY_MAX)
-            .unwrap()
-            .as_ref(),
-        compact
-    );
+    assert_saved_bytes(&record, &compact);
 
     let reopened = read(root, &recording.id)
         .unwrap()
@@ -411,12 +423,7 @@ fn ended_in_hex_preserves_the_saved_record_and_typed_notes() {
         .restore(root, &hex)
         .unwrap();
     assert_eq!(serde_json::to_value(reopened).unwrap(), expected);
-    assert_eq!(
-        file_reads::read(&notes, file_reads::SUMMARY_MAX)
-            .unwrap()
-            .as_ref(),
-        typed
-    );
+    assert_saved_bytes(&notes, typed);
 }
 
 #[test]
@@ -432,20 +439,21 @@ fn ended_in_hex_refuses_a_pending_start_changed_part_or_deleted_record() {
     let id = meeting.id.clone();
     meeting.pending_start_ms = Some(200);
     meeting.save(&state).unwrap();
-    assert!(end_in_hex(&state, &id, "100-1").unwrap().is_none());
+    assert_end_refused(&state, &id, "100-1");
     let saved = read(&state, &id).unwrap().unwrap();
     assert_eq!(saved.phase, Phase::Recording);
     assert_eq!(saved.pending_start_ms, Some(200));
     assert_eq!(saved.terminal_reason, None);
 
     assert!(meeting.confirm_pending(&state, "200-2", 200).unwrap());
-    assert!(end_in_hex(&state, &id, "100-1").unwrap().is_none());
+    assert_end_refused(&state, &id, "100-1");
     let saved = read(&state, &id).unwrap().unwrap();
     assert_eq!(saved.phase, Phase::Recording);
     assert_eq!(saved.parts.last().unwrap().id, "200-2");
     assert_eq!(saved.terminal_reason, None);
 
     meeting.pause(&state).unwrap();
+    assert_end_refused(&state, &id, "200-2");
     let store = Storage::new(&hex, &state).unwrap();
     store
         .delete(
@@ -458,6 +466,55 @@ fn ended_in_hex_refuses_a_pending_start_changed_part_or_deleted_record() {
         .unwrap();
     assert!(end_in_hex(&state, &id, "200-2").unwrap().is_none());
     assert!(read(&state, &id).unwrap().is_none());
+    assert!(!path(&state, &id).unwrap().exists());
+}
+
+#[test]
+fn ended_in_hex_rereads_parts_after_claiming() {
+    use std::{sync::mpsc, thread, time::Duration};
+
+    for expected_part in ["100-1", "200-2"] {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let recording = Meeting::begin(root, "100-1", 100).unwrap();
+        let id = recording.id.as_str();
+        thread::scope(|scope| {
+            let (ready, claimed) = mpsc::channel();
+            let (proceed, released) = mpsc::channel();
+            let ending = scope.spawn(move || {
+                BEFORE_END_RECORD_LOCK.set(Some(Box::new(move || {
+                    ready.send(()).unwrap();
+                    released.recv_timeout(Duration::from_secs(2)).unwrap();
+                })));
+                end_in_hex(root, id, expected_part)
+            });
+            claimed.recv_timeout(Duration::from_secs(2)).unwrap();
+            let mut resumed = recording.clone();
+            resumed.resume(root, "200-2", 200).unwrap();
+            let bytes = compact_record(root, id);
+            proceed.send(()).unwrap();
+            assert!(ending.join().unwrap().unwrap().is_none());
+            assert_saved_bytes(&path(root, id).unwrap(), &bytes);
+        });
+    }
+}
+
+#[test]
+fn stale_pending_confirmation_refuses_an_ended_part() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut pending = Meeting::pending(root, 100).unwrap();
+    let mut stale = pending.clone();
+    let mut repeated = pending.clone();
+    assert!(pending.confirm_pending(root, "100-1", 100).unwrap());
+    assert!(repeated.confirm_pending(root, "100-1", 100).unwrap());
+    assert_eq!(repeated.phase, Phase::Recording);
+
+    end_in_hex(root, &pending.id, "100-1").unwrap().unwrap();
+    let bytes = compact_record(root, &pending.id);
+    assert!(!stale.confirm_pending(root, "100-1", 100).unwrap());
+    assert_eq!(stale.pending_start_ms, Some(100));
+    assert_saved_bytes(&path(root, &pending.id).unwrap(), &bytes);
 }
 
 #[test]
@@ -466,6 +523,7 @@ fn ended_in_hex_survives_stale_saves_and_is_cleared_by_resume() {
     let root = root.path();
     let mut stale = Meeting::begin(root, "100-1", 100).unwrap();
     let record = path(root, &stale.id).unwrap();
+    let bytes = compact_record(root, &stale.id);
     let locked = store_io::lock(&record.with_extension("lock")).unwrap();
     let error = end_in_hex(root, &stale.id, "100-1").unwrap_err();
     assert!(super::super::meeting_delete::busy(&error));
@@ -473,6 +531,7 @@ fn ended_in_hex_survives_stale_saves_and_is_cleared_by_resume() {
         read(root, &stale.id).unwrap().unwrap().phase,
         Phase::Recording
     );
+    assert_saved_bytes(&record, &bytes);
     drop(locked);
 
     let mut ended = end_in_hex(root, &stale.id, "100-1").unwrap().unwrap();
@@ -487,13 +546,43 @@ fn ended_in_hex_survives_stale_saves_and_is_cleared_by_resume() {
     assert_eq!(saved.terminal_reason, Some(TerminalReason::EndedInHex));
     assert_eq!(saved.pending_start_ms, Some(200));
     assert_eq!(saved.parts[0].duration_ms, 90);
-    assert!(end_in_hex(root, &stale.id, "100-1").unwrap().is_none());
+    assert_end_refused(root, &stale.id, "100-1");
 
+    let bytes = compact_record(root, &stale.id);
     assert!(!ended.confirm_pending(root, "100-1", 100).unwrap());
+    assert_saved_bytes(&record, &bytes);
     assert!(ended.confirm_pending(root, "200-2", 200).unwrap());
     let saved = read(root, &stale.id).unwrap().unwrap();
     assert_eq!(saved.phase, Phase::Recording);
     assert_eq!(saved.terminal_reason, None);
     assert_eq!(saved.pending_start_ms, None);
     assert_eq!(saved.parts.last().unwrap().id, "200-2");
+}
+
+#[test]
+fn direct_resume_clears_terminal_state_only_after_the_save_succeeds() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let id = "100-1";
+    Meeting::begin(root, id, 100).unwrap();
+    let mut ended = end_in_hex(root, id, id).unwrap().unwrap();
+    let record = path(root, id).unwrap();
+    let bytes = compact_record(root, id);
+    let locked = store_io::lock(&record.with_extension("lock")).unwrap();
+    let error = ended.resume(root, "200-2", 200).unwrap_err();
+    assert!(super::super::meeting_delete::busy(&error));
+    assert_eq!(serde_json::to_vec(&ended).unwrap(), bytes);
+    assert_saved_bytes(&record, &bytes);
+    drop(locked);
+
+    ended.resume(root, "200-2", 200).unwrap();
+    let saved = read(root, id).unwrap().unwrap();
+    for resumed in [ended, saved] {
+        assert_eq!(resumed.phase, Phase::Recording);
+        assert_eq!(resumed.terminal_reason, None);
+        assert_eq!(resumed.pending_start_ms, None);
+        assert_eq!(resumed.parts.len(), 2);
+        assert_eq!(resumed.parts[0].id, id);
+        assert_eq!(resumed.parts[1].id, "200-2");
+    }
 }
