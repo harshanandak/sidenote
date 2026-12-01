@@ -14,7 +14,7 @@ PAGES=[('general','settings-general',900),('meetings-recording','settings-record
 
 PAGES.append(('experimental', 'settings-experimental', 900))
 
-def render(job):
+def render(job, allow_missing_scene=False):
  name,scene,width,theme,height,events=job
  tool_path=os.pathsep.join((str(gnu_bin()),os.environ.get('PATH','')))
  base=OUT/f'settings-{name}-{width}-{theme}'
@@ -71,7 +71,12 @@ def render(job):
   args+=['--script',str(script),'--at','mark:end']
  with (state/'render.log').open('w') as log:
   result=subprocess.run(args,cwd=ROOT,env=env,stdout=log,stderr=log,creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),timeout=180)
- assert result.returncode==0,(base.name,(state/'render.log').read_text()[-2000:])
+ if result.returncode:
+  log=(state/'render.log').read_text(encoding='utf-8',errors='replace')
+  if allow_missing_scene and result.returncode==2 and any(
+      line.startswith(f'no scene {json.dumps(scene)}; scenes: ') for line in log.splitlines()):
+   return None
+  raise RuntimeError((base.name,log[-2000:]))
  assert base.with_suffix('.png').is_file(),base
  tree=json.loads(base.with_suffix('.json').read_text(encoding='utf-8-sig'))
  assert not tree['warnings'],(base.name,tree['warnings'])
@@ -290,9 +295,23 @@ def refine_p8_pages(output, exe):
     render((f'meeting-refine-p8-tabs-{scene}-pages', 'screens-summary', width, 'dark', 1600 if width == 390 else 900, None))
 
 
+def review_jobs(jobs):
+ # Use the established desktop and narrow heights, including tall Engine scenes.
+ variants={(job[0],job[2]):job for job in jobs}
+ defaults={job[0]:job for job in jobs}
+ for name,default in defaults.items():
+  for width,reference in ((1320,1280),(360,390)):
+   _,scene,_,_,height,events=variants.get((name,reference),default)
+   for theme in ('dark','light'):
+    yield (name,scene,width,theme,height,events)
+
+
 def main():
- global OUT, EXE
+ global OUT, STATE, EXE
  parser=argparse.ArgumentParser();parser.add_argument('--cloud-ask',action='store_true');parser.add_argument('--quick',action='store_true');parser.add_argument('--only');parser.add_argument('--search-keys',action='store_true')
+ parser.add_argument('--review-pictures',action='store_true',help='render the named pages at 1320 and 360 pixels in both themes')
+ parser.add_argument('--validate-only',action='store_true',help='validate --only against the render jobs and exit')
+ parser.add_argument('--allow-missing-scenes',action='store_true',help='record scenes absent from the base executable')
  parser.add_argument('--channel', choices=('stable','dev'), default='dev')
  modes=parser.add_mutually_exclusive_group()
  modes.add_argument('--meeting-lift',choices=['before','after'])
@@ -307,6 +326,10 @@ def main():
  parser.add_argument('--output',type=Path,default=OUT)
  parser.add_argument('--exe',type=Path)
  args=parser.parse_args()
+ if (args.review_pictures or args.validate_only) and not args.only:
+  parser.error('--review-pictures and --validate-only require --only')
+ if args.allow_missing_scenes and not args.review_pictures:
+  parser.error('--allow-missing-scenes requires --review-pictures')
  if args.meeting_lift:
   return meeting_lift(args.meeting_lift,args.output,args.exe)
  if args.refine_p1:
@@ -328,7 +351,6 @@ def main():
  OUT=args.output.resolve()
  if args.exe:
   EXE=args.exe.resolve()
- OUT.mkdir(parents=True,exist_ok=True)
  jobs=[]
  setup_scenes=[('hex-setup','settings-hex-setup'),('hex-installing','settings-hex-installing'),('hex-install-failed','settings-hex-install-failed'),('hex-installed','settings-hex-installed'),('hex-meetings-off','settings-hex-meetings-off'),('hex-meetings-enable','settings-hex-meetings-enable')]
  for theme in ('dark','light'):
@@ -360,8 +382,34 @@ def main():
   mapping=json.loads((ROOT/'tools/ui-fixtures/settings-search-map.json').read_text(encoding='utf-8'))
   jobs=[('legacy-search-'+str(i).zfill(2),'settings-search',1280,'light',900,[tap('hex-filter',.2),dict(type='type',text=item['key'],t=.4),dict(type='key',name='Enter',t=1.)]) for i,item in enumerate(mapping)]
  if args.quick:jobs=[j for j in jobs if j[0] in ('updates','hex-dictation','meetings-recording') and j[2]==1280 and j[3]=='dark']
- if args.only:jobs=[j for j in jobs if j[0] in args.only.split(',')]
- with ThreadPoolExecutor(max_workers=2) as pool:paths=list(pool.map(render,jobs))
+ if args.only:
+  selected={name.strip() for name in args.only.split(',')}
+  if not selected <= {job[0] for job in jobs}:
+   parser.error('unknown name in --only; choose from: '+', '.join(sorted({job[0] for job in jobs})))
+  jobs=[job for job in jobs if job[0] in selected]
+ if args.review_pictures:
+  jobs=list(review_jobs(jobs))
+ if args.validate_only:
+  for name,_,width,theme,_,_ in jobs:
+   print(f'{name} {width}px {theme}')
+  print('PASS: render page names validated')
+  return
+ OUT.mkdir(parents=True,exist_ok=True)
+ if args.review_pictures:
+  with tempfile.TemporaryDirectory(prefix='sidenote-review-render-') as state:
+   STATE=Path(state)
+   with ThreadPoolExecutor(max_workers=2) as pool:
+    paths=list(pool.map(lambda job: render(job,args.allow_missing_scenes),jobs))
+  if args.allow_missing_scenes:
+   missing={job[0] for job,path in zip(jobs,paths) if path is None}
+   if any(path and job[0] in missing for job,path in zip(jobs,paths)):
+    raise RuntimeError('Base scene availability differed across picture variants')
+   (OUT/'missing-scenes.txt').write_text(','.join(sorted(missing)),encoding='utf-8')
+   for name in sorted(missing):
+    print(f'{name}: new in this PR, no before')
+   paths=[path for path in paths if path is not None]
+ else:
+  with ThreadPoolExecutor(max_workers=2) as pool:paths=list(pool.map(render,jobs))
  for name in ('updates','hex-dictation','meetings-recording'):
   source=OUT/f'settings-{name}-1280-dark.png'
   if source.exists():shutil.copyfile(source,OUT/f'{name}-1280-dark.png')
