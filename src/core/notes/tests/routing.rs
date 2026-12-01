@@ -1,4 +1,5 @@
 use super::*;
+use crate::core::meeting_parts::{self, EndedNotes, Meeting, NotesIntent::Automatic};
 use crate::core::meeting_router::revision::{self, Revision};
 pub(super) fn dir(root: &Path) -> PathBuf {
     root.join("local/transcripts").join(ID)
@@ -135,7 +136,6 @@ fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
 
 #[test]
 fn damaged_bound_receipt_stays_visible_and_inactive_without_rewriting_it() {
-    use crate::core::meeting_parts::{self, Meeting};
     let (temp, first, settings) = routing_setup();
     let root = &temp.0;
     let hex = first.parent().unwrap();
@@ -189,6 +189,176 @@ fn damaged_bound_receipt_stays_visible_and_inactive_without_rewriting_it() {
         super::super::status_records(root, [ID])[ID].state,
         JobState::Queued
     );
+}
+
+#[test]
+fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
+    let (temp, first, settings) = routing_setup();
+    let root = &temp.0;
+    let hex = first.parent().unwrap();
+    let mut config: crate::core::Config = store_io::read(&root.join("config.json")).unwrap();
+    config.labs.after_stop_language_routing = false;
+    store_io::write(&root.join("config.json"), &config).unwrap();
+    let mut meeting = Meeting::begin(root, ID, 1793946600000).unwrap();
+    let second = hex.join("1793946900000-456");
+    let speech = fs::read(first.join("transcript.ndjson")).unwrap();
+    let manifest = |folder: &Path, duration_ms| {
+        store_io::write(
+            &folder.join("manifest.json"),
+            &serde_json::json!({"status":"complete", "duration_ms":duration_ms}),
+        )
+        .unwrap()
+    };
+    manifest(&first, 20_000);
+    fs::write(
+        first.join("transcript.ndjson"),
+        br#"{"start_ms":0,"text":"Short first part"}"#,
+    )
+    .unwrap();
+    let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
+    let short = ended
+        .admit_ended_notes(root, hex, Automatic, |_, inputs, id| {
+            queue::enqueue_request(root, inputs, id, None, &settings, false).map(Some)
+        })
+        .unwrap();
+    assert!(matches!(short, EndedNotes::Admitted(Admission::Skipped)));
+    assert!(queue::read(root, ID).unwrap().is_none());
+    meeting
+        .resume(root, "1793946900000-456", 1793946900000)
+        .unwrap();
+    manifest(&second, 40_000);
+    fs::write(second.join("transcript.ndjson"), speech).unwrap();
+    ended = meeting_parts::end_in_hex(root, ID, "1793946900000-456")
+        .unwrap()
+        .unwrap();
+    let folder = meeting_parts::inputs(root).join(ID);
+    let admitted = ended
+        .admit_ended_notes(root, hex, Automatic, |_, _, id| {
+            let saved = meeting_parts::read(root, id)?.unwrap();
+            let capture = super::super::external_baselines::Capture::read(&folder, &saved)?;
+            if !capture.eligible(root, id, &capture.revision())? {
+                return Ok(None);
+            }
+            queue::bind_fixture(root, &folder, &saved, &settings).map(Some)
+        })
+        .unwrap();
+    let EndedNotes::Admitted(generation) = admitted else {
+        panic!("resumed capture was not admitted")
+    };
+    ended
+        .save_progress(root, false, Some(("1793946900000-456", 900_000)))
+        .unwrap();
+    let blocked = || {
+        queue::start_worker_in(root, hex, i64::MAX, || panic!("invalid input launched")).unwrap();
+        drain(root, &settings, &mut Fake::new(vec![]));
+    };
+    let sidecar = folder.join("sidenote-part-baselines.bin");
+    let frames = fs::read(&sidecar).unwrap();
+    fs::remove_file(&sidecar).unwrap();
+    blocked();
+    assert!(queue::active(root, ID).unwrap());
+    fs::write(&sidecar, b"invalid frames").unwrap();
+    blocked();
+    fs::write(sidecar, frames).unwrap();
+    let suppression = root.join("local/deleted-meeting-ids.json");
+    store_io::write(&suppression, &serde_json::json!({(ID):"Synthetic receipt"})).unwrap();
+    blocked();
+    fs::remove_file(suppression).unwrap();
+    let modified = folder.clone();
+    queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || {
+        let path = modified.join("manifest.json");
+        let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
+        manifest["duration_ms"] = 600_000.into();
+        store_io::write(&path, &manifest).unwrap();
+        fs::write(
+            modified.join("transcript.ndjson"),
+            br#"{"start_ms":1,"text":"Wrong speech"}"#,
+        )
+        .unwrap();
+    })));
+    fs::write(folder.join("quick-title.json"), r#"{"title":"Synthetic"}"#).unwrap();
+    let mut fake = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
+    drain(root, &settings, &mut fake);
+    assert!(fake.calls[0].0.contains(PRIVATE));
+    assert!(fake.calls[0].0.contains("Length: about 1 minutes\n"));
+    assert!(
+        fs::read_to_string(folder.join("english-transcript.md"))
+            .unwrap()
+            .contains(PRIVATE)
+    );
+    assert_eq!(
+        queue::read(root, ID).unwrap().unwrap().generation,
+        Some(generation)
+    );
+}
+
+#[test]
+fn bound_routed_retry_preserves_saved_redo_and_falls_back_for_empty_export() {
+    let (temp, first, settings) = routing_setup();
+    let root = &temp.0;
+    let hex = first.parent().unwrap();
+    let preferred = first.join("hex-original/transcript.ndjson");
+    store_io::atomic_write(
+        &preferred,
+        br#"{"start_ms":1000,"text":"Synthetic routed speech"}"#,
+    )
+    .unwrap();
+    Meeting::begin(root, ID, 1793946600000).unwrap();
+    let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
+    let folder = ended.prepare_notes(root, hex).unwrap();
+    let path = folder.join("manifest.json");
+    let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
+    manifest["notes_requested_at_ms"] = 1.into();
+    store_io::write(&path, &manifest).unwrap();
+    queue::bind_fixture(root, &folder, &ended, &settings).unwrap();
+    fs::write(preferred, b"Modified physical override").unwrap();
+    fs::write(folder.join("quick-title.json"), r#"{"title":"Synthetic"}"#).unwrap();
+    let mut first_run = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(root, &settings, &mut first_run);
+    assert!(first_run.calls[0].0.contains("Synthetic routed speech"));
+    assert!(queue::input_finished(root, &folder, ID).unwrap());
+    let pin = queue::read(root, ID)
+        .unwrap()
+        .unwrap()
+        .transcript_revision
+        .unwrap();
+    let job_path = root.join("local/notes-jobs").join(format!("{ID}.json"));
+    let run = |request, text: &str| {
+        let mut job = queue::read(root, ID).unwrap().unwrap();
+        job.request = Some(request);
+        job.state = JobState::Queued;
+        job.replace_summary = true;
+        store_io::write(&job_path, &job).unwrap();
+        let mut fake = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
+        drain(root, &settings, &mut fake);
+        assert!(fake.calls[0].0.contains(text));
+    };
+    fs::write(folder.join("audio-evidence.json"), b"{broken").unwrap();
+    run(Request::TryAgain, "Synthetic routed speech");
+    assert_eq!(
+        queue::read(root, ID)
+            .unwrap()
+            .unwrap()
+            .transcript_revision
+            .as_deref(),
+        Some(pin.as_str())
+    );
+    fs::remove_file(
+        root.join("local/joined-transcripts")
+            .join(ID)
+            .join(format!("{pin}.json")),
+    )
+    .unwrap();
+    let summary_path = folder.join("english-summary.json");
+    let summary_before = fs::read(&summary_path).unwrap();
+    let export = folder.join("english-transcript.md");
+    let saved = fs::read(&export).unwrap();
+    run(Request::RedoTasks, "Synthetic routed speech");
+    assert_eq!(fs::read(&export).unwrap(), saved);
+    fs::write(&export, []).unwrap();
+    run(Request::RedoTasks, PRIVATE);
+    assert!(fs::read_to_string(&export).unwrap().contains(PRIVATE));
+    assert_eq!(fs::read(summary_path).unwrap(), summary_before);
 }
 
 #[test]

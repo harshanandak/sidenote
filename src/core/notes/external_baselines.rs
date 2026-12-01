@@ -91,7 +91,7 @@ fn valid_transcript(bytes: &[u8]) -> io::Result<&str> {
 pub(crate) struct Capture {
     pub(crate) manifest: Vec<u8>,
     ordered: Vec<u8>,
-    parts: Vec<Part>,
+    pub(super) parts: Vec<Part>,
     transcript: Vec<u8>,
     pub(crate) baselines: Vec<u8>,
 }
@@ -140,5 +140,17 @@ impl Capture {
             hash.update(blake3::hash(bytes).as_bytes());
         }
         format!("ended:{}:{}", self.parts.len(), hash.finalize().to_hex())
+    }
+
+    pub(super) fn eligible(&self, root: &Path, id: &str, revision: &str) -> io::Result<bool> {
+        use crate::core::recording_guard::{Eligibility, eligibility_captured};
+        Ok(
+            eligibility_captured(root, id, &self.manifest, &self.transcript, Some(revision))?
+                == Eligibility::Eligible,
+        )
+    }
+
+    pub(super) fn transcript(&self) -> io::Result<&str> {
+        std::str::from_utf8(&self.transcript).map_err(io::Error::other)
     }
 }
