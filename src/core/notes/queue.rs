@@ -85,10 +85,12 @@ impl Job {
         }
     }
     fn ready(&self, time: i64, root: &Path) -> bool {
-        (matches!(self.state, JobState::Queued | JobState::Running)
-            && (self.message != "waiting for transcript revision"
-                || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
-                || self.next_try_at.is_none_or(|at| at <= time)))
+        (matches!(
+            self.state,
+            JobState::Queued | JobState::Running | JobState::InputBlocked
+        ) && (self.message != "waiting for transcript revision"
+            || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
+            || self.next_try_at.is_none_or(|at| at <= time)))
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
     }
     fn bound_parts(&self) -> Option<usize> {
@@ -274,9 +276,17 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
         if automatic_aggregate {
             match (retained_capture(&folder, &m, job), receipt) {
                 (Ok(Some(capture)), Some(revision)) => {
-                    return Ok(capture
-                        .eligible(root, id, revision)?
-                        .then(|| Input::Original(Some(Box::new(capture)))));
+                    return match capture.eligible(root, id, revision) {
+                        Ok(true) => Ok(Some(Input::Original(Some(Box::new(capture))))),
+                        Ok(false) => Ok(None),
+                        Err(error)
+                            if job.state == JobState::InputBlocked
+                                || core::meeting_delete::busy(&error) =>
+                        {
+                            Ok(None)
+                        }
+                        Err(error) => Err(error),
+                    };
                 }
                 (Ok(None), _) => {}
                 _ => return Ok(None),
@@ -647,6 +657,7 @@ fn failure(root: &Path, id: &str, job: &mut Job, error: Failure) -> io::Result<(
             "HELPER_UNAVAILABLE_LINUX",
         ),
         Failure::Consent => (JobState::NoHelper, "notes permission changed"),
+        Failure::InputBlocked => (JobState::InputBlocked, "recording guard could not be read"),
         Failure::Missing => (JobState::HelperMissing, "agent missing"),
         Failure::Limit { exit } => (JobState::HelperLimit { exit }, "HELPER_LIMIT"),
         Failure::Auth { exit } => (JobState::HelperAuth { exit }, "HELPER_AUTH"),
@@ -725,7 +736,9 @@ fn process(
         Input::Original(ref capture) => capture.as_deref(),
         _ => None,
     };
-    if !matches!(input, Input::Pinned(_))
+    let resume_sorting = captured.is_some() && job.sorting_pending;
+    if !resume_sorting
+        && !matches!(input, Input::Pinned(_))
         && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
     {
         job.transcript_revision = None;
@@ -813,16 +826,28 @@ fn process(
     pinned.helper = Some(helper);
     pinned.model = job.model.clone();
     let settings = &pinned;
+    if let Some((input, revision)) = captured.zip(job.input_revision.as_deref())
+        && let Err(error) = (prompt::Source::Captured {
+            input,
+            id,
+            revision,
+        })
+        .check(root)
+    {
+        return failure(root, id, job, error);
+    }
     let attempt = attempt::Attempt::start(root, id, job)?;
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
-    let saved_redo = if captured.is_some() && job.request == Some(Request::RedoTasks) {
-        let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
-        (!saved.trim().is_empty()).then_some(saved)
-    } else {
-        None
-    };
+    let saved_redo =
+        if !resume_sorting && captured.is_some() && job.request == Some(Request::RedoTasks) {
+            let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
+            (!saved.trim().is_empty()).then_some(saved)
+        } else {
+            None
+        };
     let (routed, saved) = match input {
+        _ if resume_sorting => (None, None),
         Input::Original(Some(_)) if saved_redo.is_some() => (None, saved_redo),
         Input::Original(Some(ref capture)) => {
             let frames = external_baselines::frames(&capture.baselines, capture.parts.len())?;
@@ -900,7 +925,9 @@ fn process(
         Some(input) => Ok(transcript::render(input.transcript()?)),
         None => transcript::read(&folder),
     };
-    let mut transcript = if let Some(selection) = routed {
+    let mut transcript = if resume_sorting {
+        String::new()
+    } else if let Some(selection) = routed {
         // Translation is all or nothing: a failure leaves the original text in place.
         english.map_or_else(|| selection.render(), |e| selection.render_english(&e))
     } else if let Some(saved) = saved {
@@ -919,7 +946,7 @@ fn process(
     } else {
         transcript::write(&folder)?
     };
-    if transcript.is_empty() {
+    if !resume_sorting && transcript.is_empty() {
         return write(root, id, job, JobState::Empty, "empty transcript");
     }
     let minutes = duration
@@ -957,8 +984,14 @@ fn process(
             );
         }
     }
-    let typed = text(&folder.join("notes.md"), file_reads::JOURNAL_MAX)?;
-    let glossary = run.glossary();
+    let (typed, glossary) = if resume_sorting {
+        (String::new(), Vec::new())
+    } else {
+        (
+            text(&folder.join("notes.md"), file_reads::JOURNAL_MAX)?,
+            run.glossary(),
+        )
+    };
     if !prompt::bounded_inputs(&typed, &glossary) {
         return write(
             root,
@@ -1001,7 +1034,7 @@ fn process(
             revision,
         },
     );
-    if job.request == Some(Request::RedoTasks) {
+    if job.request == Some(Request::RedoTasks) && !resume_sorting {
         // The automatic Tasks switch does not apply to an explicit redo.
         return redo_tasks(
             job,
@@ -1024,15 +1057,20 @@ fn process(
     let (summary, fallback) = if sort_only {
         let mut summary = edits.generated()?;
         let replacement = job.sorting_pending && job.replace_summary;
-        if !replacement {
+        if !replacement && job.request != Some(Request::RedoTasks) {
             edits.overlay(&mut summary)?;
         }
         (
             existing_summary(summary)?,
-            replacement && job.instructions == "default-fallback",
+            (resume_sorting || replacement) && job.instructions == "default-fallback",
         )
     } else {
         if !folder.join("quick-title.json").exists() {
+            if captured.is_some()
+                && let Err(error) = prompt_source.check(root)
+            {
+                return failure(root, id, job, error);
+            }
             stage(root, id, job, JobStage::Title)?;
             let title_model = if helper == Helper::Claude {
                 "claude-haiku-5-5"
@@ -1133,7 +1171,12 @@ fn process(
         );
         stage(root, id, job, JobStage::Publish)?;
         match settle.publish_summary(id, &serde_json::from_slice(&bytes)?, !job.replace_summary) {
-            Ok(()) => job.sorting_pending = job.replace_summary,
+            Ok(()) => {
+                job.sorting_pending = job.replace_summary || captured.is_some();
+                if captured.is_some() {
+                    stage(root, id, job, JobStage::Tasks)?;
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 return write(
                     root,
@@ -1170,7 +1213,7 @@ fn process(
             );
         }
     };
-    if !tasks_enabled {
+    if !tasks_enabled && job.request != Some(Request::RedoTasks) {
         return write(
             root,
             id,
@@ -1198,6 +1241,7 @@ fn process(
     });
     let tasks_failed = match answer {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
+        Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
         Ok(answer) => {
             if answer.fallback {
                 let _ = log(root, id, "tasks used default fallback");
@@ -1318,6 +1362,8 @@ pub(super) fn drain_locked(
                 Ok(Some(job)) if job.ready(now(), root) => {
                     if job_input(root, meetings, id, &job)?.is_some() {
                         ready.push(id.to_owned());
+                    } else if job.state == JobState::InputBlocked {
+                        deferred.insert(id.to_owned());
                     }
                 }
                 Ok(Some(job))
@@ -1389,6 +1435,9 @@ pub(super) fn drain_locked(
         }
         // Keep the input read under the claims so processing cannot fall back to the capture.
         let Some(mut input) = job_input(root, meetings, &id, &job)? else {
+            if job.state == JobState::InputBlocked {
+                deferred.insert(id);
+            }
             continue;
         };
         #[cfg(test)]
@@ -1428,7 +1477,7 @@ pub(super) fn drain_locked(
                 || (!before.replace_summary
                     && before.request != Some(Request::RedoTasks)
                     && meetings.join(&id).join("english-summary.json").is_file());
-            if before.replace_summary && job.sorting_pending {
+            if job.sorting_pending {
                 before.instructions = job.instructions;
             }
             store_io::write(&job_path(root, &id), &before)?;
@@ -1449,6 +1498,9 @@ pub(super) fn drain_locked(
                 },
                 "local notes data could not be read or written",
             )?;
+        }
+        if job.state == JobState::InputBlocked {
+            deferred.insert(id);
         }
     }
 }
@@ -1747,6 +1799,16 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
     core::TaskStore::new(root.to_owned()).preserve_redo(id, &old.todo, &new.todo)?;
     core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
         .publish_summary(id, &source, false)?;
+    if matches!(prompt_source, prompt::Source::Captured { .. }) {
+        job.sorting_pending = true;
+        job.instructions = match (answer.fallback, answer.custom) {
+            (true, _) => "default-fallback",
+            (_, true) => "custom",
+            _ => "default",
+        }
+        .into();
+        stage(root, id, job, JobStage::Tasks)?;
+    }
     let sorted = call.ladder(
         run,
         Agent::Tasks,
@@ -1755,6 +1817,7 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
     );
     let tasks_failed = match sorted {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
+        Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
         Ok(sorted) => {
             core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
                 .publish_projects(
