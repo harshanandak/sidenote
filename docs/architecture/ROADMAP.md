@@ -305,12 +305,13 @@ for H8. M5 waits for H3 and H7. M12 and M13 wait for the M0 results. The UI lane
 **C3. Export and import** (1 day)
 - **Deps:** C1. **Accept:** JSON and Markdown export per thread and for all threads, `--export-chats`, and a JSON round trip.
 
-**C4. Local FTS5 index** (3 days)
-- **Deps:** C1, F4. **Files:** `src/core/index.rs`, `Cargo.toml` (`rusqlite`, bundled).
+**C4. Local FTS5 index** (3 days; widened by [ADR 0010](adr-0010-work-knowledge.md))
+- **Deps:** none for a personal-workspace index on `LegacySource`. C1 is needed for chat threads in the index. Each entity kind moves to `StoreSource` after its Store lane: F3 for chat, F4 for meetings, F5 for tasks, memory and checks. Team workspaces wait for a workspace-aware source. **Files:** `src/core/index.rs`, `Cargo.toml` (`rusqlite`, bundled).
 - **Accept:**
-  - The index rebuilds from the Store.
-  - Search covers meetings, tasks and chat.
-  - Deleting `index.sqlite` loses nothing.
+  - The index rebuilds from its `IndexSource`: `LegacySource` (personal only) now, and the Store one entity kind at a time, each after a parity test.
+  - Search covers meetings with transcript passages, tasks, memory records, people, knowledge sources, and chat once C1 lands.
+  - There is one index file per workspace, and deleting it loses nothing.
+  - The ADR 0010 question set passes in CI, and search p95 is 50 ms or less on the synthetic scene.
 
 **C5. `propose_chat_summary`, local** (2 days)
 - **Deps:** C1. **Files:** `src/core/agent_tools.rs`, `src/mcp.rs`, `src/core/config.rs`.
