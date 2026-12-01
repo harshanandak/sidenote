@@ -14,3 +14,18 @@ function Get-ProofStatusField([string]$Message) {
         default { 'unknown' }
     }
 }
+
+function Get-ProofRootCleanupReason([Exception]$Exception) {
+    while ($Exception -is [Management.Automation.MethodInvocationException] -and $Exception.InnerException) {
+        $Exception = $Exception.InnerException
+    }
+    if ($Exception -is [UnauthorizedAccessException]) { return 'access_denied' }
+    if ($Exception -is [IO.PathTooLongException]) { return 'path_too_long' }
+    switch ($Exception.HResult) {
+        0x80070005 { 'access_denied' }
+        0x80070020 { 'sharing_violation' }
+        0x80070091 { 'not_empty' }
+        0x800700CE { 'path_too_long' }
+        default { 'other' }
+    }
+}

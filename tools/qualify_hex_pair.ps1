@@ -28,7 +28,8 @@ try {
     $result = Invoke-HexPairQualification $WorkRoot $paths $hashes $pin $target $limits
     $result | ConvertTo-Json -Depth 8
 } catch {
-    if ($_.Exception.Message -cmatch '\AHex pair qualification failed: (input|admit|stage|evidence|install|verify-install|start|ready|quit|stopped|relaunch|probe|final|cleanup)\.\z') {
+    if ($_.Exception.Message -cmatch ('\AHex pair qualification failed: (?:input|admit|stage|evidence|install|verify-install|start|ready|' +
+            'quit|stopped|relaunch|probe|final|cleanup\.(?:stop|processes|files|job))\.\z')) {
         $failure = $_.Exception.Message
     }
     [Console]::Error.WriteLine($failure)

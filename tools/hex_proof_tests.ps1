@@ -191,6 +191,15 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
     $results -cnotcontains 'ok qualification.selection.protected_main' -or $results -cnotcontains 'ok qualification.selection.release_exclusion') {
     throw 'FAIL runner.test_registration (expected fixture reports were absent)'
 }
+$cleanupReports = @('pair.cleanup_full_entry') +
+    @('stop', 'processes', 'files', 'job', 'first_failure', 'prior_failure' | ForEach-Object { "qualification.prepare.cleanup_$_" }) +
+    @('readonly', 'reason_classes', 'forwarding', 'rejects_unlisted', 'exact_streams', 'prior_failure',
+        'forward_stop', 'forward_processes', 'forward_files', 'forward_job',
+        'reject_0', 'reject_1', 'reject_2', 'reject_3', 'reject_root' |
+        ForEach-Object { "prepare.entry.cleanup_$_" })
+foreach ($report in $cleanupReports) {
+    if ($results -cnotcontains "ok $report") { throw "FAIL runner.test_registration (missing $report)" }
+}
 $speechFixture = @(& python -I -B (Join-Path $PSScriptRoot 'hex_prepare_speech_self_test.py'))
 if ($LASTEXITCODE -ne 0 -or $speechFixture -cnotcontains 'ok qualification.prepare.speech_normalization') {
     throw 'FAIL qualification.prepare.speech_normalization'
