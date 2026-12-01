@@ -42,6 +42,7 @@ jobs:
     outputs:
       scenes: ${{ steps.request.outputs.scenes }}
       missing-before: ${{ steps.before.outputs.missing }}
+      video-flows: ${{ steps.request.outputs.video-flows }}
       videos: ${{ steps.videos.outputs.receipts }}
     steps:
       - name: Start render clock
@@ -77,16 +78,23 @@ jobs:
           $videoSelection = $env:INPUT_VIDEO_FLOWS
           if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
             $event = Get-Content -Raw -LiteralPath $env:GITHUB_EVENT_PATH | ConvertFrom-Json
+            $body = [string]$event.pull_request.body
             $fence = '(?m)^ {0,3}```[A-Za-z0-9_-]*[ \t]*\r?\n[ \t]*render-pictures:[ \t]*([^\r\n]+)\r?\n {0,3}```[ \t]*\r?$'
-            $blocks = [regex]::Matches([string]$event.pull_request.body, $fence)
+            $blocks = [regex]::Matches($body, $fence)
             if ($blocks.Count -ne 1) {
               throw 'Add one fenced block containing a render-pictures: general,appearance line to the PR body.'
             }
             $selection = $blocks[0].Groups[1].Value
             $videoFence = $fence.Replace('render-pictures:', 'video-flows:')
-            $videoBlocks = [regex]::Matches([string]$event.pull_request.body, $videoFence)
-            if ($videoBlocks.Count -gt 1) { throw 'Use one fenced video-flows block.' }
-            if ($videoBlocks.Count -eq 1) { $videoSelection = $videoBlocks[0].Groups[1].Value }
+            $videoBlocks = [regex]::Matches($body, $videoFence)
+            $videoHelp = 'Use one three-backtick fenced block containing a nonempty video-flows: ask-picker-flow declaration.'
+            if ($videoBlocks.Count -gt 1 -or [regex]::Replace($body, $videoFence, '') -match '\bvideo-flows\b') {
+              throw $videoHelp
+            }
+            if ($videoBlocks.Count -eq 1) {
+              $videoSelection = $videoBlocks[0].Groups[1].Value
+              if ([string]::IsNullOrWhiteSpace($videoSelection)) { throw $videoHelp }
+            }
           }
           $scenes = ($selection -split ',' | ForEach-Object { $_.Trim() }) -join ','
           if ($scenes -cnotmatch '\A[A-Za-z0-9-]+(?:,[A-Za-z0-9-]+)*\z') {
@@ -248,6 +256,7 @@ jobs:
       STAGING: render-stage-${{ github.run_id }}
       SCENES: ${{ needs.render.outputs.scenes }}
       MISSING_BEFORE: ${{ needs.render.outputs.missing-before }}
+      VIDEO_FLOWS: ${{ needs.render.outputs.video-flows }}
       VIDEOS: ${{ needs.render.outputs.videos }}
     steps:
       - name: Validate render archive and prepare receipt
@@ -276,6 +285,11 @@ jobs:
               for scene in names for width in (1320, 360)
               for theme in ('dark', 'light') for extension in ('png', 'json')
           }
+          flows = set(filter(None, os.environ['VIDEO_FLOWS'].split(',')))
+          if not all(re.fullmatch(r'[A-Za-z0-9-]+', flow) for flow in flows):
+              raise SystemExit('Invalid requested video flow names')
+          requested_videos = {f'videos/{flow}.mp4' for flow in flows}
+          expected.update(requested_videos)
           videos = {}
           for video in json.loads(os.environ['VIDEOS'] or '[]'):
               name, size, duration = video['name'], video['bytes'], video['duration']
@@ -285,7 +299,8 @@ jobs:
                       or type(duration) not in (int, float) or not 5 <= duration <= 20):
                   raise SystemExit('Invalid video receipt metadata')
               videos[path] = (size, duration)
-          expected.update(videos)
+          if videos.keys() != requested_videos:
+              raise SystemExit('Video receipts do not match the requested video flows')
           temp = Path(os.environ['RUNNER_TEMP'])
           with ZipFile(temp / 'render.zip') as archive:
               entries = {}
@@ -370,7 +385,7 @@ jobs:
           id=$(jq -r '.id // empty' <<< "$comment")
           body=$(printf '%s\n\nBase `%s` · Head `%s`\n' "$marker" "$BASE_SHA" "$HEAD_SHA")
           artifact_label='Pictures'
-          [[ -z "$VIDEOS" ]] || artifact_label='Pictures and videos'
+          [[ -z "$VIDEO_FLOWS" ]] || artifact_label='Pictures and videos'
           if [[ "$UPLOAD_OUTCOME" == success && "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
             body+=$(printf '\n<!-- render-evidence %s %s %s -->\n\n[Workflow run](%s) | [%s](%s/artifacts/%s) (7 days)\n\nScenes: %s' \
               "$HEAD_SHA" "$GITHUB_RUN_ID" "$ARTIFACT_ID" "$run_url" "$artifact_label" "$run_url" "$ARTIFACT_ID" "$SCENES")

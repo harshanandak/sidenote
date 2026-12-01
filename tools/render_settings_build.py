@@ -14,7 +14,7 @@ PAGES=[('general','settings-general',900),('meetings-recording','settings-record
 
 PAGES.append(('experimental', 'settings-experimental', 900))
 
-def render(job, allow_missing_scene=False, *, video=None):
+def render(job, allow_missing_scene=False, *, flow_at=None, video=None):
  name,scene,width,theme,height,events=job
  tool_path=os.pathsep.join((str(gnu_bin()),os.environ.get('PATH','')))
  base=OUT/f'settings-{name}-{width}-{theme}'
@@ -66,7 +66,7 @@ def render(job, allow_missing_scene=False, *, video=None):
  env.update({'SIDENOTE_DATA_DIR':str(state),'XDG_CONFIG_HOME':str(state/'config'),'XDG_DATA_HOME':str(state/'data'),'XDG_STATE_HOME':str(state/'xdg-state'),'XDG_CACHE_HOME':str(state/'cache')})
  env|={'PATH':tool_path,'HOME':str(state/'home'),'USERPROFILE':str(state/'home'),'CODEX_HOME':str(state/'codex'),'APPDATA':str(state/'appdata'),'LOCALAPPDATA':str(state/'localappdata'),'SIDENOTE_STATE_DIR':str(state)}
  args=[str(EXE),'--meetings-dir',str(meetings),'--data-dir',str(state),'--peers-dir',str(state/'peers'),'--scene',scene,'--theme',theme,'--size',f'{width}x{height}','--scale','1']
- if video is None:
+ if flow_at is None:
   args+=['--snap',str(base)+'.png','--tree',str(base)+'.json']
  else:
   # Opening the picker refreshes runner discovery. These headers pass the Windows
@@ -76,11 +76,19 @@ def render(job, allow_missing_scene=False, *, video=None):
   for program in ('claude','codex','opencode'):
    (bin_dir/f'{program}.exe').write_bytes(b'MZ'+bytes(58)+(64).to_bytes(4,'little')+b'PE\0\0')
   env['PATH']=os.pathsep.join((str(bin_dir),tool_path))
-  args+=['--video',str(video),'--duration','10','--fps','30','--pointer',
-         '--tree',str(state/'picker-models.json')]
+  # Start from a different model and effort so a no-op Apply cannot pass.
+  prefs_file=state/'local/ui.json'
+  prefs=json.loads(prefs_file.read_text(encoding='utf-8'))
+  prefs.update(ask_models={'Claude Sonnet':'claude-opus-5-5'},
+               ask_meeting_thinking='low',ask_chat_thinking='low')
+  prefs_file.write_text(json.dumps(prefs),encoding='utf-8')
+  flow_tree=state/'flow-tree.json'
+  args+=['--fps','30','--tree',str(flow_tree)]
+  if video is not None:
+   args+=['--video',str(video),'--duration','10','--pointer']
  if events:
   script=state/'events.json';script.write_text(json.dumps(dict(events=events+[dict(t=max(e['t'] for e in events)+1,type='mark',name='end')])),encoding='utf-8')
-  args+=['--script',str(script),'--at','mark:end' if video is None else '4']
+  args+=['--script',str(script),'--at','mark:end' if flow_at is None else str(flow_at)]
  with (state/'render.log').open('w') as log:
   result=subprocess.run(args,cwd=ROOT,env=env,stdout=log,stderr=log,
                         creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),
@@ -91,13 +99,8 @@ def render(job, allow_missing_scene=False, *, video=None):
       line.startswith(f'no scene {json.dumps(scene)}; scenes: ') for line in log.splitlines()):
    return None
   raise RuntimeError((base.name,log[-2000:]))
- if video is not None:
-  tree=json.loads((state/'picker-models.json').read_text(encoding='utf-8-sig'))
-  texts={e.get('text') for e in tree['elements']}
-  model=next((e for e in tree['elements'] if e.get('key')==PICKER_MODEL0_KEY),{})
-  if tree['warnings'] or PICKER_MODELS_HEADING not in texts or model.get('label')!=PICKER_MODEL0_TEXT:
-   raise RuntimeError(f'{name}: expected {PICKER_MODEL0_TEXT} as the first Claude Code model')
-  return
+ if flow_at is not None:
+  return json.loads(flow_tree.read_text(encoding='utf-8-sig'))
  assert base.with_suffix('.png').is_file(),base
  tree=json.loads(base.with_suffix('.json').read_text(encoding='utf-8-sig'))
  assert not tree['warnings'],(base.name,tree['warnings'])
@@ -234,8 +237,37 @@ VIDEO_FLOWS={
  'ask-picker-flow':('ask',1320,'light',900,[
   tap('ask-input',.5),tap('ask-options',1.2),tap('ask-options-model',2),
   tap(PICKER_AGENT_KEY,3),tap(PICKER_MODEL0_KEY,5),tap(PICKER_THINKING_KEYS[-1],7),
+  # Reopen the picker after the recorded interval to inspect the committed choice.
+  tap('ask-input',10.2),tap('ask-options',11),tap('ask-options-model',12),
+  tap(PICKER_AGENT_KEY,13),tap(PICKER_MODEL0_KEY,14),
  ]),
 }
+
+
+def assert_video_picker_tree(stage,tree):
+ if tree['warnings']:
+  raise RuntimeError(f'Ask picker video {stage}: tree has key warnings')
+ elements=[e for e in tree['elements'] if not e.get('exiting')]
+ texts={e.get('text') for e in elements}
+ by_key={e.get('key'):e for e in elements}
+ if stage=='models':
+  model=by_key.get(PICKER_MODEL0_KEY,{})
+  if (PICKER_MODELS_HEADING not in texts or model.get('label')!=PICKER_MODEL0_TEXT
+      or model.get('itemSelected')):
+   raise RuntimeError(f'Ask picker video: expected {PICKER_MODEL0_TEXT} as the first unselected Claude Code model')
+ elif stage=='applied-model':
+  row=by_key.get('ask-options-model')
+  label=f'Claude Code · {PICKER_MODEL0_TEXT}'
+  if not row or not any(e.get('key')=='description' and e.get('text')==label
+                        and e['path'].startswith(row['path']+'/') for e in elements):
+   raise RuntimeError(f'Ask picker video: expected applied model {label}')
+ else:
+  expected=PICKER_THINKING_KEYS[0 if stage=='effort' else -1]
+  selected=[e['key'] for e in elements
+            if e.get('key') in PICKER_THINKING_KEYS and e.get('itemSelected') is True]
+  if PICKER_EFFORT_HEADING not in texts or selected!=[expected]:
+   level=expected.rsplit('-',1)[-1]
+   raise RuntimeError(f'Ask picker video {stage}: expected {PICKER_EFFORT_HEADING}, with only {level} selected')
 
 
 def probe_video(path,width,height):
@@ -272,6 +304,23 @@ def self_test_video():
     else:
      raise RuntimeError(f'accepted out-of-range video duration {duration}s')
  print('PASS: rejected video durations below 5 and above 20 seconds')
+ model_row={'key':'ask-options-model','path':'options/$ask-options-model'}
+ description={'key':'description','path':model_row['path']+'/0/$description'}
+ for stage,good,bad,message in (
+  ('applied-model',[model_row,dict(description,text='Claude Code · Sonnet 5.5')],
+   [model_row,dict(description,text='Claude Code · Opus 5.5')],'expected applied model'),
+  ('applied-effort',[{'text':PICKER_EFFORT_HEADING},{'key':PICKER_THINKING_KEYS[-1],'itemSelected':True}],
+   [{'text':PICKER_EFFORT_HEADING},{'key':PICKER_THINKING_KEYS[0],'itemSelected':True}],'only High selected'),
+ ):
+  assert_video_picker_tree(stage,{'warnings':[],'elements':good})
+  try:
+   assert_video_picker_tree(stage,{'warnings':[],'elements':bad})
+  except RuntimeError as error:
+   if message not in str(error):
+    raise
+  else:
+   raise RuntimeError(f'accepted incorrect picker state at {stage}')
+ print('PASS: rejected incorrect applied Ask model and effort')
 
 
 def render_video_flow(name):
@@ -280,7 +329,10 @@ def render_video_flow(name):
  with tempfile.TemporaryDirectory(prefix='sidenote-flow-render-') as temp:
   STATE=Path(temp)/'state'
   video=Path(temp)/f'{name}.mp4'
-  render((name,scene,width,theme,height,events),video=video)
+  for stage,at in (('models',4),('effort',6),('applied-model',11.5),('applied-effort',15)):
+   checkpoint=render((f'{name}-{stage}',scene,width,theme,height,events),flow_at=at,
+                     video=video if stage=='applied-effort' else None)
+   assert_video_picker_tree(stage,checkpoint)
   receipt=probe_video(video,width,height)
   OUT.mkdir(parents=True,exist_ok=True)
   shutil.move(video,OUT/video.name)
@@ -479,7 +531,7 @@ def main():
  parser.add_argument('--channel', choices=('stable','dev'), default='dev')
  modes=parser.add_mutually_exclusive_group()
  modes.add_argument('--video-flow',choices=VIDEO_FLOWS,help='render a scripted synthetic flow as MP4')
- modes.add_argument('--self-test-video',action='store_true',help='check video duration validation without rendering')
+ modes.add_argument('--self-test-video',action='store_true',help='check video duration and picker assertions without rendering')
  modes.add_argument('--meeting-lift',choices=['before','after'])
  modes.add_argument('--refine-p1',choices=['before','after'])
  modes.add_argument('--refine-p3',choices=['before','after'])
