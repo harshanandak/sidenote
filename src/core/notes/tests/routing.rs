@@ -213,6 +213,16 @@ fn damaged_bound_receipt_stays_visible_and_inactive_without_rewriting_it() {
 
 #[test]
 fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
+    let changed = "Wrong speech ".repeat(25);
+    let auth = JobState::HelperAuth { exit: Some(1) };
+    retained_capture_after_change(&changed, auth.clone());
+    retained_capture_after_change("Wrong speech", auth);
+    retained_capture_after_change("", JobState::NoHelper);
+    retained_capture_after_change("", JobState::InputBlocked);
+}
+
+fn retained_capture_after_change(speech_after_capture: &str, expected: JobState) {
+    use super::super::external_baselines::Capture;
     let (temp, first, settings) = routing_setup();
     let root = &temp.0;
     let hex = first.parent().unwrap();
@@ -220,22 +230,21 @@ fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
     config.labs.after_stop_language_routing = false;
     store_io::write(&root.join("config.json"), &config).unwrap();
     let mut meeting = Meeting::begin(root, ID, 1793946600000).unwrap();
-    let second = hex.join("1793946900000-456");
+    let second_id = "1793946900000-456";
+    let second = hex.join(second_id);
     let speech = fs::read(first.join("transcript.ndjson")).unwrap();
-    let manifest = |folder: &Path, duration_ms| {
-        store_io::write(
-            &folder.join("manifest.json"),
-            &serde_json::json!({"status":"complete", "duration_ms":duration_ms}),
-        )
-        .unwrap()
+    let write_part = |folder: &Path, duration_ms, rows: &[u8]| {
+        let manifest = serde_json::json!({"status":"complete", "duration_ms":duration_ms});
+        store_io::write(&folder.join("manifest.json"), &manifest).unwrap();
+        fs::write(folder.join("transcript.ndjson"), rows).unwrap();
     };
-    manifest(&first, 20_000);
-    fs::write(
-        first.join("transcript.ndjson"),
+    write_part(
+        &first,
+        20_000,
         br#"{"start_ms":0,"text":"Short first part"}"#,
-    )
-    .unwrap();
-    let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
+    );
+    let end = |part| meeting_parts::end_in_hex(root, ID, part).unwrap().unwrap();
+    let mut ended = end(ID);
     let short = ended
         .admit_ended_notes(root, hex, Automatic, |_, inputs, id| {
             queue::enqueue_request(root, inputs, id, None, &settings, false).map(Some)
@@ -243,19 +252,14 @@ fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
         .unwrap();
     assert!(matches!(short, EndedNotes::Admitted(Admission::Skipped)));
     assert!(queue::read(root, ID).unwrap().is_none());
-    meeting
-        .resume(root, "1793946900000-456", 1793946900000)
-        .unwrap();
-    manifest(&second, 40_000);
-    fs::write(second.join("transcript.ndjson"), speech).unwrap();
-    ended = meeting_parts::end_in_hex(root, ID, "1793946900000-456")
-        .unwrap()
-        .unwrap();
+    meeting.resume(root, second_id, 1793946900000).unwrap();
+    write_part(&second, 40_000, &speech);
+    ended = end(second_id);
     let folder = meeting_parts::inputs(root).join(ID);
     let admitted = ended
         .admit_ended_notes(root, hex, Automatic, |_, _, id| {
             let saved = meeting_parts::read(root, id)?.unwrap();
-            let capture = super::super::external_baselines::Capture::read(&folder, &saved)?;
+            let capture = Capture::read(&folder, &saved)?;
             if !capture.eligible(root, id, &capture.revision())? {
                 return Ok(None);
             }
@@ -265,8 +269,13 @@ fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
     let EndedNotes::Admitted(generation) = admitted else {
         panic!("resumed capture was not admitted")
     };
+    let mut unknown = Capture::read(&folder, &ended).unwrap();
+    let mut manifest: serde_json::Value = serde_json::from_slice(&unknown.manifest).unwrap();
+    manifest["duration_ms"] = serde_json::Value::Null;
+    unknown.manifest = serde_json::to_vec(&manifest).unwrap();
+    assert!(!unknown.eligible(root, ID, &unknown.revision()).unwrap());
     ended
-        .save_progress(root, false, Some(("1793946900000-456", 900_000)))
+        .save_progress(root, false, Some((second_id, 900_000)))
         .unwrap();
     let blocked = || {
         queue::start_worker_in(root, hex, i64::MAX, || panic!("invalid input launched")).unwrap();
@@ -281,35 +290,47 @@ fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
     blocked();
     fs::write(sidecar, frames).unwrap();
     let suppression = root.join("local/deleted-meeting-ids.json");
-    store_io::write(&suppression, &serde_json::json!({(ID):"Synthetic receipt"})).unwrap();
+    let deleted = serde_json::json!({(ID):"Synthetic receipt"});
+    store_io::write(&suppression, &deleted).unwrap();
     blocked();
-    fs::remove_file(suppression).unwrap();
+    fs::remove_file(&suppression).unwrap();
     let modified = folder.clone();
-    queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || {
-        let path = modified.join("manifest.json");
-        let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
-        manifest["duration_ms"] = 600_000.into();
-        store_io::write(&path, &manifest).unwrap();
-        fs::write(
-            modified.join("transcript.ndjson"),
-            br#"{"start_ms":1,"text":"Wrong speech"}"#,
-        )
-        .unwrap();
+    let guard = root.join(format!("local/recording-guard/{ID}.json"));
+    let speech = speech_after_capture.to_owned();
+    let outcome = expected.clone();
+    queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || match outcome {
+        JobState::NoHelper => store_io::write(&suppression, &deleted).unwrap(),
+        JobState::InputBlocked => fs::write(guard, b"{broken").unwrap(),
+        _ => {
+            let path = modified.join("manifest.json");
+            let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
+            manifest["duration_ms"] = 600_000.into();
+            store_io::write(&path, &manifest).unwrap();
+            let row = serde_json::json!({"start_ms":1,"text":speech});
+            fs::write(modified.join("transcript.ndjson"), row.to_string()).unwrap();
+        }
     })));
     fs::write(folder.join("quick-title.json"), r#"{"title":"Synthetic"}"#).unwrap();
+    let export = folder.join("english-transcript.md");
+    fs::write(&export, "stale export").unwrap();
     let mut fake = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
     drain(root, &settings, &mut fake);
-    let (prompt, _) = fake
-        .calls
-        .first()
-        .expect("verified capture did not reach the helper");
-    assert!(prompt.contains(PRIVATE));
-    assert!(prompt.contains("Length: about 1 minutes\n"));
-    assert!(
-        fs::read_to_string(folder.join("english-transcript.md"))
-            .unwrap()
-            .contains(PRIVATE)
+    assert_eq!(
+        fake.calls.len(),
+        usize::from(!speech_after_capture.is_empty()),
+        "unexpected helper count after capture for {expected:?} and {speech_after_capture:?}"
     );
+    assert_eq!(state(root), expected);
+    if speech_after_capture.is_empty() {
+        return;
+    }
+    let (prompt, _) = &fake.calls[0];
+    assert!(prompt.contains(PRIVATE), "prompt lost retained speech");
+    assert!(
+        prompt.contains("Length: about 1 minutes\n"),
+        "prompt lost retained duration"
+    );
+    assert!(fs::read_to_string(export).unwrap().contains(PRIVATE));
     assert_eq!(
         queue::read(root, ID).unwrap().unwrap().generation,
         Some(generation)
@@ -341,14 +362,11 @@ fn bound_routed_retry_preserves_saved_redo_and_falls_back_for_empty_export() {
     drain(root, &settings, &mut first_run);
     assert!(first_run.calls[0].0.contains("Synthetic routed speech"));
     assert!(queue::input_finished(root, &folder, ID).unwrap());
-    let pin = queue::read(root, ID)
-        .unwrap()
-        .unwrap()
-        .transcript_revision
-        .unwrap();
+    let read_job = || queue::read(root, ID).unwrap().unwrap();
+    let pin = read_job().transcript_revision.unwrap();
     let job_path = root.join("local/notes-jobs").join(format!("{ID}.json"));
     let run = |request, text: &str| {
-        let mut job = queue::read(root, ID).unwrap().unwrap();
+        let mut job = read_job();
         job.request = Some(request);
         job.state = JobState::Queued;
         job.replace_summary = true;
@@ -360,11 +378,7 @@ fn bound_routed_retry_preserves_saved_redo_and_falls_back_for_empty_export() {
     fs::write(folder.join("audio-evidence.json"), b"{broken").unwrap();
     run(Request::TryAgain, "Synthetic routed speech");
     assert_eq!(
-        queue::read(root, ID)
-            .unwrap()
-            .unwrap()
-            .transcript_revision
-            .as_deref(),
+        read_job().transcript_revision.as_deref(),
         Some(pin.as_str())
     );
     fs::remove_file(

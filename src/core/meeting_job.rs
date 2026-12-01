@@ -143,6 +143,7 @@ pub enum Failure {
     Busy,
     LinuxUnavailable,
     Consent,
+    InputBlocked,
     Missing,
     TimedOut,
     Backend { exit: Option<i32> },
