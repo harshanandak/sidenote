@@ -161,6 +161,30 @@ jobs:
         with:
           name: vad-test-wav-${{ env.VAD_WAV_SHA256 }}
           path: target/l1-fixtures
+      - name: Verify public VAD wav fixture
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import sys
+
+          expected = os.environ["VAD_WAV_SHA256"]
+          path = Path("target/l1-fixtures") / f"test_silero_vad.{expected}.wav"
+          if not path.is_file():
+              raise SystemExit(f"downloaded test_silero_vad.wav is missing at {path}")
+          body = path.read_bytes()
+          actual = hashlib.sha256(body).hexdigest()
+          if actual != expected:
+              print(
+                  f"downloaded test_silero_vad.wav hash mismatch: bytes={len(body)} "
+                  f"sha256={actual} expected={expected}",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          print(f"downloaded test_silero_vad.wav verified: bytes={len(body)} sha256={actual}")
+          PY
       - name: Check Linux process and filesystem boundaries
         if: matrix.shard == 'stable-asr'
         run: python3 -I tools/prove_linux_boundaries.py . --self-test
