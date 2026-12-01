@@ -365,6 +365,13 @@ def main():
     if args.channel=='stable' and name=='sync-expanded':continue
     jobs.append((name,scene,width,theme,2200 if 'expanded' in name or 'editor' in name else 900,events))
  jobs.append(('people-suggestion','people-suggestion',1280,'dark',1800,None))
+ # PR 696 pilot: the Ask picker levels (B1 agents, B2 models, B3 effort). B1 reuses the
+ # long-standing ask-picker scene, so the base has a before picture; B2/B3 are new scenes
+ # the base lacks, recorded by --allow-missing-scenes. --review-pictures expands each to
+ # 1320/360 in both themes.
+ jobs.append(('ask-picker-agents','ask-picker',1280,'dark',900,None))
+ jobs.append(('ask-picker-models','ask-picker-models',1280,'dark',900,None))
+ jobs.append(('ask-picker-effort','ask-picker-effort',1280,'dark',900,None))
  # Existing legacy search proof keeps its original 800px viewport and exact interaction.
  events=json.loads((ROOT/'tools/ui-scripts/settings-search.json').read_text())['events'][:-1]
  jobs.append(('search','settings-search',1280,'light',800,events))

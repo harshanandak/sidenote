@@ -4129,6 +4129,23 @@ pub fn spec() -> AppSpec<State> {
                 scene_agents(s, ALL_AGENTS);
                 s.runner_open = true;
             }),
+            // PR 696 pilot: the picker levels as separate synthetic scenes. B1 reuses
+            // "ask-picker" above; B2 pins Codex so its model rows read checked, B3 pins
+            // Codex with High thinking so the effort rows read checked. The model rows
+            // come from the static per-kind defaults, so no catalogue is installed.
+            ("ask-picker-models", |s| {
+                scene_meeting(s);
+                scene_agents(s, ALL_AGENTS);
+                s.runner = Some("Codex".into());
+                s.runner_open = true;
+            }),
+            ("ask-picker-effort", |s| {
+                scene_meeting(s);
+                scene_agents(s, ALL_AGENTS);
+                s.runner = Some("Codex".into());
+                s.set_ask_thinking(core::ask_options::Thinking::High);
+                s.runner_open = true;
+            }),
             ("live-picker", |s| {
                 scene_live(s, "", &[], false);
                 s.runner_open = true;
