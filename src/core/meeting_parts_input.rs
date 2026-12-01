@@ -133,6 +133,11 @@ impl Meeting {
                 Err(error) => return Err(error),
             }
         }
+        let verified_baselines = if reuse {
+            super::super::notes::queue::verified_ended_baselines(root, &folder, self)?
+        } else {
+            None
+        };
         let mut transcript = String::new();
         let mut baselines = Vec::new();
         let mut offset = 0u64;
@@ -207,7 +212,11 @@ impl Meeting {
             std::str::from_utf8(&english)
                 .map_err(|_| store_io::invalid("Invalid prepared transcript"))?;
             let path = folder.join(PART_BASELINES);
-            match snapshot.baselines()? {
+            let saved_baselines = match verified_baselines {
+                Some(bytes) => Some(bytes),
+                None => snapshot.baselines()?,
+            };
+            match saved_baselines {
                 Some(saved) if saved == baselines => {}
                 Some(saved) => {
                     external_baselines::frames(&saved, self.parts.len())?;
