@@ -5,8 +5,22 @@ use crate::ui::{
 };
 use sidenote::core::{
     self,
-    meeting_parts::{self, Phase as SavedPhase},
+    meeting_parts::{self, Phase as SavedPhase, TerminalReason},
 };
+
+impl State {
+    pub(in crate::ui) fn apply_hex_recording_end(&mut self, meeting: meeting_parts::Meeting) {
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        live.session = Some(meeting);
+        live.phase = Phase::Paused;
+        live.stopped = Some(Instant::now());
+        live.pause_feed();
+        self.request_refresh();
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum RecordingStatus {
     Recording,
@@ -179,7 +193,14 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
 pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
     let m = session(s)?;
     if m.phase == SavedPhase::Ended {
-        return None;
+        return (m.terminal_reason == Some(TerminalReason::EndedInHex)).then(|| {
+            let label = roles::META.line("Ended", p.soft);
+            let reason = roles::SMALL.wrap("Recording ended in Hex.", p.soft);
+            col()
+                .gap(8.0)
+                .child(label.key("meeting-recorded-time"))
+                .child(reason.key("meeting-ended-in-hex"))
+        });
     }
     let phase = s
         .live

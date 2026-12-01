@@ -1,18 +1,56 @@
 //! Hooks for reconciling a Sidenote recording that ends in Hex.
 
 use super::State;
+use sidenote::{
+    core::{self, meeting_parts},
+    hex_engine::PROTOCOL,
+};
 use std::time::Instant;
 
-/// `State::hex` already holds the accepted status result and the connection state
-/// derived from it. `sent` is the sample's request time used by the status pipeline.
-/// Any pending local Stop still owns its completion, including when the accepted
-/// sample came from a Stop check. This hook runs before the legacy live phase update.
-pub(super) fn reconcile_accepted_status(_state: &mut State, _sent: Instant) {}
+const SAVE_ERROR: &str = "Could not save that the recording ended in Hex.";
 
-/// Whether the reconciler owns the current recording's end transition.
-/// `live_sync` also runs on scans between status samples, so it checks ownership
-/// independently of status delivery. Ownership only gates the legacy `live_stopped`
-/// branch there. That branch stays eligible until reconciliation is implemented.
-pub(super) fn owns_recording(_state: &State) -> bool {
-    false
+fn confirmed_part(state: &State) -> Option<(&str, &str)> {
+    let live = state.live.as_ref()?;
+    let meeting = live.session.as_ref()?;
+    let part = meeting.parts.last().filter(|part| !part.id.is_empty())?;
+    (live.phase == super::live::Phase::Recording
+        && !live.start_failed
+        && meeting.phase == meeting_parts::Phase::Recording
+        && meeting.pending_start_ms.is_none())
+    .then_some((meeting.id.as_str(), part.id.as_str()))
+}
+
+/// Scans have no terminal authority for an established recording.
+pub(super) fn owns_recording(state: &State) -> bool {
+    confirmed_part(state).is_some()
+}
+
+/// The status pipeline checks ordering and records freshness using the request time.
+pub(super) fn reconcile_accepted_status(state: &mut State, _sent: Instant) {
+    if state.hex_status_unknown() || state.hex_record_busy() || state.hex_start_unresolved(None) {
+        return;
+    }
+    let (Some((id, part)), Some(Ok(status))) = (confirmed_part(state), &state.hex.status) else {
+        return;
+    };
+    let ended = match status.meeting_state.as_str() {
+        "stopping" | "transcribing" | "idle" => true,
+        "recording" => status
+            .recording
+            .as_ref()
+            .and_then(|recording| recording.id.as_deref())
+            .is_some_and(|observed| !observed.is_empty() && observed != part),
+        _ => false,
+    };
+    if !ended || status.protocol != PROTOCOL {
+        return;
+    }
+    match meeting_parts::end_in_hex(&core::state_dir(), id, part) {
+        Ok(Some(saved)) => {
+            state.apply_hex_recording_end(saved);
+            state.hex.error.take_if(|error| *error == SAVE_ERROR);
+        }
+        Ok(None) => {}
+        Err(_) => state.hex.error = Some(SAVE_ERROR),
+    }
 }

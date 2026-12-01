@@ -451,6 +451,8 @@
 
   "src/ui/hex/connection/stop_tests/api.rs": "c22f3754fa781d1e84b0b1ffbdc01e690e31ed34258edba96d6ee5d392c64944",
 
+  "src/ui/hex/connection/stop_tests/external_end.rs": "0fc2f3501c1174899ae276f30afd2302f70e0cdf1f7f85941c18053ececaf253",
+
   "src/ui/hex/connection/stop_tests/readiness.rs": "b4e3fd7bbbf4a56b7340a9bf93496afc6ae74c1cd73db5bcc4ed651b403835d6",
 
   "src/ui/hex/connection/stop_tests/start.rs": "e415ae98496e1b3d00ff9012e4504e34b020a6b107fd7f8e0da4ebb3b4afe222",
