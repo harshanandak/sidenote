@@ -131,7 +131,9 @@ mod tests {
                     paint(&scene, &mut Target::new(&mut pixels, SIDE, SIDE), 1).unwrap();
                     let background = &pixels[..4];
                     let ink = pixels
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .enumerate()
                         .filter(|(_, pixel)| *pixel != background)
                         .map(|(i, _)| (i as u32 % SIDE, i as u32 / SIDE))
