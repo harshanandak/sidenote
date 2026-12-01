@@ -34,7 +34,8 @@ pub(super) fn reconcile_accepted_status(state: &mut State, _sent: Instant) {
         return;
     };
     let ended = match status.meeting_state.as_str() {
-        "stopping" | "transcribing" | "idle" => true,
+        "stopping" | "finishing" | "transcribing" | "idle" | "stopped" | "complete"
+        | "finished" => true,
         "recording" => status
             .recording
             .as_ref()

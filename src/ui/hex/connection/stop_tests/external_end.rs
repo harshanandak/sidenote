@@ -95,8 +95,12 @@ fn terminal_status_saves_end_and_preserves_linked_parts_and_notes() {
     }
     for (phase, id, next, replacement) in [
         ("stopping", FIRST, NEXT, None),
+        ("finishing", "210-2", "220-2", None),
         ("transcribing", "300-3", "310-3", None),
         ("idle", "400-4", "410-4", None),
+        ("stopped", "420-4", "430-4", None),
+        ("complete", "440-4", "450-4", None),
+        ("finished", "460-4", "470-4", None),
         ("recording", "500-5", "510-5", Some("600-6")),
     ] {
         let (api, mut state) = fixture();
@@ -148,10 +152,10 @@ fn inconclusive_samples_keep_the_confirmed_recording() {
     }
     report(&api, &mut state, "idle", None);
     assert!(record(FIRST).is_none());
-
     confirm(&api, &mut state, FIRST);
     for (phase, id) in [
         ("unknown", None),
+        ("paused", None),
         ("starting", Some(NEXT)),
         ("recording", None),
         ("recording", Some("")),
@@ -161,7 +165,6 @@ fn inconclusive_samples_keep_the_confirmed_recording() {
         ui::poll(&mut state, 0.0, &mut Tx::default());
         assert_recording(&state, FIRST);
     }
-
     for reply in [None, Some(json!({"version": 5, "status": "status"}))] {
         {
             let mut data = api.data.lock().unwrap();
@@ -183,7 +186,6 @@ fn inconclusive_samples_keep_the_confirmed_recording() {
     observe(&mut state, (Instant::now() - Duration::from_secs(11), idle));
     assert!(state.hex_status_unknown());
     assert_recording(&state, FIRST);
-
     let older = read_status(&state);
     report(&api, &mut state, "recording", Some(FIRST));
     observe(&mut state, older);
@@ -209,7 +211,6 @@ fn local_pause_and_in_flight_resume_keep_their_own_outcomes() {
     let mut paused = saved(FIRST);
     assert_eq!(paused.phase, SavedPhase::Paused);
     assert_eq!(paused.terminal_reason, None);
-
     paused.pending_start_ms = Some(chrono::Utc::now().timestamp_millis());
     paused.save(&core::state_dir()).unwrap();
     state.live.as_mut().unwrap().session = Some(paused);
@@ -254,7 +255,6 @@ fn failed_save_retains_ownership_and_retries_only_a_matching_record() {
         let error = "Could not save that the recording ended in Hex.";
         assert_eq!(state.hex.error, Some(error));
         fs::remove_dir(lock).unwrap();
-
         if id == FIRST {
             report(&api, &mut state, "idle", None);
             let ended = assert_ended(&state, id);
