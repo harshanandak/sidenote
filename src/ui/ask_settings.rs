@@ -39,6 +39,9 @@ pub struct AskSettings {
     pub live_all: bool,
     pub scope_open: bool,
     pub(super) options_section: Option<AskOptionsSection>,
+    pub(super) picker_page: super::ask::PickerPage,
+    #[cfg(test)]
+    pub(super) omit_codex_model: Option<usize>,
     pub reduced_motion: Cell<bool>,
     pub details_open: Option<String>,
     pub retry_questions: HashMap<String, core::Message>,
@@ -83,6 +86,9 @@ impl AskSettings {
             live_all: false,
             scope_open: false,
             options_section: None,
+            picker_page: super::ask::PickerPage::Agents,
+            #[cfg(test)]
+            omit_codex_model: None,
             reduced_motion: Cell::default(),
             details_open: None,
             retry_questions: HashMap::new(),
@@ -635,7 +641,7 @@ pub(super) fn default_choice(s: &State) -> (Option<String>, Option<String>) {
 /// One group per installed helper: its name, the runner that runs it, and its models as
 /// (menu name, id). Built from the runner list and the model catalogue, never hard-coded; a
 /// helper with no listed model gets one "Provider default" row.
-pub(super) type PickerGroup = (String, String, Vec<(String, Option<String>)>);
+pub(super) type PickerGroup = (&'static str, String, Vec<(String, Option<String>)>, bool);
 pub(super) fn picker_groups(s: &State) -> Vec<PickerGroup> {
     let mut groups: Vec<PickerGroup> = Vec::new();
     for runner in s
@@ -651,10 +657,15 @@ pub(super) fn picker_groups(s: &State) -> Vec<PickerGroup> {
             .into_iter()
             .map(|m| (m.name, Some(m.id)))
             .collect();
+        #[cfg(test)]
+        if let Some(index) = s.ask_settings.omit_codex_model.filter(|_| agent == "Codex") {
+            models.remove(index);
+        }
         if models.is_empty() {
             models.push(("Provider default".into(), None));
         }
-        groups.push((agent.to_string(), runner.name.clone(), models));
+        let thinks = ask_options::supports_thinking(runner);
+        groups.push((agent, runner.name.clone(), models, thinks));
     }
     groups
 }

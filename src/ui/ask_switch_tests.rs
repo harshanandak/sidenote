@@ -305,8 +305,108 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
     rt.key(Key::Down.into());
     rt.frame(0.2);
     let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
-    assert_eq!(focused.label.as_deref(), Some(groups[0].2[0].0.as_str()));
+    assert_eq!(focused.label.as_deref(), Some(groups[0].0));
     assert!(focused.focus_visible);
+
+    let press = |rt: &mut Runtime<State>, key: Key, focus: &str| {
+        rt.key(key.into());
+        rt.frame(0.2);
+        assert!(element(rt, focus).focused, "{focus}");
+    };
+    press(&mut rt, Key::Right, "ask-model-picker-model-0");
+    let model = element(&rt, "ask-model-picker-model-0").label;
+    let expected = groups[0].2[0].0.as_str();
+    assert_eq!(model.as_deref(), Some(expected));
+    press(&mut rt, Key::Down, "ask-model-picker-model-1");
+    press(&mut rt, Key::Up, "ask-model-picker-model-0");
+    let first_agent = format!("ask-model-picker-agent-{}", groups[0].0);
+    press(&mut rt, Key::Left, &first_agent);
+
+    let codex = groups.iter().find(|g| g.0 == "Codex").unwrap();
+    tap(&mut rt, "ask-model-picker-agent-Codex");
+    let before = rt.state.ask_thinking();
+    let pending = rt.state.ask_key();
+    rt.update(|s, _| {
+        let mut run = AskRun::stand_in("OpenCode", &[], 0);
+        run.reported_model = Some("synthetic-model".into());
+        s.asks.insert(pending.clone(), run);
+    });
+    rt.frame(0.0);
+    let previous_effort = format!("ask-model-picker-thinking-{}", before.label());
+    press(&mut rt, Key::Text("e".into()), &previous_effort);
+    press(&mut rt, Key::Backspace, "ask-model-picker-model-0");
+    press(&mut rt, Key::Enter, &previous_effort);
+    for (number, label) in [("1", "Low"), ("2", "Medium"), ("3", "High")] {
+        let effort = format!("ask-model-picker-thinking-{label}");
+        press(&mut rt, Key::Text(number.into()), &effort);
+        assert_eq!(rt.state.ask_thinking(), before);
+        assert!(rt.state.ask_settings.pick.is_none());
+    }
+    press(&mut rt, Key::Up, "ask-model-picker-thinking-Medium");
+    press(&mut rt, Key::Down, "ask-model-picker-thinking-High");
+    press(&mut rt, Key::Enter, "ask-options");
+    assert_eq!(rt.state.ask_model(), codex.2[0].1);
+    assert_eq!(rt.state.ask_thinking().label(), "High");
+    let run = &rt.state.asks[&pending];
+    assert_eq!(run.runner, "OpenCode");
+    assert_eq!(run.reported_model.as_deref(), Some("synthetic-model"));
+
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-model");
+    tap(&mut rt, "ask-model-picker-agent-Codex");
+    press(&mut rt, Key::Escape, "ask-options");
+    assert!(!rt.state.runner_open);
+
+    rt.update(|s, _| {
+        s.asks.remove(&pending);
+        s.ask_errors.insert(pending, "Synthetic model error".into());
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    tap(&mut rt, "ask-error-model");
+    assert!(element(&rt, "ask-model-picker-default").focused);
+    tap(&mut rt, "ask-model-picker-agent-Codex");
+    tap(&mut rt, "ask-model-picker-model-0");
+    assert!(rt.find("ask-model-picker-thinking-High").is_some());
+    press(&mut rt, Key::Escape, "ask-options");
+    tap(&mut rt, "ask-error-model");
+    assert!(element(&rt, "ask-model-picker-default").focused);
+}
+
+#[test]
+fn ask_picker_recovers_a_missing_agent_and_offers_local_setup() {
+    if in_parent("ask_picker_recovers_a_missing_agent_and_offers_local_setup") {
+        return;
+    }
+    let mut rt = open_draft_model_picker((360.0, 800.0));
+    rt.update(|s, _| {
+        s.runner_found.retain(|name| !name.starts_with("Codex"));
+    });
+    rt.frame(0.0);
+    tap(&mut rt, "ask-model-picker-agent-Codex");
+    assert!(rt.find("ask-model-picker-model-0").is_none());
+    assert!(element(&rt, "ask-model-picker-recovery").focused);
+    tap(&mut rt, "ask-model-picker-recovery");
+    assert!(element(&rt, "ask-model-picker-model-0").focused);
+    tap(&mut rt, "ask-model-picker-model-0");
+    assert!(rt.find("ask-model-picker-thinking-Medium").is_some());
+    rt.update(|s, _| s.ask_settings.omit_codex_model = Some(0));
+    rt.frame(0.0);
+    assert!(rt.find("ask-model-picker-thinking-Medium").is_none());
+    assert!(element(&rt, "ask-model-picker-model-0").focused);
+    tap(&mut rt, "ask-model-picker-model-0");
+    rt.state.ask_settings.omit_codex_model = Some(1);
+    rt.key(Key::Enter.into());
+    rt.frame(0.2);
+    assert!(rt.state.ask_settings.pick.is_none());
+    assert!(element(&rt, "ask-model-picker-model-0").focused);
+    tap(&mut rt, "ask-model-picker-back");
+    tap(&mut rt, "ask-model-picker-agent-Local");
+    let setup = element(&rt, "ask-model-picker-recovery");
+    assert_eq!(setup.label.as_deref(), Some("Set up Local"));
+    tap(&mut rt, "ask-model-picker-use-auto");
+    assert!(element(&rt, "ask-options").focused);
+    assert!(!rt.state.runner_open);
 }
 
 #[test]
