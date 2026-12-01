@@ -11,6 +11,8 @@ pub(super) mod helper;
 #[cfg(feature = "idle-cpu-proof")]
 pub mod idle_fixture;
 mod joined;
+#[cfg(test)]
+mod knowledge_fixture_tests;
 mod language;
 #[cfg(test)]
 mod long_meetings;

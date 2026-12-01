@@ -1,0 +1,317 @@
+//! Writer guard for the synthetic knowledge corpus.
+//!
+//! The corpus is committed input to retrieval tests. These tests regenerate the engine-owned
+//! files through the same Rust types and publication paths as the app, then byte-compare the
+//! result with the committed snapshots so the fixtures cannot drift from the real formats.
+use super::{Helper, Language, language, prompt, schema};
+use crate::core::{
+    meeting_router::{
+        CapturedWord, Chunk, Offset, RoutingConfig, Segment, Transcript, english_fallback,
+        revision::{self, Revision},
+    },
+    memory::{
+        Basis, MemoryFile, MemoryProposal, MemoryRecord, MemorySource, PendingProposal, ProposalOp,
+        ProposalStatus, RecordStatus, RecordType, source_fingerprint,
+    },
+    settle,
+};
+use serde_json::json;
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const MEETING_ID: &str = "1767605400000-101";
+const FIXED_TIME: &str = "2026-02-15T12:00:00Z";
+const INPUT_CHECKSUM: &str = "1000000000000000000000000000000000000000000000000000000000000001";
+const CONFIG_CHECKSUM: &str = "2000000000000000000000000000000000000000000000000000000000000002";
+const PLAN_REVISION: &str = "3000000000000000000000000000000000000000000000000000000000000003";
+const GENERATION: u128 = 700;
+
+const MANIFEST: &str = r#"{
+  "status": "complete",
+  "title": "Aurora launch kickoff",
+  "title_source": "calendar",
+  "created_at_ms": 1767605400000,
+  "duration_ms": 1800000,
+  "export_path": "hex-input/1767605400000-101"
+}
+"#;
+
+const TRANSCRIPT_NDJSON: &str = concat!(
+    r#"{"start_ms":0,"end_ms":8000,"source":"microphone","text":"We need the Aurora launch checklist ready before Friday."}"#,
+    "\n",
+    r#"{"start_ms":8000,"end_ms":16000,"source":"microphone","text":"Hindi capture placeholder for the launch risk."}"#,
+    "\n",
+    r#"{"start_ms":16000,"end_ms":24000,"source":"system","text":"The retrieval index must respect workspace grants."}"#,
+    "\n"
+);
+
+const USER_NOTES: &str = "# Owner notes\n\n- Check the launch-risk owner before Friday.\n- Umbra details stay out of the general project search.\n";
+
+fn chunk(
+    id: &str,
+    start: f64,
+    end: f64,
+    track: &str,
+    speaker: &str,
+    turn: &str,
+    english: &str,
+    words: Vec<CapturedWord>,
+) -> Chunk {
+    Chunk {
+        id: id.into(),
+        start,
+        end,
+        track: track.into(),
+        speaker: Some(speaker.into()),
+        turn: Some(turn.into()),
+        english: english.into(),
+        audio_start: Some(start),
+        words,
+    }
+}
+
+fn word(text: &str, start: f64, end: f64) -> CapturedWord {
+    CapturedWord {
+        text: text.into(),
+        start,
+        end,
+    }
+}
+
+fn baseline() -> Vec<Chunk> {
+    vec![
+        chunk(
+            "capture-a-000",
+            0.0,
+            8.0,
+            "microphone",
+            "Aarav Menon",
+            "turn-1",
+            "We need the Aurora launch checklist ready before Friday.",
+            vec![
+                word("We", 0.0, 0.4),
+                word("need", 0.4, 0.8),
+                word("the", 0.8, 1.0),
+                word("Aurora", 1.0, 1.8),
+            ],
+        ),
+        chunk(
+            "capture-a-001",
+            8.0,
+            16.0,
+            "microphone",
+            "Meera Kulkarni",
+            "turn-2",
+            "Hindi capture placeholder for the launch risk.",
+            vec![
+                word("Hindi", 8.0, 8.5),
+                word("capture", 8.5, 9.2),
+                word("placeholder", 9.2, 10.1),
+            ],
+        ),
+        chunk(
+            "capture-a-002",
+            16.0,
+            24.0,
+            "system",
+            "Priya Nair",
+            "turn-3",
+            "The retrieval index must respect workspace grants.",
+            vec![
+                word("The", 16.0, 16.3),
+                word("retrieval", 16.3, 17.0),
+                word("index", 17.0, 17.5),
+            ],
+        ),
+    ]
+}
+
+fn transcript() -> Transcript {
+    let baseline = baseline();
+    let reason = "fixture language pass unavailable";
+    let mut transcript = english_fallback(
+        &baseline,
+        &RoutingConfig::default(),
+        INPUT_CHECKSUM.into(),
+        reason,
+    );
+    transcript.config_checksum = CONFIG_CHECKSUM.into();
+    let hindi_chunk = baseline[1].clone();
+    let hindi = Segment {
+        start: 8.0,
+        end: 16.0,
+        track: "microphone".into(),
+        route: "hi".into(),
+        lang: "hi".into(),
+        lang_conf: Some(0.97),
+        text_original: "शुक्रवार से पहले लॉन्च जोखिम की समीक्षा करें।".into(),
+        text_en: Some("Review the launch risk before Friday.".into()),
+        english_reading: hindi_chunk.english.clone(),
+        provider: "local".into(),
+        model: "fixture-indicconformer-hi".into(),
+        status: "validated-samples".into(),
+        sources: vec![Offset {
+            chunk: hindi_chunk,
+            joined_start: 0.0,
+            joined_end: 8.0,
+            scores: None,
+        }],
+        translate: true,
+    };
+    transcript.segments.retain(|segment| segment.start != 8.0);
+    transcript.segments.insert(1, hindi);
+    transcript
+}
+
+fn revision() -> Revision {
+    let mut evidence = BTreeMap::new();
+    evidence.insert(
+        "capture-a-001".into(),
+        json!({
+            "route": "hi",
+            "language": "hi",
+            "start_sample": 128000,
+            "end_sample": 256000,
+            "timing": "validated-samples",
+            "tokens": [
+                {"text":"शुक्रवार","start_sample":0,"end_sample":24000},
+                {"text":" से पहले","start_sample":24000,"end_sample":52000},
+                {"text":" लॉन्च जोखिम की समीक्षा करें।","start_sample":52000,"end_sample":128000}
+            ]
+        }),
+    );
+    Revision {
+        generation: GENERATION.to_string(),
+        plan_revision: PLAN_REVISION.into(),
+        transcript: transcript(),
+        alternatives: Vec::new(),
+        evidence,
+        provenance: json!({
+            "fixture": "knowledge-writer-guard",
+            "fixture_clock": FIXED_TIME,
+            "input": format!("hex-input/{MEETING_ID}"),
+            "language_pass": {
+                "provider": "local",
+                "model": "fixture-indicconformer-hi",
+                "timing": "validated-samples"
+            }
+        }),
+    }
+}
+
+fn summary(transcript_revision: &str) -> schema::Summary {
+    let mut made_by = prompt::provenance(Helper::Claude, "fixture-notes-model", false, false);
+    if let Some(record) = made_by.as_object_mut() {
+        record.insert("time".into(), FIXED_TIME.into());
+    }
+    language::stamp(&mut made_by, Language::Routed, Some(transcript_revision));
+    schema::Summary {
+        title: "Aurora launch kickoff".into(),
+        kind: "project".into(),
+        people: vec![
+            "Aarav Menon".into(),
+            "Meera Kulkarni".into(),
+            "Priya Nair".into(),
+        ],
+        context: vec![
+            "Aurora Launch is the Zenthar Robotics release project.".into(),
+            "The retrieval index must respect workspace grants.".into(),
+        ],
+        topics: vec![schema::Topic {
+            title: "Launch readiness".into(),
+            points: vec![
+                schema::Point {
+                    kind: "decided".into(),
+                    text: "The Aurora launch checklist is due before Friday.".into(),
+                    who: Some("Aarav Menon".into()),
+                    at: vec!["00:00:01".into()],
+                },
+                schema::Point {
+                    kind: "concern".into(),
+                    text: "The launch risk review is still owned by Meera Kulkarni.".into(),
+                    who: Some("Meera Kulkarni".into()),
+                    at: vec!["00:00:09".into()],
+                },
+                schema::Point {
+                    kind: "fact".into(),
+                    text: "Search results must respect workspace grants.".into(),
+                    who: Some("Priya Nair".into()),
+                    at: vec!["00:00:18".into()],
+                },
+            ],
+        }],
+        todo: vec![
+            schema::Todo {
+                title: "Prepare launch checklist".into(),
+                task: "Prepare launch checklist".into(),
+                description: "Include owner, date and launch-risk sign-off.".into(),
+                status: "todo".into(),
+                waiting_on: None,
+                subtasks: vec![schema::Subtask {
+                    title: "Confirm launch-risk owner".into(),
+                    id: "sub-launch-owner".into(),
+                    done: false,
+                }],
+                team: Some("Aurora Launch".into()),
+                owner: Some("Aarav Menon".into()),
+                due: Some("2026-02-18".into()),
+                due_default: false,
+                at: vec!["00:00:01".into()],
+                span: vec!["00:00:01".into(), "00:00:07".into()],
+                id: "task-aurora-checklist".into(),
+                reference: String::new(),
+            },
+            schema::Todo {
+                title: "Review workspace grants".into(),
+                task: "Review workspace grants".into(),
+                description: "Check personal and team retrieval cases before launch.".into(),
+                status: "waiting".into(),
+                waiting_on: Some(schema::Waiting {
+                    reference: None,
+                    task_id: None,
+                    text: Some("Priya Nair's index review".into()),
+                }),
+                subtasks: Vec::new(),
+                team: Some("Aurora Launch".into()),
+                owner: Some("Priya Nair".into()),
+                due: Some("2026-02-20".into()),
+                due_default: false,
+                at: vec!["00:00:18".into()],
+                span: Vec::new(),
+                id: "task-workspace-grants".into(),
+                reference: String::new(),
+            },
+        ],
+        to_settle: vec![schema::Unsettled {
+            question: "Does the Friday deadline include the bilingual transcript review?".into(),
+            waits_on: Some("Meera Kulkarni".into()),
+        }],
+        verify: vec!["Check the confidential project exclusion before launch.".into()],
+        schema: 2,
+        made_by: Some(made_by),
+    }
+}
+
+fn tasks_file() -> crate::core::TasksFile {
+    crate::core::TasksFile {
+        meeting_project: Some("Aurora Launch".into()),
+        tasks: vec![
+            crate::core::TaskTag {
+                i: 0,
+                project: "Aurora Launch".into(),
+                new: false,
+                mine: Some(true),
+            },
+            crate::core::TaskTag {
+                i: 1,
+                project: "Aurora Launch".into(),
+                new: false,
+                mine: Some(false),
+            },
+        ],
+    }
+}
+
