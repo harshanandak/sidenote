@@ -282,12 +282,19 @@ latest_write() {
 }
 
 public_api="https://api.github.com/repos/$repo"
-public_download="https://github.com/$repo/releases/download/latest-main"
 public_read() {
     GH_TOKEN= GITHUB_TOKEN= GH_ENTERPRISE_TOKEN= GITHUB_ENTERPRISE_TOKEN= \
         curl --disable --fail --silent --location --proto '=https' --proto-redir '=https' \
-        --retry 2 --retry-max-time 30 --max-time 45 -H 'Cache-Control: no-cache' "$1" ||
+        --retry 2 --retry-max-time 30 --max-time 45 -H 'Cache-Control: no-cache' -H "Accept: ${2:-application/vnd.github+json}" "$1" ||
         { printf 'Public Latest read failed for %s.\n' "${1##*/}" >&2; return 1; }
+}
+
+public_read_asset() {
+    local id
+    id=$(jq -er --arg name "$2" '[.assets[] | select(.name == $name) | .id] |
+        select(length == 1) | .[0] | select(type == "number")' <<< "$1") || return 1
+    [[ $id =~ ^[1-9][0-9]*$ ]] || return 1
+    public_read "$public_api/releases/assets/$id" application/octet-stream
 }
 
 authenticated_latest_read() {
@@ -382,7 +389,7 @@ verify_public_latest() {
     mkdir -- "$dest" || return 1
     check_public_latest_identity meta ref "$proof" "$version" "$notes" "$target" "$expected_ref" || return 1
     readback_step='asset download SHA256SUMS'
-    public_read "$public_download/SHA256SUMS" > "$dest/SHA256SUMS" || return 1
+    public_read_asset "$meta" SHA256SUMS > "$dest/SHA256SUMS" || return 1
     readback_step='SHA256SUMS contents'
     while IFS= read -r line || [[ -n $line ]]; do
         [[ $line =~ $checksum_line ]] || return 1
@@ -391,7 +398,7 @@ verify_public_latest() {
         [[ ! ${seen[$name]+x} ]] || return 1
         seen[$name]=$checksum
         readback_step="asset download $name"
-        public_read "$public_download/$name" > "$dest/$name" && [[ -s $dest/$name ]] || return 1
+        public_read_asset "$meta" "$name" > "$dest/$name" && [[ -s $dest/$name ]] || return 1
         readback_step='SHA256SUMS contents'
     done < "$dest/SHA256SUMS"
     [[ ${seen[releases.latest.json]+x} && ${seen[sidenote-latest-Setup.exe]+x} && ${seen[$full]+x} ]] || return 1
@@ -463,10 +470,10 @@ verify_latest_candidate() {
     [[ $DRY_RUN == 0 ]] || return 0
     local proof status=0 failure='no completed observation'
     proof=$(latest_file_proof "${assets[@]}") || { echo 'Could not hash the proved Latest assets.' >&2; return 1; }
-    export tag sha readback_dir notes_file asset_dir public_api public_download
+    export tag sha readback_dir notes_file asset_dir public_api
     export LATEST_READBACK_ATTEMPTS LATEST_READBACK_PAUSE
     export -f observe_latest_candidate verify_public_latest check_public_latest_identity latest_release_observation \
-        record_latest_readback_failure latest_ref public_read latest_file_proof
+        record_latest_readback_failure latest_ref public_read public_read_asset latest_file_proof
     timeout -k 1s "${LATEST_READBACK_DEADLINE}s" bash -O nullglob -euo pipefail -c 'observe_latest_candidate "$1"' bash "$proof" || status=$?
     if (( status != 0 )); then
         if [[ -f $readback_dir/last-failure ]]; then failure=$(<"$readback_dir/last-failure"); fi
@@ -674,9 +681,9 @@ refresh_latest_release() {
         $rolling_name == "Sidenote latest v$published_version" ]]; then
         local baseline
         if baseline=$(
-            export inventory published_version readback_dir notes_file public_api public_download
+            export inventory published_version readback_dir notes_file public_api
             export -f capture_latest_baseline latest_ref latest_release_meta latest_release_observation authenticated_latest_read \
-                verify_public_latest check_public_latest_identity record_latest_readback_failure public_read latest_file_proof
+                verify_public_latest check_public_latest_identity record_latest_readback_failure public_read public_read_asset latest_file_proof
             timeout -k 1s 25s bash -O nullglob -euo pipefail -c capture_latest_baseline
         ); then
             { read -r baseline_ref; read -r baseline_proof; read -r baseline_meta; } <<< "$baseline"
