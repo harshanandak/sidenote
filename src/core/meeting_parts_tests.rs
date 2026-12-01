@@ -353,3 +353,147 @@ fn empty_restore_cleanup_rereads_and_retains_the_record_lock() {
     assert!(inputs(root.path()).join(&empty.id).is_dir() && lock.is_file());
     *RESTORE_EMPTY_LOCK_HOOK.lock().unwrap() = None;
 }
+
+#[test]
+fn legacy_record_without_terminal_reason_loads() {
+    let root = tempfile::tempdir().unwrap();
+    let record = path(root.path(), "100-1").unwrap();
+    store_io::write(
+        &record,
+        &serde_json::json!({"id": "100-1", "phase": "Ended"}),
+    )
+    .unwrap();
+    let saved = read(root.path(), "100-1").unwrap().unwrap();
+    assert_eq!(saved.phase, Phase::Ended);
+    assert_eq!(saved.terminal_reason, None);
+}
+
+#[test]
+fn ended_in_hex_preserves_the_saved_record_and_typed_notes() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let hex = root.join("hex");
+    part(&hex, "100-1", 12_000, "complete");
+    part(&hex, "200-2", 30_000, "complete");
+    let mut recording = Meeting::begin(root, "100-1", 100).unwrap();
+    recording.resume(root, "200-2", 200).unwrap();
+    recording.refresh(&hex).unwrap();
+    recording.notes_parts = 1;
+    recording.requested_parts = 2;
+    recording.save(root).unwrap();
+    let notes = inputs(root)
+        .join(&recording.id)
+        .join(super::super::live::NOTES_FILE);
+    let typed = "  Typed café notes\r\n".as_bytes();
+    store_io::atomic_write(&notes, typed).unwrap();
+
+    let mut expected = serde_json::to_value(&recording).unwrap();
+    expected["phase"] = serde_json::json!("Ended");
+    expected["terminal_reason"] = serde_json::json!("ended_in_hex");
+    let ended = end_in_hex(root, &recording.id, "200-2").unwrap().unwrap();
+    assert_eq!(serde_json::to_value(&ended).unwrap(), expected);
+
+    let record = path(root, &recording.id).unwrap();
+    let compact = serde_json::to_vec(&ended).unwrap();
+    store_io::atomic_write(&record, &compact).unwrap();
+    let repeated = end_in_hex(root, &recording.id, "200-2").unwrap().unwrap();
+    assert_eq!(serde_json::to_value(repeated).unwrap(), expected);
+    assert_eq!(
+        file_reads::read(&record, file_reads::SUMMARY_MAX)
+            .unwrap()
+            .as_ref(),
+        compact
+    );
+
+    let reopened = read(root, &recording.id)
+        .unwrap()
+        .unwrap()
+        .restore(root, &hex)
+        .unwrap();
+    assert_eq!(serde_json::to_value(reopened).unwrap(), expected);
+    assert_eq!(
+        file_reads::read(&notes, file_reads::SUMMARY_MAX)
+            .unwrap()
+            .as_ref(),
+        typed
+    );
+}
+
+#[test]
+fn ended_in_hex_refuses_a_pending_start_changed_part_or_deleted_record() {
+    use crate::core::meeting_delete::{Eligibility, Storage};
+
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    let hex = root.path().join("hex");
+    part(&hex, "100-1", 12_000, "complete");
+    part(&hex, "200-2", 30_000, "complete");
+    let mut meeting = Meeting::begin(&state, "100-1", 100).unwrap();
+    let id = meeting.id.clone();
+    meeting.pending_start_ms = Some(200);
+    meeting.save(&state).unwrap();
+    assert!(end_in_hex(&state, &id, "100-1").unwrap().is_none());
+    let saved = read(&state, &id).unwrap().unwrap();
+    assert_eq!(saved.phase, Phase::Recording);
+    assert_eq!(saved.pending_start_ms, Some(200));
+    assert_eq!(saved.terminal_reason, None);
+
+    assert!(meeting.confirm_pending(&state, "200-2", 200).unwrap());
+    assert!(end_in_hex(&state, &id, "100-1").unwrap().is_none());
+    let saved = read(&state, &id).unwrap().unwrap();
+    assert_eq!(saved.phase, Phase::Recording);
+    assert_eq!(saved.parts.last().unwrap().id, "200-2");
+    assert_eq!(saved.terminal_reason, None);
+
+    meeting.pause(&state).unwrap();
+    let store = Storage::new(&hex, &state).unwrap();
+    store
+        .delete(
+            &id,
+            String::new(),
+            300,
+            |_| Ok(Eligibility::Ready),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(end_in_hex(&state, &id, "200-2").unwrap().is_none());
+    assert!(read(&state, &id).unwrap().is_none());
+}
+
+#[test]
+fn ended_in_hex_survives_stale_saves_and_is_cleared_by_resume() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut stale = Meeting::begin(root, "100-1", 100).unwrap();
+    let record = path(root, &stale.id).unwrap();
+    let locked = store_io::lock(&record.with_extension("lock")).unwrap();
+    let error = end_in_hex(root, &stale.id, "100-1").unwrap_err();
+    assert!(super::super::meeting_delete::busy(&error));
+    assert_eq!(
+        read(root, &stale.id).unwrap().unwrap().phase,
+        Phase::Recording
+    );
+    drop(locked);
+
+    let mut ended = end_in_hex(root, &stale.id, "100-1").unwrap().unwrap();
+    ended.pending_start_ms = Some(200);
+    ended.save(root).unwrap();
+    stale.save(root).unwrap();
+    stale
+        .save_progress(root, false, Some(("100-1", 90)))
+        .unwrap();
+    let saved = read(root, &stale.id).unwrap().unwrap();
+    assert_eq!(saved.phase, Phase::Ended);
+    assert_eq!(saved.terminal_reason, Some(TerminalReason::EndedInHex));
+    assert_eq!(saved.pending_start_ms, Some(200));
+    assert_eq!(saved.parts[0].duration_ms, 90);
+    assert!(end_in_hex(root, &stale.id, "100-1").unwrap().is_none());
+
+    assert!(!ended.confirm_pending(root, "100-1", 100).unwrap());
+    assert!(ended.confirm_pending(root, "200-2", 200).unwrap());
+    let saved = read(root, &stale.id).unwrap().unwrap();
+    assert_eq!(saved.phase, Phase::Recording);
+    assert_eq!(saved.terminal_reason, None);
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.parts.last().unwrap().id, "200-2");
+}
