@@ -135,6 +135,19 @@ fn binding_path(folder: &Path, parts: usize) -> PathBuf {
     folder.join(format!("sidenote-notes-binding-{parts}"))
 }
 
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(super) static BINDING_READ_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+fn read_binding_marker(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(all(test, windows))]
+    if let Some(code) = BINDING_READ_ERROR.get() {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    Snapshot::read_file(path, 128)
+}
+
 fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<bool> {
     let ended = revision.and_then(|r| r.strip_prefix("ended:"));
     let current = ended.is_some_and(|r| {
@@ -148,9 +161,17 @@ fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<bo
         .is_some_and(|(_, digest)| {
             current && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
         });
-    match Snapshot::read_file(&binding_path(folder, parts), 128) {
+    match read_binding_marker(&binding_path(folder, parts)) {
         Ok(bytes) if valid && revision.map(str::as_bytes) == Some(bytes.as_slice()) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound && !current => Ok(false),
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && !core::meeting_delete::busy(&error) =>
+        {
+            Err(store_io::invalid(
+                "Restore read access to the original notes binding",
+            ))
+        }
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Err(store_io::invalid(
             "Restore the original notes receipt and prepared input",

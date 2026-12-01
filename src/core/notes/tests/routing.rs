@@ -181,7 +181,33 @@ fn damaged_bound_receipt_stays_visible_and_inactive_without_rewriting_it() {
         assert_eq!(fs::read(&job_path).unwrap(), damaged);
         assert_eq!(fs::read(&notes).unwrap(), b"Synthetic prior notes");
     }
-    fs::write(&job_path, original).unwrap();
+    fs::write(&job_path, &original).unwrap();
+    for (error, active) in [(5, false), (32, true)] {
+        queue::BINDING_READ_ERROR.set(Some(error));
+        for _ in 0..2 {
+            scan();
+            assert_eq!(queue::active(root, ID).unwrap(), active);
+            assert_eq!(
+                super::super::status_records(root, [ID])[ID].state,
+                if active {
+                    JobState::Queued
+                } else {
+                    JobState::BackendError {
+                        next_try_ms: None,
+                        exit: None,
+                    }
+                }
+            );
+        }
+        assert_eq!(fs::read(&job_path).unwrap(), original);
+        assert_eq!(fs::read(&notes).unwrap(), b"Synthetic prior notes");
+    }
+    queue::BINDING_READ_ERROR.set(None);
+    assert!(queue::active(root, ID).unwrap());
+    assert_eq!(
+        super::super::status_records(root, [ID])[ID].state,
+        JobState::Queued
+    );
     fs::remove_file(folder.join("sidenote-part-baselines.bin")).unwrap();
     scan();
     assert!(queue::active(root, ID).unwrap());
