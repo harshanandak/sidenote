@@ -34,14 +34,15 @@ function Invoke-HexPairCleanup([hashtable]$Cleanup, [string]$Stage, [scriptblock
 }
 
 function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits,
-    [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [switch]$Preparation, [string]$ModelSeedPath) {
+    [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [switch]$Preparation, [string]$ModelSeedPath,
+    [hashtable]$WorkspaceAcquisition) {
     if ($ModelSeedPath -and !$Preparation) { Throw-ProofFailure 'input' }
     $step = 'admit'
     $runner = $work = $failure = $null
     $seedModelId = $null
     try {
         $runner = [HexProofRunner]::new($Limits.Overall)
-        $work = Open-ProofWorkspace $WorkRoot $Leaf
+        $work = Open-ProofWorkspace $WorkRoot $Leaf $WorkspaceAcquisition
         $step = 'evidence'
         $evidence = Assert-HexPairEvidence $Paths.Evidence $Candidate
         $pin = $Candidate.manifest[$Target]

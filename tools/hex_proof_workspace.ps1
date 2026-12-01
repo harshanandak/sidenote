@@ -59,11 +59,13 @@ function Resolve-ProofWorkRoot([string]$WorkRoot) {
     $root
 }
 
-function Open-ProofWorkspace([string]$WorkRoot, [string]$Leaf = [guid]::NewGuid().ToString('N')) {
+function Open-ProofWorkspace([string]$WorkRoot, [string]$Leaf = [guid]::NewGuid().ToString('N'), [hashtable]$WorkspaceAcquisition) {
     $parent = Resolve-ProofWorkRoot $WorkRoot
     if ($Leaf -cnotmatch '\A[a-zA-Z0-9-]+\z') { throw 'Invalid proof workspace name.' }
     $root = Join-Path $parent $Leaf
     [HexProofRunner]::CreateWorkspace($root)
+    # Record ownership before creating the workspace subdirectories.
+    if ($null -ne $WorkspaceAcquisition) { $WorkspaceAcquisition.Root = $root }
     $work = @{
         Root = $root; Run = Join-Path $root 'run'; Inputs = Join-Path $root 'inputs'; Logs = Join-Path $root 'logs'
         Profile = Join-Path $root 'profile'; Roaming = Join-Path $root 'profile\roaming'; Local = Join-Path $root 'profile\local'
@@ -125,6 +127,32 @@ function Copy-ProofInput($Work, [string]$Source, [string]$Name, [long]$Cap, [str
 function Close-ProofWorkspace($Work) {
     foreach ($guard in $Work.Guards.Values) { $guard.Dispose() }
     $Work.Guards.Clear()
+}
+
+function Clear-ProofShellDirectoryReadOnly([string]$WorkspaceRoot) {
+    Assert-ProofPathSyntax $WorkspaceRoot
+    $menu = Join-Path $WorkspaceRoot 'profile\AppData\Roaming\Microsoft\Windows\Start Menu'
+    $programs = Join-Path $menu 'Programs'
+    $chain = [Collections.Generic.Stack[string]]::new()
+    for ($path = $programs; $path; $path = [IO.Path]::GetDirectoryName($path)) { $chain.Push($path) }
+
+    # Validate from the volume root before changing either directory.
+    $attributes = @{}
+    while ($chain.Count) {
+        $path = $chain.Pop()
+        try { $flags = [IO.File]::GetAttributes($path) }
+        catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { break }
+        if (($flags -band [IO.FileAttributes]::ReparsePoint) -or !($flags -band [IO.FileAttributes]::Directory)) {
+            throw 'Invalid proof shell directory.'
+        }
+        if ($path -cin $menu, $programs) { $attributes[$path] = $flags }
+    }
+    $readOnly = [IO.FileAttributes]::ReadOnly
+    foreach ($path in $programs, $menu) {
+        if ($attributes.ContainsKey($path) -and ($attributes[$path] -band $readOnly)) {
+            [IO.File]::SetAttributes($path, ($attributes[$path] -band (-bnot $readOnly)))
+        }
+    }
 }
 
 function Get-ProofEnvironment($Work, [switch]$Probe) {
