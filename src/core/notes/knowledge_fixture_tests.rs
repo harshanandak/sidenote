@@ -458,6 +458,7 @@ struct StandardSummary {
     people: &'static [&'static str],
     speaker: &'static str,
     task: Option<&'static str>,
+    extra_task: Option<(&'static str, &'static str)>,
 }
 
 const STANDARD_SUMMARIES: &[StandardSummary] = &[
@@ -468,6 +469,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Sara Thomas"],
         speaker: "Sara Thomas",
         task: Some("Archive cold legacy notes"),
+        extra_task: None,
     },
     StandardSummary {
         id: "1767794400000-102",
@@ -476,6 +478,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Aarav Menon", "Meera Kulkarni"],
         speaker: "Aarav Menon",
         task: None,
+        extra_task: None,
     },
     StandardSummary {
         id: "1767952800000-104",
@@ -484,6 +487,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Meera Kulkarni", "Dinesh Rao"],
         speaker: "Meera Kulkarni",
         task: Some("Confirm launch date"),
+        extra_task: None,
     },
     StandardSummary {
         id: "1768230000000-105",
@@ -492,6 +496,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Sara Thomas", "Aarav Bhatt"],
         speaker: "Sara Thomas",
         task: Some("Retire Elasticsearch references"),
+        extra_task: None,
     },
     StandardSummary {
         id: "1768388400000-106",
@@ -500,6 +505,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Aarav Bhatt", "Priya Nair"],
         speaker: "Aarav Bhatt",
         task: None,
+        extra_task: None,
     },
     StandardSummary {
         id: "1768579200000-107",
@@ -508,6 +514,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Elena D'Souza"],
         speaker: "Elena D'Souza",
         task: Some("Collect confidential audit evidence"),
+        extra_task: None,
     },
     StandardSummary {
         id: "1768813200000-108",
@@ -516,6 +523,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Aarav Bhatt", "Aarav Menon"],
         speaker: "Aarav Bhatt",
         task: Some("Rank owner-confirmed memory first"),
+        extra_task: None,
     },
     StandardSummary {
         id: "1769002200000-109",
@@ -524,6 +532,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Dinesh Rao", "Priya Nair"],
         speaker: "Dinesh Rao",
         task: None,
+        extra_task: None,
     },
     StandardSummary {
         id: "1769164200000-110",
@@ -532,6 +541,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Meera Kulkarni", "Kabir Shah"],
         speaker: "Meera Kulkarni",
         task: None,
+        extra_task: None,
     },
     StandardSummary {
         id: "1769418000000-111",
@@ -540,6 +550,7 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Kabir Shah", "Priya Nair"],
         speaker: "Kabir Shah",
         task: Some("Publish team workspace grants"),
+        extra_task: Some(("Review team workspace grants", "Priya Nair")),
     },
     StandardSummary {
         id: "1769610600000-112",
@@ -548,12 +559,13 @@ const STANDARD_SUMMARIES: &[StandardSummary] = &[
         people: &["Priya Nair"],
         speaker: "Priya Nair",
         task: None,
+        extra_task: None,
     },
 ];
 
 fn standard_summary(spec: &StandardSummary) -> schema::Summary {
     let context = format!("{}: {}", spec.project, spec.title);
-    let task = spec.task.map(|task| schema::Todo {
+    let todo = |task: &str, owner: &str, index: usize| schema::Todo {
         title: task.into(),
         task: task.into(),
         description: format!("{task} for {}", spec.project),
@@ -561,17 +573,24 @@ fn standard_summary(spec: &StandardSummary) -> schema::Summary {
         waiting_on: None,
         subtasks: Vec::new(),
         team: Some(spec.project.into()),
-        owner: Some(spec.speaker.into()),
+        owner: Some(owner.into()),
         due: Some("2026-02-20".into()),
         due_default: false,
         at: Vec::new(),
         span: Vec::new(),
         id: format!(
-            "task-01-{}",
+            "task-{index:02}-{}",
             spec.project.to_ascii_lowercase().replace(' ', "-")
         ),
         reference: String::new(),
-    });
+    };
+    let mut todos = Vec::new();
+    if let Some(task) = spec.task {
+        todos.push(todo(task, spec.speaker, 1));
+    }
+    if let Some((task, owner)) = spec.extra_task {
+        todos.push(todo(task, owner, 2));
+    }
     schema::Summary {
         title: spec.title.into(),
         kind: "meeting".into(),
@@ -590,7 +609,7 @@ fn standard_summary(spec: &StandardSummary) -> schema::Summary {
                 at: Vec::new(),
             }],
         }],
-        todo: task.into_iter().collect(),
+        todo: todos,
         to_settle: Vec::new(),
         verify: Vec::new(),
         schema: 2,

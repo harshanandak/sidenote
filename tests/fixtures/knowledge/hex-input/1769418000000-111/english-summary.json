@@ -33,6 +33,21 @@
       "team": "Mercury Retrieval",
       "title": "Publish team workspace grants",
       "waiting_on": null
+    },
+    {
+      "at": [],
+      "description": "Review team workspace grants for Mercury Retrieval",
+      "due": "2026-02-20",
+      "due_default": false,
+      "id": "task-02-mercury-retrieval",
+      "owner": "Priya Nair",
+      "span": [],
+      "status": "todo",
+      "subtasks": [],
+      "task": "Review team workspace grants",
+      "team": "Mercury Retrieval",
+      "title": "Review team workspace grants",
+      "waiting_on": null
     }
   ],
   "topics": [

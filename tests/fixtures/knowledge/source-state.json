@@ -224,7 +224,7 @@
   },
   "task_completion": {
     "Prepare launch checklist": false,
-    "Review workspace grants": false,
+    "Review workspace grants": false, "Review team workspace grants": false,
     "Confirm launch date": false,
     "Retire Elasticsearch references": true,
     "Collect confidential audit evidence": false,

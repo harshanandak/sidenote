@@ -291,7 +291,7 @@ fn corpus_required_counts_and_enum_coverage() {
         .map(|path| serde_json::from_str::<Value>(&fs::read_to_string(path).unwrap()).unwrap())
         .map(|summary| summary["todo"].as_array().unwrap().len())
         .sum::<usize>();
-    assert_eq!(tasks, 8);
+    assert_eq!(tasks, 9);
 
     let state = read_json("source-state.json");
     assert_eq!(state["logical_meetings"].as_object().unwrap().len(), 12);
@@ -608,7 +608,7 @@ fn corpus_sidecars_resolve_and_keep_future_fields_separate() {
     );
     let completion = state["task_completion"].as_object().unwrap();
     let todos = summary_todos();
-    assert_eq!(todos.len(), 8);
+    assert_eq!(todos.len(), 9);
     let mut titles = BTreeMap::new();
     for (_, _, title) in &todos {
         assert!(
