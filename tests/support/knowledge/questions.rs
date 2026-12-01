@@ -897,8 +897,16 @@ fn questions_expected_items_match_their_operation_answer_schema() {
             !validator.is_valid(&answer(item(Some(serde_json::json!([]))))),
             "{batch_key} schema accepts a batch-shaped answer with empty subquery_indexes"
         );
+        let mut empty_cite = answer(item(Some(serde_json::json!([0]))));
+        empty_cite["items"][0]["cite"] = serde_json::json!("");
+        assert!(
+            !validator.is_valid(&empty_cite),
+            "{batch_key} schema accepts an empty cite"
+        );
     }
 
+    let search_validator = jsonschema::validator_for(&search_schema).unwrap();
+    let card_validator = jsonschema::validator_for(&card_schema).unwrap();
     for case in cases() {
         let operation = case["operation"].as_str().unwrap();
         let schema = match operation {
@@ -906,6 +914,51 @@ fn questions_expected_items_match_their_operation_answer_schema() {
             "card" => &card_schema,
             other => panic!("unknown operation {other} in {}", case["id"]),
         };
+        let validator = match operation {
+            "search" => &search_validator,
+            _ => &card_validator,
+        };
+        let hits = case["expected"].as_array().unwrap();
+        let mut envelope = serde_json::json!({
+            "answer_version": 1,
+            "items": hits,
+            "cut": false,
+            "coverage": {
+                "expected": hits.len(),
+                "returned": hits.len(),
+                "missing": []
+            },
+            "omissions": []
+        });
+        if let Some(inputs) = case.get("queries").or_else(|| case.get("entities")) {
+            let key = if operation == "search" {
+                "queries"
+            } else {
+                "entities"
+            };
+            let mut map = serde_json::Map::new();
+            for index in 0..inputs.as_array().unwrap().len() {
+                let item_ids = hits
+                    .iter()
+                    .filter(|hit| {
+                        hit["subquery_indexes"].as_array().is_some_and(|indexes| {
+                            indexes.iter().any(|i| i.as_u64() == Some(index as u64))
+                        })
+                    })
+                    .map(|hit| hit["id"].clone())
+                    .collect::<Vec<_>>();
+                map.insert(
+                    index.to_string(),
+                    serde_json::json!({ "item_ids": item_ids }),
+                );
+            }
+            envelope[key] = Value::Object(map);
+        }
+        assert!(
+            validator.is_valid(&envelope),
+            "{} answer envelope fails the {operation} answer schema",
+            case["id"]
+        );
         let item_schema = &schema["properties"]["items"]["items"];
         let properties = item_schema["properties"].as_object().unwrap();
         let required = item_schema["required"].as_array().unwrap();
