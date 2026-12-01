@@ -1,0 +1,307 @@
+"""Record selected libtest names and reconcile them with each Cargo command's outcomes."""
+
+from collections import Counter
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from time import perf_counter
+import tomllib
+
+
+COMMANDS = {
+    "linux": dict(stable="asr-runtime", dev="asr-runtime,dev", boundary="!",
+                  boundary_asr="!asr-runtime", desktop=""),
+    "windows": dict(routing="asr-runtime,dev", stress_lib="asr-runtime,dev",
+                    stress_bin="asr-runtime,dev", dev_lib="asr-runtime,dev", no_asr="dev",
+                    dev_bin="asr-runtime,dev", boundary="!", desktop=""),
+    "windows-integration": dict(sync="", integration="asr-runtime,dev"),
+}
+WINDOWS_SHARDS = {
+    "library-asr": ("dev_lib",),
+    "ui-asr": ("dev_bin",),
+    "admission-stress": ("routing", "stress_lib", "stress_bin", "no_asr"),
+    "baseline-pipeline": ("boundary", "desktop"),
+}
+SHARDS = {
+    "windows": WINDOWS_SHARDS,
+    "linux": {"stable-asr": ("stable",), "dev-asr": ("dev",),
+              "baseline": ("boundary", "boundary_asr", "desktop")},
+}
+# Windows argument vectors from the unsharded #585 artifact, run 46429579882.
+# dev_bin also selects the annotation source-removal witness.
+# SHA-256 of each ordered array as compact, ASCII-escaped JSON without a newline.
+WINDOWS_ARGUMENT_FINGERPRINTS = {
+    "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
+    "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
+    "dev_bin": "dd3ab3ad9764e4c1013a8a252159e5049045e46b5f8de996d7fa47b593510109",
+    "dev_lib": "47ca87619e17df08cf39f05105b373d26d543fe608616f1f96c70dcbdd58976c",
+    "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
+    "routing": "2788e3ca9a8258c04dcc8770f7fbb20f3d96b0bcc0a3b55827b9a9b43eaa1774",
+    "stress_bin": "07986abd9e5c10900a5393294dba173399bcecbe944f36107e549223c40de8f2",
+    "stress_lib": "0638851ef0dd507882ced30a06cc6e26a72617fdabd2e34c8773f4bdc01a1507",
+}
+# Linux argument vectors from the same run's unsharded Linux artifact.
+LINUX_ARGUMENT_FINGERPRINTS = {
+    "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
+    "boundary_asr": "dcf434bf00e58fadbd5ac8103595064422014b8790b90c6780c141f9c5968102",
+    "desktop": "14dc89cd147fed91f7afef8060f697b123339062cae1437c2e97aa127c8e8294",
+    "dev": "74307c5eb041190d368d0bbc9dc3afe9ed38dcfc2a4873e7d022078c838146ad",
+    "stable": "a06d7a076b1458570d3fa32bc5bf3973dd04ba47eb1175698971a102d5bb8a2e",
+}
+ARGUMENT_FINGERPRINTS = {"windows": WINDOWS_ARGUMENT_FINGERPRINTS, "linux": LINUX_ARGUMENT_FINGERPRINTS}
+DOCTESTS = {"stable": {"meetings_domain", "sidenote", "sidenote_sync"}, "dev": {"sidenote"}}
+SUMMARY = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
+                     r"(\d+) ignored; (\d+) measured; (\d+) filtered out", re.M)
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def feature_flags(args):
+    args = args[:args.index("--")] if "--" in args else args
+    features = sorted(args[args.index("--features") + 1].split(",")) if "--features" in args else []
+    return ("!" if "--no-default-features" in args else "") + ",".join(features)
+
+
+def listed(output):
+    names = re.findall(r"^(.+): test$", output, re.M)
+    counts = re.findall(r"^(\d+) tests?, 0 benchmarks?$", output, re.M)
+    require(counts and sum(map(int, counts)) == len(names), "incomplete libtest listing")
+    return names
+
+
+def outcomes(output, native_log=None):
+    if native_log is None:
+        return re.findall(r"^test (.+) \.\.\. (ok|FAILED|ignored)(?:, .*)?$", output, re.M)
+    return [(line.rsplit(maxsplit=1)[-1], line.split()[0].rstrip(":"))
+            for line in native_log.splitlines()]
+
+
+def verify_shard_arguments(report, job):
+    command = report["command"]
+    canonical = json.dumps(report["args"], ensure_ascii=True, separators=(",", ":")).encode("ascii")
+    require(sha256(canonical).hexdigest() == ARGUMENT_FINGERPRINTS[job].get(command),
+            f"{command}: arguments differ from the original {job.title()} command")
+
+
+def verify(reports, commands):
+    require(Counter(report["command"] for report in reports) == Counter(commands.keys()),
+            "missing or duplicate command report")
+    for report in reports:
+        command = report["command"]
+        require(feature_flags(report["args"]) == commands[command], f"{command}: wrong Cargo features")
+        require(report["status"] == 0, f"{command}: Cargo failed")
+        expected, suites = report["expected"], report["suites"]
+        require(expected and Counter(map(tuple, expected)) == Counter(tuple(s["key"]) for s in suites),
+                f"{command}: missing, duplicate or mismatched suite (including doctests)")
+        for suite in suites:
+            context = f"{command}/{suite['key'][:3]}"
+            selected, ignored = Counter(suite["selected"]), Counter(suite["ignored"])
+            require(not ignored - selected, f"{context}: ignored tests absent from selection")
+            wanted = Counter({(name, "ok"): n for name, n in (selected - ignored).items()})
+            wanted.update({(name, "ignored"): n for name, n in ignored.items()})
+            require(suite["status"] == 0 and Counter(map(tuple, suite["outcomes"])) == wanted,
+                    f"{context}: named outcomes differ from inventory")
+            summaries = suite["summaries"]
+            require(summaries and all(s[0] == "ok" and s[2] == s[4] == 0 for s in summaries)
+                    and sum(s[1] for s in summaries) == sum((selected - ignored).values())
+                    and sum(s[3] for s in summaries) == sum(ignored.values()),
+                    f"{context}: missing or inconsistent libtest summary")
+
+
+def verify_shards(shards, job):
+    expected = SHARDS[job]
+    require(shards.keys() == expected.keys(), f"missing or unexpected {job.title()} shard artifact")
+    for shard, reports in shards.items():
+        require(Counter(report["command"] for report in reports) == Counter(expected[shard]),
+                f"{shard}: missing, duplicate or misplaced {job.title()} command")
+    verify([report for reports in shards.values() for report in reports], COMMANDS[job])
+
+
+def capture(command, env):
+    return subprocess.run(command, env=env, stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
+
+
+def doc_command(rustdoc, args):
+    # Cargo forwards the inventory runner to doctest executables. Rustdoc itself owns these suites.
+    command = [rustdoc]
+    arguments = iter(args)
+    for arg in arguments:
+        if arg in {"--test-runtool", "--test-runtool-arg"}:
+            next(arguments)
+        else:
+            command.append(arg)
+    return command
+
+
+def harness(mode, args):
+    started = perf_counter()
+    env = os.environ.copy()
+    scratch = env.pop("CI_TEST_INVENTORY", None)
+    rustdoc = env.pop("CI_TEST_REAL_RUSTDOC", None)
+    if rustdoc:
+        env.pop("RUSTDOC", None)
+    native = mode == "native"
+    if not native:
+        args = doc_command(rustdoc, args)
+    if not scratch or not native and "--test" not in args:
+        return subprocess.call(args, env=env)
+
+    def flags(*values):
+        return list(values) if native else [arg for value in values for arg in ("--test-args", value)]
+
+    list_started = perf_counter()
+    selected = capture([*args, *flags("--list")], env)
+    ignored = capture([*args, *flags("--list", "--ignored")], env)
+    list_seconds = perf_counter() - list_started
+    with tempfile.TemporaryDirectory(dir=scratch) as logs:
+        log = Path(logs) / "libtest.log"
+        execution_started = perf_counter()
+        result = capture([*args, *flags("--logfile", str(log))] if native else args, env)
+        execution_seconds = perf_counter() - execution_started
+        print(result.stdout, end="", flush=True)
+        require(selected.returncode == ignored.returncode == 0, "libtest listing failed")
+        summaries = [
+            [row[0], *map(int, row[1:])] for row in SUMMARY.findall(result.stdout)
+        ]
+        record = dict(selected=listed(selected.stdout), ignored=listed(ignored.stdout),
+                      status=result.returncode, summaries=summaries[-1:] if native else summaries,
+                      outcomes=outcomes(result.stdout, log.read_text(encoding="utf-8") if native else None))
+    if native:
+        record["ref"] = os.path.normcase(str(Path(args[0]).resolve()))
+    else:
+        record["ref"] = args[args.index("--crate-name") + 1]
+        record["doc_features"] = sorted(
+            match[1] for arg in args if (match := re.fullmatch(r'(?:--cfg=)?feature="([^"]+)"', arg))
+        )
+    record["listing_seconds"] = list_seconds
+    record["wrapper_seconds"] = perf_counter() - started - list_seconds - execution_seconds
+    with tempfile.NamedTemporaryFile(mode="w", dir=scratch, suffix=".json", delete=False) as report:
+        json.dump(record, report)
+    return result.returncode
+
+
+def cargo_suites(command, env):
+    suites = {}
+    with subprocess.Popen(command, env=env, stdout=subprocess.PIPE, encoding="utf-8", errors="replace") as cargo:
+        for line in cargo.stdout:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                print(line, end="", flush=True)
+                continue
+            if not isinstance(event, dict) or event.get("reason") not in {
+                "compiler-artifact", "compiler-message", "build-script-executed", "build-finished",
+            }:
+                print(line, end="", flush=True)
+            if not isinstance(event, dict) or event.get("reason") != "compiler-artifact":
+                continue
+            if event["profile"]["test"] and event["executable"]:
+                target = event["target"]
+                manifest = Path(event["manifest_path"]).read_text(encoding="utf-8-sig")
+                package = tomllib.loads(manifest)["package"]["name"]
+                ref = os.path.normcase(str(Path(event["executable"]).resolve()))
+                suites[ref] = [package, target["kind"][0], target["name"], *sorted(event["features"])]
+        return cargo.wait(), suites
+
+
+def run(command, args, directory):
+    started = perf_counter()
+    directory.mkdir(exist_ok=True)
+    report = directory / f"{command}.json"
+    require(not report.exists(), f"{command}: duplicate command execution")
+    script = str(Path(__file__).resolve())
+    runner = json.dumps([sys.executable, "-I", script, "native"], ensure_ascii=False)
+    target = os.environ["CARGO_BUILD_TARGET"]
+    with tempfile.TemporaryDirectory() as temp:
+        env = dict(os.environ, CI_TEST_INVENTORY=temp)
+        if command in DOCTESTS:
+            rustdoc = env.get("RUSTDOC") or shutil.which("rustdoc")
+            require(rustdoc, "rustdoc executable missing")
+            shim = Path(temp) / "rustdoc"
+            shim.write_text("#!/bin/sh\nexec " + shlex.join([sys.executable, "-I", script, "doc"]) + ' "$@"\n',
+                            encoding="utf-8")
+            shim.chmod(0o700)
+            env.update(RUSTDOC=str(shim), CI_TEST_REAL_RUSTDOC=rustdoc)
+        before_cargo = perf_counter()
+        status, expected = cargo_suites(
+            ["cargo", "test", "--message-format=json-render-diagnostics", "--config",
+             f"target.{target}.runner={runner}", *args], env,
+        )
+        after_cargo = perf_counter()
+        for crate in DOCTESTS.get(command, ()):
+            libs = [key for key in expected.values() if key[1] == "lib" and key[2].replace("-", "_") == crate]
+            require(len(libs) == 1, f"{command}: missing lib artifact for doctest {crate}")
+            expected[crate] = [libs[0][0], "doctest", crate, *libs[0][3:]]
+        suites = []
+        for raw in sorted(Path(temp).glob("*.json")):
+            suite = json.loads(raw.read_text(encoding="utf-8"))
+            ref = suite.pop("ref")
+            require(ref in expected, f"{command}: suite has no matching Cargo artifact")
+            key = expected[ref]
+            if "doc_features" in suite:
+                key = [*key[:3], *suite.pop("doc_features")]
+            suites.append(dict(suite, key=key))
+    listing = sum(suite["listing_seconds"] for suite in suites)
+    wrapper = before_cargo - started + perf_counter() - after_cargo
+    wrapper += sum(suite["wrapper_seconds"] for suite in suites)
+    report.write_text(json.dumps(dict(command=command, args=args, target=target, status=status,
+                                      expected=list(expected.values()), suites=suites,
+                                      listing_seconds=listing, wrapper_seconds=wrapper), indent=2), encoding="utf-8")
+    print(f"{command}: listing {listing:.3f}s, wrapper bookkeeping {wrapper:.3f}s", flush=True)
+    return status
+
+
+def read_reports(directory, target, *, shard_job=None):
+    reports = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(directory.glob("*.json"))]
+    require(all(report["target"] == target for report in reports), "wrong Cargo build target")
+    if shard_job is not None:
+        for report in reports:
+            verify_shard_arguments(report, shard_job)
+    return reports
+
+
+def main():
+    sys.stdout.reconfigure(encoding="utf-8")
+    mode, *args = sys.argv[1:]
+    if mode in {"native", "doc"}:
+        return harness(mode, args)
+    temp = Path(os.environ["RUNNER_TEMP"])
+    directory = temp / "test-inventory"
+    if mode == "run":
+        return run(args[0], args[1:], directory)
+    target = os.environ["CARGO_BUILD_TARGET"]
+    if mode in {"verify-linux", "verify-windows"}:
+        job = mode.removeprefix("verify-")
+        artifacts = temp / f"{job}-inventories"
+        prefix = f"test-inventory-{job}-shard-"
+        shards = {path.name.removeprefix(prefix): read_reports(path, target, shard_job=job)
+                  for path in artifacts.glob(f"{prefix}*") if path.is_dir()}
+        verify_shards(shards, job)
+        print(f"Verified all {len(shards)} {job.title()} shard inventories")
+        return 0
+    require(mode == "verify", f"unknown inventory operation: {mode}")
+    job = os.environ["GITHUB_JOB"]
+    commands = COMMANDS[job]
+    if job in SHARDS:
+        commands = {name: commands[name] for name in SHARDS[job][os.environ["CI_TEST_SHARD"]]}
+    reports = read_reports(directory, target, shard_job=job if job in SHARDS else None)
+    verify(reports, commands)
+    print(f"Verified {len(reports)} Cargo test command reports")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError) as error:
+        sys.exit(f"CI test inventory: {error}")

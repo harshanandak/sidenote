@@ -22,12 +22,17 @@ use std::{
 
 #[derive(Clone, Default)]
 pub struct Epoch(Arc<AtomicU64>);
+#[cfg(test)]
+type FakeHelper = dyn Fn(bool) -> String + Send + Sync;
+
 #[derive(Clone)]
 pub struct Ticket {
     pub id: u64,
     epoch: Epoch,
     pub cancel: Cancel,
     live_calls: Option<Arc<std::sync::Mutex<PathBuf>>>,
+    #[cfg(test)]
+    fake_helper: Option<Arc<FakeHelper>>,
 }
 impl Epoch {
     pub fn begin(&self) -> Ticket {
@@ -36,6 +41,8 @@ impl Epoch {
             epoch: self.clone(),
             cancel: Cancel::new(),
             live_calls: None,
+            #[cfg(test)]
+            fake_helper: None,
         }
     }
     pub fn invalidate(&self) {
@@ -43,6 +50,15 @@ impl Epoch {
     }
 }
 impl Ticket {
+    #[cfg(test)]
+    pub(super) fn with_fake_helper(
+        mut self,
+        helper: impl Fn(bool) -> String + Send + Sync + 'static,
+    ) -> Self {
+        self.fake_helper = Some(Arc::new(helper));
+        self
+    }
+
     pub fn current(&self) -> bool {
         self.id == self.epoch.0.load(Ordering::SeqCst) && !self.cancel.stopped()
     }
@@ -273,6 +289,10 @@ fn invoke(
         schema,
     } = input;
     ticket.check()?;
+    #[cfg(test)]
+    if let Some(helper) = &ticket.fake_helper {
+        return Ok(helper(final_note));
+    }
     if let Some(ledger) = &ticket.live_calls {
         let path = ledger.lock().unwrap();
         let mut calls: Vec<Value> = if path.exists() {
@@ -470,7 +490,12 @@ fn run_with_plan(
     plan: &Plan<'_>,
     progress: impl Fn(Progress) + Sync,
 ) -> Result<Value, String> {
+    #[cfg(not(test))]
     available(options)?;
+    #[cfg(test)]
+    if ticket.fake_helper.is_none() {
+        available(options)?;
+    }
     ticket.check()?;
     approved.verify().map_err(|e| e.to_string())?;
     if super::media::source_fingerprint(capture).map_err(|e| e.to_string())?

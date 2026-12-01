@@ -629,6 +629,83 @@ fn hexannotation_duplicate_keeps_legacy_saved_note_readable() {
     assert_eq!(loaded, saved);
 }
 
+fn hexannotation_to_generate() -> (Temp, Capture, media::ApprovedCapture, generation::Options) {
+    let temp = Temp::new();
+    let folder = temp.hex_bundle(
+        "source",
+        r#"{"formatVersion":1,"annotation":{"id":"synthetic","keyframes":[
+            {"index":1,"t":6000,"file":"frames/frame-01.png","reason":"Materials marked"}
+        ]}}"#,
+    );
+    fs::create_dir(folder.join("frames")).unwrap();
+    fs::copy(
+        fixture().join("frames/frame-01.png"),
+        folder.join("frames/frame-01.png"),
+    )
+    .unwrap();
+    let capture = read_capture(&folder).unwrap();
+    let approved = media::approve(
+        &capture,
+        &[media::ReviewFrame {
+            index: 1,
+            included: true,
+            masks: Vec::new(),
+        }],
+        &temp.0,
+    )
+    .unwrap();
+    let options = generation::Options {
+        helper: crate::core::notes::Helper::Claude,
+        model: "synthetic".into(),
+    };
+    (temp, capture, approved, options)
+}
+
+#[test]
+fn hexannotation_removed_before_send_is_rejected() {
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let ticket = generation::Epoch::default().begin().with_fake_helper(|_| {
+        panic!("a missing source must start zero helpers");
+    });
+    fs::rename(&capture.folder, capture.folder.with_extension("trashed")).unwrap();
+    let missing = media::source_fingerprint(&capture).unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    let error = generation::run(&capture, &approved, &options, &ticket, |_| {
+        panic!("a missing source must produce no progress");
+    })
+    .unwrap_err();
+    assert_eq!(error, missing.to_string());
+    assert_eq!(note::load(&approved.folder).unwrap(), None);
+}
+
+#[test]
+fn hexannotation_removed_before_save_is_rejected() {
+    let (_temp, capture, approved, options) = hexannotation_to_generate();
+    let saved = note::synthetic_note(&approved);
+    note::save(&approved.folder, &saved).unwrap();
+    let mut replacement = saved.clone();
+    replacement["title"] = serde_json::json!("Replacement note");
+    let source = capture.folder.clone();
+    let ticket = generation::Epoch::default()
+        .begin()
+        .with_fake_helper(move |final_note| {
+            if final_note {
+                fs::rename(&source, source.with_extension("trashed")).unwrap();
+                replacement.to_string()
+            } else {
+                r#"{"frame_id":"frame-1","summary":"Materials review","callouts":[]}"#.into()
+            }
+        });
+    let error = generation::run(&capture, &approved, &options, &ticket, |progress| {
+        assert!(!matches!(progress, generation::Progress::Final { .. }));
+    })
+    .unwrap_err();
+    let missing = media::source_fingerprint(&capture).unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+    assert_eq!(error, missing.to_string());
+    assert_eq!(note::load(&approved.folder).unwrap(), Some(saved));
+}
+
 #[test]
 fn display_drag_at_two_sizes_bakes_exactly_the_same_source_pixels() {
     use super::media::*;

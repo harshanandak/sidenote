@@ -574,7 +574,7 @@ pub(crate) fn workspace_row(p: Palette, controls: bool) -> El {
         .px(6.0)
         .radius(9.0)
         .items_center()
-        .child(logo().key("nav-logo").a11y_hidden())
+        .child(logo(p.ink).key("nav-logo").a11y_hidden())
         .child(IDENTITY_NAME.line("Sidenote", p.ink).key("nav-name"));
     let mut out = row()
         .key("nav-workspace")
@@ -591,8 +591,11 @@ pub(crate) fn workspace_row(p: Palette, controls: bool) -> El {
     out
 }
 
-pub(crate) fn compact_mark() -> El {
-    logo().key("nav-logo").label("Sidenote").help("Sidenote")
+pub(crate) fn compact_mark(p: Palette) -> El {
+    logo(p.ink)
+        .key("nav-logo")
+        .label("Sidenote")
+        .help("Sidenote")
 }
 
 /// The sidebar's collapse button. It lives in the workspace row and folds the sidebar.
@@ -936,41 +939,27 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
         .child(action)
 }
 
-pub(super) fn logo() -> El {
+fn logo(ink: Color) -> El {
     const SIZE: f32 = 18.0;
-    // The crisp 18 px mark: a rounded square, a white curve and an amber tip.
-    static PARTS: [(rune::Icon, &str); 3] = [
-        (
-            rune::Icon {
-                name: "sidenote-logo-square",
-                view: 18.0,
-                body: r#"<rect width="18" height="18" rx="5" fill="currentColor"/>"#,
-            },
-            "#1e1e1c",
-        ),
-        (
-            rune::Icon {
-                name: "sidenote-logo-curve",
-                view: 18.0,
-                body: r#"<path d="M3 10 C3 7.4 4 4 6 4 C8 4 8 13 9.6 13 C11 13 11.4 10 13 10 H14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
-            },
-            "#fcfbf8",
-        ),
-        (
-            rune::Icon {
-                name: "sidenote-logo-tip",
-                view: 18.0,
-                body: r#"<path d="M14 10 H16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>"#,
-            },
-            "#e3aa55",
-        ),
-    ];
+    // Rune tints monochrome icons independently. Both paths are from assets/icon/free-18.svg.
+    static CURVE: rune::Icon = rune::Icon {
+        name: "sidenote-logo-curve",
+        view: SIZE,
+        body: r#"<path d="M 1.789 11.348 C 2.221 11.348 2.571 10.998 2.571 10.565 L 2.571 10.118 C 2.571 7.043 3.578 4.528 5.143 4.528 C 6.596 4.528 6.596 13.472 8.05 13.472 C 9.168 13.472 9.168 8.776 10.286 8.776 C 11.18 8.776 11.068 10.118 12.075 10.118 L 15.317 10.118" fill="none" stroke="currentColor" stroke-width="1.79" stroke-linejoin="round"/>
+<circle cx="1.79" cy="11.35" r="0.89" fill="currentColor"/>"#,
+    };
+    static TIP: rune::Icon = rune::Icon {
+        name: "sidenote-logo-tip",
+        view: SIZE,
+        body: r#"<path d="M 14.87 9.335 H 15.317 V 9.224 H 16.211 C 16.703 9.224 17.106 9.626 17.106 10.118 C 17.106 10.61 16.703 11.012 16.211 11.012 H 15.317 V 10.901 H 14.87 Z" fill="currentColor"/>"#,
+    };
     el().size(SIZE, SIZE)
-        .children(PARTS.iter().map(|(part, color)| {
-            rune::icon(part, SIZE)
-                .color(rune::color::hex(color).expect("logo colour"))
-                .absolute(0.0, 0.0)
-        }))
+        .child(rune::icon(&CURVE, SIZE).color(ink).absolute(0.0, 0.0))
+        .child(
+            rune::icon(&TIP, SIZE)
+                .color(rune::color::hex("#e3aa55").expect("logo tip colour"))
+                .absolute(0.0, 0.0),
+        )
 }
 
 fn profile_avatar(name: &str, p: Palette, size: f32) -> El {
@@ -1927,9 +1916,7 @@ mod tests {
     }
 
     #[test]
-    fn hex_page_logo_uses_the_new_mark() {
-        // S1a replaced the layered 20-unit mark with the crisp 18 px mark: a #1e1e1c square,
-        // a white curve and an #e3aa55 tip, and no #bcb9b0 frame.
+    fn hex_page_logo_uses_sidebar_ink_and_amber_tip_without_a_tile() {
         let rt = chrome_page("hex").0;
         let logo = el(&rt, "nav-logo");
         assert_eq!(&logo.rect[2..], &[18.0, 18.0]);
@@ -1947,15 +1934,9 @@ mod tests {
             .filter(|e| e.path.starts_with(&prefix))
             .filter_map(|e| e.text_color)
             .collect();
-        assert_eq!(tints.len(), 3, "square, curve and tip");
-        for want in ["#1e1e1c", "#fcfbf8", "#e3aa55"] {
-            let color = rune::color::hex(want).expect("logo colour");
-            assert!(tints.contains(&color), "missing {want}");
-        }
-        assert!(
-            !tints.contains(&rune::color::hex("#bcb9b0").expect("old frame")),
-            "the old frame is gone"
-        );
+        let ink = el(&rt, "nav-name").text_color.expect("workspace label ink");
+        let amber = rune::color::hex("#e3aa55").expect("logo tip colour");
+        assert_eq!(tints, [ink, amber]);
     }
 
     const INVENTED_MEETING_ID: &str = "1800000000000-9";

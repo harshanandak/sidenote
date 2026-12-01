@@ -9,12 +9,13 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
 
 env:
   CARGO_PROFILE_DEV_DEBUG: '0'
-  # Bump when changing build settings outside the cache key's hashed files.
-  CARGO_CACHE_SCHEMA: v3
+  # Bump when build settings or the workload of a cache job change.
+  CARGO_CACHE_SCHEMA: v4
 
 jobs:
   changes:
@@ -36,18 +37,25 @@ jobs:
           python3 -I .github/ci_changes.py
 
   linux:
+    name: linux (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.linux == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [stable-asr, dev-asr, baseline]
     runs-on: ${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 35
     env:
       RUSTUP_TOOLCHAIN: stable
       CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+      CI_TEST_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - name: Check Linux process and filesystem boundaries
+        if: matrix.shard == 'stable-asr'
         run: python3 -I tools/prove_linux_boundaries.py . --self-test
       - name: Install native build dependencies
         run: |
@@ -58,25 +66,25 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - run: cargo fmt --all -- --check
+      - if: matrix.shard == 'stable-asr'
+        run: cargo fmt --all -- --check
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
-        env:
-          CACHE_PREFIX: ${{ env.CARGO_CACHE_SCHEMA }}-${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}-${{ env.CARGO_BUILD_TARGET }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
         with:
-          path: |
+          path: &cargo-cache-paths |
             ~/.cargo/registry
             ~/.cargo/git
-            target/x86_64-unknown-linux-gnu
-            target/debug
-          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
-          restore-keys: |
-            ${{ env.CACHE_PREFIX }}-
+            target/${{ env.CARGO_BUILD_TARGET }}/debug/*
+            !target/${{ env.CARGO_BUILD_TARGET }}/debug/incremental
+            target/debug/*
+            !target/debug/incremental
+          key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
       - name: Clippy on Stable and Dev ASR test targets
+        if: matrix.shard == 'stable-asr'
         run: |
           cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings
           cargo clippy --workspace --locked --all-targets --features dev,asr-runtime -- -D warnings
-      - name: Test Stable and Dev
+      - name: Run Linux shard tests
         shell: bash
         run: |
           umask 077
@@ -104,25 +112,49 @@ jobs:
                 --skip=service::speech::proofs::faults::retained_status_is_bounded_and_cannot_kill_the_listener
                 --skip=service::speech::proofs::locking::job_creation_keeps_intake_ownership_until_processing_is_locked
                 --skip=tests::server_role_exposes_only_scoped_host_probe)
-          cargo test --locked --workspace --no-fail-fast --features asr-runtime -- "${skip[@]}"
-          cargo test --locked -p sidenote --no-fail-fast --features dev,asr-runtime -- "${skip[@]}"
-          cargo test --locked -p sidenote --no-default-features --test channel_boundary
-          cargo test --locked -p sidenote --no-default-features --features asr-runtime --test channel_boundary
-          cargo test --locked -p sidenote --lib --bin sidenote -- \
-            core::agent_tools:: core::ask_options:: core::meeting_watch:: \
-            ui::ask_switch_tests::a_fallback_answer_through_the_real_ask_names_the_helper_that_answered_and_survives_reload
-      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        if: >-
-          success() && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          steps.cargo-cache.outputs.cache-hit != 'true'
+          inventory() { python3 -I tools/ci_test_inventory.py "$@"; }
+          # Both full ASR suites include the annotation source-removal witnesses.
+          case "$CI_TEST_SHARD" in
+            stable-asr)
+              inventory run stable --locked --workspace --no-fail-fast --features asr-runtime -- "${skip[@]}"
+              ;;
+            dev-asr)
+              inventory run dev --locked -p sidenote --no-fail-fast --features dev,asr-runtime -- "${skip[@]}"
+              ;;
+            baseline)
+              inventory run boundary --locked -p sidenote --no-default-features --test channel_boundary
+              inventory run boundary_asr --locked -p sidenote --no-default-features --features asr-runtime --test channel_boundary
+              inventory run desktop --locked -p sidenote --lib --bin sidenote -- \
+                core::agent_tools:: core::ask_options:: core::meeting_watch:: \
+                ui::ask_switch_tests::a_fallback_answer_through_the_real_ask_names_the_helper_that_answered_and_survives_reload
+              ;;
+            *) echo "Unknown Linux shard: $CI_TEST_SHARD"; exit 1 ;;
+          esac
+          inventory verify
+      - name: Publish Linux shard inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-unknown-linux-gnu
-            target/debug
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+          name: test-inventory-linux-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-inventory/*.json
+          if-no-files-found: error
+
+  linux-coverage:
+    needs: [changes, linux]
+    if: always() && needs.changes.outputs.linux == 'true'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    env:
+      CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: test-inventory-linux-shard-*
+          path: ${{ runner.temp }}/linux-inventories
+      - name: Verify all Linux shard inventories
+        run: python3 -I tools/ci_test_inventory.py verify-linux
 
   relay:
     needs: changes
@@ -136,6 +168,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.4'
+          no-cache: &disable-bun-cache ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
       - working-directory: relay
         run: |
           bun install --frozen-lockfile
@@ -166,15 +199,42 @@ jobs:
         run: ./tools/dependency_notices_proof.ps1
       - shell: pwsh
         run: ./tools/idle_soak_proof.ps1
+      - run: pwsh -NoProfile -File tools/qualify_hex_artifacts_self_test.ps1
+      - name: Check CI cache and queue contract
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ci-cache-contract"
+          "$RUNNER_TEMP/ci-cache-contract/bin/python" -m pip install --disable-pip-version-check 'PyYAML==6.0.3'
+          "$RUNNER_TEMP/ci-cache-contract/bin/python" -I tools/ci_cache_contract.py --self-test
+      - run: python3 -I tools/test_ci_test_inventory.py
+
+  tools-windows:
+    needs: changes
+    if: needs.changes.outputs.tools == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - run: pwsh -NoProfile -File tools/hex_proof_tests.ps1
 
   windows:
+    name: windows (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.windows == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [library-asr, ui-asr, admission-stress, baseline-pipeline]
     runs-on: windows-latest
     timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
       CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
+      CI_TEST_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -192,38 +252,35 @@ jobs:
           msystem: MINGW64
           install: mingw-w64-x86_64-toolchain
           path-type: inherit
+          cache: &enable-msys2-cache ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       - name: Add GNU tools to PATH
         shell: pwsh
         run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
-        env:
-          CACHE_PREFIX: ${{ env.CARGO_CACHE_SCHEMA }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
-          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
-          restore-keys: |
-            ${{ env.CACHE_PREFIX }}-
+          path: *cargo-cache-paths
+          key: &windows-cargo-cache-key ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.4'
+          no-cache: *disable-bun-cache
       - name: Install Wrangler for headless Windows integration tests
         working-directory: relay
         run: bun install --frozen-lockfile
       - name: Run Windows pipeline tests
-        if: needs.changes.outputs.tools == 'true'
+        if: matrix.shard == 'baseline-pipeline' && needs.changes.outputs.tools == 'true'
         run: python -I tools/pipeline-tests.py
       - name: Test Windows pipeline installer diagnostics
+        if: matrix.shard == 'baseline-pipeline'
         run: python -I tools/pipeline-install-dryrun.py
       - name: Build the sync worker and fault-test fixture
         run: cargo build --locked -p sidenote-sync --bin sidenote-sync-worker --example worker_fault
       - name: Test Windows routing CLI recording admission
-        run: cargo test --locked -p sidenote --features dev,asr-runtime --test public_cpu_audio
+        if: matrix.shard == 'admission-stress'
+        run: python -I tools/ci_test_inventory.py run routing --locked -p sidenote --features dev,asr-runtime --test public_cpu_audio
       - name: Test Windows worker exits and Tasks edits under CPU load
+        if: matrix.shard == 'admission-stress'
         shell: bash
         run: |
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-stress")
@@ -260,7 +317,8 @@ jobs:
                       raise RuntimeError("CPU load process did not start")
               for target, prefix, tests in groups:
                   results.append(subprocess.run(
-                      [*cargo, *target, "--", "--exact", *(prefix + test for test in tests)],
+                      [sys.executable, "-I", "tools/ci_test_inventory.py", "run", "stress_" + target[0][2:],
+                       *cargo[2:], *target, "--", "--exact", *(prefix + test for test in tests)],
                       check=False,
                   ).returncode)
           finally:
@@ -270,12 +328,15 @@ jobs:
                   burner.wait()
           sys.exit(int(any(results)))
           PY
-      - name: Test Windows-specific behavior
+      - name: Test Windows ASR library behavior
+        if: matrix.shard == 'library-asr'
         shell: bash
         run: |
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
+          inventory() { python -I tools/ci_test_inventory.py "$@"; }
           # Child-process fixtures reserve a bare --skip token for their protocol.
-          cargo test --locked --features dev,asr-runtime -p sidenote --lib -- \
+          # The hexannotation_ filter includes the two source-removal witnesses.
+          inventory run dev_lib --locked --features dev,asr-runtime -p sidenote --lib -- \
             platform::windows::tests:: updates::implementation:: hex_install:: meeting_icon:: \
             core::hex_pin::tests:: \
             platform::windows::update_processes::tests:: \
@@ -306,16 +367,30 @@ jobs:
             listener::pipeline_tests:: listener::notes_environment::tests:: \
             service::tests::exclusively_locked_device_file_falls_back_once \
             core::meeting_parts::tests::pending_creation_ \
+            core::meeting_parts::tests::retirement_only_clears_its_saved_attempt_and_retains_saved_parts \
+            core::meeting_parts::tests::stale_progress_keeps_the_saved_start_marker_and_phase \
             core::summary_edits::tests:: \
             core::meetings::recycle_tests::busy_and_late_writers_cannot_recreate_recycled_state \
             core::notes::tests::edited_summary:: \
             core::note_edit_tool::tests:: \
             core::note_edit_tool::transport::tests:: \
             --skip=meeting_icon_capture_affinity_updates_live_windows
+      - name: Test Windows evidence without ASR
+        if: matrix.shard == 'admission-stress'
+        shell: bash
+        run: |
+          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
+          inventory() { python -I tools/ci_test_inventory.py "$@"; }
           # This test exists only in a build without the ASR feature.
-          cargo test --locked --features dev -p sidenote --lib -- \
+          inventory run no_asr --locked --features dev -p sidenote --lib -- \
             core::meeting_evidence::speech_host_tests::speech_host_without_runtime_does_not_consume_a_local_attempt
-          cargo test --locked --features dev,asr-runtime -p sidenote --bin sidenote -- \
+      - name: Test Windows ASR UI behavior
+        if: matrix.shard == 'ui-asr'
+        shell: bash
+        run: |
+          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
+          inventory() { python -I tools/ci_test_inventory.py "$@"; }
+          inventory run dev_bin --locked --features dev,asr-runtime -p sidenote --bin sidenote -- \
             install_hooks_tests:: ui::models::dev40_ ui::models::provisioning_review_ \
             ui::window::close_tests:: \
             ui::nav::tests:: \
@@ -324,6 +399,8 @@ jobs:
             ui::hex::connection::stop_tests:: ui::hex::connection::tests:: ui::hex::settings:: \
             ui::meeting::reading::tests:: ui::meeting::tests:: ui::citation_tests:: \
             ui::live::recording_control::tests:: ui::home::tests:: \
+            ui::live::writer_tests::pending_notes_status_survives_switching_live_meetings \
+            ui::notes_status::projection::tests:: ui::notes_status::tests::pending_banner_only_offers_supported_retry \
             ui::list::tests::meeting_row_uses_the_singular_for_one_task \
             ui::list::tests::title_ \
             ui::list::tests::rows_keep_their_more_menu_and_lose_the_project_chip \
@@ -339,6 +416,7 @@ jobs:
             ui::list::tests::today_strip_ \
             ui::updates::listener_tests::install_action_waits_for_a_verified_download \
             ui::annotations::tests::annotation_worker_exit_restores_install_and_retry \
+            ui::annotations::tests::vanished_source_cancels_job_and_explains_why \
             ui::hex::notes_stop_tests::panicking_record_commands_release_start_and_stop_controls \
             ui::hex::notes_stop_tests::earlier_writer_panic_releases_queued_stop \
             ui::tasks::tests::empty_tasks_page_offers_to_add_a_task \
@@ -378,22 +456,42 @@ jobs:
             ui::ask_switch_tests::ask_retry_submits_the_failed_question_once \
             ui::ask_switch_tests::stop_keeps_the_streamed_answer_and_marks_it_in_the_thread \
             ui::ask::meeting_agent_tests::
-          cargo test --locked -p sidenote --no-default-features --test channel_boundary
-          cargo test --locked -p sidenote --lib --bin sidenote -- \
+      - name: Test Windows baseline behavior
+        if: matrix.shard == 'baseline-pipeline'
+        shell: bash
+        run: |
+          export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
+          inventory() { python -I tools/ci_test_inventory.py "$@"; }
+          inventory run boundary --locked -p sidenote --no-default-features --test channel_boundary
+          inventory run desktop --locked -p sidenote --lib --bin sidenote -- \
             core::agent_tools:: core::ask_options:: listener::pipeline_tests:: \
             ui::ask_switch_tests::a_fallback_answer_through_the_real_ask_names_the_helper_that_answered_and_survives_reload
-      - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        if: >-
-          success() && github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          steps.cargo-cache.outputs.cache-hit != 'true'
+      - name: Verify Windows shard inventory
+        run: python -I tools/ci_test_inventory.py verify
+      - name: Publish Windows shard inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+          name: test-inventory-windows-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/test-inventory/*.json
+          if-no-files-found: error
+
+  windows-coverage:
+    needs: [changes, windows]
+    if: always() && needs.changes.outputs.windows == 'true'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: test-inventory-windows-shard-*
+          path: ${{ runner.temp }}/windows-inventories
+      - name: Verify all Windows shard inventories
+        run: python3 -I tools/ci_test_inventory.py verify-windows
 
   windows-checks:
     needs: changes
@@ -420,22 +518,15 @@ jobs:
           msystem: MINGW64
           install: mingw-w64-x86_64-toolchain
           path-type: inherit
+          cache: *enable-msys2-cache
       - name: Add GNU tools to PATH
         shell: pwsh
         run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
-        env:
-          CACHE_PREFIX: ${{ env.CARGO_CACHE_SCHEMA }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
-          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
-          restore-keys: |
-            ${{ env.CACHE_PREFIX }}-
+          path: *cargo-cache-paths
+          key: *windows-cargo-cache-key
       - name: Compile Dev test targets without ASR
         run: cargo check --workspace --locked --tests --features dev
       - name: Clippy on Stable and Dev ASR targets
@@ -449,11 +540,7 @@ jobs:
           github.ref == 'refs/heads/main' &&
           steps.cargo-cache.outputs.cache-hit != 'true'
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
+          path: *cargo-cache-paths
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   windows-integration:
@@ -481,25 +568,19 @@ jobs:
           msystem: MINGW64
           install: mingw-w64-x86_64-toolchain
           path-type: inherit
+          cache: *enable-msys2-cache
       - name: Add GNU tools to PATH
         shell: pwsh
         run: '"${{ steps.msys2.outputs.msys2-location }}/mingw64/bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append'
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
-        env:
-          CACHE_PREFIX: ${{ env.CARGO_CACHE_SCHEMA }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
-          key: ${{ env.CACHE_PREFIX }}-${{ github.sha }}
-          restore-keys: |
-            ${{ env.CACHE_PREFIX }}-
+          path: *cargo-cache-paths
+          key: *windows-cargo-cache-key
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: '1.4.4'
+          no-cache: *disable-bun-cache
       - name: Install Wrangler for headless Windows integration tests
         working-directory: relay
         run: bun install --frozen-lockfile
@@ -509,20 +590,24 @@ jobs:
         shell: bash
         run: |
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-integration")
+          inventory() { python -I tools/ci_test_inventory.py "$@"; }
           SIDENOTE_SYNC_TEST_ARTIFACT_DIR="$(cygpath -aw "target/$CARGO_BUILD_TARGET/debug")" \
-            cargo test --locked -p sidenote-sync --lib -- worker::tests::
-          cargo test --locked --features dev,asr-runtime -p sidenote --test idle_cpu --test relay_preview --test meeting_delete_storage --test meeting_delete_visibility
+            inventory run sync --locked -p sidenote-sync --lib -- worker::tests::
+          inventory run integration --locked --features dev,asr-runtime -p sidenote --test idle_cpu --test relay_preview --test meeting_delete_storage --test meeting_delete_visibility
+          inventory verify
+      - name: Publish test inventory
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-inventory-${{ github.job }}
+          path: ${{ runner.temp }}/test-inventory/*.json
+          if-no-files-found: error
       - uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         if: >-
           success() && github.event_name == 'push' &&
           github.ref == 'refs/heads/main' &&
           steps.cargo-cache.outputs.cache-hit != 'true'
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target/x86_64-pc-windows-gnu
-            target/debug
+          path: *cargo-cache-paths
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   docs:
@@ -540,7 +625,7 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [changes, linux, relay, tools, windows, windows-checks, windows-integration, docs]
+    needs: [changes, linux, linux-coverage, relay, tools, tools-windows, windows, windows-coverage, windows-checks, windows-integration, docs]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
@@ -548,17 +633,20 @@ jobs:
         env:
           CHANGES: ${{ needs.changes.result }}
           LINUX: ${{ needs.linux.result }}/${{ needs.changes.outputs.linux }}
+          LINUX_COVERAGE: ${{ needs.linux-coverage.result }}/${{ needs.changes.outputs.linux }}
           WINDOWS: ${{ needs.windows.result }}/${{ needs.changes.outputs.windows }}
+          WINDOWS_COVERAGE: ${{ needs.windows-coverage.result }}/${{ needs.changes.outputs.windows }}
           WINDOWS_CHECKS: ${{ needs.windows-checks.result }}/${{ needs.changes.outputs.windows }}
           WINDOWS_INTEGRATION: ${{ needs.windows-integration.result }}/${{ needs.changes.outputs.windows }}
           RELAY: ${{ needs.relay.result }}/${{ needs.changes.outputs.relay }}
           TOOLS: ${{ needs.tools.result }}/${{ needs.changes.outputs.tools }}
+          TOOLS_WINDOWS: ${{ needs.tools-windows.result }}/${{ needs.changes.outputs.tools }}
           DOCS: ${{ needs.docs.result }}
         shell: bash
         run: |
           [[ "$CHANGES" == success ]] || { echo "changes: expected success, got $CHANGES"; exit 1; }
           failed=0
-          for job in LINUX WINDOWS WINDOWS_CHECKS WINDOWS_INTEGRATION RELAY TOOLS; do
+          for job in LINUX LINUX_COVERAGE WINDOWS WINDOWS_COVERAGE WINDOWS_CHECKS WINDOWS_INTEGRATION RELAY TOOLS TOOLS_WINDOWS; do
             case "${!job}" in
               success/true|skipped/false) ;;
               *) echo "$job: unexpected result/required flag ${!job}"; failed=1 ;;

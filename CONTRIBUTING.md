@@ -124,10 +124,15 @@ Push-Location relay
 try { bun install --frozen-lockfile } finally { Pop-Location }
 ```
 
-After changing an inventoried file, run
-`python -I tools/prove_linux_boundaries.py . --update` to regenerate the reviewed
-whole-file hashes. Always use this command to update
-`tools/linux-boundary-inventory.json` and preserve its layout. List any process
+The Linux boundary inventory hashes the source lines that intersect a process or
+file-read pattern match, in source order. Leading and trailing spaces and tabs
+are ignored. Interior text, including spacing within literals, is preserved.
+Multiline matches can select several lines. Arguments on unmatched continuation
+lines are outside the seal, and a reflow can change which lines it covers.
+
+After changing the matched lines or file membership, run
+`python -I tools/prove_linux_boundaries.py . --update` to regenerate
+`tools/linux-boundary-inventory.json` in its existing layout. List any process
 and file-read calls you added, changed, or removed in your pull request for review.
 
 If you change `relay/` (with Bun 1.4.4):

@@ -7,6 +7,8 @@ mod finishing;
 mod recovery;
 #[cfg(windows)]
 mod start;
+#[cfg(windows)]
+mod summary_admission;
 use api::Fixture;
 #[cfg(all(windows, feature = "recorder-ready-proof"))]
 mod readiness;
@@ -1040,17 +1042,21 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
 
     let stale_shutdown = sample_status(|| Err(HexError::HexNotRunning));
     api.data.lock().unwrap().stop_state = Some("transcribing");
+    let (arrived, release) = api.hold_stop();
     let personal_notes = "Synthetic personal notes before shutdown";
     state.live_notes = rune::TextEdit::new(personal_notes);
     state.meeting_generate();
     assert!(state.hex.record_busy && state.hex_stop_pending());
+    arrived.recv_timeout(Duration::from_secs(2)).unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    release.send(()).unwrap();
     Fixture::finish(&mut state);
-    Fixture::stop_status(&mut state);
     state.live_tick();
     api.assert_stops(1);
     assert_eq!(state.hex.state().unwrap().meeting_state, "transcribing");
     fs::write(&manifest, r#"{"status":"transcribing","duration_ms":1000}"#).unwrap();
     assert!(state.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    Fixture::stop_status(&mut state);
     assert!(state.hex_stop_unconfirmed());
     assert_eq!(
         state.install_blocker(),
@@ -1131,7 +1137,10 @@ fn shutdown_after_expired_stop_releases_controls_and_preserves_recovery() {
         .expect("notes submission result");
     assert!(matches!(
         &event,
-        Event::Hex(Msg::NotesRequested { result: Ok(()), .. })
+        Event::Hex(Msg::NotesRequested {
+            result: Ok(Some(_)),
+            ..
+        })
     ));
     state.apply_event(event);
     assert_eq!(notes::status(id), Some(notes::JobState::Queued));
@@ -1420,7 +1429,7 @@ fn pending_generate_allows_other_meetings_and_task_only_requests() {
         };
         match &reply {
             Event::AiNotes {
-                result: Ok(Completion::Requested(meeting)),
+                result: Ok(Completion::Requested(meeting, _)),
                 ..
             } => assert_eq!(meeting, id, "wrong meeting in {mode:?} reply"),
             Event::AiNotes {
@@ -1481,7 +1490,7 @@ fn refused_summary_preserves_another_meetings_error() {
         })
         .expect("Alpha Generate reply");
     assert!(
-        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(()), .. }) if id == alpha),
+        matches!(&reply, Event::Hex(Msg::NotesRequested { id, result: Ok(Some(_)), .. }) if id == alpha),
         "expected successful Alpha Generate reply, got {}",
         match &reply {
             Event::Hex(Msg::NotesRequested { id, result, .. }) => {
@@ -2260,21 +2269,18 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
         1
     );
     use crate::ui::live::Phase;
-    let mut transcribing = state.hex.engine.status_for_command().unwrap();
-    transcribing.recording = None;
-    transcribing.meeting_state = "transcribing".into();
     api.data.lock().unwrap().stop_state = Some("transcribing");
+    let (arrived, release) = api.hold_stop();
     state.meeting_pause();
     assert!(state.hex_stop_pending());
+    arrived.recv_timeout(Duration::from_secs(2)).unwrap();
     let manifest = hex.join("100-1/manifest.json");
     std::fs::write(
         &manifest,
         r#"{"status":"transcribing","duration_ms":90000}"#,
     )
     .unwrap();
-    state.hex_apply(Msg::ObservedStatus(sample_status(|| {
-        Ok(transcribing.clone())
-    })));
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     state.live_sync();
     state.parts_sync();
     state.meeting_pause();
@@ -2284,16 +2290,16 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Recording);
     assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 60000);
+    release.send(()).unwrap();
     Fixture::finish(&mut state);
-    Fixture::stop_status(&mut state);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
     assert_eq!(api.data.lock().unwrap().stops, 1);
-    state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(transcribing))));
-    assert!(state.hex_stop_pending());
-    assert!(state.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
-    assert!(state.hex_stop_unconfirmed());
+    assert!(!state.hex_stop_pending());
+    assert!(!state.hex_stop_unconfirmed());
+    assert!(state.hex_has_finishing("100-1"));
     state.parts_sync();
     let live = state.live.as_ref().unwrap();
-    assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 60000);
+    assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 90000);
     api.data.lock().unwrap().meeting_state = None;
     assert!(
         !sidenote::core::state_dir()
@@ -2301,8 +2307,8 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
             .exists()
     );
     std::fs::write(&manifest, r#"{"status":"complete","duration_ms":90000}"#).unwrap();
-    state.hex_recheck_stop();
-    Fixture::stop_status(&mut state);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(!state.hex_has_finishing("100-1"));
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Paused);
     assert_eq!(live.session.as_ref().unwrap().parts[0].duration_ms, 90000);
@@ -2801,13 +2807,13 @@ fn generate_after_stop_keeps_recording_meeting(beta_ended: bool) {
     assert!(ui.state.hex_stop_pending());
     Fixture::finish(&mut ui.state);
     Fixture::stop_status(&mut ui.state);
-    assert!(ui.state.hex_stop_pending());
+    assert!(!ui.state.hex_stop_pending());
+    assert!(ui.state.hex_has_finishing(alpha));
     ui.update(|state, tx| state.select(beta, tx));
 
     std::fs::write(hex.join(alpha).join("manifest.json"), manifest("complete")).unwrap();
     api.data.lock().unwrap().meeting_state = None;
-    ui.state.hex_check_stop();
-    Fixture::stop_status(&mut ui.state);
+    ui.update(|state, _| state.hex_apply(Msg::ObservedStatus(command_status_sample(state))));
     assert!(!ui.state.hex_stop_pending());
     assert_eq!(ui.state.selected.as_deref(), Some(beta));
     let saved = meeting_parts::read(&root, alpha).unwrap().unwrap();

@@ -5,7 +5,7 @@ use sidenote::core::{
 };
 
 const WAIT: Duration = Duration::from_secs(30);
-const FINISHING: &str = "Recording stopped. Hex is still transcribing.";
+pub(super) const FINISHING: &str = "Recording stopped. Hex is still transcribing.";
 const RECEIPT_ERROR: &str = "Could not save the Hex stop receipt.";
 pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishing in Hex.";
 
@@ -84,6 +84,10 @@ pub(in crate::ui) fn terminal(state: &EngineState) -> bool {
             state.meeting_state.as_str(),
             "idle" | "stopped" | "complete" | "finished"
         )
+}
+
+pub(super) fn transcribing(state: &EngineState) -> bool {
+    state.recording.is_none() && state.meeting_state == "transcribing"
 }
 
 impl State {
@@ -354,6 +358,17 @@ impl State {
         (!self.hex.record_busy
             && sent >= stop.started
             && match status {
+                Ok(state) if transcribing(state) => {
+                    matches!(stop.receipt, Some(Receipt::Acknowledged(_)))
+                        && stop
+                            .command_finished
+                            .is_some_and(|finished| sent >= finished)
+                        && !self
+                            .hex
+                            .pending_stop_receipts
+                            .iter()
+                            .any(|write| write.started == stop.started)
+                }
                 Ok(state) => (direct || stop.deadline.is_none()) && terminal(state),
                 Err(HexError::HexNotRunning) => {
                     (direct || stop.deadline.is_none() || stop.rechecking)
@@ -375,7 +390,12 @@ impl State {
                     .iter()
                     .any(|write| write.started == stop.started)
         });
-        self.hex.error = None;
+        self.hex.error = self
+            .hex
+            .status
+            .as_ref()
+            .is_some_and(|status| status.as_ref().is_ok_and(transcribing))
+            .then_some(FINISHING);
         // This marks the foreground wait, independent of final input readiness.
         self.hex_save_stop_wait(Wait::Completed);
         self.hex.stop = None;
