@@ -162,14 +162,14 @@ The roadmap uses "compaction" for sync journals (S4), so this is called tiering.
 
 ### 8. Agent tools: one contract
 
-Each tool is exposed in three places: on the local MCP server, as `sidenote.exe search|card --json`, and later on the remote MCP through `meetings-tools` (roadmap T1, V9).
+The tools ship on the local MCP server first. The CLI follows as `sidenote.exe search|card --json` on the same core API, then the remote MCP through `meetings-tools` (roadmap T1, V9). The CI scorer calls the core functions directly.
 
 - **`search`**
-  - Inputs: `query`, `workspace?`, `source?`, `project?`, `person?`, `kinds?`, `from?`, `to?`, `include_cold?`, `include_history?`, `limit`, `cursor`.
+  - Inputs: `queries[]`, at most 8, with `query`, `workspace?`, `source?`, `project?`, `person?`, `kinds?`, `from?`, `to?`, `include_cold?`, `include_history?`, `limit` for each query, and one `cursor` for the batch.
   - Each hit returns: item ref, kind, origin, title, snippet, speaker, `at`, source path or `meeting://` URI, basis, status and flags (`conflict`, `stale`).
   - The result also returns `truncated` and `coverage`: sources searched, sources missing on this laptop, and peers present.
 - **`card`**
-  - Inputs: `name` or `id`, and `workspace?`.
+  - Inputs: `entities[]`, at most 8, with `name` or `id`, and `workspace?` for each entity.
   - Returns either `candidates` when a name is ambiguous, or one entity with:
     - role and team, aliases;
     - the 5 most recent meetings;
@@ -178,7 +178,9 @@ Each tool is exposed in three places: on the local MCP server, as `sidenote.exe 
     - conflicts;
     - related chat threads;
     - "mentioned" derived links, labelled as such.
-- **Size:** both cap their answer at about 4,800 characters (about 1,200 tokens) and say when they cut.
+- **Batch reads:** Rust runs the queries or entity lookups in parallel on WAL read-only connections. An item matching several entries is returned once, with the indexes of the entries it matched.
+- **Size:** one shared cap of about 4,800 characters (about 1,200 tokens) covers the whole batch answer. Both tools say when they cut.
+- **Typed answers:** both publish `outputSchema` and return `structuredContent`. Code-mode clients can script calls and keep intermediate results out of the model's context. Sidenote embeds no Psychoscript or other script runtime. Revisit if agents need multi-step logic that batches cannot express.
 - **Agent rules** ship in three places, so every user's agents get them:
   - the MCP server instructions;
   - the tool descriptions;
@@ -226,7 +228,7 @@ These rules make the design work for users other than the first one. The scenari
   - Cloud-only placeholders (Windows recall-on-access, macOS dataless files) are never opened, because opening one starts a download. They are counted in `coverage`.
 - **Languages.** Where a transcript has an original-language text and an English translation (ADR 0009), both are indexed as two views of the same timestamped passage.
 - **Misspelled names.** A second FTS5 table uses the trigram tokenizer over names, titles and short text, folding case and accents. It runs only when the main search returns few hits. It returns "did you mean" candidates and never merges people. The KB glossary expands queries with approved terms only.
-- **One writer.** The app writes the index while it runs. With the app closed, `sidenote.exe` takes the index lock, catches up changed files for at most 2 s, then answers and reports the index age. Otherwise the CLI opens read-only. MCP and CLI reads use separate read-only connections in WAL mode, so they never block the writer.
+- **One writer.** The app writes the index while it runs. With the app closed, the `sidenote.exe --mcp` stdio process takes the index lock, catches up changed files for at most 2 s, then answers and reports the index age. Otherwise it opens read-only. MCP reads, and later CLI reads, use separate read-only connections in WAL mode, so they never block the writer.
 - **Deletes are prompt.** A delete or forget is applied on the change pass that follows it. Until then, both `search` and `card` check every item they return (hits, card candidates, linked records and expanded content) against the deleted and forgotten ids read from the source of record at query time, and drop the matches, even when the index has not caught up. Revoking or leaving a workspace deletes its index file and usage record.
 - **FTS row ids.** FTS rows key on the items table's `INTEGER PRIMARY KEY`, and the weekly pass runs an FTS `rebuild` after `VACUUM`. T3 Code documents that `VACUUM` can change row ids under FTS.
 - **Chat threads (with roadmap C1).**
@@ -268,4 +270,4 @@ Roadmap lane C4, widened. These two can run in parallel:
 - the question-set corpus and CI scorer;
 - `IndexSource` with `LegacySource`, the per-workspace index file, and transcript passages.
 
-Then `search` on MCP and the CLI, then `Link` and `card` together with issue 171.
+Then `search` on MCP, then `Link` and `card` together with issue 171. The CLI follows on the same core API.
