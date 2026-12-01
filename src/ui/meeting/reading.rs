@@ -458,23 +458,25 @@ fn header(
     let phone = super::phone(s);
     let strip = super::strip(s);
     let menu = more::menu(s, k, m, "meeting", p, layer);
+    let back = widgets::button("", "meeting-back", widgets::ButtonRole::Ghost, p)
+        .size(30.0, 30.0)
+        .px(0.0)
+        .gap(0.0)
+        .label("Back to Notes")
+        .help("Back to Notes")
+        .child(icons::draw(&icons::CHEVRON_LEFT, 18.0, p.soft).a11y_hidden())
+        .on_press(State::go_meetings);
     let title = row()
         .key("meeting-title-row")
         .w_full()
         .mt(if strip { 2.0 } else { 0.0 })
         .gap(8.0)
         .items_start()
-        .children(strip.then(|| {
-            widgets::button("", "meeting-back", widgets::ButtonRole::Ghost, p)
-                .size(30.0, 30.0)
-                .px(0.0)
-                .gap(0.0)
-                .label("Back to Notes")
-                .help("Back to Notes")
-                .child(icons::draw(&icons::CHEVRON_LEFT, 18.0, p.soft).a11y_hidden())
-                .on_press(State::go_meetings)
-                .pin(Some(-38.0), Some(1.0), None, None)
-        }))
+        .child(if strip {
+            back.pin(Some(-38.0), Some(1.0), None, None)
+        } else {
+            back.mt(1.0)
+        })
         .child(
             text(&m.title)
                 .font(title_style())
@@ -521,16 +523,16 @@ fn header(
         .child(row().key("meeting-sections-slot").children(sections));
     let mut controls = col().key("meeting-controls").w_full();
     if let Some(facts) = facts {
-        controls = controls.child(facts.mt(6.0));
+        controls = controls.child(facts.mt(4.0));
     }
     col()
         .key("meeting-header")
         .w_full()
         .px(side)
-        .pb(20.0)
+        .pb(14.0)
         .child(title)
         .child(
-            controls.child(views.mt(16.0)).child(
+            controls.child(views.mt(8.0)).child(
                 col()
                     .key("meeting-status-slot")
                     .w_full()
@@ -975,24 +977,12 @@ fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                     .then(|| settled::meeting_link(m, memory, p)),
             )
     });
-    let mut rail = col().key("meeting-actions");
-    if questions_card.is_some() || show_tasks || memory_card.is_some() {
-        rail = rail
-            .gap(8.0)
-            .child(
-                META.line("Sorted by what needs you", p.faint)
-                    .key("meeting-rail-caption"),
-            )
-            .child(
-                col()
-                    .gap(10.0)
-                    .children(questions_card)
-                    .children(
-                        show_tasks.then(|| tasks_card.children(tasks_open.then_some(task_body))),
-                    )
-                    .children(memory_card),
-            );
-    }
+    let rail = col()
+        .key("meeting-actions")
+        .gap(10.0)
+        .children(questions_card)
+        .children(show_tasks.then(|| tasks_card.children(tasks_open.then_some(task_body))))
+        .children(memory_card);
     if !tasks_open {
         keys.clear();
     }
@@ -1167,17 +1157,15 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     main = if transcript_only {
         main.justify_between()
     } else {
-        let frame = col().key("meeting-scroll-frame").w_full();
-        main.child(
-            frame.grow(1.0).min_w(0.0).min_h(0.0).child(
-                ask::page_scroll(
-                    s,
-                    doc.px(side).pt(if wide { 0.0 } else { 6.0 }).pb(bottom_pad),
-                    "meeting-scroll",
-                )
-                .grow(1.0),
-            ),
-        )
+        let scroll = ask::page_scroll(s, doc.px(side).pb(bottom_pad), "meeting-scroll").grow(1.0);
+        let frame = col()
+            .key("meeting-scroll-frame")
+            .w_full()
+            .grow(1.0)
+            .min_w(0.0)
+            .min_h(0.0)
+            .child(scroll);
+        main.child(frame)
     };
     if s.transcript_open {
         let panel = col()
@@ -1467,7 +1455,7 @@ mod tests {
             rt.frame(0.0);
             let title_rect = element(&rt, "meeting-title").rect;
             let menu = element(&rt, &format!("more-meeting-{id}-button")).rect;
-            assert_eq!((title_rect[0], title_rect[3]), (16.0, 64.0));
+            assert_eq!((title_rect[0], title_rect[3]), (54.0, 64.0));
             assert_eq!(title_rect[0] + title_rect[2] + 8.0, menu[0]);
             assert_eq!(menu[0] + menu[2], 374.0);
             let mut keys = BTreeSet::new();
@@ -1642,8 +1630,8 @@ mod tests {
                         let scroll = rect("meeting-scroll");
                         assert_eq!((bar[1], bar[3]), (0.0, 48.0));
                         assert_eq!(title[1], if wide { 50.0 } else { 48.0 });
-                        assert_eq!(facts[1], title[1] + title[3] + 6.0);
-                        assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 16.0, 28.0));
+                        assert_eq!(facts[1], title[1] + title[3] + 4.0);
+                        assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 8.0, 28.0));
                         assert!(title[0] + title[2] <= menu[0]);
                         let toggle = if wide && open {
                             "nav-collapse"
@@ -1658,7 +1646,7 @@ mod tests {
                             assert_eq!(rail[2], 304.0);
                             assert_eq!(rail[1], 54.0);
                             if id == &short {
-                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 16.0, 168.0));
+                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 16.0, 152.0));
                             }
                         } else {
                             section_absent(&rt, "meeting-rail-scroll");
@@ -1685,6 +1673,104 @@ mod tests {
                     press_visible(&mut rt, "nav-meetings");
                     assert!(rt.state.selected.is_none());
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn meeting_header_fits_short_long_and_unicode_titles() {
+        crate::test_paths::isolate();
+        let id = header_fixture(95, false, true, Some("routed"));
+        let long = "Library open house planning for the volunteer teams and their neighborhood partners and organizers.";
+        assert_eq!(long.chars().count(), 99);
+        let unicode = "Préparer la réouverture de la bibliothèque et l’accueil des bénévoles, des élèves et de leurs familles";
+        for (width, sidebar_open, pinned) in [
+            (1320.0, true, true),
+            (820.0, false, true),
+            (820.0, true, false),
+            (390.0, false, false),
+            (360.0, false, false),
+        ] {
+            let mut rt = reading_page(&id, width, None);
+            for dark in [false, true] {
+                rt.set_system_dark(dark);
+                for (name, height) in [("Library open house", 32.0), (long, 64.0), (unicode, 64.0)] {
+                    rt.update(|s, _| {
+                        s.sidebar_open.set(sidebar_open);
+                        s.meetings[0].title = name.into();
+                    });
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    let rect = |key| element(&rt, key).rect;
+                    let [row_x, row_y, _, row_h] = rect("meeting-title-row");
+                    let title = element(&rt, "meeting-title");
+                    assert_eq!(title.help.as_deref(), Some(name));
+                    assert_eq!(title.rect[3], height, "{width}: {name}");
+                    let back = element(&rt, "meeting-back");
+                    let back_x = if pinned { row_x - 38.0 } else { row_x };
+                    let title_x = if pinned { row_x } else { row_x + 38.0 };
+                    assert_eq!(back.rect, [back_x, row_y + 1.0, 30.0, 30.0]);
+                    assert_eq!(back.visible, back.rect);
+                    assert_eq!(back.label.as_deref(), Some("Back to Notes"));
+                    assert_eq!(back.help, back.label);
+                    assert_eq!(title.rect[0], title_x);
+                    let menu = rect(&format!("more-meeting-{id}-button"));
+                    assert_eq!(title_x + title.rect[2] + 8.0, menu[0]);
+                    assert!(menu[0] + menu[2] <= width);
+
+                    let facts = rect("meeting-facts-row");
+                    let views = rect("meeting-view-row");
+                    assert_eq!(facts[1] - (row_y + row_h), 4.0);
+                    assert_eq!(views[1] - (facts[1] + facts[3]), 8.0);
+                    assert_eq!(rect("sec-context")[1] - (views[1] + views[3]), 14.0);
+
+                    let rail = rect("meeting-actions");
+                    assert_eq!(rect("meeting-questions-card")[1], rail[1]);
+                    section_absent(&rt, "meeting-rail-caption");
+                    if width == 1320.0 {
+                        let pane = rect("meeting-pane");
+                        let [x, y, w, _] = rect("meeting-rail-scroll");
+                        assert_eq!((x, y, w), (row_x + 688.0, pane[1] + 6.0, 304.0));
+                    } else {
+                        section_absent(&rt, "meeting-rail-scroll");
+                        let point = rect("meeting-point-pt-0-0");
+                        assert_eq!((rail[0], rail[2]), (point[0], point[2]));
+                        assert!(rail[1] >= point[1] + point[3]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn phone_meeting_back_works_with_keyboard_and_mouse() {
+        crate::test_paths::isolate();
+        let id = header_fixture(96, false, true, Some("routed"));
+        for width in [390.0, 360.0] {
+            for dark in [false, true] {
+                let mut rt = header_list((width, 844.0), dark, &[&id]);
+                let meeting = format!("meeting-{id}");
+                for key in [Key::Enter, Key::Text(" ".into())] {
+                    press_visible(&mut rt, &meeting);
+                    section_focus(&mut rt, &format!("more-meeting-{id}-button"));
+                    rt.key(KeyEvent {
+                        key: Key::Tab,
+                        mods: rune::Mods {
+                            shift: true,
+                            ..rune::Mods::default()
+                        },
+                    });
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    assert!(element(&rt, "meeting-back").focused);
+                    section_key(&mut rt, key);
+                    assert!(rt.state.page() == crate::ui::nav::Page::Meetings);
+                    assert!(rt.state.selected.is_none());
+                }
+                press_visible(&mut rt, &meeting);
+                press_visible(&mut rt, "meeting-back");
+                assert!(rt.state.page() == crate::ui::nav::Page::Meetings);
+                assert!(rt.state.selected.is_none());
             }
         }
     }
