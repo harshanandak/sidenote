@@ -995,14 +995,10 @@ fn meeting_tasks_cards_keep_every_fact() {
         let card = element(&rt, key);
         assert_eq!((card.radius, card.fill), (12.0, p.card), "{key}");
     }
-    // Caption, then open questions, then tasks; the old help hints are gone.
-    let (caption, questions, tasks) = (
-        element(&rt, "meeting-rail-caption"),
-        element(&rt, "meeting-questions"),
-        element(&rt, "meeting-tasks"),
-    );
-    assert_eq!(caption.text.as_deref(), Some("Sorted by what needs you"));
-    assert!(caption.rect[1] < questions.rect[1] && questions.rect[1] < tasks.rect[1]);
+    let questions = element(&rt, "meeting-questions");
+    let tasks = element(&rt, "meeting-tasks");
+    assert!(rt.find("meeting-rail-caption").is_none());
+    assert!(questions.rect[1] < tasks.rect[1]);
     for key in ["help-hint-tasks", "help-hint-questions"] {
         assert!(rt.find(key).is_none(), "{key}");
     }
@@ -5190,7 +5186,8 @@ fn phone_meeting_layout_is_unchanged_at_390() {
         assert_fluid_meeting_grid(&rt, 390.0);
         let pane = presented_rect(&rt, "meeting-pane");
         let title = presented_rect(&rt, "meeting-title");
-        assert_eq!(title[0], pane[0] + 16.0, "title on the 16 gutter");
+        assert_eq!(presented_rect(&rt, "meeting-back")[0], pane[0] + 16.0);
+        assert_eq!(title[0], pane[0] + 54.0, "title beside Back");
         let last = presented_rect(&rt, "meeting-point-pt-0-1");
         let tasks = presented_rect(&rt, "meeting-actions");
         assert_eq!(
@@ -5504,7 +5501,7 @@ fn a_phone_page_has_a_32_line_title_then_facts_then_the_view_switch() {
     // The page starts at the sidebar's 1 point divider; the gutter is 16 from there.
     let left = r("meeting-pane")[0] + 16.0;
     let title = r("meeting-title");
-    assert_eq!((title[0], title[3]), (left, 32.0), "title {title:?}");
+    assert_eq!((title[0], title[3]), (left + 38.0, 32.0), "title {title:?}");
     // S4 header order change: facts were below the controls; they now sit between title and controls.
     let (menu, facts_row, facts, view) = (
         r(&more),
@@ -5520,11 +5517,11 @@ fn a_phone_page_has_a_32_line_title_then_facts_then_the_view_switch() {
     );
     assert_eq!(
         (facts_row[0], facts_row[1]),
-        (left, title[1] + title[3] + 6.0)
+        (left, title[1] + title[3] + 4.0)
     );
     assert_eq!(
         (view[0], view[1]),
-        (left, facts_row[1] + facts_row[3] + 16.0)
+        (left, facts_row[1] + facts_row[3] + 8.0)
     );
     // The facts wrap in reading order; the visible status text stays below the view switch.
     let (people, chip, status) = (r("meeting-people"), r(&project), r("meeting-status"));
@@ -5877,8 +5874,8 @@ fn meeting_page_below_the_strip_width_fills_the_page_and_never_overflows() {
     assert_eq!(notes, left + 27.5, "even gutters around 640");
     assert_eq!(
         rect_of(&rt, "meeting-title")[0],
-        notes,
-        "title on the notes edge"
+        notes + 38.0,
+        "title beside Back on the notes edge"
     );
     rt.update(|s, _| s.transcript_open = true);
     rt.frame(0.2);
@@ -6966,7 +6963,7 @@ fn meeting_header_matches_design_spacing() {
     assert_eq!(people[0] - (duration[0] + duration[2]), 14.0);
     let view = element(&rt, "meeting-view");
     let facts = rect("meeting-facts-row");
-    assert_eq!(view.rect[1] - (facts[1] + facts[3]), 16.0);
+    assert_eq!(view.rect[1] - (facts[1] + facts[3]), 8.0);
     assert_eq!((view.rect[3], view.radius), (28.0, 9.0));
     for (i, key) in ["segment0", "segment1", "meeting-transcript"]
         .into_iter()
@@ -6979,7 +6976,7 @@ fn meeting_header_matches_design_spacing() {
     assert_eq!(rect(&more)[1] - rect("meeting-title")[1], 2.0);
     let controls = rect("meeting-controls");
     let header = rect("meeting-header");
-    assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 20.0);
+    assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 14.0);
     assert_eq!(rect("meeting-actions")[1] - header[1], 6.0);
 }
 
@@ -7077,11 +7074,12 @@ fn meeting_rail_sections_match_design() {
     rt.settle_all();
     rt.frame(0.0);
     let rect = |key: &str| rect_of(&rt, key);
-    let caption = rect("meeting-rail-caption");
+    let rail = rect("meeting-actions");
     let questions = rect("meeting-questions-card");
     let tasks = rect("meeting-tasks-card");
     let memory = rect("meeting-memory-card");
-    assert_eq!(questions[1] - (caption[1] + caption[3]), 8.0);
+    assert!(rt.find("meeting-rail-caption").is_none());
+    assert_eq!(questions[1], rail[1]);
     assert_eq!(tasks[1] - (questions[1] + questions[3]), 10.0);
     assert_eq!(memory[1] - (tasks[1] + tasks[3]), 10.0);
     assert_eq!(questions[2], 304.0);
