@@ -1102,7 +1102,6 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
 pub(super) const DOCK_BUTTON: f32 = 32.0;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 const FADE_REST: f32 = 136.0;
-const ATTACH_BUTTON: f32 = 30.0;
 
 fn scope_text(s: &State) -> &'static str {
     if s.companies.open {
@@ -1212,31 +1211,11 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips)
 }
-static ATTACH: rune::Icon = rune::Icon {
-    name: "ask-paperclip",
-    view: 24.0,
-    body: r#"<path d="M16.5 10.5 10 17a3.2 3.2 0 0 1-4.5-4.5l7-7a2.2 2.2 0 0 1 3.1 3.1l-6.8 6.8a1 1 0 0 1-1.5-1.5L12 9.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
 static MICROPHONE: rune::Icon = rune::Icon {
     name: "ask-microphone",
     view: 24.0,
     body: r#"<rect x="9" y="3.5" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>"#,
 };
-
-fn attach_button(p: Palette) -> El {
-    keep_disabled_press(col()).child(
-        button("", "ask-attach", ButtonRole::Ghost, p)
-            .size(ATTACH_BUTTON, ATTACH_BUTTON)
-            .px(0.0)
-            .label("Attach")
-            .help("File attachments are unavailable in Ask")
-            .help_above()
-            .disabled(true)
-            .focusable(false)
-            .child(icons::draw(&ATTACH, 17.0, p.soft)),
-    )
-}
 
 // A disabled child cannot receive a press. Catch it before it hits the composer.
 fn keep_disabled_press(container: El) -> El {
@@ -1487,7 +1466,7 @@ fn overlay_at(
     let show_mic = open && empty && !pending;
     let editor_min = if compact_lead {
         let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
-        let field_overhead = left + right + 4.0 * gap + DOCK_BUTTON + ATTACH_BUTTON + mic_room;
+        let field_overhead = left + right + 3.0 * gap + DOCK_BUTTON + mic_room;
         let room = ask_width.min(pane_width - 2.0 * gutter) - lead_width - field_overhead;
         (room - 24.0).clamp(0.0, 90.0)
     } else {
@@ -1656,7 +1635,6 @@ fn overlay_at(
         .children(lead)
         .child(input)
         .children(open.then(|| options_button(s, k, p, compact_lead, layer)))
-        .children(open.then(|| attach_button(p)))
         .children(show_mic.then(|| microphone(p)))
         .child(action(s, p, pending, empty));
     let pill = pill
