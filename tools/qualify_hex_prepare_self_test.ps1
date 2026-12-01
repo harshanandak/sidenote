@@ -45,13 +45,16 @@ function Add-FixtureStep([string]$Name) {
 }
 Add-FixtureStep 'load'
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'loader_boundary') { throw 'hex-proof-path-canary' }
-if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'cleanup_residue_throws', 'cleanup_residue_unlisted', 'cleanup_residue_prior') {
+if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'cleanup_blocked', 'cleanup_readonly', 'cleanup_missing_root', 'cleanup_residue_throws',
+    'cleanup_residue_unlisted', 'cleanup_residue_prior', 'cleanup_residue_unknown_part', 'cleanup_residue_multiple') {
     function Get-ProofRootCleanupResidual([string]$Root) {
         Add-FixtureStep 'inspect'
         if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_residue_unlisted') {
             Write-Warning 'hex-proof-output-canary'
             return "proof.readonly_dir.$Root"
         }
+        if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_residue_unknown_part') { return 'surprise.readonly_dir' }
+        if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_residue_multiple') { return 'proof.readonly_dir', 'root.readonly_dir' }
         throw "hex-proof-output-canary $Root"
     }
 }
@@ -306,6 +309,8 @@ time.sleep(60)
         cleanup_residue_nested = @('cleanup.root.io_generic.proof.readonly_dir', $allSteps)
         cleanup_residue_throws = @('cleanup.root.io_generic', "$allSteps inspect")
         cleanup_residue_unlisted = @('cleanup.root.io_generic', "$allSteps inspect")
+        cleanup_residue_unknown_part = @('cleanup.root.io_generic', "$allSteps inspect")
+        cleanup_residue_multiple = @('cleanup.root.io_generic', "$allSteps inspect")
         cleanup_residue_prior = @('verify-install', $allSteps, 'Hex pair qualification failed: verify-install.')
         cleanup_residue_forged = @('observe', $allSteps, 'Hex pair qualification failed: cleanup.root.io_generic.proof.readonly_dir.')
         composed_archive = @('archive.digest', 'load archive_http')
@@ -575,7 +580,8 @@ time.sleep(60)
     $target = Join-Path $suite 'residue-target'
     $targetChild = [IO.Directory]::CreateDirectory((Join-Path $target 'nested')).FullName
     $attributes = [IO.File]::GetAttributes($targetChild)
-    $originalAcl = $null
+    $originalAcl = $fileAttributes = $null
+    $readonlyFile = Join-Path $sample 'CHILD-PROFILE/readonly-canary'
     try {
         [IO.File]::SetAttributes($targetChild, ($attributes -bor [IO.FileAttributes]::ReadOnly))
         $cases = [ordered]@{ missing = 'none.unknown'; empty = 'none.unknown'; normal = 'child_profile.unknown'
@@ -585,7 +591,12 @@ time.sleep(60)
             $inspect = $sample
             switch -CaseSensitive ($name) {
                 'empty' { $null = [IO.Directory]::CreateDirectory($sample) }
-                'normal' { $null = [IO.Directory]::CreateDirectory((Join-Path $sample 'CHILD-PROFILE')) }
+                'normal' {
+                    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($readonlyFile))
+                    [IO.File]::WriteAllText($readonlyFile, '')
+                    $fileAttributes = [IO.File]::GetAttributes($readonlyFile)
+                    [IO.File]::SetAttributes($readonlyFile, ($fileAttributes -bor [IO.FileAttributes]::ReadOnly))
+                }
                 'reparse_root' {
                     [IO.Directory]::Delete((Join-Path $sample 'CHILD-PROFILE'))
                     $null = New-Item -ItemType Junction -Path $junction -Target $target
@@ -603,10 +614,15 @@ time.sleep(60)
             }
             $residue = @(Get-ProofRootCleanupResidual $inspect)
             if ($residue.Count -ne 1 -or $residue[0] -cne $cases[$name]) { throw "FAIL prepare.entry.cleanup_observation_$name" }
+            if ($name -ceq 'normal') {
+                [IO.File]::SetAttributes($readonlyFile, $fileAttributes)
+                [IO.File]::Delete($readonlyFile)
+            }
             "ok prepare.entry.cleanup_observation_$name"
         }
     } finally {
         if ($originalAcl) { Set-Acl -LiteralPath $target -AclObject $originalAcl }
+        if ($null -ne $fileAttributes -and [IO.File]::Exists($readonlyFile)) { [IO.File]::SetAttributes($readonlyFile, $fileAttributes) }
         [IO.File]::SetAttributes($targetChild, $attributes)
         if ([IO.Directory]::Exists($sample)) { [IO.Directory]::Delete($sample, $true) }
     }
