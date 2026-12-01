@@ -1,4 +1,3 @@
-use meetings_domain::{Actor, ChatMessage, ChatScope, ChatThread, Envelope, TitleSource};
 use serde_json::Value;
 use sidenote::core::Manifest;
 use sidenote::core::memory::{Basis, MemoryFile, MemorySource, ProposalStatus, RecordStatus};
@@ -47,8 +46,8 @@ pub fn memory() -> MemoryFile {
 }
 
 pub struct ChatEnvelopes {
-    pub messages: BTreeMap<PathBuf, Envelope<ChatMessage>>,
-    pub threads: BTreeMap<PathBuf, Envelope<ChatThread>>,
+    pub messages: BTreeMap<PathBuf, Value>,
+    pub threads: BTreeMap<PathBuf, Value>,
 }
 
 pub fn chat_envelopes() -> ChatEnvelopes {
@@ -62,19 +61,13 @@ pub fn chat_envelopes() -> ChatEnvelopes {
             .and_then(|parent| parent.file_name())
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let envelope = serde_json::from_slice::<Value>(&bytes)
+            .unwrap_or_else(|e| panic!("decode chat envelope {}: {e}", path.display()));
         match directory.as_str() {
             "messages" => {
-                let envelope = serde_json::from_slice::<Envelope<ChatMessage>>(&bytes)
-                    .unwrap_or_else(|e| {
-                        panic!("decode chat message envelope {}: {e}", path.display())
-                    });
                 messages.insert(path, envelope);
             }
             "threads" => {
-                let envelope = serde_json::from_slice::<Envelope<ChatThread>>(&bytes)
-                    .unwrap_or_else(|e| {
-                        panic!("decode chat thread envelope {}: {e}", path.display())
-                    });
                 threads.insert(path, envelope);
             }
             _ => panic!("unexpected chat envelope path {}", path.display()),
@@ -312,28 +305,6 @@ fn corpus_required_counts_and_enum_coverage() {
     );
     assert_eq!(walk_files(&fixture_root().join("chat/threads")).len(), 3);
     assert_eq!(walk_files(&fixture_root().join("chat/messages")).len(), 12);
-}
-
-#[test]
-fn corpus_chat_envelopes_use_c1_wire_shapes() {
-    let chat = chat_envelopes();
-    assert_eq!(chat.messages.len(), 12);
-    assert_eq!(chat.threads.len(), 3);
-    for envelope in chat.messages.values() {
-        assert_eq!(envelope.schema(), 1);
-        assert_eq!(envelope.id.to_string().len(), 36);
-        assert_eq!(envelope.workspace_id.to_string().len(), 36);
-        assert!(matches!(&envelope.created_by, Actor::Device(_)));
-        assert!(envelope.data.text.as_inline().is_some());
-    }
-    for envelope in chat.threads.values() {
-        assert_eq!(envelope.schema(), 1);
-        assert_eq!(envelope.id.to_string().len(), 36);
-        assert_eq!(envelope.workspace_id.to_string().len(), 36);
-        assert!(matches!(&envelope.created_by, Actor::Device(_)));
-        assert!(!envelope.data.title.is_empty());
-        assert!(matches!(envelope.data.title_source, TitleSource::User));
-    }
 }
 
 #[test]
@@ -661,82 +632,78 @@ fn native_chat_edges(state: &Value, chat: &ChatEnvelopes) -> BTreeMap<String, BT
     let threads = chat
         .threads
         .values()
-        .map(|thread| (thread.id.to_string(), thread))
+        .map(|thread| (thread["id"].as_str().unwrap().to_owned(), thread))
         .collect::<BTreeMap<_, _>>();
     let mut meeting_edges = BTreeMap::<String, BTreeSet<String>>::new();
 
     for message in chat.messages.values() {
-        let parent_key = message.data.thread_id.to_string();
-        let parent = threads.get(&parent_key).unwrap_or_else(|| {
-            panic!(
-                "chat message {} has missing parent thread {parent_key}",
-                message.id
-            )
+        let message_id = message["id"].as_str().unwrap();
+        let parent_key = message["data"]["thread_id"].as_str().unwrap();
+        let parent = threads.get(parent_key).unwrap_or_else(|| {
+            panic!("chat message {message_id} has missing parent thread {parent_key}")
         });
         assert_eq!(
-            message.workspace_id, parent.workspace_id,
-            "chat message {} crosses parent thread {parent_key} workspace",
-            message.id
+            message["workspace_id"].as_str().unwrap(),
+            parent["workspace_id"].as_str().unwrap(),
+            "chat message {message_id} crosses parent thread {parent_key} workspace"
         );
-        let message_wire = message.workspace_id.to_string();
-        let message_workspace = workspace_for_wire(&workspaces, &message_wire);
-        for citation in &message.data.citations {
-            let wire = citation.meeting_id.to_string();
-            let capture = meetings.get(&wire).unwrap_or_else(|| {
-                panic!("chat message {} cites unknown meeting {wire}", message.id)
+        let message_wire = message["workspace_id"].as_str().unwrap();
+        let message_workspace = workspace_for_wire(&workspaces, message_wire);
+        for citation in message["data"]["citations"].as_array().unwrap() {
+            let wire = citation["meeting_id"].as_str().unwrap();
+            let capture = meetings.get(wire).unwrap_or_else(|| {
+                panic!("chat message {message_id} cites unknown meeting {wire}")
             });
             assert!(
                 live_meetings.contains(capture),
-                "chat message {} cites deleted/missing capture {capture}",
-                message.id
+                "chat message {message_id} cites deleted/missing capture {capture}"
             );
             assert_eq!(
                 message_workspace,
                 link_workspace(&assignments["meetings"], capture),
-                "chat message {} citation {capture} crosses workspaces",
-                message.id
+                "chat message {message_id} citation {capture} crosses workspaces"
             );
         }
     }
 
     for thread in chat.threads.values() {
-        let wire_workspace = thread.workspace_id.to_string();
-        let thread_workspace = workspace_for_wire(&workspaces, &wire_workspace);
-        match &thread.data.scope {
-            ChatScope::Meeting(meeting) => {
-                let wire = meeting.to_string();
-                let capture = meetings.get(&wire).unwrap_or_else(|| {
-                    panic!("chat thread {} scopes unknown meeting {wire}", thread.id)
+        let thread_id = thread["id"].as_str().unwrap();
+        let thread_workspace =
+            workspace_for_wire(&workspaces, thread["workspace_id"].as_str().unwrap());
+        let kind = thread["data"]["scope"]["kind"].as_str().unwrap();
+        match kind {
+            "meeting" => {
+                let wire = thread["data"]["scope"]["id"].as_str().unwrap();
+                let capture = meetings.get(wire).unwrap_or_else(|| {
+                    panic!("chat thread {thread_id} scopes unknown meeting {wire}")
                 });
                 assert!(
                     live_meetings.contains(capture),
-                    "chat thread {} scopes deleted/missing capture {capture}",
-                    thread.id
+                    "chat thread {thread_id} scopes deleted/missing capture {capture}"
                 );
                 assert_eq!(
                     thread_workspace,
                     link_workspace(&assignments["meetings"], capture),
-                    "chat thread {} meeting scope {capture} crosses workspaces",
-                    thread.id
+                    "chat thread {thread_id} meeting scope {capture} crosses workspaces"
                 );
                 meeting_edges
-                    .entry(thread.id.to_string())
+                    .entry(thread_id.to_owned())
                     .or_default()
-                    .insert(wire);
+                    .insert(wire.to_owned());
             }
-            ChatScope::Project(project) => {
-                let wire = project.to_string();
-                let logical = projects.get(&wire).unwrap_or_else(|| {
-                    panic!("chat thread {} scopes unknown project {wire}", thread.id)
+            "project" => {
+                let wire = thread["data"]["scope"]["id"].as_str().unwrap();
+                let logical = projects.get(wire).unwrap_or_else(|| {
+                    panic!("chat thread {thread_id} scopes unknown project {wire}")
                 });
                 assert_eq!(
                     thread_workspace,
                     link_workspace(&assignments["projects"], logical),
-                    "chat thread {} project scope {logical} crosses workspaces",
-                    thread.id
+                    "chat thread {thread_id} project scope {logical} crosses workspaces"
                 );
             }
-            ChatScope::AllMeetings | ChatScope::None => {}
+            "all_meetings" | "none" => {}
+            other => panic!("chat thread {thread_id} has unknown scope kind {other}"),
         }
     }
     meeting_edges
@@ -793,7 +760,7 @@ fn corpus_links_stay_inside_one_workspace() {
     let threads = chat
         .threads
         .values()
-        .map(|thread| (thread.id.to_string(), thread))
+        .map(|thread| (thread["id"].as_str().unwrap().to_owned(), thread))
         .collect::<BTreeMap<_, _>>();
     let meeting_ids = state["meeting_ids"]
         .as_object()
@@ -805,7 +772,7 @@ fn corpus_links_stay_inside_one_workspace() {
         let thread = threads
             .get(source)
             .unwrap_or_else(|| panic!("chat_to_meetings endpoint {source} is not a live thread"));
-        let source_workspace = thread.workspace_id.to_string();
+        let source_workspace = thread["workspace_id"].as_str().unwrap();
         for target in targets.as_array().unwrap() {
             let target = target.as_str().unwrap();
             let meeting = meeting_ids
@@ -813,7 +780,7 @@ fn corpus_links_stay_inside_one_workspace() {
                 .unwrap_or_else(|| panic!("chat_to_meetings endpoint {target} is not a meeting"));
             let workspace = link_workspace(&assignments["meetings"], meeting);
             assert_eq!(
-                source_workspace.as_str(),
+                source_workspace,
                 link_workspace(&state["workspace_ids"], workspace),
                 "chat_to_meetings links {source} to {target} across workspaces"
             );

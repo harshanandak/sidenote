@@ -1,4 +1,6 @@
 {
+  "crates/meetings-domain/tests/knowledge_chat_fixtures.rs": "a34a43c36df7c918d580b121efbcbab9c579356844d0e7b91532851ab31a7e66",
+
   "crates/sidenote-sync/examples/linux_notes_root.rs": "f50e25e4160f6a61f728d69313148dc66d55d4a9339e9b3fb4979e5e28a08e89",
 
   "crates/sidenote-sync/examples/linux_platform_proof.rs": "4cc2244a6e9f9a65938f01f4c9ba4bec0392a9332d4d714f57f680079515422d",

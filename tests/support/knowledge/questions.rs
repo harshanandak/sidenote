@@ -1,5 +1,4 @@
 use super::corpus::{chat_envelopes, fixture_root, hex_ids, read_json, read_text};
-use meetings_domain::ChatScope;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -447,20 +446,21 @@ fn project_for_item(
         else {
             panic!("no chat message envelope for {stem}");
         };
-        let thread_id = message.data.thread_id.to_string();
+        let thread_id = message["data"]["thread_id"].as_str().unwrap();
         let thread = chat
             .threads
             .values()
-            .find(|thread| thread.id.to_string() == thread_id)
+            .find(|thread| thread["id"].as_str() == Some(thread_id))
             .unwrap_or_else(|| panic!("chat message {stem} has no live parent thread"));
-        return match &thread.data.scope {
-            ChatScope::Project(project) => {
-                let wire = project.to_string();
+        let kind = thread["data"]["scope"]["kind"].as_str().unwrap();
+        let wire = thread["data"]["scope"]["id"].as_str().unwrap_or_default();
+        return match kind {
+            "project" => {
                 let logical = state["project_ids"]
                     .as_object()
                     .unwrap()
                     .iter()
-                    .find(|(_, uuid)| uuid.as_str() == Some(wire.as_str()))
+                    .find(|(_, uuid)| uuid.as_str() == Some(wire))
                     .map(|(id, _)| id.as_str());
                 logical.and_then(|project_id| {
                     state["projects"]
@@ -471,17 +471,15 @@ fn project_for_item(
                         .map(|entry| entry["name"].as_str().unwrap().to_owned())
                 })
             }
-            ChatScope::Meeting(meeting) => {
-                let wire = meeting.to_string();
-                state["meeting_ids"]
-                    .as_object()
-                    .unwrap()
-                    .iter()
-                    .find(|(_, uuid)| uuid.as_str() == Some(wire.as_str()))
-                    .map(|(capture, _)| capture.as_str())
-                    .and_then(|capture| meeting_projects.get(capture).cloned())
-            }
-            ChatScope::AllMeetings | ChatScope::None => None,
+            "meeting" => state["meeting_ids"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .find(|(_, uuid)| uuid.as_str() == Some(wire))
+                .map(|(capture, _)| capture.as_str())
+                .and_then(|capture| meeting_projects.get(capture).cloned()),
+            "all_meetings" | "none" => None,
+            other => panic!("chat thread for {stem} has unknown scope kind {other}"),
         };
     }
     None

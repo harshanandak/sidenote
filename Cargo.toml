@@ -96,7 +96,6 @@ strip = true
 panic = "unwind"
 
 [dev-dependencies]
-meetings-domain = { path = "crates/meetings-domain" }
 tokio = { version = "1", features = ["test-util"] }
 pollster = "1"
 tempfile = "3"
