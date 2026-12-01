@@ -194,7 +194,8 @@ if ($results -cnotcontains 'ok runner.resident_nul' -or $results -cnotcontains '
 $cleanupReports = @('pair.cleanup_full_entry') +
     @('path', 'programs_readonly', 'menu_readonly', 'original_delete', 'normalized_delete', 'unexpected_dir', 'readonly_file', 'reparse' |
         ForEach-Object { "prepare.shell_$_" }) +
-    @('prepare.entry.cleanup_shell_attrs', 'prepare.entry.cleanup_shell_prior') +
+    @('prepare.entry.cleanup_shell_attrs', 'prepare.entry.cleanup_shell_prior', 'prepare.entry.cleanup_shell_forged',
+        'prepare.entry.composed_shell_existing_leaf') +
     @('root', 'nested', 'throws', 'unlisted', 'prior', 'forged', 'unknown_part', 'multiple' |
         ForEach-Object { "prepare.entry.cleanup_residue_$_" }) +
     @('missing', 'empty', 'normal', 'reparse_root', 'reparse_child', 'budget', 'inaccessible' |

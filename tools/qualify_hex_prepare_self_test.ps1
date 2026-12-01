@@ -3,10 +3,42 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'hex_qualification_fixture_helpers.ps1')
 . (Join-Path $PSScriptRoot 'hex_proof_json.ps1')
 . (Join-Path $PSScriptRoot 'hex_proof_status_field.ps1')
+. (Join-Path $PSScriptRoot 'hex_proof_workspace.ps1')
 
 function Read-SeededPreparationOutput([string]$Text) {
     if ($Text -cnotmatch '(?s)\A\{.*\}\r?\n\z') { throw 'Invalid seeded preparation output framing.' }
     Read-ProofJson $Text
+}
+
+function Clear-FixtureShellReadOnly([string]$ProfilePath) {
+    $menu = Join-Path $ProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu'
+    foreach ($folder in (Join-Path $menu 'Programs'), $menu) {
+        if (![IO.Directory]::Exists($folder)) { continue }
+        Assert-ProofChain $folder
+        $flags = [IO.File]::GetAttributes($folder)
+        if ($flags -band [IO.FileAttributes]::ReadOnly) {
+            [IO.File]::SetAttributes($folder, ($flags -band (-bnot [IO.FileAttributes]::ReadOnly)))
+        }
+    }
+}
+
+function Read-FixtureShellWorkspace {
+    try { $path = [IO.File]::ReadAllText($shellPathNote) }
+    catch { throw 'FAIL prepare.shell_fixture_workspace' }
+    $pattern = '\A' + [regex]::Escape($root) + '\\hex-prepare-[0-9a-f]{32}\\proof\\[0-9a-f]{32}\z'
+    if ($path -notmatch $pattern) { throw 'Invalid shell fixture workspace.' }
+    $path
+}
+
+function Remove-FixtureShellStage([string]$WorkspacePath) {
+    try {
+        Clear-FixtureShellReadOnly (Join-Path $WorkspacePath 'profile')
+        $stage = [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($WorkspacePath))
+        if ([IO.Directory]::Exists($stage)) {
+            Assert-ProofChain $stage
+            [IO.Directory]::Delete($stage, $true)
+        }
+    } catch { throw 'FAIL prepare.shell_entry_teardown' }
 }
 
 if (!$env:pythonLocation -or ![IO.Path]::IsPathFullyQualified($env:pythonLocation)) {
@@ -19,6 +51,7 @@ $checkout = Join-Path $suite 'checkout'
 $root = Join-Path $suite 'runner'
 $tools = Join-Path $checkout 'tools'
 $traceFile = Join-Path $suite 'calls.txt'
+$shellPathNote = Join-Path $suite 'shell-path.txt'
 $pidFile = Join-Path $suite 'speech-pid.txt'
 $python = Join-Path $suite 'python.exe'
 $entry = Join-Path $tools 'qualify_hex_prepare.ps1'
@@ -42,6 +75,19 @@ try {
     [IO.File]::WriteAllText((Join-Path $tools 'qualify_hex_prepare_internal.ps1'), @'
 function Add-FixtureStep([string]$Name) {
     [IO.File]::AppendAllText($env:HEX_ENTRY_FIXTURE_TRACE, "$Name ")
+}
+function Get-FixtureShellProfile([string]$WorkRoot, [string]$Leaf) {
+    if ($Leaf -cnotmatch '\A[0-9a-f]{32}\z') { throw 'Invalid fixture workspace leaf.' }
+    $workspacePath = Join-Path $WorkRoot $Leaf
+    [IO.File]::WriteAllText($env:HEX_ENTRY_FIXTURE_SHELL_PATH, $workspacePath)
+    Join-Path $workspacePath 'profile'
+}
+function Add-FixtureReadOnlyShellDirectories([string]$ProfilePath) {
+    $menu = Join-Path $ProfilePath 'AppData\Roaming\Microsoft\Windows\Start Menu'
+    $programs = [IO.Directory]::CreateDirectory((Join-Path $menu 'Programs')).FullName
+    foreach ($folder in $menu, $programs) {
+        [IO.File]::SetAttributes($folder, ([IO.File]::GetAttributes($folder) -bor [IO.FileAttributes]::ReadOnly))
+    }
 }
 Add-FixtureStep 'load'
 if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'loader_boundary') { throw 'hex-proof-path-canary' }
@@ -105,7 +151,7 @@ function Get-HexQualificationPins {
     }
 }
 function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirectory, [string]$ContractJson, [string]$SourceCommit,
-    [string]$ModelSeedPath, [string]$Leaf) {
+    [string]$ModelSeedPath, [string]$Leaf, [hashtable]$WorkspaceAcquisition) {
     Add-FixtureStep 'observe'
     $contract = $ContractJson | ConvertFrom-Json -AsHashtable
     if ($SourceCommit -cne $env:GITHUB_SHA -or $contract.sidenote.source_commit -cne $SourceCommit -or
@@ -153,9 +199,12 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
         } finally { $readyEvent.Dispose() }
     }
     if ($env:HEX_ENTRY_FIXTURE_CASE -cin 'cleanup_shell_attrs', 'cleanup_shell_prior') {
-        if ($Leaf -cnotmatch '\A[0-9a-f]{32}\z') { throw 'Invalid fixture workspace leaf.' }
-        $workspace = [IO.Directory]::CreateDirectory((Join-Path $WorkRoot $Leaf)).FullName
-        [IO.File]::WriteAllText((Join-Path $workspace 'profile'), 'not a directory')
+        $profilePath = Get-FixtureShellProfile $WorkRoot $Leaf
+        $workspacePath = [IO.Path]::GetDirectoryName($profilePath)
+        [HexProofRunner]::CreateWorkspace($workspacePath)
+        $WorkspaceAcquisition.Root = $workspacePath
+        if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_shell_prior') { Add-FixtureReadOnlyShellDirectories $profilePath }
+        else { [IO.File]::WriteAllText($profilePath, 'not a directory') }
     }
     if ($env:HEX_ENTRY_FIXTURE_CLEANUP_MESSAGE) { throw $env:HEX_ENTRY_FIXTURE_CLEANUP_MESSAGE }
     if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_missing_root') {
@@ -321,6 +370,8 @@ time.sleep(60)
         cleanup_residue_forged = @('observe', $allSteps, 'Hex pair qualification failed: cleanup.root.io_generic.proof.readonly_dir.')
         cleanup_shell_attrs = @('cleanup.root.shell_attrs', $allSteps)
         cleanup_shell_prior = @('verify-install', $allSteps, 'Hex pair qualification failed: verify-install.')
+        cleanup_shell_forged = @('observe', $allSteps, 'Hex pair qualification failed: cleanup.root.shell_attrs.')
+        composed_shell_existing_leaf = @('admit', "$composedSteps observe shell_collision limits shell_collision_refused")
         composed_archive = @('archive.digest', 'load archive_http')
         composed_model = @('model.digest', "$beforeModel model_http")
         composed_installer = @('installer', $composedSteps)
@@ -383,7 +434,9 @@ time.sleep(60)
         $expected, $steps, $cleanupMessage = $cases[$case]
         $readonlyDirectory = $case -clike 'cleanup_residue_*' -and $case -cne 'cleanup_residue_forged'
         $blockDeletion = $readonlyDirectory -or $case -cin 'cleanup_blocked', 'cleanup_readonly', 'cleanup_prior_failure'
+        $shellFixture = $case -cin 'cleanup_shell_attrs', 'cleanup_shell_prior', 'composed_shell_existing_leaf', 'composed_success'
         [IO.File]::WriteAllText($traceFile, '')
+        [IO.File]::Delete($shellPathNote)
         [IO.File]::Delete($pidFile)
         $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
         $start.UseShellExecute = $false
@@ -405,6 +458,7 @@ time.sleep(60)
         $start.Environment['GITHUB_REF_PROTECTED'] = if ($case -ceq 'unprotected_main') { 'false' } else { 'true' }
         $start.Environment['GITHUB_SHA'] = if ($case -ceq 'wrong_sha') { 'f' * 40 } else { $sha }
         $start.Environment['HEX_ENTRY_FIXTURE_TRACE'] = $traceFile
+        $start.Environment['HEX_ENTRY_FIXTURE_SHELL_PATH'] = $shellPathNote
         $start.Environment['HEX_ENTRY_FIXTURE_PYTHON'] = $python
         $start.Environment['HEX_ENTRY_FIXTURE_REAL_PYTHON'] = $realPython
         $start.Environment['HEX_ENTRY_FIXTURE_TOOLS'] = $PSScriptRoot
@@ -454,7 +508,7 @@ time.sleep(60)
                 if ($cleanupGuard) { $cleanupGuard.Dispose() }
                 if ($cleanupLocked) { $cleanupLocked.Dispose() }
                 if ($cleanupReady) { $cleanupReady.Dispose() }
-                if ($blockDeletion -and $child -and !$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
+                if (($blockDeletion -or $shellFixture) -and $child -and !$child.HasExited) { $child.Kill($true); $child.WaitForExit() }
                 if ($null -ne $originalAttributes -and (Test-Path -LiteralPath $attributePath)) {
                     [IO.File]::SetAttributes($attributePath, $originalAttributes)
                 }
@@ -462,6 +516,14 @@ time.sleep(60)
             }
             $out = $rawOut.Trim()
             $err = $rawErr.Trim()
+            if ($case -ceq 'composed_shell_existing_leaf') {
+                $existing = Read-FixtureShellWorkspace
+                $programs = Join-Path $existing 'profile\AppData\Roaming\Microsoft\Windows\Start Menu\Programs'
+                if (![IO.Directory]::Exists($programs) -or !([IO.File]::GetAttributes($programs) -band [IO.FileAttributes]::ReadOnly)) {
+                    throw 'FAIL prepare.entry.composed_shell_existing_leaf ownership'
+                }
+                Remove-FixtureShellStage $existing
+            }
             if ([IO.File]::ReadAllText($traceFile).Trim() -cne $steps -or [IO.Directory]::GetFileSystemEntries($root).Length) {
                 throw "FAIL prepare.entry.$case ordering or cleanup"
             }
@@ -488,7 +550,7 @@ time.sleep(60)
                     $case -clike 'composed_seed_path_*' -or $case -clike 'composed_ready_reply*' -or
                     $case -clike 'composed_startup_*' -or $case -clike 'ready_exit_*' -or
                     $case -clike 'composed_capture_*' -or $case -clike 'composed_listener_*' -or $case -clike 'capture_marker_*' -or
-                    $case -clike 'cleanup_*' -or
+                    $case -clike 'cleanup_*' -or $case -ceq 'composed_shell_existing_leaf' -or
                     $case -cin 'ready_unlisted_field', 'ready_unlisted_code', 'ready_unlisted_capture_state', 'ready_unlisted_listener_field',
                     'ready_listener_trailing_text') {
                     $fixedLine = '\A' + [regex]::Escape($expectedMessage) + '\r?\n\z'
@@ -533,6 +595,13 @@ time.sleep(60)
                 $null = $cleanedSeedRuns.Add($case)
             }
             "ok prepare.entry.$case"
+        } catch {
+            $caseFailure = $_
+            if ([IO.File]::Exists($shellPathNote)) {
+                try { Remove-FixtureShellStage (Read-FixtureShellWorkspace) }
+                catch { [Console]::Error.WriteLine('FAIL prepare.shell_entry_teardown') }
+            }
+            throw $caseFailure
         } finally { if ($child) { $child.Dispose() } }
     }
     'ok prepare.entry.cleanup_forwarding'
@@ -675,7 +744,10 @@ public static class ProofShellFolder {
     $programs = Join-Path $menu 'Programs'
     $readOnly = [IO.FileAttributes]::ReadOnly
     $shellAttributes = @{}
+    $descendant = Join-Path $programs 'fixture-descendant'
+    $descendantAttributes = $null
     $shellStep = 'resolve'
+    $shellFailure = $null
     try {
         $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
         $start.WorkingDirectory = $shellWork.Run
@@ -711,27 +783,36 @@ public static class ProofShellFolder {
         if ($deleteReason -cne 'io_generic') { throw 'Wrong recursive delete result.' }
         'ok prepare.shell_original_delete'
         $shellStep = 'normalized_delete'
+        $shellAttributes[$programs] = $shellAttributes[$programs] -bor [IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System
+        [IO.File]::SetAttributes($programs, $shellAttributes[$programs])
+        $null = [IO.Directory]::CreateDirectory($descendant)
+        $descendantAttributes = [IO.File]::GetAttributes($descendant)
+        $descendantReadOnly = $descendantAttributes -bor $readOnly
+        [IO.File]::SetAttributes($descendant, $descendantReadOnly)
         Clear-ProofShellDirectoryReadOnly $shellWork.Root
         foreach ($folder in $programs, $menu) {
             if ([IO.File]::GetAttributes($folder) -ne ($shellAttributes[$folder] -band (-bnot $readOnly))) { throw 'Unexpected attribute change.' }
         }
+        if ([IO.File]::GetAttributes($descendant) -ne $descendantReadOnly) { throw 'Descendant attributes changed.' }
+        [IO.File]::SetAttributes($descendant, $descendantAttributes)
         [IO.Directory]::Delete($shellWork.Root, $true)
         if ([IO.Directory]::Exists($shellWork.Root)) { throw 'Proof workspace remains.' }
         'ok prepare.shell_normalized_delete'
-    } catch {
-        [Console]::Error.WriteLine("FAIL prepare.shell_$shellStep")
-        throw "FAIL prepare.shell_$shellStep"
-    }
+    } catch { $shellFailure = "FAIL prepare.shell_$shellStep" }
     finally {
         try {
-            foreach ($folder in $programs, $menu) {
-                if ($shellAttributes.ContainsKey($folder) -and [IO.Directory]::Exists($folder)) {
-                    [IO.File]::SetAttributes($folder, ($shellAttributes[$folder] -band (-bnot $readOnly)))
-                }
+            if ($null -ne $descendantAttributes -and [IO.Directory]::Exists($descendant)) {
+                Assert-ProofChain $descendant
+                [IO.File]::SetAttributes($descendant, $descendantAttributes)
             }
+            Clear-FixtureShellReadOnly $shellWork.Profile
             if ([IO.Directory]::Exists($shellWork.Root)) { [IO.Directory]::Delete($shellWork.Root, $true) }
-        } catch { throw 'FAIL prepare.shell_witness_teardown' }
+        } catch {
+            if (!$shellFailure) { $shellFailure = 'FAIL prepare.shell_witness_teardown' }
+            else { [Console]::Error.WriteLine('FAIL prepare.shell_witness_teardown') }
+        }
     }
+    if ($shellFailure) { throw $shellFailure }
     foreach ($case in 'unexpected_dir', 'readonly_file', 'reparse') {
         $testRoot = [IO.Directory]::CreateDirectory((Join-Path $root $case)).FullName
         $original = @{}
@@ -740,7 +821,7 @@ public static class ProofShellFolder {
             $work = Open-ProofWorkspace ([IO.Directory]::CreateDirectory((Join-Path $testRoot 'proof')).FullName)
             $menu = Join-Path $work.Profile 'AppData\Roaming\Microsoft\Windows\Start Menu'
             $programs = Join-Path $menu 'Programs'
-            $null = [IO.Directory]::CreateDirectory($menu)
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($menu))
             $canary = switch -CaseSensitive ($case) {
                 'unexpected_dir' { [IO.Directory]::CreateDirectory((Join-Path $work.Profile 'unexpected')).FullName }
                 'readonly_file' {
@@ -751,10 +832,11 @@ public static class ProofShellFolder {
                 }
                 'reparse' {
                     $outside = [IO.Directory]::CreateDirectory((Join-Path $testRoot 'outside')).FullName
-                    $junction = $programs
+                    $outsidePrograms = [IO.Directory]::CreateDirectory((Join-Path $outside 'Programs')).FullName
+                    $junction = $menu
                     $null = New-Item -ItemType Junction -Path $junction -Target $outside
-                    $menu
                     $outside
+                    $outsidePrograms
                 }
             }
             foreach ($path in $canary) {

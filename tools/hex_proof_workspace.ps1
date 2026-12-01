@@ -59,11 +59,13 @@ function Resolve-ProofWorkRoot([string]$WorkRoot) {
     $root
 }
 
-function Open-ProofWorkspace([string]$WorkRoot, [string]$Leaf = [guid]::NewGuid().ToString('N')) {
+function Open-ProofWorkspace([string]$WorkRoot, [string]$Leaf = [guid]::NewGuid().ToString('N'), [hashtable]$WorkspaceAcquisition) {
     $parent = Resolve-ProofWorkRoot $WorkRoot
     if ($Leaf -cnotmatch '\A[a-zA-Z0-9-]+\z') { throw 'Invalid proof workspace name.' }
     $root = Join-Path $parent $Leaf
     [HexProofRunner]::CreateWorkspace($root)
+    # Record ownership before creating the workspace subdirectories.
+    if ($null -ne $WorkspaceAcquisition) { $WorkspaceAcquisition.Root = $root }
     $work = @{
         Root = $root; Run = Join-Path $root 'run'; Inputs = Join-Path $root 'inputs'; Logs = Join-Path $root 'logs'
         Profile = Join-Path $root 'profile'; Roaming = Join-Path $root 'profile\roaming'; Local = Join-Path $root 'profile\local'

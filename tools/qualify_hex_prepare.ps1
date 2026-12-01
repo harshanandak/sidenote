@@ -3,7 +3,8 @@ param([string]$PythonExe)
 
 $ErrorActionPreference = 'Stop'
 $step = 'input'
-$owned = $workspace = $failure = $modelFailure = $null
+$owned = $failure = $modelFailure = $null
+$workspaceAcquisition = @{}
 $evidenceJson = $null
 try {
     $sha = $env:GITHUB_SHA
@@ -80,8 +81,8 @@ try {
 
     $step = 'observe'
     $leaf = [guid]::NewGuid().ToString('N')
-    $workspace = Join-Path $proofRoot $leaf
-    $result = Invoke-HexInstallerPreparation $proofRoot $inputsDir $contractJson $sha -Leaf $leaf -ModelSeedPath $modelSeedPath
+    $result = Invoke-HexInstallerPreparation $proofRoot $inputsDir $contractJson $sha -Leaf $leaf -ModelSeedPath $modelSeedPath `
+        -WorkspaceAcquisition $workspaceAcquisition
     if ($result.mode -cne 'prepare' -or $result.status -cne 'prepared' -or
         $result.seed_verified -isnot [bool] -or !$result.seed_verified -or
         $result.capture_exercised -isnot [bool] -or $result.capture_exercised) { throw 'Invalid preparation result.' }
@@ -112,8 +113,8 @@ try {
     }
 } finally {
     if ($owned) {
-        if ($workspace) {
-            try { Clear-ProofShellDirectoryReadOnly $workspace }
+        if ($workspaceAcquisition.Root) {
+            try { Clear-ProofShellDirectoryReadOnly $workspaceAcquisition.Root }
             catch { if (!$failure) { $failure = 'cleanup.root.shell_attrs' } }
         }
         try { [IO.Directory]::Delete($owned, $true) }

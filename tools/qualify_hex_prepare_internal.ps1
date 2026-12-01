@@ -4,7 +4,8 @@
 
 function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirectory, [string]$ContractJson, [string]$SourceCommit,
     $Limits = @{ Overall = 1200000; Install = 300000; Command = 20000; Ready = 20000; Quit = 20000 },
-    [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [string]$ModelSeedPath) {
+    [Collections.Generic.List[string]]$Trace, [string]$Leaf = [guid]::NewGuid().ToString('N'), [string]$ModelSeedPath,
+    [hashtable]$WorkspaceAcquisition) {
     try {
         if (!$IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
             [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
@@ -26,7 +27,8 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
     } catch { Throw-ProofFailure 'input' }
     try { Assert-HexQualificationPathChain $paths.Evidence }
     catch { Throw-ProofFailure 'evidence' }
-    $result = Invoke-HexPairQualification $WorkRoot $paths $null $candidate $contract.target $Limits $Trace $Leaf -Preparation -ModelSeedPath $ModelSeedPath
+    $result = Invoke-HexPairQualification $WorkRoot $paths $null $candidate $contract.target $Limits $Trace $Leaf -Preparation `
+        -ModelSeedPath $ModelSeedPath -WorkspaceAcquisition $WorkspaceAcquisition
     $result.sidenote_source_commit = $contract.sidenote.source_commit
     $result.public_audio_sha256 = $contract.public_speech.sha256
     if (!$ModelSeedPath) { return $result }

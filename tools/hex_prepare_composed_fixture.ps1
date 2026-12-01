@@ -92,7 +92,8 @@ function Invoke-HexPreparationTool([string]$Image, [string[]]$Arguments, [string
 }
 
 $observeFixture = ${function:Invoke-HexInstallerPreparation}
-function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJson, $SourceCommit, [string]$ModelSeedPath, [string]$Leaf) {
+function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJson, $SourceCommit, [string]$ModelSeedPath, [string]$Leaf,
+    [hashtable]$WorkspaceAcquisition) {
     Add-FixtureStep 'observe'
     if ($ModelSeedPath -cne (Join-Path $InputDirectory $fixtureModel.filename)) { throw 'Missing staged model handoff.' }
     Assert-HexQualificationFile $InputDirectory $fixtureModel.filename $seedIdentity
@@ -168,7 +169,7 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
     }
     $runFixturePair = ${function:Invoke-HexPairQualification}
     function Invoke-HexPairQualification($WorkRoot, $Paths, $Hashes, $Candidate, $Target, $Limits, $Trace, $Leaf,
-        [switch]$Preparation, [string]$ModelSeedPath) {
+        [switch]$Preparation, [string]$ModelSeedPath, [hashtable]$WorkspaceAcquisition) {
         if ($rejectSeedPath) { Add-FixtureStep 'unexpected_pair_handoff' }
         $expected = @{ Overall = 1200000; Install = 300000; Command = 20000; Ready = 20000; Quit = 20000 }
         if (!$Preparation -or $ModelSeedPath -cne (Join-Path (Split-Path $Paths.Evidence -Parent) $fixtureModel.filename) -or
@@ -187,15 +188,27 @@ function Invoke-HexInstallerPreparation($WorkRoot, $InputDirectory, $ContractJso
         & $runFixturePair @PSBoundParameters
     }
     try {
-        $projection = & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit -Leaf $Leaf -ModelSeedPath $ModelSeedPath
-        if ($fixtureCase -ceq 'composed_success') {
-            $profilePath = Join-Path (Join-Path $WorkRoot $Leaf) 'profile'
-            if (![IO.Directory]::Exists($profilePath)) { throw 'Expected proof profile was not created.' }
-            $menu = Join-Path $profilePath 'AppData\Roaming\Microsoft\Windows\Start Menu'
-            $null = [IO.Directory]::CreateDirectory((Join-Path $menu 'Programs'))
-            foreach ($folder in $menu, (Join-Path $menu 'Programs')) {
-                [IO.File]::SetAttributes($folder, ([IO.File]::GetAttributes($folder) -bor [IO.FileAttributes]::ReadOnly))
+        if ($fixtureCase -ceq 'composed_shell_existing_leaf') {
+            Add-FixtureReadOnlyShellDirectories (Get-FixtureShellProfile $WorkRoot $Leaf)
+            Add-FixtureStep 'shell_collision'
+            $openFixtureWorkspace = ${function:Open-ProofWorkspace}
+            function Open-ProofWorkspace([string]$WorkRoot, [string]$Leaf, [hashtable]$WorkspaceAcquisition) {
+                try { & $openFixtureWorkspace @PSBoundParameters }
+                catch {
+                    $cause = $_.Exception.GetBaseException()
+                    if ($cause -is [ComponentModel.Win32Exception] -and $cause.NativeErrorCode -eq 183) {
+                        Add-FixtureStep 'shell_collision_refused'
+                    }
+                    throw
+                }
             }
+        }
+        $projection = & $observeFixture $WorkRoot $InputDirectory $ContractJson $SourceCommit -Leaf $Leaf -ModelSeedPath $ModelSeedPath `
+            -WorkspaceAcquisition $WorkspaceAcquisition
+        if ($fixtureCase -ceq 'composed_success') {
+            $profilePath = Get-FixtureShellProfile $WorkRoot $Leaf
+            if (![IO.Directory]::Exists($profilePath)) { throw 'Expected proof profile was not created.' }
+            Add-FixtureReadOnlyShellDirectories $profilePath
             Add-FixtureStep 'shell_dirs'
         }
         $projection
