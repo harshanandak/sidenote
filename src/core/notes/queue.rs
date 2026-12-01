@@ -1,12 +1,13 @@
 use super::{
     Admission, Engine, Helper, JobState, Language, NotesSettings, Request,
     attempt::{self, Generation},
-    external_baselines::Capture,
+    external_baselines::{self, Capture},
     helper::{self, Failure, Run},
-    language, prompt, schema, transcript, translation,
+    joined, language, prompt, schema, transcript, translation,
 };
 use crate::core::failure::{AtStage, Stage};
 use crate::core::meeting_job::{self, Stage as JobStage};
+use crate::core::meeting_router::inputs::Snapshot;
 use crate::core::{self, agent_instructions::Agent, file_reads, store_io};
 use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,9 @@ impl Job {
         let revision = self.input_revision.as_deref()?.strip_prefix("ended:")?;
         revision.split_once(':')?.0.parse().ok()
     }
+    fn revision(&self) -> Option<&str> {
+        self.input_revision.as_deref()
+    }
 }
 
 pub(crate) fn verified_ended_capture(
@@ -101,20 +105,43 @@ pub(crate) fn verified_ended_capture(
     folder: &Path,
     saved: &core::meeting_parts::Meeting,
 ) -> io::Result<Option<Capture>> {
-    let Some(job) =
-        read(root, &saved.id)?.filter(|job| job.bound_parts() == Some(saved.parts.len()))
-    else {
+    bound_capture(folder, saved, read(root, &saved.id)?.as_ref())
+}
+
+fn binding_path(folder: &Path, parts: usize) -> PathBuf {
+    folder.join(format!("sidenote-notes-binding-{parts}"))
+}
+
+fn binding_exists(path: &Path, revision: Option<&str>) -> io::Result<bool> {
+    match Snapshot::read_file(path, 128) {
+        Ok(bytes) if revision.map(str::as_bytes) == Some(bytes.as_slice()) => Ok(true),
+        Ok(_) => Err(store_io::invalid("Admitted notes receipt changed")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn bound_capture(
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    job: Option<&Job>,
+) -> io::Result<Option<Capture>> {
+    let parts = saved.parts.len();
+    let job = job.filter(|job| job.bound_parts() == Some(parts));
+    let binding = binding_exists(&binding_path(folder, parts), job.and_then(Job::revision));
+    let Some(job) = job else {
+        binding?;
         return Ok(None);
     };
     let capture = Capture::read(folder, saved)?;
-    if job.input_revision.as_ref() != Some(&capture.revision()) {
+    if !binding? || job.input_revision.as_ref() != Some(&capture.revision()) {
         return Err(store_io::invalid("Admitted recording input changed"));
     }
     Ok(Some(capture))
 }
 
 enum Input {
-    Original,
+    Original(Option<Box<Capture>>),
     Saved(String),
     Pinned(Box<transcript::Selection>),
 }
@@ -150,19 +177,36 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         }
-        let revision = core::recording_source::revision::input(&folder)?;
         let automatic_aggregate = m.ended_in_hex() && m.requested_parts == m.parts.len();
+        if automatic_aggregate {
+            match bound_capture(&folder, &m, Some(job)) {
+                Ok(Some(input)) => {
+                    return Ok(input
+                        .eligible(root, id)?
+                        .then(|| Input::Original(Some(Box::new(input)))));
+                }
+                Ok(None) => {}
+                Err(_) => return Ok(None),
+            }
+        }
         if m.requested_parts == 0
             || (job.request.is_none() && !automatic_aggregate)
-            || job.input_revision.as_ref() != Some(&revision)
+            || job.input_revision.as_ref()
+                != Some(&core::recording_source::revision::input(&folder)?)
         {
             return Ok(None);
         }
     }
+    if job
+        .revision()
+        .is_some_and(|revision| revision.starts_with("ended:"))
+    {
+        return Ok(None);
+    }
     use core::recording_guard::Eligibility;
     let folder = meetings.join(id);
     match core::recording_guard::eligibility(root, meetings, id)? {
-        Eligibility::Eligible => Ok(Some(Input::Original)),
+        Eligibility::Eligible => Ok(Some(Input::Original(None))),
         Eligibility::Unknown if complete(&folder) => {
             if let Some(pin) = job.transcript_revision.as_deref()
                 && core::meeting_router::jobs::notes_enabled(root)?
@@ -265,8 +309,22 @@ fn scheduled_job(root: &Path, id: &str) -> io::Result<Option<Arc<Job>>> {
     Ok(job)
 }
 pub(crate) fn accepted(root: &Path, meetings: &Path, id: &str) -> io::Result<bool> {
-    let revision = core::recording_source::revision::input(&meetings.join(id))?;
-    Ok(read(root, id)?.is_some_and(|job| job.input_revision.as_ref() == Some(&revision)))
+    let Some(job) = read(root, id)? else {
+        return Ok(false);
+    };
+    matches_input(root, &meetings.join(id), id, &job)
+}
+
+fn matches_input(root: &Path, folder: &Path, id: &str, job: &Job) -> io::Result<bool> {
+    if let Some(saved) = core::meeting_parts::read(root, id)?
+        .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len())
+    {
+        let bound = bound_capture(folder, &saved, Some(job));
+        if !matches!(bound, Ok(None)) {
+            return Ok(bound.is_ok());
+        }
+    }
+    Ok(job.input_revision.as_ref() == Some(&core::recording_source::revision::input(folder)?))
 }
 
 pub(in crate::core) fn try_job_claim(
@@ -279,6 +337,8 @@ pub(in crate::core) fn try_job_claim(
 #[cfg(test)]
 thread_local! {
     pub(super) static ON_ADMISSION_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+    pub(super) static AFTER_BOUND_CAPTURE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
 }
 fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -> io::Result<()> {
@@ -372,19 +432,50 @@ pub(crate) fn enqueue_request(
         }
         return Ok(Admission::Skipped);
     }
-    if mode.is_none()
-        && core::recording_guard::eligibility(root, meetings, id)?
-            != core::recording_guard::Eligibility::Eligible
-    {
-        return Ok(Admission::Skipped);
-    }
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
-    let revision = core::recording_source::revision::input(&meetings.join(id))?;
+    let folder = meetings.join(id);
+    let captured = core::meeting_parts::read(root, id)?
+        .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len())
+        .map(|saved| Capture::read(&folder, &saved))
+        .transpose()?;
+    if mode.is_none() {
+        let eligible = match &captured {
+            Some(input) => input.eligible(root, id)?,
+            None => {
+                core::recording_guard::eligibility(root, meetings, id)?
+                    == core::recording_guard::Eligibility::Eligible
+            }
+        };
+        if !eligible {
+            return Ok(Admission::Skipped);
+        }
+    }
+    let bound_parts = captured.as_ref().map(|input| input.parts.len());
+    let (revision, binding) = match captured {
+        Some(input) => (
+            input.revision(),
+            Some(binding_path(&folder, input.parts.len())),
+        ),
+        None => (core::recording_source::revision::input(&folder)?, None),
+    };
+    let verify_binding = |previous: Option<&Job>| -> io::Result<bool> {
+        let Some(path) = &binding else {
+            return Ok(false);
+        };
+        let marked = binding_exists(path, previous.and_then(Job::revision))?;
+        if (marked || previous.and_then(Job::bound_parts) == bound_parts)
+            && previous.and_then(Job::revision) != Some(revision.as_str())
+        {
+            return Err(store_io::invalid("Admitted recording input changed"));
+        }
+        Ok(marked)
+    };
     let unchanged = |job: &Job| {
         job.input_revision.as_ref() == Some(&revision)
-            && (!matches!(job.state, JobState::Done { .. })
-                || meetings.join(id).join("english-summary.json").is_file())
+            && (binding.is_some()
+                || !matches!(job.state, JobState::Done { .. })
+                || folder.join("english-summary.json").is_file())
     };
     // A running job holds the job lock for its whole run. An existing job that needs no
     // change answers without taking that lock, so enqueue never waits on or fails at it.
@@ -392,7 +483,9 @@ pub(crate) fn enqueue_request(
         (mode.is_none() && unchanged(job))
             || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
     };
-    if let Some(job) = read(root, id)?.filter(keep) {
+    let previous = read(root, id)?;
+    verify_binding(previous.as_ref())?;
+    if let Some(job) = previous.filter(keep) {
         return Ok(Admission::Existing(job.generation));
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
@@ -401,6 +494,7 @@ pub(crate) fn enqueue_request(
         checkpoint();
     }
     let previous = read(root, id)?;
+    let marked = verify_binding(previous.as_ref())?;
     if let Some(job) = previous.as_ref().filter(|job| keep(job)) {
         return Ok(Admission::Existing(job.generation.clone()));
     }
@@ -422,9 +516,8 @@ pub(crate) fn enqueue_request(
     } else {
         mode
     };
-    let folder = meetings.join(id);
     store_io::reject_reparse(&folder)?;
-    if !complete(&folder) {
+    if binding.is_none() && !complete(&folder) {
         return Err(store_io::invalid("Meeting is not complete"));
     }
     let sorting = matches!(mode, Some(Request::SortAgain | Request::RedoTasks));
@@ -439,6 +532,16 @@ pub(crate) fn enqueue_request(
         || previous
             .as_ref()
             .is_some_and(|job| job.replace_summary && !matches!(job.state, JobState::Done { .. }));
+    let save = |job: &Job| -> io::Result<()> {
+        // A lost queue row must never reopen legacy backfill, even after a crash during admission.
+        if !marked
+            && let Some(path) = &binding
+            && let Some(revision) = job.revision()
+        {
+            store_io::publish(path, revision.as_bytes())?;
+        }
+        store_io::write(&job_path(root, id), job)
+    };
     if meeting_job::preserve_summary(&folder, sorting || replace_summary) {
         let mut preserved = Job::new(None, settings);
         preserved.input_revision = Some(revision);
@@ -447,7 +550,7 @@ pub(crate) fn enqueue_request(
             fallback: false,
             tasks_failed: !folder.join("tasks.json").is_file(),
         };
-        store_io::write(&job_path(root, id), &preserved)?;
+        save(&preserved)?;
         return Ok(Admission::Existing(preserved.generation));
     }
     if sorting && !folder.join("english-summary.json").is_file() {
@@ -474,7 +577,7 @@ pub(crate) fn enqueue_request(
     }
     let generation = Generation::new()?;
     next.generation = Some(generation.clone());
-    store_io::write(&job_path(root, id), &next)?;
+    save(&next)?;
     Ok(Admission::Queued(generation))
 }
 
@@ -560,6 +663,10 @@ fn process(
     run: &mut impl Run,
     input: Input,
 ) -> io::Result<()> {
+    let captured = match input {
+        Input::Original(ref capture) => capture.as_deref(),
+        _ => None,
+    };
     if !matches!(input, Input::Pinned(_))
         && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
     {
@@ -583,7 +690,10 @@ fn process(
         Err(e) => return Err(e),
     };
     let _ = log(root, id, &format!("notes engine=app meeting={id}"));
-    let m = manifest(&folder)?;
+    let m = match captured {
+        Some(input) => serde_json::from_slice(&input.manifest)?,
+        None => manifest(&folder)?,
+    };
     if m["status"] != "complete" {
         return write(
             root,
@@ -595,7 +705,9 @@ fn process(
     }
     let sort_only =
         job.sorting_pending || matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
-    job.input_revision = core::recording_source::revision::input(&folder).ok();
+    if captured.is_none() {
+        job.input_revision = core::recording_source::revision::input(&folder).ok();
+    }
     if meeting_job::preserve_summary(&folder, sort_only || job.replace_summary) {
         return write(
             root,
@@ -647,7 +759,28 @@ fn process(
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
     let (routed, saved) = match input {
-        Input::Original => (
+        Input::Original(Some(ref capture)) => {
+            let frames = external_baselines::frames(&capture.baselines, capture.parts.len())?;
+            let retained = joined::Retained {
+                requested_ms: m["notes_requested_at_ms"]
+                    .as_i64()
+                    .unwrap_or(job.updated_at),
+                parts: &capture.parts,
+                frames: &frames,
+                transcript: capture.transcript()?,
+            };
+            let reading = joined::chosen_with(
+                root,
+                meetings,
+                id,
+                &folder,
+                job.transcript_revision.as_deref(),
+                (end.unwrap_or(job.updated_at), now()),
+                Some(&retained),
+            )?;
+            (reading.map(transcript::joined_selection), None)
+        }
+        Input::Original(None) => (
             transcript::chosen_sized(
                 root,
                 id,
@@ -698,6 +831,10 @@ fn process(
         .as_ref()
         .map_or(Some(Language::EnglishOnly), |selection| selection.language);
     let passes_revision = routed.as_ref().map(|selection| selection.revision.clone());
+    let baseline = || match captured {
+        Some(input) => Ok(transcript::render(input.transcript()?)),
+        None => transcript::read(&folder),
+    };
     let mut transcript = if let Some(selection) = routed {
         // Translation is all or nothing: a failure leaves the original text in place.
         english.map_or_else(|| selection.render(), |e| selection.render_english(&e))
@@ -706,12 +843,12 @@ fn process(
     } else if job.request == Some(Request::RedoTasks) {
         let existing = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
         if existing.trim().is_empty() {
-            transcript::read(&folder)?
+            baseline()?
         } else {
             existing
         }
-    } else if job.replace_summary {
-        let fresh = transcript::read(&folder)?;
+    } else if job.replace_summary || captured.is_some() {
+        let fresh = baseline()?;
         store_io::atomic_write(&folder.join("english-transcript.md"), fresh.as_bytes())?;
         fresh
     } else {
@@ -1176,6 +1313,12 @@ pub(super) fn drain_locked(
         let Some(mut input) = job_input(root, meetings, &id, &job)? else {
             continue;
         };
+        #[cfg(test)]
+        if matches!(input, Input::Original(Some(_)))
+            && let Some(checkpoint) = AFTER_BOUND_CAPTURE.take()
+        {
+            checkpoint();
+        }
         #[cfg(all(test, windows))]
         if let Some(hook) = BEFORE_PIN_CHECK.take() {
             assert!(matches!(input, Input::Pinned(_)));
@@ -1557,10 +1700,12 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
 
 /// Publication must belong to this joined input, rather than the previous notes job.
 pub fn input_finished(root: &Path, folder: &Path, id: &str) -> io::Result<bool> {
-    let revision = core::recording_source::revision::input(folder)?;
-    Ok(read(root, id)?.is_some_and(|job| {
-        matches!(job.state, JobState::Done { .. }) && job.input_revision.as_ref() == Some(&revision)
-    }))
+    match read(root, id)? {
+        Some(job) if matches!(job.state, JobState::Done { .. }) => {
+            matches_input(root, folder, id, &job)
+        }
+        _ => Ok(false),
+    }
 }
 
 pub(crate) fn recycle_busy(

@@ -134,6 +134,94 @@ fn routed_fallback_renders_preferred_bytes_with_or_without_an_override() {
 }
 
 #[test]
+fn ended_worker_uses_bound_capture_across_progress_and_retries() {
+    use crate::core::meeting_parts::{self, EndedNotes, Meeting, NotesIntent};
+    let (temp, first, settings) = routing_setup();
+    let root = &temp.0;
+    let hex = first.parent().unwrap();
+    let second_id = "1793946900000-456";
+    let second = hex.join(second_id);
+    fs::create_dir(&second).unwrap();
+    for name in ["manifest.json", "transcript.ndjson"] {
+        fs::copy(first.join(name), second.join(name)).unwrap();
+    }
+    let preferred = second.join("hex-original/transcript.ndjson");
+    store_io::atomic_write(
+        &preferred,
+        br#"{"start_ms":1000,"text":"Retained second part"}"#,
+    )
+    .unwrap();
+    let mut meeting = Meeting::begin(root, ID, 1793946600000).unwrap();
+    meeting.resume(root, second_id, 1793946900000).unwrap();
+    let mut ended = meeting_parts::end_in_hex(root, ID, second_id)
+        .unwrap()
+        .unwrap();
+    let admitted = ended
+        .admit_ended_notes(root, hex, NotesIntent::Automatic, |_, inputs, id| {
+            queue::enqueue_request(root, inputs, id, None, &settings, false).map(Some)
+        })
+        .unwrap();
+    let EndedNotes::Admitted(Admission::Queued(generation)) = admitted else {
+        panic!("expected bound admission")
+    };
+    let inputs = meeting_parts::inputs(root);
+    let folder = inputs.join(ID);
+    let raw = folder.join("transcript.ndjson");
+    let original = fs::read_to_string(&raw).unwrap();
+    fs::write(&raw, format!(" {original}")).unwrap();
+    queue::start_worker_in(root, hex, i64::MAX, || {
+        panic!("changed aggregate became ready")
+    })
+    .unwrap();
+    let drain = |fake: &mut Fake| queue::drain(root, hex, fake, || Ok(settings.clone())).unwrap();
+    drain(&mut Fake::new(vec![]));
+    fs::write(raw, original).unwrap();
+    ended
+        .save_progress(root, false, Some((second_id, 999_999)))
+        .unwrap();
+    let sidecar = folder.join("sidenote-part-baselines.bin");
+    let retained = fs::read(&sidecar).unwrap();
+    let changed = sidecar.clone();
+    let physical = first.join("transcript.ndjson");
+    queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || {
+        fs::write(changed, b"invalid capture after claim").unwrap();
+        fs::write(physical, "modified physical transcript").unwrap();
+    })));
+    fs::write(preferred, "modified preferred transcript").unwrap();
+    fs::write(folder.join("quick-title.json"), r#"{"title":"Synthetic"}"#).unwrap();
+    let mut failed = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
+    drain(&mut failed);
+    assert!(failed.calls[0].0.contains("Retained second part"));
+    assert!(failed.calls[0].0.contains(PRIVATE));
+    let before = queue::read(root, ID).unwrap().unwrap();
+    assert_eq!(before.generation, Some(generation));
+    assert!(matches!(before.state, JobState::HelperAuth { .. }));
+    let pin = before.transcript_revision.unwrap();
+    fs::write(sidecar, retained).unwrap();
+    fs::write(folder.join("audio-evidence.json"), "{broken").unwrap();
+    queue::enqueue_in(root, &inputs, ID, Some(Request::TryAgain), &settings).unwrap();
+    let mut retry = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(&mut retry);
+    assert!(retry.calls[0].0.contains("Retained second part"));
+    assert!(queue::input_finished(root, &folder, ID).unwrap());
+    assert_eq!(
+        queue::read(root, ID).unwrap().unwrap().transcript_revision,
+        Some(pin)
+    );
+    let config_path = root.join("config.json");
+    let mut config: crate::core::Config = store_io::read(&config_path).unwrap();
+    config.labs.after_stop_language_routing = false;
+    store_io::write(&config_path, &config).unwrap();
+    let export = folder.join("english-transcript.md");
+    let saved = fs::read_to_string(&export).unwrap();
+    queue::enqueue_in(root, &inputs, ID, Some(Request::RedoTasks), &settings).unwrap();
+    let mut redo = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
+    drain(&mut redo);
+    assert!(redo.calls[0].0.contains("Retained second part"));
+    assert_eq!(fs::read_to_string(export).unwrap(), saved);
+}
+
+#[test]
 fn chosen_revision_reaches_helper_and_busy_retry_and_notes_rerun_do_no_asr() {
     let (root, folder, s) = routing_setup();
     let (first, data) = selected(&root.0, &folder);

@@ -134,9 +134,9 @@ impl Meeting {
             }
         }
         let verified = if reuse {
-            super::super::notes::queue::verified_ended_capture(root, &folder, self)?
+            super::super::notes::queue::verified_ended_capture(root, &folder, self)
         } else {
-            None
+            Ok(None)
         };
         let mut transcript = String::new();
         let mut baselines = Vec::new();
@@ -196,6 +196,7 @@ impl Meeting {
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
         let snapshot = external_baselines::PreparedSnapshot::new(&folder);
         if reuse {
+            let verified = verified?;
             let saved: Value = match &verified {
                 Some(capture) => serde_json::from_slice(&capture.manifest)?,
                 None => serde_json::from_slice(&snapshot.manifest()?)?,

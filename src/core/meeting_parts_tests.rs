@@ -449,24 +449,16 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
             .unwrap()
     };
 
-    let legacy = fs::read(&job).unwrap();
-    fs::remove_file(sidecar).unwrap();
-    assert!(matches!(submit(), EndedNotes::Prepared(None)));
-    assert_saved_bytes(sidecar, &snapshot[3]);
-    assert_saved_bytes(&job, &legacy);
-
-    // Seed the future receipt from the published bytes without using the verifier.
+    let bound = fs::read(&job).unwrap();
     let receipt = |bytes: &[Vec<u8>; 4]| {
         let mut hash = blake3::Hasher::new();
         for bytes in bytes {
             hash.update(blake3::hash(bytes).as_bytes());
         }
-        let mut job: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
+        let mut job: serde_json::Value = serde_json::from_slice(&bound).unwrap();
         job["input_revision"] = format!("ended:2:{}", hash.finalize().to_hex()).into();
         job
     };
-    store_io::write(&job, &receipt(&snapshot)).unwrap();
-    let bound = fs::read(&job).unwrap();
     ended
         .clone()
         .save_progress(root, false, Some(("200-2", 99_000)))
@@ -556,7 +548,7 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
         assert_saved_bytes(&job, &invalid_receipt);
         fs::write(&files[index], &snapshot[index]).unwrap();
     }
-    assert_eq!(calls.get(), 2);
+    assert_eq!(calls.get(), 1);
     fs::write(&job, &bound).unwrap();
     for after_verification in [false, true] {
         let mut changed_manifest: serde_json::Value = serde_json::from_slice(&snapshot[0]).unwrap();
@@ -578,7 +570,7 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
             store_io::message(&error),
             Some("Admitted recording input changed")
         );
-        assert_eq!(calls.get(), 2);
+        assert_eq!(calls.get(), 1);
         assert_saved_bytes(&job, &bound);
         fs::write(&files[0], &snapshot[0]).unwrap();
     }
@@ -592,7 +584,7 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
     assert!(matches!(submit(), EndedNotes::Prepared(None)));
     assert!(!sidecar.exists());
     fs::write(sidecar, &snapshot[3]).unwrap();
-    assert_eq!(calls.get(), 3);
+    assert_eq!(calls.get(), 2);
     assert_saved_bytes(&job, &bound);
     assert_saved_bytes(&record, &record_bytes);
     assert_eq!(
@@ -735,6 +727,53 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
         }
         let pending = read(root, &pending.id).unwrap().unwrap();
         assert_eq!(pending.pending_start_ms, Some(99));
+
+        let summary = folder.join("english-summary.json");
+        fs::write(&summary, b"synthetic summary").unwrap();
+        fs::remove_file(sidecar).unwrap();
+        let preferred = hex.join("200-2/hex-original/transcript.ndjson");
+        store_io::atomic_write(
+            &preferred,
+            br#"{"start_ms":0,"text":"Synthetic replacement"}"#,
+        )
+        .unwrap();
+        fs::remove_file(&row_path).unwrap();
+        let changed = |revision: &str| {
+            let mut receipt: serde_json::Value = serde_json::from_slice(&row).unwrap();
+            receipt["input_revision"] = revision.into();
+            Some(serde_json::to_vec(&receipt).unwrap())
+        };
+        for receipt in [
+            None,
+            changed("ended:2"),
+            changed("ended:3:wrong"),
+            Some(b"not-json".to_vec()),
+        ] {
+            if let Some(bytes) = &receipt {
+                fs::write(&row_path, bytes).unwrap();
+            }
+            let malformed = receipt.as_deref() == Some(b"not-json");
+            let waiting = || match submit() {
+                EndedNotes::Waiting(error) => error,
+                result => panic!("damaged receipt reached admission: {result:?}"),
+            };
+            if malformed {
+                part(&hex, "200-2", 20_000, "transcribing");
+                assert_eq!(
+                    store_io::message(&waiting()),
+                    Some("Wait for Hex to finish the transcript")
+                );
+                part(&hex, "200-2", 20_000, "complete");
+            }
+            assert_eq!(waiting().kind(), io::ErrorKind::InvalidData);
+            assert!(!folder.join(input::PART_BASELINES).exists());
+            assert_eq!(fs::read(&row_path).ok(), receipt);
+            assert_saved_bytes(&summary, b"synthetic summary");
+            assert_saved_bytes(
+                &folder.join(crate::core::live::NOTES_FILE),
+                b"synthetic old bytes",
+            );
+        }
     }
 }
 
