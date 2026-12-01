@@ -43,7 +43,10 @@ fn narrowing_cannot_widen() {
 fn narrowing_keeps_all_requested_projects() {
     let f = fixture(only(&["p1", "p2"]));
     let scope = f.narrow(None, Some(&["p1", "second"])).unwrap();
-    assert_eq!(scope.projects(), &BTreeSet::from(["p1".into(), "p2".into()]));
+    assert_eq!(
+        scope.projects(),
+        &BTreeSet::from(["p1".into(), "p2".into()])
+    );
 }
 
 #[test]
