@@ -1,0 +1,142 @@
+name: Install pinned FFmpeg and ffprobe
+description: Restore, verify, cache and install the pinned FFmpeg archive.
+
+outputs:
+  cache-key:
+    description: Exact cache key derived from the pinned archive digest.
+    value: ${{ steps.pin.outputs.cache-key }}
+  cache-hit:
+    description: Whether the first restore hit the exact pinned archive cache.
+    value: ${{ steps.restore.outputs.cache-hit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read FFmpeg pin
+      id: pin
+      shell: pwsh
+      run: |
+        if ($env:RUNNER_OS -ne 'Windows') {
+          throw 'The pinned FFmpeg archive is Windows-only; use a windows-latest runner.'
+        }
+        $url = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-27-12-42/ffmpeg-n8.1.3-41-ga8029b6528-win64-gpl-shared-8.1.zip'
+        $expected = '87e091692f509c13b86d90c6a5b93865e1493bd416d43eb9d2d0397ce360bd64'
+        $key = "render-ffmpeg-windows-zip-v1-$expected"
+        "url=$url" >> $env:GITHUB_OUTPUT
+        "sha256=$expected" >> $env:GITHUB_OUTPUT
+        "cache-key=$key" >> $env:GITHUB_OUTPUT
+
+    - name: Restore pinned FFmpeg archive
+      id: restore
+      uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: .cache/render-ffmpeg/archive.zip
+        key: ${{ steps.pin.outputs.cache-key }}
+        enableCrossOsArchive: false
+        fail-on-cache-miss: false
+
+    - name: Download missing pinned FFmpeg archive
+      if: steps.restore.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        PIN_URL: ${{ steps.pin.outputs.url }}
+        PIN_SHA256: ${{ steps.pin.outputs.sha256 }}
+        PIN_CACHE_KEY: ${{ steps.pin.outputs.cache-key }}
+      run: |
+        $zip = Join-Path $env:GITHUB_WORKSPACE '.cache/render-ffmpeg/archive.zip'
+        $cacheDir = Split-Path -Parent $zip
+        New-Item -ItemType Directory -Force -Path $cacheDir | Out-Null
+        try {
+          Invoke-WebRequest -Uri $env:PIN_URL -OutFile $zip -TimeoutSec 120 -ErrorAction Stop
+        } catch {
+          throw "Pinned FFmpeg unavailable: cache miss and pinned download failed. Pin sha256=$env:PIN_SHA256; cache key=$env:PIN_CACHE_KEY. Recovery: manually choose and verify a new pin in a reviewed change, then seed main again."
+        }
+
+    - name: Verify pinned FFmpeg archive
+      shell: pwsh
+      env:
+        PIN_SHA256: ${{ steps.pin.outputs.sha256 }}
+      run: |
+        $zip = Join-Path $env:GITHUB_WORKSPACE '.cache/render-ffmpeg/archive.zip'
+        if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+          throw "Pinned FFmpeg archive is missing at $zip."
+        }
+        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+        if ($actual -ne $env:PIN_SHA256.ToLowerInvariant()) {
+          throw "Pinned FFmpeg archive SHA-256 mismatch: expected $($env:PIN_SHA256), got $actual."
+        }
+
+    - name: Save verified FFmpeg archive
+      id: save
+      if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+      uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: .cache/render-ffmpeg/archive.zip
+        key: ${{ steps.pin.outputs.cache-key }}
+        enableCrossOsArchive: false
+
+    - name: Remove local ZIP before cache read-back
+      if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+      shell: pwsh
+      run: |
+        $workspace = (Resolve-Path -LiteralPath $env:GITHUB_WORKSPACE).ProviderPath
+        $cacheRoot = [System.IO.Path]::GetFullPath((Join-Path $workspace '.cache/render-ffmpeg'))
+        $intended = [System.IO.Path]::GetFullPath((Join-Path $cacheRoot 'archive.zip'))
+        if (-not (Test-Path -LiteralPath $intended -PathType Leaf)) {
+          throw "Pinned FFmpeg archive is missing before cache read-back at $intended."
+        }
+        $resolved = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $intended).ProviderPath)
+        if (-not [string]::Equals($resolved, $intended, [System.StringComparison]::OrdinalIgnoreCase)) {
+          throw "Refusing to remove unexpected path $resolved."
+        }
+        Remove-Item -LiteralPath $resolved -Force
+        if (Test-Path -LiteralPath $resolved) {
+          throw "Pinned FFmpeg archive still exists after removal at $resolved."
+        }
+
+    - name: Read back saved FFmpeg archive
+      id: readback
+      if: steps.restore.outputs.cache-hit != 'true' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')
+      uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: .cache/render-ffmpeg/archive.zip
+        key: ${{ steps.pin.outputs.cache-key }}
+        enableCrossOsArchive: false
+        fail-on-cache-miss: true
+
+    - name: Verify and install FFmpeg tools
+      shell: pwsh
+      env:
+        PIN_SHA256: ${{ steps.pin.outputs.sha256 }}
+        RESTORE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        READBACK_HIT: ${{ steps.readback.outputs.cache-hit }}
+      run: |
+        $saveAttempted = $env:RESTORE_HIT -ne 'true' -and ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -or $env:GITHUB_EVENT_NAME -eq 'schedule')
+        if ($saveAttempted -and $env:READBACK_HIT -ne 'true') {
+          throw 'The verified FFmpeg archive was not read back from the exact saved cache entry.'
+        }
+        $zip = Join-Path $env:GITHUB_WORKSPACE '.cache/render-ffmpeg/archive.zip'
+        if (-not (Test-Path -LiteralPath $zip -PathType Leaf)) {
+          throw "Pinned FFmpeg archive is missing before installation at $zip."
+        }
+        $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+        if ($actual -ne $env:PIN_SHA256.ToLowerInvariant()) {
+          throw "Pinned FFmpeg archive SHA-256 mismatch before installation: expected $($env:PIN_SHA256), got $actual."
+        }
+        if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:RESTORE_HIT -ne 'true') {
+          Write-Warning 'Pinned FFmpeg cache was not saved on a pull_request run; main must be seeded through the trusted cache-only dispatch.'
+        }
+        $bundle = Join-Path $env:RUNNER_TEMP 'render-ffmpeg'
+        if (Test-Path -LiteralPath $bundle) {
+          throw "Refusing to expand over existing temporary directory $bundle."
+        }
+        Expand-Archive -LiteralPath $zip -DestinationPath $bundle
+        $encoders = @(Get-ChildItem -LiteralPath $bundle -Filter ffmpeg.exe -File -Recurse)
+        if ($encoders.Count -ne 1) {
+          throw 'The pinned archive must contain exactly one ffmpeg.exe.'
+        }
+        $binDir = $encoders[0].DirectoryName
+        if (-not (Test-Path -LiteralPath (Join-Path -Path $binDir -ChildPath 'ffprobe.exe') -PathType Leaf)) {
+          throw 'The pinned archive must contain ffmpeg.exe and ffprobe.exe in the same directory.'
+        }
+        $binDir >> $env:GITHUB_PATH
