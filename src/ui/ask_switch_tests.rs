@@ -314,10 +314,9 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
         assert!(element(rt, focus).focused, "{focus}");
     };
     press(&mut rt, Key::Right, "ask-model-picker-model-0");
-    assert_eq!(
-        element(&rt, "ask-model-picker-model-0").label.as_deref(),
-        Some(groups[0].2[0].0.as_str())
-    );
+    let model = element(&rt, "ask-model-picker-model-0").label;
+    let expected = groups[0].2[0].0.as_str();
+    assert_eq!(model.as_deref(), Some(expected));
     press(&mut rt, Key::Down, "ask-model-picker-model-1");
     press(&mut rt, Key::Up, "ask-model-picker-model-0");
     let first_agent = format!("ask-model-picker-agent-{}", groups[0].0);
@@ -327,10 +326,9 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
     tap(&mut rt, "ask-model-picker-agent-Codex");
     let before = rt.state.ask_thinking();
     let pending = rt.state.ask_key();
-    let reported = "synthetic-reported-model";
     rt.update(|s, _| {
         let mut run = AskRun::stand_in("OpenCode", &[], 0);
-        run.reported_model = Some(reported.into());
+        run.reported_model = Some("synthetic-model".into());
         s.asks.insert(pending.clone(), run);
     });
     rt.frame(0.0);
@@ -351,7 +349,7 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
     assert_eq!(rt.state.ask_thinking().label(), "High");
     let run = &rt.state.asks[&pending];
     assert_eq!(run.runner, "OpenCode");
-    assert_eq!(run.reported_model.as_deref(), Some(reported));
+    assert_eq!(run.reported_model.as_deref(), Some("synthetic-model"));
 
     tap(&mut rt, "ask-options");
     tap(&mut rt, "ask-options-model");
@@ -363,6 +361,7 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
         s.asks.remove(&pending);
         s.ask_errors.insert(pending, "Synthetic model error".into());
     });
+    rt.settle_all();
     rt.frame(0.0);
     tap(&mut rt, "ask-error-model");
     assert!(element(&rt, "ask-model-picker-default").focused);

@@ -1069,20 +1069,17 @@ fn effort_index(group: &PickerGroup, model: Option<&str>) -> Option<usize> {
 
 fn open_picker_models(s: &mut State, tx: &mut Tx, agent: &'static str, index: usize) {
     s.ask_settings.picker_page = PickerPage::Models(agent);
-    if picker_group(s, agent).is_some() {
-        tx.focus_when_shown(model_key(index), tx.by_keys());
-    } else {
-        tx.focus_when_shown(PICKER_RECOVERY, tx.by_keys());
-    }
+    let key =
+        picker_group(s, agent).map_or_else(|| PICKER_RECOVERY.to_owned(), |_| model_key(index));
+    tx.focus_when_shown(key, tx.by_keys());
 }
 
 fn picker_back(s: &mut State, tx: &mut Tx) -> bool {
     let agent = match &s.ask_settings.picker_page {
         PickerPage::Effort(agent, id) => {
             let agent = *agent;
-            if let Some(index) =
-                picker_group(s, agent).and_then(|g| effort_index(&g, id.as_deref()))
-            {
+            let index = picker_group(s, agent).and_then(|g| effort_index(&g, id.as_deref()));
+            if let Some(index) = index {
                 open_picker_models(s, tx, agent, index);
                 return true;
             }
@@ -1135,9 +1132,11 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
     let (default_runner, default_model) = super::ask_settings::default_choice(s);
     let mut menu = AskMenu::default();
     let default = choice_label(s, default_runner.as_deref(), default_model.as_deref());
+    let auto = picker_choice("Auto", p, Some(&default), !overridden);
+    let initial = selected.is_none();
+    let auto = if initial { auto.autofocus() } else { auto };
     menu.item(
-        picker_choice("Auto", p, Some(&default), !overridden)
-            .key(PICKER_DEFAULT_KEY)
+        auto.key(PICKER_DEFAULT_KEY)
             .child(icons::draw(icons::provider_mark("auto"), 16.0, p.soft).a11y_hidden())
             .on_press(|s: &mut State| s.choose_ask_default()),
     );
