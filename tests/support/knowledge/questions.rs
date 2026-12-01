@@ -83,25 +83,26 @@ fn expected_overlap(case: &Value) -> bool {
         .any(|id| expected.contains(id.as_str().unwrap()))
 }
 
-fn references(case: &Value) -> Vec<(String, bool)> {
+fn references(case: &Value) -> Vec<(String, bool, &'static str)> {
     let mut out = Vec::new();
     for hit in case["expected"].as_array().unwrap() {
-        out.push((hit["id"].as_str().unwrap().to_owned(), false));
+        out.push((hit["id"].as_str().unwrap().to_owned(), false, "item"));
+        out.push((hit["cite"].as_str().unwrap().to_owned(), false, "citation"));
     }
     for id in case["must_not"].as_array().unwrap() {
-        out.push((id.as_str().unwrap().to_owned(), true));
+        out.push((id.as_str().unwrap().to_owned(), true, "must_not"));
     }
     if let Some(entity) = case["entity"].as_str() {
-        out.push((entity.to_owned(), false));
+        out.push((entity.to_owned(), false, "entity"));
     }
     for pair in case["ranking"].as_array().unwrap() {
         for id in pair.as_array().unwrap() {
-            out.push((id.as_str().unwrap().to_owned(), false));
+            out.push((id.as_str().unwrap().to_owned(), false, "ranking"));
         }
     }
     if let Some(entities) = case.get("entities") {
         for entity in entities.as_array().unwrap() {
-            out.push((entity.as_str().unwrap().to_owned(), false));
+            out.push((entity.as_str().unwrap().to_owned(), false, "batch entity"));
         }
     }
     out
@@ -154,6 +155,27 @@ fn questions_cases_are_versioned_counted_and_shaped() {
         ] {
             assert!(case["flags"].get(key).is_some());
         }
+        for label in ["stale", "conflict", "unreviewed", "suggested", "mentioned"] {
+            let any_labelled = case["expected"].as_array().unwrap().iter().any(|hit| {
+                hit["labels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value.as_str() == Some(label))
+            });
+            assert_eq!(
+                case["flags"][label].as_bool().unwrap(),
+                any_labelled,
+                "top-level {label} flag does not match item labels in {}",
+                case["id"]
+            );
+        }
+        assert_eq!(
+            case["flags"]["cut"].as_bool().unwrap(),
+            case["truncation"]["cut"].as_bool().unwrap(),
+            "top-level cut flag does not match truncation in {}",
+            case["id"]
+        );
         if case["id"].as_str().unwrap().starts_with('q') {
             assert!(["search", "card"].contains(&case["operation"].as_str().unwrap()));
             assert!(case.get("steps").is_none());
@@ -181,38 +203,32 @@ fn questions_cases_are_versioned_counted_and_shaped() {
 fn questions_references_resolve_and_deleted_ids_are_only_forbidden() {
     let (live, deleted) = registry();
     for case in cases() {
-        for (reference, forbidden) in references(&case) {
-            if live.contains(&reference) {
-                continue;
-            }
+        for (reference, forbidden, use_kind) in references(&case) {
             if deleted.contains(&reference) {
                 assert!(
                     forbidden,
-                    "deleted reference {reference} used as expected in {}",
+                    "deleted {use_kind} reference {reference} used as expected in {}",
                     case["id"]
                 );
                 continue;
             }
-            panic!("unresolved reference {reference} in {}", case["id"]);
+            if live.contains(&reference) {
+                continue;
+            }
+            panic!(
+                "unresolved {use_kind} reference {reference} in {}",
+                case["id"]
+            );
         }
     }
 }
 
 #[test]
-fn questions_expected_items_use_only_schema_answer_fields() {
-    let mut allowed = BTreeSet::new();
-    for schema in [
-        "schema/search.answer.schema.json",
-        "schema/card.answer.schema.json",
-    ] {
-        let schema = read_json(schema);
-        for key in schema["properties"]["items"]["items"]["properties"]
-            .as_object()
-            .unwrap()
-            .keys()
-        {
-            allowed.insert(key.clone());
-        }
+fn questions_expected_items_match_their_operation_answer_schema() {
+    let search_schema = read_json("schema/search.answer.schema.json");
+    let card_schema = read_json("schema/card.answer.schema.json");
+    let memory_records = read_json("memory/records.json");
+    for schema in [&search_schema, &card_schema] {
         for key in ["cut", "coverage", "omissions"] {
             assert!(
                 schema["required"]
@@ -223,41 +239,97 @@ fn questions_expected_items_use_only_schema_answer_fields() {
             );
         }
     }
-    assert!(allowed.contains("subquery_indexes"));
+    assert!(search_schema["properties"].get("queries").is_some());
+    assert!(card_schema["properties"].get("entities").is_some());
+
     for case in cases() {
+        let operation = case["operation"].as_str().unwrap();
+        let schema = match operation {
+            "search" => &search_schema,
+            "card" => &card_schema,
+            other => panic!("unknown operation {other} in {}", case["id"]),
+        };
+        let item_schema = &schema["properties"]["items"]["items"];
+        let properties = item_schema["properties"].as_object().unwrap();
+        let required = item_schema["required"].as_array().unwrap();
         for hit in case["expected"].as_array().unwrap() {
-            for key in hit.as_object().unwrap().keys() {
+            if let Some(memory_id) = hit["id"].as_str().unwrap().strip_prefix("memory:") {
+                if let Some(record) = memory_records["records"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|record| record["id"].as_str() == Some(memory_id))
+                {
+                    assert_eq!(
+                        hit["basis"].as_str().unwrap(),
+                        record["basis"].as_str().unwrap(),
+                        "memory basis mismatch for {} in {}",
+                        hit["id"],
+                        case["id"]
+                    );
+                    assert_eq!(
+                        hit["status"].as_str().unwrap(),
+                        record["status"].as_str().unwrap(),
+                        "memory status mismatch for {} in {}",
+                        hit["id"],
+                        case["id"]
+                    );
+                }
+            }
+            for required_key in required {
+                let required_key = required_key.as_str().unwrap();
                 assert!(
-                    allowed.contains(key),
-                    "field {key} in {} is not in either answer schema",
+                    hit.get(required_key).is_some(),
+                    "missing required {operation} field {required_key} in {}",
                     case["id"]
                 );
             }
-            for label in hit["labels"].as_array().unwrap() {
-                assert!(
-                    [
-                        "stale",
-                        "conflict",
-                        "unreviewed",
-                        "suggested",
-                        "mentioned",
-                        "cut"
-                    ]
-                    .contains(&label.as_str().unwrap())
-                );
+            for (key, value) in hit.as_object().unwrap() {
+                let definition = properties.get(key).unwrap_or_else(|| {
+                    panic!(
+                        "field {key} in {} is not in the {operation} answer schema",
+                        case["id"]
+                    )
+                });
+                match definition["type"].as_str() {
+                    Some("string") => assert!(value.is_string(), "{key} must be a string"),
+                    Some("array") => assert!(value.is_array(), "{key} must be an array"),
+                    Some("integer") => assert!(value.is_u64(), "{key} must be an integer"),
+                    Some("object") => assert!(value.is_object(), "{key} must be an object"),
+                    Some("boolean") => assert!(value.is_boolean(), "{key} must be a boolean"),
+                    other => panic!("unsupported schema type {other:?} for {key}"),
+                }
+                if let Some(enum_values) = definition.get("enum") {
+                    assert!(
+                        enum_values.as_array().unwrap().contains(value),
+                        "{key} value {value} is outside the {operation} schema enum in {}",
+                        case["id"]
+                    );
+                }
+                if key == "labels" {
+                    let mut unique = BTreeSet::new();
+                    for label in value.as_array().unwrap() {
+                        assert!(
+                            definition["items"]["enum"]
+                                .as_array()
+                                .unwrap()
+                                .contains(label),
+                            "label {label} is outside the {operation} schema enum in {}",
+                            case["id"]
+                        );
+                        assert!(unique.insert(label.as_str().unwrap()));
+                    }
+                }
+                if key == "subquery_indexes" {
+                    let mut unique = BTreeSet::new();
+                    for index in value.as_array().unwrap() {
+                        assert!(index.as_u64().is_some_and(|index| index <= 7));
+                        assert!(unique.insert(index.as_u64().unwrap()));
+                    }
+                }
             }
         }
     }
-    assert!(
-        read_json("schema/search.answer.schema.json")["properties"]
-            .get("queries")
-            .is_some()
-    );
-    assert!(
-        read_json("schema/card.answer.schema.json")["properties"]
-            .get("entities")
-            .is_some()
-    );
 }
 
 #[test]
@@ -272,7 +344,7 @@ fn questions_batch_cases_are_single_parallel_calls() {
         let queries = case.get("queries").and_then(Value::as_array);
         let entities = case.get("entities").and_then(Value::as_array);
         assert_ne!(queries.is_some(), entities.is_some());
-        if case["operation"] == "search" {
+        let subquery_count = if case["operation"] == "search" {
             let queries = queries.unwrap();
             assert!((1..=8).contains(&queries.len()));
             assert!(
@@ -280,10 +352,29 @@ fn questions_batch_cases_are_single_parallel_calls() {
                     .iter()
                     .all(|query| query.as_str().is_some_and(|query| !query.is_empty()))
             );
+            queries.len()
         } else {
             assert_eq!(case["operation"], "card");
             let entities = entities.unwrap();
             assert!((1..=8).contains(&entities.len()));
+            entities.len()
+        };
+        for hit in case["expected"].as_array().unwrap() {
+            let indexes = hit["subquery_indexes"].as_array().unwrap_or_else(|| {
+                panic!(
+                    "batch hit {} in {} omits subquery_indexes",
+                    hit["id"], case["id"]
+                )
+            });
+            assert!(!indexes.is_empty());
+            for index in indexes {
+                let index = index.as_u64().unwrap() as usize;
+                assert!(
+                    index < subquery_count,
+                    "subquery index {index} in {} is outside this batch's {subquery_count} inputs",
+                    case["id"]
+                );
+            }
         }
     }
 }
