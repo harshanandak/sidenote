@@ -3410,12 +3410,9 @@ fn check_ask_scope_label(rt: &mut Runtime<State>, wide: bool, want: &str) {
     } else {
         assert_eq!(card.rect[3], 82.0, "{want}");
         let tree = rt.accessibility_tree();
-        let (_, options) = tree
-            .nodes
-            .iter()
-            .find(|(_, n)| n.author_id() == Some("ask-options"))
-            .unwrap();
-        assert_eq!(options.description(), Some(want));
+        assert!(tree.nodes.iter().any(|(_, node)| {
+            node.author_id() == Some("ask-options") && node.description() == Some(want)
+        }));
     }
     assert_no_ask_hint(&rt.elements());
 }
