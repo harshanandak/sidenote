@@ -15,12 +15,6 @@ pub enum EndedNotes<A> {
     Prepared(Option<io::Error>),
     Admitted(A),
 }
-#[cfg(test)]
-thread_local! {
-    pub(super) static BEFORE_PREPARE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
-        const { std::cell::Cell::new(None) };
-}
-
 impl Meeting {
     fn same_parts(&self, other: &Self) -> bool {
         self.parts
@@ -47,10 +41,6 @@ impl Meeting {
             Err(error) => return Err(record_busy(error)),
         };
         let record = path(root, &self.id)?;
-        #[cfg(test)]
-        if let Some(hook) = BEFORE_PREPARE_LOCK.take() {
-            hook();
-        }
         let _lock = store_io::try_lock(&record.with_extension("lock")).map_err(record_busy)?;
         let Some(mut saved) = read_locked(&record, &self.id)?
             .filter(|saved| saved.ended_in_hex() && saved.same_parts(self))

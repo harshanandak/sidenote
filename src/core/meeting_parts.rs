@@ -140,7 +140,7 @@ pub fn pause_failed_submission(
     };
     let _claim = meeting.claim(root)?;
     let path = path(root, id)?;
-    let _lock = store_io::lock(&path.with_extension("lock"))?;
+    let _lock = store_io::lock(&path.with_extension("lock")).map_err(record_busy)?;
     let Some(mut saved) = read_locked(&path, id)? else {
         return Ok(None);
     };

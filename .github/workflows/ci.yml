@@ -361,6 +361,7 @@ jobs:
             automatic_runtime_comes_from_the_package_and_explicit_path_wins \
             dev40_setup_required_keeps_the_capture_and_shows_the_count \
             core::notes::long_meetings_tests:: \
+            core::notes::tests::admission::combined_contention_keeps_generate_failure_retryable \
             core::notes::tests::corruption:: core::notes::tests::review:: core::notes::tests::routing:: \
             core::notes::tests::translation::busy:: core::notes::tests::translation::failed:: \
             core::notes::tests::translation::producer:: core::relay_preview:: core::speech_host:: \

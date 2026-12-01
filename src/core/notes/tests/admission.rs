@@ -260,3 +260,32 @@ fn failed_enqueue_leaves_a_contended_generate_failure_retryable() {
     assert!(queue::read(&root.0, ID).unwrap().is_none());
     assert_eq!(retry().unwrap().unwrap().phase, Phase::Paused);
 }
+
+#[test]
+fn combined_contention_keeps_generate_failure_retryable() {
+    use crate::core::meeting_parts::{self, Meeting, Phase};
+    use std::io::ErrorKind;
+
+    let root = Temp::new();
+    let state = &root.0;
+    let folder = meeting(state, PRIVATE);
+    let mut session = Meeting::begin(state, ID, 1793946600000).unwrap();
+    session
+        .prepare_notes(state, folder.parent().unwrap())
+        .unwrap();
+    let record = state.join("local/meeting-parts").join(format!("{ID}.json"));
+    let before = fs::read(&record).unwrap();
+    let saved = || meeting_parts::read(state, ID).unwrap().unwrap();
+    assert_eq!(saved().phase, Phase::Ended);
+    let reconcile = || meeting_parts::pause_failed_submission(state, ID, 1);
+    {
+        let _record = store_io::lock(&record.with_extension("lock")).unwrap();
+        let _job = queue::try_job_claim(state, ID).unwrap();
+        assert_eq!(reconcile().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(fs::read(&record).unwrap(), before);
+    }
+    let inputs = meeting_parts::inputs(state);
+    assert!(!queue::accepted(state, &inputs, ID).unwrap());
+    assert_eq!(reconcile().unwrap().unwrap().phase, Phase::Paused);
+    assert_eq!(saved().phase, Phase::Paused);
+}

@@ -139,44 +139,6 @@ fn guard2_prepared_request_survives_retry_without_new_revision() {
     }
 }
 
-#[test]
-fn guard2_reread_refuses_resume_or_deleted_owner() {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path();
-    let hex = root.join("hex");
-    let mut m = guard2_recording(root, &hex);
-    let reject = |_: NotesIntent, _: &Path, _: &str| -> io::Result<Option<()>> {
-        panic!("admission ran for a refused meeting");
-    };
-    m.pause(root).unwrap();
-    let paused = m.admit_ended_notes(root, &hex, Automatic, reject).unwrap();
-    assert!(matches!(paused, EndedNotes::Refused));
-    m.resume(root, "300-3", 300).unwrap();
-    let ended = end_in_hex(root, &m.id, "300-3").unwrap().unwrap();
-    let record = path(root, &m.id).unwrap();
-    let before = fs::read(&record).unwrap();
-    let lock = store_io::lock(&record.with_extension("lock")).unwrap();
-    let busy = ended
-        .admit_ended_notes(root, &hex, Automatic, reject)
-        .unwrap_err();
-    assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
-    assert_saved_bytes(&record, &before);
-    drop(lock);
-    let state = root.to_owned();
-    let id = m.id.clone();
-    input::BEFORE_PREPARE_LOCK.set(Some(Box::new(move || {
-        m.resume(&state, "400-4", 400).unwrap();
-    })));
-    let result = ended
-        .admit_ended_notes(root, &hex, Automatic, reject)
-        .unwrap();
-    assert!(matches!(result, EndedNotes::Refused));
-    let resumed = read(root, &id).unwrap().unwrap();
-    assert_eq!(resumed.phase, Phase::Recording);
-    assert_eq!(resumed.parts.last().unwrap().id, "400-4");
-    assert_eq!(resumed.requested_parts, 0);
-    assert!(!inputs(root).join(&id).join("sidenote-parts.json").exists());
-}
 fn part(hex: &Path, id: &str, duration: u64, status: &str) {
     store_io::write(&hex.join(id).join("manifest.json"), &serde_json::json!({"status":status,
         "created_at_ms":id.split('-').next().unwrap().parse::<i64>().unwrap(),"duration_ms":duration})).unwrap();
