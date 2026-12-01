@@ -96,11 +96,11 @@ impl Job {
     }
 }
 
-pub(crate) fn verified_ended_baselines(
+pub(crate) fn verified_ended_capture(
     root: &Path,
     folder: &Path,
     saved: &core::meeting_parts::Meeting,
-) -> io::Result<Option<Vec<u8>>> {
+) -> io::Result<Option<Capture>> {
     let Some(job) =
         read(root, &saved.id)?.filter(|job| job.bound_parts() == Some(saved.parts.len()))
     else {
@@ -110,7 +110,7 @@ pub(crate) fn verified_ended_baselines(
     if job.input_revision.as_ref() != Some(&capture.revision()) {
         return Err(store_io::invalid("Admitted recording input changed"));
     }
-    Ok(Some(capture.baselines))
+    Ok(Some(capture))
 }
 
 enum Input {

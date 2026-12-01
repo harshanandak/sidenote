@@ -133,8 +133,8 @@ impl Meeting {
                 Err(error) => return Err(error),
             }
         }
-        let verified_baselines = if reuse {
-            super::super::notes::queue::verified_ended_baselines(root, &folder, self)?
+        let verified = if reuse {
+            super::super::notes::queue::verified_ended_capture(root, &folder, self)?
         } else {
             None
         };
@@ -196,7 +196,10 @@ impl Meeting {
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
         let snapshot = external_baselines::PreparedSnapshot::new(&folder);
         if reuse {
-            let saved: Value = serde_json::from_slice(&snapshot.manifest()?)?;
+            let saved: Value = match &verified {
+                Some(capture) => serde_json::from_slice(&capture.manifest)?,
+                None => serde_json::from_slice(&snapshot.manifest()?)?,
+            };
             manifest["notes_requested_at_ms"] = saved["notes_requested_at_ms"].clone();
             let parts: Vec<Part> = serde_json::from_slice(&snapshot.parts()?)?;
             let raw = snapshot.transcript()?;
@@ -211,9 +214,14 @@ impl Meeting {
             let english = Snapshot::read_file(&english, file_reads::STORE_MAX)?;
             std::str::from_utf8(&english)
                 .map_err(|_| store_io::invalid("Invalid prepared transcript"))?;
+            if let Some(capture) = &verified
+                && snapshot.manifest()? != capture.manifest
+            {
+                return Err(store_io::invalid("Admitted recording input changed"));
+            }
             let path = folder.join(PART_BASELINES);
-            let saved_baselines = match verified_baselines {
-                Some(bytes) => Some(bytes),
+            let saved_baselines = match verified {
+                Some(capture) => Some(capture.baselines),
                 None => snapshot.baselines()?,
             };
             match saved_baselines {

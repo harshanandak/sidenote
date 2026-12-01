@@ -558,7 +558,40 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
     }
     assert_eq!(calls.get(), 2);
     fs::write(&job, &bound).unwrap();
+    for after_verification in [false, true] {
+        let mut changed_manifest: serde_json::Value = serde_json::from_slice(&snapshot[0]).unwrap();
+        let requested = changed_manifest["notes_requested_at_ms"].as_i64().unwrap();
+        changed_manifest["notes_requested_at_ms"] = requested.checked_add(1).unwrap().into();
+        let manifest_path = files[0].clone();
+        external_baselines::BEFORE_PREPARED_TRANSCRIPT_READ.set(Some(Box::new(move || {
+            let replace = move || store_io::write(&manifest_path, &changed_manifest).unwrap();
+            if after_verification {
+                external_baselines::BEFORE_PREPARED_TRANSCRIPT_READ.set(Some(Box::new(replace)));
+            } else {
+                replace();
+            }
+        })));
+        let EndedNotes::Waiting(error) = submit() else {
+            panic!("a replaced request timestamp reached admission");
+        };
+        assert_eq!(
+            store_io::message(&error),
+            Some("Admitted recording input changed")
+        );
+        assert_eq!(calls.get(), 2);
+        assert_saved_bytes(&job, &bound);
+        fs::write(&files[0], &snapshot[0]).unwrap();
+    }
+
+    let remove_after_verification = files[3].clone();
+    external_baselines::BEFORE_PREPARED_TRANSCRIPT_READ.set(Some(Box::new(move || {
+        external_baselines::BEFORE_PREPARED_TRANSCRIPT_READ.set(Some(Box::new(move || {
+            fs::remove_file(remove_after_verification).unwrap();
+        })));
+    })));
     assert!(matches!(submit(), EndedNotes::Prepared(None)));
+    assert!(!sidecar.exists());
+    fs::write(sidecar, &snapshot[3]).unwrap();
     assert_eq!(calls.get(), 3);
     assert_saved_bytes(&job, &bound);
     assert_saved_bytes(&record, &record_bytes);

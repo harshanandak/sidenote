@@ -88,12 +88,12 @@ fn valid_transcript(bytes: &[u8]) -> io::Result<&str> {
     Ok(raw)
 }
 
-pub(super) struct Capture {
-    manifest: Vec<u8>,
+pub(crate) struct Capture {
+    pub(crate) manifest: Vec<u8>,
     ordered: Vec<u8>,
     parts: Vec<Part>,
     transcript: Vec<u8>,
-    pub(super) baselines: Vec<u8>,
+    pub(crate) baselines: Vec<u8>,
 }
 
 impl Capture {
