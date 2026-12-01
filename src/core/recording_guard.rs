@@ -135,7 +135,12 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
     }
     let classification = classify_input(&meetings.join(id));
     let cacheable = classification.is_ok();
-    let result = apply_eligibility(root, id, classification.unwrap_or(Eligibility::Unknown))?;
+    let result = apply_eligibility(
+        root,
+        id,
+        classification.unwrap_or(Eligibility::Unknown),
+        None,
+    )?;
     if result == Eligibility::Short
         && state.input_revision != revision
         && !super::paths::read_only()
@@ -162,6 +167,7 @@ pub(crate) fn eligibility_captured(
     id: &str,
     manifest: &[u8],
     transcript: &[u8],
+    revision: Option<&str>,
 ) -> io::Result<Eligibility> {
     let Some(_recycle) = super::meeting_delete::claim_write(root, id)? else {
         return Ok(Eligibility::Unknown);
@@ -170,13 +176,22 @@ pub(crate) fn eligibility_captured(
         root,
         id,
         classify_reader(manifest, &mut io::Cursor::new(transcript)).unwrap_or(Eligibility::Unknown),
+        revision,
     )
 }
-fn apply_eligibility(root: &Path, id: &str, result: Eligibility) -> io::Result<Eligibility> {
+fn apply_eligibility(
+    root: &Path,
+    id: &str,
+    result: Eligibility,
+    revision: Option<&str>,
+) -> io::Result<Eligibility> {
     if !valid_id(id) {
         return Err(store_io::invalid("Invalid meeting id"));
     }
     let path = state_path(root, id);
+    let stale = |state: &State| {
+        state.short && revision.is_some_and(|key| state.input_revision.as_deref() != Some(key))
+    };
     let state: State = store_io::read(&path)?;
     if state.kept {
         return Ok(match result {
@@ -184,20 +199,30 @@ fn apply_eligibility(root: &Path, id: &str, result: Eligibility) -> io::Result<E
             _ => Eligibility::Eligible,
         });
     }
-    if state.short {
+    if state.short && !stale(&state) {
         return Ok(Eligibility::Short);
     }
-    if result == Eligibility::Short && !super::paths::read_only() {
+    if result != Eligibility::Unknown
+        && (result == Eligibility::Short || stale(&state))
+        && !super::paths::read_only()
+    {
         let _lock = store_io::lock(&path.with_extension("lock"))?;
         let mut state: State = store_io::read(&path)?;
         if state.kept {
             return Ok(Eligibility::Eligible);
         }
-        state.short = true;
-        state
-            .detected_at
-            .get_or_insert_with(|| chrono::Utc::now().timestamp_millis());
-        store_io::write(&path, &state)?;
+        if result == Eligibility::Short || stale(&state) {
+            state.short = result == Eligibility::Short;
+            if state.short {
+                state
+                    .detected_at
+                    .get_or_insert_with(|| chrono::Utc::now().timestamp_millis());
+            }
+            if let Some(revision) = revision {
+                state.input_revision = Some(revision.into());
+            }
+            store_io::write(&path, &state)?;
+        }
     }
     Ok(result)
 }
@@ -266,7 +291,7 @@ pub fn short_recordings(root: &Path, meetings: &Path) -> io::Result<Vec<ShortRec
         let Ok(input) = super::meeting_router::inputs::Snapshot::capture(&entry.path()) else {
             continue;
         };
-        if eligibility_captured(root, &id, &input.manifest, &input.transcript)?
+        if eligibility_captured(root, &id, &input.manifest, &input.transcript, None)?
             != Eligibility::Short
         {
             continue;
@@ -360,6 +385,35 @@ mod tests {
         fs::create_dir_all(root.join("meetings").join(ID)).unwrap();
         root
     }
+    #[test]
+    fn short_decision_applies_only_to_the_same_captured_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let short = br#"{"status":"complete","duration_ms":20000}"#;
+        let resumed = br#"{"status":"complete","duration_ms":60000}"#;
+        let speech = serde_json::json!({"text": "synthetic ".repeat(25)}).to_string();
+        let classify = |manifest: &[u8], transcript: &[u8], key| {
+            eligibility_captured(root, ID, manifest, transcript, Some(key)).unwrap()
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                classify(short, speech.as_bytes(), "first"),
+                Eligibility::Short
+            );
+        }
+        assert_eq!(receipt(root, ID), Eligibility::Short);
+        assert_eq!(
+            classify(resumed, b"invalid row", "second"),
+            Eligibility::Unknown
+        );
+        assert_eq!(receipt(root, ID), Eligibility::Short);
+        assert_eq!(
+            classify(resumed, speech.as_bytes(), "second"),
+            Eligibility::Eligible
+        );
+        assert_eq!(receipt(root, ID), Eligibility::Unknown);
+    }
+
     #[test]
     fn unchanged_unknown_guard_does_not_reread_inputs() {
         let root = fixture();

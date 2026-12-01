@@ -229,7 +229,7 @@
 
   "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
 
-  "src/core/notes/queue.rs": "7a356b2cfa3beea2e117f6b8033b8a5a8758764c9f807684bd4d197646342660",
+  "src/core/notes/queue.rs": "2a2221f8d5b26d9e289fd385acc1a8ebc4e57fe47cb817a25dab52d1e93e3e8d",
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
@@ -251,7 +251,7 @@
 
   "src/core/notes/tests/review.rs": "857fcf69160dfae6a0741873e6ce298b255b0f35dff05969f61510fccb2487fd",
 
-  "src/core/notes/tests/routing.rs": "93ccb86fbf6fe74d3922332932f0f97a5c2c8b68d00c45ff1ef47e34a1880538",
+  "src/core/notes/tests/routing.rs": "2ae744142eb9e3cd2eacecc9826fb036b6f03f4a5d015859856c829f49960287",
 
   "src/core/notes/tests/translated/claude.rs": "f39973c8924cf54194c5a13de1612054d4c8dbdf4c7d12d11759831fd5d0ba74",
 

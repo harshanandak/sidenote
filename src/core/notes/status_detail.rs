@@ -87,7 +87,7 @@ pub fn status_records<'a>(
             Some(job.clone())
         } else {
             cache.jobs.remove(id);
-            let job = status_record(root, id);
+            let job = read_status(root, id);
             let path = directory.join(format!("{id}.json"));
             if before.1.is_some()
                 && let Some(job) = &job
@@ -99,7 +99,7 @@ pub fn status_records<'a>(
             job
         };
         if let Some(job) = job {
-            result.insert(id.to_owned(), job);
+            result.insert(id.to_owned(), job.with_binding_state(root, id));
         }
     }
     result
@@ -116,6 +116,8 @@ pub struct StatusDetail {
     #[serde(flatten)]
     pub state: JobState,
     #[serde(default)]
+    input_revision: Option<String>,
+    #[serde(default)]
     pub generation: Option<super::Generation>,
     #[serde(default)]
     pub helper: Option<Helper>,
@@ -131,12 +133,18 @@ pub struct StatusDetail {
     pub translation: Option<TranslationStatus>,
 }
 impl StatusDetail {
+    fn with_binding_state(mut self, root: &Path, id: &str) -> Self {
+        self.state =
+            super::queue::visible_state(root, id, self.input_revision.as_deref(), self.state);
+        self
+    }
     pub fn retry_request(&self) -> Request {
         self.request.unwrap_or(Request::TryAgain)
     }
     pub fn queued() -> Self {
         Self {
             state: JobState::Queued,
+            input_revision: None,
             generation: None,
             helper: None,
             updated_at: 0,
@@ -173,6 +181,10 @@ impl StatusDetail {
     }
 }
 pub fn status_record(root: &Path, id: &str) -> Option<StatusDetail> {
+    read_status(root, id).map(|job| job.with_binding_state(root, id))
+}
+
+fn read_status(root: &Path, id: &str) -> Option<StatusDetail> {
     if !super::queue::valid_id(id) {
         return None;
     }
