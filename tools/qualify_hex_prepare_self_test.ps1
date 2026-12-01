@@ -139,6 +139,13 @@ function Invoke-HexInstallerPreparation([string]$WorkRoot, [string]$InputDirecto
         } finally { $readyEvent.Dispose() }
     }
     if ($env:HEX_ENTRY_FIXTURE_CLEANUP_MESSAGE) { throw $env:HEX_ENTRY_FIXTURE_CLEANUP_MESSAGE }
+    if ($env:HEX_ENTRY_FIXTURE_CASE -ceq 'cleanup_missing_root') {
+        $fixtureOwned = [IO.DirectoryInfo]::new([IO.Path]::GetDirectoryName($InputDirectory))
+        if ($fixtureOwned.Parent.FullName -ine $env:RUNNER_TEMP -or $fixtureOwned.Name -cnotmatch '\Ahex-prepare-[0-9a-f]{32}\z' -or
+            ($fixtureOwned.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected fixture root.' }
+        [IO.Directory]::Delete($fixtureOwned.FullName, $true)
+        Add-FixtureStep 'removed_owned_root'
+    }
     $verified = switch -CaseSensitive ($env:HEX_ENTRY_FIXTURE_CASE) {
         'unverified_seed' { $false }
         'untyped_seed' { 'false' }
@@ -283,6 +290,7 @@ time.sleep(60)
         capture_marker_null = @('observe', $allSteps)
         cleanup_blocked = @('cleanup.root.sharing_violation', $allSteps)
         cleanup_readonly = @('cleanup.root.access_denied', $allSteps)
+        cleanup_missing_root = @('cleanup.root.path_not_found', "$allSteps removed_owned_root")
         cleanup_prior_failure = @('verify-install', $allSteps, 'Hex pair qualification failed: verify-install.')
         composed_archive = @('archive.digest', 'load archive_http')
         composed_model = @('model.digest', "$beforeModel model_http")
@@ -337,6 +345,10 @@ time.sleep(60)
         $cases["cleanup_reject_$i"] = @('observe', $allSteps, "Hex pair qualification failed: $($rejectedCleanup[$i])")
     }
     $cases.cleanup_reject_root = @('observe', $allSteps, 'Hex pair qualification failed: cleanup.root.other.')
+    foreach ($reason in 'path_not_found', 'file_not_found', 'cant_access', 'delete_pending', 'invalid_name',
+        'invalid_parameter', 'io_generic', 'io_other', 'non_io') {
+        $cases["cleanup_reject_root_$reason"] = @('observe', $allSteps, "Hex pair qualification failed: cleanup.root.$reason.")
+    }
     $cleanedSeedRuns = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($case in $cases.Keys) {
         $expected, $steps, $cleanupMessage = $cases[$case]
@@ -488,21 +500,49 @@ time.sleep(60)
     'ok prepare.entry.cleanup_forwarding'
     'ok prepare.entry.cleanup_rejects_unlisted'
     'ok prepare.entry.cleanup_exact_streams'
-    $reasonRows = foreach ($canary in 'Access is denied: hex-proof-path-canary',
-        'Sharing violation: The process cannot access the file because it is being used by another process. hex-proof-path-canary') {
-        @(
-        @('access_denied', [UnauthorizedAccessException]::new($canary)),
-        @('access_denied', [IO.IOException]::new($canary, 0x80070005)),
-        @('sharing_violation', [IO.IOException]::new($canary, 0x80070020)),
-        @('not_empty', [IO.IOException]::new($canary, 0x80070091)),
-        @('path_too_long', [IO.PathTooLongException]::new($canary)),
-        @('path_too_long', [IO.IOException]::new($canary, 0x800700CE)),
-        @('other', [IO.IOException]::new($canary, 0x80040020))
-        )
-    }
-    foreach ($row in $reasonRows) {
-        $wrapped = [Management.Automation.MethodInvocationException]::new($row[1].Message, $row[1])
-        if ((Get-ProofRootCleanupReason $wrapped) -cne $row[0]) { throw "FAIL prepare.entry.cleanup_reason_classes ($($row[0]))" }
+    $accessCanary = 'Access is denied: hex-proof-path-canary delete pending'
+    $sharingCanary = 'Sharing violation: The process cannot access the file because it is being used by another process. hex-proof-path-canary'
+    foreach ($row in @(
+        @('access_type', 'access_denied', [UnauthorizedAccessException]),
+        @('access_hresult', 'access_denied', [IO.IOException], 0x80070005),
+        @('sharing_hresult', 'sharing_violation', [IO.IOException], 0x80070020),
+        @('sharing_non_io', 'sharing_violation', [Exception], 0x80070020),
+        @('not_empty_hresult', 'not_empty', [IO.IOException], 0x80070091),
+        @('long_type', 'path_too_long', [IO.PathTooLongException]),
+        @('long_hresult', 'path_too_long', [IO.IOException], 0x800700CE),
+        @('path_type', 'path_not_found', [IO.DirectoryNotFoundException]),
+        @('path_hresult', 'path_not_found', [IO.IOException], 0x80070003),
+        @('file_type', 'file_not_found', [IO.FileNotFoundException]),
+        @('file_hresult', 'file_not_found', [IO.IOException], 0x80070002),
+        @('cant_access', 'cant_access', [IO.IOException], 0x80070780),
+        @('delete_pending', 'delete_pending', [IO.IOException], 0x8007012F),
+        @('invalid_name', 'invalid_name', [IO.IOException], 0x8007007B),
+        @('invalid_parameter', 'invalid_parameter', [IO.IOException], 0x80070057),
+        @('io_generic', 'io_generic', [IO.IOException], 0x80131620),
+        @('io_generic_non_io', 'non_io', [SystemException], 0x80131620),
+        @('io_generic_default', 'io_generic', [IO.IOException]),
+        @('io_other', 'io_other', [IO.IOException], 0x80040020),
+        @('wrong_delete_pending', 'io_other', [IO.IOException], 0x80070138),
+        @('cancelled', 'non_io', [OperationCanceledException]),
+        @('argument', 'non_io', [ArgumentException]),
+        @('argument_null', 'non_io', [ArgumentNullException]),
+        @('other', 'other', [Exception])
+    )) {
+        $name, $reason, $type, $hresult = $row
+        foreach ($canary in $accessCanary, $sharingCanary) {
+            $fault = if ($type -eq [IO.IOException] -and $null -ne $hresult) { $type::new($canary, $hresult) }
+                elseif ($name -ceq 'io_generic_default') { $type::new() }
+                else { $type::new($canary) }
+            # The typed cases must take precedence over a conflicting HRESULT.
+            if ($name -clike '*_type') { $fault.HResult = 0x80070020 }
+            elseif ($type -ne [IO.IOException] -and $null -ne $hresult) { $fault.HResult = $hresult }
+            foreach ($depth in 0..2) {
+                $classified = @(Get-ProofRootCleanupReason $fault)
+                if ($classified.Count -ne 1 -or $classified[0] -cne $reason) { throw "FAIL prepare.entry.cleanup_reason_$name (depth=$depth)" }
+                if ($depth -lt 2) { $fault = [Management.Automation.MethodInvocationException]::new($canary, $fault) }
+            }
+        }
+        "ok prepare.entry.cleanup_reason_$name"
     }
     'ok prepare.entry.cleanup_reason_classes'
     if ($cleanedSeedRuns.Contains('composed_success') -and $cleanedSeedRuns.Contains('composed_ready_expired')) {
