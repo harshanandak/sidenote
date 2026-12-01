@@ -1608,10 +1608,10 @@ fn questions_batch_cases_are_single_parallel_calls() {
                 }
             }
             for (index, person) in input_people.iter().enumerate() {
-                if let Some(person) = person {
-                    if hit_involves_person(&id, person, &state, &memory) {
-                        derived.insert(index);
-                    }
+                if let Some(person) = person
+                    && hit_involves_person(&id, person, &state, &memory)
+                {
+                    derived.insert(index);
                 }
             }
             if let Some(entities) = case.get("entities") {
