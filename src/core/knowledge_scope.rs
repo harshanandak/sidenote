@@ -121,7 +121,9 @@ pub fn resolve_knowledge_scope<R: KnowledgeScopeResolver>(
         .iter()
         .filter(|(id, membership)| match consent {
             ProjectConsent::WorkspaceWide => !membership.confidential,
-            ProjectConsent::Only(ids) => ids.contains(*id),
+            ProjectConsent::Only(ids) => {
+                ids.contains(*id) && (!membership.confidential || request.projects.is_some())
+            }
         })
         .map(|(id, _)| id.clone())
         .collect();
@@ -130,10 +132,12 @@ pub fn resolve_knowledge_scope<R: KnowledgeScopeResolver>(
         let mut narrowed = BTreeSet::new();
         for name in names {
             let mut matches = memberships.iter().filter(|(id, membership)| {
-                id.as_str() == *name || membership.aliases.iter().any(|alias| alias == *name)
+                projects.contains(*id)
+                    && (id.as_str() == *name
+                        || membership.aliases.iter().any(|alias| alias == *name))
             });
             let (id, _) = matches.next().ok_or(KnowledgeDenied)?;
-            if matches.next().is_some() || !projects.contains(id) {
+            if matches.next().is_some() {
                 return Err(KnowledgeDenied);
             }
             narrowed.insert(id.clone());

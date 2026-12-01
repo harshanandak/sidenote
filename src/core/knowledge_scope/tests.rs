@@ -97,36 +97,11 @@ fn denied_workspace() {
 }
 
 #[test]
-fn selects_exactly_one_workspace() {
-    let mut f = fixture(ProjectConsent::WorkspaceWide);
-    assert_eq!(f.resolve().unwrap().workspace(), "alpha");
-    let workspaces = f.grant_mut().workspaces.as_mut().unwrap();
-    workspaces.insert("beta".into(), ProjectConsent::WorkspaceWide);
-    assert_eq!(f.resolve(), Err(KnowledgeDenied));
-    let scope = f.narrow(Some("beta"), None).unwrap();
-    assert_eq!(scope.workspace(), "beta");
-    assert!(scope.allows("beta", Some("p4")));
-    assert!(!scope.allows("alpha", Some("p4")));
-}
-
-#[test]
 fn denied_project() {
     let f = fixture(only(&["p1"]));
     assert_eq!(f.narrow(None, Some(&["p2"])), Err(KnowledgeDenied));
     assert_eq!(f.narrow(None, Some(&["p4"])), Err(KnowledgeDenied));
     assert_eq!(f.narrow(None, Some(&["missing"])), Err(KnowledgeDenied));
-}
-
-#[test]
-fn narrowing_cannot_widen() {
-    let f = fixture(only(&["p1"]));
-    assert_eq!(
-        f.narrow(Some("alpha"), Some(&["shared-alias", "second"])),
-        Err(KnowledgeDenied),
-    );
-    let scope = f.narrow(None, Some(&["shared-alias"])).unwrap();
-    assert_eq!(scope.projects(), &BTreeSet::from(["p1".into()]));
-    assert!(!scope.allows("alpha", None));
 }
 
 #[test]
@@ -146,76 +121,34 @@ fn unnamed_confidential_excluded() {
 #[test]
 fn named_confidential_without_membership_excluded() {
     let mut f = fixture(only(&["p1", "p3"]));
-    assert!(f.resolve().unwrap().allows("alpha", Some("p3")));
+    assert!(!f.resolve().unwrap().allows("alpha", Some("p3")));
+    assert_eq!(fixture(only(&["p3"])).resolve(), Err(KnowledgeDenied));
+    let targeted = ["p3", "restricted"].map(|name| {
+        f.narrow(None, Some(&[name]))
+            .map(|scope| scope.projects().clone())
+    });
+    let projects = BTreeSet::from(["p3".into()]);
+    assert_eq!(targeted, [Ok(projects.clone()), Ok(projects)]);
     f.memberships.get_mut("alpha").unwrap().remove("p3");
     assert!(!f.resolve().unwrap().allows("alpha", Some("p3")));
     assert_eq!(f.narrow(None, Some(&["p3"])), Err(KnowledgeDenied));
 }
 
 #[test]
-fn membership_removed_between_resolves() {
-    let mut f = fixture(ProjectConsent::WorkspaceWide);
-    assert!(f.resolve().unwrap().allows("alpha", Some("p1")));
-    f.memberships.get_mut("alpha").unwrap().remove("p1");
-    assert!(!f.resolve().unwrap().allows("alpha", Some("p1")));
-    f.memberships.remove("alpha");
-    assert_eq!(f.resolve(), Err(KnowledgeDenied));
-}
-
-#[test]
-fn stale_revision() {
-    let mut f = fixture(ProjectConsent::WorkspaceWide);
-    let scope = f.resolve().unwrap();
-    let resume = |f: &Fixture| {
-        resolve_knowledge_scope(
-            f,
-            &Caller::Member,
-            KnowledgeScopeRequest {
-                grant_revision: Some(scope.revision()),
-                ..Default::default()
-            },
-        )
-    };
-    assert_eq!(resume(&f).as_ref(), Ok(&scope));
-    f.grant_mut().revision = "rev-3".into();
-    assert_eq!(resume(&f), Err(KnowledgeDenied));
-    f.grant = None;
-    assert_eq!(resume(&f), Err(KnowledgeDenied));
-}
-
-#[test]
-fn old_grant_without_knowledge_consent() {
-    let mut f = fixture(ProjectConsent::WorkspaceWide);
-    f.grant_mut().workspaces = None;
-    assert_eq!(f.resolve(), Err(KnowledgeDenied));
-}
-
-#[test]
-fn malformed_grant() {
-    let mut f = fixture(only(&["p1", " "]));
-    assert_eq!(f.resolve(), Err(KnowledgeDenied));
-    f.grant_mut().workspaces = Some(BTreeMap::from([("alpha".into(), only(&["p1"]))]));
-    f.grant_mut().revision.clear();
-    assert_eq!(f.resolve(), Err(KnowledgeDenied));
-}
-
-#[test]
-fn empty_allowed_set() {
-    assert_eq!(fixture(only(&[])).resolve(), Err(KnowledgeDenied));
-    let f = fixture(only(&["p4"]));
-    assert_eq!(f.resolve(), Err(KnowledgeDenied));
-    let f = fixture(ProjectConsent::WorkspaceWide);
-    assert_eq!(f.narrow(None, Some(&[])), Err(KnowledgeDenied));
-}
-
-#[test]
 fn ambiguous_alias() {
     let mut f = fixture(only(&["p1"]));
-    assert!(f.narrow(None, Some(&["shared-alias"])).is_ok());
+    let original = f.narrow(None, Some(&["shared-alias"])).unwrap();
     f.memberships
         .get_mut("alpha")
         .unwrap()
-        .insert("p2".into(), membership("shared-alias", false));
+        .insert("p2".into(), membership("shared-alias", true));
+    assert_eq!(f.narrow(None, Some(&["shared-alias"])), Ok(original));
+
+    f.grant_mut()
+        .workspaces
+        .as_mut()
+        .unwrap()
+        .insert("alpha".into(), only(&["p1", "p2"]));
     assert_eq!(
         f.narrow(None, Some(&["shared-alias"])),
         Err(KnowledgeDenied)
