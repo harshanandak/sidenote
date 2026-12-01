@@ -39,6 +39,7 @@ mod people;
 mod project;
 mod project_merge;
 mod prompt_library;
+mod recording_end;
 #[cfg(test)]
 mod recording_state_tests;
 mod refresh;
