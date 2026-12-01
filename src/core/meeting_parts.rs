@@ -13,6 +13,11 @@ pub enum Phase {
     Paused,
     Ended,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalReason {
+    EndedInHex,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Part {
     pub id: String,
@@ -25,6 +30,8 @@ pub struct Meeting {
     pub id: String,
     pub parts: Vec<Part>,
     pub phase: Phase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_reason: Option<TerminalReason>,
     pub notes_parts: usize,
     pub pending_start_ms: Option<i64>,
     pub requested_parts: usize,
@@ -55,6 +62,58 @@ pub fn read(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
         Err(e) => Err(e),
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    static BEFORE_END_RECORD_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Return the saved terminal record, or None if the observation no longer applies.
+pub fn end_in_hex(root: &Path, id: &str, expected_part: &str) -> io::Result<Option<Meeting>> {
+    let Some(before_claim) = read(root, id)? else {
+        return Ok(None);
+    };
+    let _claims = match before_claim.claim(root) {
+        Ok(claims) => claims,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let record = path(root, id)?;
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_END_RECORD_LOCK.take() {
+        hook();
+    }
+    let _lock = store_io::lock(&record.with_extension("lock"))?;
+    let Some(mut saved) = read(root, id)? else {
+        return Ok(None);
+    };
+    // A part attached before the record lock would be outside our claims.
+    if saved.pending_start_ms.is_some()
+        || saved
+            .parts
+            .last()
+            .is_none_or(|part| part.id != expected_part)
+        || saved
+            .parts
+            .iter()
+            .map(|part| &part.id)
+            .ne(before_claim.parts.iter().map(|part| &part.id))
+    {
+        return Ok(None);
+    }
+    if saved.phase == Phase::Ended && saved.terminal_reason == Some(TerminalReason::EndedInHex) {
+        return Ok(Some(saved));
+    }
+    if saved.phase != Phase::Recording {
+        return Ok(None);
+    }
+    saved.phase = Phase::Ended;
+    saved.terminal_reason = Some(TerminalReason::EndedInHex);
+    store_io::write(&record, &saved)?;
+    read(root, id)
+}
+
 /// Pause a prepared summary's meeting only while the saved recording still belongs to it.
 /// WouldBlock means another admission holds the job claim and the decision must be retried.
 pub fn pause_failed_submission(
@@ -79,6 +138,7 @@ pub fn pause_failed_submission(
         return Ok(None);
     };
     if saved.phase != Phase::Ended
+        || saved.terminal_reason.is_some()
         || saved.pending_start_ms.is_some()
         || saved.requested_parts != requested_parts
         || saved.parts.len() != requested_parts
@@ -357,19 +417,42 @@ impl Meeting {
         store_io::write(&folder.join("manifest.json"), &self.view_manifest())
     }
     pub fn save(&self, root: &Path) -> io::Result<()> {
+        self.save_with_claim(root, None).map(|_| ())
+    }
+
+    fn save_with_claim(&self, root: &Path, resumed: Option<&str>) -> io::Result<Self> {
         let _claim = self.claim(root)?;
         #[cfg(test)]
         super::meetings::paused_delete_tests::at(
             super::meetings::paused_delete_tests::Point::ResumeClaimed,
         );
-        self.save_claimed(root)
+        self.save_record(root, resumed)
     }
 
     fn save_claimed(&self, root: &Path) -> io::Result<()> {
+        self.save_record(root, None).map(|_| ())
+    }
+
+    fn save_record(&self, root: &Path, resumed: Option<&str>) -> io::Result<Self> {
         let path = path(root, &self.id)?;
         let _lock = store_io::lock(&path.with_extension("lock"))?;
         let mut next = self.clone();
         if let Some(saved) = read(root, &self.id)? {
+            let new_recording = resumed.is_some_and(|id| saved.parts.iter().all(|p| p.id != id));
+            if !new_recording && (saved.terminal_reason.is_some() || next.terminal_reason.is_some())
+            {
+                next.phase = saved.phase;
+                // A fresh copy of the ended record can stage Resume. Keep a pending
+                // attempt until confirm_pending or retire_start resolves it.
+                if saved.pending_start_ms.is_some()
+                    || next.terminal_reason != saved.terminal_reason
+                    || next.parts.last().map(|part| &part.id)
+                        != saved.parts.last().map(|part| &part.id)
+                {
+                    next.pending_start_ms = saved.pending_start_ms;
+                }
+                next.terminal_reason = saved.terminal_reason;
+            }
             let mut parts = saved.parts;
             for part in &next.parts {
                 if let Some(old) = parts.iter_mut().find(|p| p.id == part.id) {
@@ -381,7 +464,8 @@ impl Meeting {
             next.parts = parts;
             next.notes_parts = next.notes_parts.max(saved.notes_parts);
         }
-        store_io::write(&path, &next)
+        store_io::write(&path, &next)?;
+        Ok(next)
     }
 
     /// Progress observations must keep the phase and pending attempt saved by the recorder.
@@ -464,6 +548,7 @@ impl Meeting {
                 duration_ms: 0,
             }],
             phase: Phase::Recording,
+            terminal_reason: None,
             notes_parts: 0,
             pending_start_ms: None,
             requested_parts: 0,
@@ -474,8 +559,10 @@ impl Meeting {
     }
     pub fn resume(&mut self, root: &Path, id: &str, started_ms: i64) -> io::Result<()> {
         path(root, id)?;
-        self.resume_part(id, started_ms);
-        self.save(root)
+        let mut next = self.clone();
+        next.resume_part(id, started_ms);
+        *self = next.save_with_claim(root, Some(id))?;
+        Ok(())
     }
     /// A status or listener notification cannot attach a part to a retired attempt.
     pub fn confirm_pending(&mut self, root: &Path, id: &str, started_ms: i64) -> io::Result<bool> {
@@ -491,8 +578,11 @@ impl Meeting {
         let Some(mut saved) = read(root, &self.id)? else {
             return Ok(false);
         };
+        let attached = saved.parts.iter().any(|part| part.id == id);
+        if saved.terminal_reason.is_some() && attached {
+            return Ok(false);
+        }
         if saved.pending_start_ms != Some(expected) {
-            let attached = saved.parts.iter().any(|part| part.id == id);
             if attached {
                 *self = saved;
             }
@@ -510,6 +600,7 @@ impl Meeting {
                 started_ms,
                 duration_ms: 0,
             });
+            self.terminal_reason = None;
         }
         self.phase = Phase::Recording;
         self.pending_start_ms = None;
@@ -606,6 +697,13 @@ impl Meeting {
                 return Err(store_io::invalid(
                     "Could not identify the resumed recording",
                 ));
+            } else if self.terminal_reason.is_some() {
+                let mut saved =
+                    retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
+                saved.refresh(hex)?;
+                saved.save(root)?;
+                saved.write_view(root)?;
+                return Ok(saved);
             }
         }
         self.refresh(hex)?;
