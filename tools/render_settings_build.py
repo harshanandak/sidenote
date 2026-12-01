@@ -14,7 +14,7 @@ PAGES=[('general','settings-general',900),('meetings-recording','settings-record
 
 PAGES.append(('experimental', 'settings-experimental', 900))
 
-def render(job, allow_missing_scene=False):
+def render(job, allow_missing_scene=False, *, video=None):
  name,scene,width,theme,height,events=job
  tool_path=os.pathsep.join((str(gnu_bin()),os.environ.get('PATH','')))
  base=OUT/f'settings-{name}-{width}-{theme}'
@@ -65,18 +65,39 @@ def render(job, allow_missing_scene=False):
  env={key: value for key, value in os.environ.items() if not key.startswith('HEX_MEETING_')}
  env.update({'SIDENOTE_DATA_DIR':str(state),'XDG_CONFIG_HOME':str(state/'config'),'XDG_DATA_HOME':str(state/'data'),'XDG_STATE_HOME':str(state/'xdg-state'),'XDG_CACHE_HOME':str(state/'cache')})
  env|={'PATH':tool_path,'HOME':str(state/'home'),'USERPROFILE':str(state/'home'),'CODEX_HOME':str(state/'codex'),'APPDATA':str(state/'appdata'),'LOCALAPPDATA':str(state/'localappdata'),'SIDENOTE_STATE_DIR':str(state)}
- args=[str(EXE),'--meetings-dir',str(meetings),'--data-dir',str(state),'--peers-dir',str(state/'peers'),'--scene',scene,'--theme',theme,'--size',f'{width}x{height}','--scale','1','--snap',str(base)+'.png','--tree',str(base)+'.json']
+ args=[str(EXE),'--meetings-dir',str(meetings),'--data-dir',str(state),'--peers-dir',str(state/'peers'),'--scene',scene,'--theme',theme,'--size',f'{width}x{height}','--scale','1']
+ if video is None:
+  args+=['--snap',str(base)+'.png','--tree',str(base)+'.json']
+ else:
+  # Opening the picker refreshes runner discovery. These headers pass the Windows
+  # presence check and contain no executable code. The flow never submits a question.
+  bin_dir=state/'bin'
+  bin_dir.mkdir()
+  for program in ('claude','codex','opencode'):
+   (bin_dir/f'{program}.exe').write_bytes(b'MZ'+bytes(58)+(64).to_bytes(4,'little')+b'PE\0\0')
+  env['PATH']=os.pathsep.join((str(bin_dir),tool_path))
+  args+=['--video',str(video),'--duration','10','--fps','30','--pointer',
+         '--tree',str(state/'picker-models.json')]
  if events:
   script=state/'events.json';script.write_text(json.dumps(dict(events=events+[dict(t=max(e['t'] for e in events)+1,type='mark',name='end')])),encoding='utf-8')
-  args+=['--script',str(script),'--at','mark:end']
+  args+=['--script',str(script),'--at','mark:end' if video is None else '4']
  with (state/'render.log').open('w') as log:
-  result=subprocess.run(args,cwd=ROOT,env=env,stdout=log,stderr=log,creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),timeout=180)
+  result=subprocess.run(args,cwd=ROOT,env=env,stdout=log,stderr=log,
+                        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),
+                        timeout=480 if video is not None else 180)
  if result.returncode:
   log=(state/'render.log').read_text(encoding='utf-8',errors='replace')
   if allow_missing_scene and result.returncode==2 and any(
       line.startswith(f'no scene {json.dumps(scene)}; scenes: ') for line in log.splitlines()):
    return None
   raise RuntimeError((base.name,log[-2000:]))
+ if video is not None:
+  tree=json.loads((state/'picker-models.json').read_text(encoding='utf-8-sig'))
+  texts={e.get('text') for e in tree['elements']}
+  model=next((e for e in tree['elements'] if e.get('key')==PICKER_MODEL0_KEY),{})
+  if tree['warnings'] or PICKER_MODELS_HEADING not in texts or model.get('label')!=PICKER_MODEL0_TEXT:
+   raise RuntimeError(f'{name}: expected {PICKER_MODEL0_TEXT} as the first Claude Code model')
+  return
  assert base.with_suffix('.png').is_file(),base
  tree=json.loads(base.with_suffix('.json').read_text(encoding='utf-8-sig'))
  assert not tree['warnings'],(base.name,tree['warnings'])
@@ -208,6 +229,63 @@ def _picker_events(alias):
  if alias=='ask-picker-models':return [tap(PICKER_AGENT_KEY,.3)]
  if alias=='ask-picker-effort':return [tap(PICKER_AGENT_KEY,.3),tap(PICKER_MODEL0_KEY,.9)]
  raise AssertionError(alias)
+
+VIDEO_FLOWS={
+ 'ask-picker-flow':('ask',1320,'light',900,[
+  tap('ask-input',.5),tap('ask-options',1.2),tap('ask-options-model',2),
+  tap(PICKER_AGENT_KEY,3),tap(PICKER_MODEL0_KEY,5),tap(PICKER_THINKING_KEYS[-1],7),
+ ]),
+}
+
+
+def probe_video(path,width,height):
+ size=path.stat().st_size if path.is_file() else 0
+ if not size:
+  raise ValueError(f'{path.name}: video is missing or empty')
+ probe=subprocess.run([
+  'ffprobe','-v','error','-select_streams','v:0','-show_entries',
+  'format=duration:stream=width,height','-of','json',str(path),
+ ],capture_output=True,text=True,check=True,timeout=30)
+ metadata=json.loads(probe.stdout)
+ duration=float(metadata.get('format',{}).get('duration','nan'))
+ if not 5<=duration<=20:
+  raise ValueError(f'{path.name}: duration {duration:g}s outside 5–20 seconds')
+ streams=metadata.get('streams',[])
+ if len(streams)!=1 or (streams[0].get('width'),streams[0].get('height'))!=(width,height):
+  raise ValueError(f'{path.name}: expected video frame size {width}x{height}')
+ return {'name':path.name,'bytes':size,'duration':duration}
+
+
+def self_test_video():
+ from unittest.mock import patch
+ with tempfile.TemporaryDirectory(prefix='sidenote-video-check-') as temp:
+  video=Path(temp)/'test.mp4'
+  video.write_bytes(b'fixture')
+  for duration in ('4.99','20.01'):
+   metadata={'format':{'duration':duration},'streams':[{'width':1320,'height':900}]}
+   with patch.object(subprocess,'run',return_value=subprocess.CompletedProcess([],0,json.dumps(metadata))):
+    try:
+     probe_video(video,1320,900)
+    except ValueError as error:
+     if 'outside 5–20 seconds' not in str(error):
+      raise
+    else:
+     raise RuntimeError(f'accepted out-of-range video duration {duration}s')
+ print('PASS: rejected video durations below 5 and above 20 seconds')
+
+
+def render_video_flow(name):
+ global STATE
+ scene,width,theme,height,events=VIDEO_FLOWS[name]
+ with tempfile.TemporaryDirectory(prefix='sidenote-flow-render-') as temp:
+  STATE=Path(temp)/'state'
+  video=Path(temp)/f'{name}.mp4'
+  render((name,scene,width,theme,height,events),video=video)
+  receipt=probe_video(video,width,height)
+  OUT.mkdir(parents=True,exist_ok=True)
+  shutil.move(video,OUT/video.name)
+ print(json.dumps(receipt),flush=True)
+
 
 def assert_picker_tree(name,tree,base):
  layout,phase=_PICKER_CTX['layout'],_PICKER_CTX['phase']
@@ -395,11 +473,13 @@ def main():
  global OUT, STATE, EXE, _PICKER_CTX
  parser=argparse.ArgumentParser();parser.add_argument('--cloud-ask',action='store_true');parser.add_argument('--quick',action='store_true');parser.add_argument('--only');parser.add_argument('--search-keys',action='store_true')
  parser.add_argument('--review-pictures',action='store_true',help='render the named pages at 1320 and 360 pixels in both themes')
- parser.add_argument('--validate-only',action='store_true',help='validate --only against the render jobs and exit')
+ parser.add_argument('--validate-only',action='store_true',help='validate --only or --video-flow and exit')
  parser.add_argument('--allow-missing-scenes',action='store_true',help='record scenes absent from the base executable')
  parser.add_argument('--picker-phase',choices=('before','after'),default=None,help='before or after pictures for the picker aliases; inert for other jobs')
  parser.add_argument('--channel', choices=('stable','dev'), default='dev')
  modes=parser.add_mutually_exclusive_group()
+ modes.add_argument('--video-flow',choices=VIDEO_FLOWS,help='render a scripted synthetic flow as MP4')
+ modes.add_argument('--self-test-video',action='store_true',help='check video duration validation without rendering')
  modes.add_argument('--meeting-lift',choices=['before','after'])
  modes.add_argument('--refine-p1',choices=['before','after'])
  modes.add_argument('--refine-p3',choices=['before','after'])
@@ -412,6 +492,21 @@ def main():
  parser.add_argument('--output',type=Path,default=OUT)
  parser.add_argument('--exe',type=Path)
  args=parser.parse_args()
+ if args.self_test_video:
+  return self_test_video()
+ if args.video_flow:
+  if args.only or args.review_pictures or args.allow_missing_scenes:
+   parser.error('--video-flow is separate from picture rendering')
+  if args.validate_only:
+   print(f'PASS: validated video flow {args.video_flow}')
+   return
+  OUT=args.output.resolve()
+  if args.exe:
+   EXE=args.exe.resolve()
+  try:
+   return render_video_flow(args.video_flow)
+  except ValueError as error:
+   parser.exit(1,f'{error}\n')
  if (args.review_pictures or args.validate_only) and not args.only:
   parser.error('--review-pictures and --validate-only require --only')
  if args.allow_missing_scenes and not args.review_pictures:
