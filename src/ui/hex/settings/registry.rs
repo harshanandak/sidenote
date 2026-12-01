@@ -253,10 +253,8 @@ mod tests {
     fn updates_registry_has_both_pilot_tabs_and_searches_every_row() {
         assert_eq!(validate(UPDATES.as_slice(), EXPECTED_UPDATE_TABS), Ok(()));
         let entries = [UPDATES[2], UPDATES[0], UPDATES[1]];
-        let ids: Vec<_> = search(&entries, UPDATES_SUPPORTED, "UPDATE")
-            .iter()
-            .map(|row| row.id)
-            .collect();
+        let hits = search(&entries, UPDATES_SUPPORTED, "UPDATE");
+        let ids: Vec<_> = hits.iter().map(|row| row.id).collect();
         assert_eq!(ids, ["update-version", "update-channel", "update-source"]);
         for row in entries {
             for query in std::iter::once(row.label).chain(row.words.iter().copied()) {
@@ -268,10 +266,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(
-            resolve(&entries, APPLICATION_KEY).unwrap().id,
-            "update-version"
-        );
+        let version = resolve(&entries, APPLICATION_KEY).unwrap();
+        assert_eq!(version.id, "update-version");
     }
 
     #[test]
@@ -288,6 +284,7 @@ mod tests {
             );
         }
         for bad in [
+            Entry { id: " ", ..row },
             Entry { words: &[], ..row },
             Entry {
                 words: &[" "],
@@ -295,8 +292,12 @@ mod tests {
             },
             Entry { label: "", ..row },
             Entry { help: "", ..row },
+            Entry {
+                save_group: Some(" "),
+                ..row
+            },
         ] {
-            assert_eq!(validate(&[bad], &[]), Err(Invalid::Metadata(row.id)));
+            assert_eq!(validate(&[bad], &[]), Err(Invalid::Metadata(bad.id)));
         }
     }
 
