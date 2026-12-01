@@ -524,24 +524,42 @@ fn supporting_citations(id: &str, memory: &Value) -> BTreeSet<String> {
     out
 }
 
-fn case_names_project(case: &Value, project: &Value) -> bool {
-    if case["filters"]["projects"]
-        .as_array()
-        .is_some_and(|projects| projects.contains(&project["id"]))
-    {
-        return true;
-    }
-    let mut text = case["query"].as_str().unwrap_or_default().to_owned();
-    if let Some(queries) = case.get("queries") {
-        for query in queries.as_array().unwrap() {
-            text.push(' ');
-            text.push_str(query.as_str().unwrap());
-        }
-    }
+fn contains_word_bounded(text: &str, needle: &str) -> bool {
+    text.match_indices(needle).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + needle.len()..].chars().next();
+        before.is_none_or(|c| !c.is_alphanumeric()) && after.is_none_or(|c| !c.is_alphanumeric())
+    })
+}
+
+fn input_names_project(text: &str, project: &Value) -> bool {
     let text = text.to_lowercase();
     let name = project["name"].as_str().unwrap().to_lowercase();
     let first = name.split_whitespace().next().unwrap();
-    text.contains(&name) || text.contains(first)
+    contains_word_bounded(&text, &name) || contains_word_bounded(&text, first)
+}
+
+fn case_inputs(case: &Value) -> Vec<String> {
+    if let Some(queries) = case.get("queries") {
+        return queries
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|query| query.as_str().unwrap().to_owned())
+            .collect();
+    }
+    if let Some(entities) = case.get("entities") {
+        return entities
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entity| entity.as_str().unwrap().to_owned())
+            .collect();
+    }
+    if case["operation"] == "card" {
+        return vec![case["entity"].as_str().unwrap_or_default().to_owned()];
+    }
+    vec![case["query"].as_str().unwrap_or_default().to_owned()]
 }
 
 fn basis_rank(basis: &str) -> u8 {
@@ -838,6 +856,48 @@ fn questions_expected_items_match_their_operation_answer_schema() {
     }
     assert!(search_schema["properties"].get("queries").is_some());
     assert!(card_schema["properties"].get("entities").is_some());
+
+    for (schema, batch_key) in [(&search_schema, "queries"), (&card_schema, "entities")] {
+        let validator = jsonschema::validator_for(schema).unwrap();
+        let item = |indexes: Option<Value>| {
+            let mut item = serde_json::json!({
+                "id": "memory:x",
+                "cite": "memory:x",
+                "passage": "p",
+                "kind": "memory",
+                "origin": "record",
+                "basis": "unknown",
+                "status": "active",
+                "labels": []
+            });
+            if let Some(indexes) = indexes {
+                item["subquery_indexes"] = indexes;
+            }
+            item
+        };
+        let answer = |item: Value| {
+            serde_json::json!({
+                "answer_version": 1,
+                "items": [item],
+                "cut": false,
+                "coverage": {"expected": 1, "returned": 1, "missing": []},
+                "omissions": [],
+                batch_key: {"0": {"item_ids": ["memory:x"]}}
+            })
+        };
+        assert!(
+            validator.is_valid(&answer(item(Some(serde_json::json!([0]))))),
+            "{batch_key} schema rejects a valid batch-shaped answer"
+        );
+        assert!(
+            !validator.is_valid(&answer(item(None))),
+            "{batch_key} schema accepts a batch-shaped answer with absent subquery_indexes"
+        );
+        assert!(
+            !validator.is_valid(&answer(item(Some(serde_json::json!([]))))),
+            "{batch_key} schema accepts a batch-shaped answer with empty subquery_indexes"
+        );
+    }
 
     for case in cases() {
         let operation = case["operation"].as_str().unwrap();
@@ -1248,16 +1308,34 @@ fn questions_unnamed_searches_exclude_confidential_projects() {
     let memory = memory_json();
     let meeting_projects = meeting_projects(&state);
     for case in cases() {
+        let inputs = case_inputs(&case);
         for project in state["projects"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|project| project["confidential"] == true)
         {
-            if case_names_project(&case, project) {
-                continue;
-            }
+            let filter_authorizes = case["filters"]["projects"]
+                .as_array()
+                .is_some_and(|projects| projects.contains(&project["id"]));
             for hit in case["expected"].as_array().unwrap() {
+                let indexes = hit["subquery_indexes"]
+                    .as_array()
+                    .map(|indexes| {
+                        indexes
+                            .iter()
+                            .map(|index| index.as_u64().unwrap() as usize)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_else(|| vec![0]);
+                let input_authorizes = indexes.iter().any(|index| {
+                    inputs
+                        .get(*index)
+                        .is_some_and(|input| input_names_project(input, project))
+                });
+                if filter_authorizes || input_authorizes {
+                    continue;
+                }
                 for key in ["id", "cite"] {
                     let target = hit[key].as_str().unwrap();
                     assert_ne!(
@@ -1321,6 +1399,18 @@ fn questions_project_restrictions_intersect_filter_and_grant() {
 
 #[test]
 fn questions_batch_cases_are_single_parallel_calls() {
+    let state = source_state();
+    let memory = memory_json();
+    let mut canonical_of = BTreeMap::new();
+    for logical in state["logical_meetings"].as_object().unwrap().values() {
+        let captures = logical["captures"].as_array().unwrap();
+        for capture in captures {
+            canonical_of.insert(
+                capture.as_str().unwrap().to_owned(),
+                captures[0].as_str().unwrap().to_owned(),
+            );
+        }
+    }
     let batches = cases()
         .into_iter()
         .filter(|case| case["id"].as_str().unwrap().starts_with('b'))
@@ -1362,6 +1452,137 @@ fn questions_batch_cases_are_single_parallel_calls() {
                     case["id"]
                 );
             }
+        }
+
+        let mut canonical_rows = BTreeSet::new();
+        for hit in case["expected"].as_array().unwrap() {
+            let id = hit["id"].as_str().unwrap();
+            let canonical = meeting_for_item(id).map_or_else(
+                || id.to_owned(),
+                |capture| {
+                    let canonical = canonical_of.get(capture).unwrap_or(capture);
+                    id.replacen(capture, canonical, 1)
+                },
+            );
+            assert!(
+                canonical_rows.insert(canonical.clone()),
+                "batch {} splits canonical item {canonical} into duplicate rows",
+                case["id"]
+            );
+        }
+
+        let inputs = case_inputs(&case);
+        let input_kinds = inputs
+            .iter()
+            .map(|input| {
+                let lower = input.to_lowercase();
+                ["memory", "kb", "chat", "meeting", "task"]
+                    .into_iter()
+                    .filter(|kind| contains_word_bounded(&lower, kind))
+                    .collect::<BTreeSet<_>>()
+            })
+            .collect::<Vec<_>>();
+        let input_people = inputs
+            .iter()
+            .map(|input| resolve_person(input, &state))
+            .collect::<Vec<_>>();
+        let mut covered = vec![false; inputs.len()];
+        for hit in case["expected"].as_array().unwrap() {
+            let id = hit["id"].as_str().unwrap().to_owned();
+            let committed = hit["subquery_indexes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|index| index.as_u64().unwrap() as usize)
+                .collect::<BTreeSet<_>>();
+            for index in &committed {
+                covered[*index] = true;
+            }
+            let mut hit_kinds = BTreeSet::from([hit["kind"].as_str().unwrap()]);
+            if let Some(key) = id.strip_prefix("memory:") {
+                let record = memory["records"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|record| record["id"].as_str() == Some(key))
+                    .unwrap_or_else(|| panic!("unknown memory record {key}"));
+                for source in record["sources"].as_array().unwrap() {
+                    hit_kinds.insert(match source["type"].as_str().unwrap() {
+                        "meeting" => "meeting",
+                        _ => "kb",
+                    });
+                }
+            }
+            let mut derived = input_kinds
+                .iter()
+                .enumerate()
+                .filter(|(index, kinds)| {
+                    input_people[*index].is_none()
+                        && !kinds.is_empty()
+                        && hit_kinds.iter().any(|kind| kinds.contains(kind))
+                })
+                .map(|(index, _)| index)
+                .collect::<BTreeSet<_>>();
+            if derived.is_empty() && matches!(hit["kind"].as_str(), Some("meeting" | "kb")) {
+                let is_memory_source = memory["records"].as_array().unwrap().iter().any(|record| {
+                    record["sources"].as_array().unwrap().iter().any(|source| {
+                        (source["type"] == "meeting"
+                            && id
+                                == format!(
+                                    "meeting:{}",
+                                    source["reference"]
+                                        .as_str()
+                                        .unwrap()
+                                        .trim_start_matches("[[")
+                                        .trim_end_matches("]]")
+                                        .split('@')
+                                        .next()
+                                        .unwrap()
+                                ))
+                            || (source["type"] == "kb"
+                                && id == format!("kb:{}", source["path"].as_str().unwrap()))
+                    })
+                });
+                if is_memory_source {
+                    derived = input_kinds
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, kinds)| {
+                            input_people[*index].is_none() && kinds.contains("memory")
+                        })
+                        .map(|(index, _)| index)
+                        .collect();
+                }
+            }
+            for (index, person) in input_people.iter().enumerate() {
+                if let Some(person) = person {
+                    if hit_involves_person(&id, person, &state, &memory) {
+                        derived.insert(index);
+                    }
+                }
+            }
+            if let Some(entities) = case.get("entities") {
+                derived = entities
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entity)| entity.as_str() == Some(id.as_str()))
+                    .map(|(index, _)| index)
+                    .collect();
+            }
+            assert_eq!(
+                derived, committed,
+                "batch {} hit {id} carries index sets the entity/source evidence does not derive",
+                case["id"]
+            );
+        }
+        for (index, input) in inputs.iter().enumerate() {
+            assert!(
+                covered[index],
+                "batch {} input {index} loses all membership: {input}",
+                case["id"]
+            );
         }
     }
 }

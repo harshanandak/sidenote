@@ -807,6 +807,22 @@ fn native_memory_edges(
     let mut kb_edges = BTreeMap::<String, BTreeSet<String>>::new();
     for record in &memory.records {
         let memory_workspace = link_workspace(&assignments["memory"], &record.id);
+        if let Some(target) = &record.supersedes {
+            assert!(
+                memory
+                    .records
+                    .iter()
+                    .any(|candidate| &candidate.id == target),
+                "memory {} supersedes missing record {target}",
+                record.id
+            );
+            assert_eq!(
+                memory_workspace,
+                link_workspace(&assignments["memory"], target),
+                "memory {} supersedes {target} across workspaces",
+                record.id
+            );
+        }
         for source in &record.sources {
             match source {
                 MemorySource::Meeting { reference } => {
