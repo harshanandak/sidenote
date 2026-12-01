@@ -1,0 +1,23 @@
+{
+  "id": "5d1cb5e6-13b1-57b6-a466-781acff3e38f",
+  "workspace_id": "d9fc5867-70eb-518e-af76-c7eea9bf0d07",
+  "schema": 1,
+  "created_at": "2026-02-03T08:00:00Z",
+  "created_by": {
+    "kind": "device",
+    "id": "362379b2-e569-5846-8ddc-9ced3f828a5e"
+  },
+  "updated_at": "2026-02-03T08:00:00Z",
+  "deleted": false,
+  "provenance": null,
+  "data": {
+    "title": "General meeting thread",
+    "title_source": "user",
+    "scope": {
+      "kind": "meeting",
+      "id": "7c58ff22-93b6-5d4d-b488-a07fdc450ac7"
+    },
+    "pinned": false,
+    "archived": false
+  }
+}

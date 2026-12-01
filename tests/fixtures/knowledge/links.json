@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "meeting_to_memory": {
+    "1767605400000-101": [
+      "mem-person-aarav-menon",
+      "mem-decision-sqlite"
+    ],
+    "1767952800000-104": [
+      "mem-person-meera-kulkarni"
+    ],
+    "1768388400000-106": [
+      "mem-decision-elasticsearch"
+    ],
+    "1769164200000-110": [
+      "mem-decision-shared-index",
+      "mem-conflict-release-march"
+    ]
+  },
+  "kb_to_memory": {
+    "kb/decisions.md": [
+      "mem-decision-sqlite"
+    ],
+    "kb/missing.md": [
+      "mem-question-glossary"
+    ]
+  },
+  "chat_to_meetings": {
+    "5d1cb5e6-13b1-57b6-a466-781acff3e38f": [
+      "7c58ff22-93b6-5d4d-b488-a07fdc450ac7"
+    ]
+  },
+  "future_fields": {
+    "search_schema": "schema/search.answer.schema.json",
+    "card_schema": "schema/card.answer.schema.json",
+    "answer_version": 1
+  }
+}
