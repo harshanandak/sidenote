@@ -1,6 +1,10 @@
 # ADR 0010: Work knowledge: sources, links, index and agent tools
 
-Status: proposed, 2026-12-01. Builds on ADR 0001 (ids, entities, Store, proposals), ADR 0005 (one tool catalog), ADR 0007 (local FTS5 index, chat threads). Amends ADR 0007 on the index file layout. Unblocks issue 171 (tags and backlinks).
+Status: proposed, 2026-12-01. Builds on ADR 0001 (ids, entities, Store, proposals), ADR 0005 (one tool catalog), ADR 0007 (local FTS5 index, chat threads). Amends ADR 0007 in two places:
+- the index file layout: one file per workspace instead of one `local/index.sqlite`;
+- the index source: a personal-only `LegacySource` may feed the index before the Store exists, handing over to the Store one entity at a time (point 3).
+
+Unblocks issue 171 (tags and backlinks).
 
 ## Context
 
@@ -16,7 +20,7 @@ Much of what is needed already exists:
 - `KnowledgeBase` in `config.json` points at one knowledge repo with `source_roots`, a people roster and a glossary.
 
 What is missing:
-- support for several folders and several workspaces;
+- support for several independent repositories or plain folders (today's `source_roots` are folders inside one repository), and for several workspaces;
 - links between items;
 - one ranking rule set;
 - agent tools that answer in one call with sources.
@@ -30,14 +34,14 @@ Evidence for this ADR: a Bun and SQLite FTS5 probe over the owner's real data. I
 - `VACUUM`: 847 ms;
 - updating a third of rows: 1 ms.
 
-SQLite is the same engine under rusqlite, so these timings carry over. The probe's memory use (about 90 MB) was mostly the Bun runtime and does not carry over. Research notes: `team-knowledge-tools.md` in the owner's review folder, covering Granola, Glean, Dust, Notion, Fireflies, Otter, Read.ai, Fathom, tl;dv, Circleback, Slack AI, Microsoft 365 Copilot, ChatGPT, Linear, Claude Code, Zep, Letta and others.
+These numbers show the approach is feasible. They are not Rust measurements: loading, parsing and query plans differ, so the index PR measures its own timings against the budgets in point 9. The probe's memory use (about 90 MB) was mostly the Bun runtime. Research notes: `team-knowledge-tools.md` in the owner's review folder, covering Granola, Glean, Dust, Notion, Fireflies, Otter, Read.ai, Fathom, tl;dv, Circleback, Slack AI, Microsoft 365 Copilot, ChatGPT, Linear, Claude Code, Zep, Letta and others.
 
 ## Decision
 
 ### 1. Knowledge sources belong to a workspace
 
 - **New entity `KnowledgeSource`** in `meetings-domain`. Fields:
-  - `id`: v5 from `workspace_id` plus the git remote URL, or v7 for a plain folder;
+  - `id`: v5 from `workspace_id` plus the normalized git remote URL, or v7 for a plain folder. Normalizing means: drop credentials, write SSH forms as `https://host/path`, lowercase the host, and remove a trailing `.git` and `/`. That way the SSH and HTTPS addresses of one repository give one id;
   - `workspace_id`;
   - `name`;
   - `kind`: `git` or `folder`;
@@ -83,8 +87,8 @@ pub trait IndexSource: Send + Sync {
 }
 ```
 
-- **`LegacySource` now.** It reads through the existing loader functions, never raw store files, plus file modification times for knowledge sources and Hex folders.
-- **`StoreSource` later.** It wraps `Store::changes(cursor)` once roadmap F2 lands. Search and ranking do not change when the source switches.
+- **`LegacySource` now, personal workspace only.** It reads through the existing loader functions, never raw store files, plus file modification times for knowledge sources and Hex folders. Today's loaders (for example `meetings::scan`) do not know about workspaces. So `LegacySource` returns an error for any workspace other than the personal one, and a team workspace gets no index until a workspace-aware source exists. This keeps ADR 0003's rule: personal content enters a team only by an explicit copy.
+- **`StoreSource` later, one entity at a time.** It wraps `Store::changes(cursor)`. Each entity kind moves from `LegacySource` to `StoreSource` only when that kind lives on the Store (chat after F3, meetings after F4, tasks, memory and checks after F5). A parity test must also show that both sources return the same ids and content hashes for that kind. Until then, the legacy reader keeps serving it. Search and ranking do not change when a source switches.
 
 ### 4. Links: explicit links sync, derived links stay local
 
@@ -103,6 +107,7 @@ pub trait IndexSource: Send + Sync {
 
   They are rebuilt with the index and never synced, so a wrong derived link stays on one device. They are shown as "mentioned", never as fact.
 - **No AI extraction at index time.** A later, optional pass may propose links as `Proposal`s tied to exact passages. A person accepts each one, and only then does it become an explicit `Link`.
+- **Links stay inside one workspace.** Applying a `Link` whose `src` and `dst` belong to different workspaces is rejected. Every traversal filters by the selected `workspace_id`.
 - **Neighbours in plain SQL.** `card` and the link boost follow one hop. Two hops use a recursive query over the same table. No graph database.
 
 ### 5. Names resolve without guessing
@@ -118,15 +123,27 @@ The ranking starts from BM25 with column weights: title 3, passage 1, speaker an
 
 | Factor | Start value |
 |---|---|
-| Basis or origin | OwnerConfirmed 1.0, SourceSupported 0.85, Inferred 0.6, generated 0.5 |
+| Basis or origin | OwnerConfirmed 1.0, SourceSupported 0.85, Unknown 0.7 (the default for migrated records), Inferred 0.6, generated 0.5, Proposed records 0.5 and labelled "unreviewed" |
 | One-hop link to a person, project or company named in the query | up to 1.2 |
 | Pinned by a person | 1.25 |
-| Agent use in the last 30 days | up to 1.1. Agent citations never count as confirmation. |
+| Use in the last 30 days | up to 1.1, from the usage record below. Agent citations never count as confirmation. |
 | Fading | half-life of 90 days for meetings, notes and chat. None for decisions and OwnerConfirmed records. |
 
+- **Usage record, outside the index.** Each workspace has a device-local `local/usage/<workspace_id>.sqlite`, never synced, kept outside the index so a rebuild doesn't lose it.
+  - Each row: item id, day, and a count of each event.
+  - Events: `opened` (an item or passage fetched after a search, or expanded in `card`) and `cited` (an item named in an answer's `citations`, per ADR 0007).
+  - Being merely returned in results does not count. Otherwise top results would boost themselves.
+  - Rows older than 90 days are dropped.
+  - It stores no query text. Deleting it only resets usage boosts and the cold-tier "used" test.
+- **Proposed records:** pending proposals are indexed, labelled "unreviewed", and never shown as facts in `card`.
 - **Excluded by default:** Superseded and Retired records, which history views and `include_history` still show.
 - **Conflicts are shown, not settled.** Two Active records of the same type about the same person or project, with no `supersedes` between them, come back together marked `conflict`. Newest does not win.
-- **Stale marking.** The index stores a content hash per source item. When a meeting's transcript or notes change after a record's `last_confirmed`, every record that cites that meeting is marked `stale` until a person reviews it. The existing `source_fingerprint` covers the set of sources, not their content, so this hash is new.
+- **Stale marking, from a baseline that survives a rebuild.**
+  - `MemoryRecord` gets an additive field, `confirmed_content: { source_ref: content_hash }`. It is written when a person accepts or confirms the record, and it syncs with the record (ADR 0001 point 7: additive, with an upgrade function).
+  - A content hash is SHA-256 over the normalized text of the cited part: the transcript, the notes, or the KB file at its revision. After the Store, content blobs are content-addressed, so the blob id serves as the hash.
+  - The index compares the current hash of each cited source with the stored one. If any differs, the record is shown `stale` until a person reviews it. Because the baseline lives in the record, every device and every rebuild reaches the same answer.
+  - Records with no baseline (all records created before this field) show "baseline unknown", not `stale`.
+  - The existing `source_fingerprint` covers which sources are cited, not their content.
 
 ### 7. Tiering and maintenance
 
@@ -136,7 +153,7 @@ The roadmap uses "compaction" for sync journals (S4), so this is called tiering.
   - nothing links to it;
   - it is not pinned;
   - it is meeting talk, notes or chat;
-  - it has not been used in 90 days.
+  - it has no `opened` or `cited` event in the usage record for 90 days.
 
   Default search skips cold items, and `include_cold` reaches them.
 - **Daily light pass** on the first index run after 24 hours: re-tier, refresh stale marks, refresh scores. This took 1 ms in the probe.
@@ -175,8 +192,10 @@ Each tool is exposed in three places: on the local MCP server, as `sidenote.exe 
 
 ### 9. Speed and size budgets
 
-- **Search:** p95 of 50 ms or less per query on the 2,000-meeting synthetic scene (issue 174).
-- **First build:** 10 s or less for 10 MB of text.
+- **Search:** p95 of 50 ms or less per query on the 2,000-meeting synthetic scene. This matches issue 174. Issue 174's own release check (per keystroke, on the reference laptop, with no visible lag) still applies; the CI scorer does not replace it.
+- **First build:** 10 s or less for 10 MB of text. The build goes newest first and saves checkpoints, so search works within seconds and an interrupted build resumes.
+- **Size:** at most 200 MB per workspace index. Past that, `status` warns and point "Revisit if" applies.
+- **Hard caps everywhere:** every query and page has a cap on candidates and bytes for each kind of item, including chat and tool output. T3 Code's reports of 100 MB snapshots and out-of-memory crashes came from one kind that had no bound.
 - **Memory:** measured in the index PR, with SQLite `cache_size` set explicitly.
 
 ### 10. Question set
@@ -192,7 +211,34 @@ Each tool is exposed in three places: on the local MCP server, as `sidenote.exe 
 
   A scorer in CI reports recall@5 and checks conflict and stale flags, workspace isolation and the size cap. It runs on GitHub runners, like every other test.
 - **Real data.** A local set of 30 owner questions is run weekly from the call log. It scores retrieval, answer accuracy and invented quotes separately, and is never committed.
-- **Call log.** A device-local log records tool, milliseconds, hit count and whether the answer was cut. It holds no query text unless the user turns that on.
+- **Call log.** A device-local log records tool, milliseconds, hit count and whether the answer was cut. It holds no query text unless the user turns that on. Per-item use is in the usage record (point 6), not here.
+
+### 11. Behaviour in real setups
+
+These rules make the design work for users other than the first one. The scenarios behind them: a solo consultant, clients under NDA, a team recording the same meeting, documents in synced cloud folders, Hindi-English meetings, years of data, agents running with the app closed, deletes, and long chat threads.
+
+- **Cold start.** With no roster, people come from meeting attendees and calendar names as `AttendeeSuggestion`s. `card` shows them as "suggested" until a person confirms them.
+- **Scope comes from the MCP grant.** A connection is granted one workspace, or a list of projects in it. `search` and `card` never go past the grant. A project marked confidential is left out of searches that don't name it.
+- **One meeting, several recordings.** Captures of the same calendar event (same event id, or the same start time and attendees) are grouped. One is the main item; the others are listed under "also recorded by" and searched as one.
+- **Documents.**
+  - Text is extracted from `.docx`, `.pptx` and `.xlsx` (zip plus XML, no extra runtime), with PDF text in a later step.
+  - Files over 20 MB and binaries are skipped.
+  - Cloud-only placeholders (Windows recall-on-access, macOS dataless files) are never opened, because opening one starts a download. They are counted in `coverage`.
+- **Languages.** Where a transcript has an original-language text and an English translation (ADR 0009), both are indexed as two views of the same timestamped passage.
+- **Misspelled names.** A second FTS5 table uses the trigram tokenizer over names, titles and short text, folding case and accents. It runs only when the main search returns few hits. It returns "did you mean" candidates and never merges people. The KB glossary expands queries with approved terms only.
+- **One writer.** The app writes the index while it runs. With the app closed, `sidenote.exe` takes the index lock, catches up changed files for at most 2 s, then answers and reports the index age. Otherwise the CLI opens read-only. MCP and CLI reads use separate read-only connections in WAL mode, so they never block the writer.
+- **Deletes are prompt.** A delete or forget is applied on the change pass that follows it, and search also filters deleted and forgotten ids at query time. Revoking or leaving a workspace deletes its index file and usage record.
+- **FTS row ids.** FTS rows key on the items table's `INTEGER PRIMARY KEY`, and the weekly pass runs an FTS `rebuild` after `VACUUM`. T3 Code documents that `VACUUM` can change row ids under FTS.
+- **Chat threads (with roadmap C1).**
+  - A compact thread list (title, latest activity, status) is kept apart from message bodies.
+  - Messages load newest first, a page at a time with a cursor, within byte and row caps.
+  - A search hit names the message and opens the thread at that point.
+  - "Continue in another agent" picks the original request and recent exchanges within a token budget, and lists what it left out, without an AI-written summary.
+
+  These follow T3 Code's thread paging, thread schema, ThreadSearch and portable handoffs.
+- **Out of scope:**
+  - cloud-only sources (Notion, Google Docs, SharePoint not synced to disk), for which agents use those services' own tools;
+  - images, audio and video as content.
 
 ## Options rejected
 
@@ -207,8 +253,8 @@ Each tool is exposed in three places: on the local MCP server, as `sidenote.exe 
 
 - Agents answer "who, what was decided, what is open, what was said" in one call, with sources, inside one workspace.
 - Tags and backlinks (issue 171) and `card` read one links table.
-- Two new synced entities (`KnowledgeSource`, `Link`), each with an upgrade function and test (ADR 0001 point 7).
-- Until roadmap F2 lands, `LegacySource` has to follow changes to the JSON store loaders.
+- Two new synced entities (`KnowledgeSource`, `Link`) and one additive `MemoryRecord` field (`confirmed_content`), each with an upgrade function and test (ADR 0001 point 7).
+- Until each entity kind moves onto the Store, `LegacySource` has to follow changes to its JSON store loader, and team workspaces have no index.
 
 ## Revisit if
 
