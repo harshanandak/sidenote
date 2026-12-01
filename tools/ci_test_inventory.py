@@ -35,13 +35,14 @@ SHARDS = {
               "baseline": ("boundary", "boundary_asr", "desktop")},
 }
 # Windows argument vectors from the unsharded #585 artifact, run 46429579882.
+# dev_bin and dev_lib include the design module prefixes from #664.
 # dev_bin also selects the annotation source-removal witness.
 # SHA-256 of each ordered array as compact, ASCII-escaped JSON without a newline.
 WINDOWS_ARGUMENT_FINGERPRINTS = {
     "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
     "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
-    "dev_bin": "dd3ab3ad9764e4c1013a8a252159e5049045e46b5f8de996d7fa47b593510109",
-    "dev_lib": "47ca87619e17df08cf39f05105b373d26d543fe608616f1f96c70dcbdd58976c",
+    "dev_bin": "52c21a0293b77bdd6332dad371b3139e7f16b86c2205b9d1bc96837f535da09c",
+    "dev_lib": "d020b3ed21b7c2d01cd066cc41773de5d71867cdde263cc026c63cfd1d36eff3",
     "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
     "routing": "2788e3ca9a8258c04dcc8770f7fbb20f3d96b0bcc0a3b55827b9a9b43eaa1774",
     "stress_bin": "07986abd9e5c10900a5393294dba173399bcecbe944f36107e549223c40de8f2",

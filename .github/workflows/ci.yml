@@ -336,7 +336,9 @@ jobs:
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
           # Child-process fixtures reserve a bare --skip token for their protocol.
           # The hexannotation_ filter includes the two source-removal witnesses.
+          # Select whole modules so new preference and window icon tests are included.
           inventory run dev_lib --locked --features dev,asr-runtime -p sidenote --lib -- \
+            core::ui_prefs:: platform::windows::window_icon:: \
             platform::windows::tests:: updates::implementation:: hex_install:: meeting_icon:: \
             core::hex_pin::tests:: \
             platform::windows::update_processes::tests:: \
@@ -390,7 +392,10 @@ jobs:
         run: |
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-ci")
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
+          # Select whole design modules, including tests in their submodules.
           inventory run dev_bin --locked --features dev,asr-runtime -p sidenote --bin sidenote -- \
+            ui::annotations:: ui::ask:: ui::ask_settings:: ui::icons:: ui::list:: ui::live:: \
+            ui::meeting:: ui::memory:: ui::nav:: ui::people:: ui::tasks:: ui::theme:: ui::widgets:: \
             install_hooks_tests:: ui::models::dev40_ ui::models::provisioning_review_ \
             ui::window::close_tests:: \
             ui::nav::tests:: \
