@@ -14,6 +14,7 @@ PAGES=[('general','settings-general',900),('meetings-recording','settings-record
 
 PAGES.append(('experimental', 'settings-experimental', 900))
 PAGES.append(('notes-input-refusal', 'screens-summary', 1200))
+PAGES.append(('notes-capture-refusal', 'screens-summary', 1200))
 
 def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_phase=None):
  name,scene,width,theme,height,events=job
@@ -37,9 +38,21 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   meetings=state/'screen-meetings'
   shutil.copytree(ROOT/'tools/ui-fixtures/screens/meetings',meetings,dirs_exist_ok=True)
   summary=meetings/'1793955600000-1/english-summary.json'
-  if name=='notes-input-refusal':
+  if name in ('notes-input-refusal', 'notes-capture-refusal'):
    shutil.copytree(ROOT/'tools/ui-fixtures/notes-input-refusal',state/'local',dirs_exist_ok=True)
-   shutil.copytree(summary.parent,state/'local/meeting-inputs'/summary.parent.name,dirs_exist_ok=True)
+   prepared=state/'local/meeting-inputs'/summary.parent.name
+   shutil.copytree(summary.parent,prepared,dirs_exist_ok=True)
+   if name=='notes-capture-refusal':
+    revision='ended:1:'+'a'*64
+    receipt=state/'local/notes-jobs'/f'{summary.parent.name}.json'
+    receipt.write_text(json.dumps(dict(state='queued',input_revision=revision,request='redo_tasks')),encoding='utf-8')
+    (prepared/'sidenote-notes-binding-1').write_bytes(revision.encode('ascii'))
+    meeting=json.loads((state/'local/meeting-parts'/receipt.name).read_text(encoding='utf-8'))
+    (prepared/'sidenote-parts.json').write_text(json.dumps(meeting['parts']),encoding='utf-8')
+    manifest=prepared/'manifest.json'
+    manifest.write_text(json.dumps(dict(json.loads(manifest.read_text(encoding='utf-8')),notes_requested_at_ms=1)),encoding='utf-8')
+    (prepared/'transcript.ndjson').write_bytes(b'{"start_ms":1000,"text":"Synthetic capture"}\n')
+    (prepared/'sidenote-part-baselines.bin').write_bytes(b'invalid frames')
   if '-tabs-' in name:
    # The older tabbed meeting layout (off by default) is a saved preference.
    (meetings/'local').mkdir(parents=True,exist_ok=True)
@@ -110,6 +123,9 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
  assert not tree['warnings'],(base.name,tree['warnings'])
  if name=='notes-input-refusal':
   expected='This often means you need to sign in again.' if picture_phase=='before' else 'Restore the original notes receipt'
+  assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in tree['elements']),(base.name,expected)
+ if name=='notes-capture-refusal':
+  expected='Summary queued' if picture_phase=='before' else 'recording state files'
   assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in tree['elements']),(base.name,expected)
  if scene == 'settings-general':
   name_field = next(element for element in tree['elements'] if element.get('key') == 'notes-name')

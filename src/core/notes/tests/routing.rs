@@ -348,6 +348,182 @@ fn retained_capture_after_change(speech_after_capture: &str, mut expected: JobSt
     assert_eq!(job.generation, Some(generation));
 }
 
+fn blocked_capture_setup() -> (Temp, PathBuf, NotesSettings, Generation) {
+    let (temp, first, settings) = routing_setup();
+    let root = &temp.0;
+    let config_path = root.join("config.json");
+    let mut config: crate::core::Config = store_io::read(&config_path).unwrap();
+    config.labs.after_stop_language_routing = false;
+    store_io::write(&config_path, &config).unwrap();
+    Meeting::begin(root, ID, 1793946600000).unwrap();
+    let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
+    let folder = ended.prepare_notes(root, first.parent().unwrap()).unwrap();
+    let generation = queue::bind_fixture(root, &folder, &ended, &settings).unwrap();
+    fs::copy(
+        first.join("quick-title.json"),
+        folder.join("quick-title.json"),
+    )
+    .unwrap();
+    (temp, folder, settings, generation)
+}
+
+fn assert_refused(root: &Path, settings: &NotesSettings, generation: &Generation) {
+    queue::start_worker_in(root, &root.join("meetings"), i64::MAX, || {
+        panic!("blocked input launched a worker")
+    })
+    .unwrap();
+    let mut fake = Fake::new(vec![]);
+    drain(root, settings, &mut fake);
+    assert!(fake.calls.is_empty());
+    assert!(!queue::active(root, ID).unwrap());
+    let detail = &super::super::status_records(root, [ID])[ID];
+    assert_eq!(detail.state, JobState::InputBlocked);
+    assert_eq!(detail.generation.as_ref(), Some(generation));
+    assert_eq!(
+        super::super::status_record(root, ID).unwrap().state,
+        JobState::InputBlocked
+    );
+}
+
+fn assert_launches(root: &Path) {
+    let mut launches = 0;
+    queue::start_worker_in(root, &root.join("meetings"), i64::MAX, || {
+        launches += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(launches, 1, "the repaired job must become ready");
+}
+
+#[test]
+fn damaged_capture_refuses_and_recovers_after_exact_repair() {
+    for (name, damaged) in [
+        (
+            "transcript.ndjson",
+            br#"{"start_ms":1,"text":"Different valid synthetic speech"}"#.as_slice(),
+        ),
+        ("sidenote-part-baselines.bin", b"invalid frames".as_slice()),
+    ] {
+        let (temp, folder, settings, generation) = blocked_capture_setup();
+        let root = &temp.0;
+        let receipt_path = root.join("local/notes-jobs").join(format!("{ID}.json"));
+        let mut job = queue::read(root, ID).unwrap().unwrap();
+        job.request = Some(Request::SortAgain);
+        store_io::write(&receipt_path, &job).unwrap();
+        let receipt = fs::read(&receipt_path).unwrap();
+        let binding = folder.join("sidenote-notes-binding-1");
+        let marker = fs::read(&binding).unwrap();
+        let notes = folder.join("english-summary.json");
+        let tasks = folder.join("tasks.json");
+        let saved_summary = summary();
+        let saved_tasks = sorted();
+        fs::write(&notes, &saved_summary).unwrap();
+        fs::write(&tasks, &saved_tasks).unwrap();
+        let capture = folder.join(name);
+        let original = fs::read(&capture).unwrap();
+        fs::write(&capture, damaged).unwrap();
+        let saved = meeting_parts::read(root, ID).unwrap().unwrap();
+        let verified = super::super::external_baselines::Capture::read(&folder, &saved);
+        if name == "transcript.ndjson" {
+            assert_ne!(Some(verified.unwrap().revision()), job.input_revision);
+        } else {
+            assert!(verified.is_err_and(|error| {
+                store_io::message(&error) == Some("Invalid meeting part baseline framing")
+            }));
+        }
+        for _ in 0..2 {
+            assert_refused(root, &settings, &generation);
+            assert_eq!(fs::read(&receipt_path).unwrap(), receipt);
+            assert_eq!(fs::read(&binding).unwrap(), marker);
+            assert_eq!(fs::read(&notes).unwrap(), saved_summary.as_bytes());
+            assert_eq!(fs::read(&tasks).unwrap(), saved_tasks.as_bytes());
+        }
+        fs::write(capture, original).unwrap();
+        let detail = &super::super::status_records(root, [ID])[ID];
+        assert_eq!(detail.state, JobState::Queued);
+        assert_eq!(
+            super::super::status_record(root, ID).unwrap().state,
+            JobState::Queued
+        );
+        assert!(queue::active(root, ID).unwrap());
+        assert_eq!(fs::read(&receipt_path).unwrap(), receipt);
+        assert_launches(root);
+        let mut fake = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
+        drain(root, &settings, &mut fake);
+        assert_eq!(fake.calls.len(), 1);
+        let recovered = queue::read(root, ID).unwrap().unwrap();
+        assert_eq!(recovered.generation, Some(generation));
+        assert_eq!(recovered.input_revision, job.input_revision);
+        assert_eq!(fs::read(binding).unwrap(), marker);
+        assert_eq!(fs::read(notes).unwrap(), saved_summary.as_bytes());
+        assert_eq!(fs::read(tasks).unwrap(), saved_tasks.as_bytes());
+    }
+}
+
+#[test]
+fn owned_running_capture_keeps_its_status_when_prepared_bytes_change() {
+    use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+    struct PausedRun(SyncSender<()>, Receiver<()>);
+    impl Run for PausedRun {
+        fn installed(&self, _: Helper) -> bool {
+            true
+        }
+        fn run(
+            &mut self,
+            _: Helper,
+            _: &str,
+            prompt: String,
+            timeout: Duration,
+        ) -> Result<String, Failure> {
+            if timeout == helper::NOTES_TIMEOUT {
+                assert!(prompt.contains(PRIVATE));
+                self.0.send(()).unwrap();
+                self.1.recv_timeout(Duration::from_secs(2)).unwrap();
+                Ok(summary())
+            } else {
+                assert_eq!(timeout, helper::TASKS_TIMEOUT);
+                Ok(sorted())
+            }
+        }
+    }
+    let (temp, folder, settings, generation) = blocked_capture_setup();
+    let root = &temp.0;
+    let (entered, waiting) = sync_channel(1);
+    let (resume, released) = sync_channel(1);
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            queue::drain(
+                root,
+                &root.join("meetings"),
+                &mut PausedRun(entered, released),
+                || Ok(settings.clone()),
+            )
+            .unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        fs::write(
+            folder.join("sidenote-part-baselines.bin"),
+            b"changed during helper",
+        )
+        .unwrap();
+        let visible = super::super::status_records(root, [ID])[ID].state.clone();
+        let active = queue::active(root, ID).unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(visible, JobState::Running);
+        assert!(active);
+    });
+    assert!(folder.join("english-summary.json").is_file());
+    let job = queue::read(root, ID).unwrap().unwrap();
+    assert_eq!(job.generation, Some(generation));
+    assert!(matches!(
+        job.state,
+        JobState::Done {
+            tasks_failed: false,
+            ..
+        }
+    ));
+}
+
 #[test]
 fn bound_routed_retry_preserves_saved_redo_and_falls_back_for_empty_export() {
     let (temp, first, settings) = routing_setup();

@@ -107,11 +107,7 @@ pub(crate) fn verified_ended_capture(
     else {
         return Ok(None);
     };
-    let capture = Capture::read(folder, saved)?;
-    if job.input_revision.as_ref() != Some(&capture.revision()) {
-        return Err(store_io::invalid("Admitted recording input changed"));
-    }
-    Ok(Some(capture))
+    verify_capture(folder, saved, job.input_revision.as_deref()).map(Some)
 }
 
 enum Input {
@@ -179,17 +175,18 @@ fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<bo
     }
 }
 
-fn current_binding(root: &Path, id: &str, revision: Option<&str>) -> io::Result<bool> {
+fn current_binding(
+    root: &Path,
+    id: &str,
+    revision: Option<&str>,
+) -> io::Result<Option<(PathBuf, core::meeting_parts::Meeting)>> {
     let Some(saved) = core::meeting_parts::read(root, id)?
         .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len())
     else {
-        return Ok(false);
+        return Ok(None);
     };
-    binding(
-        &core::meeting_parts::inputs(root).join(id),
-        saved.parts.len(),
-        revision,
-    )
+    let folder = core::meeting_parts::inputs(root).join(id);
+    Ok(binding(&folder, saved.parts.len(), revision)?.then_some((folder, saved)))
 }
 
 fn binding_refused(root: &Path, id: &str, revision: Option<&str>) -> bool {
@@ -202,8 +199,26 @@ pub(super) fn visible_state(
     revision: Option<&str>,
     state: JobState,
 ) -> JobState {
-    // The persisted marker and receipt establish the refusal without rewriting either.
-    if binding_refused(root, id, revision) {
+    // Project the refusal from the admitted files without rewriting the receipt.
+    let refused = match current_binding(root, id, revision) {
+        Err(error) => error.kind() == io::ErrorKind::InvalidData,
+        Ok(Some((folder, saved)))
+            if state == JobState::Queued
+                || (state == JobState::Running && !job_owned(root, id).unwrap_or(false)) =>
+        {
+            verify_capture(&folder, &saved, revision).is_err_and(|error| {
+                !core::meeting_delete::busy(&error)
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::InvalidData
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::PermissionDenied
+                    )
+            })
+        }
+        Ok(_) => false,
+    };
+    if refused {
         JobState::InputBlocked
     } else {
         state
@@ -218,11 +233,19 @@ fn retained_capture(
     if !binding(folder, saved.parts.len(), job.input_revision.as_deref())? {
         return Ok(None);
     }
+    verify_capture(folder, saved, job.input_revision.as_deref()).map(Some)
+}
+
+fn verify_capture(
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    revision: Option<&str>,
+) -> io::Result<Capture> {
     let capture = Capture::read(folder, saved)?;
-    if job.input_revision.as_ref() != Some(&capture.revision()) {
+    if revision != Some(capture.revision().as_str()) {
         return Err(store_io::invalid("Admitted recording input changed"));
     }
-    Ok(Some(capture))
+    Ok(capture)
 }
 
 fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Option<Input>> {
@@ -522,6 +545,7 @@ pub(crate) fn enqueue_request(
     let previous = read(root, id)?;
     let check = |job: Option<&Job>| {
         current_binding(root, id, job.and_then(|j| j.input_revision.as_deref()))
+            .map(|binding| binding.is_some())
     };
     check(previous.as_ref())?;
     if let Some(job) = previous.filter(keep) {
