@@ -688,7 +688,8 @@ refresh_latest_release() {
         ); then
             { read -r baseline_ref; read -r baseline_proof; read -r baseline_meta; } <<< "$baseline"
         else
-            echo 'Previous Latest generation is unavailable for restoration.' >&2
+            echo 'Could not verify the previous Latest rollback baseline; refusing to publish.' >&2
+            exit 1
         fi
     fi
     if [[ $feed_missing == true ]]; then
