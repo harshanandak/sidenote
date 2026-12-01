@@ -544,7 +544,6 @@ fn case_names_project(case: &Value, project: &Value) -> bool {
     text.contains(&name) || text.contains(first)
 }
 
-#[test]
 fn basis_rank(basis: &str) -> u8 {
     match basis {
         "owner_confirmed" => 3,
@@ -566,6 +565,7 @@ fn memory_basis<'a>(memory_id: &str, memory: &'a Value) -> &'a str {
         .unwrap()
 }
 
+#[test]
 fn questions_cases_are_versioned_counted_and_shaped() {
     let memory = memory_json();
     let document = questions();

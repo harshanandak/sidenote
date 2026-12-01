@@ -337,7 +337,8 @@ fn corpus_trap_inventory_is_present() {
             if relative == designated {
                 continue;
             }
-            let contents = String::from_utf8_lossy(&fs::read(&path).unwrap());
+            let bytes = fs::read(&path).unwrap();
+            let contents = String::from_utf8_lossy(&bytes);
             assert!(
                 !contents.contains(transcript_only),
                 "transcript-only fact leaks into retrievable {relative}"
