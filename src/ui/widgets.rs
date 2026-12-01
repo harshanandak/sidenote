@@ -1,6 +1,6 @@
 //! Small shared pieces: text, chips, links, headings, bullets and the drawn icons.
 mod pane;
-pub(super) use pane::{ASK_HEIGHT, pane_layout};
+pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_layout};
 #[cfg(test)]
 pub use pane::{PaneLayout, PaneRect, pane_edge};
 

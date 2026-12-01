@@ -7,8 +7,8 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ASK_HEIGHT, ButtonDisabled, ButtonRole, button, hairline, menu_row, menu_row_base,
-        menu_separator, pane_layout, pressable, quiet_button,
+        ASK_HEIGHT, ButtonDisabled, ButtonRole, ORDINARY_ASK_WIDTH, button, hairline, menu_row,
+        menu_row_base, menu_separator, pane_layout, pressable, quiet_button,
     },
 };
 use regex::{Captures, Regex};
@@ -1319,9 +1319,12 @@ fn overlay_at(
     let pending = s.asks.contains_key(&id);
     let pane_width = s.app_w.get() - super::nav::width(s);
     let compact = pane_width < 600.0;
-    let ask_width = pane_layout(pane_width, s.pane_h.get(), compact, false)
-        .ask
-        .width;
+    let pane = pane_layout(pane_width, s.pane_h.get(), compact, false);
+    let ask_width = if reading.is_some() || s.page() == super::nav::Page::Home {
+        ORDINARY_ASK_WIDTH
+    } else {
+        pane.ask.width
+    };
     let gutter = if s.companies.open {
         0.0
     } else if s.selected.is_some() && !s.meeting_ui.tabs {
@@ -1333,7 +1336,7 @@ fn overlay_at(
     };
     let mut stack = col()
         .w_full()
-        .max_w(COLUMN + 2.0 * gutter)
+        .max_w(COLUMN.max(ask_width) + 2.0 * gutter)
         .px(gutter)
         .gap(6.0);
     if s.back.is_some() && !(s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open) {
@@ -1427,17 +1430,14 @@ fn overlay_at(
     } else {
         (0.0, 140.0)
     };
-    let wrap_radius = if !open {
-        ASK_HEIGHT / 2.0
-    } else if compact {
-        22.0
-    } else {
-        28.0
+    let wrap_radius = match (open, compact) {
+        (false, _) => ASK_HEIGHT / 2.0,
+        (true, true) => 22.0,
+        (true, false) => 28.0,
     };
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
-        .w_full()
         .h(ASK_HEIGHT)
         .items_center()
         .gap(gap)
@@ -1460,7 +1460,7 @@ fn overlay_at(
     let wrap = col()
         .key("ask-wrap")
         .w_full()
-        .max_w(if reading_dock { COLUMN } else { ask_width })
+        .max_w(ask_width)
         .self_center()
         .radius(wrap_radius)
         .motion(motion.card)
@@ -1469,14 +1469,8 @@ fn overlay_at(
     let dock = col().key("ask-controls").w_full();
     let (dock, bottom_inset) = if let Some(placement) = reading {
         // Center alignment divides the difference between the two side margins in half.
-        let bias = 2.0 * placement.center_offset;
-        (
-            dock.max_w(520.0)
-                .self_center()
-                .ml(bias.max(0.0))
-                .mr((-bias).max(0.0)),
-            16.0,
-        )
+        let bias = placement.center_offset;
+        (dock.self_center().ml(bias).mr(-bias), 16.0)
     } else {
         let inset = if s.companies.open {
             0.0
@@ -1514,12 +1508,8 @@ fn overlay_at(
                 )
         };
         let pill = raised(pill.child(field), p);
-        return place(
-            s,
-            stack.child(dock.child(wrap.child(pill))),
-            bottom_inset,
-            p,
-        );
+        let dock = dock.child(wrap.child(pill));
+        return place(s, stack.child(dock), bottom_inset, p);
     }
     let input = TextInput::new(&s.question)
         .plain()
@@ -1595,14 +1585,12 @@ fn overlay_at(
     let (fill, y, blur) = if open {
         (p.raised, 12.0, 32.0)
     } else {
-        (rune::Color::TRANSPARENT, 4.0, 18.0)
+        (p.card, 4.0, 18.0)
     };
-    let ring = if error {
-        p.warn
-    } else if open {
-        p.accent
+    let pill = if error {
+        pill.border(1.0, p.warn)
     } else {
-        rune::Color::TRANSPARENT
+        pill.focus_within_ring(1.5, -1.5, p.accent)
     };
     let field = field
         .children(lead)
@@ -1612,13 +1600,12 @@ fn overlay_at(
         .children(show_mic.then(|| microphone(p)))
         .child(action(s, p, pending, empty));
     let pill = pill
-        .fill(if open { p.raised } else { p.card })
-        .hover(if open { p.raised } else { p.chip })
-        .border(1.5, ring)
+        .fill(fill)
+        .hover(if open { fill } else { p.chip })
         .motion(motion.card)
         .child(field);
     let wrap = wrap
-        .fill(fill)
+        .fill(if open { fill } else { rune::Color::TRANSPARENT })
         .shadow(y, blur, p.shadow)
         .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
         .child(pill);

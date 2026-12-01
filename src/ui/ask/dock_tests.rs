@@ -50,10 +50,8 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     let field = element(&rt, "ask-pill");
     let suggestions = element(&rt, "ask-chip-row");
     assert_eq!(field.rect, rest);
-    assert_eq!(
-        (field.rect[3], field.radius),
-        (ASK_HEIGHT, ASK_HEIGHT / 2.0)
-    );
+    assert_eq!(field.rect[3], ASK_HEIGHT);
+    assert_eq!(field.radius, ASK_HEIGHT / 2.0);
     assert_eq!(suggestions.rect[3], 48.0);
     assert_eq!(suggestions.rect[1] + suggestions.rect[3], field.rect[1]);
     let attach = element(&rt, "ask-attach");
@@ -108,14 +106,13 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
 fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
     let mut rt = home((390.0, 844.0));
     let rest = element(&rt, "ask-pill").rect;
-    assert_eq!(rest[3], ASK_HEIGHT);
+    assert_eq!((rest[2], rest[3]), (358.0, ASK_HEIGHT));
     focus_question(&mut rt);
     let pill = element(&rt, "ask-pill");
-    let field = element(&rt, "ask-field");
     let [_, y, _, height] = pill.rect;
     let [_, dock_y, _, dock_height] = element(&rt, "ask-overlay").rect;
     assert_eq!(pill.rect, rest);
-    assert_eq!(field.rect, rest);
+    assert_eq!(element(&rt, "ask-field").rect, rest);
     assert_eq!(pill.radius, ASK_HEIGHT / 2.0);
     assert_eq!(dock_y + dock_height - y - height, 14.0);
 }

@@ -12,6 +12,7 @@ const PANE_WIDTH: f32 = 372.0;
 // Keep the existing split threshold for the usable page width after navigation.
 const SPLIT_WIDTH: f32 = 780.0;
 const ASK_WIDTH: f32 = 480.0;
+pub(in crate::ui) const ORDINARY_ASK_WIDTH: f32 = 640.0;
 pub(in crate::ui) const ASK_HEIGHT: f32 = 48.0;
 const ASK_GUTTER: f32 = 16.0;
 const ASK_BOTTOM: f32 = 20.0;
@@ -139,6 +140,7 @@ mod tests {
 
     #[test]
     fn split_pane_has_fixed_width_and_ask_fits_beside_it() {
+        assert_eq!(super::ORDINARY_ASK_WIDTH, 640.0);
         for (width, list_w, ask_x, ask_y, ask_w) in [
             (1320.0, 948.0, 234.0, 752.0, 480.0),
             (1024.0, 652.0, 86.0, 752.0, 480.0),

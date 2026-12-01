@@ -2434,7 +2434,7 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
         rect("ask-pill"),
     );
     let (left, right, width) = if size == DEFAULT_SIZE {
-        (32.0, 358.0, 520.0)
+        (32.0, 358.0, 640.0)
     } else {
         (16.0, 16.0, pane[2] - 32.0)
     };
@@ -2572,10 +2572,10 @@ fn assert_ask_bar_edge(
     p: theme::Palette,
 ) {
     let paint = ask_bar_paint(rt, "ask-pill");
-    if ring.a > 0.0 {
-        assert_eq!(paint.params[0], 1.5);
-    }
-    assert_eq!(paint.border, ring.premul(1.0));
+    let width = if ring.a == 0.0 { 0.0 } else { 1.0 };
+    let edge = (paint.rect, width, ring.premul(1.0));
+    let matches = |i: &rune::render::Instance| (i.rect, i.params[0], i.border) == edge;
+    assert!(rt.instances.iter().any(matches));
     assert_eq!(paint.radii[0], 24.0);
     let pose = rt.presented_pose("ask-wrap").unwrap();
     let [layer] = pose.shadows() else {
@@ -3235,6 +3235,7 @@ fn ask_card_fits_at_the_minimum_window_width_while_recording() {
 
     let field = rect_of(&rt, "ask-field");
     let card = rect_of(&rt, "ask-pill");
+    assert_eq!(card[2], 328.0);
     for key in [
         "meeting-pause",
         "meeting-transcript",
@@ -3447,10 +3448,8 @@ fn ask_card_focus_shows_quick_asks_and_more_on_every_page() {
         let card = rect_of(&rt, "ask-wrap");
         let field = rect_of(&rt, "ask-field");
         let row = rect_of(&rt, "ask-top-slot");
-        assert_eq!(
-            (card[3], bottom(card)),
-            (focused_card_geometry(&rt).0, bottom(field))
-        );
+        let (height, _) = focused_card_geometry(&rt);
+        assert_eq!((card[3], bottom(card)), (height, bottom(field)));
         assert!(inside(row, card) && bottom(row) <= field[1] + 1.0);
         if wide {
             let more = rect_of(&rt, "ask-options");
@@ -3510,8 +3509,7 @@ fn ask_card_quick_chip_press_sends_and_keeps_focus() {
         assert!(!rt.state.asks.is_empty());
         assert!(rt.state.question.focused && ask_editor(&rt).focused);
         poll_ask_bar(&mut rt);
-        assert!(rt.state.ask_open);
-        assert_eq!(rect_of(&rt, "ask-pill")[3], MOTION_PILL_H);
+        assert!(rt.state.ask_open && rect_of(&rt, "ask-pill")[3] == MOTION_PILL_H);
     });
 }
 #[test]
@@ -3834,7 +3832,8 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
             assert!(frame.2 > 4.0 && frame.2 < 12.0, "shadow mid-flight {frame:?}");
         }
         settle_ask_bar(&mut rt);
-        assert_ask_bar_edge(&rt, p.accent, (12.0, 32.0), p);
+        let focus_ring = p.accent;
+        assert_ask_bar_edge(&rt, focus_ring, (12.0, 32.0), p);
         assert!((bottom(presented_rect(&rt, "ask-pill")) - bottom(rest)).abs() <= 1.0);
     }
 }
@@ -4859,7 +4858,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     assert_eq!((head[0], head[2]), (left, 640.0), "header");
     assert_eq!(head[0], main[0], "title and notes align");
     let pill = rect(&rt, "ask-pill");
-    assert_eq!(pill[2], 520.0, "Ask bar width");
+    assert_eq!(pill[2], 640.0, "Ask bar width");
     assert_eq!(
         pill[0] + pill[2] / 2.0,
         pane[0] + (pane[2] + 32.0 - 358.0) / 2.0
@@ -4877,6 +4876,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     rt.settle_all();
     let sheet = rect(&rt, "meeting-transcript-surface");
     assert_eq!((sheet[0], sheet[2]), (main[0], 640.0), "transcript sheet");
+    assert_eq!(rect(&rt, "ask-pill")[2], pill[2]);
 }
 
 /// The presented rect of a keyed element, panicking with the key when it is missing.
@@ -5104,7 +5104,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         let pill_centre = |rt: &Runtime<State>| {
             let pill = presented_rect(rt, "ask-pill");
             let pane = presented_rect(rt, "meeting-pane");
-            assert_eq!(pill[2], 520.0, "Ask bar width");
+            assert_eq!(pill[2], 640.0, "Ask bar width");
             assert_eq!(
                 pill[0] + pill[2] / 2.0,
                 pane[0] + (pane[2] + 32.0 - 358.0) / 2.0,
@@ -5608,7 +5608,7 @@ fn the_stacked_meeting_centers_ask_in_the_pane() {
         assert_eq!((dock[0], dock[2]), (main[0], main[2]), "{size:?}");
         let [px, _, pw, _] = rect_of(&rt, "ask-pill");
         let [x, _, w, _] = rect_of(&rt, "meeting-pane");
-        assert_eq!((px + pw / 2.0, pw), (x + w / 2.0, 520.0), "{size:?}");
+        assert_eq!((px + pw / 2.0, pw), (x + w / 2.0, 640.0), "{size:?}");
     }
 }
 
@@ -7136,7 +7136,9 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
     on_ask_bar_pages("home_and_tasks_keep_the_shared_ask_placement", |rt, _| {
         let [x, y, w, h] = rect_of(rt, "ask-pill");
         let [dock_x, dock_y, dock_w, dock_h] = rect_of(rt, "ask-overlay");
-        assert_eq!((w, h), (480.0, 48.0));
+        let home = rt.state.page() == super::nav::Page::Home;
+        let width = if home { 640.0 } else { 480.0 };
+        assert_eq!((w, h), (width, 48.0));
         assert_eq!(x + w / 2.0, dock_x + dock_w / 2.0);
         assert_eq!(dock_y + dock_h - y - h, 14.0);
     });

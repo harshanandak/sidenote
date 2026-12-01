@@ -28,23 +28,17 @@ fn check_scroll(rt: &mut Runtime<State>, viewport: &'static str) {
     assert!(rt.find("ask-attach").is_none());
     let [x, y, w, h] = element(rt, viewport).rect;
     let (x, y) = (x + w / 2.0, y + h / 2.0);
-    for (dy, scrolled) in [
-        (-24.0, false),
-        (-2.0, true),
-        (2.0, true),
-        (16.0, true),
-        (1.0, false),
-        (7.0, false),
-        (-200.0, true),
-    ] {
+    let deltas = [-24.0, -2.0, 2.0, 16.0, 1.0, 7.0, -200.0];
+    let scrolled = [false, true, true, true, false, false, true];
+    let key = Some(dock_scroll_key(&rt.state, viewport));
+    for (dy, scrolled) in deltas.into_iter().zip(scrolled) {
         rt.wheel(x, y, dy);
         settle(rt);
         assert_eq!(
-            rt.state.ask_scroll.shown == Some(dock_scroll_key(&rt.state, viewport)),
-            scrolled,
+            (rt.state.ask_scroll.shown == key, bounds(rt)),
+            (scrolled, rest),
             "{viewport}: scroll {dy}"
         );
-        assert_eq!(bounds(rt), rest, "{viewport}: scroll {dy}");
     }
     let [_, top, _, height] = element(rt, "ask-overlay").rect;
     let [_, pill_top, _, pill_height] = element(rt, "ask-pill").rect;
