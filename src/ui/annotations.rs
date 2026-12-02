@@ -804,23 +804,18 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
     }
     let title = text(c.title()).max_lines(2).help(c.title());
     if s.annotations.review.is_some() {
-        return review_page(
-            s,
-            c,
-            width,
+        let header = screen_header(
+            title,
+            Some(
+                col()
+                    .gap(4.0)
+                    .child(roles::GROUP.wrap(c.app(), p.soft))
+                    .child(facts(c, p)),
+            ),
+            Vec::new(),
             p,
-            page.child(screen_header(
-                title,
-                Some(
-                    col()
-                        .gap(4.0)
-                        .child(roles::GROUP.wrap(c.app(), p.soft))
-                        .child(facts(c, p)),
-                ),
-                Vec::new(),
-                p,
-            )),
         );
+        return review_page(s, c, width, p, page, header);
     }
     let steps = c.data.keyframes.len();
     let meta = roles::meta_line(
@@ -1341,6 +1336,96 @@ mod tests {
             .find(|(text, _)| text.starts_with("Uses each capture's note"))
             .unwrap();
         assert_eq!(instructions[1] - (action[1] + action[3]), 14.0);
+    }
+
+    fn alternate_page_runtime(s: State) -> rune::Runtime<State> {
+        let pane_width = COLUMN + 2.0 * SIDE_GUTTER;
+        s.app_w.set(pane_width + nav::width(&s));
+        let mut rt = rune::Runtime::with_text(
+            s,
+            |s, _| {
+                let p = theme::palette(false);
+                pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (pane_width, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.frame(0.0);
+        rt
+    }
+
+    fn visible_text_rect(rt: &rune::Runtime<State>, matches: impl Fn(&str) -> bool) -> [f32; 4] {
+        rt.elements()
+            .iter()
+            .find(|el| !el.exiting && el.text.as_deref().is_some_and(&matches))
+            .unwrap()
+            .rect
+    }
+
+    #[test]
+    fn capture_review_has_one_shared_header_gap() {
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/annotations/synthetic.scrawl");
+        let capture = annotations::read_capture(&fixture).unwrap();
+        s.annotations.selected = Some(capture.folder.clone());
+        s.annotations.review = Some(
+            capture
+                .data
+                .keyframes
+                .iter()
+                .map(|frame| ReviewFrame {
+                    index: frame.index,
+                    included: true,
+                    masks: Vec::new(),
+                })
+                .collect(),
+        );
+        s.annotations.captures.push(capture);
+        let rt = alternate_page_runtime(s);
+        let facts = visible_text_rect(&rt, |text| text.ends_with("\u{a0}marks"));
+        let section = visible_text_rect(&rt, |text| text == "Review before sending");
+        assert_eq!(section[1] - (facts[1] + facts[3]), 14.0);
+    }
+
+    #[test]
+    fn notebook_metadata_has_one_shared_header_gap() {
+        use sidenote::core::annotations::notebook::Notebook;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let book = Notebook::new("Sample notebook");
+        s.annotations.notebooks.selected = Some(book.id.clone());
+        s.annotations.notebooks.title = TextEdit::new(&book.title);
+        s.annotations.notebooks.books.push(book);
+        s.annotations.notebooks.meta = true;
+        let rt = alternate_page_runtime(s);
+        let heading = visible_text_rect(&rt, |text| text == "Notebook details");
+        let input = rt.presented("notebook-title").unwrap().0;
+        assert_eq!(input[1] - (heading[1] + heading[3]), 14.0);
+    }
+
+    #[test]
+    fn notebook_note_has_one_shared_header_gap() {
+        use sidenote::core::annotations::notebook;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let (mut book, inputs, _) = notebook::synthetic(root.path(), 1).unwrap();
+        book.note = Some(notebook::synthetic_document(&book, &inputs).unwrap());
+        book.note_revision = book.revision;
+        s.annotations.notebooks.selected = Some(book.id.clone());
+        s.annotations.notebooks.books.push(book);
+        s.annotations.notebooks.note_open = true;
+        let rt = alternate_page_runtime(s);
+        let heading = rt.presented("notebook-note-title").unwrap().0;
+        let summary = rt.presented("notebook-note-summary").unwrap().0;
+        assert_eq!(summary[1] - (heading[1] + heading[3]), 14.0);
     }
 
     #[test]

@@ -571,15 +571,19 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
     if s.annotations.notebooks.meta {
         let kit = theme::kit(&p);
         return page
-            .child(screen_header(text("Notebook details"), None, Vec::new(), p))
             .child(
-                TextInput::new(&s.annotations.notebooks.title)
-                    .label("Notebook title")
-                    .placeholder("Notebook title")
-                    .on_edit(|s: &mut State| &mut s.annotations.notebooks.title)
-                    .build(&kit)
-                    .key("notebook-title")
-                    .w_full(),
+                col()
+                    .w_full()
+                    .child(screen_header(text("Notebook details"), None, Vec::new(), p))
+                    .child(
+                        TextInput::new(&s.annotations.notebooks.title)
+                            .label("Notebook title")
+                            .placeholder("Notebook title")
+                            .on_edit(|s: &mut State| &mut s.annotations.notebooks.title)
+                            .build(&kit)
+                            .key("notebook-title")
+                            .w_full(),
+                    ),
             )
             .child(
                 TextInput::new(&s.annotations.notebooks.purpose)
@@ -906,22 +910,25 @@ fn note_page(s: &State, book: &Notebook, width: f32, p: Palette, mut page: El) -
     }
     let value = &reading;
     let title = value["title"].as_str().unwrap();
-    page = page
-        .child(screen_header(
-            text(title)
-                .max_lines(2)
-                .help(title)
-                .key("notebook-note-title"),
-            None,
-            Vec::new(),
-            p,
-        ))
-        .child(
-            roles::READ
-                .wrap(value["summary"].as_str().unwrap(), p.ink)
-                .key("notebook-note-summary")
-                .selectable(true),
-        );
+    page = page.child(
+        col()
+            .w_full()
+            .child(screen_header(
+                text(title)
+                    .max_lines(2)
+                    .help(title)
+                    .key("notebook-note-title"),
+                None,
+                Vec::new(),
+                p,
+            ))
+            .child(
+                roles::READ
+                    .wrap(value["summary"].as_str().unwrap(), p.ink)
+                    .key("notebook-note-summary")
+                    .selectable(true),
+            ),
+    );
     for (i, section) in value["sections"].as_array().unwrap().iter().enumerate() {
         page = page.child(
             roles::SECTION
