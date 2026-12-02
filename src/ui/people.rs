@@ -719,8 +719,8 @@ fn section(s: &State, k: &Kit, p: Palette, compact: bool, layer: &mut Vec<El>) -
 mod tests {
     use super::fixture::{fixture, tap};
     use super::*;
-    use crate::ui::{Event, edit_worker::Job};
-    use rune::{Key, Runtime};
+    use crate::ui::{Event, edit_worker::Job, theme};
+    use rune::{Key, Runtime, text::TextSystem};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -741,10 +741,15 @@ mod tests {
         });
         rt.frame(0.0);
         assert_eq!(rt.presented("people-roster").unwrap().0[2], 640.0);
-        let suggestion = rt.presented("person-suggestion-jamie").unwrap().0;
+        let [x, y, width, height] = rt.presented("person-suggestion-jamie").unwrap().0;
         let confirm = rt.presented("person-confirm-jamie").unwrap().0;
-        assert_eq!(suggestion[3], 32.0);
-        assert!(confirm[1] >= suggestion[1] + suggestion[3]);
+        let company = rt.presented("person-company-cell-jamie").unwrap().0;
+        let mut text = TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
+        let (full_width, line) = text.measure("Suggested: Our team", roles::META.style(), 1.0);
+        assert!(height >= line && height % line == 0.0);
+        assert!(width + 0.5 >= full_width || height > line);
+        assert!(x + width <= company[0]);
+        assert!(x + width <= confirm[0] || y + height <= confirm[1]);
         tap(&mut rt, "person-confirm-jamie");
         assert_eq!(rt.state.people.prefs.people_sides["jamie"], Side::OurTeam);
     }
