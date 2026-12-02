@@ -260,7 +260,7 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
         .admit_ended_notes(root, hex, Automatic, |_, _, id| {
             let saved = meeting_parts::read(root, id)?.unwrap();
             let capture = Capture::read(&folder, &saved)?;
-            if !capture.eligible(root, id, &capture.revision())? {
+            if !capture.eligible(root, id, &capture.revision(), true)? {
                 return Ok(None);
             }
             queue::bind_fixture(root, &folder, &saved, &settings).map(Some)
@@ -273,7 +273,11 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
     let mut manifest: serde_json::Value = serde_json::from_slice(&unknown.manifest).unwrap();
     manifest["duration_ms"] = serde_json::Value::Null;
     unknown.manifest = serde_json::to_vec(&manifest).unwrap();
-    assert!(!unknown.eligible(root, ID, &unknown.revision()).unwrap());
+    assert!(
+        !unknown
+            .eligible(root, ID, &unknown.revision(), true)
+            .unwrap()
+    );
     ended
         .save_progress(root, false, Some((second_id, 900_000)))
         .unwrap();
@@ -339,12 +343,24 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
 }
 
 fn blocked_capture_setup() -> (Temp, PathBuf, NotesSettings, Generation) {
+    bound_capture_setup(300_000)
+}
+
+fn set_capture_duration(folder: &Path, duration: u64) {
+    let path = folder.join("manifest.json");
+    let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
+    manifest["duration_ms"] = duration.into();
+    store_io::write(&path, &manifest).unwrap();
+}
+
+fn bound_capture_setup(duration: u64) -> (Temp, PathBuf, NotesSettings, Generation) {
     let (temp, first, settings) = routing_setup();
     let root = &temp.0;
     let config_path = root.join("config.json");
     let mut config: crate::core::Config = store_io::read(&config_path).unwrap();
     config.labs.after_stop_language_routing = false;
     store_io::write(&config_path, &config).unwrap();
+    set_capture_duration(&first, duration);
     Meeting::begin(root, ID, 1793946600000).unwrap();
     let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
     let folder = ended.prepare_notes(root, first.parent().unwrap()).unwrap();
@@ -355,6 +371,186 @@ fn blocked_capture_setup() -> (Temp, PathBuf, NotesSettings, Generation) {
     )
     .unwrap();
     (temp, folder, settings, generation)
+}
+
+fn guard_path(root: &Path) -> PathBuf {
+    root.join(format!("local/recording-guard/{ID}.json"))
+}
+
+fn write_short_guard(path: &Path, key: &str) -> Vec<u8> {
+    let state = serde_json::json!({"short":true,"kept":false,"input_revision":key});
+    let bytes = serde_json::to_vec(&state).unwrap();
+    store_io::atomic_write(path, &bytes).unwrap();
+    bytes
+}
+
+const STALE_GUARD: &str = "ended:1:stale";
+
+#[test]
+fn busy_bound_guard_does_not_starve_a_later_job() {
+    contended_bound_job(false);
+}
+
+#[test]
+fn busy_bound_delete_claim_does_not_abort_the_drain() {
+    contended_bound_job(true);
+}
+
+fn contended_bound_job(deletion: bool) {
+    const LATER: &str = "1793946900000-456";
+    let (temp, folder, settings, generation) = blocked_capture_setup();
+    let root = &temp.0;
+    let meetings = root.join("meetings");
+    let later = meetings.join(LATER);
+    fs::create_dir(&later).unwrap();
+    for file in ["manifest.json", "transcript.ndjson", "quick-title.json"] {
+        fs::copy(meetings.join(ID).join(file), later.join(file)).unwrap();
+    }
+    let admission = queue::enqueue_request(root, &meetings, LATER, None, &settings, false).unwrap();
+    assert!(matches!(admission, Admission::Queued(_)));
+    let job = root.join(format!("local/notes-jobs/{ID}.json"));
+    let receipt = fs::read(&job).unwrap();
+    let outputs = [
+        "english-transcript.md",
+        "english-summary.json",
+        crate::core::live::NOTES_FILE,
+    ]
+    .map(|name| folder.join(name));
+    let before = outputs.each_ref().map(|path| fs::read(path).ok());
+    let guard = guard_path(root);
+    write_short_guard(&guard, STALE_GUARD);
+    let claim = if deletion {
+        crate::core::meeting_delete::writer_claim(root, ID).unwrap()
+    } else {
+        crate::core::meeting_delete::MeetingClaim::try_lock(&guard.with_extension("lock")).unwrap()
+    };
+    let mut selected = false;
+    queue::BEFORE_JOB_CLAIM.set(Some(Box::new(move |id| {
+        if id == ID {
+            assert!(!selected, "the drain selected the same contended job twice");
+            selected = true;
+        }
+    })));
+    let mut other = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(root, &settings, &mut other);
+    drop(queue::BEFORE_JOB_CLAIM.take());
+    assert_eq!(other.calls.len(), 2);
+    assert!(later.join("english-summary.json").is_file());
+    assert_eq!(fs::read(job).unwrap(), receipt);
+    assert_eq!(outputs.map(|path| fs::read(path).ok()), before);
+    drop(claim);
+    let mut retry = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(root, &settings, &mut retry);
+    assert_eq!(retry.calls.len(), 2);
+    assert!(folder.join("english-summary.json").is_file());
+    assert_eq!(
+        queue::read(root, ID).unwrap().unwrap().generation,
+        Some(generation)
+    );
+}
+
+#[test]
+fn keep_during_prompt_guard_check_retries_the_bound_request() {
+    use crate::core::recording_guard as guard;
+    let (temp, folder, settings, generation) = blocked_capture_setup();
+    let root = &temp.0;
+    let meetings = root.join("meetings");
+    set_capture_duration(&meetings.join(ID), 20_000);
+    let claim_root = root.clone();
+    queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || {
+        assert_eq!(
+            guard::eligibility(&claim_root, &meetings, ID).unwrap(),
+            guard::Eligibility::Short
+        );
+        guard::BEFORE_GUARD_LOCK.set(Some(Box::new(move || {
+            guard::keep_in(&claim_root, ID).unwrap();
+        })));
+    })));
+    let mut blocked = Fake::new(vec![]);
+    drain(root, &settings, &mut blocked);
+    assert!(blocked.calls.is_empty());
+    let saved = queue::read(root, ID).unwrap().unwrap();
+    assert_eq!(saved.generation.as_ref(), Some(&generation));
+    assert_eq!(saved.state, JobState::Queued);
+    assert_eq!(guard::receipt(root, ID), guard::Eligibility::Eligible);
+    let mut retry = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    drain(root, &settings, &mut retry);
+    assert_eq!(retry.calls.len(), 2);
+    assert!(folder.join("english-summary.json").is_file());
+    assert_eq!(
+        queue::read(root, ID).unwrap().unwrap().generation,
+        Some(generation)
+    );
+}
+
+#[test]
+fn bound_short_capture_publishes_only_when_its_guard_needs_updating() {
+    for existing in [None, Some(false), Some(true)] {
+        let (temp, folder, settings, generation) = bound_capture_setup(20_000);
+        let root = &temp.0;
+        let guard = guard_path(root);
+        let revision = fs::read_to_string(folder.join("sidenote-notes-binding-1")).unwrap();
+        let initial = existing.map(|current| {
+            write_short_guard(&guard, if current { &revision } else { STALE_GUARD })
+        });
+        let mut launched = false;
+        queue::start_worker_in(root, &root.join("meetings"), i64::MAX, || {
+            launched = true;
+            assert_eq!(fs::read(&guard).ok(), initial);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(launched, existing != Some(true));
+        let mut fake = Fake::new(vec![]);
+        drain(root, &settings, &mut fake);
+        assert!(fake.calls.is_empty());
+        let state: serde_json::Value = store_io::read(&guard).unwrap();
+        assert_eq!(state["short"], true);
+        assert_eq!(state["input_revision"], revision);
+        if existing == Some(true) {
+            assert_eq!(fs::read(&guard).ok(), initial);
+        }
+        let saved = queue::read(root, ID).unwrap().unwrap();
+        assert_eq!(saved.generation, Some(generation));
+        assert_eq!(saved.state, JobState::Queued);
+    }
+}
+
+#[test]
+fn readiness_scan_leaves_guard_transitions_to_the_locked_check() {
+    let (temp, folder, settings, _) = blocked_capture_setup();
+    let root = &temp.0;
+    let config = root.join("config.json");
+    let mut settings_file: crate::core::Config = store_io::read(&config).unwrap();
+    settings_file.engine_settings.steps.tasks = false;
+    store_io::write(&config, &settings_file).unwrap();
+    let guard = guard_path(root);
+    let before = write_short_guard(&guard, STALE_GUARD);
+    let mut launched = false;
+    queue::start_worker_in(root, &root.join("meetings"), i64::MAX, || {
+        launched = true;
+        assert_eq!(fs::read(&guard)?, before);
+        Ok(())
+    })
+    .unwrap();
+    assert!(launched);
+    let scanned = guard.clone();
+    queue::BEFORE_JOB_CLAIM.set(Some(Box::new(move |id| {
+        assert_eq!(id, ID);
+        assert_eq!(fs::read(&scanned).unwrap(), before);
+    })));
+    let claimed = guard.clone();
+    let revision = fs::read_to_string(folder.join("sidenote-notes-binding-1")).unwrap();
+    queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || {
+        let state: serde_json::Value = store_io::read(&claimed).unwrap();
+        assert_eq!(state["short"], false);
+        assert_eq!(state["input_revision"], revision);
+    })));
+    let mut fake = Fake::new(vec![Ok(summary())]);
+    drain(root, &settings, &mut fake);
+    drop(queue::BEFORE_JOB_CLAIM.take());
+    assert!(queue::AFTER_BOUND_CAPTURE.take().is_none());
+    assert_eq!(fake.calls.len(), 1);
 }
 
 fn assert_refused(root: &Path, settings: &NotesSettings, generation: &Generation) {
