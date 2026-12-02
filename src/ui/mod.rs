@@ -2377,6 +2377,9 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             return true;
         }
         if e.key == Key::Escape {
+            if people::close_detail(s, tx) {
+                return true;
+            }
             if s.people.team_editor.is_some() {
                 teams::cancel(s);
             } else {

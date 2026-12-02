@@ -93,3 +93,86 @@ fn people_fixture_projects_team_and_unassigned() {
     tap(&mut rt, "settings-tab-1");
     assert!(rt.find("person-tamsin vale").is_some());
 }
+
+#[test]
+fn person_detail_docks_beside_ask_and_covers_the_list_on_phone() {
+    let mut rt = fixture(1320.0, 900.0);
+    rt.on_key = Some(crate::ui::on_key);
+    let opener = "person-open-delivery person 00";
+    tap(&mut rt, "person-delivery person 00");
+
+    for (width, detail_w, ask_w) in [
+        (1320.0, 372.0, 480.0),
+        (820.0, 372.0, 416.0),
+        (360.0, 360.0, 328.0),
+    ] {
+        rt.set_viewport((width, 900.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let rect = |key| rt.presented(key).unwrap().0;
+        let [x, y, w, h] = rect("people-panel");
+        let [ask_x, ask_y, ask_width, _] = rect("ask-wrap");
+        let list = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("people-scroll"))
+            .unwrap();
+        assert_eq!((w, x + w, ask_width), (detail_w, width, ask_w));
+        let column = if width > 360.0 {
+            assert_eq!(rect("detail-pane-edge"), [x, y, 1.0, h]);
+            assert_eq!(list.rect[0] + list.rect[2], x);
+            assert!(!list.inert);
+            list.rect
+        } else {
+            assert!(list.inert && list.opacity == 0.0);
+            assert!(rt.presented("detail-pane-edge").is_none());
+            assert!(y + h <= ask_y);
+            rect("people-panel")
+        };
+        assert_eq!(ask_x + ask_width / 2.0, column[0] + column[2] / 2.0);
+    }
+
+    tap(&mut rt, "people-panel-close");
+    assert!(rt.find("people-panel").is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.focused && el.key.as_deref() == Some(opener))
+    );
+
+    rt.key(rune::Key::Text(" ".into()).into());
+    rt.settle_all();
+    rt.frame(0.0);
+    let [_, y, _, h] = rt.presented("people-panel-close").unwrap().0;
+    let y = y + h / 2.0;
+    rt.pointer_down(350.0, y);
+    rt.pointer_up(350.0, y);
+    rt.frame(0.0);
+    assert!(!rt.elements().iter().any(|el| el.focused));
+    rt.key(rune::Key::Escape.into());
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.page() == crate::ui::nav::Page::People);
+    assert!(rt.find("people-panel").is_none());
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|el| el.focused && el.key.as_deref() == Some(opener))
+    );
+    rt.key(rune::Key::Escape.into());
+    assert!(rt.state.page() == crate::ui::nav::Page::Meetings);
+}
+
+#[test]
+fn team_add_reuses_the_editor_inside_the_people_pane() {
+    let mut rt = fixture(1320.0, 900.0);
+    tap(&mut rt, "people-teams");
+    tap(&mut rt, "team-add");
+    let pane = rt.presented("people-panel").unwrap().0;
+    let editor = rt.presented("team-editor").unwrap().0;
+    assert_eq!(pane[2], 372.0);
+    assert_eq!((editor[0], editor[2]), (pane[0], pane[2]));
+    tap(&mut rt, "team-cancel");
+    assert!(rt.find("people-panel").is_none());
+    assert!(rt.find("team-add").is_some());
+}

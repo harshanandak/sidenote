@@ -22,6 +22,9 @@ use std::path::Path;
 
 #[cfg(test)]
 mod fixture;
+mod pane;
+
+pub(super) use pane::{close_detail, view as pane};
 
 const UNASSIGNED_KEY: &str = "unassigned";
 const UNASSIGNED_LABEL: &str = "Unassigned (no team)";
@@ -53,6 +56,7 @@ pub struct PeopleUi {
     pub prefs: core::UiPrefs,
     pub team_editor: Option<TeamEditor>,
     pub notice: Option<String>,
+    pub(super) detail: Option<String>,
     teams_open: bool,
     visible_per_team: BTreeMap<String, usize>,
 }
@@ -84,6 +88,7 @@ impl PeopleUi {
             prefs: prefs.clone(),
             team_editor: None,
             notice,
+            detail: None,
             teams_open: false,
             visible_per_team: BTreeMap::new(),
         }
@@ -118,6 +123,7 @@ impl State {
             return;
         }
         self.go_home();
+        self.people.detail = None;
         self.view = tasks::View::People;
         self.nav_done();
     }
@@ -129,6 +135,7 @@ impl State {
         if self.view != tasks::View::People {
             self.open_people();
         }
+        self.people.detail = None;
         self.people.tab = tab.min(Page::People.tabs().len() - 1);
         if rune::tooling::headless_run().is_none() || super::isolated() {
             let mut prefs = core::UiPrefs::load(&self.store.root);
@@ -324,7 +331,15 @@ pub fn person_row(
     layer: &mut Vec<El>,
 ) -> El {
     let id = core::people::key(&person.name);
-    let company = s.companies.data.company_for(&person.name);
+    let on_people_page = s.page() == nav::Page::People;
+    let open_person = {
+        let id = id.clone();
+        move |s: &mut State, tx: &mut rune::Tx| {
+            s.more_menu = None;
+            s.people.detail = Some(id.clone());
+            tx.focus("people-panel-close", tx.by_keys() || tx.focus_visible());
+        }
+    };
     let email = s
         .companies
         .data
@@ -332,27 +347,24 @@ pub fn person_row(
         .people
         .get(&id)
         .and_then(|l| l.email.as_deref());
-    let mut name = col().grow(1.0).min_w(0.0).gap(3.0).child(
-        roles::NAME
-            .wrap(&person.name, p.ink)
-            .max_lines(2)
-            .help(&person.name),
-    );
+    let name = roles::NAME
+        .wrap(&person.name, p.ink)
+        .max_lines(2)
+        .help(&person.name);
+    let name = if on_people_page {
+        super::widgets::pressable(name)
+            .key(format!("person-open-{id}"))
+            .label(format!("Open {}", person.name))
+            .button_disabled(s.people.team_editor.is_some())
+            .on_press_tx(open_person.clone())
+    } else {
+        name
+    };
+    let mut name = col().grow(1.0).min_w(0.0).gap(3.0).child(name);
     if person.is_self {
         name = name.child(roles::META.line("You", p.soft));
     }
-    let company_name = company.map(|c| c.name.as_str()).or_else(|| {
-        (!s.companies
-            .data
-            .catalog
-            .people
-            .get(&id)
-            .is_some_and(|link| link.company_id.is_none()))
-        .then_some(person.company.as_deref())
-        .flatten()
-    });
-    let company_name =
-        company_name.filter(|_| !(person.manual_side && person.side == Some(Side::External)));
+    let company_name = company_name(s, person);
     if let Some(company_name) = company_name {
         name = name.child(roles::META.line(company_name, p.soft));
     }
@@ -428,6 +440,9 @@ pub fn person_row(
         .unwrap_or_else(|| "Unknown".into());
     let menu = person_menu(s, person, k, p, layer);
     let mut line = cards::row_shell().key(format!("person-{id}"));
+    if on_people_page && s.people.team_editor.is_none() {
+        line = line.on_press_tx(open_person).focusable(false);
+    }
     if compact {
         line = line
             .flex_wrap()
@@ -467,14 +482,32 @@ pub fn person_row(
             .child(menu.w(32.0));
     }
     let mut out = col().w_full().child(line);
-    if s.companies.person.as_deref() == Some(&person.name) {
+    if s.companies.person.as_deref() == Some(&person.name)
+        && (!on_people_page || s.people.detail.as_deref() != Some(&id))
+    {
         out = out.child(super::companies::person_editor(s, k, p));
     }
     out
 }
-pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) -> El {
+fn company_name<'a>(s: &'a State, person: &'a Person) -> Option<&'a str> {
+    let id = core::people::key(&person.name);
+    let company = s.companies.data.company_for(&person.name);
+    let name = company.map(|c| c.name.as_str()).or_else(|| {
+        (!s.companies
+            .data
+            .catalog
+            .people
+            .get(&id)
+            .is_some_and(|link| link.company_id.is_none()))
+        .then_some(person.company.as_deref())
+        .flatten()
+    });
+    name.filter(|_| !(person.manual_side && person.side == Some(Side::External)))
+}
+
+fn list(s: &State, k: &Kit, p: Palette, width: f32, people: &[Person], layer: &mut Vec<El>) -> El {
     let tab = s.people.tab;
-    let compact = s.app_w.get() - nav::width(s) < COLUMN + 2.0 * SIDE_GUTTER;
+    let compact = width < COLUMN + 2.0 * SIDE_GUTTER;
     let doc = col()
         .pt(22.0)
         .pb(32.0)
@@ -485,24 +518,33 @@ pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) 
             p,
         ))
         .child(settings::tab_bar(s, p, false, Page::People, tab))
-        .child(section(s, k, p, compact, layer));
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(super::ask::page_scroll(
-            s,
-            page_shell(doc, None, p),
-            "people-scroll",
-        ))
-        .child(super::ask::overlay(s, k, p, "people-scroll", layer))
+        .child(section(s, k, p, compact, people, layer));
+    super::ask::page_scroll(s, page_shell(doc, None, p), "people-scroll")
 }
 
 pub(super) fn content(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    section(s, k, p, s.app_w.get() - nav::width(s) < 900.0, layer)
+    let compact = s.app_w.get() - nav::width(s) < 900.0;
+    section(s, k, p, compact, &roster(s), layer)
 }
 
-fn section(s: &State, k: &Kit, p: Palette, compact: bool, layer: &mut Vec<El>) -> El {
+fn roster(s: &State) -> Vec<Person> {
+    core::people::roster(
+        &s.meetings,
+        &s.tasks.teams,
+        &s.tasks.all,
+        &s.people.prefs,
+        &s.people.affiliations,
+    )
+}
+
+fn section(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    compact: bool,
+    people: &[Person],
+    layer: &mut Vec<El>,
+) -> El {
     let tab = s.people.tab;
     if tab == 2 {
         return empty_state(
@@ -514,13 +556,6 @@ fn section(s: &State, k: &Kit, p: Palette, compact: bool, layer: &mut Vec<El>) -
         .key("people-import");
     }
     let query = s.people.search.text.to_lowercase();
-    let people = core::people::roster(
-        &s.meetings,
-        &s.tasks.teams,
-        &s.tasks.all,
-        &s.people.prefs,
-        &s.people.affiliations,
-    );
     let filtered: Vec<_> = people
         .iter()
         .filter(|person| {
@@ -976,6 +1011,10 @@ mod tests {
                     first.path,
                     "focus after mounting {key}"
                 );
+                let opener = format!("person-open-design person {index}");
+                assert_eq!(first.key.as_deref(), Some(opener.as_str()));
+                rt.key(Key::Tab.into());
+                rt.frame(0.2);
                 rt.key(Key::Tab.into());
                 rt.frame(0.2);
                 let next = visible_focus(rt);
