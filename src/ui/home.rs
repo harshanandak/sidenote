@@ -1,10 +1,10 @@
 use super::{
-    State, ask, cards, list, roles,
-    theme::{PAGE_TITLE, Palette},
-    widgets::notice_bar,
+    State, ask, cards, roles,
+    theme::Palette,
+    widgets::{notice_bar, page_shell, screen_header},
 };
 use chrono::{Local, NaiveDate, Timelike};
-use rune::{El, col, row};
+use rune::{El, col, row, text};
 use rune_kit::Kit;
 use sidenote::core::{Meeting, TaskItem, TaskStatus, Teams, is_cleared, people};
 use std::collections::HashSet;
@@ -203,8 +203,10 @@ fn document(s: &State, p: Palette, narrow: bool, today: NaiveDate, hour: u32) ->
     let t = &s.tasks;
     let (needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
     let tiles = if narrow { col() } else { row() };
-    let hello = list::text_title(&greeting(hour, owner), PAGE_TITLE, p).key("home-greeting");
-    let date = roles::META.wrap(today.format("%A %-d %B").to_string(), p.soft);
+    let hello = text(greeting(hour, owner)).key("home-greeting");
+    let date = roles::META
+        .wrap(today.format("%A %-d %B").to_string(), p.soft)
+        .key("home-date");
     // Task tiles and cards follow the Tasks feature switch, like the sidebar row.
     let on = s.config.features.tasks;
     let tasks = on.then(|| {
@@ -216,24 +218,23 @@ fn document(s: &State, p: Palette, narrow: bool, today: NaiveDate, hour: u32) ->
         )
     });
     let meetings = tile("home-meetings-tile", meetings_label(recent.len()), None, p);
-    col()
-        .w_full()
-        .max_w(860.0)
-        .px(if narrow { 16.0 } else { 40.0 })
-        .py(24.0)
-        .pb(ask::FADE_CLEAR)
+    let cards = col()
         .gap(16.0)
-        .child(col().gap(4.0).child(hello).child(date))
         .child(tiles.gap(12.0).children(tasks).child(meetings))
         .child(daily_brief(&recent, summary.map(String::as_str), p))
         .children(on.then(|| task_card("home-needs-you", "Needs you", &needs, today, p)))
-        .children(on.then(|| task_card("home-waiting", "Waiting on others", &waiting, today, p)))
+        .children(on.then(|| task_card("home-waiting", "Waiting on others", &waiting, today, p)));
+    let body = col()
+        .pt(24.0)
+        .pb(ask::FADE_CLEAR)
+        .child(screen_header(hello, Some(date), Vec::new(), p))
+        .child(cards);
+    page_shell(s, body, None, p)
 }
 
 pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let now = Local::now();
-    let doc = document(s, p, narrow, now.date_naive(), now.hour());
-    let body = col().w_full().items_center().child(doc);
+    let body = document(s, p, narrow, now.date_naive(), now.hour());
     col()
         .key("meeting-pane")
         .grow(1.0)
@@ -257,6 +258,38 @@ mod tests {
     }
 
     const TODAY: NaiveDate = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
+
+    #[test]
+    fn home_uses_the_page_shell() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        for (width, column_width) in [(1320.0, 640.0), (360.0, 328.0)] {
+            let mut state = State::new();
+            state.go_home();
+            state.sidebar_open.set(true);
+            state.config.features.tasks = true;
+            let mut rt = Runtime::with_text(
+                state,
+                super::super::view,
+                (width, 900.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let rect = |key| rt.presented(key).unwrap().0;
+            let shell = rect("page-shell");
+            let header = rect("screen-header");
+            let greeting = rect("home-greeting");
+            let date = rect("home-date");
+            let tile = rect("home-tasks-tile");
+            assert_eq!(header[0], shell[0] + (shell[2] - column_width) / 2.0);
+            assert_eq!((header[0], header[2]), (greeting[0], column_width));
+            assert_eq!(greeting[2], column_width);
+            assert_eq!(date[1] - (greeting[1] + greeting[3]), 4.0);
+            assert_eq!(tile[1] - (date[1] + date[3]), 14.0);
+        }
+    }
 
     fn meeting(root: &std::path::Path, date: NaiveDate, summary: &str) -> Meeting {
         let dir = root.join(date.to_string());

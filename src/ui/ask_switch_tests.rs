@@ -5366,7 +5366,7 @@ fn home_column_stays_centred_when_the_sidebar_toggles() {
     for dark in [false, true] {
         let mut rt = home_ask((1334.0, 900.0), dark);
         let hello = presented_rect(&rt, "home-greeting");
-        assert_eq!(hello[2], 780.0, "home column width");
+        assert_eq!(hello[2], 640.0, "home column width");
         assert!(
             (hello[0] + hello[2] / 2.0 - 769.5).abs() <= 0.5,
             "home centred open {hello:?}"
@@ -5375,7 +5375,7 @@ fn home_column_stays_centred_when_the_sidebar_toggles() {
         rt.settle_all();
         rt.frame(0.0);
         let hello = presented_rect(&rt, "home-greeting");
-        assert_eq!(hello[2], 780.0, "home column width");
+        assert_eq!(hello[2], 640.0, "home column width");
         assert!(
             (hello[0] + hello[2] / 2.0 - 667.0).abs() <= 0.5,
             "home centred closed {hello:?}"
