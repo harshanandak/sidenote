@@ -442,7 +442,6 @@ pub(super) fn list_section(s: &State, p: Palette) -> El {
     col()
         .w_full()
         .gap(10.0)
-        .mt(18.0)
         .mb(16.0)
         .child(
             row()
@@ -460,50 +459,53 @@ pub(super) fn list_section(s: &State, p: Palette) -> El {
         .key("notebooks-list")
 }
 pub(super) fn picker(s: &State, p: Palette) -> El {
-    let mut page = col().w_full().gap(16.0).child(screen_header(
+    let header = screen_header(
         text("Add to notebook"),
         Some(roles::SMALL.wrap("Choose a notebook for this capture.", p.soft)),
         Vec::new(),
         p,
-    ));
+    );
+    let mut choices = col().w_full().gap(16.0);
     for b in &s.annotations.notebooks.books {
         let id = b.id.clone();
-        page = page.child(
+        choices = choices.child(
             link(&b.title, p)
                 .key(format!("choose-notebook-{}", b.id))
                 .on_press(move |s: &mut State| s.add_to_chosen_notebook(&id)),
         );
     }
-    page.child(
-        primary("New notebook", "picker-new-notebook", p)
-            .on_press(|s: &mut State| s.new_notebook()),
-    )
-    .child(
-        crate::ui::widgets::action("Cancel", p)
-            .on_press(|s: &mut State| s.annotations.notebooks.picker = None),
-    )
+    choices = choices
+        .child(
+            primary("New notebook", "picker-new-notebook", p)
+                .on_press(|s: &mut State| s.new_notebook()),
+        )
+        .child(
+            crate::ui::widgets::action("Cancel", p)
+                .on_press(|s: &mut State| s.annotations.notebooks.picker = None),
+        );
+    col().w_full().child(header).child(choices)
 }
 pub(super) fn confirmation(s: &State, p: Palette) -> El {
     let path = s.annotations.notebooks.shared.as_ref().unwrap();
     let copy = path.clone();
     let reveal = path.clone();
+    let header = screen_header(
+        text("HTML page saved"),
+        Some(roles::READ.wrap(
+            "One file with your note and approved images. It works offline and is ready to share.",
+            p.ink,
+        )),
+        Vec::new(),
+        p,
+    );
     col()
         .w_full()
         .gap(18.0)
         .key("share-confirmation")
-        .child(screen_header(
-            text("HTML page saved"),
-            Some(roles::READ.wrap(
-                "One file with your note and approved images. It works offline and is ready to share.",
-                p.ink,
-            )),
-            Vec::new(),
-            p,
-        ))
-        .child(roles::SMALL.wrap(
+        .child(col().w_full().child(header).child(roles::SMALL.wrap(
             path.file_name().unwrap_or_default().to_string_lossy(),
             p.soft,
-        ))
+        )))
         .child(
             row()
                 .gap(12.0)
@@ -610,7 +612,8 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
     }
     let meta =
         (!book.purpose.is_empty()).then(|| roles::READ.wrap(&book.purpose, p.soft).max_lines(1));
-    page = page
+    let header = col()
+        .w_full()
         .child(screen_header(
             text(&book.title).max_lines(2).help(book.title.clone()),
             meta,
@@ -621,6 +624,7 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
             "Uses each capture's note, no images sent. Drag or Alt+Up/Down to reorder.",
             p.soft,
         ));
+    page = page.child(header);
     for (i, r) in book.captures.iter().enumerate() {
         let key = r.key.clone();
         let keyboard_key = key.clone();

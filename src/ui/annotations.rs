@@ -653,6 +653,12 @@ fn frame_image(
     p: Palette,
 ) -> El {
     let unavailable = "Frame image unavailable";
+    let loading = || {
+        loading_state("Loading frame image...", s, p)
+            .role("status")
+            .padding(20.0)
+            .w(width)
+    };
     let (image, [w, h]) = match s.annotations.images.get(index) {
         Some(Ok(image)) => {
             if image.error().is_some() {
@@ -660,18 +666,12 @@ fn frame_image(
                     .w(width);
             }
             let Some(size) = image.size() else {
-                return loading_state("Loading frame image...", s, p)
-                    .padding(20.0)
-                    .w(width);
+                return loading();
             };
             (image, size)
         }
         Some(Err(error)) => return error_state(unavailable, error, None, p).w(width),
-        None => {
-            return loading_state("Loading frame image...", s, p)
-                .padding(20.0)
-                .w(width);
-        }
+        None => return loading(),
     };
     let height = width * h as f32 / w as f32;
     let mut canvas = el()
@@ -786,7 +786,7 @@ fn capture_menu(s: &State, c: &Capture, p: Palette, layer: &mut Vec<El>) -> El {
 const TRANSCRIPT_CHUNK: usize = 28;
 
 fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<El>) -> El {
-    let mut page = col().w_full().gap(14.0).child(
+    let page = col().w_full().gap(14.0).child(
         crate::ui::widgets::action("Back to annotations", p)
             .key("annotations-back")
             .self_start()
@@ -832,7 +832,7 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
         ],
         p,
     );
-    page = page.child(screen_header(
+    let header = col().w_full().child(screen_header(
         title,
         Some(meta),
         vec![filmstrip::view_switch(s, p), capture_menu(s, c, p, layer)],
@@ -878,15 +878,16 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
         } else {
             text = text.child(roles::SMALL.wrap("This capture has no transcript yet.", p.soft));
         }
-        return page.child(hex::settings::panel(p).child(text.padding(18.0)));
+        return page.child(header.child(hex::settings::panel(p).child(text.padding(18.0))));
     }
+    let mut body = col().w_full().gap(14.0);
     if s.annotations.filmstrip && steps > 0 {
-        page = page.child(filmstrip::view(s, c, width, p));
+        body = body.child(filmstrip::view(s, c, width, p));
     } else {
-        page = blocks(s, c, width, p, page);
+        body = blocks(s, c, width, p, body);
     }
     if steps == 0 {
-        page = page.child(roles::SMALL.wrap("This capture has no keyframes yet.", p.soft));
+        body = body.child(roles::SMALL.wrap("This capture has no keyframes yet.", p.soft));
     }
     let missing: Vec<_> = c
         .data
@@ -896,12 +897,12 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
         .filter(|(_, m)| c.frame_for_mark(m).is_none())
         .collect();
     if !missing.is_empty() {
-        page = page.child(roles::GROUP.wrap("Marks without a matching frame", p.soft));
+        body = body.child(roles::GROUP.wrap("Marks without a matching frame", p.soft));
         for (i, mark) in missing {
-            page = page.child(callout(c, i + 1, mark, p));
+            body = body.child(callout(c, i + 1, mark, p));
         }
     }
-    page
+    page.child(header.child(body))
 }
 fn blocks(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
     let side_by_side = width >= 640.0;
@@ -1279,7 +1280,67 @@ mod tests {
                     .iter()
                     .any(|el| { el.text.as_deref() == Some("Looking for captures...") })
             );
+            let obsolete_empty = |el: &rune::ElementInfo| {
+                !el.exiting && el.text.as_deref() == Some("No annotations yet")
+            };
+            assert!(!rt.elements().iter().any(obsolete_empty));
         }
+    }
+
+    #[test]
+    fn annotation_details_use_shared_layout_and_loading_status() {
+        use rune::{Env, Runtime, accesskit::Role, text::TextSystem};
+        use sidenote::core::annotations::notebook::Notebook;
+
+        let root = tempfile::tempdir().unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+        let mut s = State::new_in(Some(store), false);
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        s.annotations.captures =
+            annotations::scan(&fixtures.join("tests/fixtures/annotations")).captures;
+        s.annotations.selected = Some(s.annotations.captures[0].folder.clone());
+        s.annotations.filmstrip = true;
+        let pane_width = COLUMN + 2.0 * SIDE_GUTTER;
+        s.app_w.set(pane_width + nav::width(&s));
+        let mut rt = Runtime::with_text(
+            s,
+            |s, cx| {
+                s.ask_settings.reduced_motion.set(cx.is_reduced_motion());
+                let p = theme::palette(false);
+                pane(s, &theme::kit(&p), p, false, &mut Vec::new())
+            },
+            (pane_width, 600.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        for reduced_motion in [false, true] {
+            rt.set_system_reduced_motion(reduced_motion);
+            rt.frame(0.0);
+            let tree = rt.accessibility_tree();
+            assert!(
+                tree.nodes
+                    .iter()
+                    .any(|(_, node)| node.role() == Role::Status)
+            );
+        }
+        let switch = rt.presented("annotation-view").unwrap().0;
+        let filmstrip = rt.presented("annotation-filmstrip-view").unwrap().0;
+        assert_eq!(filmstrip[1] - (switch[1] + switch[3]), 14.0);
+
+        rt.update(|s, _| {
+            let book = Notebook::new("Sample notebook");
+            s.annotations.notebooks.selected = Some(book.id.clone());
+            s.annotations.notebooks.books.push(book);
+        });
+        rt.frame(0.0);
+        let action = rt.presented("write-notebook-note").unwrap().0;
+        let elements = rt.elements();
+        let (_, instructions) = elements
+            .iter()
+            .filter_map(|el| Some((el.text.as_deref()?, el.rect)))
+            .find(|(text, _)| text.starts_with("Uses each capture's note"))
+            .unwrap();
+        assert_eq!(instructions[1] - (action[1] + action[3]), 14.0);
     }
 
     #[test]
