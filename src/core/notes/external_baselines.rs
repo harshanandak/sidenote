@@ -142,12 +142,25 @@ impl Capture {
         format!("ended:{}:{}", self.parts.len(), hash.finalize().to_hex())
     }
 
-    pub(super) fn eligible(&self, root: &Path, id: &str, revision: &str) -> io::Result<bool> {
-        use crate::core::recording_guard::{Eligibility, eligibility_captured};
-        Ok(
-            eligibility_captured(root, id, &self.manifest, &self.transcript, Some(revision))?
-                == Eligibility::Eligible,
-        )
+    pub(super) fn eligible(
+        &self,
+        root: &Path,
+        id: &str,
+        revision: &str,
+        publish: bool,
+    ) -> io::Result<bool> {
+        use crate::core::recording_guard as guard;
+        if !publish {
+            return guard::captured_ready(root, id, &self.manifest, &self.transcript, revision);
+        }
+        let eligibility = guard::eligibility_captured(
+            root,
+            id,
+            &self.manifest,
+            &self.transcript,
+            Some(revision),
+        )?;
+        Ok(eligibility == guard::Eligibility::Eligible)
     }
 
     pub(super) fn transcript(&self) -> io::Result<&str> {
