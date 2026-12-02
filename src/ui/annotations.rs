@@ -8,8 +8,8 @@ use super::{
     hex, nav, roles,
     theme::{self, Palette},
     widgets::{
-        COLUMN, SIDE_GUTTER, empty_state, error_state, link, loading_state, page_shell, pressable,
-        screen_header,
+        COLUMN, SIDE_GUTTER, link, page_shell, pressable, screen_header,
+        state::{empty_state, error_state, loading_state},
     },
 };
 use rune::{Color, El, Image, ImageCache, Key, Span, TextEdit, col, el, row, text};
