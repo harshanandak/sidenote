@@ -139,7 +139,13 @@ thread_local! {
     pub(super) static BINDING_READ_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
+const RESTORE_BINDING: &str = "Restore the original notes receipt and prepared input";
+
 fn read_binding_marker(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if let Some(checkpoint) = BEFORE_BINDING_MARKER_READ.take() {
+        checkpoint();
+    }
     #[cfg(all(test, windows))]
     if let Some(code) = BINDING_READ_ERROR.get() {
         return Err(io::Error::from_raw_os_error(code));
@@ -172,9 +178,29 @@ fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<bo
             ))
         }
         Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Err(store_io::invalid(
-            "Restore the original notes receipt and prepared input",
-        )),
+        _ => Err(store_io::invalid(RESTORE_BINDING)),
+    }
+}
+
+pub(in crate::core) fn binding_mismatch(error: &io::Error) -> bool {
+    store_io::message(error) == Some(RESTORE_BINDING)
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+pub(in crate::core) fn publish_binding(
+    path: &Path,
+    revision: &str,
+    check: impl FnMut(store_io::WriteStage) -> io::Result<()>,
+) -> io::Result<()> {
+    match store_io::publish_rename_checked(path, revision.as_bytes(), check) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if read_binding_marker(path)? == revision.as_bytes() {
+                Ok(())
+            } else {
+                Err(store_io::invalid(RESTORE_BINDING))
+            }
+        }
+        result => result,
     }
 }
 
@@ -441,6 +467,10 @@ pub(in crate::core) fn try_job_claim(
     root: &Path,
     id: &str,
 ) -> io::Result<core::meeting_delete::MeetingClaim> {
+    #[cfg(test)]
+    if let Some(checkpoint) = BEFORE_TRY_JOB_CLAIM.take() {
+        checkpoint();
+    }
     core::meeting_delete::MeetingClaim::try_lock(&jobs(root).join(format!("{id}.lock")))
 }
 
@@ -454,6 +484,10 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    pub(in crate::core) static BEFORE_TRY_JOB_CLAIM: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+    pub(in crate::core) static BEFORE_BINDING_MARKER_READ: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
     pub(super) static ON_ADMISSION_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
     pub(super) static AFTER_BOUND_CAPTURE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
@@ -580,8 +614,12 @@ pub(crate) fn enqueue_request(
         current_binding(root, id, job.and_then(|j| j.input_revision.as_deref()))
             .map(|binding| binding.is_some())
     };
-    check(previous.as_ref())?;
-    if let Some(job) = previous.filter(keep) {
+    let optimistic = match check(previous.as_ref()) {
+        Ok(_) => true,
+        Err(error) if binding_mismatch(&error) => false,
+        Err(error) => return Err(error),
+    };
+    if optimistic && let Some(job) = previous.filter(keep) {
         return Ok(Admission::Existing(job.generation));
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
@@ -590,13 +628,14 @@ pub(crate) fn enqueue_request(
         checkpoint();
     }
     let previous = read(root, id)?;
-    if check(previous.as_ref())? {
+    let bound = check(previous.as_ref())?;
+    if let Some(job) = previous.as_ref().filter(|job| keep(job)) {
+        return Ok(Admission::Existing(job.generation.clone()));
+    }
+    if bound {
         return Err(store_io::invalid(
             "This notes request is already bound to its prepared input",
         ));
-    }
-    if let Some(job) = previous.as_ref().filter(|job| keep(job)) {
-        return Ok(Admission::Existing(job.generation.clone()));
     }
     let recovery = mode == Some(Request::UseCodex);
     let mode = if recovery {
@@ -1439,7 +1478,7 @@ pub(super) fn drain_locked(
                     if job.state == JobState::HelperMissing
                         && !binding_refused(root, id, job.input_revision.as_deref()) =>
                 {
-                    missing.push((id.to_owned(), job.as_ref().clone()))
+                    missing.push(id.to_owned())
                 }
                 Err(_) => {
                     let Some(_recycle) = core::meeting_delete::claim_write(root, id)? else {
@@ -1465,10 +1504,26 @@ pub(super) fn drain_locked(
                 .effective_helper()
                 .is_some_and(|h| run.installed(h))
         {
-            for (id, mut job) in missing {
+            for id in missing {
                 let Some(_recycle) = core::meeting_delete::claim_write(root, &id)? else {
                     continue;
                 };
+                let _job_lock = match try_job_claim(root, &id) {
+                    Ok(claim) => claim,
+                    Err(error) if core::meeting_delete::busy(&error) => {
+                        deferred.insert(id);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                let Some(mut job) = read(root, &id)? else {
+                    continue;
+                };
+                if job.state != JobState::HelperMissing
+                    || current_binding(root, &id, job.input_revision.as_deref()).is_err()
+                {
+                    continue;
+                }
                 write(
                     root,
                     &id,
@@ -1977,10 +2032,9 @@ pub(super) fn bind_fixture(
     let generation = Generation::new()?;
     let mut job = Job::new(None, settings);
     job.generation = Some(generation.clone());
-    store_io::atomic_write(
-        &binding_path(folder, saved.parts.len()),
-        revision.as_bytes(),
-    )?;
+    publish_binding(&binding_path(folder, saved.parts.len()), &revision, |_| {
+        Ok(())
+    })?;
     job.input_revision = Some(revision);
     store_io::write(&job_path(root, &saved.id), &job)?;
     Ok(generation)

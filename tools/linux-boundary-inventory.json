@@ -255,7 +255,7 @@
 
   "src/core/notes/tests/review.rs": "857fcf69160dfae6a0741873e6ce298b255b0f35dff05969f61510fccb2487fd",
 
-  "src/core/notes/tests/routing.rs": "8b302801f3a41e8f50f90b88f1211797007701c7013ffe6a22ab62aecc25217b",
+  "src/core/notes/tests/routing.rs": "9ca48922e353029650a22ed563f10d0d6812ace6f39be5acc59acfb8c536ac4b",
 
   "src/core/notes/tests/translated/claude.rs": "f39973c8924cf54194c5a13de1612054d4c8dbdf4c7d12d11759831fd5d0ba74",
 
@@ -331,7 +331,7 @@
 
   "src/core/speech_sessions.rs": "61acd03987a7ada59244f50877470d96c4859d4989a125abc983051c6afff6a8",
 
-  "src/core/store_io.rs": "2963901600db1b32acf854f6e6079f0294ac9e6655b39476ab1db03ebdf3b0a7",
+  "src/core/store_io.rs": "3926607a0ac15261eb0bb92faea3f32b0ebd9a03f2f7888aaac85c0ae0ab59dc",
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 

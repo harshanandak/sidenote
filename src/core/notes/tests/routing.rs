@@ -212,6 +212,144 @@ fn damaged_bound_receipt_stays_visible_and_inactive_without_rewriting_it() {
 }
 
 #[test]
+fn optimistic_binding_read_converges_on_the_admitted_generation() {
+    for prepare in [false, true] {
+        let (temp, first, settings) = routing_setup();
+        let root = &temp.0;
+        let hex = first.parent().unwrap();
+        Meeting::begin(root, ID, 1793946600000).unwrap();
+        let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
+        let folder = ended.prepare_notes(root, hex).unwrap();
+        queue::BEFORE_BINDING_MARKER_READ.set(Some(Box::new({
+            let (root, folder, ended, settings) = (
+                root.clone(),
+                folder.clone(),
+                ended.clone(),
+                settings.clone(),
+            );
+            move || {
+                let _claim = queue::try_job_claim(&root, ID).unwrap();
+                queue::bind_fixture(&root, &folder, &ended, &settings).unwrap();
+                if prepare {
+                    queue::BEFORE_BINDING_MARKER_READ.set(Some(Box::new(move || {
+                        let claim = queue::try_job_claim(&root, ID);
+                        assert!(claim.is_err_and(|e| crate::core::meeting_delete::busy(&e)));
+                    })));
+                }
+            }
+        })));
+        let submit = || {
+            queue::enqueue_request(
+                root,
+                folder.parent().unwrap(),
+                ID,
+                Some(Request::TryAgain),
+                &settings,
+                false,
+            )
+        };
+        let admission = if prepare {
+            let result = ended
+                .admit_ended_notes(root, hex, Automatic, |_, _, _| submit().map(Some))
+                .unwrap();
+            let EndedNotes::Admitted(admission) = result else {
+                panic!("preparation failed to confirm the admitted binding: {result:?}");
+            };
+            admission
+        } else {
+            submit().unwrap()
+        };
+        let saved = queue::read(root, ID).unwrap().unwrap();
+        assert!(queue::BEFORE_BINDING_MARKER_READ.take().is_none());
+        assert!(saved.generation.is_some());
+        assert_eq!(admission, Admission::Existing(saved.generation));
+        assert_eq!(
+            fs::read(folder.join("sidenote-notes-binding-1")).unwrap(),
+            saved.input_revision.unwrap().as_bytes(),
+        );
+    }
+}
+
+#[test]
+fn missing_helper_sweep_preserves_the_receipt_that_won_the_job_claim() {
+    sweep_claim(false);
+    sweep_claim(true);
+}
+
+fn sweep_claim(busy: bool) {
+    struct Installing<F>(std::cell::Cell<Option<F>>, Fake);
+    impl<F: FnOnce()> Run for Installing<F> {
+        fn installed(&self, _: Helper) -> bool {
+            if let Some(checkpoint) = self.0.take() {
+                checkpoint();
+            }
+            true
+        }
+        fn run(
+            &mut self,
+            helper: Helper,
+            model: &str,
+            prompt: String,
+            timeout: Duration,
+        ) -> Result<String, Failure> {
+            self.1.run(helper, model, prompt, timeout)
+        }
+    }
+
+    let (temp, first, settings) = routing_setup();
+    let root = &temp.0;
+    let hex = first.parent().unwrap();
+    Meeting::begin(root, ID, 1793946600000).unwrap();
+    let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
+    let folder = ended.prepare_notes(root, hex).unwrap();
+    queue::enqueue_in(
+        root,
+        folder.parent().unwrap(),
+        ID,
+        Some(Request::TryAgain),
+        &settings,
+    )
+    .unwrap();
+    let path = root.join(format!("local/notes-jobs/{ID}.json"));
+    let mut missing = queue::read(root, ID).unwrap().unwrap();
+    missing.state = JobState::HelperMissing;
+    store_io::write(&path, &missing).unwrap();
+
+    let later = enqueue_later(root, hex, &settings);
+    let _claim = busy.then(|| queue::try_job_claim(root, ID).unwrap());
+    if busy {
+        queue::BEFORE_JOB_CLAIM.set(Some(Box::new(|id| assert_ne!(id, ID))));
+    }
+    let marker = folder.join("sidenote-notes-binding-1");
+    let winner = std::cell::Cell::new(None);
+    let checkpoint = || {
+        if busy {
+            winner.set(Some((fs::read(&path).unwrap(), None)));
+            return;
+        }
+        let _claim = queue::try_job_claim(root, ID).unwrap();
+        let generation = queue::bind_fixture(root, &folder, &ended, &settings).unwrap();
+        let mut accepted = queue::read(root, ID).unwrap().unwrap();
+        assert_ne!(accepted.generation, missing.generation);
+        assert_eq!(accepted.generation, Some(generation));
+        accepted.state = JobState::NoHelper;
+        store_io::write(&path, &accepted).unwrap();
+        let binding = fs::read(&marker).unwrap();
+        winner.set(Some((fs::read(&path).unwrap(), Some(binding))));
+    };
+    let mut run = Installing(
+        std::cell::Cell::new(Some(checkpoint)),
+        Fake::new(vec![Ok(summary()), Ok(sorted())]),
+    );
+    drain(root, &settings, &mut run);
+    drop(queue::BEFORE_JOB_CLAIM.take());
+    let (receipt, binding) = winner.take().unwrap();
+    assert_eq!(fs::read(path).unwrap(), receipt);
+    assert_eq!(fs::read(marker).ok(), binding);
+    assert!(later.join("english-summary.json").is_file());
+}
+
+#[test]
 fn ended_worker_admits_resumed_capture_and_keeps_it_through_drain() {
     let changed = "Wrong speech ".repeat(25);
     let auth = JobState::HelperAuth { exit: Some(1) };
@@ -396,18 +534,22 @@ fn busy_bound_delete_claim_does_not_abort_the_drain() {
     contended_bound_job(true);
 }
 
-fn contended_bound_job(deletion: bool) {
+fn enqueue_later(root: &Path, meetings: &Path, settings: &NotesSettings) -> PathBuf {
     const LATER: &str = "1793946900000-456";
-    let (temp, folder, settings, generation) = blocked_capture_setup();
-    let root = &temp.0;
-    let meetings = root.join("meetings");
     let later = meetings.join(LATER);
     fs::create_dir(&later).unwrap();
     for file in ["manifest.json", "transcript.ndjson", "quick-title.json"] {
         fs::copy(meetings.join(ID).join(file), later.join(file)).unwrap();
     }
-    let admission = queue::enqueue_request(root, &meetings, LATER, None, &settings, false).unwrap();
+    let admission = queue::enqueue_request(root, meetings, LATER, None, settings, false).unwrap();
     assert!(matches!(admission, Admission::Queued(_)));
+    later
+}
+
+fn contended_bound_job(deletion: bool) {
+    let (temp, folder, settings, generation) = blocked_capture_setup();
+    let root = &temp.0;
+    let later = enqueue_later(root, &root.join("meetings"), &settings);
     let job = root.join(format!("local/notes-jobs/{ID}.json"));
     let receipt = fs::read(&job).unwrap();
     let outputs = [
