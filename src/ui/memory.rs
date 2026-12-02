@@ -4,17 +4,16 @@
 use super::{
     State,
     check::{copy_row, prose, source_rows},
-    list::text_title,
     roles, rows,
     tasks::{button, prop_row},
     theme::Palette,
     widgets::{
-        ButtonDisabled, badge, dot, hairline, list_and_panel, notice_bar, panel_frame, panel_top,
-        pressable, spaced_caps, split_geometry,
+        ButtonDisabled, badge, dot, hairline, list_and_panel, notice_bar, page_shell, panel_frame,
+        panel_top, pressable, screen_header, spaced_caps, split_geometry,
     },
 };
 use chrono::{DateTime, Local, NaiveDate};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row};
+use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea, TextInput};
 use sidenote::core::memory::{
     AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryRecord, MemorySource, MemoryStore,
@@ -1510,36 +1509,32 @@ fn list_column(
         return settled::all(s, p, narrow);
     }
     if !m.browse {
-        return landing::column(s, k, p, narrow);
+        return landing::column(s, k, p);
     }
-    let side = if narrow {
-        16.0
-    } else if m.panel {
-        24.0
-    } else {
-        40.0
-    };
     let lay = Lay {
         compact: narrow || list_w < 700.0,
         project: list_w >= 800.0,
     };
-    let mut doc = col()
-        .key("memory-top")
-        .w_full()
-        .max_w(920.0)
-        .px(side)
-        .pt(if narrow { 8.0 } else { 18.0 })
-        .pb(56.0)
-        .child(text_title("Memory", if narrow { 26.0 } else { 30.0 }, p).mb(4.0))
-        .mb(14.0);
-    if let Some(id) = &m.meeting {
+    let meta = m.meeting.as_ref().map(|id| {
         let title = s
             .meetings
             .iter()
             .find(|meeting| &meeting.id == id)
             .map_or(id.as_str(), |meeting| meeting.title.as_str());
-        doc = doc.child(roles::META.wrap(format!("From {title}"), p.soft).mb(10.0));
-    }
+        roles::META
+            .wrap(format!("From {title}"), p.soft)
+            .key("memory-meeting")
+    });
+    let mut doc = col()
+        .key("memory-top")
+        .pt(if narrow { 8.0 } else { 18.0 })
+        .pb(56.0)
+        .child(screen_header(
+            text("Memory").key("memory-title"),
+            meta,
+            Vec::new(),
+            p,
+        ));
     if !m.migrated {
         doc = doc.child(migration_banner(s, narrow, p).mb(14.0));
         match m.before {
@@ -1555,7 +1550,8 @@ fn list_column(
         doc = doc.child(if m.tab == Tab::Review {
             proposal_list(s, lay, p)
         } else {
-            record_list(s, list_w.min(920.0) - 2.0 * side, p)
+            let width = rune::memo::layout_with("memory-top", |rect| rect[2]).unwrap_or(list_w);
+            record_list(s, width, p)
         });
         let forgotten = m
             .records
@@ -1572,8 +1568,7 @@ fn list_column(
             );
         }
     }
-    let viewport =
-        super::ask::page_scroll(s, col().w_full().items_center().child(doc), "memory-scroll");
+    let viewport = super::ask::page_scroll(s, page_shell(doc, None, p), "memory-scroll");
     col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
@@ -2425,6 +2420,79 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod refresh_tests {
     use super::*;
+
+    fn assert_memory_page_geometry(browse: bool) {
+        use crate::ui::theme;
+        use rune::{Env, Runtime, text::TextSystem};
+
+        for (width, column_width) in [(1320.0, 640.0), (360.0, 328.0)] {
+            let mut state = State::new();
+            state.go_home();
+            state.sidebar_open.set(true);
+            state.config.features.memory = true;
+            state.memory_open = true;
+            state.memory.migrated = true;
+            state.memory.browse = browse;
+            state.memory.records = vec![synthetic_record(
+                "sample",
+                RecordType::Decision,
+                "Synthetic workshop",
+            )];
+            if browse {
+                state.memory.meeting = Some("Synthetic workshop".into());
+            }
+            let mut rt = Runtime::with_text(
+                state,
+                super::super::view,
+                (width, 900.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let rect = |key| {
+                rt.presented(key)
+                    .unwrap_or_else(|| panic!("Missing {key}"))
+                    .0
+            };
+            let shell = rect("page-shell");
+            let header = rect("screen-header");
+            let title = rect("memory-title");
+            let meta = rect(if browse {
+                "memory-meeting"
+            } else {
+                "memory-count"
+            });
+            let header_end = if browse {
+                meta
+            } else {
+                let action = rect("memory-browse");
+                assert_eq!(action[1] - (meta[1] + meta[3]), 8.0);
+                action
+            };
+            assert_eq!(header[0], shell[0] + (shell[2] - column_width) / 2.0);
+            assert_eq!(
+                (title[0], title[2], title[3]),
+                (header[0], column_width, 32.0)
+            );
+            assert_eq!(meta[1] - (title[1] + title[3]), 4.0);
+            assert_eq!(
+                rect("mem-search")[1] - (header_end[1] + header_end[3]),
+                14.0
+            );
+        }
+    }
+
+    #[test]
+    fn memory_landing_uses_the_shared_shell_and_header() {
+        assert_memory_page_geometry(false);
+    }
+
+    #[test]
+    fn memory_browse_uses_the_shared_shell_and_header() {
+        assert_memory_page_geometry(true);
+    }
 
     fn synthetic_record(id: &str, kind: RecordType, project: &str) -> MemoryRecord {
         serde_json::from_value(serde_json::json!({

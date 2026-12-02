@@ -23,7 +23,7 @@ fn search(s: &State, k: &Kit, p: Palette) -> El {
     TextInput::new(&s.memory.search)
         .plain()
         .leading_icon(&icons::SEARCH)
-        .leading_icon_size(16.0)
+        .leading_icon_size(icons::ROW)
         .placeholder("Ask or search what Sidenote remembers")
         .on_edit(|s: &mut State| &mut s.memory.search)
         .on_key(search_key)
@@ -579,46 +579,37 @@ fn legacy_comments(s: &State, p: Palette) -> Option<El> {
     Some(list)
 }
 
-pub(super) fn column(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
+pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
     let m = &s.memory;
-    let mut doc = col()
-        .key("memory-top")
+    let total = m.count_kind(None);
+    let actions = (total > 0 || !m.proposals.is_empty())
+        .then(|| {
+            button(
+                if total == 0 {
+                    "Browse all".into()
+                } else {
+                    format!("Browse all {total}")
+                },
+                "memory-browse",
+                false,
+                p,
+            )
+            .on_press(|s: &mut State| {
+                s.close_record();
+                s.memory.browse = true;
+            })
+        })
+        .into_iter()
+        .collect();
+    let meta = (!m.records.is_empty() || !m.proposals.is_empty()).then(|| count(s, p));
+    let header = screen_header(text("Memory").key("memory-title"), meta, actions, p);
+    let mut content = col()
         .w_full()
-        .max_w(940.0)
-        .px(if narrow { 16.0 } else { 40.0 })
-        .pt(22.0)
-        .pb(56.0)
         .gap(12.0)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(text_title("Memory", if narrow { 26.0 } else { 30.0 }, p))
-                .children(
-                    (m.count_kind(None) > 0 || !m.proposals.is_empty()).then(|| {
-                        button(
-                            if m.count_kind(None) == 0 {
-                                "Browse all".into()
-                            } else {
-                                format!("Browse all {}", m.count_kind(None))
-                            },
-                            "memory-browse",
-                            false,
-                            p,
-                        )
-                        .on_press(|s: &mut State| {
-                            s.close_record();
-                            s.memory.browse = true;
-                        })
-                    }),
-                ),
-        )
-        .children((!m.records.is_empty() || !m.proposals.is_empty()).then(|| count(s, p)))
         .child(search(s, k, p).w_full().mb(6.0));
     let query = m.search.text.trim().to_lowercase();
     if query.is_empty() && m.records.is_empty() && m.proposals.is_empty() {
-        doc = doc.child(cards::panel(p).child(
+        content = content.child(cards::panel(p).child(
             col()
                 .padding(16.0)
                 .gap(6.0)
@@ -640,19 +631,20 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         })
         .collect();
     if !m.proposals.is_empty() || !query.is_empty() {
-        doc = doc.child(roles::GROUP.wrap(
+        content = content.child(roles::GROUP.wrap(
             format!("Needs you · {} of at most 5", pending.len().min(5)),
             p.soft,
         ));
         for pp in pending.into_iter().take(5) {
-            doc = doc.child(proposal(s, k, pp, p));
+            content = content.child(proposal(s, k, pp, p));
         }
         if m.proposals.len() > 5 {
-            doc = doc.child(roles::META.wrap("Browse all to see the remaining proposals.", p.soft));
+            content = content
+                .child(roles::META.wrap("Browse all to see the remaining proposals.", p.soft));
         }
     }
     if !query.is_empty() {
-        doc = doc.child(roles::GROUP.wrap("Search results", p.soft));
+        content = content.child(roles::GROUP.wrap("Search results", p.soft));
         let mut found = 0;
         for record in m
             .records
@@ -661,7 +653,7 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
         {
             found += 1;
             let id = record.id.clone();
-            doc = doc.child(
+            content = content.child(
                 cards::panel(p).child(
                     cards::row_shell()
                         .child(cards::copy(
@@ -678,19 +670,24 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette, narrow: bool) -> El {
             );
         }
         if found == 0 {
-            doc = doc.child(roles::SMALL.wrap(
+            content = content.child(roles::SMALL.wrap(
                 "No saved memory matches this search. Press Enter to ask Sidenote.",
                 p.soft,
             ));
         }
     } else {
-        doc = doc
+        content = content
             .children(legacy_comments(s, p))
             .children(super::settled::section(s, p))
             .child(recent(s, p));
     }
-    let viewport =
-        crate::ui::ask::page_scroll(s, col().w_full().items_center().child(doc), "memory-scroll");
+    let doc = col()
+        .key("memory-top")
+        .pt(22.0)
+        .pb(56.0)
+        .child(header)
+        .child(content);
+    let viewport = crate::ui::ask::page_scroll(s, page_shell(doc, None, p), "memory-scroll");
     let pane = col().key("memory-landing");
     pane.grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }

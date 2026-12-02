@@ -1,6 +1,6 @@
 //! Automatic settlements are distinct from the owner's memory decisions.
 use super::*;
-use crate::ui::{cards, icons};
+use crate::ui::{cards, icons, list::text_title, theme::PAGE_TITLE};
 use sidenote::core::{self, settle};
 mod change;
 
@@ -234,7 +234,7 @@ pub fn all(s: &State, p: Palette, narrow: bool) -> El {
                     .w_full()
                     .items_center()
                     .justify_between()
-                    .child(text_title("Settled by Sidenote", 30.0, p))
+                    .child(text_title("Settled by Sidenote", PAGE_TITLE, p))
                     .child(button("Back to Memory", "settle-back", false, p).on_press(
                         |s: &mut State| {
                             s.memory.settle_all = false;
