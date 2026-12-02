@@ -1571,9 +1571,10 @@ fn assert_no_ask_alert(rt: &Runtime<State>) {
     assert!(!rt.state.ask_errors.contains_key(MEETING));
     assert!(!rt.elements().iter().any(|e| {
         e.role == "alert"
-            && e.text
-                .as_deref()
-                .is_some_and(|text| text.starts_with("Could not answer."))
+            && (e.key.as_deref() == Some("ask-answer-error")
+                || e.text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("Could not answer.")))
     }));
 }
 
@@ -2139,7 +2140,12 @@ fn first_model(s: &State, agent: &str) -> (String, Option<String>) {
 /// Applies events until the answer for the open meeting has been saved.
 #[cfg(debug_assertions)]
 fn finish_answer(rt: &mut Runtime<State>) {
-    while rt.state.asks.contains_key(MEETING) {
+    finish_answer_in_scope(rt, MEETING);
+}
+
+#[cfg(debug_assertions)]
+fn finish_answer_in_scope(rt: &mut Runtime<State>, scope: &str) {
+    while rt.state.asks.contains_key(scope) {
         let event = rt
             .state
             .events_rx
@@ -4261,9 +4267,170 @@ fn ask_bar_error_rings_the_pill_in_warn() {
             },
         );
         assert!(rt.state.ask_open);
-        assert_rendered(rt, &format!("Could not answer. {message}"), true);
+        assert_rendered(rt, "Could not answer.", true);
+        assert_rendered(rt, message, true);
+        let banner = element(rt, "ask-answer-error");
+        assert_eq!(banner.role, "alert");
+        assert_eq!(banner.fill, p.warnbg);
+        assert_ask_error_name(rt, message);
         assert_ask_bar_edge(rt, p.warn, (12.0, 32.0), p);
     });
+}
+
+fn assert_ask_error_name(rt: &Runtime<State>, detail: &str) {
+    let tree = rt.accessibility_tree();
+    let alert = tree
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .find(|node| node.author_id() == Some("ask-answer-error"))
+        .unwrap();
+    assert_eq!(alert.role(), rune::accesskit::Role::Alert);
+    assert_eq!(
+        alert.label(),
+        Some(format!("Could not answer. {detail}").as_str())
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn ask_error_actions_fit_beside_the_transcript_and_the_tasks_pane() {
+    if in_parent("ask_error_actions_fit_beside_the_transcript_and_the_tasks_pane") {
+        return;
+    }
+    *core::ask_session::STAND_IN.lock().unwrap() = Some(fake_helper);
+    GATE.store(true, SeqCst);
+    let size = (1320.0, 900.0);
+    for reading in [true, false] {
+        let mut rt = if reading {
+            page_with_cited_point_at(size)
+        } else {
+            ask_page_fixture(size)
+        };
+        wait_for_memory_startup(&mut rt);
+        rt.set_system_reduced_motion(true);
+        CODEX_FAILS.store(true, SeqCst);
+        rt.update(|s, _| {
+            scene_agents(s, ALL_AGENTS);
+            s.runner = Some("Codex".into());
+            if reading {
+                s.meeting_ui.tabs = false;
+                s.toggle_transcript();
+            } else {
+                s.set_view(tasks::View::Tasks);
+                s.tasks.layout = core::TasksLayout::List;
+                s.open_add();
+            }
+            s.ask_open = true;
+            s.send(STOP_QUESTION);
+        });
+        let scope = rt.state.ask_key();
+        finish_answer_in_scope(&mut rt, &scope);
+        settle_ask_bar(&mut rt);
+        let error = rt.state.ask_errors[&scope].clone();
+        assert!(error.contains("Codex is not available"), "{error}");
+        assert!(rt.state.saved.messages.is_empty());
+
+        if reading {
+            assert!(rt.state.transcript_open);
+            let thread = rect_of(&rt, "ask-thread");
+            let scroll = rect_of(&rt, "thread-scroll");
+            let transcript = rect_of(&rt, "transcript-scroll");
+            // Remove the measured error height, then budget for main's one-line error,
+            // the action row, spacing and the transcript's 56 px minimum, with 4 px to spare.
+            let main_error = 16.0 + rect_of(&rt, "ask-retry")[3] + 6.0 + 8.0 + 4.0;
+            let chrome = scroll[1] - thread[1];
+            let short = (size.1 - transcript[3] - thread[3] + chrome + main_error + 60.0).ceil();
+            assert!(
+                short < 600.0,
+                "expected a short Reading viewport, got {short}"
+            );
+            rt.set_viewport((size.0, short), 1.0);
+            settle_ask_bar(&mut rt);
+            assert!(rect_of(&rt, "transcript-scroll")[3] >= 56.0);
+        } else {
+            assert_eq!(rect_of(&rt, "tasks-panel")[2], 372.0);
+        }
+
+        let thread = element(&rt, "ask-thread");
+        assert!(thread.opacity > 0.99 && !thread.inert, "{thread:?}");
+        for key in ["ask-answer-error", "ask-retry", "ask-error-model"] {
+            let control = element(&rt, key);
+            assert!(control.opacity > 0.99 && !control.inert, "{control:?}");
+            assert!(
+                control.visible[2] > 0.0 && control.visible[3] > 0.0,
+                "{control:?}"
+            );
+            assert_eq!(control.visible, control.rect, "{key} is clipped");
+            assert!(inside(control.rect, thread.rect), "{key} is outside Ask");
+        }
+        assert_ask_error_name(&rt, &error);
+        let tree = rt.accessibility_tree();
+        for (key, name) in [
+            ("ask-retry", "Try again"),
+            ("ask-error-model", "Choose a model"),
+        ] {
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.author_id() == Some(key)
+                    && node.role() == rune::accesskit::Role::Button
+                    && node.label() == Some(name)
+            }));
+        }
+
+        CODEX_FAILS.store(false, SeqCst);
+        tap(&mut rt, "ask-retry");
+        assert!(rt.state.asks.contains_key(&scope));
+        finish_answer_in_scope(&mut rt, &scope);
+        let [question, answer] = rt.state.saved.messages.as_slice() else {
+            panic!("expected one question and one answer");
+        };
+        assert_eq!(question.text, STOP_QUESTION);
+        assert_eq!(answer.text, "answer from Codex");
+    }
+}
+
+#[test]
+fn ask_answer_states_fit_with_the_sidebar_docked_and_folded() {
+    if in_parent("ask_answer_states_fit_with_the_sidebar_docked_and_folded") {
+        return;
+    }
+    let mut rt = ask_page_fixture((1320.0, 900.0));
+    rt.update(|s, _| s.go_home());
+
+    let check_widths = |rt: &mut Runtime<State>, key| {
+        for width in [1320.0, 900.0, 820.0, 640.0, 360.0] {
+            rt.set_viewport((width, 900.0), 1.0);
+            for open in [true, false] {
+                rt.update(|s, _| s.sidebar_open.set(open));
+                settle_ask_bar(rt);
+                assert_eq!(rt.state.sidebar_docked(), open && width >= NARROW);
+                let state = presented_rect(rt, key);
+                assert!(
+                    state[2] > 0.0
+                        && state[3] > 0.0
+                        && inside(state, presented_rect(rt, "ask-thread")),
+                    "{key} must fit in Ask at {width} px with sidebar open = {open}"
+                );
+            }
+        }
+    };
+
+    begin_ask_bar_run(&mut rt);
+    assert!(rt.find("loading-spinner").is_some());
+    check_widths(&mut rt, "ask-progress");
+    rt.set_system_reduced_motion(true);
+    settle_ask_bar(&mut rt);
+    assert!(rt.find("loading-spinner").is_none());
+    assert!(rt.find("ask-stop").is_some());
+
+    progress_ask_bar(
+        &mut rt,
+        AskProgress::Failed {
+            message: "The selected model could not read the notes. Choose a model and try again."
+                .into(),
+        },
+    );
+    check_widths(&mut rt, "ask-answer-error");
 }
 
 const QUIET_ASK_SIZES: [(f32, f32); 2] = [DEFAULT_SIZE, (390.0, 844.0)];
@@ -7323,8 +7490,7 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
     });
 }
 
-fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = ask_page_fixture(size);
+fn wait_for_memory_startup(rt: &mut Runtime<State>) {
     // Dev starts a Memory refresh at startup whose reply replaces the record list.
     let deadline = Instant::now() + Duration::from_secs(2);
     while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
@@ -7332,6 +7498,11 @@ fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
         std::thread::sleep(Duration::from_millis(1));
         rt.update_if(|s, tx| poll(s, 0.0, tx));
     }
+}
+
+fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
+    let mut rt = ask_page_fixture(size);
+    wait_for_memory_startup(&mut rt);
     rt.update(|s, _| {
         s.go_home();
         s.memory_open = true;
