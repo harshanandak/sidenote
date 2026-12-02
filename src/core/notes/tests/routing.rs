@@ -260,7 +260,7 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
         .admit_ended_notes(root, hex, Automatic, |_, _, id| {
             let saved = meeting_parts::read(root, id)?.unwrap();
             let capture = Capture::read(&folder, &saved)?;
-            if !capture.eligible(root, id, &capture.revision(), true)? {
+            if !capture.eligible(root, id, &capture.revision())? {
                 return Ok(None);
             }
             queue::bind_fixture(root, &folder, &saved, &settings).map(Some)
@@ -273,11 +273,7 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
     let mut manifest: serde_json::Value = serde_json::from_slice(&unknown.manifest).unwrap();
     manifest["duration_ms"] = serde_json::Value::Null;
     unknown.manifest = serde_json::to_vec(&manifest).unwrap();
-    assert!(
-        !unknown
-            .eligible(root, ID, &unknown.revision(), true)
-            .unwrap()
-    );
+    assert!(!unknown.eligible(root, ID, &unknown.revision()).unwrap());
     ended
         .save_progress(root, false, Some((second_id, 900_000)))
         .unwrap();
@@ -359,34 +355,6 @@ fn blocked_capture_setup() -> (Temp, PathBuf, NotesSettings, Generation) {
     )
     .unwrap();
     (temp, folder, settings, generation)
-}
-
-#[test]
-fn readiness_scan_leaves_guard_transitions_to_the_locked_check() {
-    let (temp, folder, settings, _) = blocked_capture_setup();
-    let root = &temp.0;
-    let config = root.join("config.json");
-    let mut settings_file: crate::core::Config = store_io::read(&config).unwrap();
-    settings_file.engine_settings.steps.tasks = false;
-    store_io::write(&config, &settings_file).unwrap();
-    let guard = root.join(format!("local/recording-guard/{ID}.json"));
-    let before = br#"{"short":true,"kept":false,"input_revision":"ended:1:stale"}"#;
-    store_io::atomic_write(&guard, before).unwrap();
-    let mut launched = false;
-    queue::start_worker_in(root, &root.join("meetings"), i64::MAX, || {
-        launched = true;
-        assert_eq!(fs::read(&guard)?.as_slice(), before);
-        Ok(())
-    })
-    .unwrap();
-    assert!(launched);
-    let mut fake = Fake::new(vec![Ok(summary())]);
-    drain(root, &settings, &mut fake);
-    assert_eq!(fake.calls.len(), 1);
-    let state: serde_json::Value = store_io::read(&guard).unwrap();
-    let revision = fs::read_to_string(folder.join("sidenote-notes-binding-1")).unwrap();
-    assert_eq!(state["short"], false);
-    assert_eq!(state["input_revision"], revision);
 }
 
 fn assert_refused(root: &Path, settings: &NotesSettings, generation: &Generation) {

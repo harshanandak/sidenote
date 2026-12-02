@@ -187,7 +187,7 @@ impl Source<'_> {
                 input,
                 id,
                 revision,
-            } => match input.eligible(root, id, revision, true) {
+            } => match input.eligible(root, id, revision) {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(Failure::Consent),
                 Err(error) if crate::core::meeting_delete::busy(&error) => Err(Failure::Busy),

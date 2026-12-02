@@ -591,7 +591,25 @@ fn guard2_backfill_rechecks_binding_under_the_job_claim() {
     let sidecar = folder.join(input::PART_BASELINES);
     let outputs = synthetic_outputs(&folder);
     let bytes = prepared_capture_bytes(&folder);
-    let (receipt, binding) = bound_receipt(&fs::read(&job).unwrap(), &bytes);
+    let legacy = fs::read(&job).unwrap();
+    fs::remove_file(&sidecar).unwrap();
+    {
+        let _claim = queue::try_job_claim(root, &ended.id).unwrap();
+        let result = ended.admit_ended_notes(root, &hex, Automatic, unexpected_admission);
+        assert_eq!(
+            rejected_preparation(result).kind(),
+            io::ErrorKind::WouldBlock
+        );
+        assert!(!sidecar.exists());
+        assert_saved_bytes(&job, &legacy);
+        for path in &outputs {
+            assert_saved_bytes(path, b"Synthetic prior notes");
+        }
+    }
+    let result = ended.admit_ended_notes(root, &hex, Automatic, |_, _, _| Ok(None::<()>));
+    assert!(matches!(result.unwrap(), EndedNotes::Prepared(None)));
+    assert_saved_bytes(&sidecar, &bytes[3]);
+    let (receipt, binding) = bound_receipt(&legacy, &bytes);
     input::AFTER_LEGACY_CLASSIFICATION.set(Some(Box::new({
         let job = job.clone();
         let (receipt, binding) = (receipt.clone(), binding.clone());

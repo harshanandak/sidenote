@@ -253,13 +253,7 @@ fn verify_capture(
     Ok(capture)
 }
 
-fn job_input(
-    root: &Path,
-    meetings: &Path,
-    id: &str,
-    job: &Job,
-    publish: bool,
-) -> io::Result<Option<Input>> {
+fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Option<Input>> {
     let receipt = job.input_revision.as_deref();
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
@@ -285,7 +279,7 @@ fn job_input(
         if automatic_aggregate {
             match (retained_capture(&folder, &m, job), receipt) {
                 (Ok(Some(capture)), Some(revision)) => {
-                    return match capture.eligible(root, id, revision, publish) {
+                    return match capture.eligible(root, id, revision) {
                         Ok(true) => Ok(Some(Input::Original(Some(Box::new(capture))))),
                         Ok(false) => Ok(None),
                         Err(error)
@@ -1421,7 +1415,7 @@ pub(super) fn drain_locked(
             }
             match scheduled_job(root, id) {
                 Ok(Some(job)) if job.ready(now(), root) => {
-                    if job_input(root, meetings, id, &job, false)?.is_some() {
+                    if job_input(root, meetings, id, &job)?.is_some() {
                         ready.push(id.to_owned());
                     } else if job.state == JobState::InputBlocked {
                         deferred.insert(id.to_owned());
@@ -1495,7 +1489,7 @@ pub(super) fn drain_locked(
             continue;
         }
         // Keep the input read under the claims so processing cannot fall back to the capture.
-        let Some(mut input) = job_input(root, meetings, &id, &job, true)? else {
+        let Some(mut input) = job_input(root, meetings, &id, &job)? else {
             if job.state == JobState::InputBlocked {
                 deferred.insert(id);
             }
@@ -1701,8 +1695,7 @@ pub(in crate::core) fn start_worker_in(
             match scheduled_job(root, id) {
                 Ok(Some(job)) => {
                     job.ready(time, root)
-                        && job_input(root, meetings, id, &job, false)
-                            .is_ok_and(|input| input.is_some())
+                        && job_input(root, meetings, id, &job).is_ok_and(|input| input.is_some())
                 }
                 Err(_) => true,
                 Ok(None) => false,
