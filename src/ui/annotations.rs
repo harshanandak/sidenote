@@ -1372,19 +1372,13 @@ mod tests {
             .join("tests/fixtures/annotations/synthetic.scrawl");
         let capture = annotations::read_capture(&fixture).unwrap();
         s.annotations.selected = Some(capture.folder.clone());
-        s.annotations.review = Some(
-            capture
-                .data
-                .keyframes
-                .iter()
-                .map(|frame| ReviewFrame {
-                    index: frame.index,
-                    included: true,
-                    masks: Vec::new(),
-                })
-                .collect(),
-        );
+        s.annotations.source_fingerprint = Some(media::source_fingerprint(&capture).unwrap());
         s.annotations.captures.push(capture);
+        s.review_annotation();
+        assert!(
+            s.annotations.review.is_some(),
+            "Write note should open capture review"
+        );
         let rt = alternate_page_runtime(s);
         let facts = visible_text_rect(&rt, |text| text.ends_with("\u{a0}marks"));
         let section = visible_text_rect(&rt, |text| text == "Review before sending");
