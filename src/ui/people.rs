@@ -233,15 +233,20 @@ fn person_menu(s: &State, person: &Person, k: &Kit, p: Palette, layer: &mut Vec<
             } else {
                 "Add email"
             })
+            .button_disabled(s.company_edit_blocked())
             .on_press(move |s: &mut State| {
                 s.more_menu = None;
                 s.edit_person_company(&name);
             }),
         )
-        .child(item("Edit person").on_press(move |s: &mut State| {
-            s.more_menu = None;
-            s.edit_person_company(&edit_name);
-        }));
+        .child(
+            item("Edit person")
+                .button_disabled(s.company_edit_blocked())
+                .on_press(move |s: &mut State| {
+                    s.more_menu = None;
+                    s.edit_person_company(&edit_name);
+                }),
+        );
     if s.people.tab == 1
         && !s.companies.open
         && !(person.manual_side && person.side == Some(Side::External))
@@ -411,7 +416,7 @@ pub fn person_row(
             )
             .h(28.0)
             .label(format!("Choose company for {}", person.name))
-            .button_disabled(s.edit_busy)
+            .button_disabled(s.company_edit_blocked())
             .on_press(move |s: &mut State| s.edit_person_company(&name)),
         )
     } else {
@@ -614,10 +619,8 @@ fn section(s: &State, k: &Kit, p: Palette, compact: bool, layer: &mut Vec<El>) -
             s.edit_busy
                 .then(|| loading_state("Saving changes...", s, p).role("status")),
         )
-        .children(teams_open.then(|| teams::section(s, k, p)));
-    if let Some(message) = &s.companies.notice {
-        out = out.child(error_state("Company error", message, None, p));
-    }
+        .children(teams_open.then(|| teams::section(s, k, p)))
+        .children(super::companies::company_notice(s, p));
     if filtered.is_empty() {
         let (title, body) = if !query.is_empty() {
             ("No matching people", "Try a different search.")
@@ -715,6 +718,58 @@ mod tests {
     use crate::ui::{Event, edit_worker::Job};
     use rune::{Key, Runtime};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn people_show_company_read_warning_until_retry_succeeds() {
+        let root = tempfile::tempdir().unwrap();
+        let state_root = root.path().join("state");
+        std::fs::write(&state_root, "Blocked catalog path").unwrap();
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.store.root = state_root.clone();
+            s.companies = crate::ui::companies::CompanyUi::load(&state_root);
+            s.companies.selected = Some("previous-company".into());
+            s.companies.person = Some("Tamsin Vale".into());
+            s.open_people_tab(1);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let shows = |rt: &Runtime<State>, text| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(text))
+        };
+        assert!(shows(&rt, "Could not read companies"));
+        assert!(rt.find("company-read-retry").is_some());
+        let actions = [
+            "person-company-cell-tamsin vale",
+            "person-company-none",
+            "person-company-save",
+        ];
+        let disabled = |rt: &Runtime<State>, key| {
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+                .inert
+        };
+        assert!(actions.iter().all(|key| disabled(&rt, key)));
+
+        rt.update(|s, _| s.companies.notice = Some("Fixture edit failed".into()));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!shows(&rt, "Company error"));
+
+        std::fs::remove_file(&state_root).unwrap();
+        std::fs::create_dir(&state_root).unwrap();
+        tap(&mut rt, "company-read-retry");
+        assert!(rt.find("company-read-retry").is_none());
+        assert!(!shows(&rt, "Could not read companies"));
+        assert!(shows(&rt, "Fixture edit failed"));
+        assert!(rt.find("people-roster").is_some());
+        assert_eq!(rt.state.people.tab, 1);
+        assert!(actions.iter().all(|key| !disabled(&rt, key)));
+    }
 
     #[test]
     fn external_suggestion_wraps_and_confirm_is_reachable_in_shared_shell() {

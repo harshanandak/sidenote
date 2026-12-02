@@ -1869,9 +1869,8 @@ impl State {
                 }
                 self.ai_notes.jobs = notes_jobs;
                 self.scan_errors = errors;
-                if let Some(companies) = companies {
-                    content_changed |= different(&self.companies.data, &companies);
-                    self.companies.data = companies;
+                if result.options.people {
+                    content_changed |= self.companies.apply_catalog_read(companies);
                 }
                 if let Some(projects) = projects {
                     content_changed |= different(&self.tasks.projects, &projects);
