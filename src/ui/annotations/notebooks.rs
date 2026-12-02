@@ -460,11 +460,12 @@ pub(super) fn list_section(s: &State, p: Palette) -> El {
         .key("notebooks-list")
 }
 pub(super) fn picker(s: &State, p: Palette) -> El {
-    let mut page = col()
-        .w_full()
-        .gap(16.0)
-        .child(roles::SECTION.wrap("Add to notebook", p.ink))
-        .child(roles::SMALL.wrap("Choose a notebook for this capture.", p.soft));
+    let mut page = col().w_full().gap(16.0).child(screen_header(
+        text("Add to notebook"),
+        Some(roles::SMALL.wrap("Choose a notebook for this capture.", p.soft)),
+        Vec::new(),
+        p,
+    ));
     for b in &s.annotations.notebooks.books {
         let id = b.id.clone();
         page = page.child(
@@ -490,14 +491,14 @@ pub(super) fn confirmation(s: &State, p: Palette) -> El {
         .w_full()
         .gap(18.0)
         .key("share-confirmation")
-        .child(
-            roles::SECTION
-                .wrap("HTML page saved", p.ink)
-                .font(theme::display(28.0)),
-        )
-        .child(roles::READ.wrap(
-            "One file with your note and approved images. It works offline and is ready to share.",
-            p.ink,
+        .child(screen_header(
+            text("HTML page saved"),
+            Some(roles::READ.wrap(
+                "One file with your note and approved images. It works offline and is ready to share.",
+                p.ink,
+            )),
+            Vec::new(),
+            p,
         ))
         .child(roles::SMALL.wrap(
             path.file_name().unwrap_or_default().to_string_lossy(),
@@ -506,6 +507,7 @@ pub(super) fn confirmation(s: &State, p: Palette) -> El {
         .child(
             row()
                 .gap(12.0)
+                .flex_wrap()
                 .child(
                     primary("Copy file", "share-copy-file", p).on_press(move |s: &mut State| {
                         if rune::tooling::headless_run().is_none() {
@@ -548,21 +550,26 @@ fn breadcrumb(s: &State, p: Palette) -> El {
     )
 }
 pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
-    let Some(book) = s.book() else {
-        return roles::READ.wrap("This notebook is unavailable.", p.soft);
-    };
     let mut page = col()
         .w_full()
         .gap(16.0)
         .key("notebook-page")
         .child(breadcrumb(s, p));
+    let Some(book) = s.book() else {
+        return page.child(error_state(
+            "Notebook unavailable",
+            "Return to Annotations and choose another notebook.",
+            None,
+            p,
+        ));
+    };
     if s.annotations.notebooks.note_open {
         return note_page(s, book, width, p, page);
     }
     if s.annotations.notebooks.meta {
         let kit = theme::kit(&p);
         return page
-            .child(roles::SECTION.wrap("Notebook details", p.ink))
+            .child(screen_header(text("Notebook details"), None, Vec::new(), p))
             .child(
                 TextInput::new(&s.annotations.notebooks.title)
                     .label("Notebook title")
@@ -586,39 +593,34 @@ pub(super) fn page(s: &State, width: f32, p: Palette) -> El {
                     .on_press(|s: &mut State| s.save_notebook_metadata()),
             );
     }
-    page = page.child(
-        roles::SECTION
-            .wrap(&book.title, p.ink)
-            .font(theme::display(28.0)),
-    );
-    if !book.purpose.is_empty() {
-        page = page.child(roles::READ.wrap(&book.purpose, p.soft).max_lines(1));
-    }
-    let mut actions = row()
-        .flex_wrap()
-        .gap(8.0)
-        .items_center()
-        .child(
-            primary("Write notebook note", "write-notebook-note", p)
-                .button_disabled(book.captures.is_empty())
-                .on_press(|s: &mut State| s.write_notebook_note()),
-        )
-        .child(
-            crate::ui::widgets::action("Edit details", p)
-                .key("edit-notebook")
-                .on_press(|s: &mut State| s.edit_notebook_metadata()),
-        );
+    let mut actions = vec![
+        primary("Write notebook note", "write-notebook-note", p)
+            .button_disabled(book.captures.is_empty())
+            .on_press(|s: &mut State| s.write_notebook_note()),
+        crate::ui::widgets::action("Edit details", p)
+            .key("edit-notebook")
+            .on_press(|s: &mut State| s.edit_notebook_metadata()),
+    ];
     if book.note.is_some() {
-        actions = actions.child(
+        actions.push(
             link("Open note", p)
                 .key("open-notebook-note")
                 .on_press(|s: &mut State| s.annotations.notebooks.note_open = true),
         );
     }
-    page = page.child(actions).child(roles::SMALL.wrap(
-        "Uses each capture's note, no images sent. Drag or Alt+Up/Down to reorder.",
-        p.soft,
-    ));
+    let meta =
+        (!book.purpose.is_empty()).then(|| roles::READ.wrap(&book.purpose, p.soft).max_lines(1));
+    page = page
+        .child(screen_header(
+            text(&book.title).max_lines(2).help(book.title.clone()),
+            meta,
+            actions,
+            p,
+        ))
+        .child(roles::SMALL.wrap(
+            "Uses each capture's note, no images sent. Drag or Alt+Up/Down to reorder.",
+            p.soft,
+        ));
     for (i, r) in book.captures.iter().enumerate() {
         let key = r.key.clone();
         let keyboard_key = key.clone();
@@ -796,7 +798,7 @@ fn field_label(path: &str, value: &Value) -> String {
 }
 
 fn note_page(s: &State, book: &Notebook, width: f32, p: Palette, mut page: El) -> El {
-    let mut actions = row().gap(12.0).items_center().child(
+    let mut actions = row().gap(12.0).items_center().flex_wrap().child(
         link("Back to notebook", p)
             .key("back-to-notebook")
             .on_press(|s: &mut State| {
@@ -845,14 +847,20 @@ fn note_page(s: &State, book: &Notebook, width: f32, p: Palette, mut page: El) -
             );
     }
     let Some(doc) = &book.note else {
-        return page.child(roles::SMALL.wrap(
+        return page.child(empty_state(
+            "No notebook note yet",
             "Write the notebook note when the captures are ready.",
-            p.soft,
+            None,
+            p,
         ));
     };
     if let Err(e) = notebook::validate(doc) {
-        return page
-            .child(roles::SMALL.wrap(format!("This notebook note needs review: {e}"), p.warn));
+        return page.child(error_state(
+            "This notebook note needs review",
+            &e.to_string(),
+            None,
+            p,
+        ));
     }
     let reading = notebook::reading_value(doc);
     if !s.annotations.notebooks.editing.is_empty() {
@@ -893,13 +901,17 @@ fn note_page(s: &State, book: &Notebook, width: f32, p: Palette, mut page: El) -
         ));
     }
     let value = &reading;
+    let title = value["title"].as_str().unwrap();
     page = page
-        .child(
-            roles::SECTION
-                .wrap(value["title"].as_str().unwrap(), p.ink)
-                .font(theme::display(28.0))
+        .child(screen_header(
+            text(title)
+                .max_lines(2)
+                .help(title)
                 .key("notebook-note-title"),
-        )
+            None,
+            Vec::new(),
+            p,
+        ))
         .child(
             roles::READ
                 .wrap(value["summary"].as_str().unwrap(), p.ink)

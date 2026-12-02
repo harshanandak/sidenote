@@ -1,4 +1,4 @@
-//! Finished meetings default to Reading, with an independent action rail and transcript sheet.
+//! Finished meetings default to Reading, with a tabbed main column and an independent action rail.
 //! The previous tabbed document remains available through the layout menu.
 use super::{
     State, ask,
@@ -247,16 +247,19 @@ impl State {
         }
     }
 
-    /// Picks Summary or Your notes. Where the transcript covers the page, this also closes it.
+    /// Picks Summary or Your notes, closing a transcript that occupies the reading column.
     pub fn set_meeting_tab(&mut self, tab: Tab) {
         self.meeting_ui.status_open = false;
-        let timing = if self.meeting_tab != tab || self.transcript_covers() {
+        let reading_transcript = self.transcript_open && !self.meeting_ui.tabs;
+        let timing = if self.meeting_tab != tab || reading_transcript || self.transcript_covers() {
             super::Operation::new(super::TimedAction::Tab)
         } else {
             super::Operation::default()
         };
         self.meeting_tab = tab;
-        if self.transcript_covers() {
+        if reading_transcript {
+            self.close_transcript_sheet();
+        } else if self.transcript_covers() {
             self.transcript_open = false;
         }
         self.acknowledge_floating_draft();
@@ -461,14 +464,12 @@ fn speaker_ink(m: &Meeting, who: &str, p: Palette) -> rune::Color {
     ring[at % ring.len()]
 }
 
-fn transcript_lines(s: &State, m: &Meeting, p: Palette) -> (El, usize) {
-    let originals = m.routed.as_ref().map(|r| r.original_lines());
-    let lines = if s.transcript_original {
-        originals.as_deref().unwrap_or(&m.lines)
+fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) -> (El, usize) {
+    let filter = if s.meeting_ui.tabs {
+        s.transcript_filter.text.trim().to_lowercase()
     } else {
-        &m.lines
+        String::new()
     };
-    let filter = s.transcript_filter.text.trim().to_lowercase();
     // Imported meetings have no times and may name no speakers. Parts a meeting never uses are
     // left out, so its lines start at the left edge.
     let has_time = m.timed();
@@ -694,7 +695,7 @@ fn transcript_panel(
         .gaps(8.0, 8.0)
         .px(14.0)
         .py(8.0)
-        .child(search.min_w(124.0));
+        .children(s.meeting_ui.tabs.then_some(search.min_w(124.0)));
     if m.routed.is_some() {
         tools = tools.child(
             quiet_button(
@@ -754,46 +755,42 @@ fn transcript_panel(
             .on_press(|s: &mut State| s.meeting_ui.time_open = !s.meeting_ui.time_open),
         );
     }
-    let (lines, shown) = transcript_lines(s, m, p);
-    let total = if s.transcript_original {
-        m.routed
-            .as_ref()
-            .map_or(m.lines.len(), |r| r.segments.len())
-    } else {
-        m.lines.len()
-    };
-    let count = if s.transcript_filter.text.trim().is_empty() {
-        format!("{total} lines")
-    } else {
-        format!("{shown} of {total} lines match")
-    };
+    let originals = m
+        .routed
+        .as_ref()
+        .filter(|_| s.transcript_original)
+        .map(|r| r.original_lines());
+    let source = originals.as_deref().unwrap_or(&m.lines);
+    let (lines, shown) = transcript_lines(s, m, source, p);
+    let total = source.len();
     let id = m.id.clone();
-    let footer_padding = if !s.meeting_ui.tabs && phone(s) && s.meeting_ui.time_open && m.timed() {
-        let extra = (reading::transcript_height(s) - reading::TIME_CONTROLS_MIN_HEIGHT) / 2.0;
-        (2.0 + extra).min(8.0)
-    } else {
-        8.0
-    };
     let foot = row()
         .key("transcript-footer")
         .w_full()
         .items_center()
         .gap(8.0)
         .px(10.0)
-        .py(footer_padding)
+        .py(8.0)
         .child(
             quiet_button("Copy transcript", "transcript-copy", p)
                 .on_press_tx(move |s: &mut State, tx| s.copy_transcript(&id, tx)),
         )
         .child(el().grow(1.0))
-        .child(roles::meta(count, p).px(4.0));
+        .children(s.meeting_ui.tabs.then(|| {
+            let count = if s.transcript_filter.text.trim().is_empty() {
+                format!("{total} lines")
+            } else {
+                format!("{shown} of {total} lines match")
+            };
+            roles::meta(count, p).px(4.0)
+        }));
     let mut frame = col()
         .key("transcript-panel")
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.card);
-    // Reading uses the page itself for the transcript; the dock button returns to the summary.
+    // A source jump keeps its return link above the transcript.
     if !s.meeting_ui.tabs {
         let back = s.back.as_ref().map(|_| {
             quiet_button(
@@ -822,6 +819,40 @@ fn transcript_panel(
                     .child(back),
             );
         }
+        if !source.is_empty() {
+            let words: usize = source
+                .iter()
+                .map(|line| line.text.split_whitespace().count())
+                .sum();
+            let speakers = source
+                .iter()
+                .map(|line| line.who.trim())
+                .filter(|name| !name.is_empty())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len();
+            let mut counts = vec![format!("{words} words")];
+            if speakers > 0 {
+                counts.push(format!(
+                    "{speakers} {}",
+                    if speakers == 1 { "speaker" } else { "speakers" }
+                ));
+            }
+            if let Some(minutes) = m.minutes {
+                counts.push(format!("{minutes} min"));
+            }
+            frame = frame.child(
+                col()
+                    .key("transcript-intro")
+                    .px(14.0)
+                    .gap(4.0)
+                    .child(
+                        roles::SMALL
+                            .wrap("To search this transcript, ask below.", p.soft)
+                            .key("transcript-ask-hint"),
+                    )
+                    .child(roles::meta(counts.join(" \u{b7} "), p)),
+            );
+        }
     } else if overlay {
         frame = frame.child(el().h(8.0));
     } else {
@@ -833,9 +864,17 @@ fn transcript_panel(
             p,
         ));
     }
-    let viewport = ask::detail_scroll(s, lines, "transcript-scroll", primary);
+    let content = if !s.meeting_ui.tabs && !wide(s) {
+        col()
+            .w_full()
+            .child(lines)
+            .child(reading::rail(s, m, p).pb(16.0))
+    } else {
+        lines
+    };
+    let viewport = ask::detail_scroll(s, content, "transcript-scroll", primary);
     frame = frame
-        .child(tools)
+        .children((s.meeting_ui.tabs || m.routed.is_some() || m.timed()).then_some(tools))
         .child(hairline(p).key("transcript-top-rule"))
         .child(viewport)
         .child(hairline(p).key("transcript-bottom-rule"))
