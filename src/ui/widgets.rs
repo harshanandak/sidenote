@@ -17,6 +17,8 @@ use rune::{
 use rune_kit::Kit;
 use sidenote::core::{self, Point};
 
+pub(in crate::ui) use page::{COLUMN, RAIL, RAIL_GAP, SIDE_GUTTER, WIDE_GUTTER, WIDE_WIDTH};
+
 /// A glyph or icon character (a tick, a chevron, a close cross) at its own size. Words use the
 /// roles in `roles.rs` instead.
 pub fn label(s: impl Into<String>, size: f32, weight: f32, ink: Color) -> El {

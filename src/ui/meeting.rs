@@ -7,8 +7,9 @@ use super::{
     theme::Palette,
     todo,
     widgets::{
-        chip, hairline, heading, notice_bar, panel_top, point_row, pressable, quiet_button, scroll,
-        spaced_caps, split_geometry,
+        COLUMN as READING_COLUMN, RAIL, RAIL_GAP, SIDE_GUTTER, WIDE_GUTTER, WIDE_WIDTH, chip,
+        hairline, heading, notice_bar, panel_top, point_row, pressable, quiet_button,
+        screen_header, scroll, spaced_caps, split_geometry,
     },
 };
 use rune::{El, Key, Span, TextEdit, Tx, col, el, row, text};
@@ -60,20 +61,13 @@ pub enum Tab {
 
 /// Shared width for the Ask stack and the live page.
 pub const COLUMN: f32 = 620.0;
-const READING_COLUMN: f32 = 640.0;
-const STRIP: f32 = 44.0;
-const GAP: f32 = 48.0;
-const TASKS: f32 = 304.0;
-const GRID: f32 = READING_COLUMN + GAP + TASKS;
-/// Page gutter below the wide grid.
-pub const SIDE: f32 = 24.0;
 /// The widest the other reading pages get; lines stay near 80 characters.
 pub const PAGE_COLUMN: f32 = 760.0;
 
-/// The page width below which the reading page uses a 16 px gutter.
+/// Use the phone layout below this page width.
 pub const PHONE: f32 = 600.0;
 /// The phone layout's page gutter.
-pub const PHONE_SIDE: f32 = 16.0;
+pub const PHONE_SIDE: f32 = SIDE_GUTTER;
 
 /// The width the meeting page has beside the sidebar.
 fn page_w(s: &State) -> f32 {
@@ -82,12 +76,12 @@ fn page_w(s: &State) -> f32 {
 
 /// Below the desktop grid and its gutters, tasks sit under the notes.
 pub fn wide(s: &State) -> bool {
-    page_w(s) >= GRID + 2.0 * STRIP
+    page_w(s) >= WIDE_WIDTH
 }
 
 /// Show desktop section marks when a 44 px gutter fits on both sides of the reading column.
 pub fn strip(s: &State) -> bool {
-    page_w(s) >= READING_COLUMN + 2.0 * STRIP
+    page_w(s) >= READING_COLUMN + 2.0 * WIDE_GUTTER
 }
 
 pub fn phone(s: &State) -> bool {
@@ -98,10 +92,8 @@ pub fn phone(s: &State) -> bool {
 pub fn gutter(s: &State) -> f32 {
     if strip(s) {
         0.0
-    } else if phone(s) {
-        PHONE_SIDE
     } else {
-        SIDE.max((page_w(s) - READING_COLUMN) / 2.0)
+        SIDE_GUTTER.max((page_w(s) - READING_COLUMN) / 2.0)
     }
 }
 
@@ -1034,7 +1026,7 @@ fn document(
             32.0
         });
     body = body
-        .child(text_title(&m.title, if narrow { 28.0 } else { 36.0 }, p).mb(16.0))
+        .child(screen_header(text(&m.title), None, Vec::new(), p).pb(16.0))
         .child(chips(s, k, m, p, layer));
     if let Some(form) = project::form(s, k, &m.id, p) {
         body = body.child(form);

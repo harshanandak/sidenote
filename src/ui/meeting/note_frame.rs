@@ -1,9 +1,13 @@
 //! Shared header layout for note reading pages.
 use super::Palette;
+use crate::ui::{
+    theme::{PAGE_TITLE, display},
+    widgets::screen_header,
+};
 use rune::{El, col, row, text};
 
 pub(super) fn title_style() -> rune::TextStyle {
-    crate::ui::theme::display(26.0).lh(32.0)
+    display(PAGE_TITLE)
 }
 
 pub(in crate::ui) struct NoteFrame<'a> {
@@ -61,7 +65,6 @@ impl NoteFrame<'_> {
                 .flex_wrap()
                 .gaps(2.0, 14.0)
                 .items_center()
-                .mt(4.0)
                 .children(self.facts)
         });
         let tabs = row()
@@ -70,22 +73,18 @@ impl NoteFrame<'_> {
             .flex_wrap()
             .gaps(6.0, 6.0)
             .items_center()
-            .mt(8.0)
             .child(self.tabs)
             .child(row().key(key("sections-slot")).children(self.sections));
         let controls = col()
             .key(key("controls"))
             .w_full()
-            .children(facts)
             .child(tabs)
             .child(col().key(key("status-slot")).w_full().children(self.status));
         col()
             .key(key("header"))
             .w_full()
             .px(self.gutter)
-            .pb(14.0)
-            .child(title)
-            .child(controls)
+            .child(screen_header(title, facts, vec![controls], p))
     }
 }
 

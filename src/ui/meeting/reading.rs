@@ -2,9 +2,7 @@
 #[cfg(test)]
 use super::note_frame::title_style;
 use super::*;
-use crate::ui::roles::{
-    MEETING_CONTROL as CONTROL, MEETING_META as META, MEETING_READ as READ, MEETING_REPLY as REPLY,
-};
+use crate::ui::roles::{CONTROL, META, READ};
 use crate::ui::{cards, icons, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
 use rune_kit::{Placement, Popover};
@@ -91,7 +89,7 @@ pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
             .checked(checked)
             .focus_selected(checked)
             .child(
-                icons::draw(&icons::CHECK, 16.0, p.soft)
+                icons::draw(&icons::CHECK, icons::ROW, p.soft)
                     .opacity(if checked { 1.0 } else { 0.0 })
                     .a11y_hidden(),
             )
@@ -515,8 +513,7 @@ fn point(s: &State, pt: &Point, origin: String, timed: bool, p: Palette) -> El {
     let decided = pt.kind == "decided";
     let reply = pt.kind == "response";
     let ink = if reply { p.body } else { p.ink };
-    let role = if reply { REPLY } else { READ };
-    let body = (if decided { role.bold() } else { role })
+    let body = (if decided { READ.bold() } else { READ })
         .wrap(&pt.text, ink)
         .key(format!("meeting-point-text-{origin}"))
         .selectable(true)
@@ -1104,8 +1101,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             marks
                 .unwrap_or_else(el)
                 .key("meeting-grid-strip")
-                .w(STRIP)
-                .pin(Some(-STRIP), Some(0.0), None, Some(0.0))
+                .w(WIDE_GUTTER)
+                .pin(Some(-WIDE_GUTTER), Some(0.0), None, Some(0.0))
         }));
     main = if transcript_only {
         main.justify_between()
@@ -1165,7 +1162,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     }
     // Keep the wide Ask controls at their previous pane-relative centre.
     let center_offset = if wide {
-        (GAP + TASKS) / 2.0 - 163.0
+        (RAIL_GAP + RAIL) / 2.0 - 163.0
     } else {
         0.0
     };
@@ -1216,7 +1213,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
     let notes = if strip {
-        let width = if wide { GRID } else { READING_COLUMN };
+        let width = if wide {
+            READING_COLUMN + RAIL_GAP + RAIL
+        } else {
+            READING_COLUMN
+        };
         body = body.w(width).min_w(width).max_w(width);
         notes
             .w(READING_COLUMN)
@@ -1232,16 +1233,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             col().pb(24.0).child(
                 col()
                     .key("meeting-tasks-column")
-                    .w(TASKS)
+                    .w(RAIL)
                     .child(rail(s, m, p)),
             ),
             "meeting-rail-scroll",
         )
-        .w(TASKS)
-        .min_w(TASKS)
-        .max_w(TASKS)
+        .w(RAIL)
+        .min_w(RAIL)
+        .max_w(RAIL)
         .grow(0.0)
-        .ml(GAP)
+        .ml(RAIL_GAP)
         .mt(6.0);
         body = body.child(tasks);
     }
@@ -1306,8 +1307,27 @@ mod tests {
 
     #[test]
     fn meeting_typography_matches_design_sizes() {
-        let sizes = (title_style().size, READ.size, REPLY.size);
-        assert_eq!(sizes, (26.0, 13.5, 13.0));
+        let sizes = (title_style().size, READ.size);
+        assert_eq!(sizes, (26.0, 13.5));
+    }
+
+    #[test]
+    fn meeting_header_and_notes_share_the_page_column() {
+        crate::test_paths::isolate();
+        let id = header_fixture(97, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 640.0, None);
+        rt.update(|s, _| s.sidebar_open.set(false));
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let notes = element(&rt, "sec-context").rect;
+        let header = rt
+            .presented("screen-header")
+            .map(|(rect, _)| (rect[0], rect[2]));
+        assert_eq!(
+            (header, (notes[0], notes[2])),
+            (Some((16.0, 608.0)), (16.0, 608.0))
+        );
     }
 
     #[test]
@@ -1401,7 +1421,10 @@ mod tests {
         )
         .unwrap();
         let mut rt = reading_page(&id, 390.0, None);
-        rt.update(|s, _| s.meetings[0].title = title.into());
+        rt.update(|s, _| {
+            let meeting = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
+            meeting.title = title.into();
+        });
         for dark in [false, true] {
             rt.set_system_dark(dark);
             rt.settle_all();
@@ -1651,7 +1674,8 @@ mod tests {
                 {
                     rt.update(|s, _| {
                         s.sidebar_open.set(sidebar_open);
-                        s.meetings[0].title = name.into();
+                        let meeting = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
+                        meeting.title = name.into();
                     });
                     rt.settle_all();
                     rt.frame(0.0);
