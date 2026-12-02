@@ -1946,10 +1946,11 @@ mod tests {
         rt.frame(0.0);
         press_visible(&mut rt, "tab-transcript");
         assert!(rt.find("line-0").is_some() && rt.find("line-1").is_some());
-        let search = element(&rt, "transcript-filter");
-        assert_eq!(search.label.as_deref(), Some("Search the transcript"));
         press_visible(&mut rt, "transcript-filter");
         assert!(rt.state.transcript_filter.focused);
+        assert!(rt.elements().iter().any(|item| {
+            item.focused && item.label.as_deref() == Some("Search the transcript")
+        }));
         header_status_update(&mut rt, &id);
         assert!(rt.state.transcript_filter.focused);
         section_key(&mut rt, Key::Text("maps".into()));
