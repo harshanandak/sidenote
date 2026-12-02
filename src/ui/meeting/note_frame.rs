@@ -146,7 +146,8 @@ mod tests {
             r#"{"title":"Library open house","status":"complete","created_at_ms":1700000001234,"duration_ms":1320000}"#,
         )
         .unwrap();
-        for (stamp, status_height) in [("routed", 0.0), ("english_only", 27.0)] {
+        // The English-only chip uses the 18 px SMALL line plus 4 px padding on each side.
+        for (stamp, status_height) in [("routed", 0.0), ("english_only", 26.0)] {
             std::fs::write(
                 folder.join("english-summary.json"),
                 serde_json::json!({

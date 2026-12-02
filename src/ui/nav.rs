@@ -229,14 +229,6 @@ const RAIL_ITEM_W: f32 = 36.0;
 const SIGNAL_D: f32 = 6.0;
 const SIGNAL_INSET: f32 = 10.0;
 
-const IDENTITY_NAME: roles::Role = roles::Role {
-    size: 12.5,
-    weight: 600.0,
-    lh: 18.0,
-    tracking: 0.0,
-    features: "",
-};
-
 /// Signals for memory proposals to review and high findings in the Diary.
 fn signal(c: Color) -> El {
     dot(SIGNAL_D, c)
@@ -575,7 +567,7 @@ pub(crate) fn workspace_row(p: Palette, controls: bool) -> El {
         .radius(9.0)
         .items_center()
         .child(logo(p.ink).key("nav-logo").a11y_hidden())
-        .child(IDENTITY_NAME.line("Sidenote", p.ink).key("nav-name"));
+        .child(roles::WORDMARK.line("Sidenote", p.ink).key("nav-name"));
     let mut out = row()
         .key("nav-workspace")
         .w_full()
@@ -1276,6 +1268,8 @@ mod tests {
 
     #[test]
     fn blocked_titlebar_new_meeting_shows_reason_in_popover() {
+        use crate::ui::theme;
+
         let reason = if cfg!(target_os = "linux") {
             "Recording is not available on Linux yet."
         } else {
@@ -1301,7 +1295,19 @@ mod tests {
                 rt.update(|s, _| s.listener_probed(Some(Default::default()), None));
                 settle(&mut rt);
                 let unavailable = "Recording is unavailable. Restart Sidenote to retry.";
-                assert!(start_notice(&rt, unavailable).rect[3] > roles::SMALL.lh);
+                let detail = start_notice(&rt, unavailable);
+                let mut ts = TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
+                let full = ts.layout_rich(
+                    unavailable,
+                    &[],
+                    roles::SMALL.style(),
+                    1.0,
+                    Some(detail.rect[2]),
+                );
+                assert!(detail.opacity > 0.0);
+                assert_eq!(detail.visible, detail.rect);
+                assert!(full.width() <= detail.visible[2] + 0.5);
+                assert!(full.height() <= detail.visible[3] + 0.5);
             }
         }
     }
@@ -2009,7 +2015,7 @@ mod tests {
     }
     fn assert_full_identity(rt: &rune::Runtime<State>, width: f32) {
         let mut ts = TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter"));
-        let want = ts.measure("Sidenote", IDENTITY_NAME.style(), 1.0).0;
+        let want = ts.measure("Sidenote", roles::WORDMARK.style(), 1.0).0;
         assert_eq!(count(rt, "nav-workspace"), 1);
         let workspace = el(rt, "nav-workspace");
         assert_eq!(workspace.rect[3], 48.0);
