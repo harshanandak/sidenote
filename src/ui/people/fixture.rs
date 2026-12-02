@@ -209,6 +209,13 @@ fn find_reveals_people_search_and_preserves_a_covering_team_draft() {
     rt.key(rune::Key::Enter.into());
     rt.frame(0.0);
     assert!(rt.find("person-card").is_some());
+    assert!(focused(&rt, "people-panel-close"));
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.0);
+    assert!(focused(&rt, "person-card-company"));
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.0);
+    assert!(rt.find("person-company-editor").is_some());
 
     let find = |rt: &mut rune::Runtime<State>| {
         rt.key(rune::Key::Command('f').into());
@@ -292,6 +299,7 @@ fn covering_people_list_dismisses_its_row_menu() {
         rt.state.more_menu.as_deref(),
         Some("person-menu-delivery person 00")
     );
+    assert!(rt.find("person-menu-delivery person 00-menu").is_some());
     rt.set_viewport((640.0, 900.0), 1.0);
     rt.settle_all();
     rt.frame(0.0);
@@ -300,5 +308,5 @@ fn covering_people_list_dismisses_its_row_menu() {
     rt.set_viewport((1320.0, 900.0), 1.0);
     rt.settle_all();
     rt.frame(0.0);
-    assert!(rt.find("person-menu-delivery person 00").is_none());
+    assert!(rt.find("person-menu-delivery person 00-menu").is_none());
 }

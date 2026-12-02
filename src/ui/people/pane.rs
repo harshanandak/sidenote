@@ -48,15 +48,18 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette) -> El {
         None => "Relationship not set",
     };
     let name = person.name.clone();
+    let company_label = format!("Choose company for {name}");
+    let edit_company = move |s: &mut State, _: &mut Tx| s.edit_person_company(&name);
     let company = button(
         company_name(s, person).unwrap_or("No company"),
         "person-card-company",
         ButtonRole::Ghost,
         p,
     )
-    .label(format!("Choose company for {name}"))
+    .label(company_label)
     .button_disabled(s.company_edit_blocked())
-    .on_press(move |s: &mut State| s.edit_person_company(&name));
+    .on_press_tx(edit_company.clone())
+    .on_key(plain_enter(edit_company));
     col()
         .key("person-card")
         .w_full()
