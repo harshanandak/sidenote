@@ -352,8 +352,6 @@ impl State {
             Some("Waiting for the Hex recording command.")
         } else if self.hex_recording() {
             Some("Stop the recording before installing.")
-        } else if let Some(reason) = self.hex.installation_blocker() {
-            Some(reason)
         } else if let Some(reason) = self.live_install_blocker() {
             Some(reason)
         } else if self
@@ -373,7 +371,7 @@ impl State {
         } else if self.updates.summary_running {
             Some("Waiting for the meeting summary to finish.")
         } else {
-            None
+            self.hex.installation_blocker()
         }
     }
 
