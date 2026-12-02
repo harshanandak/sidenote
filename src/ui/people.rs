@@ -17,7 +17,7 @@ use sidenote::core::{
     self,
     people::{Person, Side},
 };
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -57,7 +57,7 @@ pub struct PeopleUi {
     pub prefs: core::UiPrefs,
     pub team_editor: Option<TeamEditor>,
     pub notice: Option<String>,
-    pub(super) detail: Option<String>,
+    pub(super) detail: RefCell<Option<String>>,
     pub(super) team_editor_hidden: bool,
     pub(super) team_editor_origin: Option<teams::EditorOrigin>,
     covering: Cell<bool>,
@@ -93,7 +93,7 @@ impl PeopleUi {
             prefs: prefs.clone(),
             team_editor: None,
             notice,
-            detail: None,
+            detail: RefCell::default(),
             team_editor_hidden: false,
             team_editor_origin: None,
             covering: Cell::new(false),
@@ -136,7 +136,7 @@ impl State {
             return;
         }
         self.go_home();
-        self.people.detail = None;
+        *self.people.detail.get_mut() = None;
         if self.people.team_editor.is_none() {
             self.people.team_editor_origin = None;
         }
@@ -151,7 +151,7 @@ impl State {
         if self.view != tasks::View::People {
             self.open_people();
         }
-        self.people.detail = None;
+        *self.people.detail.get_mut() = None;
         self.people.tab = tab.min(Page::People.tabs().len() - 1);
         if rune::tooling::headless_run().is_none() || super::isolated() {
             let mut prefs = core::UiPrefs::load(&self.store.root);
@@ -348,14 +348,15 @@ pub fn person_row(
 ) -> El {
     let id = core::people::key(&person.name);
     let on_people_page = s.page() == nav::Page::People;
-    if on_people_page && s.people.detail.as_deref() == Some(&id) {
+    let selected = on_people_page && s.people.detail.borrow().as_deref() == Some(&id);
+    if selected {
         s.people.opener_visible.set(true);
     }
     let open_person = {
         let id = id.clone();
         move |s: &mut State, tx: &mut rune::Tx| {
             s.more_menu = None;
-            s.people.detail = Some(id.clone());
+            *s.people.detail.get_mut() = Some(id.clone());
             tx.focus("people-panel-close", tx.by_keys() || tx.focus_visible());
         }
     };
@@ -502,9 +503,7 @@ pub fn person_row(
             .child(menu.w(32.0));
     }
     let mut out = col().w_full().child(line);
-    if s.companies.person.as_deref() == Some(&person.name)
-        && (!on_people_page || s.people.detail.as_deref() != Some(&id))
-    {
+    if s.companies.person.as_deref() == Some(&person.name) && !selected {
         out = out.child(super::companies::person_editor(s, k, p, None));
     }
     out

@@ -272,10 +272,10 @@ fn people_detail_reconciles_removed_people_and_returns_to_visible_search() {
     rt.update(|s, _| s.people.search = rune::TextEdit::default());
     rt.frame(0.0);
     tap(&mut rt, opener);
+    assert!(focused(&rt, "people-panel-close"));
     let mut meetings = Vec::new();
     rt.update(|s, _| meetings = std::mem::take(&mut s.meetings));
     rt.settle_all();
-    rt.frame(0.0);
     rt.frame(0.0);
     assert!(rt.find("person-card").is_none());
     assert!(focused(&rt, "people-search"));
