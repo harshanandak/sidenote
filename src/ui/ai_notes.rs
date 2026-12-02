@@ -1379,31 +1379,17 @@ pub fn setup_visible(s: &State) -> bool {
         })
 }
 pub fn setup_card(s: &State, p: Palette) -> Option<El> {
+    use super::widgets::state::{empty_state, error_state};
+
     if !setup_visible(s) {
         return None;
     }
     let a = &s.ai_notes;
-    let helper = HELPERS
+    let installed = HELPERS
         .into_iter()
-        .find(|h| h.offered() && a.found.contains(&(*h, true)));
-    let setup = if helper.is_some() {
-        roles::SMALL.wrap(
-            "Choose which installed AI tool writes meeting summaries.",
-            p.soft,
-        )
-    } else {
-        col()
-            .gap(4.0)
-            .child(roles::SMALL.wrap("1. Install Claude Code.", p.soft))
-            .child(roles::SMALL.wrap("2. In a terminal, run claude and sign in.", p.soft))
-            .child(roles::SMALL.wrap("3. Press Check again.", p.soft))
-    };
-    let card = card(p).key("today-ai-notes").mb(16.0)
-        .child(roles::TITLE.wrap(if helper.is_some() { "Summaries for your meetings" } else { "Meeting summaries need an agent" }, p.ink))
-        .child(setup)
-        .child(roles::SMALL.wrap("After you turn on Meeting summary, meeting text is sent through your selected agent account.", p.soft));
+        .any(|h| h.offered() && a.found.contains(&(h, true)));
     let mut actions = row().flex_wrap().gaps(8.0, 8.0);
-    if helper.is_none() {
+    if !installed {
         actions = actions
             .child(
                 button("Open install page", "today-notes-install", p)
@@ -1414,31 +1400,46 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
                     .on_press(|s: &mut State| s.refresh_ai_notes()),
             );
     }
-    Some(
-        card.child(
-            actions
-                .child(
-                    button(
-                        if helper.is_some() {
-                            "Turn on Meeting summary"
-                        } else {
-                            "Show setup steps"
-                        },
-                        "today-notes-setup",
-                        p,
-                    )
-                    .on_press(|s: &mut State| s.open_ai_notes()),
-                )
-                .child(button("What is sent", "today-notes-privacy", p).on_press(
-                    |s: &mut State| {
-                        s.open_hex();
-                        s.hex.section = super::hex::Section::Privacy;
-                        s.ai_notes.privacy_open = true;
-                        super::scene_scroll(s, "notes-privacy");
-                    },
-                )),
-        ),
-    )
+    let actions = actions
+        .child(
+            button(
+                if installed {
+                    "Turn on Meeting summary"
+                } else {
+                    "Show setup steps"
+                },
+                "today-notes-setup",
+                p,
+            )
+            .on_press(|s: &mut State| s.open_ai_notes()),
+        )
+        .child(
+            button("What is sent", "today-notes-privacy", p).on_press(|s: &mut State| {
+                s.open_hex();
+                s.hex.section = super::hex::Section::Privacy;
+                s.ai_notes.privacy_open = true;
+                super::scene_scroll(s, "notes-privacy");
+            }),
+        );
+    let consent = "After you turn on Meeting summary, meeting text is sent through your selected agent account.";
+    let setup = if installed {
+        empty_state(
+            "Summaries for your meetings",
+            &format!("Choose which installed AI tool writes meeting summaries. {consent}"),
+            Some(actions),
+            p,
+        )
+    } else {
+        error_state(
+            "Meeting summaries need an agent",
+            &format!(
+                "1. Install Claude Code.\n2. In a terminal, run claude and sign in.\n3. Press Check again.\n\n{consent}"
+            ),
+            Some(actions),
+            p,
+        )
+    };
+    Some(setup.key("today-ai-notes").mb(16.0))
 }
 
 #[cfg(test)]

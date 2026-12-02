@@ -1,7 +1,7 @@
 use super::{
     State, ask, cards, roles,
     theme::Palette,
-    widgets::{notice_bar, page_shell, screen_header},
+    widgets::{notice_bar, page_shell, screen_header, state::empty_state},
 };
 use chrono::{Local, NaiveDate, Timelike};
 use rune::{El, col, row, text};
@@ -193,37 +193,48 @@ fn task_card(key: &str, title: &str, tasks: &[&TaskItem], today: NaiveDate, p: P
 
 fn document(s: &State, p: Palette, narrow: bool, today: NaiveDate, hour: u32) -> El {
     let owner = your_name(s);
-    let (open, late) = task_counts(s, today);
-    let recent: Vec<_> = recent_meetings(&s.meetings, today).collect();
     let summary = s.check.day_summaries.get(&today).or_else(|| {
         today
             .pred_opt()
             .and_then(|day| s.check.day_summaries.get(&day))
     });
-    let t = &s.tasks;
-    let (needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
-    let tiles = if narrow { col() } else { row() };
     let hello = text(greeting(hour, owner)).key("home-greeting");
     let date = roles::META
         .wrap(today.format("%A %-d %B").to_string(), p.soft)
         .key("home-date");
     // Task tiles and cards follow the Tasks feature switch, like the sidebar row.
     let on = s.config.features.tasks;
-    let tasks = on.then(|| {
-        tile(
-            "home-tasks-tile",
-            format!("{open} tasks need you"),
-            Some(format!("{late} late")),
+    let t = &s.tasks;
+    let cards = if s.meetings.is_empty() && (!on || t.all.is_empty()) && summary.is_none() {
+        empty_state(
+            "No meetings yet",
+            "Summaries and follow-ups from your meetings will appear here.",
+            None,
             p,
         )
-    });
-    let meetings = tile("home-meetings-tile", meetings_label(recent.len()), None, p);
-    let cards = col()
-        .gap(16.0)
-        .child(tiles.gap(12.0).children(tasks).child(meetings))
-        .child(daily_brief(&recent, summary.map(String::as_str), p))
-        .children(on.then(|| task_card("home-needs-you", "Needs you", &needs, today, p)))
-        .children(on.then(|| task_card("home-waiting", "Waiting on others", &waiting, today, p)));
+    } else {
+        let recent: Vec<_> = recent_meetings(&s.meetings, today).collect();
+        let (needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+        let tiles = if narrow { col() } else { row() };
+        let tasks = on.then(|| {
+            let (open, late) = task_counts(s, today);
+            tile(
+                "home-tasks-tile",
+                format!("{open} tasks need you"),
+                Some(format!("{late} late")),
+                p,
+            )
+        });
+        let meetings = tile("home-meetings-tile", meetings_label(recent.len()), None, p);
+        col()
+            .gap(16.0)
+            .child(tiles.gap(12.0).children(tasks).child(meetings))
+            .child(daily_brief(&recent, summary.map(String::as_str), p))
+            .children(on.then(|| task_card("home-needs-you", "Needs you", &needs, today, p)))
+            .children(
+                on.then(|| task_card("home-waiting", "Waiting on others", &waiting, today, p)),
+            )
+    };
     let body = col()
         .pt(24.0)
         .pb(ask::FADE_CLEAR)
@@ -260,12 +271,49 @@ mod tests {
     const TODAY: NaiveDate = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
 
     #[test]
+    fn first_run_shows_one_empty_state() {
+        let mut state = State::new();
+        state.go_home();
+        state.meetings.clear();
+        state.tasks.all.clear();
+        state.config.features.tasks = true;
+        let mut rt = rune::Runtime::with_text(
+            state,
+            super::super::view,
+            (1320.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert_eq!(
+            elements
+                .iter()
+                .filter(|el| el.text.as_deref() == Some("No meetings yet"))
+                .count(),
+            1
+        );
+        for key in [
+            "home-tasks-tile",
+            "home-meetings-tile",
+            "home-daily-brief",
+            "home-needs-you",
+            "home-waiting",
+        ] {
+            assert!(rt.find(key).is_none(), "{key} shown on first run");
+        }
+    }
+
+    #[test]
     fn home_uses_the_page_shell() {
         use rune::{Env, Runtime, text::TextSystem};
 
         for (width, column_width) in [(1320.0, 640.0), (360.0, 328.0)] {
+            let root = tempfile::tempdir().unwrap();
             let mut state = State::new();
             state.go_home();
+            state.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Workshop"}"#)];
             state.sidebar_open.set(true);
             state.config.features.tasks = true;
             let mut rt = Runtime::with_text(
@@ -474,6 +522,10 @@ mod tests {
         s.hex_open = false;
         assert!(s.page() == Page::Home);
         s.sidebar_open.set(true);
+        let root = tempfile::tempdir().unwrap();
+        let sample = meeting(root.path(), TODAY, r#"{"title":"Workshop"}"#);
+        let id = sample.id.clone();
+        s.meetings.push(sample);
         let mut rt = Runtime::with_text(
             s,
             view,
@@ -506,13 +558,9 @@ mod tests {
         assert!(rt.find("home-meetings-tile").is_some());
         rt.update(|s, _| s.config.features.tasks = true);
 
-        let root = tempfile::tempdir().unwrap();
-        let sample = meeting(root.path(), TODAY, r#"{"title":"Workshop"}"#);
         rt.update(|s, tx| {
             s.go_meetings();
             assert!(s.page() == Page::Meetings);
-            let id = sample.id.clone();
-            s.meetings.push(sample);
             for origin in [View::Home, View::Meetings] {
                 s.view = origin;
                 s.open_citation(&id, "sample-answer".into(), tx);
