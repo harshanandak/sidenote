@@ -3,11 +3,10 @@
 //! through the same status edit the task panel uses. The page and the panel are `tasks.rs`;
 //! this file only lays the cards out. It is a child of that module, so it reads its helpers.
 use super::{
-    Panel, RowId, State, TickState, View, avatar, button, cards, chevron, date_chip, empty_note,
-    owner_name, pressable, project_dot, roles, shown_title, status_dot, task_tick_feedback,
-    tick_key,
+    Panel, RowId, State, TickState, View, avatar, button, cards, chevron, date_chip, owner_name,
+    pressable, project_dot, roles, shown_title, status_dot, task_tick_feedback, tick_key,
 };
-use crate::ui::{edit_worker::Job, theme::Palette};
+use crate::ui::{edit_worker::Job, icons, theme::Palette, widgets::state::empty_state};
 use rune::{El, Key, KeyEvent, Tx, col, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, SegmentedControl};
 use sidenote::core::{self, BoardColumn, BoardView, MoveIntent, TaskItem};
@@ -509,11 +508,7 @@ fn card(
             .center()
             .cursor(rune::Cursor::Pointer)
             .help("Drag to another column")
-            .child(crate::ui::icons::draw(
-                &crate::ui::icons::GRIP_VERTICAL,
-                16.0,
-                p.faint,
-            ))
+            .child(icons::draw(&icons::GRIP_VERTICAL, icons::ROW, p.faint))
             .on_drag(move |s: &mut State, d, _| match d.phase {
                 rune::Phase::Down => s.tasks.board_drag = Some(((id.clone(), index), from)),
                 rune::Phase::Move => {
@@ -746,20 +741,18 @@ fn card(
 }
 
 fn empty_column(drag: bool, p: Palette) -> El {
+    let hint = if drag {
+        "Drag a card here, or use Move on a card."
+    } else {
+        "Use Move on a card to bring it here."
+    };
     col()
         .w_full()
         .px(10.0)
         .py(14.0)
         .radius(10.0)
         .border(1.0, p.line)
-        .child(roles::META.wrap(
-            if drag {
-                "Nothing here. Drag a card here, or use Move on a card."
-            } else {
-                "Nothing here. Use Move on a card to bring it here."
-            },
-            p.faint,
-        ))
+        .child(empty_state("Nothing here", hint, None, p).pt(0.0))
 }
 
 /// The cards of one column, a page at a time.
@@ -826,7 +819,7 @@ fn heading(view: &BoardView, c: BoardColumn, s: &State, p: Palette) -> El {
         .w_full()
         .gap(8.0)
         .items_center()
-        .child(crate::ui::icons::draw(column_icon(c), 16.0, p.soft))
+        .child(icons::draw(column_icon(c), icons::ROW, p.soft))
         .child(roles::GROUP.line(c.label(), p.ink).grow(1.0))
         .child(roles::META.line(view.column(c).len().to_string(), p.soft));
     if c == BoardColumn::Done && view.done_folded && s.tasks.done_open {
@@ -843,14 +836,19 @@ fn heading(view: &BoardView, c: BoardColumn, s: &State, p: Palette) -> El {
 
 /// The whole board for one list width: four columns when they fit, otherwise one at a time
 /// under four tabs.
-pub fn board(s: &State, k: &Kit, p: Palette, list_w: f32, side: f32, layer: &mut Vec<El>) -> El {
+pub fn board(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    wide_width: Option<f32>,
+    layer: &mut Vec<El>,
+) -> Option<El> {
     let view = s.tasks.board();
     if view.columns.iter().all(Vec::is_empty) {
-        return empty_note(s, p);
+        return None;
     }
-    if list_w >= WIDE_MIN {
-        let avail = list_w - 2.0 * side - 3.0 * GAP;
-        let width = (avail / 4.0).max(COLUMN_MIN);
+    if let Some(wide_width) = wide_width {
+        let width = ((wide_width - 3.0 * GAP) / 4.0).max(COLUMN_MIN);
         let mut out = row()
             .key("tasks-board")
             .gap(GAP)
@@ -885,7 +883,7 @@ pub fn board(s: &State, k: &Kit, p: Palette, list_w: f32, side: f32, layer: &mut
                     .child(column_cards(s, k, &view, c, Some(width), p, layer)),
             );
         }
-        return out;
+        return Some(out);
     }
     let tab = s.tasks.board_tab;
     let labels: Vec<String> = BoardColumn::ALL
@@ -896,14 +894,15 @@ pub fn board(s: &State, k: &Kit, p: Palette, list_w: f32, side: f32, layer: &mut
     let mut selected = k.clone();
     selected.c.bg_base = p.sel;
     selected.c.border_strong = p.ink;
-    col()
+    let tabs_width = rune::memo::layout_with("tasks-board", |rect| rect[2]).unwrap_or(240.0);
+    let tabs = col()
         .key("tasks-board")
         .w_full()
         .gap(10.0)
         .child(
             SegmentedControl::new(&names, Some(tab.index()))
                 .label("Board column")
-                .width(Some((list_w - 2.0 * side).max(240.0)))
+                .width(Some(tabs_width))
                 .on_pick::<State>(|s, index, _| {
                     if let Some(c) = BoardColumn::ALL.get(index) {
                         s.tasks.board_tab = *c;
@@ -913,7 +912,8 @@ pub fn board(s: &State, k: &Kit, p: Palette, list_w: f32, side: f32, layer: &mut
                 .key("tasks-board-tabs"),
         )
         .child(heading(&view, tab, s, p))
-        .child(column_cards(s, k, &view, tab, None, p, layer))
+        .child(column_cards(s, k, &view, tab, None, p, layer));
+    Some(tabs)
 }
 
 /// The polite line under the toolbar.

@@ -3,10 +3,12 @@
 use super::{
     PendingScroll, State, cards,
     edit_worker::{Job, SaveError},
-    list::text_title,
-    roles,
+    icons, roles,
     theme::Palette,
-    widgets::{hairline, label, pressable, spaced_caps},
+    widgets::{
+        hairline, label, page_shell, pressable, quiet_button, screen_header, spaced_caps,
+        state::empty_state,
+    },
 };
 use chrono::{Duration, Local, NaiveDate};
 use rune::{El, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, row, text};
@@ -1713,7 +1715,7 @@ fn status_dot(on: bool, size: f32, p: Palette) -> El {
         } else {
             &super::icons::CIRCLE
         },
-        size.max(16.0),
+        size.max(icons::ROW),
         if on { p.ok } else { p.faint },
     )
 }
@@ -1809,37 +1811,22 @@ fn summary_line(s: &State, p: Palette) -> El {
         .key("tasks-counts")
 }
 
-fn title_row(s: &State, k: &Kit, narrow: bool, p: Palette, layer: &mut Vec<El>) -> El {
-    let add = super::widgets::button(
-        "+ Add task",
-        "task-add",
-        super::widgets::ButtonRole::Secondary,
-        p,
-    )
-    .label("Add a task by hand (N)")
-    .on_press(|s: &mut State| s.open_add());
-    row()
-        .w_full()
-        .key("tasks-header")
-        .items_start()
-        .gap(12.0)
-        .justify_between()
-        .mb(16.0)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(4.0)
-                .child(text_title("Tasks", if narrow { 26.0 } else { 30.0 }, p))
-                .child(summary_line(s, p)),
-        )
-        .child(
-            row()
-                .gap(8.0)
-                .items_center()
-                .children((!s.tasks.items.is_empty()).then(|| add.mt(5.0)))
-                .child(redo_older_menu(s, k, p, layer)),
-        )
+fn tasks_header(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+    let mut actions = Vec::with_capacity(2);
+    if !s.tasks.items.is_empty() {
+        actions.push(
+            super::widgets::button(
+                "+ Add task",
+                "task-add",
+                super::widgets::ButtonRole::Secondary,
+                p,
+            )
+            .label("Add a task by hand (N)")
+            .on_press(|s: &mut State| s.open_add()),
+        );
+    }
+    actions.push(redo_older_menu(s, k, p, layer));
+    screen_header(text("Tasks"), Some(summary_line(s, p)), actions, p).key("tasks-header")
 }
 
 pub(crate) fn group_label(by: TaskGrouping) -> &'static str {
@@ -1857,7 +1844,7 @@ fn toolbar(s: &State, k: &Kit, p: Palette, split: bool, layer: &mut Vec<El>) -> 
     let t = &s.tasks;
     let search = TextInput::new(&t.search)
         .leading_icon(&super::icons::SEARCH)
-        .leading_icon_size(16.0)
+        .leading_icon_size(icons::ROW)
         .plain()
         .placeholder("Search tasks")
         .on_edit(|s: &mut State| &mut s.tasks.search)
@@ -2455,7 +2442,7 @@ pub(super) fn chevron(open: bool, p: Palette) -> El {
         400.0,
         p.faint,
     )
-    .w(14.0)
+    .w(icons::INLINE)
 }
 
 fn rename_form(k: &Kit, s: &State, p: Palette) -> El {
@@ -2688,36 +2675,24 @@ fn cleared_line(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     out
 }
 
-fn empty_note(s: &State, p: Palette) -> El {
-    let empty = s.tasks.items.is_empty();
-    let mut out = col()
-        .w_full()
-        .gap(6.0)
-        .pt(40.0)
-        .items_start()
-        .child(roles::SECTION.wrap(
-            if empty {
-                "No tasks yet"
-            } else {
-                "No tasks match these filters"
-            },
-            p.ink,
-        ))
-        .child(roles::SMALL.wrap(
-            if empty {
-                "Add tasks or get them from meeting summaries."
-            } else {
-                "Clear the filters to see your tasks."
-            },
-            p.soft,
-        ));
-    if empty {
-        out = out.child(
-            button("Add task", "tasks-empty-add", true, p).on_press(|s: &mut State| s.open_add()),
+fn empty_tasks_state(s: &State, p: Palette) -> El {
+    if s.tasks.items.is_empty() {
+        return empty_state(
+            "No tasks yet",
+            "Add tasks or get them from meeting summaries.",
+            Some(
+                quiet_button("Add task", "tasks-empty-add", p)
+                    .on_press(|s: &mut State| s.open_add()),
+            ),
+            p,
         );
-    } else {
-        out = out.child(
-            button("Clear filters", "tasks-clear-filters", false, p).on_press(|s: &mut State| {
+    }
+
+    let actions = row()
+        .gap(6.0)
+        .flex_wrap()
+        .child(
+            quiet_button("Clear filters", "tasks-clear-filters", p).on_press(|s: &mut State| {
                 s.tasks.who = Who::Everyone;
                 s.tasks.include_unassigned = false;
                 s.tasks.done = DoneFilter::All;
@@ -2725,16 +2700,17 @@ fn empty_note(s: &State, p: Palette) -> El {
                 s.tasks.clear_scope();
                 s.save_task_filters();
             }),
-        );
-        if s.tasks.who == Who::Mine {
-            out = out.child(
-                button("Everyone", "tasks-empty-everyone", false, p).on_press(|s: &mut State| {
-                    s.tasks.who = Who::Everyone;
-                }),
-            );
-        }
-    }
-    out
+        )
+        .children((s.tasks.who == Who::Mine).then(|| {
+            quiet_button("Everyone", "tasks-empty-everyone", p)
+                .on_press(|s: &mut State| s.tasks.who = Who::Everyone)
+        }));
+    empty_state(
+        "No tasks match these filters",
+        "Clear the filters to see your tasks.",
+        Some(actions),
+        p,
+    )
 }
 
 fn key_hints(board: bool, p: Palette) -> El {
@@ -2784,7 +2760,7 @@ pub(super) fn value_button(content: El, key: &str, help: String, p: Palette) -> 
 }
 
 fn caret(p: Palette) -> El {
-    super::icons::draw(&super::icons::CHEVRON_DOWN, 16.0, p.faint)
+    super::icons::draw(&super::icons::CHEVRON_DOWN, icons::ROW, p.faint)
 }
 
 fn due_control(s: &State, k: &Kit, task: Option<&TaskItem>, p: Palette) -> El {
@@ -3318,7 +3294,7 @@ fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
             .child(
                 row()
                     .gap(8.0)
-                    .child(super::icons::draw(&super::icons::FLAG, 16.0, p.ok))
+                    .child(super::icons::draw(&super::icons::FLAG, icons::ROW, p.ok))
                     .child(roles::SMALL.wrap(said, p.ink).grow(1.0).min_w(0.0)),
             );
     }
@@ -3807,13 +3783,6 @@ fn list_column(
     layer: &mut Vec<El>,
 ) -> El {
     let t = &s.tasks;
-    let side = if narrow {
-        16.0
-    } else if t.panel.is_some() {
-        24.0
-    } else {
-        30.0
-    };
     // Fixed metadata columns and badges share this width with the task title.
     let compact = list_w < 860.0;
     let several_projects = t
@@ -3829,7 +3798,7 @@ fn list_column(
     } else if t.grouping == TaskGrouping::Status {
         14.0
     } else {
-        176.0
+        96.0
     };
     let lay = RowLayout { project_w, compact };
     let board_mode = t.layout == core::TasksLayout::Board;
@@ -3843,10 +3812,7 @@ fn list_column(
     let mut doc = col()
         .key("tasks-top")
         .w_full()
-        .max_w(if wide_board { list_w } else { 920.0 })
-        .px(side)
         .pt(if narrow { 8.0 } else { 30.0 })
-        .pb(super::ask::FADE_CLEAR)
         .children(if let super::nav::Filter::Project(name) = &s.filter {
             Some(
                 super::widgets::breadcrumb("Tasks", name, "tasks-project-breadcrumb", p, |s| {
@@ -3858,7 +3824,7 @@ fn list_column(
         } else {
             None
         })
-        .child(title_row(s, k, narrow, p, layer))
+        .child(tasks_header(s, k, p, layer))
         .children((!t.items.is_empty()).then(|| redo_older_control(s, k, p, layer)))
         .child(toolbar(s, k, p, list_w < 700.0, layer).mb(10.0))
         .child(board::filter_row(s, k, p, layer))
@@ -3884,24 +3850,33 @@ fn list_column(
                 ),
         );
     }
-    if board_mode {
-        doc = doc.child(board::board(s, k, p, list_w, side, layer));
+    let board_gutter = if t.panel.is_some() { 24.0 } else { 30.0 };
+    let board = if board_mode {
+        let width = wide_board.then_some(list_w - 2.0 * board_gutter);
+        board::board(s, k, p, width, layer)
     } else {
-        if v.groups.is_empty() {
-            doc = doc.child(empty_note(s, p));
-        }
-        for (n, g) in v.groups.iter().enumerate() {
-            doc = doc.child(group_card(s, k, g, n, lay, p));
-        }
+        None
+    };
+    if board.is_none() && v.groups.is_empty() {
+        doc = doc.child(empty_tasks_state(s, p));
     }
+    for (n, g) in v.groups.iter().enumerate() {
+        doc = doc.child(group_card(s, k, g, n, lay, p));
+    }
+    let wide = wide_board && board.is_some();
+    doc = doc.children(board).pb(super::ask::FADE_CLEAR);
     if !t.items.is_empty() || t.cutoff.is_some() {
         doc = doc.child(cleared_line(s, k, p, layer));
     }
     if !narrow && t.panel.is_none() {
         doc = doc.child(key_hints(board_mode, p));
     }
-    let viewport =
-        super::ask::page_scroll(s, col().w_full().items_center().child(doc), "tasks-scroll");
+    let content = if wide {
+        doc.px(board_gutter)
+    } else {
+        page_shell(doc, None, p)
+    };
+    let viewport = super::ask::page_scroll(s, content, "tasks-scroll");
     col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
@@ -4056,7 +4031,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
             row()
                 .gap(6.0)
                 .items_center()
-                .child(super::icons::draw(&super::icons::PLUS, 16.0, p.soft))
+                .child(super::icons::draw(&super::icons::PLUS, icons::ROW, p.soft))
                 .child(roles::CONTROL.wrap("Add subtask", p.soft)),
             "subtask-add-open",
             "Add subtask".into(),
@@ -4101,7 +4076,7 @@ fn redo_older_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let mut menu = Menu::new("redo-older-tasks")
         .trigger(
             value_button(
-                super::icons::draw(&super::icons::MORE, 16.0, p.soft),
+                super::icons::draw(&super::icons::MORE, icons::ROW, p.soft),
                 "redo-meeting-open",
                 "Task list options".into(),
                 p,
@@ -4366,6 +4341,96 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.2);
+    }
+
+    #[test]
+    fn tasks_list_uses_the_shared_page_width() {
+        let mut rt = tasks_page();
+        for (width, body_width) in [(1320.0, 640.0), (360.0, 328.0)] {
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let body = rt.presented("tasks-top").unwrap().0;
+            let scroll = rt.presented("tasks-scroll").unwrap().0;
+            assert_eq!(body[2], body_width);
+            assert_eq!(body[0], scroll[0] + (scroll[2] - body_width) / 2.0);
+        }
+    }
+
+    #[test]
+    fn tasks_header_places_actions_below_the_summary() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| seed_manual_tasks(&mut s.tasks, &[("open", false)]));
+        rt.frame(0.0);
+        let counts = rt.presented("tasks-counts").unwrap().0;
+        let add = rt.presented("task-add").unwrap().0;
+        assert_eq!(add[1] - (counts[1] + counts[3]), 8.0);
+    }
+
+    #[test]
+    fn tasks_list_and_board_use_the_shared_page_empty_state() {
+        let mut rt = tasks_page();
+        for layout in [core::TasksLayout::List, core::TasksLayout::Board] {
+            rt.update(|s, _| s.tasks.layout = layout);
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let rect = |label| {
+                elements
+                    .iter()
+                    .find(|el| el.text.as_deref() == Some(label))
+                    .unwrap()
+                    .rect
+            };
+            let title = rect("No tasks yet");
+            let body = rect("Add tasks or get them from meeting summaries.");
+            assert_eq!(body[1] - (title[1] + title[3]), 4.0);
+            let add = rt.presented("tasks-empty-add").unwrap().0;
+            assert_eq!(add[1] - (body[1] + body[3]), 8.0);
+        }
+    }
+
+    #[test]
+    fn wide_tasks_board_aligns_with_its_header() {
+        let mut rt = tasks_page();
+        rt.set_viewport((1320.0, 900.0), 1.0);
+        rt.update(|s, _| {
+            seed_manual_tasks(&mut s.tasks, &[("open", false)]);
+            s.tasks.layout = core::TasksLayout::Board;
+            s.sidebar_sized.set(true);
+        });
+        for docked in [true, false] {
+            rt.update(|s, _| s.sidebar_open.set(docked));
+            rt.settle_all();
+            rt.frame(0.0);
+            let header = rt.presented("tasks-header").unwrap().0;
+            let first_column = rt.presented("tasks-board-column-0").unwrap().0;
+            assert_eq!(header[0], first_column[0], "sidebar docked: {docked}");
+        }
+    }
+
+    #[test]
+    fn tasks_board_shows_shared_empty_column_copy_in_both_layouts() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_manual_tasks(&mut s.tasks, &[("open", false)]);
+            s.tasks.layout = core::TasksLayout::Board;
+            s.tasks.board_tab = core::BoardColumn::Waiting;
+        });
+        for (width, hint) in [
+            (1320.0, "Drag a card here, or use Move on a card."),
+            (360.0, "Use Move on a card to bring it here."),
+        ] {
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            for copy in ["Nothing here", hint] {
+                assert!(
+                    elements.iter().any(|el| el.text.as_deref() == Some(copy)),
+                    "{copy} missing at {width}px",
+                );
+            }
+        }
     }
 
     #[test]
@@ -5012,7 +5077,7 @@ mod tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.label.as_deref() == Some("Project: Samples") && e.rect[2] == 176.0)
+                .any(|e| e.label.as_deref() == Some("Project: Samples") && e.rect[2] == 96.0)
         );
         assert_eq!(
             rt.elements()
