@@ -17,6 +17,7 @@ use sidenote::core::{
     self,
     people::{Person, Side},
 };
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -24,7 +25,7 @@ use std::path::Path;
 mod fixture;
 mod pane;
 
-pub(super) use pane::{close_detail, view as pane};
+pub(super) use pane::{close_detail, reveal_search, view as pane};
 
 const UNASSIGNED_KEY: &str = "unassigned";
 const UNASSIGNED_LABEL: &str = "Unassigned (no team)";
@@ -57,7 +58,11 @@ pub struct PeopleUi {
     pub team_editor: Option<TeamEditor>,
     pub notice: Option<String>,
     pub(super) detail: Option<String>,
-    teams_open: bool,
+    pub(super) team_editor_hidden: bool,
+    pub(super) team_editor_origin: Option<teams::EditorOrigin>,
+    covering: Cell<bool>,
+    opener_visible: Cell<bool>,
+    pub(super) teams_open: bool,
     visible_per_team: BTreeMap<String, usize>,
 }
 impl PeopleUi {
@@ -89,9 +94,17 @@ impl PeopleUi {
             team_editor: None,
             notice,
             detail: None,
+            team_editor_hidden: false,
+            team_editor_origin: None,
+            covering: Cell::new(false),
+            opener_visible: Cell::new(false),
             teams_open: false,
             visible_per_team: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn team_editor_visible(&self) -> bool {
+        self.tab != 2 && self.team_editor.is_some() && !self.team_editor_hidden
     }
 
     pub(super) fn team_expansion(&self, team: &core::Team) -> Option<usize> {
@@ -124,6 +137,9 @@ impl State {
         }
         self.go_home();
         self.people.detail = None;
+        if self.people.team_editor.is_none() {
+            self.people.team_editor_origin = None;
+        }
         self.view = tasks::View::People;
         self.nav_done();
     }
@@ -332,6 +348,9 @@ pub fn person_row(
 ) -> El {
     let id = core::people::key(&person.name);
     let on_people_page = s.page() == nav::Page::People;
+    if on_people_page && s.people.detail.as_deref() == Some(&id) {
+        s.people.opener_visible.set(true);
+    }
     let open_person = {
         let id = id.clone();
         move |s: &mut State, tx: &mut rune::Tx| {
@@ -355,8 +374,9 @@ pub fn person_row(
         super::widgets::pressable(name)
             .key(format!("person-open-{id}"))
             .label(format!("Open {}", person.name))
-            .button_disabled(s.people.team_editor.is_some())
+            .button_disabled(s.people.team_editor_visible())
             .on_press_tx(open_person.clone())
+            .on_key(plain_enter(open_person.clone()))
     } else {
         name
     };
@@ -440,7 +460,7 @@ pub fn person_row(
         .unwrap_or_else(|| "Unknown".into());
     let menu = person_menu(s, person, k, p, layer);
     let mut line = cards::row_shell().key(format!("person-{id}"));
-    if on_people_page && s.people.team_editor.is_none() {
+    if on_people_page && !s.people.team_editor_visible() {
         line = line.on_press_tx(open_person).focusable(false);
     }
     if compact {
@@ -485,10 +505,23 @@ pub fn person_row(
     if s.companies.person.as_deref() == Some(&person.name)
         && (!on_people_page || s.people.detail.as_deref() != Some(&id))
     {
-        out = out.child(super::companies::person_editor(s, k, p));
+        out = out.child(super::companies::person_editor(s, k, p, None));
     }
     out
 }
+
+fn plain_enter(
+    open: impl Fn(&mut State, &mut rune::Tx) + 'static,
+) -> impl Fn(&mut State, &rune::KeyEvent, &mut rune::Tx) -> bool + 'static {
+    move |s, event, tx| {
+        let enter = event.key == rune::Key::Enter && event.mods == rune::Mods::default();
+        if enter && !tx.key_repeat() {
+            open(s, tx);
+        }
+        enter
+    }
+}
+
 fn company_name<'a>(s: &'a State, person: &'a Person) -> Option<&'a str> {
     let id = core::people::key(&person.name);
     let company = s.companies.data.company_for(&person.name);
@@ -505,7 +538,15 @@ fn company_name<'a>(s: &'a State, person: &'a Person) -> Option<&'a str> {
     name.filter(|_| !(person.manual_side && person.side == Some(Side::External)))
 }
 
-fn list(s: &State, k: &Kit, p: Palette, width: f32, people: &[Person], layer: &mut Vec<El>) -> El {
+fn list(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    width: f32,
+    people: &[Person],
+    card_edit: bool,
+    layer: &mut Vec<El>,
+) -> El {
     let tab = s.people.tab;
     let compact = width < COLUMN + 2.0 * SIDE_GUTTER;
     let doc = col()
@@ -518,13 +559,13 @@ fn list(s: &State, k: &Kit, p: Palette, width: f32, people: &[Person], layer: &m
             p,
         ))
         .child(settings::tab_bar(s, p, false, Page::People, tab))
-        .child(section(s, k, p, compact, people, layer));
+        .child(section(s, k, p, compact, people, card_edit, layer));
     super::ask::page_scroll(s, page_shell(doc, None, p), "people-scroll")
 }
 
 pub(super) fn content(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let compact = s.app_w.get() - nav::width(s) < 900.0;
-    section(s, k, p, compact, &roster(s), layer)
+    section(s, k, p, compact, &roster(s), false, layer)
 }
 
 fn roster(s: &State) -> Vec<Person> {
@@ -543,8 +584,10 @@ fn section(
     p: Palette,
     compact: bool,
     people: &[Person],
+    card_edit: bool,
     layer: &mut Vec<El>,
 ) -> El {
+    s.people.opener_visible.set(false);
     let tab = s.people.tab;
     if tab == 2 {
         return empty_state(
@@ -655,7 +698,11 @@ fn section(
                 .then(|| loading_state("Saving changes...", s, p).role("status")),
         )
         .children(teams_open.then(|| teams::section(s, k, p)))
-        .children(super::companies::company_notice(s, p));
+        .children(
+            (!card_edit)
+                .then(|| super::companies::company_notice(s, p))
+                .flatten(),
+        );
     if filtered.is_empty() {
         let (title, body) = if !query.is_empty() {
             ("No matching people", "Try a different search.")
@@ -729,14 +776,7 @@ fn section(
                     .h(36.0)
                     .button_disabled(s.edit_busy)
                     .on_press_tx(expand.clone())
-                    .on_key(move |s, event, tx| {
-                        let enter =
-                            event.key == rune::Key::Enter && event.mods == rune::Mods::default();
-                        if enter && !tx.key_repeat() {
-                            expand(s, tx);
-                        }
-                        enter
-                    }),
+                    .on_key(plain_enter(expand)),
                 );
             }
             out = out.child(panel);

@@ -169,6 +169,7 @@ fn team_add_reuses_the_editor_inside_the_people_pane() {
     let mut rt = fixture(1320.0, 900.0);
     tap(&mut rt, "people-teams");
     tap(&mut rt, "team-add");
+    assert!(focused(&rt, "team-name"));
     let pane = rt.presented("people-panel").unwrap().0;
     let editor = rt.presented("team-editor").unwrap().0;
     assert_eq!(pane[2], 372.0);
@@ -177,6 +178,114 @@ fn team_add_reuses_the_editor_inside_the_people_pane() {
     rt.settle_all();
     rt.frame(0.0);
     tap(&mut rt, "team-cancel");
+    rt.frame(0.0);
     assert!(rt.find("people-panel").is_none());
     assert!(rt.find("team-add").is_some());
+    assert!(focused(&rt, "team-add"));
+}
+
+fn focused(rt: &rune::Runtime<State>, key: &str) -> bool {
+    let elements = rt.elements();
+    let Some(target) = elements.iter().find(|el| el.key.as_deref() == Some(key)) else {
+        return false;
+    };
+    let children = format!("{}/", target.path);
+    elements
+        .iter()
+        .any(|el| el.focused && (el.path == target.path || el.path.starts_with(&children)))
+}
+
+#[test]
+fn find_reveals_people_search_and_preserves_a_covering_team_draft() {
+    let mut rt = fixture(640.0, 900.0);
+    rt.on_key = Some(crate::ui::on_key);
+    rt.set_full_keyboard_access(false);
+    rt.set_tab_visits_controls(false);
+    rt.update(|_, tx| tx.focus("people-search", true));
+    rt.frame(0.0);
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.0);
+    assert!(focused(&rt, "person-open-delivery person 00"));
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.0);
+    assert!(rt.find("person-card").is_some());
+    assert!(focused(&rt, "people-panel-close"));
+    rt.key(rune::Key::Tab.into());
+    rt.frame(0.0);
+    assert!(focused(&rt, "person-card-company"));
+    rt.key(rune::Key::Enter.into());
+    rt.frame(0.0);
+    assert!(rt.find("person-company-editor").is_some());
+
+    let find = |rt: &mut rune::Runtime<State>| {
+        rt.key(rune::Key::Command('f').into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("people-panel").is_none());
+        assert!(focused(rt, "people-search"));
+    };
+    find(&mut rt);
+    tap(&mut rt, "people-teams");
+    tap(&mut rt, "team-add");
+    rt.update(|s, _| s.tasks.team_name = rune::TextEdit::new("Draft team"));
+    rt.frame(0.0);
+    assert!(rt.find("team-editor").is_some());
+    find(&mut rt);
+    tap(&mut rt, "team-add");
+    assert!(rt.find("team-editor").is_some());
+    assert_eq!(rt.state.tasks.team_name.text, "Draft team");
+}
+
+#[test]
+fn company_save_notice_is_visible_inside_the_covering_person_editor() {
+    let mut rt = fixture(360.0, 900.0);
+    tap(&mut rt, "person-open-delivery person 00");
+    tap(&mut rt, "person-card-company");
+    let message = "The fixture could not save the email.";
+    rt.update(|s, _| s.companies.notice = Some(message.into()));
+    rt.settle_all();
+    rt.frame(0.0);
+    let elements = rt.elements();
+    let pane = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("people-panel"))
+        .unwrap();
+    let notice = elements
+        .iter()
+        .find(|e| e.text.as_deref() == Some(message))
+        .unwrap();
+    assert!(notice.path.starts_with(&format!("{}/", pane.path)));
+    assert!(!notice.inert && notice.opacity > 0.0 && notice.visible[3] > 0.0);
+}
+
+#[test]
+fn closing_person_detail_focuses_search_when_opener_is_filtered_out() {
+    let mut rt = fixture(1320.0, 900.0);
+    let opener = "person-open-delivery person 00";
+    tap(&mut rt, opener);
+    rt.update(|s, _| s.people.search = rune::TextEdit::new("No such fixture person"));
+    rt.frame(0.0);
+    tap(&mut rt, "people-panel-close");
+    assert!(focused(&rt, "people-search"));
+}
+
+#[test]
+fn covering_people_list_dismisses_its_row_menu() {
+    let mut rt = fixture(1320.0, 900.0);
+    tap(&mut rt, "person-open-delivery person 00");
+    tap(&mut rt, "person-more-delivery person 00");
+    assert_eq!(
+        rt.state.more_menu.as_deref(),
+        Some("person-menu-delivery person 00")
+    );
+    assert!(rt.find("person-menu-delivery person 00-menu").is_some());
+    rt.set_viewport((640.0, 900.0), 1.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    rt.frame(0.0);
+    assert!(rt.state.more_menu.is_none());
+    rt.set_viewport((1320.0, 900.0), 1.0);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("person-menu-delivery person 00-menu").is_none());
 }

@@ -254,7 +254,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
             ),
     )
 }
-pub fn person_editor(s: &State, k: &Kit, p: Palette) -> El {
+pub(super) fn person_editor(s: &State, k: &Kit, p: Palette, notice: Option<El>) -> El {
     let mut choices = row().w_full().flex_wrap().gap(6.0).child(
         button("No company", "person-company-none", p)
             .button_disabled(s.company_edit_blocked())
@@ -304,6 +304,7 @@ pub fn person_editor(s: &State, k: &Kit, p: Palette) -> El {
             "Sidenote only copies email addresses. It never sends mail.",
             p.soft,
         ))
+        .children(notice)
         .child(
             row()
                 .gap(8.0)
