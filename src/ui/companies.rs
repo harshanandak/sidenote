@@ -44,11 +44,6 @@ impl Edit {
     }
 }
 
-enum CatalogReadError {
-    Migration,
-    Load,
-}
-
 #[derive(Default)]
 pub struct CompanyUi {
     pub expanded_decisions: std::collections::BTreeSet<String>,
@@ -57,7 +52,8 @@ pub struct CompanyUi {
     pub tab: usize,
     pub data: Companies,
     pub notice: Option<String>,
-    read_error: Option<CatalogReadError>,
+    read_error: bool,
+    needs_migration: bool,
     pub editing: bool,
     pub name: TextEdit,
     pub domain: TextEdit,
@@ -72,7 +68,7 @@ pub struct CompanyUi {
 impl CompanyUi {
     pub fn load(root: &Path) -> Self {
         let mut ui = Self {
-            read_error: Some(CatalogReadError::Migration),
+            needs_migration: true,
             ..Default::default()
         };
         ui.reload(root);
@@ -80,20 +76,24 @@ impl CompanyUi {
     }
 
     fn reload(&mut self, root: &Path) {
-        let result = if matches!(self.read_error, Some(CatalogReadError::Migration)) {
+        let result = if self.needs_migration {
             Companies::migrate(root)
         } else {
             Companies::load(root)
         };
-        match result {
-            Ok(data) => {
-                self.data = data;
-                self.read_error = None;
-            }
-            Err(_) => {
-                self.read_error.get_or_insert(CatalogReadError::Load);
-            }
+        self.apply_catalog_read(result.ok());
+    }
+
+    pub(super) fn apply_catalog_read(&mut self, data: Option<Companies>) -> bool {
+        let failed = data.is_none();
+        let mut changed = self.read_error != failed;
+        self.read_error = failed;
+        if let Some(data) = data {
+            self.needs_migration &= !data.catalog.migrated;
+            changed |= self.data != data;
+            self.data = data;
         }
+        changed
     }
 }
 impl State {
@@ -143,7 +143,7 @@ impl State {
         self.companies.merging = false;
     }
     pub fn company_edit(&mut self, edit: Edit) {
-        if !self.config.features.people {
+        if !self.config.features.people || self.companies.read_error {
             return;
         }
         self.publish_edit(super::edit_worker::Job::Company {
@@ -151,7 +151,13 @@ impl State {
             edit,
         });
     }
+    pub(super) fn company_edit_blocked(&self) -> bool {
+        self.edit_busy || self.companies.read_error
+    }
     pub fn edit_person_company(&mut self, person: &str) {
+        if self.company_edit_blocked() {
+            return;
+        }
         let link = self
             .companies
             .data
@@ -220,7 +226,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
                     .gap(8.0)
                     .child(
                         button("Save", "company-save", p)
-                            .button_disabled(s.edit_busy)
+                            .button_disabled(s.company_edit_blocked())
                             .on_press(|s: &mut State| {
                                 s.company_edit(Edit::Save(Company {
                                     id: s.companies.selected.clone().unwrap_or_default(),
@@ -250,7 +256,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
 pub fn person_editor(s: &State, k: &Kit, p: Palette) -> El {
     let mut choices = row().w_full().flex_wrap().gap(6.0).child(
         button("No company", "person-company-none", p)
-            .button_disabled(s.edit_busy)
+            .button_disabled(s.company_edit_blocked())
             .on_press(|s: &mut State| s.companies.person_company = None),
     );
     for c in s.companies.data.catalog.records.values() {
@@ -259,7 +265,7 @@ pub fn person_editor(s: &State, k: &Kit, p: Palette) -> El {
             button(&c.name, &format!("person-company-{}", c.id), p)
                 .role("radio")
                 .checked(s.companies.person_company.as_ref() == Some(&c.id))
-                .button_disabled(s.edit_busy)
+                .button_disabled(s.company_edit_blocked())
                 .on_press(move |s: &mut State| s.companies.person_company = Some(id.clone())),
         );
     }
@@ -302,7 +308,7 @@ pub fn person_editor(s: &State, k: &Kit, p: Palette) -> El {
                 .gap(8.0)
                 .child(
                     button("Save person", "person-company-save", p)
-                        .button_disabled(s.edit_busy)
+                        .button_disabled(s.company_edit_blocked())
                         .on_press(|s: &mut State| {
                             if let Some(person) = s.companies.person.clone() {
                                 s.company_edit(Edit::Link {
@@ -350,7 +356,7 @@ fn merge_dialog(s: &State, p: Palette) -> El {
             .gap(8.0)
             .child(
                 button("Merge into selected company", "company-merge-confirm", p)
-                    .button_disabled(s.edit_busy || s.companies.merge_into.is_none())
+                    .button_disabled(s.company_edit_blocked() || s.companies.merge_into.is_none())
                     .on_press(|s: &mut State| {
                         if let (Some(from), Some(into)) =
                             (s.companies.selected.clone(), s.companies.merge_into.clone())
@@ -508,7 +514,7 @@ fn task_group(
     out
 }
 pub(super) fn company_notice(s: &State, p: Palette) -> Option<El> {
-    if s.companies.read_error.is_some() {
+    if s.companies.read_error {
         Some(error_state(
             "Could not read companies",
             "Your saved files are kept.",
@@ -529,7 +535,7 @@ pub(super) fn company_notice(s: &State, p: Palette) -> Option<El> {
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let content_width = s.app_w.get() - super::nav::width(s) - 2.0 * SIDE_GUTTER;
-    let read_failed = s.companies.read_error.is_some();
+    let read_failed = s.companies.read_error;
     let mut doc = col()
         .w_full()
         .min_w(0.0)
@@ -549,7 +555,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .child(
                     crate::ui::widgets::action("Undo", p)
                         .key("company-undo")
-                        .button_disabled(s.edit_busy)
+                        .button_disabled(s.company_edit_blocked())
                         .on_press(|s: &mut State| s.company_edit(Edit::Undo)),
                 ),
         );
@@ -565,7 +571,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             None,
             vec![
                 button("Add company", "company-add", p)
-                    .button_disabled(s.edit_busy || read_failed)
+                    .button_disabled(s.company_edit_blocked())
                     .on_press(|s: &mut State| {
                         s.companies.selected = None;
                         s.edit_company();
@@ -890,7 +896,7 @@ pub fn scene(s: &mut State, tab: usize, empty: bool, merge: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::theme;
+    use crate::ui::{Event, edit_worker, refresh, theme};
     use rune::{Env, Runtime, text::TextSystem};
     use std::{fs, time::Duration};
 
@@ -927,6 +933,66 @@ mod tests {
         rt.elements()
             .iter()
             .any(|e| e.text.as_deref() == Some(text))
+    }
+
+    fn refresh_catalog(rt: &mut Runtime<State>, companies: Option<Companies>) {
+        rt.update(|s, _| {
+            let options = s.refresh_options();
+            let mut data = refresh::Data::read(options);
+            data.companies = companies;
+            s.apply_event(Event::Refreshed(refresh::Result {
+                generation: core::mutation_generation(),
+                options,
+                data: Some(Box::new(data)),
+            }));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    #[test]
+    fn background_read_failure_gates_save_until_catalog_recovers() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = directory(root.path());
+        tap(&mut rt, "company-add");
+        let save_disabled = |rt: &Runtime<State>| {
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("company-save"))
+                .unwrap()
+                .inert
+        };
+        assert!(!save_disabled(&rt));
+        refresh_catalog(&mut rt, None);
+        assert!(shows(&rt, "Could not read companies"));
+        assert!(save_disabled(&rt));
+
+        refresh_catalog(&mut rt, Some(Companies::default()));
+        assert!(rt.find("company-read-retry").is_none());
+        assert!(!save_disabled(&rt));
+
+        refresh_catalog(&mut rt, None);
+        tap(&mut rt, "company-read-retry");
+        assert!(!shows(&rt, "Could not read companies"));
+        assert!(!save_disabled(&rt));
+    }
+
+    #[test]
+    fn successful_company_edit_clears_a_catalog_read_error() {
+        let root = tempfile::tempdir().unwrap();
+        let state_root = root.path().join("state");
+        fs::write(&state_root, "Blocked catalog path").unwrap();
+        let mut rt = directory(&state_root);
+        assert!(shows(&rt, "Could not read companies"));
+        rt.update(|s, _| {
+            s.apply_event(Event::Edited(edit_worker::Completion::Company(Ok(
+                Box::default(),
+            ))));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("company-read-retry").is_none());
+        assert!(shows(&rt, "No companies yet"));
     }
 
     fn assert_catalog_retry(company: Option<&str>) {

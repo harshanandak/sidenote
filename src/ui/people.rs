@@ -233,15 +233,20 @@ fn person_menu(s: &State, person: &Person, k: &Kit, p: Palette, layer: &mut Vec<
             } else {
                 "Add email"
             })
+            .button_disabled(s.company_edit_blocked())
             .on_press(move |s: &mut State| {
                 s.more_menu = None;
                 s.edit_person_company(&name);
             }),
         )
-        .child(item("Edit person").on_press(move |s: &mut State| {
-            s.more_menu = None;
-            s.edit_person_company(&edit_name);
-        }));
+        .child(
+            item("Edit person")
+                .button_disabled(s.company_edit_blocked())
+                .on_press(move |s: &mut State| {
+                    s.more_menu = None;
+                    s.edit_person_company(&edit_name);
+                }),
+        );
     if s.people.tab == 1
         && !s.companies.open
         && !(person.manual_side && person.side == Some(Side::External))
@@ -411,7 +416,7 @@ pub fn person_row(
             )
             .h(28.0)
             .label(format!("Choose company for {}", person.name))
-            .button_disabled(s.edit_busy)
+            .button_disabled(s.company_edit_blocked())
             .on_press(move |s: &mut State| s.edit_person_company(&name)),
         )
     } else {
@@ -724,6 +729,7 @@ mod tests {
             s.store.root = state_root.clone();
             s.companies = crate::ui::companies::CompanyUi::load(&state_root);
             s.companies.selected = Some("previous-company".into());
+            s.companies.person = Some("Tamsin Vale".into());
             s.open_people_tab(1);
         });
         rt.settle_all();
@@ -735,6 +741,19 @@ mod tests {
         };
         assert!(shows(&rt, "Could not read companies"));
         assert!(rt.find("company-read-retry").is_some());
+        let actions = [
+            "person-company-cell-tamsin vale",
+            "person-company-none",
+            "person-company-save",
+        ];
+        let disabled = |rt: &Runtime<State>, key| {
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap()
+                .inert
+        };
+        assert!(actions.iter().all(|key| disabled(&rt, key)));
 
         rt.update(|s, _| s.companies.notice = Some("Fixture edit failed".into()));
         rt.settle_all();
@@ -749,6 +768,7 @@ mod tests {
         assert!(shows(&rt, "Fixture edit failed"));
         assert!(rt.find("people-roster").is_some());
         assert_eq!(rt.state.people.tab, 1);
+        assert!(actions.iter().all(|key| !disabled(&rt, key)));
     }
 
     #[test]

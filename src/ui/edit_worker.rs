@@ -560,7 +560,7 @@ impl State {
         match completion {
             Completion::Company(result) => match result {
                 Ok(data) => {
-                    self.companies.data = *data;
+                    self.companies.apply_catalog_read(Some(*data));
                     if let Some(id) = &self.companies.selected
                         && !self.companies.data.catalog.records.contains_key(id)
                     {
