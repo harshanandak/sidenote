@@ -608,16 +608,11 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
         .gap(12.0)
         .child(search(s, k, p).w_full().mb(6.0));
     let query = m.search.text.trim().to_lowercase();
-    if query.is_empty() && m.records.is_empty() && m.proposals.is_empty() {
-        content = content.child(cards::panel(p).child(
-            col()
-                .padding(16.0)
-                .gap(6.0)
-                .child(roles::NAME.wrap("No saved memory yet", p.ink))
-                .child(roles::SMALL.wrap(
-                    "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
-                    p.soft,
-                )),
+    if m.can_show_empty() && query.is_empty() && m.records.is_empty() && m.proposals.is_empty() {
+        content = content.child(memory_empty(
+            "No saved memory yet",
+            "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
+            p,
         ));
     }
     let pending: Vec<_> = m
@@ -630,7 +625,7 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
                     .contains(&query)
         })
         .collect();
-    if !m.proposals.is_empty() || !query.is_empty() {
+    if !pending.is_empty() || (!query.is_empty() && m.can_show_empty()) {
         content = content.child(roles::GROUP.wrap(
             format!("Needs you · {} of at most 5", pending.len().min(5)),
             p.soft,
@@ -644,14 +639,16 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
         }
     }
     if !query.is_empty() {
-        content = content.child(roles::GROUP.wrap("Search results", p.soft));
-        let mut found = 0;
-        for record in m
+        let mut records = m
             .records
             .iter()
             .filter(|r| r.status == RecordStatus::Active && m.matches_query(r))
-        {
-            found += 1;
+            .peekable();
+        let no_matches = records.peek().is_none();
+        if !no_matches || m.can_show_empty() {
+            content = content.child(roles::GROUP.wrap("Saved memory results", p.soft));
+        }
+        for record in records {
             let id = record.id.clone();
             content = content.child(
                 cards::panel(p).child(
@@ -669,10 +666,13 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
                 ),
             );
         }
-        if found == 0 {
-            content = content.child(roles::SMALL.wrap(
-                "No saved memory matches this search. Press Enter to ask Sidenote.",
-                p.soft,
+        if no_matches && m.can_show_empty() {
+            content = content.child(state_message(
+                roles::SMALL.wrap(
+                    "No saved memory matches this search. Press Enter to ask Sidenote.",
+                    p.soft,
+                ),
+                "memory-record-no-match",
             ));
         }
     } else {

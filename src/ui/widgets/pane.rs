@@ -322,8 +322,7 @@ mod tests {
                     "{panel_key} at {width}"
                 );
                 let divider_key = match page {
-                    nav::Page::Check => Some("detail-pane-edge"),
-                    nav::Page::Memory => Some("panel-divider"),
+                    nav::Page::Check | nav::Page::Memory => Some("detail-pane-edge"),
                     _ => None,
                 };
                 if let Some(key) = divider_key {
@@ -334,6 +333,9 @@ mod tests {
                             .then_some([detail[0], detail[1], 1.0, detail[3]]),
                         "{key} at {width}"
                     );
+                }
+                if page == nav::Page::Memory {
+                    assert!(rt.presented("panel-divider").is_none(), "at {width}");
                 }
                 if page == nav::Page::Memory && expected_detail == 372.0 {
                     let list = rt.presented("memory-scroll").unwrap().0;
