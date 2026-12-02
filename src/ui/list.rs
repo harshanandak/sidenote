@@ -2,12 +2,12 @@
 //! sidebar's project and device filters narrowing it.
 use super::{
     ListItem, State, ask,
-    nav::Filter,
+    nav::{self, Filter},
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        highlighted, icon_button, link, menu_row, menu_surface, menu_trigger, notice_bar,
-        page_shell, pressable, row_button, screen_header, scroll,
+        WIDE_WIDTH, highlighted, icon_button, link, menu_row, menu_surface, menu_trigger,
+        notice_bar, page_shell, pressable, row_button, screen_header, scroll,
     },
 };
 use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
@@ -571,8 +571,9 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if position == 0 {
         list_col = list_col.child(roles::SMALL.wrap(empty_text(s), p.soft).mt(24.0).px(10.0));
     }
-    // Keep the rail off compact panes. The shell places it when there is enough room to show it.
-    let rail = (s.app_w.get() - super::nav::width(s) - 1.0 >= 900.0).then(|| {
+    // Notes only shows its rail beside the list.
+    let pane_width = s.app_w.get() - nav::width(s);
+    let rail = (pane_width >= WIDE_WIDTH).then(|| {
         let (week_meetings, week_minutes, week_open) = this_week_stats(s, today);
         week_rail(week_meetings, week_minutes, week_open, p)
     });
@@ -1602,7 +1603,9 @@ mod tests {
         narrow_rt.settle_all();
         narrow_rt.frame(0.0);
         assert!(narrow_rt.find("meetings-week-rail").is_none());
-        let mut wide_rt = render_home(home_state(solo_meeting()), 1200.0);
+        let wide = home_state(solo_meeting());
+        wide.sidebar_open.set(false);
+        let mut wide_rt = render_home(wide, 1200.0);
         wide_rt.settle_all();
         wide_rt.frame(0.0);
         assert!(wide_rt.find("meetings-week-rail").is_some());
@@ -1623,6 +1626,23 @@ mod tests {
         assert_eq!((header[0] - frame[0], header[2]), (44.0, 640.0));
         assert_eq!((rail[0] - header[0] - header[2], rail[2]), (48.0, 304.0));
         assert_eq!(header[1], rail[1]);
+
+        rt.update(|s, _| s.sidebar_open.set(false));
+        rt.set_viewport((1072.0, 900.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let frame = rect(&rt, "page-frame");
+        let body = rect(&rt, "home");
+        assert_eq!((body[0] - frame[0], body[2]), (16.0, 640.0));
+        assert!(rt.find("meetings-week-rail").is_none());
+
+        rt.set_viewport((WIDE_WIDTH, 900.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let body = rect(&rt, "home");
+        let rail = rect(&rt, "meetings-week-rail");
+        assert_eq!((rail[0] - body[0] - body[2], rail[2]), (48.0, 304.0));
+        assert_eq!(body[1], rail[1]);
 
         rt.set_viewport((360.0, 900.0), 1.0);
         rt.settle_all();
