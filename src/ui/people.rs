@@ -1,7 +1,6 @@
 //! People is a projection of the meeting roster, with device-local side corrections.
 use super::widgets::{
-    ButtonRole, button,
-    page::{COLUMN, SIDE_GUTTER, page_shell, screen_header},
+    ButtonRole, COLUMN, SIDE_GUTTER, button, page_shell, screen_header,
     state::{empty_state, error_state, loading_state},
 };
 use super::{

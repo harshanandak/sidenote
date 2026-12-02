@@ -3,9 +3,7 @@ use super::{
     State, ask, cards, icons, people, roles,
     theme::Palette,
     widgets::{
-        hairline,
-        page::{COLUMN, SIDE_GUTTER, page_shell, screen_header},
-        scroll,
+        COLUMN, SIDE_GUTTER, hairline, page_shell, screen_header, scroll,
         state::{empty_state, error_state, loading_state},
     },
 };
