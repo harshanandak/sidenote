@@ -336,7 +336,7 @@ impl TaskStore {
     pub fn load_grouping(&self) -> io::Result<super::TaskGrouping> {
         match super::store_io::read_bounded(&self.root.join("local/task-grouping.json"), 4096) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::from),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(super::TaskGrouping::Status),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(super::TaskGrouping::default()),
             Err(e) => Err(e),
         }
     }
@@ -1075,10 +1075,26 @@ mod tests {
         );
     }
     #[test]
+    fn grouping_defaults_to_due_without_a_saved_file() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(root.path().to_path_buf());
+        assert_eq!(store.load_grouping().unwrap(), TaskGrouping::Due);
+    }
+    #[test]
+    fn grouping_loads_an_existing_status_file() {
+        let root = tempfile::tempdir().unwrap();
+        let local = root.path().join("local");
+        fs::create_dir(&local).unwrap();
+        fs::write(local.join("task-grouping.json"), br#""status""#).unwrap();
+
+        let store = TaskStore::new(root.path().to_path_buf());
+        assert_eq!(store.load_grouping().unwrap(), TaskGrouping::Status);
+    }
+    #[test]
     fn grouping_is_device_local_and_round_trips() {
         let f = Fixture::new(json!([]));
         let store = f.store();
-        assert_eq!(store.load_grouping().unwrap(), TaskGrouping::Status);
+        assert_eq!(store.load_grouping().unwrap(), TaskGrouping::Due);
         store.save_grouping(TaskGrouping::Team).unwrap();
         assert_eq!(store.load_grouping().unwrap(), TaskGrouping::Team);
         assert!(f.root.join("local/task-grouping.json").is_file());

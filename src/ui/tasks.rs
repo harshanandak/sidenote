@@ -294,7 +294,7 @@ impl TasksState {
             names: Vec::new(),
             counts: TaskCounts::default(),
             today: Local::now().date_naive(),
-            grouping: TaskGrouping::Status,
+            grouping: TaskGrouping::default(),
             grouping_loaded: false,
             group_menu: false,
             filters_menu: false,
@@ -2030,7 +2030,7 @@ fn filters_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             }
             menu = menu.item(
                 MenuItem::new(group_label(by))
-                    .checked(s.tasks.grouping == by)
+                    .checked(s.tasks.grouping_loaded && s.tasks.grouping == by)
                     .on_select(move |s: &mut State| {
                         let timing = super::Operation::new(super::TimedAction::TaskFilter);
                         s.tasks.filters_menu = false;
@@ -4366,6 +4366,35 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.frame(0.2);
+    }
+
+    #[test]
+    fn filters_leave_grouping_unchecked_before_it_loads() {
+        let root = tempfile::tempdir().unwrap();
+        TaskStore::new(root.path().into())
+            .save_grouping(TaskGrouping::Status)
+            .unwrap();
+        let mut state = State::new_in(Some(core::StateStore::new(root.path().into())), false);
+        state.config.features.tasks = true;
+        state.set_view(View::Tasks);
+        let mut rt = rune::Runtime::new(
+            state,
+            super::super::view,
+            (1334.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        tap_task_control(&mut rt, "task-filters");
+        assert!(!rt.state.tasks.grouping_loaded);
+        let tree = rt.accessibility_tree();
+        let due = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.label() == Some("Due date"));
+        assert_eq!(
+            due.unwrap().1.toggled(),
+            Some(rune::accesskit::Toggled::False)
+        );
     }
 
     fn stored_tasks_page(root: &Path) -> (rune::Runtime<State>, Instant) {
