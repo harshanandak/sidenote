@@ -2,7 +2,7 @@
 mod page;
 mod pane;
 pub(super) mod state;
-pub(super) use page::{page_shell, screen_header};
+pub(super) use page::{page_shell, screen_header, shell_is_wide};
 pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_edge, pane_layout, pane_open};
 #[cfg(test)]
 pub use pane::{PaneLayout, PaneRect};

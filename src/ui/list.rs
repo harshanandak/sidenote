@@ -2,12 +2,12 @@
 //! sidebar's project and device filters narrowing it.
 use super::{
     ListItem, State, ask,
-    nav::{self, Filter},
+    nav::Filter,
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        WIDE_WIDTH, highlighted, icon_button, link, menu_row, menu_surface, menu_trigger,
-        notice_bar, page_shell, pressable, row_button, screen_header, scroll,
+        highlighted, icon_button, link, menu_row, menu_surface, menu_trigger, notice_bar,
+        page_shell, pressable, row_button, screen_header, scroll, shell_is_wide,
     },
 };
 use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
@@ -572,8 +572,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         list_col = list_col.child(roles::SMALL.wrap(empty_text(s), p.soft).mt(24.0).px(10.0));
     }
     // Notes only shows its rail beside the list.
-    let pane_width = s.app_w.get() - nav::width(s);
-    let rail = (pane_width >= WIDE_WIDTH).then(|| {
+    let rail = shell_is_wide().then(|| {
         let (week_meetings, week_minutes, week_open) = this_week_stats(s, today);
         week_rail(week_meetings, week_minutes, week_open, p)
     });
@@ -843,6 +842,7 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets::WIDE_WIDTH;
 
     fn fixture() -> Meeting {
         Meeting::load(
@@ -1651,6 +1651,25 @@ mod tests {
         let header = rect(&rt, "screen-header");
         assert_eq!((header[0] - shell[0], header[2]), (16.0, 328.0));
         assert!(rt.find("meetings-week-rail").is_none());
+    }
+
+    #[test]
+    fn week_rail_hides_just_below_the_breakpoint_at_scaled_widths() {
+        crate::test_paths::isolate();
+        for (width, scale, docked) in [(1079.5, 2.0, false), (1284.8, 1.25, true)] {
+            let state = home_state(solo_meeting());
+            state.sidebar_open.set(docked);
+            let mut rt = render_home(state, width);
+            rt.set_viewport((width, 900.0), scale);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let rect = |key| rt.presented(key).unwrap().0;
+            let pane_width = rect("page-shell")[2];
+            assert!((WIDE_WIDTH - 0.5..WIDE_WIDTH).contains(&pane_width));
+            assert!(rt.find("meetings-week-rail").is_none());
+            assert_eq!(rect("page-frame")[3], rect("home")[3]);
+        }
     }
 
     /// Renders the home list and returns its elements. Asserts one title row (new):

@@ -11,10 +11,14 @@ pub(in crate::ui) const SIDE_GUTTER: f32 = 16.0;
 const STACK_GAP: f32 = 24.0;
 pub(in crate::ui) const WIDE_WIDTH: f32 = COLUMN + RAIL_GAP + RAIL + 2.0 * WIDE_GUTTER;
 
+/// Whether the measured shell has room for both desktop gutters and the rail.
+pub(in crate::ui) fn shell_is_wide() -> bool {
+    rune::memo::layout_with(SHELL_KEY, |rect| rect[2] >= WIDE_WIDTH).unwrap_or(false)
+}
+
 /// Reserve room for both desktop gutters before moving the rail beside the body.
 pub(in crate::ui) fn page_shell(body: El, rail: Option<El>, p: Palette) -> El {
-    let wide = rail.is_some()
-        && rune::memo::layout_with(SHELL_KEY, |rect| rect[2] >= WIDE_WIDTH).unwrap_or(false);
+    let wide = rail.is_some() && shell_is_wide();
     let frame = match rail {
         Some(rail) if wide => row()
             .w_full()
