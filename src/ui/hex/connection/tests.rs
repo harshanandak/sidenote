@@ -69,10 +69,21 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
     use std::sync::mpsc;
 
     let mut state = State::new();
+    state.hex.settings_status_pending = true;
     (state.events_tx, state.events_rx) = mpsc::channel();
     let (entered, wait_for_entry) = mpsc::channel();
     let (release, wait_for_release) = mpsc::channel();
     assert_eq!(state.hex.installation, Installation::Checking);
+
+    state.hex_check_installation(|| panic!("synthetic verifier failure"));
+    state.apply_event(
+        state
+            .events_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap(),
+    );
+    assert!(!state.hex.install_busy() && state.hex.installation_blocker().is_some());
+    state.hex.install = InstallState::Idle;
 
     state.hex_check_installation(move || {
         entered.send(()).unwrap();
@@ -103,7 +114,7 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
     state.apply_event(event);
     assert_eq!(state.hex.installation, Installation::Missing);
     assert!(!state.hex.install_busy());
-    assert!(state.hex_needs_install());
+    assert!(state.on_hex() && state.hex.section == hex::Section::Dictation);
 }
 
 #[test]
@@ -115,6 +126,7 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
     let running = state.hex.status.clone().unwrap();
     state.hex.installation = Installation::Checking;
     assert_eq!(recorder_start_block_reason(&state), Some(CHECKING));
+    assert_eq!(state.install_blocker(), Some(CHECKING));
     assert!(!state.hex.install.begin(&state.hex.installation));
 
     state.hex_apply(Msg::Installation(Installation::Incomplete, None));

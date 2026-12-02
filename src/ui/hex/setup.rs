@@ -2,6 +2,14 @@ use super::*;
 use crate::ui::widgets::{ButtonRole, button};
 use sidenote::hex_install;
 
+const CHECK_FAILED: &str =
+    "Could not check Hex. Open Settings > Hex and dictation and check again.";
+
+fn install_scene() -> bool {
+    rune::tooling::headless_run().is_some()
+        || sidenote::env_var("SIDENOTE_BENCH_OFFSCREEN").is_some()
+}
+
 impl State {
     fn enable_hex_meetings(&mut self) {
         if super::super::isolated()
@@ -29,7 +37,8 @@ impl State {
     }
 
     pub(super) fn hex_refresh_installation(&mut self) {
-        if !cfg!(test) && !super::super::isolated() {
+        if !cfg!(test) && !install_scene() && self.hex.install != InstallState::Failed(CHECK_FAILED)
+        {
             self.hex_check_installation(|| (sidenote::desktop::detect_hex_installation(), None));
         }
     }
@@ -39,10 +48,15 @@ impl State {
         verify: impl FnOnce() -> (Installation, Option<&'static str>) + Send + 'static,
     ) {
         if !self.hex.install_busy() {
+            let failure = (Installation::Checking, Some(CHECK_FAILED));
             self.hex.install_check_pending = self.hex_spawn(move |_| {
-                let (installation, error) = verify();
+                let (installation, error) =
+                    catch_unwind(AssertUnwindSafe(verify)).unwrap_or(failure);
                 Msg::Installation(installation, error)
             });
+            if !self.hex.install_check_pending {
+                self.hex_installation_checked(Installation::Checking, Some(CHECK_FAILED));
+            }
         }
     }
 
@@ -57,13 +71,20 @@ impl State {
         if let Some(error) = error {
             self.hex.install = InstallState::Failed(error);
         }
+        if self.hex.installation != Installation::Checking
+            && std::mem::take(&mut self.hex.setup_on_missing)
+            && self.hex_needs_install()
+        {
+            self.open_hex();
+            self.hex.section = Section::Dictation;
+        }
         let loading = self.hex.data_loading;
         self.hex_refresh_if_due();
         changed || loading != self.hex.data_loading
     }
 
     fn install_hex(&mut self) {
-        if super::super::isolated() || self.hex.running() || self.hex.install_busy() {
+        if install_scene() || self.hex.running() || self.hex.install_busy() {
             return;
         }
         if !self.hex.install.begin(&self.hex.installation) {
@@ -90,9 +111,7 @@ impl State {
 
     #[cfg(windows)]
     fn open_installed_hex(&mut self) {
-        if super::super::isolated()
-            || !matches!(self.hex.installation, Installation::Installed { .. })
-        {
+        if install_scene() || !matches!(self.hex.installation, Installation::Installed { .. }) {
             return;
         }
         self.hex_check_installation(|| {
@@ -218,7 +237,7 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
         return None;
     }
     let (title, message) = match (&h.install, &h.installation) {
-        (_, Installation::Checking) => ("Checking Hex", CHECKING.into()),
+        (InstallState::Idle, Installation::Checking) => ("Checking Hex", CHECKING.into()),
         (InstallState::Idle, Installation::Installed { version, .. }) => (
             "Open Hex", format!("Hex {version} is installed. Open Hex to record and transcribe."),
         ),
@@ -265,13 +284,15 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
             )
             .child(
                 button("Check again", "hex-install-recheck", ButtonRole::Ghost, p)
-                    .disabled(h.install.busy() || h.installation == Installation::Checking)
+                    .disabled(h.install_busy())
                     .on_press(|s: &mut State| {
-                        if super::super::isolated() || s.hex.install_busy() {
+                        if install_scene() || s.hex.install_busy() {
                             return;
                         }
                         s.hex.install = InstallState::Idle;
-                        s.hex_check_installation(|| (hex_install::detect(), None));
+                        s.hex_check_installation(|| {
+                            (sidenote::desktop::detect_hex_installation(), None)
+                        });
                     }),
             );
     }

@@ -190,6 +190,7 @@ pub struct HexState {
     meetings_setup_checked: bool,
     installation: Installation,
     install_check_pending: bool,
+    pub(super) setup_on_missing: bool,
     install: InstallState,
     engine: HexEngine,
     /// Tells the forwarder thread when the window is shown or hidden.
@@ -261,6 +262,7 @@ impl Default for HexState {
             meetings_setup_checked: false,
             installation,
             install_check_pending: false,
+            setup_on_missing: true,
             install: InstallState::default(),
             engine: HexEngine::new(),
             visibility: None,
@@ -313,6 +315,13 @@ impl Default for HexState {
 }
 
 impl HexState {
+    pub(super) fn installation_blocker(&self) -> Option<&'static str> {
+        (self.installation == Installation::Checking).then_some(match self.install {
+            InstallState::Failed(message) => message,
+            _ => CHECKING,
+        })
+    }
+
     fn install_busy(&self) -> bool {
         self.install_check_pending || self.install.busy()
     }
@@ -1087,6 +1096,7 @@ impl State {
 
     fn hex_change_model(&mut self, id: &str, action: ModelAction) {
         if rune::tooling::headless_run().is_some()
+            || self.hex.installation_blocker().is_some()
             || self.hex.model_busy
             || self.hex_recording()
             || self
@@ -1394,7 +1404,7 @@ impl State {
             return;
         }
         if !super::updates::listener_ready(self)
-            || self.hex.installation == Installation::Checking
+            || self.hex.installation_blocker().is_some()
             || self.hex_record_busy()
             || self.hex.connection.slow(&self.hex.status)
             || !self.hex.can(Feature::RecordStart)
@@ -1745,8 +1755,8 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
         Some(WAIT_FOR_STOP)
     } else if !h.finishing_stops.is_empty() && h.state().is_some_and(stop::transcribing) {
         Some(stop::FINISHING)
-    } else if h.installation == Installation::Checking {
-        Some(CHECKING)
+    } else if let Some(reason) = h.installation_blocker() {
+        Some(reason)
     } else if s.hex_status_unknown() || s.hex_start_needs_recheck() {
         if h.record_busy {
             Some("Checking Hex before New meeting")
@@ -2029,7 +2039,7 @@ fn model_section(s: &State, p: Palette) -> El {
                     crate::ui::widgets::ButtonRole::Secondary,
                     p,
                 )
-                .disabled(!idle || !h.can(feature))
+                .disabled(h.installation_blocker().is_some() || !idle || !h.can(feature))
                 .on_press(move |s: &mut State| s.hex_change_model(&id, action)),
             );
         }
