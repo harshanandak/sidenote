@@ -1,6 +1,7 @@
 //! Small shared pieces: text, chips, links, headings, bullets and the drawn icons.
 mod page;
 mod pane;
+pub(super) mod state;
 pub(super) use page::{page_shell, screen_header};
 pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_layout};
 #[cfg(test)]

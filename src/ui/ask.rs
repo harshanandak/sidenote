@@ -9,7 +9,7 @@ use super::{
     theme::Palette,
     widgets::{
         ASK_HEIGHT, ButtonDisabled, ButtonRole, ORDINARY_ASK_WIDTH, button, hairline, menu_row,
-        menu_row_base, menu_separator, pane_layout, pressable, quiet_button,
+        menu_row_base, menu_separator, pane_layout, pressable, quiet_button, state::loading_state,
     },
 };
 use regex::{Captures, Regex};
@@ -17,7 +17,7 @@ use rune::{
     Align, Anim, Curve, Easing, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition,
     Tx, col, el, row,
 };
-use rune_kit::{Kit, Markdown, MarkdownStyle, Spinner, TextInput};
+use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
 use rune_motion::tokens::{SNAP, pair};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking};
 use std::{cell::Cell, rc::Rc, sync::LazyLock};
@@ -277,8 +277,8 @@ fn elapsed(secs: u64) -> String {
 }
 
 /// What a running Ask shows: a quiet line with the seconds so far and the step it is on.
-fn status(run: &AskRun) -> String {
-    if run.cancel.stopped() {
+fn status(run: &AskRun) -> (String, &'static str) {
+    let phase = if run.cancel.stopped() {
         "Stopping...".to_string()
     } else if run.starting_codex {
         "Starting Codex\u{2026}".into()
@@ -288,11 +288,12 @@ fn status(run: &AskRun) -> String {
             .cloned()
             .unwrap_or_else(|| "Reading the meeting...".into())
     } else {
-        elapsed(run.started.elapsed().as_secs())
-    }
+        return (elapsed(run.started.elapsed().as_secs()), "group");
+    };
+    (phase, "status")
 }
-fn progress(run: &AskRun, k: &Kit, p: Palette) -> El {
-    let head = status(run);
+fn progress(run: &AskRun, s: &State, p: Palette) -> El {
+    let (head, role) = status(run);
     let step = if run.starting_codex || !run.turn_started {
         String::new()
     } else {
@@ -310,8 +311,7 @@ fn progress(run: &AskRun, k: &Kit, p: Palette) -> El {
         .px(8.0)
         .pt(4.0)
         .pb(14.0)
-        .child(Spinner::new().size(14.0).color(p.faint).build(k))
-        .child(roles::CONTROL.wrap(head, p.soft))
+        .child(loading_state(&head, s, p).role(role))
         .child(
             roles::META
                 .wrap(step, p.faint)
@@ -416,7 +416,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     }
     if let Some(run) = run {
         if run.text.is_empty() {
-            messages = messages.child(progress(run, k, p));
+            messages = messages.child(progress(run, s, p));
         } else {
             messages = messages.child(
                 message(
@@ -2031,9 +2031,12 @@ mod meeting_agent_tests {
         let mut run = AskRun::stand_in("Codex", &[], 14);
         run.starting_codex = true;
         run.turn_started = false;
-        assert_eq!(status(&run), "Starting Codex\u{2026}");
+        assert_eq!(
+            status(&run),
+            ("Starting Codex\u{2026}".to_owned(), "status")
+        );
         run.starting_codex = false;
         run.turn_started = true;
-        assert!(status(&run).starts_with("Thinking,"));
+        assert!(status(&run).0.starts_with("Thinking,"));
     }
 }

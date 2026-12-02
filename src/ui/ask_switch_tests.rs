@@ -4165,6 +4165,34 @@ fn ask_bar_typing_turns_send_active() {
 }
 
 #[test]
+fn ask_timer_ticks_leave_live_status_unchanged() {
+    on_ask_bar_pages("ask_timer_ticks_leave_live_status_unchanged", |rt, _| {
+        begin_ask_bar_run(rt);
+        let step = AskProgress::Tool {
+            name: "Read".into(),
+        };
+        progress_ask_bar(rt, step);
+        let live_labels = |rt: &Runtime<State>| {
+            rt.accessibility_tree()
+                .nodes
+                .into_iter()
+                .filter_map(|(_, node)| node.live().and(node.label()).map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        let before = live_labels(rt);
+        assert!(before.iter().any(|label| label == "Using Read..."));
+        rt.update(|s, _| {
+            let key = s.ask_key();
+            s.asks.get_mut(&key).unwrap().started -= Duration::from_secs(60);
+        });
+        settle_ask_bar(rt);
+        assert_eq!(live_labels(rt), before);
+        let mut text = rt.elements().into_iter().filter_map(|el| el.text);
+        assert!(text.any(|label| label.starts_with("Thinking, 1 min")));
+    });
+}
+
+#[test]
 fn ask_bar_sending_swaps_send_for_stop() {
     on_ask_bar_pages("ask_bar_sending_swaps_send_for_stop", |rt, p| {
         assert!(rt.find("ask-send").is_some());
