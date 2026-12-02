@@ -751,7 +751,11 @@ fn process(
     };
     let resume_sorting = captured.is_some() && job.sorting_pending;
     let extract_redo = job.request == Some(Request::RedoTasks) && !resume_sorting;
-    if !resume_sorting
+    let bound_retry = captured.is_some()
+        && !resume_sorting
+        && matches!(job.request, Some(Request::TryAgain | Request::RedoTasks));
+    let keep_saved_input = resume_sorting || bound_retry;
+    if !keep_saved_input
         && !matches!(input, Input::Pinned(_))
         && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
     {
@@ -774,6 +778,15 @@ fn process(
         }
         Err(e) => return Err(e),
     };
+    if bound_retry && !folder.join("english-summary.json").try_exists()? {
+        return write(
+            root,
+            id,
+            job,
+            JobState::InputBlocked,
+            "saved notes are missing",
+        );
+    }
     let _ = log(root, id, &format!("notes engine=app meeting={id}"));
     let m = match captured {
         Some(input) => serde_json::from_slice(&input.manifest)?,
@@ -853,15 +866,38 @@ fn process(
     let attempt = attempt::Attempt::start(root, id, job)?;
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
-    let saved_redo = if captured.is_some() && extract_redo {
+    let saved_export = || -> io::Result<Option<String>> {
         let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
-        (!saved.trim().is_empty()).then_some(saved)
-    } else {
-        None
+        Ok((!saved.trim().is_empty()).then_some(saved))
     };
     let (routed, saved) = match input {
         _ if resume_sorting => (None, None),
-        Input::Original(Some(_)) if saved_redo.is_some() => (None, saved_redo),
+        Input::Original(Some(ref capture)) if bound_retry => {
+            // RedoTasks uses its saved export. TryAgain prefers the accepted immutable reading.
+            let redo = if extract_redo { saved_export()? } else { None };
+            let pin = job.transcript_revision.as_deref();
+            if redo.is_some() {
+                (None, redo)
+            } else if let Some(reading) = pin
+                .map(|pin| joined::pinned(root, id, pin))
+                .transpose()?
+                .flatten()
+            {
+                (Some(transcript::joined_selection(reading)), None)
+            } else if let Some(saved) = if extract_redo { None } else { saved_export()? } {
+                (None, Some(saved))
+            } else if pin.is_none() {
+                (None, Some(transcript::render(capture.transcript()?)))
+            } else {
+                return write(
+                    root,
+                    id,
+                    job,
+                    JobState::InputBlocked,
+                    "saved notes transcript and pinned reading unavailable",
+                );
+            }
+        }
         Input::Original(Some(ref capture)) => {
             let frames = external_baselines::frames(&capture.baselines, capture.parts.len())?;
             let retained = joined::Retained {
@@ -904,11 +940,11 @@ fn process(
             (Some(*selection), None)
         }
     };
-    if let Some(selection) = &routed {
+    if !keep_saved_input && let Some(selection) = &routed {
         job.transcript_revision = Some(selection.revision.clone());
         job.routing_fallbacks = selection.reasons.clone();
     }
-    if !sort_only {
+    if !sort_only && !keep_saved_input {
         let previous = job.translation.as_ref().filter(|state| {
             state.snapshot.as_ref().is_some_and(|snapshot| {
                 routed
@@ -925,14 +961,18 @@ fn process(
     }
     store_io::write(&job_path(root, id), job)?;
     let mut english = None;
-    if !sort_only && let Some(state) = job.translation.as_mut() {
+    if !sort_only
+        && !keep_saved_input
+        && let Some(state) = job.translation.as_mut()
+    {
         english = translation::invoke(routed.as_ref(), state, run);
         store_io::write(&job_path(root, id), job)?;
     }
     // Status only: how the passes went for the transcript this summary is written from.
-    let passes = routed
-        .as_ref()
-        .map_or(Some(Language::EnglishOnly), |selection| selection.language);
+    let passes = routed.as_ref().map_or(
+        (!bound_retry).then_some(Language::EnglishOnly),
+        |selection| selection.language,
+    );
     let passes_revision = routed.as_ref().map(|selection| selection.revision.clone());
     let baseline = || match captured {
         Some(input) => Ok(transcript::render(input.transcript()?)),
@@ -1126,10 +1166,14 @@ fn process(
             &teams,
             &glossary,
         );
+        let mut saved_stamp = None;
         if job.replace_summary {
             match edits.generated() {
                 Ok(previous) => {
-                    prompt::append_corrections(&mut material, &edits.corrections(&previous)?)?
+                    prompt::append_corrections(&mut material, &edits.corrections(&previous)?)?;
+                    if bound_retry && passes.is_none() {
+                        saved_stamp = previous.get("made_by").cloned();
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
@@ -1171,6 +1215,8 @@ fn process(
         let mut made_by = prompt::provenance(helper, model, answer.custom, answer.fallback);
         if let Some(passes) = passes {
             language::stamp(&mut made_by, passes, passes_revision.as_deref());
+        } else if let Some(stamp) = saved_stamp {
+            language::inherit_stamp(&mut made_by, &stamp);
         }
         summary.made_by = Some(made_by);
         let bytes = serde_json::to_vec_pretty(&summary)?;

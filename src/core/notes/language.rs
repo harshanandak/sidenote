@@ -61,3 +61,13 @@ pub(super) fn stamp(made_by: &mut serde_json::Value, language: Language, revisio
         record.insert("transcript_revision".into(), revision.into());
     }
 }
+
+pub(super) fn inherit_stamp(made_by: &mut serde_json::Value, previous: &serde_json::Value) {
+    if let Some(record) = made_by.as_object_mut() {
+        for key in ["language_passes", "transcript_revision"] {
+            if let Some(value) = previous.get(key) {
+                record.insert(key.into(), value.clone());
+            }
+        }
+    }
+}
