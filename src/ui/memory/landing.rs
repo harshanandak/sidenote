@@ -609,10 +609,9 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
         .child(search(s, k, p).w_full().mb(6.0));
     let query = m.search.text.trim().to_lowercase();
     if m.can_show_empty() && query.is_empty() && m.records.is_empty() && m.proposals.is_empty() {
-        content = content.child(empty_state(
+        content = content.child(memory_empty(
             "No saved memory yet",
             "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
-            None,
             p,
         ));
     }
@@ -668,9 +667,12 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
             );
         }
         if no_matches && m.can_show_empty() {
-            content = content.child(roles::SMALL.wrap(
-                "No saved memory matches this search. Press Enter to ask Sidenote.",
-                p.soft,
+            content = content.child(state_message(
+                roles::SMALL.wrap(
+                    "No saved memory matches this search. Press Enter to ask Sidenote.",
+                    p.soft,
+                ),
+                "memory-record-no-match",
             ));
         }
     } else {

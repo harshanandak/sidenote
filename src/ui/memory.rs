@@ -14,7 +14,7 @@ use super::{
     },
 };
 use chrono::{DateTime, Local, NaiveDate};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, TextEdit, Transition, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea, TextInput};
 use sidenote::core::memory::{
     AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryRecord, MemorySource, MemoryStore,
@@ -1366,6 +1366,15 @@ fn search_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
+fn state_message(message: El, key: &str) -> El {
+    // Replace status copy together so an old message cannot contradict the new state.
+    message.key(key).transition(Transition::none())
+}
+
+fn memory_empty(title: &str, body: &str, p: Palette) -> El {
+    state_message(empty_state(title, body, None, p), "memory-empty")
+}
+
 fn record_list(s: &State, width: f32, p: Palette) -> El {
     let m = &s.memory;
     let recs = m.sorted_records();
@@ -1389,7 +1398,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
                 "Try another tab, another filter or a different search.",
             )
         };
-        return empty_state(head, body, None, p);
+        return memory_empty(head, body, p);
     }
     let mut out = col().w_full();
     for kind in KINDS {
@@ -1452,10 +1461,9 @@ fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
         if !m.can_show_empty() {
             return el();
         }
-        return empty_state(
+        return memory_empty(
             "No proposals waiting",
             "When the daily check suggests a change to memory, it waits here for you to accept or reject it.",
-            None,
             p,
         );
     }
@@ -1490,15 +1498,16 @@ fn candidate_list(s: &State, lay: Lay, p: Palette) -> El {
             return el();
         }
         if m.preview_running {
-            return loading_state("Preparing migration preview...", s, p).role("status");
+            let loading = loading_state("Preparing migration preview...", s, p).role("status");
+            return state_message(loading, "memory-preview-loading");
         }
         if m.preview.is_none() {
-            return roles::SMALL.wrap("Reopen Memory to load the migration preview.", p.soft);
+            let hint = roles::SMALL.wrap("Reopen Memory to load the migration preview.", p.soft);
+            return state_message(hint, "memory-preview-unavailable");
         }
-        return empty_state(
+        return memory_empty(
             "No claims to import",
             "The preview found no claims it can import from the old memory.",
-            None,
             p,
         );
     }
@@ -2353,18 +2362,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .fill(p.bg)
         .child(super::diary::return_link(s, p));
     if let Some(error) = &m.refresh_error {
-        pane = pane.child(col().w_full().px(16.0).child(error_state(
-            "Memory could not load",
-            error,
-            None,
-            p,
-        )));
+        let banner = error_state("Memory could not load", error, None, p);
+        let banner = col().w_full().px(16.0).child(banner);
+        pane = pane.child(state_message(banner, "memory-load-error"));
     } else if m.refresh_pending || !m.snapshot_loaded {
-        pane = pane.child(
-            loading_state("Loading Memory...", s, p)
-                .role("status")
-                .px(16.0),
-        );
+        let loading = loading_state("Loading Memory...", s, p)
+            .role("status")
+            .px(16.0);
+        pane = pane.child(state_message(loading, "memory-loading"));
     }
     if let Some(note) = m.notice.as_ref().or(s.notice.as_ref()) {
         pane = pane.child(notice_bar(note, p));
@@ -2474,6 +2479,17 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 #[cfg(test)]
+pub(super) fn sample_proposal() -> PendingProposal {
+    serde_json::from_value(serde_json::json!({
+        "id": "sample", "op": "add", "type": "decision",
+        "text": "The synthetic workshop will use the library entrance.",
+        "project": "Workshop", "sources": [], "rationale": "Synthetic proposal.",
+        "status": "pending", "created_at": "2026-11-01T00:00:00Z"
+    }))
+    .unwrap()
+}
+
+#[cfg(test)]
 mod refresh_tests {
     use super::*;
     use crate::ui::theme;
@@ -2485,6 +2501,7 @@ mod refresh_tests {
         state.sidebar_open.set(true);
         state.config.features.memory = true;
         state.memory_open = true;
+        state.memory = MemState::default();
         state.memory.migrated = true;
         state.memory.browse = browse;
         state
@@ -2525,16 +2542,6 @@ mod refresh_tests {
             accepted_at: "2026-11-01T00:00:00Z".into(),
         });
         loaded
-    }
-
-    fn sample_proposal() -> PendingProposal {
-        serde_json::from_value(serde_json::json!({
-            "id": "sample", "op": "add", "type": "decision",
-            "text": "The synthetic workshop will use the library entrance.",
-            "project": "Workshop", "sources": [], "rationale": "Synthetic proposal.",
-            "status": "pending", "created_at": "2026-11-01T00:00:00Z"
-        }))
-        .unwrap()
     }
 
     fn assert_memory_page_geometry(browse: bool) {

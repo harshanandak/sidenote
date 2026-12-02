@@ -16,6 +16,15 @@ fn page_scroll_keeps_the_pill_fixed_through_focus_and_typing() {
             s.config.features.memory = true;
             s.config.features.daily_check = true;
             open(s);
+            if viewport == "memory-scroll" {
+                let mut loaded = crate::ui::memory::MemoryView::default();
+                loaded
+                    .file
+                    .proposals
+                    .push(crate::ui::memory::sample_proposal());
+                s.memory.apply_file(loaded);
+                s.memory.refresh_pending = false;
+            }
         });
         settle(&mut rt);
         check_scroll(&mut rt, viewport);
