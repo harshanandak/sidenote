@@ -491,6 +491,8 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
 }
 
 fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
+    const TITLE: &str = "Could not answer.";
+    const KEY: &str = "ask-answer-error";
     let local_actions = !s.ask_settings.connection.labels.contains_key(id);
     let retry = s
         .ask_settings
@@ -529,11 +531,28 @@ fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
             .children(retry)
             .children(choose_model)
     });
-    col()
-        .w_full()
-        .px(8.0)
+    let label = format!("{TITLE} {error}");
+    let frame = col().w_full().px(8.0);
+    if s.selected.is_some() && s.transcript_open && !s.meeting_ui.tabs && !s.on_live() {
+        // The transcript and thread share the dock's height budget.
+        return frame
+            .py(4.0)
+            .gap(6.0)
+            .radius(10.0)
+            .fill(p.warnbg)
+            .child(
+                roles::META
+                    .medium()
+                    .wrap(&label, p.warn)
+                    .key(KEY)
+                    .role("alert")
+                    .label(label),
+            )
+            .children(actions);
+    }
+    frame
         .pb(8.0)
-        .child(error_state("Could not answer.", error, actions, p).key("ask-answer-error"))
+        .child(error_state(TITLE, error, actions, p).key(KEY).label(label))
 }
 
 fn endpoint_details(s: &State, id: &str, p: Palette) -> Option<El> {
