@@ -214,18 +214,12 @@ fn local_job(s: &State, m: &Meeting) -> Option<Job> {
         .cloned()
         .or_else(|| {
             (!m.has_summary()).then_some(Job {
-                generation: None,
                 state: if configured {
                     JobState::NeedsClick
                 } else {
                     JobState::NoHelper
                 },
-                helper: None,
-                updated_at: 0,
-                request: None,
-                transcript_revision: None,
-                routing_fallbacks: Vec::new(),
-                translation: None,
+                ..Job::queued()
             })
         })
         .map(|mut job| {
@@ -956,14 +950,9 @@ mod tests {
     #[test]
     fn linux_unavailable_has_specific_copy_in_both_shared_banners() {
         let job = Job {
-            generation: None,
             state: JobState::HelperUnavailableOnLinux,
             helper: Some(Helper::Codex),
-            updated_at: 0,
-            request: None,
-            transcript_revision: None,
-            routing_fallbacks: Vec::new(),
-            translation: None,
+            ..Job::queued()
         };
         assert!(is_failure(&job.state));
         assert!(message(&job, None).contains("not available on Linux yet"));
@@ -972,14 +961,10 @@ mod tests {
     #[test]
     fn limit_recovery_requires_detected_codex_and_preserves_the_failed_request() {
         let mut job = Job {
-            generation: None,
             state: JobState::HelperLimit { exit: Some(1) },
             helper: Some(Helper::Claude),
-            updated_at: 0,
             request: Some(Request::FirstPart),
-            transcript_revision: None,
-            routing_fallbacks: Vec::new(),
-            translation: None,
+            ..Job::queued()
         };
         assert_eq!(job.retry_request(), Request::FirstPart);
         assert_eq!(
@@ -1019,14 +1004,10 @@ mod tests {
             }
         }
         let job = Job {
-            generation: None,
             state: JobState::Running,
             helper: Some(Helper::Codex),
             updated_at: chrono::Utc::now().timestamp_millis(),
-            request: None,
-            transcript_revision: None,
-            routing_fallbacks: Vec::new(),
-            translation: None,
+            ..Job::queued()
         };
         assert!(!message(&job, None).contains("Codex"));
     }
@@ -1074,14 +1055,9 @@ mod tests {
             ("empty", JobState::Empty),
         ] {
             let job = Job {
-                generation: None,
                 state,
                 helper: Some(Helper::Codex),
-                updated_at: 0,
-                request: None,
-                transcript_revision: None,
-                routing_fallbacks: Vec::new(),
-                translation: None,
+                ..Job::queued()
             };
             let text = message(&job, Some(Helper::Claude));
             assert!(!text.is_empty(), "{name}");
@@ -1105,17 +1081,12 @@ mod tests {
     #[test]
     fn helper_name_command_exit_and_retry_are_specific_to_the_job() {
         let mut job = Job {
-            generation: None,
             state: JobState::BackendError {
                 next_try_ms: None,
                 exit: Some(7),
             },
             helper: Some(Helper::OpenCode),
-            updated_at: 0,
-            request: None,
-            transcript_revision: None,
-            routing_fallbacks: Vec::new(),
-            translation: None,
+            ..Job::queued()
         };
         let text = message(&job, Some(Helper::Claude));
         assert!(text.contains("OpenCode did not finish"));
@@ -1145,17 +1116,12 @@ mod tests {
             (true, true, "Typed notes and glossary"),
         ] {
             let job = Job {
-                generation: None,
                 state: JobState::ContextTooLong {
                     typed_notes,
                     glossary,
                 },
                 helper: Some(Helper::Claude),
-                updated_at: 0,
-                request: None,
-                transcript_revision: None,
-                routing_fallbacks: Vec::new(),
-                translation: None,
+                ..Job::queued()
             };
             let text = message(&job, None);
             assert!(text.contains(name));
