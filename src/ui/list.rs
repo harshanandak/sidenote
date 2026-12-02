@@ -7,7 +7,8 @@ use super::{
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
         highlighted, icon_button, link, menu_row, menu_surface, menu_trigger, notice_bar,
-        page_shell, pressable, row_button, screen_header, scroll, shell_is_wide,
+        page_shell, pressable, quiet_button, row_button, screen_header, scroll, shell_is_wide,
+        state::empty_state,
     },
 };
 use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
@@ -67,6 +68,11 @@ pub(super) fn snippet(hit: &SearchHit, p: Palette) -> El {
         ))
 }
 
+fn clear_search(s: &mut State) {
+    s.search = TextEdit::new("");
+    s.on_search_changed();
+}
+
 fn search_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
     match e.key {
         Key::Up => {
@@ -79,8 +85,7 @@ fn search_key(s: &mut State, e: &rune::KeyEvent, tx: &mut rune::Tx) -> bool {
         }
         Key::Enter => s.open_cursor(tx),
         Key::Escape => {
-            s.search = TextEdit::new("");
-            s.on_search_changed();
+            clear_search(s);
             tx.blur();
         }
         _ => return false,
@@ -105,19 +110,36 @@ fn search_box(s: &State, k: &Kit, height: f32, placeholder: &str, p: Palette) ->
         .min_w(0.0)
 }
 
-fn empty_text(s: &State) -> &'static str {
-    if s.meetings.is_empty() {
-        "Choose New meeting to start a recording. It will appear here when it is ready."
-    } else if s.filter != Filter::All
-        && s.meetings_view == MeetingsView::All
-        && s.search.text.trim().is_empty()
-    {
-        "No meetings here yet."
-    } else if s.meetings_view != MeetingsView::All && s.search.text.trim().is_empty() {
-        "No meetings match this view. Try the All view."
+fn list_empty_state(s: &State, p: Palette) -> El {
+    let (title, body, action) = if s.meetings.is_empty() {
+        (
+            "No meetings yet",
+            "Choose New meeting to start a recording. It will appear here when it is ready.",
+            None,
+        )
+    } else if !s.search.text.trim().is_empty() {
+        (
+            "No meetings match",
+            "Try a different search or clear the search field.",
+            Some(
+                quiet_button("Clear search", "meetings-clear-search", p).on_press(
+                    |s: &mut State| {
+                        clear_search(s);
+                        s.search.focused = true;
+                    },
+                ),
+            ),
+        )
+    } else if s.meetings_view != MeetingsView::All {
+        ("No meetings match this view", "Try the All view.", None)
     } else {
-        "No meetings match. Try a different search or clear the search field."
-    }
+        (
+            "No meetings here yet",
+            "Show all notes to see the full list.",
+            None,
+        )
+    };
+    empty_state(title, body, action, p).key("meetings-empty-state")
 }
 
 // ---- home --------------------------------------------------------------------------------
@@ -569,7 +591,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         );
     }
     if position == 0 {
-        list_col = list_col.child(roles::SMALL.wrap(empty_text(s), p.soft).mt(24.0).px(10.0));
+        list_col = list_col.child(list_empty_state(s, p));
     }
     // Notes only shows its rail beside the list.
     let rail = shell_is_wide().then(|| {
@@ -2004,14 +2026,145 @@ mod tests {
     }
 
     #[test]
+    fn with_no_meetings_shows_the_first_recording_hint() {
+        crate::test_paths::isolate();
+        let rt = render_home(home_state(Vec::new()), 1334.0);
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.text.as_deref() == Some("No meetings yet"))
+        );
+        assert!(elements.iter().any(|e| {
+            e.text.as_deref()
+                == Some("Choose New meeting to start a recording. It will appear here when it is ready.")
+        }));
+        assert!(rt.find("meetings-clear-search").is_none());
+    }
+
+    #[test]
+    fn with_empty_project_filter_points_back_to_all_notes() {
+        crate::test_paths::isolate();
+        let mut state = home_state(solo_meeting());
+        state.config.features.projects = true;
+        state.set_filter(Filter::Project("Invented Atlas".into()));
+        let rt = render_home(state, 1334.0);
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.text.as_deref() == Some("No meetings here yet"))
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Show all notes to see the full list."))
+        );
+        assert!(rt.find("filter-clear").is_some());
+        assert!(rt.find("meetings-clear-search").is_none());
+    }
+
+    #[test]
     fn with_empty_view_offers_all_and_go_meetings_resets_the_view() {
         let mut rt = render_home(home_state(solo_meeting()), 1334.0);
         tap(&mut rt, "meetings-view-with-decisions");
-        assert!(rt.elements().iter().any(|e| {
-            e.text.as_deref() == Some("No meetings match this view. Try the All view.")
-        }));
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.text.as_deref() == Some("No meetings match this view"))
+        );
+        assert!(
+            elements
+                .iter()
+                .any(|e| e.text.as_deref() == Some("Try the All view."))
+        );
+        assert!(rt.find("meetings-clear-search").is_none());
         rt.update(|s, _| s.go_meetings());
         assert!(rt.state.meetings_view == MeetingsView::All);
+    }
+
+    #[test]
+    fn with_no_matches_clear_search_restores_rows_and_focus() {
+        crate::test_paths::isolate();
+        for keyboard in [false, true] {
+            let mut rt = render_home(home_state(trio_meetings()), 1334.0);
+            tap(&mut rt, "search");
+            rt.ime(rune::Ime::Commit("zebra".into()));
+            rt.frame(0.0);
+            assert_eq!(rt.state.row_count(), 0);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("No meetings match"))
+            );
+            assert!(rt.find("meetings-clear-search").is_some());
+
+            if keyboard {
+                rt.update(|_, tx| tx.focus("meetings-clear-search", true));
+                key(&mut rt, Key::Text(" ".into()));
+            } else {
+                tap(&mut rt, "meetings-clear-search");
+            }
+            assert!(rt.state.search.text.is_empty());
+            assert!(rt.state.search.focused);
+            assert!(rt.find("meetings-empty-state").is_none());
+            for meeting in &rt.state.meetings {
+                assert!(rt.find(&format!("meeting-{}", meeting.id)).is_some());
+            }
+
+            rt.ime(rune::Ime::Commit("clover".into()));
+            rt.frame(0.0);
+            assert_eq!(rt.state.search.text, "clover");
+            assert_eq!(rt.state.row_count(), 1);
+            assert!(rt.find("meeting-1793955600000-2").is_some());
+        }
+    }
+
+    #[test]
+    fn with_no_matches_state_fits_the_list_and_leaves_ask_in_place() {
+        crate::test_paths::isolate();
+        for width in [1320.0, 900.0, 820.0, 640.0, 360.0] {
+            for sidebar_open in [false, true] {
+                let mut state = home_state(solo_meeting());
+                super::super::scene_sidebar(&mut state, sidebar_open);
+                super::super::scene_agents(&mut state, &["codex"]);
+                let mut rt = render_home(state, width);
+                rt.settle_all();
+                rt.frame(0.0);
+                let ask = rt.presented("ask-overlay").unwrap().0;
+
+                rt.update(|s, _| {
+                    s.search = TextEdit::new("zebra");
+                    s.on_search_changed();
+                });
+                rt.settle_all();
+                rt.frame(0.0);
+                let rect = |key| {
+                    rt.presented(key)
+                        .unwrap_or_else(|| panic!("missing {key}"))
+                        .0
+                };
+                let [left, top, body_width, _] = rect("meetings-empty-state");
+                let [list_left, list_top, list_width, _] = rect("home");
+                let [button_left, button_top, button_width, button_height] =
+                    rect("meetings-clear-search");
+                let context = format!("width {width}, sidebar open {sidebar_open}");
+                assert!(
+                    left >= list_left && left + body_width <= list_left + list_width,
+                    "{context}"
+                );
+                assert!(
+                    top >= list_top && button_top + button_height <= ask[1],
+                    "{context}"
+                );
+                assert!(
+                    button_left >= left && button_left + button_width <= left + body_width,
+                    "{context}"
+                );
+                assert_eq!(rect("ask-overlay"), ask, "{context}");
+            }
+        }
     }
 
     #[test]
