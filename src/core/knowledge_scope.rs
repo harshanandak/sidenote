@@ -57,12 +57,18 @@ pub struct KnowledgeScopeRequest<'a> {
     pub grant_revision: Option<&'a str>,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Eq, PartialEq)]
 pub struct EffectiveKnowledgeScope {
     workspace: String,
     revision: String,
     workspace_wide: bool,
     projects: BTreeSet<String>,
+}
+
+impl std::fmt::Debug for EffectiveKnowledgeScope {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("EffectiveKnowledgeScope { .. }")
+    }
 }
 
 impl EffectiveKnowledgeScope {

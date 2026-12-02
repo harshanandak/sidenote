@@ -2,7 +2,9 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
+use serde::de::{Error, IgnoredAny, MapAccess, Visitor, value::MapAccessDeserializer};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
@@ -26,32 +28,107 @@ pub fn revision_ok(revision: &str) -> bool {
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ConsentEntry {
     WorkspaceWide,
-    Projects(#[serde(deserialize_with = "deserialize_projects")] BTreeSet<String>),
+    Projects(BTreeSet<String>),
 }
 
-fn deserialize_projects<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<BTreeSet<String>, D::Error> {
-    let projects = Vec::<String>::deserialize(deserializer)?;
-    if projects.len() > MAX_PROJECTS {
-        return Err(serde::de::Error::custom(KnowledgeDenied));
+impl<'de> Deserialize<'de> for ConsentEntry {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct EntryVisitor;
+        impl<'de> Visitor<'de> for EntryVisitor {
+            type Value = ConsentEntry;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("workspace_wide or an object containing only projects")
+            }
+
+            fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "workspace_wide" => Ok(ConsentEntry::WorkspaceWide),
+                    _ => Err(E::custom(KnowledgeDenied)),
+                }
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                if map.next_key::<String>()?.as_deref() != Some("projects") {
+                    return Err(M::Error::custom(KnowledgeDenied));
+                }
+                let projects: Vec<String> = map.next_value()?;
+                if projects.len() > MAX_PROJECTS || map.next_key::<IgnoredAny>()?.is_some() {
+                    return Err(M::Error::custom(KnowledgeDenied));
+                }
+                Ok(ConsentEntry::Projects(projects.into_iter().collect()))
+            }
+        }
+        deserializer.deserialize_any(EntryVisitor)
     }
-    Ok(projects.into_iter().collect())
 }
 
 fn valid_projects(projects: &BTreeSet<String>) -> bool {
     (1..=MAX_PROJECTS).contains(&projects.len()) && projects.iter().all(|id| persisted_id(id))
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct ConsentRecord {
     pub revision: String,
     pub workspaces: BTreeMap<String, ConsentEntry>,
+}
+
+impl<'de> Deserialize<'de> for ConsentRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RecordVisitor;
+        impl<'de> Visitor<'de> for RecordVisitor {
+            type Value = ConsentRecord;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a consent record object")
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fields {
+                    revision: String,
+                    #[serde(deserialize_with = "deserialize_workspaces")]
+                    workspaces: BTreeMap<String, ConsentEntry>,
+                }
+                let fields = Fields::deserialize(MapAccessDeserializer::new(map))?;
+                Ok(ConsentRecord {
+                    revision: fields.revision,
+                    workspaces: fields.workspaces,
+                })
+            }
+        }
+        deserializer.deserialize_map(RecordVisitor)
+    }
+}
+
+fn deserialize_workspaces<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, ConsentEntry>, D::Error> {
+    struct Workspaces;
+    impl<'de> Visitor<'de> for Workspaces {
+        type Value = BTreeMap<String, ConsentEntry>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a workspace map with unique keys")
+        }
+
+        fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut workspaces = BTreeMap::new();
+            while let Some(workspace) = map.next_key()? {
+                if workspaces.len() == MAX_WORKSPACES || workspaces.contains_key(&workspace) {
+                    return Err(M::Error::custom(KnowledgeDenied));
+                }
+                workspaces.insert(workspace, map.next_value()?);
+            }
+            Ok(workspaces)
+        }
+    }
+    deserializer.deserialize_map(Workspaces)
 }
 
 impl ConsentRecord {
@@ -89,7 +166,11 @@ impl ConsentRecord {
         entry: Option<ConsentEntry>,
         fresh_revision: String,
     ) -> Result<Option<Self>, KnowledgeDenied> {
-        if !persisted_id(workspace) {
+        if !persisted_id(workspace)
+            || current
+                .as_ref()
+                .is_some_and(|record| record.revision == fresh_revision)
+        {
             return Err(KnowledgeDenied);
         }
         let mut workspaces = current.map_or_else(BTreeMap::new, |record| record.workspaces);
@@ -145,7 +226,7 @@ pub trait MembershipSource<C> {
 pub struct LocalConsent<S, M> {
     source: S,
     membership: M,
-    revision: Cell<Option<String>>,
+    snapshot: Cell<Option<ConsentRecord>>,
 }
 
 impl<S, M> LocalConsent<S, M> {
@@ -153,7 +234,7 @@ impl<S, M> LocalConsent<S, M> {
         Self {
             source,
             membership,
-            revision: Cell::new(None),
+            snapshot: Cell::new(None),
         }
     }
 }
@@ -164,11 +245,12 @@ impl<S: ConsentSource, M: MembershipSource<S::Caller>> KnowledgeScopeResolver
     type Caller = S::Caller;
 
     fn current_grant(&self, caller: &Self::Caller) -> Result<KnowledgeGrant, KnowledgeDenied> {
-        self.revision.set(None);
+        self.snapshot.set(None);
         let record = self.source.consent(caller)?;
         record.validate()?;
-        self.revision.set(Some(record.revision.clone()));
-        Ok(record.to_grant())
+        let grant = record.to_grant();
+        self.snapshot.set(Some(record));
+        Ok(grant)
     }
 
     fn project_memberships(
@@ -176,12 +258,12 @@ impl<S: ConsentSource, M: MembershipSource<S::Caller>> KnowledgeScopeResolver
         caller: &Self::Caller,
         workspace: &str,
     ) -> Result<Option<BTreeMap<String, ProjectMembership>>, KnowledgeDenied> {
-        let revision = self.revision.take().ok_or(KnowledgeDenied)?;
+        let snapshot = self.snapshot.take().ok_or(KnowledgeDenied)?;
         let memberships = self.membership.memberships(caller, workspace)?;
         // Check that membership was read while the same consent was in force.
         let current = self.source.consent(caller)?;
         current.validate()?;
-        if current.revision != revision {
+        if current != snapshot {
             return Err(KnowledgeDenied);
         }
         Ok(memberships)
