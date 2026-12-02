@@ -1,4 +1,4 @@
-//! Reading keeps the narrative, actions and transcript in their own scroll areas.
+//! Reading switches the main column between notes and transcript beside the action rail.
 #[cfg(test)]
 use super::note_frame::title_style;
 use super::*;
@@ -282,16 +282,12 @@ fn view_switch(s: &State, k: &Kit, p: Palette) -> El {
                         .shadow(1.0, 2.0, p.shadow.alpha(if on { p.shadow.a } else { 0.0 }))
                         .token_motion(k.motion.control)
                         .hover(p.button_hover)
-                        .on_press_tx(move |s: &mut State, tx| {
+                        .on_press(move |s: &mut State| {
                             if index == 2 {
-                                s.toggle_transcript();
-                                if s.transcript_open && tx.by_keys() {
-                                    tx.focus_when_shown("transcript-filter", true);
+                                if !s.transcript_open {
+                                    s.toggle_transcript();
                                 }
                             } else {
-                                if s.transcript_open {
-                                    s.close_transcript_sheet();
-                                }
                                 s.set_meeting_tab(if index == 0 {
                                     Tab::Summary
                                 } else {
@@ -972,9 +968,6 @@ fn rail(s: &State, m: &Meeting, p: Palette) -> El {
 
 pub(super) const TIME_CONTROLS_MIN_HEIGHT: f32 = 256.0;
 
-/// The surface clip snaps to whole pixels; this keeps its bottom button clear of it.
-const SURFACE_EDGE: f32 = 1.0;
-
 pub fn transcript_height(s: &State) -> f32 {
     // Leave room for transcript rows when the time controls wrap on a phone.
     let time_controls =
@@ -995,16 +988,16 @@ fn transcript_min_height() -> f32 {
     // Measure the chrome after flex wrapping so the viewport keeps room at any toolbar width.
     let chrome: f32 = [
         "transcript-header",
+        "transcript-intro",
         "transcript-toolbar",
         "transcript-top-rule",
         "transcript-bottom-rule",
         "transcript-footer",
-        "meeting-hide-transcript",
     ]
     .into_iter()
     .map(measured_height)
     .sum();
-    chrome + 56.0 + SURFACE_EDGE
+    chrome + 56.0
 }
 
 fn pane_room(s: &State) -> f32 {
@@ -1012,7 +1005,7 @@ fn pane_room(s: &State) -> f32 {
         - measured_height("meeting-reading-notice")
 }
 
-fn transcript_ask_dock(s: &State, room: f32, minimum: f32) -> (bool, f32) {
+fn transcript_yields_thread(s: &State, room: f32, minimum: f32) -> bool {
     let dock = rune::memo::layout_with("meeting-bottom-bar", |rect| rect[3]);
     let slot = measured_height("ask-thread-slot");
     let compact = dock.map_or(0.0, |height| height - slot);
@@ -1020,8 +1013,7 @@ fn transcript_ask_dock(s: &State, room: f32, minimum: f32) -> (bool, f32) {
     let full = compact + measured_height("ask-thread");
     let expanded = !s.thread_hidden || s.asks.contains_key(&s.ask_key());
     // A citation can enter from another page before the meeting dock has been measured.
-    let yield_thread = expanded && (dock.is_none() || room - full < minimum);
-    (yield_thread, if yield_thread { compact } else { full })
+    expanded && (dock.is_none() || room - full < minimum)
 }
 
 pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
@@ -1032,56 +1024,35 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let strip = super::strip(s);
     let side = super::gutter(s);
     let phone = super::phone(s);
-    const DOCK_MARGIN: f32 = 6.0;
-    const DIVIDER_MARGIN: f32 = 8.0;
-    let (transcript_only, surface_height, yield_thread) = if s.transcript_open {
-        let minimum = transcript_min_height();
-        let desired = transcript_height(s).max(minimum);
-        let pane = pane_room(s);
-        let (yield_thread, dock_height) = transcript_ask_dock(s, pane, minimum);
-        let available = pane - dock_height;
-        let shared = available
-            - measured_height("meeting-header")
-            - DOCK_MARGIN
-            - if phone { 1.0 + DIVIDER_MARGIN } else { 0.0 };
-        let transcript_only = shared < minimum;
-        let room = if transcript_only { available } else { shared };
-        (transcript_only, desired.min(room.max(0.0)), yield_thread)
-    } else {
-        (false, 0.0, false)
-    };
-    let overlay_thread =
-        phone && !s.transcript_open && !s.thread_hidden && !s.saved.messages.is_empty();
+    let transcript = s.transcript_open;
+    let yield_thread = transcript
+        && transcript_yields_thread(
+            s,
+            pane_room(s) - measured_height("meeting-header"),
+            transcript_min_height(),
+        );
+    let overlay_thread = phone && !transcript && !s.thread_hidden && !s.saved.messages.is_empty();
     let bottom_pad = 16.0
         + if overlay_thread {
             s.overlay_h.get()
         } else {
             0.0
         };
-    let mut visit = s.meeting_ui.sections.borrow_mut();
-    visit.sync(m, s.meeting_tab, strip);
-    let mut sections = Vec::new();
-    let mut doc = narrative(s, m, p, &visit, &mut sections);
-    visit.retain(&sections);
-    let marks =
-        (!transcript_only && strip && sections.len() >= 3).then(|| visit.marks(&sections, p));
-    let mut header_layer = Vec::new();
-    let chip = (!strip && sections.len() >= 3).then(|| {
-        visit.chip(
-            &sections,
-            k,
-            p,
-            if transcript_only {
-                &mut header_layer
-            } else {
-                layer
-            },
-        )
-    });
-    drop(visit);
-    if !wide && !transcript_only {
-        doc = doc.child(rail(s, m, p).mt(roles::SECTION_TOP));
-    }
+    let (doc, marks, chip) = if transcript {
+        (None, None, None)
+    } else {
+        let mut visit = s.meeting_ui.sections.borrow_mut();
+        visit.sync(m, s.meeting_tab, strip);
+        let mut sections = Vec::new();
+        let mut doc = narrative(s, m, p, &visit, &mut sections);
+        visit.retain(&sections);
+        let marks = (strip && sections.len() >= 3).then(|| visit.marks(&sections, p));
+        let chip = (!strip && sections.len() >= 3).then(|| visit.chip(&sections, k, p, layer));
+        if !wide {
+            doc = doc.child(rail(s, m, p).mt(roles::SECTION_TOP));
+        }
+        (Some(doc), marks, chip)
+    };
     let mut main = col()
         .key("meeting-main")
         .w_full()
@@ -1104,59 +1075,34 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 .w(WIDE_GUTTER)
                 .pin(Some(-WIDE_GUTTER), Some(0.0), None, Some(0.0))
         }));
-    main = if transcript_only {
-        main.justify_between()
-    } else {
-        let scroll = ask::page_scroll(s, doc.px(side).pb(bottom_pad), "meeting-scroll").grow(1.0);
-        let frame = col()
-            .key("meeting-scroll-frame")
-            .w_full()
-            .grow(1.0)
-            .min_w(0.0)
-            .min_h(0.0)
-            .child(scroll);
-        main.child(frame)
-    };
-    if s.transcript_open {
-        let panel = col()
-            .key("meeting-transcript-view")
-            .focus_return("meeting-transcript")
-            .w_full()
-            .min_h(0.0)
-            .grow(1.0)
-            .child(transcript_panel(s, k, m, true, transcript_only, p));
+    if let Some(doc) = doc {
         main = main.child(
             col()
-                .key("meeting-transcript-dock")
+                .key("meeting-scroll-frame")
                 .w_full()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(0.0)
+                .child(
+                    ask::page_scroll(s, doc.px(side).pb(bottom_pad), "meeting-scroll").grow(1.0),
+                ),
+        );
+    } else {
+        main = main.child(
+            col()
+                .key("meeting-transcript-view")
+                .focus_return("meeting-transcript")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
                 .px(side)
-                .mb(if transcript_only { 0.0 } else { DOCK_MARGIN })
-                .children((phone && !transcript_only).then(|| {
-                    hairline(p)
-                        .key("meeting-transcript-divider")
-                        .mb(DIVIDER_MARGIN)
-                }))
                 .child(
                     col()
                         .key("meeting-transcript-surface")
                         .w_full()
-                        .h(surface_height)
-                        .radius(14.0)
-                        .clip_rounded(14.0)
-                        .fill(p.card)
-                        .border(1.0, p.line)
-                        .child(panel)
-                        .child(
-                            quiet_button("Hide transcript", "meeting-hide-transcript", p)
-                                .h(36.0)
-                                .self_end()
-                                .mr(8.0)
-                                .mb(SURFACE_EDGE)
-                                .on_press_tx(|s: &mut State, tx| {
-                                    s.close_transcript_sheet();
-                                    tx.focus("meeting-transcript", true);
-                                }),
-                        ),
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .child(transcript_panel(s, k, m, false, true, p)),
                 ),
         );
     }
@@ -1178,7 +1124,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             ask::ReadingPlacement {
                 center_offset,
                 yield_thread,
-                scroll: if transcript_only {
+                scroll: if transcript {
                     "transcript-scroll"
                 } else {
                     "meeting-scroll"
@@ -1190,26 +1136,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     } else {
         dock
     });
-    let mut head = header(
-        s,
-        k,
-        m,
-        side,
-        p,
-        if transcript_only {
-            &mut header_layer
-        } else {
-            layer
-        },
-        chip,
-    );
-    if transcript_only {
-        // Keep the header width and intrinsic height measurable while it is out of flow.
-        head = head
-            .pin(Some(0.0), Some(0.0), Some(0.0), None)
-            .opacity(0.0)
-            .inert();
-    }
+    let head = header(s, k, m, side, p, layer, chip);
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
     let notes = if strip {
@@ -1794,6 +1721,27 @@ mod tests {
     }
 
     #[test]
+    fn transcript_tab_uses_the_reading_column_and_points_search_to_ask() {
+        crate::test_paths::isolate();
+        let id = header_fixture(96, false, true, Some("routed"));
+        for (width, _) in HEADER_VIEWPORTS {
+            let mut rt = reading_page(&id, width, None);
+            press_visible(&mut rt, "meeting-transcript");
+            section_absent(&rt, "transcript-filter");
+            section_absent(&rt, "meeting-hide-transcript");
+            section_absent(&rt, "meeting-scroll");
+            let hint = element(&rt, "transcript-ask-hint");
+            assert!(hint.visible[3] > 0.0);
+            assert_eq!(
+                hint.text.as_deref(),
+                Some("To search this transcript, ask below.")
+            );
+            press_visible(&mut rt, "meeting-transcript");
+            assert!(rt.state.transcript_open);
+        }
+    }
+
+    #[test]
     fn english_only_notice_requires_an_explicit_stamp() {
         crate::test_paths::isolate();
         let fixtures = [
@@ -1909,13 +1857,14 @@ mod tests {
                 assert!((x + w / 2.0 - center).abs() <= 1.0);
                 assert!(!wide || x + w <= element(&rt, rail).rect[0]);
                 press_visible(&mut rt, "meeting-transcript");
-                press_visible(&mut rt, "transcript-filter");
-                assert!(rt.state.transcript_filter.focused);
+                press_visible(&mut rt, "transcript-time-toggle");
+                press_visible(&mut rt, "transcript-jump");
+                assert!(rt.state.transcript_jump.focused);
                 header_status_update(&mut rt, &id);
-                assert!(rt.state.transcript_filter.focused);
-                section_key(&mut rt, Key::Text("maps".into()));
-                assert_eq!(rt.state.transcript_filter.text, "maps");
-                press_visible(&mut rt, "meeting-hide-transcript");
+                assert!(rt.state.transcript_jump.focused);
+                section_key(&mut rt, Key::Text("0:06".into()));
+                assert_eq!(rt.state.transcript_jump.text, "0:06");
+                press_visible(&mut rt, "segment0");
                 assert!(!rt.state.transcript_open);
                 header_sections(&mut rt, wide);
             }
@@ -1923,7 +1872,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_labels_its_views_and_keeps_the_transcript_dismissible() {
+    fn reading_labels_its_views_and_returns_to_notes_from_transcript() {
         const ID: &str = "1800000000142-997";
         const LAST_NOTE: &str = "Review the last question.";
         crate::test_paths::isolate();
@@ -1968,23 +1917,21 @@ mod tests {
                 assert!(last_line.rect[1] + last_line.rect[3] <= dock.rect[1]);
             }
 
-            rt.update(|s, _| s.toggle_transcript());
-            rt.settle_all();
-            rt.frame(0.0);
-            if width == 390.0 {
-                let divider = element(&rt, "meeting-transcript-divider").rect;
-                let sheet = element(&rt, "meeting-transcript-surface").rect;
-                assert!(divider[1] + divider[3] < sheet[1]);
-            }
-            let hide = element(&rt, "meeting-hide-transcript");
-            assert!(hide.focusable);
-            assert_eq!(hide.label.as_deref(), Some("Hide transcript"));
-            let [x, y, w, h] = hide.rect;
-            rt.pointer_down(x + w / 2.0, y + h / 2.0);
-            rt.pointer_up(x + w / 2.0, y + h / 2.0);
-            rt.frame(0.0);
+            press_visible(&mut rt, "meeting-transcript");
+            assert_eq!(
+                element(&rt, "meeting-transcript").label.as_deref(),
+                Some("Transcript")
+            );
+            let notes = element(&rt, "segment1");
+            let surface = element(&rt, "meeting-transcript-surface");
+            assert!(notes.focusable);
+            assert_eq!(notes.visible, notes.rect);
+            assert!(notes.rect[1] + notes.rect[3] <= surface.rect[1]);
+            section_focus(&mut rt, "segment1");
+            section_key(&mut rt, Key::Text(" ".into()));
             assert!(!rt.state.transcript_open);
-            assert!(element(&rt, "meeting-transcript").focused);
+            assert_eq!(rt.state.meeting_tab, Tab::Notes);
+            assert!(element(&rt, "segment1").focused);
         }
     }
 
@@ -2173,8 +2120,8 @@ mod tests {
         let scroll = element(&rt, "transcript-scroll").rect;
         assert!(scroll[3] >= 56.0, "Transcript viewport: {scroll:?}");
         let [_, y, _, h] = element(&rt, "transcript-copy").rect;
-        let hide = element(&rt, "meeting-hide-transcript").rect;
-        assert!(scroll[1] + scroll[3] <= y && y + h <= hide[1]);
+        let dock = element(&rt, "meeting-bottom-bar").rect;
+        assert!(scroll[1] + scroll[3] <= y && y + h <= dock[1]);
     }
 
     fn press_visible(rt: &mut Runtime<State>, key: &str) {
@@ -2284,10 +2231,14 @@ mod tests {
         assert!(rt.state.transcript_open);
         assert!(!rt.state.meeting_ui.time_open);
         assert_eq!(rt.state.highlight, Some(27));
-        let search = element(&rt, "transcript-filter").rect;
-        let language = element(&rt, "transcript-language-view").rect;
-        let time = element(&rt, "transcript-time-toggle").rect;
-        assert_eq!(language[1].max(time[1]) > search[1], width == 360.0);
+        let hint = element(&rt, "transcript-ask-hint").rect;
+        let language = element(&rt, "transcript-language-view");
+        let time = element(&rt, "transcript-time-toggle");
+        for control in [&language, &time] {
+            assert_eq!(control.visible, control.rect);
+            assert!(control.rect[1] >= hint[1] + hint[3]);
+        }
+        assert!(language.rect[0] + language.rect[2] <= time.rect[0]);
         let scroll = element(&rt, "transcript-scroll").rect;
         assert!(scroll[3] >= 56.0, "Transcript viewport: {scroll:?}");
         let words = rt
@@ -2323,7 +2274,7 @@ mod tests {
         assert_ask_below_transcript(&rt, "ask-chip-row");
 
         let [x, y, w, h] = element(&rt, "meeting-transcript-surface").rect;
-        for key in ["transcript-copy", "meeting-hide-transcript"] {
+        for key in ["transcript-copy", "back-to-summary"] {
             let control = element(&rt, key);
             let [left, top, width, height] = control.rect;
             assert!(
@@ -2337,20 +2288,13 @@ mod tests {
                 e.key.as_deref() == Some("meeting-header") && e.opacity > 0.0 && e.visible[3] > 0.0
             })
         };
-        assert_eq!(header_visible(&rt), height == 900.0);
-        assert_eq!(rt.find("meeting-scroll").is_some(), height == 900.0);
+        assert!(header_visible(&rt));
+        assert!(rt.find("meeting-scroll").is_none());
         if with_thread {
             assert_eq!(element(&rt, "ask-thread").opacity > 0.0, height == 900.0);
         }
         let hide = with_thread && width == 1334.0 && height == 480.0;
-        press_visible(
-            &mut rt,
-            if hide {
-                "meeting-hide-transcript"
-            } else {
-                "back-to-summary"
-            },
-        );
+        press_visible(&mut rt, if hide { "segment0" } else { "back-to-summary" });
         assert!(!rt.state.transcript_open);
         if from_ask && !hide {
             assert!(rt.state.selected.is_none());
@@ -2461,8 +2405,13 @@ mod tests {
                     "{key} at {width}"
                 );
             }
-            let [_, y, _, h] = element(&rt, "meeting-hide-transcript").rect;
-            assert!(y + h <= pill[1], "Hide overlaps the dock at {width}");
+            let notes = element(&rt, "segment0");
+            let [_, y, _, h] = notes.rect;
+            assert_eq!(notes.visible, notes.rect);
+            assert!(
+                y + h <= top,
+                "Summary tab overlaps the transcript at {width}"
+            );
             rt.update(|s, _| {
                 let session = &mut s.live.as_mut().unwrap().session;
                 session.as_mut().unwrap().phase = meeting_parts::Phase::Ended;
