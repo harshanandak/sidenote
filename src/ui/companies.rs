@@ -2,7 +2,12 @@
 use super::{
     State, ask, cards, icons, people, roles,
     theme::Palette,
-    widgets::{hairline, scroll},
+    widgets::{
+        hairline,
+        page::{COLUMN, SIDE_GUTTER, page_shell, screen_header},
+        scroll,
+        state::{empty_state, error_state, loading_state},
+    },
 };
 use crate::ui::widgets::ButtonDisabled;
 use rune::{El, TextEdit, col, row};
@@ -440,13 +445,13 @@ fn task_group(
     icon: &'static rune::Icon,
     p: Palette,
 ) -> El {
+    if tasks.is_empty() {
+        return empty_state(&title, &empty, None, p);
+    }
     let mut out = col()
         .w_full()
         .gap(8.0)
         .child(roles::GROUP.wrap(title, p.ink));
-    if tasks.is_empty() {
-        return out.child(roles::SMALL.wrap(empty, p.soft));
-    }
     let mut panel = cards::panel(p);
     for (i, t) in tasks.iter().enumerate() {
         if i > 0 {
@@ -473,14 +478,13 @@ fn task_group(
     out
 }
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let mut doc = col()
-        .w_full()
-        .min_w(0.0)
-        .max_w(984.0)
-        .padding(if narrow { 16.0 } else { 24.0 })
-        .gap(12.0);
+    let content_width = s.app_w.get() - super::nav::width(s) - 2.0 * SIDE_GUTTER;
+    let mut doc = col().w_full().min_w(0.0).py(24.0).gap(12.0).children(
+        s.edit_busy
+            .then(|| loading_state("Saving changes...", s, p).role("status")),
+    );
     if let Some(message) = &s.companies.notice {
-        doc = doc.child(roles::SMALL.wrap(message, p.warn).role("alert"));
+        doc = doc.child(error_state("Company error", message, None, p));
     }
     if let Some(undo) = &s.companies.data.undo {
         doc = doc.child(
@@ -502,21 +506,28 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .as_ref()
         .and_then(|id| s.companies.data.catalog.records.get(id));
     let Some(c) = company else {
-        doc = doc.child(roles::SECTION.wrap("Companies", p.ink)).child(
-            button("Add company", "company-add", p)
-                .button_disabled(s.edit_busy)
-                .on_press(|s: &mut State| {
-                    s.companies.selected = None;
-                    s.edit_company();
-                }),
-        );
+        doc = doc.child(screen_header(
+            rune::text("Companies").key("companies-title"),
+            None,
+            vec![
+                button("Add company", "company-add", p)
+                    .button_disabled(s.edit_busy)
+                    .on_press(|s: &mut State| {
+                        s.companies.selected = None;
+                        s.edit_company();
+                    }),
+            ],
+            p,
+        ));
         if s.companies.editing {
             doc = doc.child(editor(s, k, p));
         }
         if s.companies.data.catalog.records.is_empty() {
-            doc = doc.child(roles::SMALL.wrap(
-                "No companies yet. Add a company, then choose it for a person in People.",
-                p.soft,
+            doc = doc.child(empty_state(
+                "No companies yet",
+                "Add a company, then choose it for a person in People.",
+                None,
+                p,
             ));
         } else {
             let mut panel = cards::panel(p);
@@ -541,7 +552,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             }
             doc = doc.child(panel);
         }
-        return scroll(col().w_full().items_center().child(doc), "companies-scroll");
+        return scroll(page_shell(doc, None, p), "companies-scroll");
     };
     doc = doc.child(super::widgets::breadcrumb(
         "People",
@@ -559,26 +570,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         &s.people.prefs,
         &s.people.affiliations,
     );
-    doc = doc
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(10.0)
-                .child(
-                    super::list::text_title(&c.name, 32.0, p)
-                        .key("company-title")
-                        .max_lines(2)
-                        .grow(1.0)
-                        .min_w(0.0),
-                )
-                .child(
-                    button("More", "company-more", p)
-                        .button_disabled(s.edit_busy)
-                        .on_press(|s: &mut State| s.edit_company()),
-                ),
-        )
-        .child(roles::META.wrap(
+    doc = doc.child(screen_header(
+        rune::text(&c.name).key("company-title").max_lines(2),
+        Some(roles::META.wrap(
             format!(
                     "{} people \u{b7} {} meetings{} \u{b7} Last seen {} \u{b7} {} open",
                     data.people.len(),
@@ -595,7 +589,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     data.open.len()
                 ),
             p.soft,
-        ));
+        )),
+        vec![
+            button("More", "company-more", p)
+                .button_disabled(s.edit_busy)
+                .on_press(|s: &mut State| s.edit_company()),
+        ],
+        p,
+    ));
     if s.companies.editing {
         doc = doc.child(editor(s, k, p)).child(
             button("Merge companies", "company-merge-open", p)
@@ -635,11 +636,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             Some(s.companies.tab),
         )
         .label("Company tabs")
-        .width(Some(if narrow {
-            (s.app_w.get() - super::nav::width(s) - 33.0).max(240.0)
-        } else {
-            460.0
-        }))
+        .width(Some(content_width.clamp(0.0, 460.0)))
         .on_pick::<State>(|s, i, tx| {
             s.companies.tab = i;
             tx.scroll_to_y("companies-scroll", 0.0);
@@ -650,24 +647,27 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     match s.companies.tab {
         1 => {
             if data.people.is_empty() {
-                doc = doc.child(roles::SMALL.wrap(
-                    "No people linked to this company from new meetings yet.",
-                    p.soft,
+                doc = doc.child(empty_state(
+                    "No people linked yet",
+                    "People linked to this company from new meetings will appear here.",
+                    None,
+                    p,
                 ));
             } else {
+                let compact = content_width < COLUMN;
                 let mut panel = cards::panel(p);
                 for (i, person) in data.people.iter().enumerate() {
                     if i > 0 {
                         panel = panel.child(hairline(p));
                     }
-                    panel = panel.child(people::person_row(s, person, k, narrow, p, layer));
+                    panel = panel.child(people::person_row(s, person, k, compact, p, layer));
                 }
-                doc = doc.child(people::heading(narrow, None, p)).child(panel);
+                doc = doc.child(people::heading(compact, None, p)).child(panel);
             }
         }
         2 => {
             if data.meetings.is_empty() {
-                doc = doc.child(roles::SMALL.wrap("No meetings with this company yet.", p.soft));
+                doc = doc.child(no_company_meetings(p));
             } else {
                 let mut panel = cards::panel(p);
                 for (i, m) in data.meetings.iter().enumerate() {
@@ -688,9 +688,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         3 => {
             let groups = core::companies::group_decisions(&data.decisions);
             if groups.is_empty() {
-                doc = doc.child(roles::SMALL.wrap(
-                    "No decisions in this company's Meeting summaries yet.",
-                    p.soft,
+                doc = doc.child(empty_state(
+                    "No decisions yet",
+                    "Decisions from this company's meeting summaries will appear here.",
+                    None,
+                    p,
                 ));
             } else {
                 let mut panel = cards::panel(p);
@@ -704,14 +706,18 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             }
         }
         _ => {
-            doc = doc.child(roles::SECTION.wrap("Who they are", p.ink)).child(
-                roles::SMALL.wrap(
-                    c.notes
-                        .as_deref()
-                        .unwrap_or("No notes about this company yet."),
-                    p.soft,
+            doc = doc.child(match c.notes.as_deref() {
+                Some(notes) => col()
+                    .gap(12.0)
+                    .child(roles::SECTION.wrap("Who they are", p.ink))
+                    .child(roles::SMALL.wrap(notes, p.soft)),
+                None => empty_state(
+                    "Who they are",
+                    "Use More to add notes about this company.",
+                    None,
+                    p,
                 ),
-            );
+            });
             if let Some(m) = data.meetings.first() {
                 doc = doc.child(cards::panel(p).child(meeting_row(
                     m,
@@ -721,7 +727,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     p,
                 )));
             } else {
-                doc = doc.child(roles::SMALL.wrap("No meetings with this company yet.", p.soft));
+                doc = doc.child(no_company_meetings(p));
             }
             let known_external = data
                 .people
@@ -768,9 +774,18 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .child(ask::page_scroll(
             s,
-            col().w_full().items_center().child(doc.pb(24.0)),
+            page_shell(doc, None, p),
             "companies-scroll",
         ))
+}
+
+fn no_company_meetings(p: Palette) -> El {
+    empty_state(
+        "No meetings yet",
+        "Meetings with this company will appear here.",
+        None,
+        p,
+    )
 }
 
 pub fn scene(s: &mut State, tab: usize, empty: bool, merge: bool) {
@@ -814,4 +829,67 @@ pub fn scene(s: &mut State, tab: usize, empty: bool, merge: bool) {
     s.companies.tab = tab;
     s.companies.merging = merge;
     s.sidebar_open.set(s.app_w.get() > 820.0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::theme;
+    use rune::{Env, Runtime, text::TextSystem};
+
+    #[test]
+    fn company_directory_and_overview_use_the_shared_shell_header_and_states() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.people = true;
+        state.sidebar_open.set(false);
+        state.companies = CompanyUi {
+            open: true,
+            ..Default::default()
+        };
+        let mut rt = Runtime::with_text(
+            state,
+            crate::ui::view,
+            (360.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.frame(0.0);
+        assert_eq!(rt.presented("companies-title").unwrap().0[3], 32.0);
+        assert!(rt.find("company-add").is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("No companies yet"))
+        );
+
+        rt.update(|s, _| {
+            let id = "fixture-cedar".to_owned();
+            s.companies.data.catalog.records.insert(
+                id.clone(),
+                Company {
+                    id: id.clone(),
+                    name: "Cedar".into(),
+                    ..Default::default()
+                },
+            );
+            s.companies.selected = Some(id);
+        });
+        rt.frame(0.0);
+        assert!(rt.find("page-frame").is_some());
+        assert_eq!(rt.presented("company-title").unwrap().0[3], 32.0);
+        assert!(rt.find("company-more").is_some());
+        let elements = rt.elements();
+        let rect = |text| {
+            elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some(text))
+                .unwrap()
+                .rect
+        };
+        let title = rect("No meetings yet");
+        let body = rect("Meetings with this company will appear here.");
+        assert_eq!(title[3], 20.0);
+        assert_eq!(body[1] - (title[1] + title[3]), 4.0);
+    }
 }
