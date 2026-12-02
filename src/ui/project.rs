@@ -256,7 +256,7 @@ fn chip_with(
         p.ink
     };
     let name_style = if quiet {
-        roles::MEETING_PROJECT
+        roles::META
     } else {
         roles::META.medium()
     };

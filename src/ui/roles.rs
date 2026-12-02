@@ -105,10 +105,6 @@ pub const FACT: Role = META;
 pub const META: Role = Role::new(11.5, 400.0, 16.0).tabular(0.1);
 pub const MEETING_META: Role = META;
 pub const MEETING_CONTROL: Role = CONTROL;
-pub const MEETING_PROJECT: Role = Role {
-    size: 12.5,
-    ..TITLE
-};
 /// Recording positions.
 pub const TIME: Role = META;
 /// Counts accompanying a label.
@@ -208,11 +204,6 @@ mod tests {
                 "meeting control",
                 MEETING_CONTROL,
                 (12.0, 17.0, 400.0, 0.05, "'tnum' 1"),
-            ),
-            (
-                "meeting project tag",
-                MEETING_PROJECT,
-                (12.5, 20.0, 500.0, 0.0, ""),
             ),
         ] {
             let style = role.style();

@@ -4,10 +4,10 @@ use super::{
     ListItem, State, ask,
     nav::Filter,
     project, roles,
-    theme::{Palette, display},
+    theme::{PAGE_TITLE, Palette, display},
     widgets::{
         highlighted, icon_button, link, menu_row, menu_surface, menu_trigger, notice_bar,
-        pressable, row_button, scroll,
+        page_shell, pressable, row_button, screen_header, scroll,
     },
 };
 use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
@@ -479,24 +479,18 @@ fn week_rail(meetings: usize, minutes: u64, open: usize, p: Palette) -> El {
     };
     col()
         .key("meetings-week-rail")
-        .w(260.0)
-        .gap(12.0)
-        .mt(6.0)
+        .radius(12.0)
+        .fill(p.card)
+        .px(14.0)
+        .py(13.0)
+        .gap(10.0)
+        .child(roles::NAV.bold().wrap("This week", p.ink))
         .child(
-            col()
-                .radius(12.0)
-                .fill(p.card)
-                .px(14.0)
-                .py(13.0)
-                .gap(10.0)
-                .child(roles::NAV.bold().wrap("This week", p.ink))
-                .child(
-                    row()
-                        .gap(8.0)
-                        .child(stat("week-meetings", meetings.to_string(), "meetings"))
-                        .child(stat("week-recorded", week_hours(minutes), "recorded"))
-                        .child(stat("week-open-tasks", open.to_string(), "open tasks")),
-                ),
+            row()
+                .gap(8.0)
+                .child(stat("week-meetings", meetings.to_string(), "meetings"))
+                .child(stat("week-recorded", week_hours(minutes), "recorded"))
+                .child(stat("week-open-tasks", open.to_string(), "open tasks")),
         )
 }
 
@@ -506,7 +500,6 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if s.filter == Filter::Short {
         return short_recordings(s, p, narrow);
     }
-    let side = if narrow { 16.0 } else { 40.0 };
     // Bare count `24`, or `shown of total` when filtered or searched (old: `24 meetings`).
     let total = s.meetings.len();
     let shown = s.row_count();
@@ -518,25 +511,18 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     } else {
         format!("{total}")
     };
-    let mut doc = col()
-        .key("home")
+    let title = row()
+        .key("meetings-title-row")
         .w_full()
-        .max_w(1040.0)
-        .px(side)
-        .pt(if narrow { 8.0 } else { 20.0 })
-        .pb(32.0)
-        .child(
-            row()
-                .key("meetings-title-row")
-                .w_full()
-                .items_center()
-                .gap(8.0)
-                .mb(10.0)
-                .child(text_title("Notes", if narrow { 28.0 } else { 34.0 }, p))
-                .child(roles::meta(count, p))
-                .child(el().grow(1.0))
-                .child(title_more(s, k, p, layer)),
-        )
+        .items_center()
+        .gap(8.0)
+        .child(text_title("Notes", PAGE_TITLE, p))
+        .child(roles::meta(count, p))
+        .child(el().grow(1.0))
+        .child(title_more(s, k, p, layer));
+    let doc = col()
+        .key("home")
+        .child(screen_header(title, None, Vec::new(), p))
         .children((s.filter != Filter::All).then(|| {
             link("Show all notes", p)
                 .key("filter-clear")
@@ -554,7 +540,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .child(toolbar(s, k, p, layer));
     let mut position = 0;
     let today = chrono::Local::now().date_naive();
-    let mut list_col = col().grow(1.0).min_w(0.0);
+    let mut list_col = col().min_w(0.0).mt(10.0);
     for group in &s.groups {
         let (day, date) = core::day_column(group.date, today);
         let key = group
@@ -585,14 +571,14 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if position == 0 {
         list_col = list_col.child(roles::SMALL.wrap(empty_text(s), p.soft).mt(24.0).px(10.0));
     }
-    let mut content = row().items_start().gap(28.0).mt(10.0).child(list_col);
-    // The rail reads the pane, not the window-width `narrow` flag: the window less the
-    // sidebar and the 1px divider the body keeps even with the sidebar folded.
-    if s.app_w.get() - super::nav::width(s) - 1.0 >= 900.0 {
+    // Keep the rail off compact panes. The shell places it when there is enough room to show it.
+    let rail = (s.app_w.get() - super::nav::width(s) - 1.0 >= 900.0).then(|| {
         let (week_meetings, week_minutes, week_open) = this_week_stats(s, today);
-        content = content.child(week_rail(week_meetings, week_minutes, week_open, p));
-    }
-    doc = doc.child(content);
+        week_rail(week_meetings, week_minutes, week_open, p)
+    });
+    let content = page_shell(doc.child(list_col), rail, p)
+        .pt(if narrow { 8.0 } else { 20.0 })
+        .pb(ask::FADE_CLEAR);
     // "meeting-pane" is the key the Ask thread measures to size itself.
     let mut pane = col()
         .key("meeting-pane")
@@ -604,12 +590,8 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if let Some(note) = &s.notice {
         pane = pane.child(notice_bar(note, p));
     }
-    pane.child(ask::page_scroll(
-        s,
-        col().w_full().items_center().child(doc.pb(ask::FADE_CLEAR)),
-        "list-scroll",
-    ))
-    .child(ask::overlay(s, k, p, "list-scroll", layer))
+    pane.child(ask::page_scroll(s, content, "list-scroll"))
+        .child(ask::overlay(s, k, p, "list-scroll", layer))
 }
 
 /// The key of the open title menu, so only one menu is ever open.
@@ -1624,6 +1606,31 @@ mod tests {
         wide_rt.settle_all();
         wide_rt.frame(0.0);
         assert!(wide_rt.find("meetings-week-rail").is_some());
+    }
+
+    #[test]
+    fn week_rail_and_notes_header_use_the_shared_page_shell() {
+        crate::test_paths::isolate();
+        let mut state = home_state(solo_meeting());
+        state.sidebar_open.set(true);
+        let mut rt = render_home(state, 1320.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).unwrap().0;
+        let frame = rect(&rt, "page-frame");
+        let header = rect(&rt, "screen-header");
+        let rail = rect(&rt, "meetings-week-rail");
+        assert_eq!((header[0] - frame[0], header[2]), (44.0, 640.0));
+        assert_eq!((rail[0] - header[0] - header[2], rail[2]), (48.0, 304.0));
+        assert_eq!(header[1], rail[1]);
+
+        rt.set_viewport((360.0, 900.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let shell = rect(&rt, "page-shell");
+        let header = rect(&rt, "screen-header");
+        assert_eq!((header[0] - shell[0], header[2]), (16.0, 328.0));
+        assert!(rt.find("meetings-week-rail").is_none());
     }
 
     /// Renders the home list and returns its elements. Asserts one title row (new):

@@ -238,11 +238,6 @@ pub(super) fn task_row(t: Task<'_>, density: Density, width: f32, reduced: bool,
     let save = save_line(t.row.save, p);
     if !wide {
         let details = meta(p, [owner].into_iter().chain(dates).chain(status));
-        let details = if meeting_rail {
-            details.font(roles::MEETING_META.style())
-        } else {
-            details
-        };
         return shell.child(body.child(details).children(save));
     }
     let grey = if done { p.faint } else { p.soft };
