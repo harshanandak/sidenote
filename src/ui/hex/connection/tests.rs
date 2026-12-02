@@ -70,29 +70,23 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
 
     let mut state = State::new();
     state.hex.settings_status_pending = true;
+    let wait = Duration::from_secs(2);
     (state.events_tx, state.events_rx) = mpsc::channel();
     let (entered, wait_for_entry) = mpsc::channel();
     let (release, wait_for_release) = mpsc::channel();
     assert_eq!(state.hex.installation, Installation::Checking);
 
     state.hex_check_installation(|| panic!("synthetic verifier failure"));
-    state.apply_event(
-        state
-            .events_rx
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap(),
-    );
+    state.apply_event(state.events_rx.recv_timeout(wait).unwrap());
     assert!(!state.hex.install_busy() && state.hex.installation_blocker().is_some());
     state.hex.install = InstallState::Idle;
 
     state.hex_check_installation(move || {
         entered.send(()).unwrap();
-        wait_for_release
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap();
+        wait_for_release.recv_timeout(wait).unwrap();
         (Installation::Missing, None)
     });
-    wait_for_entry.recv_timeout(Duration::from_secs(2)).unwrap();
+    wait_for_entry.recv_timeout(wait).unwrap();
     assert_eq!(HexState::default().installation, Installation::Checking);
     assert_eq!(state.hex.installation, Installation::Checking);
     assert!(state.hex.install_busy());
@@ -103,14 +97,8 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
     ));
 
     release.send(()).unwrap();
-    let event = state
-        .events_rx
-        .recv_timeout(Duration::from_secs(2))
-        .unwrap();
-    assert!(matches!(
-        event,
-        Event::Hex(Msg::Installation(Installation::Missing, None))
-    ));
+    let event = state.events_rx.recv_timeout(wait).unwrap();
+    assert!(matches!(event, Event::Hex(Msg::Installation(..))));
     state.apply_event(event);
     assert_eq!(state.hex.installation, Installation::Missing);
     assert!(!state.hex.install_busy());

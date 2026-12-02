@@ -65,8 +65,9 @@ impl State {
         installation: Installation,
         error: Option<&'static str>,
     ) -> bool {
-        self.hex.install_check_pending = false;
-        let changed = self.hex.installation != installation || error.is_some();
+        let changed = std::mem::take(&mut self.hex.install_check_pending)
+            || self.hex.installation != installation
+            || error.is_some();
         self.hex.installation = installation;
         if let Some(error) = error {
             self.hex.install = InstallState::Failed(error);
@@ -226,7 +227,7 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
             .child(roles::SECTION.wrap("Hex on Linux", p.ink))
             .child(roles::SMALL.wrap("Hex installation and recording control are unavailable in this Linux desktop launch layer.", p.soft)));
     }
-    if h.running() && !h.install.busy() {
+    if h.running() && h.installation_blocker().is_none() && !h.install.busy() {
         return meetings_card(s, p);
     }
     // Without a fresh answer Hex may well be running; the page note says so instead.

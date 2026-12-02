@@ -1755,8 +1755,8 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
         Some(WAIT_FOR_STOP)
     } else if !h.finishing_stops.is_empty() && h.state().is_some_and(stop::transcribing) {
         Some(stop::FINISHING)
-    } else if let Some(reason) = h.installation_blocker() {
-        Some(reason)
+    } else if h.installation_blocker().is_some() {
+        Some(CHECKING)
     } else if s.hex_status_unknown() || s.hex_start_needs_recheck() {
         if h.record_busy {
             Some("Checking Hex before New meeting")

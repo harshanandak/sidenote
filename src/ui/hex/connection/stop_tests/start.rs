@@ -1055,6 +1055,16 @@ fn hold_start(
 }
 
 fn record_new_meeting_waits_for_running_status(api: &Fixture, rt: &mut Runtime<State>) {
+    rt.update(|s, _| s.hex.installation = Installation::Checking);
+    rt.frame(0.0);
+    let button = element(rt, crate::ui::nav::TITLEBAR_NEW_MEETING);
+    assert_eq!(button.help.as_deref(), Some(CHECKING));
+    rt.update(|s, _| s.hex_check_installation(|| (Installation::Incomplete, None)));
+    let result = take_hex_event(rt, |event| {
+        matches!(event, Event::Hex(Msg::Installation(..)))
+    });
+    rt.update(|s, _| s.apply_event(result));
+    rt.frame(0.0);
     let release = hold_start(api, false, true, "starting");
     click_new(rt);
     wait_starts(api, 1);
