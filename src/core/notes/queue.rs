@@ -192,16 +192,13 @@ pub(in crate::core) fn publish_binding(
     revision: &str,
     check: impl FnMut(store_io::WriteStage) -> io::Result<()>,
 ) -> io::Result<()> {
-    match store_io::publish_rename_checked(path, revision.as_bytes(), check) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if read_binding_marker(path)? == revision.as_bytes() {
-                Ok(())
-            } else {
-                Err(store_io::invalid(RESTORE_BINDING))
-            }
+    store_io::publish_rename_checked(path, revision.as_bytes(), 128, check, |current| {
+        if current == revision.as_bytes() {
+            Ok(())
+        } else {
+            Err(store_io::invalid(RESTORE_BINDING))
         }
-        result => result,
-    }
+    })
 }
 
 fn current_binding(

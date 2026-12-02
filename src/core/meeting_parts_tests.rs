@@ -507,6 +507,52 @@ fn guard2_binding_publication_preserves_an_occupant() {
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn guard2_binding_publication_propagates_checkpoint_errors() {
+    use store_io::WriteStage::{Flush, Published, Replace};
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("sidenote-notes-binding-2");
+    fs::write(&marker, b"matching").unwrap();
+    for fault in [Flush, Replace, Published] {
+        if fault == Published {
+            fs::remove_file(&marker).unwrap();
+        }
+        let error = queue::publish_binding(&marker, "matching", |stage| {
+            if stage == fault {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_saved_bytes(&marker, b"matching");
+    }
+    #[cfg(target_os = "linux")]
+    {
+        fs::remove_file(&marker).unwrap();
+        for _ in 0..2 {
+            store_io::FAIL_BINDING_SYNC.set(true);
+            let error = queue::publish_binding(&marker, "matching", |_| Ok(())).unwrap_err();
+            assert_eq!(error.to_string(), "Synthetic binding sync failure");
+            assert_saved_bytes(&marker, b"matching");
+        }
+        queue::publish_binding(&marker, "matching", |_| Ok(())).unwrap();
+        fs::remove_file(&marker).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        let mut stages = Vec::new();
+        queue::publish_binding(&marker, "matching", |stage| {
+            stages.push(stage);
+            if stage == Published {
+                assert_eq!(fs::metadata(&marker)?.nlink(), 1);
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(stages, [Flush, Replace, Published]);
+    }
+}
+
 #[test]
 fn guard2_marked_receipt_damage_refuses_backfill() {
     let temp = tempfile::tempdir().unwrap();

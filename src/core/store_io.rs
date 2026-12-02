@@ -250,20 +250,21 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub(super) fn atomic_write_checked(
     path: &Path,
     bytes: &[u8],
-    check: impl FnMut(WriteStage) -> io::Result<()>,
+    mut check: impl FnMut(WriteStage) -> io::Result<()>,
 ) -> io::Result<()> {
-    staged_write_checked(path, bytes, check, crate::platform::replace_file)
+    let (temp, target) = stage_write(path, bytes, &mut check)?;
+    crate::platform::replace_file(&temp.path, &target)?;
+    check(WriteStage::Published)
 }
 
-fn staged_write_checked(
+fn stage_write(
     path: &Path,
     bytes: &[u8],
-    mut check: impl FnMut(WriteStage) -> io::Result<()>,
-    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
-) -> io::Result<()> {
+    check: &mut impl FnMut(WriteStage) -> io::Result<()>,
+) -> io::Result<(Temp, std::path::PathBuf)> {
     #[cfg(all(test, target_os = "linux"))]
     super::speech_sessions::tests::interrupt(path, None)?;
-    let temp = temporary(path, bytes, &mut check)?;
+    let temp = temporary(path, bytes, check)?;
     #[cfg(all(test, target_os = "linux", feature = "asr-runtime"))]
     if path.parent().is_some_and(|p| p.ends_with("input")) {
         crate::service::speech::proofs::crash(path, "input");
@@ -276,27 +277,58 @@ fn staged_write_checked(
         .path
         .join(path.file_name().ok_or_else(|| invalid("Missing name"))?);
     check(WriteStage::Replace)?;
-    publish(&temp.path, &target)?;
-    check(WriteStage::Published)
+    Ok((temp, target))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    pub(super) static FAIL_BINDING_SYNC: Cell<bool> = const { Cell::new(false) };
 }
 
 #[cfg(all(test, any(windows, target_os = "linux")))]
 pub(super) fn publish_rename_checked(
     path: &Path,
     bytes: &[u8],
-    check: impl FnMut(WriteStage) -> io::Result<()>,
+    cap: u64,
+    mut check: impl FnMut(WriteStage) -> io::Result<()>,
+    occupied: impl FnOnce(Vec<u8>) -> io::Result<()>,
 ) -> io::Result<()> {
-    staged_write_checked(path, bytes, check, |from, to| {
-        #[cfg(windows)]
-        {
-            crate::platform::publish_file(from, to)
+    use super::meeting_router::inputs::Snapshot;
+    let (temp, target) = stage_write(path, bytes, &mut check)?;
+    #[cfg(windows)]
+    let moved = crate::platform::publish_file(&temp.path, &target);
+    #[cfg(target_os = "linux")]
+    let moved = rename_noreplace(&temp.path, &target);
+    #[cfg(target_os = "linux")]
+    let parent = temp
+        ._parent
+        ._pins
+        .last()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    let published = match moved {
+        Ok(()) => true,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            #[cfg(target_os = "linux")]
+            let current = Snapshot::read_child(parent, &target, cap)?;
+            #[cfg(not(target_os = "linux"))]
+            let current = Snapshot::read_file(&target, cap)?;
+            occupied(current)?;
+            false
         }
-        #[cfg(target_os = "linux")]
-        {
-            rename_noreplace(from, to)?;
-            fs::File::open(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+        Err(error) => return Err(error),
+    };
+    #[cfg(target_os = "linux")]
+    {
+        #[cfg(test)]
+        if FAIL_BINDING_SYNC.replace(false) {
+            return Err(io::Error::other("Synthetic binding sync failure"));
         }
-    })
+        parent.sync_all()?;
+    }
+    if published {
+        check(WriteStage::Published)?;
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]

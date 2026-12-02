@@ -296,8 +296,25 @@ impl Snapshot {
         directory.open_file(name, true)?.ok_or_else(invalid)
     }
     pub(crate) fn read_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        Self::read_with(path, cap, || Self::open_file(path))
+    }
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn read_child(parent: &fs::File, path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+        Self::read_with(path, cap, || {
+            let file = open(parent, path.file_name().ok_or_else(invalid)?, false)?;
+            if !file.metadata()?.is_file() {
+                return Err(invalid());
+            }
+            Ok(file)
+        })
+    }
+    fn read_with(
+        _path: &Path,
+        cap: u64,
+        open: impl FnOnce() -> io::Result<fs::File>,
+    ) -> io::Result<Vec<u8>> {
         let mut read = crate::core::idle_pass::Span::begin("file_reads");
-        let mut file = Self::open_file(path)?;
+        let mut file = open()?;
         if file.metadata()?.len() > cap {
             return Err(invalid());
         }
@@ -310,7 +327,7 @@ impl Snapshot {
         }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(hook) = AFTER_FILE_READ.take() {
-            hook(path);
+            hook(_path);
         }
         if stamp(&file, false)? != before {
             return Err(io::ErrorKind::WouldBlock.into());
