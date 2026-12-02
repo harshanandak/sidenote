@@ -767,7 +767,7 @@ fn rail_list(s: &State, list: El, tasks: &[&TaskItem], width: f32, p: Palette) -
         .children(tasks.iter().map(|task| rail_task(s, task, width, p)))
 }
 
-fn rail(s: &State, m: &Meeting, p: Palette) -> El {
+pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
     let width = s.app_w.get();
     let visit = &s.meeting_ui.rail;
     let (folded, items): (Vec<_>, Vec<_>) = s
@@ -1075,19 +1075,38 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 .w(WIDE_GUTTER)
                 .pin(Some(-WIDE_GUTTER), Some(0.0), None, Some(0.0))
         }));
-    if let Some(doc) = doc {
-        main = main.child(
-            col()
-                .key("meeting-scroll-frame")
-                .w_full()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .child(
-                    ask::page_scroll(s, doc.px(side).pb(bottom_pad), "meeting-scroll").grow(1.0),
-                ),
-        );
+    let notes_frame = col()
+        .key("meeting-scroll-frame")
+        .w_full()
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0);
+    // Rune caches only the layout keys the current view reads. Measure while notes are in flow.
+    let notes_size = rune::memo::layout_size("meeting-scroll-frame");
+    let notes_content_h = rune::memo::layout_with("summary-top", |rect| rect[3]);
+    let notes_frame = if let Some(doc) = doc {
+        Some(notes_frame.child(ask::page_scroll(
+            s,
+            doc.px(side).pb(bottom_pad),
+            "meeting-scroll",
+        )))
     } else {
+        notes_size.zip(notes_content_h).map(|([w, h], content_h)| {
+            // Keep the viewport and its scroll extent while the transcript owns the rail controls.
+            notes_frame
+                .pin(Some(0.0), Some(0.0), None, None)
+                .size(w, h)
+                .opacity(0.0)
+                .inert()
+                .a11y_hidden()
+                .child(scroll(
+                    el().key("summary-top").w_full().h(content_h),
+                    "meeting-scroll",
+                ))
+        })
+    };
+    main = main.children(notes_frame);
+    if transcript {
         main = main.child(
             col()
                 .key("meeting-transcript-view")
@@ -1726,10 +1745,14 @@ mod tests {
         let id = header_fixture(96, false, true, Some("routed"));
         for (width, _) in HEADER_VIEWPORTS {
             let mut rt = reading_page(&id, width, None);
+            let viewport = element(&rt, "meeting-scroll").rect;
             press_visible(&mut rt, "meeting-transcript");
             section_absent(&rt, "transcript-filter");
             section_absent(&rt, "meeting-hide-transcript");
-            section_absent(&rt, "meeting-scroll");
+            let notes = element(&rt, "meeting-scroll");
+            assert!(notes.inert && !notes.focusable && notes.opacity == 0.0);
+            assert_eq!(notes.rect[2..], viewport[2..]);
+            section_absent(&rt, "sec-context");
             let hint = element(&rt, "transcript-ask-hint");
             assert!(hint.visible[3] > 0.0);
             assert_eq!(
@@ -1738,6 +1761,44 @@ mod tests {
             );
             press_visible(&mut rt, "meeting-transcript");
             assert!(rt.state.transcript_open);
+        }
+    }
+
+    #[test]
+    fn stacked_actions_are_reachable_from_both_reading_views_and_a_source_jump() {
+        crate::test_paths::isolate();
+        let id = header_fixture(97, false, true, Some("routed"));
+        let folder = core::meetings_dir().join(&id);
+        std::fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Workshop","topics":[{"title":"Venue","points":[{"type":"decided","text":"Book the hall.","at":["00:06"]}]}],"to_settle":[{"question":"Who can open the hall?"}]}"#,
+        )
+        .unwrap();
+        for width in [900.0, 640.0, 390.0] {
+            let mut rt = reading_page_at(Some(&id), (width, 844.0), None);
+            let check_actions = |rt: &mut Runtime<State>, viewport: &str| {
+                let key = "meeting-questions-toggle";
+                for expanded in [true, false] {
+                    rt.update(|_, tx| tx.scroll_to_bottom_instant(viewport));
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    let toggle = element(rt, key);
+                    assert_eq!(toggle.label.as_deref(), Some("Open questions"));
+                    assert_eq!(toggle.expanded, Some(expanded));
+                    press_visible(rt, key);
+                    assert_eq!(rt.find("meeting-question-0").is_some(), !expanded);
+                }
+            };
+            check_actions(&mut rt, "meeting-scroll");
+            press_visible(&mut rt, "meeting-transcript");
+            check_actions(&mut rt, "transcript-scroll");
+            press_visible(&mut rt, "segment0");
+            rt.update(|_, tx| tx.scroll_to_instant("meeting-scroll", 0.0, 0.0));
+            rt.settle_all();
+            rt.frame(0.0);
+            press_visible(&mut rt, "meeting-source-pt-0-0");
+            assert!(rt.state.transcript_open);
+            check_actions(&mut rt, "transcript-scroll");
         }
     }
 
@@ -1872,6 +1933,35 @@ mod tests {
     }
 
     #[test]
+    fn legacy_transcript_search_keeps_focus_and_filters_rows_after_refresh() {
+        crate::test_paths::isolate();
+        let id = header_fixture(98, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-transcript.md"),
+            "[00:00:06.000] Maya (English): Bring the maps.\n[00:00:27.000] Ravi (English): Open the hall.\n",
+        )
+        .unwrap();
+        let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        rt.update(|s, _| s.meeting_ui.tabs = true);
+        rt.settle_all();
+        rt.frame(0.0);
+        press_visible(&mut rt, "tab-transcript");
+        assert!(rt.find("line-0").is_some() && rt.find("line-1").is_some());
+        press_visible(&mut rt, "transcript-filter");
+        assert!(rt.state.transcript_filter.focused);
+        assert!(rt.elements().iter().any(|item| {
+            item.focused && item.label.as_deref() == Some("Search the transcript")
+        }));
+        header_status_update(&mut rt, &id);
+        assert!(rt.state.transcript_filter.focused);
+        section_key(&mut rt, Key::Text("maps".into()));
+        assert!(rt.state.transcript_filter.focused);
+        assert_eq!(rt.state.transcript_filter.text, "maps");
+        assert!(rt.find("line-0").is_some());
+        section_absent(&rt, "line-1");
+    }
+
+    #[test]
     fn reading_labels_its_views_and_returns_to_notes_from_transcript() {
         const ID: &str = "1800000000142-997";
         const LAST_NOTE: &str = "Review the last question.";
@@ -1883,17 +1973,24 @@ mod tests {
             "verify": vec!["Check the launch date with the team."; 30],
         });
         std::fs::write(folder.join("english-summary.json"), summary.to_string()).unwrap();
-        let notes = format!("{}\n{LAST_NOTE}", "Check the schedule.\n".repeat(30));
+        let notes = format!("{}\n{LAST_NOTE}", "Check the schedule.\n".repeat(80));
         std::fs::write(folder.join("notes.md"), notes).unwrap();
 
         for width in [390.0, 1334.0] {
-            let mut rt = reading_page(ID, width, None);
+            let height = if width == 1334.0 { 900.0 } else { 600.0 };
+            let mut rt = reading_page_at(Some(ID), (width, height), None);
             assert_eq!(element(&rt, "segment0").label.as_deref(), Some("Summary"));
             assert_eq!(
                 element(&rt, "segment1").label.as_deref(),
                 Some("Your notes")
             );
 
+            let last_note = |rt: &Runtime<State>| {
+                rt.elements()
+                    .into_iter()
+                    .find(|item| item.text.as_deref() == Some(LAST_NOTE))
+                    .unwrap()
+            };
             for tab in [Tab::Summary, Tab::Notes] {
                 rt.update(|s, _| s.set_meeting_tab(tab));
                 rt.frame(0.0);
@@ -1903,10 +2000,7 @@ mod tests {
                 let last_line = if tab == Tab::Summary {
                     element(&rt, "verify-29")
                 } else {
-                    rt.elements()
-                        .into_iter()
-                        .find(|item| item.text.as_deref() == Some(LAST_NOTE))
-                        .unwrap()
+                    last_note(&rt)
                 };
                 let viewport = element(&rt, "meeting-scroll");
                 let dock = element(&rt, "ask-overlay");
@@ -1917,6 +2011,8 @@ mod tests {
                 assert!(last_line.rect[1] + last_line.rect[3] <= dock.rect[1]);
             }
 
+            let offset = last_note(&rt).scrolled[1];
+            assert!(offset > 0.0);
             press_visible(&mut rt, "meeting-transcript");
             assert_eq!(
                 element(&rt, "meeting-transcript").label.as_deref(),
@@ -1932,6 +2028,9 @@ mod tests {
             assert!(!rt.state.transcript_open);
             assert_eq!(rt.state.meeting_tab, Tab::Notes);
             assert!(element(&rt, "segment1").focused);
+            let returned = last_note(&rt);
+            assert!(returned.visible[3] > 0.0, "{width}");
+            assert_eq!(returned.scrolled[1], offset);
         }
     }
 
@@ -2289,7 +2388,12 @@ mod tests {
             })
         };
         assert!(header_visible(&rt));
-        assert!(rt.find("meeting-scroll").is_none());
+        assert!(
+            rt.elements().iter().all(|element| {
+                element.key.as_deref() != Some("meeting-scroll") || element.inert
+            })
+        );
+        section_absent(&rt, "sec-context");
         if with_thread {
             assert_eq!(element(&rt, "ask-thread").opacity > 0.0, height == 900.0);
         }
