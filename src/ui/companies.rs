@@ -85,11 +85,12 @@ impl CompanyUi {
     }
 
     pub(super) fn apply_catalog_read(&mut self, data: Option<Companies>) -> bool {
-        let failed = data.is_none();
+        let migrated = data.as_ref().is_some_and(|data| data.catalog.migrated);
+        let failed = data.is_none() || self.needs_migration && !migrated;
         let mut changed = self.read_error != failed;
         self.read_error = failed;
         if let Some(data) = data {
-            self.needs_migration &= !data.catalog.migrated;
+            self.needs_migration &= !migrated;
             changed |= self.data != data;
             self.data = data;
         }
@@ -993,6 +994,32 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("company-read-retry").is_none());
         assert!(shows(&rt, "No companies yet"));
+    }
+
+    #[test]
+    fn failed_migration_stays_blocked_until_retry_migrates() {
+        let root = tempfile::tempdir().unwrap();
+        let legacy = root.path().join("people.json");
+        fs::write(&legacy, "{").unwrap();
+        let mut rt = directory(root.path());
+        rt.update(|s, _| {
+            s.companies = CompanyUi::load(root.path());
+            s.companies.open = true;
+        });
+        assert!(rt.state.company_edit_blocked());
+        let data = Companies::load(root.path()).unwrap();
+        assert!(!data.catalog.migrated);
+        refresh_catalog(&mut rt, Some(data));
+        assert!(shows(&rt, "Could not read companies"));
+        assert!(rt.find("company-read-retry").is_some());
+        assert!(rt.state.company_edit_blocked());
+        let people = r#"{"people":[{"name":"Tamsin Vale","company":"Cedar"}]}"#;
+        fs::write(&legacy, people).unwrap();
+        tap(&mut rt, "company-read-retry");
+        assert!(rt.find("company-read-retry").is_none());
+        assert!(!shows(&rt, "Could not read companies"));
+        assert!(!rt.state.company_edit_blocked());
+        assert!(shows(&rt, "Cedar"));
     }
 
     fn assert_catalog_retry(company: Option<&str>) {
