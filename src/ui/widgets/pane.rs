@@ -1,7 +1,5 @@
 //! Shared layout for list pages with an optional detail pane and Ask bar.
-#[cfg(test)]
-use crate::ui::theme::Palette;
-#[cfg(test)]
+use crate::ui::{State, nav::Page, theme::Palette};
 use rune::{
     Color, El, Shadow,
     color::{srgb_decode, srgb_encode},
@@ -80,9 +78,23 @@ pub fn pane_layout(width: f32, height: f32, narrow: bool, detail_open: bool) -> 
     }
 }
 
+/// Whether the current page has opened a detail pane beside or over its list.
+pub(in crate::ui) fn pane_open(s: &State) -> bool {
+    match s.page() {
+        Page::Check => s.check.panel,
+        Page::Memory => s.memory.panel,
+        Page::Tasks => s.tasks.panel.is_some(),
+        Page::Meetings => {
+            s.meeting_ui.tabs
+                && s.transcript_open
+                && !s.on_live()
+                && s.current().is_some_and(|meeting| !meeting.lines.is_empty())
+        }
+        _ => false,
+    }
+}
+
 /// Paint the side pane's tint, left shadow and solid divider.
-// The side-pane lane will be the first production consumer.
-#[cfg(test)]
 pub fn pane_edge(pane: El, p: Palette) -> El {
     // Rune stores colors in linear light, and the design mixes the two fills in sRGB.
     let channel = |bg, sel| srgb_decode(0.8 * srgb_encode(bg) + 0.2 * srgb_encode(sel));
@@ -114,13 +126,18 @@ pub fn pane_edge(pane: El, p: Palette) -> El {
 #[cfg(test)]
 mod tests {
     use crate::ui::{
-        theme::palette,
-        widgets::{PaneLayout, PaneRect, pane_edge, pane_layout},
+        State, nav, tasks,
+        theme::{self, palette},
+        widgets::{PaneLayout, PaneRect, pane_edge, pane_layout, pane_open},
     };
     use rune::{
         Color, Cx, El, Env, Runtime, Shadow, el,
         render::{KIND_RECT, KIND_SHADOW},
+        text::TextSystem,
     };
+    use serde_json::json;
+    use sidenote::core;
+    use std::path::Path;
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> PaneRect {
         PaneRect {
@@ -197,8 +214,150 @@ mod tests {
         );
     }
 
+    fn detail_state(page: nav::Page, root: &Path) -> State {
+        let mut s = State::new();
+        match page {
+            nav::Page::Check => {
+                s.check_open = true;
+                s.check.report_open = true;
+                s.check.report = Some(serde_json::from_value(json!({
+                    "schema_version": 2, "date": "2026-11-01", "runner": "Synthetic fixture",
+                    "prompt_bytes": 0, "elapsed_seconds": 0, "meeting_count": 0, "task_count": 0,
+                    "kb": {"revision": "synthetic", "captured_at": "", "path": "", "stale": false},
+                    "warnings": [], "memory_updated": false,
+                    "findings": [{"id": "demo-finding", "kind": "missing_followup", "severity": "high",
+                        "title": "Confirm the date", "explanation": "Synthetic finding", "evidence": []}]
+                })).unwrap());
+                s.open_finding("demo-finding");
+            }
+            nav::Page::Memory => {
+                s.memory_open = true;
+                s.memory.migrated = true;
+                s.memory.records.push(serde_json::from_value(json!({
+                    "id": "demo-record", "type": "decision", "text": "Synthetic decision", "project": "Demo",
+                    "people": [], "sources": [], "first_seen": null, "last_confirmed": null,
+                    "status": "active", "basis": "source_supported", "supersedes": null,
+                    "updated_at": "2026-11-01T00:00:00Z", "source_fingerprint": "synthetic"
+                })).unwrap());
+                s.open_record("demo-record");
+            }
+            nav::Page::Meetings => {
+                let id = "1800000000001-1";
+                let folder = root.join(id);
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(
+                    folder.join("english-summary.json"),
+                    r#"{"title":"Demo meeting","context":["Synthetic summary"]}"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    folder.join("english-transcript.md"),
+                    "[00:00:06.000] Demo (English): Synthetic transcript.\n",
+                )
+                .unwrap();
+                s.meetings = vec![core::Meeting::load(&folder).unwrap()];
+                s.selected = Some(id.into());
+                s.meeting_ui.tabs = true;
+                s.transcript_open = true;
+            }
+            _ => unreachable!(),
+        }
+        s
+    }
+
     #[test]
-    fn edge_paints_solid_tint_and_divider_with_a_left_shadow_and_passes_presses() {
+    fn split_geometry_uses_the_372_pane() {
+        let root = tempfile::tempdir().unwrap();
+        for (page, page_key, panel_key) in [
+            (nav::Page::Check, "check-pane", "check-panel"),
+            (nav::Page::Meetings, "meeting-pane", "transcript-panel"),
+            (nav::Page::Memory, "memory-pane", "memory-panel"),
+        ] {
+            let s = detail_state(page, root.path());
+            s.sidebar_open.set(true);
+            s.sidebar_sized.set(true);
+            s.app_w.set(1320.0);
+            let mut rt = Runtime::with_text(
+                s,
+                crate::ui::view,
+                (1320.0, 820.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            let (border, overlay) = (780.0 + nav::width(&rt.state), 779.0 + nav::width(&rt.state));
+            for (width, expected_detail) in [
+                (1320.0, 372.0),
+                (border, 372.0),
+                (overlay, 779.0),
+                (360.0, 360.0),
+            ] {
+                rt.set_viewport((width, 820.0), 1.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                let page_rect = rt.presented(page_key).unwrap().0;
+                let detail = rt
+                    .presented(panel_key)
+                    .unwrap_or_else(|| panic!("{panel_key} at {width}"))
+                    .0;
+                assert_eq!(detail[2], expected_detail, "{panel_key} at {width}");
+                assert_eq!(
+                    detail[0] + detail[2],
+                    page_rect[0] + page_rect[2],
+                    "{panel_key} at {width}"
+                );
+                if page == nav::Page::Check {
+                    let edge = rt.presented("detail-pane-edge").map(|pose| pose.0);
+                    assert_eq!(
+                        edge,
+                        (expected_detail == 372.0)
+                            .then_some([detail[0], detail[1], 1.0, detail[3]]),
+                        "Check divider at {width}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pane_open_reports_each_detail_pane() {
+        let root = tempfile::tempdir().unwrap();
+        let mut s = detail_state(nav::Page::Meetings, root.path());
+        assert!(pane_open(&s));
+        s.meeting_ui.tabs = false;
+        assert!(!pane_open(&s), "the reading transcript is a docked sheet");
+        s.meeting_ui.tabs = true;
+        s.transcript_open = false;
+        assert!(!pane_open(&s));
+        s.transcript_open = true;
+        s.meetings.iter_mut().for_each(|m| m.lines.clear());
+        assert!(!pane_open(&s), "no transcript to show");
+
+        s.selected = None;
+        s.check_open = true;
+        s.open_finding("demo-finding");
+        assert!(pane_open(&s));
+        s.close_finding();
+        assert!(!pane_open(&s));
+
+        s.memory_open = true;
+        s.open_record("demo-record");
+        assert!(pane_open(&s));
+        s.close_record();
+        assert!(!pane_open(&s));
+        s.open_record("demo-record");
+
+        s.view = tasks::View::Tasks;
+        assert!(!pane_open(&s), "the Memory flag is still set");
+        for panel in [tasks::Panel::Add, tasks::Panel::Task(("demo".into(), 0))] {
+            s.tasks.panel = Some(panel);
+            assert!(pane_open(&s));
+        }
+        s.view = tasks::View::People;
+        assert!(!pane_open(&s), "the Tasks flag is still set");
+    }
+
+    #[test]
+    fn pane_edge_draws_tint_shadow_and_divider() {
         fn view(_: &usize, _: &mut Cx<usize>) -> El {
             let mut p = palette(false);
             p.bg = Color::BLACK;

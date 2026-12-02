@@ -14,7 +14,7 @@ use super::{
     tasks::{button, cap, chevron, pill, prop_row, value_button},
     theme::Palette,
     widgets::{
-        badge, dot, hairline, heading, label, link, list_and_panel, notice_bar, panel_frame,
+        badge, dot, hairline, heading, label, link, notice_bar, pane_edge, pane_open, panel_frame,
         panel_top, pressable, quiet_button, spaced_caps, split_geometry,
     },
 };
@@ -2638,7 +2638,7 @@ fn list_column(
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let c = &s.check;
-    let open_row = c.report.as_ref().filter(|_| c.panel).and_then(|r| {
+    let open_row = c.report.as_ref().filter(|_| pane_open(s)).and_then(|r| {
         let key = c.cursor.as_deref()?;
         (0..r.content.findings.len())
             .find(|&i| key_of(r, i) == key)
@@ -2664,8 +2664,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     } else {
         "check-scroll"
     };
-    let list = list_column(s, k, p, narrow, list_w, layer);
-    pane.child(list_and_panel(list, panel, panel_w, overlay, p))
+    let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
+    let body = match panel {
+        Some(panel) if overlay => body.child(panel.grow(1.0)),
+        panel => body
+            .child(list_column(s, k, p, narrow, list_w, layer))
+            .children(panel.map(|panel| pane_edge(panel, p).w(panel_w))),
+    };
+    pane.child(body)
         .child(super::ask::overlay(s, k, p, ask_scroll, layer))
 }
 
