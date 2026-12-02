@@ -1,4 +1,4 @@
-use super::{Side, company_name, list, roster};
+use super::{Side, company_name, list, plain_enter, roster};
 use crate::ui::{
     State, ask, companies, nav, roles, teams,
     theme::Palette,
@@ -10,15 +10,33 @@ use sidenote::core::people::{Person, key};
 
 const DETAIL_SCROLL: &str = "people-detail-scroll";
 
+pub(in crate::ui) fn reveal_search(s: &mut State) {
+    if s.people.covering.get() {
+        s.people.detail = None;
+        if s.people.team_editor_visible() {
+            s.people.team_editor_hidden = true;
+        }
+    }
+}
+
+fn selected_person<'a>(id: &str, people: &'a [Person]) -> Option<&'a Person> {
+    people.iter().find(|person| key(&person.name) == id)
+}
+
 pub(in crate::ui) fn close_detail(s: &mut State, tx: &mut Tx) -> bool {
     let Some(id) = s.people.detail.take() else {
         return false;
     };
+    if selected_person(&id, &roster(s)).is_none() {
+        return false;
+    }
     if !tx.focused().is_some_and(|key| key.starts_with("ask-")) {
-        tx.focus(
-            format!("person-open-{id}"),
-            tx.by_keys() || tx.focus_visible(),
-        );
+        let target = if s.people.opener_visible.get() {
+            format!("person-open-{id}")
+        } else {
+            "people-search".into()
+        };
+        tx.focus(target, tx.by_keys() || tx.focus_visible());
     }
     true
 }
@@ -57,7 +75,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette) -> El {
         .child(company)
         .children(
             (s.companies.person.as_deref() == Some(&person.name))
-                .then(|| companies::person_editor(s, k, p)),
+                .then(|| companies::person_editor(s, k, p, companies::company_notice(s, p))),
         )
 }
 
@@ -66,9 +84,11 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
     let person = s
         .people
         .detail
-        .as_ref()
-        .and_then(|id| people.iter().find(|person| key(&person.name) == *id));
-    let team = s.people.tab != 2 && s.people.team_editor.is_some();
+        .as_deref()
+        .and_then(|id| selected_person(id, &people));
+    let team = s.people.team_editor_visible();
+    let card_edit =
+        person.is_some_and(|person| s.companies.person.as_deref() == Some(&person.name));
     let body = if team {
         Some(teams::editor(s, k, p))
     } else {
@@ -77,6 +97,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
     let width = (s.app_w.get() - nav::width(s)).max(0.0);
     let layout = pane_layout(width, s.app_h.get(), narrow, body.is_some());
     let covering = layout.list.is_none();
+    s.people.covering.set(covering);
     let list_w = layout.list.map_or(width, |list| list.width);
     let mut hidden_menus = Vec::new();
     let list_layer = if covering {
@@ -84,7 +105,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
     } else {
         &mut *layer
     };
-    let list = list(s, k, p, list_w, &people, list_layer);
+    let list = list(s, k, p, list_w, &people, card_edit, list_layer);
     let list = if covering {
         // Keep the list's scroll and focus targets mounted beneath the covering detail.
         list.opacity(0.0).inert().a11y_hidden()
@@ -105,14 +126,16 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
         .child(ask::overlay(s, k, p, scroll, layer));
     let detail = layout.detail.zip(body).map(|(detail, body)| {
         let label = if covering { "‹ People" } else { "Close" };
+        let close = |s: &mut State, tx: &mut Tx| {
+            if !close_detail(s, tx) {
+                teams::cancel(s);
+                tx.blur();
+            }
+        };
         let close = button(label, "people-panel-close", ButtonRole::Ghost, p)
             .button_disabled(team && s.edit_busy)
-            .on_press_tx(|s, tx| {
-                if !close_detail(s, tx) {
-                    teams::cancel(s);
-                    tx.blur();
-                }
-            });
+            .on_press_tx(close)
+            .on_key(plain_enter(close));
         let top = row().w_full().h(48.0).px(12.0).items_center();
         let top = if covering { top } else { top.justify_end() };
         let panel = col()
@@ -138,6 +161,31 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg);
+    let removed_person = person.is_none().then(|| s.people.detail.clone()).flatten();
+    let covered_menu = s
+        .more_menu
+        .as_ref()
+        .filter(|key| covering && key.starts_with("person-menu-"))
+        .cloned();
+    let team_editor_closed =
+        s.people.team_editor.is_none() && s.people.team_editor_origin.is_some();
+    let page = if removed_person.is_some() || covered_menu.is_some() || team_editor_closed {
+        // Reconcile after layout, when the revealed list can accept focus.
+        page.on_layout_tx(move |s: &mut State, _, tx| {
+            if removed_person.is_some() && s.people.detail == removed_person {
+                s.people.detail = None;
+                tx.focus("people-search", true);
+            }
+            if covered_menu.is_some() && s.more_menu == covered_menu {
+                s.more_menu = None;
+            }
+            if team_editor_closed && s.people.team_editor.is_none() {
+                teams::restore_editor_focus(s, tx);
+            }
+        })
+    } else {
+        page
+    };
     if covering {
         page.children(detail).child(primary)
     } else {

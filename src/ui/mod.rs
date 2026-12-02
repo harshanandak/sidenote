@@ -817,6 +817,7 @@ impl State {
             return;
         }
         if self.view == tasks::View::People {
+            people::reveal_search(self);
             self.people.search.focused = true;
             return;
         }
@@ -2380,7 +2381,7 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             if people::close_detail(s, tx) {
                 return true;
             }
-            if s.people.team_editor.is_some() {
+            if s.people.team_editor.is_some() && !s.people.team_editor_hidden {
                 teams::cancel(s);
             } else {
                 s.go_meetings();

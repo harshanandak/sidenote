@@ -8,6 +8,11 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, col, row};
 use rune_kit::{Kit, TextInput};
 use sidenote::core;
 
+pub(super) enum EditorOrigin {
+    Add,
+    Edit { id: String, name: String },
+}
+
 pub fn open(s: &mut State, original: Option<core::Team>) {
     if s.edit_busy {
         return;
@@ -24,6 +29,8 @@ pub fn open(s: &mut State, original: Option<core::Team>) {
     );
     s.tasks.teams_notice = None;
     s.people.detail = None;
+    s.people.team_editor_hidden = false;
+    s.people.team_editor_origin = None;
     s.people.team_editor = Some(TeamEditor {
         original,
         advanced: false,
@@ -32,11 +39,67 @@ pub fn open(s: &mut State, original: Option<core::Team>) {
     });
     super::scene_scroll(s, "team-editor");
 }
+
+fn open_or_resume(s: &mut State, original: Option<core::Team>, tx: &mut Tx) {
+    if s.edit_busy {
+        return;
+    }
+    let origin = original
+        .as_ref()
+        .map_or(EditorOrigin::Add, |team| EditorOrigin::Edit {
+            id: team.id.clone(),
+            name: team.name.clone(),
+        });
+    if s.people.team_editor_hidden
+        && let Some(editor) = &s.people.team_editor
+        && editor.original.as_ref().map(|team| &team.name)
+            == original.as_ref().map(|team| &team.name)
+    {
+        s.people.detail = None;
+        s.people.team_editor_hidden = false;
+    } else {
+        open(s, original);
+    }
+    if s.page() == super::nav::Page::People {
+        s.people.team_editor_origin = Some(origin);
+        tx.focus("team-name", tx.by_keys() || tx.focus_visible());
+    }
+}
+
+pub(super) fn restore_editor_focus(s: &mut State, tx: &mut Tx) {
+    let Some(origin) = s.people.team_editor_origin.take() else {
+        return;
+    };
+    if s.people.tab == 2 || s.people.detail.is_some() {
+        return;
+    }
+    let target = match origin {
+        _ if !s.people.teams_open => "people-teams".into(),
+        EditorOrigin::Add => "team-add".into(),
+        EditorOrigin::Edit { id, name } => s
+            .tasks
+            .teams
+            .teams
+            .iter()
+            .position(|team| {
+                if id.is_empty() {
+                    team.name == name
+                } else {
+                    team.id == id
+                }
+            })
+            .map_or_else(|| "people-teams".into(), |i| format!("team-edit-{i}")),
+    };
+    tx.focus(&target, true);
+    tx.scroll_into_view_in("people-scroll", target);
+}
+
 pub fn cancel(s: &mut State) {
     if s.edit_busy {
         return;
     }
     s.people.team_editor = None;
+    s.people.team_editor_hidden = false;
     s.tasks.team_name = TextEdit::default();
     s.tasks.team_members = TextEdit::default();
     s.tasks.team_aliases = TextEdit::default();
@@ -330,7 +393,7 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
                         p,
                     )
                     .button_disabled(s.edit_busy)
-                    .on_press(|s: &mut State| open(s, None)),
+                    .on_press_tx(|s: &mut State, tx| open_or_resume(s, None, tx)),
                 ),
         );
     let mut panel = cards::panel(p);
@@ -351,7 +414,8 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
             .team_editor
             .as_ref()
             .and_then(|e| e.original.as_ref())
-            .is_some_and(|t| t.name == team.name);
+            .is_some_and(|t| t.name == team.name)
+            && (inline || !s.people.team_editor_hidden);
         panel = panel.child(
             cards::row_shell()
                 .key(format!("team-row-{i}"))
@@ -383,11 +447,11 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
                         p,
                     )
                     .button_disabled(s.edit_busy)
-                    .on_press(move |s: &mut State| {
+                    .on_press_tx(move |s: &mut State, tx| {
                         if opened {
                             cancel(s)
                         } else {
-                            open(s, Some(original.clone()))
+                            open_or_resume(s, Some(original.clone()), tx)
                         }
                     }),
                 ),
