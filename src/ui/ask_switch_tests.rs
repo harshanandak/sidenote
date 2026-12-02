@@ -2629,8 +2629,8 @@ fn the_ask_bar_is_centered_at_the_default_width() {
 }
 
 #[test]
-fn the_ask_bar_is_centered_on_the_meeting_reading_column() {
-    if in_parent("the_ask_bar_is_centered_on_the_meeting_reading_column") {
+fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
+    if in_parent("the_ask_bar_is_centered_at_each_meeting_reading_width") {
         return;
     }
     let mut rt = page_with_cited_point_at((1320.0, 900.0));
