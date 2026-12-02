@@ -7,9 +7,12 @@ use super::{
     edit_worker::CompletionGuard,
     hex, nav, roles,
     theme::{self, Palette},
-    widgets::{link, pressable},
+    widgets::{
+        COLUMN, SIDE_GUTTER, empty_state, error_state, link, loading_state, page_shell, pressable,
+        screen_header,
+    },
 };
-use rune::{Color, El, Image, ImageCache, Key, Span, TextEdit, col, el, row};
+use rune::{Color, El, Image, ImageCache, Key, Span, TextEdit, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea};
 use sidenote::{
     core::{
@@ -649,36 +652,26 @@ fn frame_image(
     width: f32,
     p: Palette,
 ) -> El {
-    let image = s.annotations.images.get(index);
-    let image = match image {
-        Some(Ok(image)) if image.error().is_none() => image,
-        Some(Err(error)) => {
-            return roles::SMALL
-                .wrap(error, p.warn)
-                .padding(20.0)
-                .w(width)
-                .role("status");
+    let unavailable = "Frame image unavailable";
+    let (image, [w, h]) = match s.annotations.images.get(index) {
+        Some(Ok(image)) => {
+            if image.error().is_some() {
+                return error_state(unavailable, "Could not decode this frame image.", None, p)
+                    .w(width);
+            }
+            let Some(size) = image.size() else {
+                return loading_state("Loading frame image...", s, p)
+                    .padding(20.0)
+                    .w(width);
+            };
+            (image, size)
         }
-        Some(Ok(_)) => {
-            return roles::SMALL
-                .wrap("Could not decode this frame image.", p.warn)
-                .padding(20.0)
-                .w(width)
-                .role("status");
-        }
+        Some(Err(error)) => return error_state(unavailable, error, None, p).w(width),
         None => {
-            return roles::SMALL
-                .wrap("Loading frame image...", p.soft)
+            return loading_state("Loading frame image...", s, p)
                 .padding(20.0)
-                .w(width)
-                .role("status");
+                .w(width);
         }
-    };
-    let Some([w, h]) = image.size() else {
-        return roles::SMALL
-            .wrap("Loading frame image...", p.soft)
-            .padding(20.0)
-            .w(width);
     };
     let height = width * h as f32 / w as f32;
     let mut canvas = el()
@@ -809,50 +802,42 @@ fn capture_page(s: &State, c: &Capture, width: f32, p: Palette, layer: &mut Vec<
     if s.annotations.busy || s.annotations.note_open {
         return note_page(s, width, p, page);
     }
+    let title = text(c.title()).max_lines(2).help(c.title());
     if s.annotations.review.is_some() {
         return review_page(
             s,
             c,
             width,
             p,
-            page.child(roles::GROUP.wrap(c.app(), p.soft))
-                .child(roles::SECTION.wrap(c.title(), p.ink).max_lines(2))
-                .child(facts(c, p)),
+            page.child(screen_header(
+                title,
+                Some(
+                    col()
+                        .gap(4.0)
+                        .child(roles::GROUP.wrap(c.app(), p.soft))
+                        .child(facts(c, p)),
+                ),
+                Vec::new(),
+                p,
+            )),
         );
     }
     let steps = c.data.keyframes.len();
-    page = page.child(
-        col()
-            .w_full()
-            .gap(4.0)
-            .child(
-                roles::SECTION
-                    .wrap(c.title(), p.ink)
-                    .font(theme::display(26.0))
-                    .max_lines(2),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(8.0)
-                    .child(
-                        roles::meta_line(
-                            &[
-                                c.app().to_owned(),
-                                date(c),
-                                time(c.data.duration_ms as f64 / 1000.0),
-                                format!("{steps} {}", if steps == 1 { "step" } else { "steps" }),
-                            ],
-                            p,
-                        )
-                        .grow(1.0)
-                        .min_w(0.0),
-                    )
-                    .child(filmstrip::view_switch(s, p))
-                    .child(capture_menu(s, c, p, layer)),
-            ),
+    let meta = roles::meta_line(
+        &[
+            c.app().to_owned(),
+            date(c),
+            time(c.data.duration_ms as f64 / 1000.0),
+            format!("{steps} {}", if steps == 1 { "step" } else { "steps" }),
+        ],
+        p,
     );
+    page = page.child(screen_header(
+        title,
+        Some(meta),
+        vec![filmstrip::view_switch(s, p), capture_menu(s, c, p, layer)],
+        p,
+    ));
     if s.annotations.transcript {
         let transcript = &c.data.transcript;
         let mut text = col()
@@ -1029,9 +1014,8 @@ impl Annotations {
     }
 }
 
-pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let width = (s.app_w.get() - nav::width(s) - 1.0 - if narrow { 32.0 } else { 64.0 })
-        .clamp(240.0, 1040.0);
+pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) -> El {
+    let width = (s.app_w.get() - nav::width(s) - 2.0 * SIDE_GUTTER).clamp(1.0, COLUMN);
     let mut menus = Vec::new();
     let mut content = if s.annotations.notebooks.shared.is_some() {
         notebooks::confirmation(s, p)
@@ -1047,57 +1031,47 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     {
         capture_page(s, c, width, p, &mut menus)
     } else {
+        let refresh = crate::ui::widgets::action(
+            if s.annotations.loading {
+                "Refreshing..."
+            } else {
+                "Refresh"
+            },
+            p,
+        )
+        .key("annotations-refresh")
+        .on_press(|s: &mut State| s.refresh_annotations());
+        let meta = col()
+            .gap(4.0)
+            .child(roles::SMALL.wrap("Screen captures and the words around each mark.", p.soft))
+            .child(roles::META.wrap("Local on this PC", p.faint));
         let mut list = col()
             .w_full()
-            .gap(10.0)
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        roles::SECTION
-                            .wrap("Annotations", p.ink)
-                            .font(theme::display(28.0)),
-                    )
-                    .child(
-                        crate::ui::widgets::action(
-                            if s.annotations.loading {
-                                "Refreshing..."
-                            } else {
-                                "Refresh"
-                            },
-                            p,
-                        )
-                        .key("annotations-refresh")
-                        .on_press(|s: &mut State| s.refresh_annotations()),
-                    ),
-            )
-            .child(roles::SMALL.wrap("Screen captures and the words around each mark.", p.soft))
-            .child(roles::META.wrap("Local on this PC", p.faint))
+            .child(screen_header(
+                text("Annotations"),
+                Some(meta),
+                vec![refresh],
+                p,
+            ))
             .child(notebooks::list_section(s, p));
         if s.annotations.captures.is_empty() {
-            let title = if s.annotations.loading {
-                "Looking for captures..."
-            } else if s.annotations.disabled {
-                "Hex Annotate is turned off"
+            let state = if s.annotations.loading {
+                loading_state("Looking for captures...", s, p).role("status")
             } else {
-                "No annotations yet"
+                let title = if s.annotations.disabled {
+                    "Hex Annotate is turned off"
+                } else {
+                    "No annotations yet"
+                };
+                let hint = if let Some(shortcut) = &s.annotations.shortcut {
+                    format!("In Hex, turn on Annotate and press {shortcut} to draw and talk.")
+                } else {
+                    "In Hex, turn on Annotate, then record your screen while you draw and talk."
+                        .into()
+                };
+                empty_state(title, &hint, None, p)
             };
-            let hint = if let Some(shortcut) = &s.annotations.shortcut {
-                format!("In Hex, turn on Annotate and press {shortcut} to draw and talk.")
-            } else {
-                "In Hex, turn on Annotate, then record your screen while you draw and talk.".into()
-            };
-            list = list.child(hex::settings::card(
-                title,
-                col()
-                    .gap(12.0)
-                    .padding(22.0)
-                    .child(super::icons::draw(&super::icons::ANNOTATIONS, 28.0, p.soft))
-                    .child(roles::SMALL.wrap(hint, p.soft)),
-                p,
-            ));
+            list = list.child(state);
         } else {
             let mut rows = col().w_full();
             for (index, c) in s.annotations.captures.iter().enumerate() {
@@ -1137,7 +1111,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         list
     };
     for error in &s.annotations.errors {
-        content = content.child(roles::SMALL.wrap(error, p.warn).role("status"));
+        content = content.child(error_state("Annotation problem", error, None, p));
     }
     if !s.annotations.note_open
         && s.annotations.review.is_none()
@@ -1151,11 +1125,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     }
     let viewport = super::ask::page_scroll(
         s,
-        col()
-            .w_full()
-            .items_center()
-            .py(20.0)
-            .child(content.w(width).pb(super::ask::FADE_CLEAR)),
+        page_shell(content.pt(20.0).pb(super::ask::FADE_CLEAR), None, p),
         "annotations-pane",
     );
     let page = col()
@@ -1265,6 +1235,52 @@ pub fn scene(s: &mut State, name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotations_list_uses_shared_layout_and_states() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        for (width, column_width) in [(1320.0, 640.0), (360.0, 328.0)] {
+            let root = tempfile::tempdir().unwrap();
+            let store = sidenote::core::StateStore::new(root.path().to_path_buf());
+            let mut s = State::new_in(Some(store), false);
+            s.go_home();
+            s.annotations.open = true;
+            s.sidebar_open.set(true);
+            let mut rt = Runtime::with_text(
+                s,
+                super::super::view,
+                (width, 900.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let shell = rt.presented("page-shell").unwrap().0;
+            let header = rt.presented("screen-header").unwrap().0;
+            assert_eq!(header[0], shell[0] + (shell[2] - column_width) / 2.0);
+            assert_eq!(header[2], column_width);
+            let empty = rt
+                .elements()
+                .into_iter()
+                .find(|el| el.text.as_deref() == Some("No annotations yet"))
+                .unwrap();
+            assert_eq!(empty.rect[0], header[0]);
+            assert!(rt.find("annotations-refresh").is_some());
+            rt.update(|s, _| s.annotations.loading = true);
+            rt.set_system_reduced_motion(false);
+            rt.frame(0.0);
+            assert!(rt.find("loading-spinner").is_some());
+            rt.set_system_reduced_motion(true);
+            rt.frame(0.0);
+            assert!(rt.find("loading-spinner").is_none());
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|el| { el.text.as_deref() == Some("Looking for captures...") })
+            );
+        }
+    }
 
     #[test]
     fn vanished_source_cancels_job_and_explains_why() {

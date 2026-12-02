@@ -553,7 +553,7 @@ pub(super) fn review_page(s: &State, c: &Capture, width: f32, p: Palette, mut pa
     if s.annotations.notebooks.pending.is_some() {
         page=page.child(roles::SMALL.wrap("This capture needs a note for the notebook. Review its images, then send for the capture note.",p.soft).key("notebook-capture-review-context"));
     }
-    let mut controls = row().gap(12.0).items_center();
+    let mut controls = row().gap(12.0).items_center().flex_wrap();
     let images_ready = s
         .annotations
         .preview
@@ -746,7 +746,7 @@ fn note_image(s: &State, index: u64, width: f32, p: Palette) -> El {
     roles::SMALL.wrap("Loading approved frame...", p.soft)
 }
 pub(super) fn note_page(s: &State, width: f32, p: Palette, mut page: El) -> El {
-    let mut actions = row().gap(12.0).items_center().child(
+    let mut actions = row().gap(12.0).items_center().flex_wrap().child(
         link("Back to capture", p)
             .key("annotation-note-back")
             .on_press(|s: &mut State| {
@@ -795,12 +795,14 @@ pub(super) fn note_page(s: &State, width: f32, p: Palette, mut page: El) -> El {
                 .on_press(|s: &mut State| s.share_annotation(false)),
         );
     }
-    page = page.child(actions).child(
-        roles::META
-            .wrap(&s.annotations.status, p.soft)
-            .key("annotation-note-status")
-            .role("status"),
-    );
+    let status = if s.annotations.busy {
+        loading_state(&s.annotations.status, s, p)
+    } else {
+        roles::META.wrap(&s.annotations.status, p.soft)
+    };
+    page = page
+        .child(actions)
+        .child(status.key("annotation-note-status").role("status"));
     if !s.annotations.editing.is_empty() {
         let kit = theme::kit(&p);
         let mut fields: Vec<_> = s.annotations.editing.iter().collect();
@@ -898,12 +900,17 @@ pub(super) fn note_page(s: &State, width: f32, p: Palette, mut page: El) -> El {
         }
         return page;
     };
+    let title = note["title"].as_str().unwrap_or("Annotation note");
     page = page
-        .child(
-            roles::SECTION
-                .wrap(note["title"].as_str().unwrap_or("Annotation note"), p.ink)
+        .child(screen_header(
+            text(title)
+                .max_lines(2)
+                .help(title)
                 .key("annotation-note-title"),
-        )
+            None,
+            Vec::new(),
+            p,
+        ))
         .child(
             roles::READ
                 .wrap(note["summary"].as_str().unwrap_or(""), p.ink)
