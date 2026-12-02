@@ -225,6 +225,17 @@ pub fn width(s: &State) -> f32 {
 
 const MAIN_H: f32 = 30.0;
 const PAD: f32 = 8.0;
+const ROW_INSET: f32 = 10.0;
+const ROW_GAP: f32 = 1.0;
+const ROW_ICON_GAP: f32 = 9.0;
+const WORKSPACE_INSET: f32 = PAD + 4.0;
+const WORKSPACE_ITEM_GAP: f32 = 8.0;
+const WORKSPACE_PLACES_GAP: f32 = 8.0;
+const WORKSPACE_CONTROL_SIZE: f32 = 26.0;
+const PROFILE_H: f32 = 36.0;
+const PROFILE_INSET: f32 = 6.0;
+const PROFILE_GAP: f32 = 8.0;
+const PROFILE_BOTTOM: f32 = 10.0;
 const RAIL_ITEM_W: f32 = 36.0;
 const SIGNAL_D: f32 = 6.0;
 const SIGNAL_INSET: f32 = 10.0;
@@ -257,18 +268,19 @@ fn main_row(place: Place, icon: El, p: Palette) -> El {
     let mut r = row()
         .w_full()
         .h(MAIN_H)
-        .gap(9.0)
+        .gap(ROW_ICON_GAP)
         .items_center()
-        .px(PAD)
+        .px(ROW_INSET)
         .child(icon)
         .child(place_name(place.name, place.active, p).grow(1.0));
     if let Some(c) = place.flag {
-        r = r.child(signal(c).mr(SIGNAL_INSET - PAD));
+        r = r.child(signal(c));
     }
     let (bg, hover) = fills(place.active, p);
     pressable(r)
         .key(place.key)
         .label(place.help)
+        .help(place.name)
         .radius(8.0)
         .fill(bg)
         .hover(hover)
@@ -374,8 +386,8 @@ fn places(s: &State, p: Palette) -> (Vec<Place>, Option<Place>) {
     }];
     places.push(Place {
         key: "nav-meetings",
-        name: "Meetings",
-        help: "Meetings".into(),
+        name: "Notes",
+        help: "Notes".into(),
         active: page == Page::Meetings && s.filter == Filter::All,
         icon: &icons::MEETINGS,
         flag: None,
@@ -491,14 +503,18 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
     }
     let (places, peers) = places(s, p);
 
-    let mut top = col().w_full().gap(1.0).items_center();
+    let mut top = col().w_full().gap(ROW_GAP).items_center();
     let mut secondary = false;
     for place in places {
         let icon = place.icon(p);
         let starts_group = matches!(place.key, "nav-annotations" | "view-check") && !secondary;
         secondary |= starts_group;
         top = top.child(if wide {
-            main_row(place, icon, p).mt(if starts_group { 12.0 } else { 0.0 })
+            main_row(place, icon, p).mt(if starts_group {
+                roles::SECTION_GAP
+            } else {
+                0.0
+            })
         } else {
             rail_item(place, icon, p)
         });
@@ -511,13 +527,13 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         let heading = roles::META.line(place.name, p.faint);
         col()
             .w_full()
-            .mt(12.0)
-            .child(row().h(28.0).px(PAD).items_center().child(heading))
+            .mt(roles::SECTION_GAP)
+            .child(row().h(28.0).px(ROW_INSET).items_center().child(heading))
             .child(main_row(place, icon, p))
     });
     let mut footer = col()
         .w_full()
-        .pb(8.0)
+        .pb(if wide { PROFILE_BOTTOM } else { PAD })
         .child(profile(s, p, page, wide, layer));
     if !wide && s.hex_recording() {
         footer = footer.items_center().child(
@@ -542,7 +558,12 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         .px(PAD);
     if wide {
         let controls = !s.narrow.get();
-        pane = pane.child(workspace_row(p, controls).w(WIDE).mx(-PAD));
+        pane = pane.child(
+            workspace_header(p, controls, true)
+                .w(WIDE)
+                .mx(-PAD)
+                .mb(WORKSPACE_PLACES_GAP),
+        );
     } else {
         pane = pane.pt(10.0);
     }
@@ -558,12 +579,16 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
 }
 
 pub(crate) fn workspace_row(p: Palette, controls: bool) -> El {
+    workspace_header(p, controls, false)
+}
+
+fn workspace_header(p: Palette, controls: bool, in_sidebar: bool) -> El {
     let identity = row()
         .grow(1.0)
         .min_w(0.0)
         .h(32.0)
-        .gap(8.0)
-        .px(6.0)
+        .gap(WORKSPACE_ITEM_GAP)
+        .px(if in_sidebar { 0.0 } else { 6.0 })
         .radius(9.0)
         .items_center()
         .child(logo(p).key("nav-logo").a11y_hidden())
@@ -572,13 +597,24 @@ pub(crate) fn workspace_row(p: Palette, controls: bool) -> El {
         .key("nav-workspace")
         .w_full()
         .h(48.0)
-        .px(10.0)
-        .gap(2.0)
+        .px(if in_sidebar { WORKSPACE_INSET } else { 10.0 })
+        .gap(if in_sidebar { WORKSPACE_ITEM_GAP } else { 2.0 })
         .items_center()
         .child(identity);
     out = if controls { out.window_drag() } else { out };
     if controls {
-        out = out.child(collapse(p)).child(search(p));
+        let mut collapse = collapse(p);
+        let mut search = search(p);
+        if in_sidebar {
+            let inset = (WORKSPACE_CONTROL_SIZE - icons::ROW) / 2.0;
+            collapse = collapse
+                .size(WORKSPACE_CONTROL_SIZE, WORKSPACE_CONTROL_SIZE)
+                .px(inset);
+            search = search
+                .size(WORKSPACE_CONTROL_SIZE, WORKSPACE_CONTROL_SIZE)
+                .px(inset);
+        }
+        out = out.child(collapse).child(search);
     }
     out
 }
@@ -1001,9 +1037,9 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
     };
     let mut trigger = row()
         .w_full()
-        .h(40.0)
-        .px(PAD)
-        .gap(10.0)
+        .h(if wide { PROFILE_H } else { 40.0 })
+        .px(if wide { PROFILE_INSET } else { PAD })
+        .gap(if wide { PROFILE_GAP } else { 10.0 })
         .items_center()
         .child(avatar(p, 24.0, SIGNAL_D));
     if wide {
@@ -1588,6 +1624,122 @@ mod tests {
         }
         let counts = ["sidebar-toggle", "top-bar", "nav-search"].map(|k| count(&rt, k));
         assert_eq!(counts, [0, 0, 1]);
+    }
+
+    #[test]
+    fn sidebar_notes_uses_the_visible_and_accessible_name() {
+        let rt = new_meeting_runtime(1334.0, false);
+        let notes = el(&rt, "nav-meetings");
+        let prefix = format!("{}/", notes.path);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| { e.path.starts_with(&prefix) && e.text.as_deref() == Some("Notes") })
+        );
+        let tree = rt.accessibility_tree();
+        let (_, button) = tree
+            .nodes
+            .iter()
+            .find(|(_, node)| node.author_id() == Some("nav-meetings"))
+            .expect("Notes accessibility node");
+        assert_eq!(button.label(), Some("Notes"));
+    }
+
+    #[test]
+    fn sidebar_drawer_notes_has_a_label_and_tooltip() {
+        for width in [640.0, 360.0] {
+            let mut rt = new_meeting_runtime(width, false);
+            tap(&mut rt, "sidebar-toggle");
+            let notes = el(&rt, "nav-meetings");
+            assert_eq!(
+                (notes.label.as_deref(), notes.help.as_deref()),
+                (Some("Notes"), Some("Notes")),
+                "drawer at {width}px"
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_device_heading_aligns_with_device_icon() {
+        let mut rt = new_meeting_runtime(1334.0, false);
+        rt.update(|s, _| {
+            let mut meeting = invented_meeting();
+            meeting.device = Some("Fixture device".into());
+            s.meetings = vec![meeting];
+            s.config.features.other_devices = true;
+            s.rebuild_nav();
+        });
+        settle(&mut rt);
+
+        let sidebar = format!("{}/", el(&rt, "nav").path);
+        let device_row = format!("{}/", el(&rt, "nav-peers").path);
+        let elements = rt.elements();
+        let heading = elements
+            .iter()
+            .find(|e| {
+                e.text.as_deref() == Some("Other devices")
+                    && e.path.starts_with(&sidebar)
+                    && !e.path.starts_with(&device_row)
+            })
+            .expect("Other devices heading");
+        let icon = elements
+            .iter()
+            .find(|e| e.path.starts_with(&device_row))
+            .expect("device row icon");
+        assert_eq!(heading.rect[0], icon.rect[0]);
+    }
+
+    #[test]
+    fn sidebar_places_match_mock_spacing() {
+        let mut rt = new_meeting_runtime(1334.0, false);
+        rt.update(|s, _| {
+            s.config.features.memory = true;
+            s.config.features.annotations = true;
+        });
+        settle(&mut rt);
+
+        let [sx, sy, sw, sh] = el(&rt, "nav").rect;
+        let [wx, wy, ww, wh] = el(&rt, "nav-workspace").rect;
+        let [hx, hy, hw, hh] = el(&rt, "nav-home").rect;
+        assert_eq!((sw, hx - sx, sx + sw - hx - hw), (204.0, 8.0, 8.0));
+        assert_eq!((wh, hy - wy - wh), (48.0, 8.0));
+
+        let [lx, _, lw, _] = el(&rt, "nav-logo").rect;
+        let [nx, _, _, _] = el(&rt, "nav-name").rect;
+        let [cx, _, cw, _] = el(&rt, "nav-collapse").rect;
+        let [qx, _, qw, _] = el(&rt, "nav-search").rect;
+        assert_eq!((lx - wx, wx + ww - qx - qw), (12.0, 12.0));
+        assert_eq!((nx - lx - lw, qx - cx - cw), (8.0, 8.0));
+        assert_eq!((cw, qw), (26.0, 26.0));
+
+        let notes = el(&rt, "nav-meetings");
+        assert_eq!(
+            (hh, notes.rect[3], notes.rect[1] - hy - hh),
+            (30.0, 30.0, 1.0)
+        );
+        let [_, my, _, mh] = el(&rt, "view-memory").rect;
+        assert_eq!(el(&rt, "nav-annotations").rect[1] - my - mh, 13.0);
+        let elements = rt.elements();
+        let children = |parent: &rune::ElementInfo| {
+            let parent = parent.path.clone();
+            elements.iter().filter(move |e| {
+                e.path
+                    .rsplit_once('/')
+                    .is_some_and(|(path, _)| path == parent)
+            })
+        };
+        let mut entries = children(&notes);
+        let [ix, _, iw, _] = entries.next().expect("Notes icon").rect;
+        let [tx, _, _, _] = entries.next().expect("Notes text").rect;
+        assert_eq!((ix - notes.rect[0], tx - ix - iw), (10.0, 9.0));
+
+        let profile = el(&rt, "profile-button");
+        let [px, py, _, ph] = profile.rect;
+        let mut entries = children(&profile);
+        let [ax, _, aw, _] = entries.next().expect("profile avatar").rect;
+        let [tx, _, _, _] = entries.next().expect("profile name").rect;
+        assert_eq!((ph, sy + sh - py - ph), (36.0, 10.0));
+        assert_eq!((ax - px, tx - ax - aw), (6.0, 8.0));
     }
 
     /// A page, with the key of an element that sits in or under its header.
@@ -2268,6 +2420,9 @@ mod tests {
                 rt.update(|_, tx| assert_eq!(tx.focused(), Some("sidebar-toggle")));
                 assert_eq!(count(&rt, "rail-recording"), 1);
                 assert_eq!(el(&rt, "nav").rect[2], RAIL);
+                let notes = el(&rt, "nav-meetings");
+                assert_eq!(notes.label.as_deref(), Some("Notes"));
+                assert_eq!(notes.help.as_deref(), Some("Notes"));
                 tap(&mut rt, "sidebar-toggle");
                 assert_full_identity(&rt, width);
                 rt.update(|_, tx| assert_eq!(tx.focused(), Some(open_toggle)));
@@ -2383,7 +2538,7 @@ mod tests {
         s.nav.peers = 1;
         let (places, peers) = places(&s, super::super::theme::palette(true));
         let names: Vec<_> = places.iter().map(|place| place.name).collect();
-        let expected = "Home, Meetings, Tasks, People, Memory, Annotations, Diary";
+        let expected = "Home, Notes, Tasks, People, Memory, Annotations, Diary";
         // S1 sizes: nav rows 30 high and the open sidebar 204 wide (old 34.0 and 230.0).
         assert_eq!(
             (MAIN_H, WIDE, names.join(", ").as_str()),
@@ -2416,7 +2571,7 @@ mod tests {
         let (places, _) = places(&state, super::super::theme::palette(true));
         assert_eq!(
             places.iter().map(|place| place.name).collect::<Vec<_>>(),
-            ["Home", "Meetings", "Tasks"]
+            ["Home", "Notes", "Tasks"]
         );
     }
 
