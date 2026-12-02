@@ -688,11 +688,6 @@ impl State {
         if s.config.features.memory {
             s.refresh_memory(true);
         }
-        // Unit tests already isolate their paths without the render scene's environment marker.
-        if !cfg!(test) && !isolated() && s.hex_needs_install() {
-            s.open_hex();
-            s.hex.section = hex::Section::Dictation;
-        }
         response_time::startup_ready();
         s
     }
@@ -851,6 +846,7 @@ impl State {
     }
 
     fn reset_navigation(&mut self) {
+        self.hex.setup_on_missing = false;
         self.leave_delete_view();
         self.updates.listener_open.set(None);
         self.notice = None;
@@ -887,6 +883,7 @@ impl State {
     }
 
     pub fn select(&mut self, id: &str, tx: &mut Tx) {
+        self.hex.setup_on_missing = false;
         self.leave_delete_view();
         let timing = Operation::new(TimedAction::Meeting);
         response_time::superseded(std::mem::take(&mut self.tasks_response_time));
@@ -2147,6 +2144,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
             Ok(event) => {
                 changed |= match event {
                     Event::Hex(hex::Msg::ObservedStatus(sample)) => s.hex_observed_event(sample),
+                    Event::Hex(hex::Msg::Installation(installation, error)) => {
+                        s.hex_installation_checked(installation, error)
+                    }
                     event => {
                         apply(s, event, tx);
                         true

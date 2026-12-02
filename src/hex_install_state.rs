@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Installation {
+    Checking,
     Missing,
     Installed { version: String, exe: PathBuf },
     Incomplete,

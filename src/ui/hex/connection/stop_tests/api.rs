@@ -55,6 +55,7 @@ impl Fixture {
             "use isolated_api_test before starting a loopback Hex API"
         );
         let mut state = State::new();
+        state.hex.installation = Installation::Incomplete;
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();
         let port = addr.port();

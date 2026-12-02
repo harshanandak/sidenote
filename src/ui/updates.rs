@@ -371,7 +371,7 @@ impl State {
         } else if self.updates.summary_running {
             Some("Waiting for the meeting summary to finish.")
         } else {
-            None
+            self.hex.installation_blocker()
         }
     }
 

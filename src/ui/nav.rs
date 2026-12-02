@@ -2087,6 +2087,7 @@ mod tests {
     }
     #[test]
     fn workspace_identity_is_in_the_sidebar_on_every_page() {
+        use sidenote::hex_install::Installation::Missing;
         for (width, height) in [(1334.0, 900.0), (390.0, 844.0)] {
             for dark in [false, true] {
                 let mut rt = identity_rt(width, height, dark);
@@ -2100,7 +2101,11 @@ mod tests {
                     s.meetings = vec![invented_meeting()];
                     s.refresh_list();
                     s.rebuild_nav();
+                    s.hex.setup_on_missing = true;
                 });
+                visit(&mut rt, width, "view-tasks", Page::Tasks);
+                rt.state.hex_installation_checked(Missing, None);
+                assert!(rt.state.page() == Page::Tasks);
                 visit(&mut rt, width, "nav-home", Page::Home);
                 ensure_open(&mut rt);
                 tap(&mut rt, "nav-meetings");

@@ -783,5 +783,6 @@ fn switching_meetings_keeps_the_pending_summary_install_blocker() {
     let reason = Some("Waiting to queue the meeting summary.");
     assert_eq!(s.install_blocker(), reason);
     drop(submission);
+    s.hex_installation_checked(sidenote::hex_install::Installation::Incomplete, None);
     assert_eq!(s.install_blocker(), None);
 }
