@@ -471,6 +471,7 @@ jobs:
           # The hexannotation_ filter includes the two source-removal witnesses.
           inventory run dev_lib --locked --features dev,asr-runtime -p sidenote --lib -- \
             platform::windows::tests:: updates::implementation:: hex_install:: meeting_icon:: \
+            core::knowledge_scope:: \
             core::hex_pin::tests:: \
             platform::windows::update_processes::tests:: \
             updates::implementation::log_writer::tests:: \
