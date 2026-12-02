@@ -88,7 +88,7 @@ impl Job {
         (matches!(
             self.state,
             JobState::Queued | JobState::Running | JobState::InputBlocked
-        ) && (self.message != "waiting for transcript revision"
+        ) && (self.message != WAITING_FOR_TRANSCRIPT
             || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
             || self.next_try_at.is_none_or(|at| at <= time)))
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
@@ -98,6 +98,8 @@ impl Job {
         revision.split_once(':')?.0.parse().ok()
     }
 }
+
+pub(super) const WAITING_FOR_TRANSCRIPT: &str = "waiting for transcript revision";
 
 pub(crate) fn verified_ended_capture(
     root: &Path,
@@ -743,13 +745,6 @@ fn process(
     };
     let resume_sorting = captured.is_some() && job.sorting_pending;
     let extract_redo = job.request == Some(Request::RedoTasks) && !resume_sorting;
-    if !resume_sorting
-        && !matches!(input, Input::Pinned(_))
-        && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
-    {
-        job.transcript_revision = None;
-        job.routing_fallbacks.clear();
-    }
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
     let folder = meetings.join(id);
@@ -766,6 +761,18 @@ fn process(
         }
         Err(e) => return Err(e),
     };
+    let retry_saved = !resume_sorting
+        && captured.is_some()
+        && matches!(job.request, Some(Request::TryAgain | Request::RedoTasks))
+        && folder.join("english-summary.json").try_exists()?;
+    let keep_saved_input = resume_sorting || retry_saved;
+    if !keep_saved_input
+        && !matches!(input, Input::Pinned(_))
+        && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
+    {
+        job.transcript_revision = None;
+        job.routing_fallbacks.clear();
+    }
     let _ = log(root, id, &format!("notes engine=app meeting={id}"));
     let m = match captured {
         Some(input) => serde_json::from_slice(&input.manifest)?,
@@ -845,7 +852,7 @@ fn process(
     let attempt = attempt::Attempt::start(root, id, job)?;
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
-    let saved_redo = if captured.is_some() && extract_redo {
+    let saved_export = if captured.is_some() && (retry_saved || extract_redo) {
         let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
         (!saved.trim().is_empty()).then_some(saved)
     } else {
@@ -853,7 +860,24 @@ fn process(
     };
     let (routed, saved) = match input {
         _ if resume_sorting => (None, None),
-        Input::Original(Some(_)) if saved_redo.is_some() => (None, saved_redo),
+        Input::Original(Some(_)) if saved_export.is_some() => (None, saved_export),
+        Input::Original(Some(ref capture)) if retry_saved => {
+            // A retry can read the published export or its accepted input without publishing again.
+            if let Some(pin) = job.transcript_revision.as_deref() {
+                let Some(reading) = joined::pinned(root, id, pin)? else {
+                    return write(
+                        root,
+                        id,
+                        job,
+                        JobState::InputBlocked,
+                        "saved notes transcript and pinned reading unavailable",
+                    );
+                };
+                (Some(transcript::joined_selection(reading)), None)
+            } else {
+                (None, Some(transcript::render(capture.transcript()?)))
+            }
+        }
         Input::Original(Some(ref capture)) => {
             let frames = external_baselines::frames(&capture.baselines, capture.parts.len())?;
             let retained = joined::Retained {
@@ -896,11 +920,11 @@ fn process(
             (Some(*selection), None)
         }
     };
-    if let Some(selection) = &routed {
+    if !keep_saved_input && let Some(selection) = &routed {
         job.transcript_revision = Some(selection.revision.clone());
         job.routing_fallbacks = selection.reasons.clone();
     }
-    if !sort_only {
+    if !sort_only && !keep_saved_input {
         let previous = job.translation.as_ref().filter(|state| {
             state.snapshot.as_ref().is_some_and(|snapshot| {
                 routed
@@ -917,14 +941,18 @@ fn process(
     }
     store_io::write(&job_path(root, id), job)?;
     let mut english = None;
-    if !sort_only && let Some(state) = job.translation.as_mut() {
+    if !sort_only
+        && !keep_saved_input
+        && let Some(state) = job.translation.as_mut()
+    {
         english = translation::invoke(routed.as_ref(), state, run);
         store_io::write(&job_path(root, id), job)?;
     }
     // Status only: how the passes went for the transcript this summary is written from.
-    let passes = routed
-        .as_ref()
-        .map_or(Some(Language::EnglishOnly), |selection| selection.language);
+    let passes = routed.as_ref().map_or(
+        (!retry_saved).then_some(Language::EnglishOnly),
+        |selection| selection.language,
+    );
     let passes_revision = routed.as_ref().map(|selection| selection.revision.clone());
     let baseline = || match captured {
         Some(input) => Ok(transcript::render(input.transcript()?)),
@@ -1471,13 +1499,22 @@ pub(super) fn drain_locked(
             let routing_pending = result
                 .as_ref()
                 .is_err_and(|e| store_io::message(e) == Some("routing_pending"));
+            if routing_pending {
+                let time = now();
+                before.state = JobState::Queued;
+                before.next_try_at = Some(
+                    before
+                        .next_try_at
+                        .filter(|&due| due > time)
+                        .unwrap_or(time.saturating_add(1000)),
+                );
+                before.message = WAITING_FOR_TRANSCRIPT.into();
+                store_io::write(&job_path(root, &id), &before)?;
+                continue;
+            }
             before.transcript_revision = job.transcript_revision;
             before.routing_fallbacks = job.routing_fallbacks;
             before.translation = job.translation;
-            if routing_pending {
-                before.next_try_at = Some(now().saturating_add(1000));
-                before.message = "waiting for transcript revision".into();
-            }
             before.sorting_pending |= job.sorting_pending
                 || (!before.replace_summary
                     && before.request != Some(Request::RedoTasks)
@@ -1486,9 +1523,6 @@ pub(super) fn drain_locked(
                 before.instructions = job.instructions;
             }
             store_io::write(&job_path(root, &id), &before)?;
-            if routing_pending {
-                continue;
-            }
             return Ok(());
         }
         if result.is_err() {

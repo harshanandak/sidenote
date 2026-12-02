@@ -136,6 +136,8 @@ pub struct StatusDetail {
     #[serde(flatten)]
     pub state: JobState,
     #[serde(default)]
+    message: String,
+    #[serde(default)]
     pub generation: Option<super::Generation>,
     #[serde(default)]
     pub helper: Option<Helper>,
@@ -157,6 +159,7 @@ impl StatusDetail {
     pub fn queued() -> Self {
         Self {
             state: JobState::Queued,
+            message: String::new(),
             generation: None,
             helper: None,
             updated_at: 0,
@@ -165,6 +168,9 @@ impl StatusDetail {
             routing_fallbacks: Vec::new(),
             translation: None,
         }
+    }
+    pub fn waiting_for_transcript(&self) -> bool {
+        self.state == JobState::Queued && self.message == super::queue::WAITING_FOR_TRANSCRIPT
     }
     pub fn routing_message(&self) -> String {
         if self.transcript_revision.is_some() {

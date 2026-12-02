@@ -15,6 +15,7 @@ PAGES=[('general','settings-general',900),('meetings-recording','settings-record
 PAGES.append(('experimental', 'settings-experimental', 900))
 PAGES.append(('notes-input-refusal', 'screens-summary', 1200))
 PAGES.append(('notes-capture-refusal', 'screens-summary', 1200))
+PAGES.append(('notes-routing-wait', 'screens-summary', 1200))
 
 def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_phase=None):
  name,scene,width,theme,height,events=job
@@ -38,6 +39,12 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   meetings=state/'screen-meetings'
   shutil.copytree(ROOT/'tools/ui-fixtures/screens/meetings',meetings,dirs_exist_ok=True)
   summary=meetings/'1793955600000-1/english-summary.json'
+  if name=='notes-routing-wait':
+   jobs=state/'local/notes-jobs'
+   jobs.mkdir(parents=True,exist_ok=True)
+   receipt=dict(state='input_blocked' if picture_phase=='before' else 'queued',
+                message='waiting for transcript revision')
+   (jobs/f'{summary.parent.name}.json').write_text(json.dumps(receipt),encoding='utf-8')
   if name in ('notes-input-refusal', 'notes-capture-refusal'):
    shutil.copytree(ROOT/'tools/ui-fixtures/notes-input-refusal',state/'local',dirs_exist_ok=True)
    prepared=state/'local/meeting-inputs'/summary.parent.name
@@ -126,6 +133,9 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in tree['elements']),(base.name,expected)
  if name=='notes-capture-refusal':
   expected='Summary queued' if picture_phase=='before' else 'recording state files'
+  assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in tree['elements']),(base.name,expected)
+ if name=='notes-routing-wait':
+  expected='Notes files need attention' if picture_phase=='before' else 'Waiting for the transcript'
   assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in tree['elements']),(base.name,expected)
  if scene == 'settings-general':
   name_field = next(element for element in tree['elements'] if element.get('key') == 'notes-name')

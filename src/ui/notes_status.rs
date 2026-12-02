@@ -60,6 +60,7 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
     match &job.state {
         JobState::NoHelper => "Choose Claude Code in Settings, then press Write summary. Your transcript is saved.".into(),
         JobState::NeedsClick => "Sidenote only writes summaries automatically for meetings that end after you turn on Meeting summary. You can write this one now.".into(),
+        JobState::Queued if job.waiting_for_transcript() => "Waiting for the transcript before writing the summary.".into(),
         JobState::Queued => "Waiting for another summary to finish.".into(),
         JobState::Running => running_message(job.updated_at),
         JobState::HelperUnavailableOnLinux => core::notes::LINUX_HELPER_UNAVAILABLE.into(),
@@ -138,7 +139,15 @@ pub fn visible_copy(
                 .then(|| ("Summary used original text", translation.into()));
         }
     }
-    Some((label(&job.state), summary_message(job, selected)))
+    Some((job_label(job), summary_message(job, selected)))
+}
+
+fn job_label(job: &Job) -> &'static str {
+    if job.waiting_for_transcript() {
+        "Waiting for the transcript"
+    } else {
+        label(&job.state)
+    }
 }
 
 pub fn label(state: &JobState) -> &'static str {
@@ -279,7 +288,7 @@ pub fn list_label(job: &Job) -> Option<&'static str> {
                 (false, false) => "Summary failed",
             })
         }
-        _ => Some(label(&job.state)),
+        _ => Some(job_label(job)),
     }
 }
 fn request_button(title: &str, id: &str, mode: Request, key: &str, s: &State, p: Palette) -> El {
@@ -420,7 +429,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         let title = if matches!(job.state, JobState::Done { fallback: true, .. }) {
             "Summary used default instructions"
         } else {
-            label(&job.state)
+            job_label(job)
         };
         (title, summary_message(job, selected))
     };
@@ -456,7 +465,7 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
         BannerKind::Info
     };
     if matches!(job.state, JobState::Running | JobState::Queued) {
-        return Some(progress(label(&job.state), p));
+        return Some(progress(title, p));
     }
     let mut c = widgets::banner(title, copy, kind, p).key("notes-state-banner");
     if show_engine && matches!(job.state, JobState::Done { fallback: true, .. }) {
