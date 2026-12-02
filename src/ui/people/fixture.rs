@@ -160,6 +160,7 @@ fn person_detail_docks_beside_ask_and_covers_the_list_on_phone() {
             .any(|el| el.focused && el.key.as_deref() == Some(opener))
     );
     rt.key(rune::Key::Escape.into());
+    rt.frame(0.0);
     assert!(rt.state.page() == crate::ui::nav::Page::Meetings);
 }
 
@@ -172,6 +173,9 @@ fn team_add_reuses_the_editor_inside_the_people_pane() {
     let editor = rt.presented("team-editor").unwrap().0;
     assert_eq!(pane[2], 372.0);
     assert_eq!((editor[0], editor[2]), (pane[0], pane[2]));
+    rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", "team-cancel"));
+    rt.settle_all();
+    rt.frame(0.0);
     tap(&mut rt, "team-cancel");
     assert!(rt.find("people-panel").is_none());
     assert!(rt.find("team-add").is_some());
