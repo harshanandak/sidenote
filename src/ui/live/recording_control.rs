@@ -246,8 +246,110 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{theme, view};
+    use crate::ui::{nav, theme, view};
     use rune::{Env, Runtime, text::TextSystem};
+
+    #[test]
+    fn live_document_uses_the_shared_shell_and_keeps_ask_at_the_bottom() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        state.live = Some(Live::scene(Phase::Recording, None));
+        state.live_open = true;
+        assert!(state.on_live());
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.frame(0.0);
+        for phase in [Phase::Recording, Phase::Paused] {
+            let recording = phase == Phase::Recording;
+            rt.update(|s, _| {
+                super::super::parts_scene(s, if recording { "recording" } else { "paused" });
+                s.hex.status =
+                    recording.then(|| Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+            });
+            for width in [1320.0, 900.0, 820.0, 640.0, 360.0] {
+                rt.set_viewport((width, 900.0), 1.0);
+                for open in [false, true] {
+                    rt.update(|s, _| {
+                        s.sidebar_open.set(open);
+                        s.drawer_open.set(open && width < 820.0);
+                    });
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    let rect = |key| {
+                        rt.presented(key)
+                            .unwrap_or_else(|| panic!("missing {key}"))
+                            .0
+                    };
+                    let pane = rect("live-pane");
+                    let header = rect("screen-header");
+                    let frame = rect("page-frame");
+                    let ask = rect("ask-pill");
+                    let context = format!("{phase:?} at {width}px with sidebar open={open}");
+                    assert_eq!(
+                        rt.state.sidebar_docked(),
+                        open && width >= 820.0,
+                        "{context}"
+                    );
+                    assert_eq!(pane[2], width - nav::width(&rt.state), "{context}");
+                    assert_eq!(header[0] - frame[0], 16.0, "{context}");
+                    assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
+                    assert_eq!(rect("live-notes")[0], header[0], "{context}");
+                    assert_eq!(ask[2], (pane[2] - 32.0).min(480.0), "{context}");
+                    assert!(
+                        (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
+                        "{context}"
+                    );
+                    assert!(
+                        (pane[1] + pane[3] - ask[1] - ask[3] - 8.0).abs() <= 1.0,
+                        "{context}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_live_transcript_uses_the_motion_aware_loading_state() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        state.live = Some(Live::scene(Phase::Recording, None).scene_feed(&[], true));
+        state.live_open = true;
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (360.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        for reduced in [false, true] {
+            rt.set_system_reduced_motion(reduced);
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let panel = elements
+                .iter()
+                .find(|el| el.key.as_deref() == Some("live-panel"))
+                .unwrap();
+            let in_panel = |key| {
+                elements
+                    .iter()
+                    .any(|el| el.key.as_deref() == Some(key) && el.path.starts_with(&panel.path))
+            };
+            assert!(in_panel("live-panel-note"));
+            assert_eq!(in_panel("loading-spinner"), !reduced);
+        }
+    }
 
     #[test]
     fn live_recording_shows_elapsed_time_in_the_header_and_a_dot_in_the_dock() {
