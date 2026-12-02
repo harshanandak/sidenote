@@ -517,7 +517,14 @@ pub(super) fn editable_fields(v: &Value, path: &str, out: &mut BTreeMap<String, 
         _ => {}
     }
 }
-pub(super) fn review_page(s: &State, c: &Capture, width: f32, p: Palette, mut page: El) -> El {
+pub(super) fn review_page(
+    s: &State,
+    c: &Capture,
+    width: f32,
+    p: Palette,
+    mut page: El,
+    header: El,
+) -> El {
     let frames = s.annotations.review.as_ref().unwrap();
     let selected = frames.iter().filter(|f| f.included).count();
     let marks: usize = frames
@@ -545,7 +552,13 @@ pub(super) fn review_page(s: &State, c: &Capture, width: f32, p: Palette, mut pa
         .iter()
         .filter(|m| m.box_norm.and_then(media::normalized_box).is_some())
         .count();
-    page=page.child(roles::SECTION.wrap("Review before sending",p.ink)).child(roles::SMALL.wrap("Drag on a frame to black out an area. Untick frames to leave them out.",p.soft))
+    page = page.child(
+        col()
+            .w_full()
+            .child(header)
+            .child(roles::SECTION.wrap("Review before sending", p.ink)),
+    );
+    page=page.child(roles::SMALL.wrap("Drag on a frame to black out an area. Untick frames to leave them out.",p.soft))
         .child(roles::META.wrap(format!("Sends: {selected} original PNGs, {selected} marked PNGs, {crops} crops; {marks} marks, {words} timed words; app and window title."),p.ink).key("annotation-send-disclosure"));
     if let Ok(options) = s.annotation_options() {
         page=page.child(roles::META.wrap(format!("Via {} using {}. Crops include 15% padding. PNGs are at most 1568 px on the long edge.",options.helper.name(),options.model),p.soft));
