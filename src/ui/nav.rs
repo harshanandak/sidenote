@@ -280,6 +280,7 @@ fn main_row(place: Place, icon: El, p: Palette) -> El {
     pressable(r)
         .key(place.key)
         .label(place.help)
+        .help(place.name)
         .radius(8.0)
         .fill(bg)
         .hover(hover)
@@ -527,7 +528,7 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         col()
             .w_full()
             .mt(roles::SECTION_GAP)
-            .child(row().h(28.0).px(PAD).items_center().child(heading))
+            .child(row().h(28.0).px(ROW_INSET).items_center().child(heading))
             .child(main_row(place, icon, p))
     });
     let mut footer = col()
@@ -1642,6 +1643,50 @@ mod tests {
             .find(|(_, node)| node.author_id() == Some("nav-meetings"))
             .expect("Notes accessibility node");
         assert_eq!(button.label(), Some("Notes"));
+    }
+
+    #[test]
+    fn sidebar_drawer_notes_has_a_label_and_tooltip() {
+        for width in [640.0, 360.0] {
+            let mut rt = new_meeting_runtime(width, false);
+            tap(&mut rt, "sidebar-toggle");
+            let notes = el(&rt, "nav-meetings");
+            assert_eq!(
+                (notes.label.as_deref(), notes.help.as_deref()),
+                (Some("Notes"), Some("Notes")),
+                "drawer at {width}px"
+            );
+        }
+    }
+
+    #[test]
+    fn sidebar_device_heading_aligns_with_device_icon() {
+        let mut rt = new_meeting_runtime(1334.0, false);
+        rt.update(|s, _| {
+            let mut meeting = invented_meeting();
+            meeting.device = Some("Fixture device".into());
+            s.meetings = vec![meeting];
+            s.config.features.other_devices = true;
+            s.rebuild_nav();
+        });
+        settle(&mut rt);
+
+        let sidebar = format!("{}/", el(&rt, "nav").path);
+        let device_row = format!("{}/", el(&rt, "nav-peers").path);
+        let elements = rt.elements();
+        let heading = elements
+            .iter()
+            .find(|e| {
+                e.text.as_deref() == Some("Other devices")
+                    && e.path.starts_with(&sidebar)
+                    && !e.path.starts_with(&device_row)
+            })
+            .expect("Other devices heading");
+        let icon = elements
+            .iter()
+            .find(|e| e.path.starts_with(&device_row))
+            .expect("device row icon");
+        assert_eq!(heading.rect[0], icon.rect[0]);
     }
 
     #[test]
