@@ -4985,6 +4985,7 @@ pub(super) mod tests {
     fn work_tasks_grouping_waits_for_a_queued_save() {
         let root = tempfile::tempdir().unwrap();
         let mut state = work_tasks_state(Some(root.path()));
+        let initial_grouping = state.tasks.grouping;
         state.tasks.grouping_loaded = true;
         state.edit_busy = true;
         let mut rt = settings_runtime(state, (1334.0, 900.0));
@@ -4992,7 +4993,7 @@ pub(super) mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert_eq!(rt.state.hex.select_open, None);
-        assert_eq!(rt.state.tasks.grouping, TaskGrouping::Status);
+        assert_eq!(rt.state.tasks.grouping, initial_grouping);
         assert!(!root.path().join("local/task-grouping.json").exists());
     }
 
