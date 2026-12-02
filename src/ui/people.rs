@@ -1,5 +1,8 @@
 //! People is a projection of the meeting roster, with device-local side corrections.
-use super::widgets::{ButtonRole, button};
+use super::widgets::{
+    ButtonRole, COLUMN, SIDE_GUTTER, button, page_shell, screen_header,
+    state::{empty_state, error_state, loading_state},
+};
 use super::{
     State, cards,
     hex::settings::{self, Page},
@@ -22,6 +25,12 @@ mod fixture;
 
 const UNASSIGNED_KEY: &str = "unassigned";
 const UNASSIGNED_LABEL: &str = "Unassigned (no team)";
+const TABLE_ROW_PADDING: f32 = 12.0;
+const TABLE_ROW_GAP: f32 = 8.0;
+const PERSON_MIN: f32 = 138.0;
+const COMPANY_CELL: f32 = 88.0;
+const LAST_SEEN_CELL: f32 = 56.0;
+const OPEN_CELL: f32 = 30.0;
 
 fn team_group_key(id: &str, name: &str) -> String {
     if id.is_empty() {
@@ -278,18 +287,25 @@ pub fn heading(compact: bool, affiliation: Option<bool>, p: Palette) -> El {
         return col();
     }
     cards::row_shell()
+        .px(TABLE_ROW_PADDING)
+        .gap(TABLE_ROW_GAP)
         .pt(10.0)
         .pb(0.0)
         .mb(8.0)
-        .child(roles::META.line("Person", p.faint).grow(1.0).min_w(190.0))
+        .child(
+            roles::META
+                .line("Person", p.faint)
+                .grow(1.0)
+                .min_w(PERSON_MIN),
+        )
         .children(affiliation.map(|external| {
             roles::META
                 .line(if external { "Company" } else { "Team" }, p.faint)
-                .w(100.0)
+                .w(COMPANY_CELL)
         }))
         .child(roles::META.line("Meetings", p.faint).w(52.0))
-        .child(roles::META.line("Last seen", p.faint).w(65.0))
-        .child(roles::META.line("Open", p.faint).w(40.0))
+        .child(roles::META.line("Last seen", p.faint).w(LAST_SEEN_CELL))
+        .child(roles::META.line("Open", p.faint).w(OPEN_CELL))
         .child(roles::META.line("Relationship", p.faint).w(168.0))
         .child(col().w(32.0))
 }
@@ -349,11 +365,13 @@ pub fn person_row(
         let person_name = person.name.clone();
         name = name.child(
             row()
+                .flex_wrap()
                 .gap(8.0)
                 .items_center()
                 .child(
                     roles::META
-                        .line("Suggested: Our team", p.soft)
+                        .wrap("Suggested: Our team", p.soft)
+                        .shrink()
                         .key(format!("person-suggestion-{id}")),
                 )
                 .child(
@@ -374,7 +392,7 @@ pub fn person_row(
         name = name.child(roles::META.line("Relationship not set", p.faint));
     }
     let identity = row()
-        .min_w(190.0)
+        .min_w(if compact { 190.0 } else { PERSON_MIN })
         .grow(1.0)
         .gap(12.0)
         .items_center()
@@ -427,16 +445,19 @@ pub fn person_row(
                 .pl(46.0),
         );
     } else {
+        let open = person.open.to_string();
         line = line
+            .px(TABLE_ROW_PADDING)
+            .gap(TABLE_ROW_GAP)
             .child(identity)
-            .children(affiliation.map(|cell| cell.w(100.0)))
+            .children(affiliation.map(|cell| cell.w(COMPANY_CELL)))
             .child(
                 roles::META
                     .line(person.meetings.to_string(), p.soft)
                     .w(52.0),
             )
-            .child(roles::META.line(date, p.soft).w(65.0))
-            .child(roles::META.line(person.open.to_string(), p.soft).w(40.0))
+            .child(roles::META.line(date, p.soft).w(LAST_SEEN_CELL))
+            .child(roles::META.line(open, p.soft).w(OPEN_CELL))
             .child(side_control(person, k, p))
             .child(menu.w(32.0));
     }
@@ -446,47 +467,47 @@ pub fn person_row(
     }
     out
 }
-pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) -> El {
     let tab = s.people.tab;
+    let compact = s.app_w.get() - nav::width(s) < COLUMN + 2.0 * SIDE_GUTTER;
     let doc = col()
-        .w_full()
-        .max_w(940.0)
-        .px(if narrow { 16.0 } else { 40.0 })
         .pt(22.0)
         .pb(32.0)
-        .child(
-            rune::text("People")
-                .font(super::theme::display(32.0))
-                .color(p.ink)
-                .wrap()
-                .key("people-title"),
-        )
+        .child(screen_header(
+            rune::text("People").key("people-title"),
+            None,
+            Vec::new(),
+            p,
+        ))
         .child(settings::tab_bar(s, p, false, Page::People, tab))
-        .child(content(s, k, p, layer));
+        .child(section(s, k, p, compact, layer));
     col()
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
         .child(super::ask::page_scroll(
             s,
-            col().w_full().items_center().child(doc),
+            page_shell(doc, None, p),
             "people-scroll",
         ))
         .child(super::ask::overlay(s, k, p, "people-scroll", layer))
 }
 
 pub(super) fn content(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    section(s, k, p, s.people.tab, layer)
+    section(s, k, p, s.app_w.get() - nav::width(s) < 900.0, layer)
 }
 
-fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> El {
+fn section(s: &State, k: &Kit, p: Palette, compact: bool, layer: &mut Vec<El>) -> El {
+    let tab = s.people.tab;
     if tab == 2 {
-        return col().key("people-import").w_full().mt(18.0).child(cards::panel(p).child(cards::row_shell()
-            .child(cards::icon_tile(&icons::FILE_TEXT,p))
-            .child(cards::copy(roles::NAME.wrap("People import is not available yet",p.ink),
-                "People come from new meeting summaries. You can add and edit teams on Our team.",p))));
+        return empty_state(
+            "People import is not available yet",
+            "People come from new meeting summaries. You can add and edit teams on Our team.",
+            None,
+            p,
+        )
+        .key("people-import");
     }
-    let compact = s.app_w.get() - nav::width(s) < 900.0;
     let query = s.people.search.text.to_lowercase();
     let people = core::people::roster(
         &s.meetings,
@@ -539,7 +560,7 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
         .child(
             TextInput::new(&s.people.search)
                 .leading_icon(&icons::SEARCH)
-                .leading_icon_size(16.0)
+                .leading_icon_size(icons::ROW)
                 .plain()
                 .placeholder("Find a person")
                 .on_edit(|s: &mut State| &mut s.people.search)
@@ -560,13 +581,11 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
                 .fill(p.card)
                 .w_full(),
         );
-    if let Some(message) = s
-        .people
-        .notice
-        .as_ref()
-        .or(s.people.affiliations.notice.as_ref())
-    {
-        out = out.child(roles::SMALL.wrap(message, p.warn).role("alert"));
+    if let Some(message) = &s.people.notice {
+        out = out.child(error_state("Could not update People", message, None, p));
+    } else if let Some(message) = &s.people.affiliations.notice {
+        let title = "Could not read the team roster";
+        out = out.child(error_state(title, message, None, p));
     }
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();
     let label = if teams_open { "Close teams" } else { "Teams" };
@@ -591,19 +610,29 @@ fn section(s: &State, k: &Kit, p: Palette, tab: usize, layer: &mut Vec<El>) -> E
         }));
     out = out
         .child(actions)
+        .children(
+            s.edit_busy
+                .then(|| loading_state("Saving changes...", s, p).role("status")),
+        )
         .children(teams_open.then(|| teams::section(s, k, p)));
     if let Some(message) = &s.companies.notice {
-        out = out.child(roles::SMALL.wrap(message, p.warn).role("alert"));
+        out = out.child(error_state("Company error", message, None, p));
     }
     if filtered.is_empty() {
-        let text = if !query.is_empty() {
-            "No people match this search."
+        let (title, body) = if !query.is_empty() {
+            ("No matching people", "Try a different search.")
         } else if tab == 0 {
-            "People show up here after your first new meetings."
+            (
+                "No teammates yet",
+                "People show up here after your first new meetings.",
+            )
         } else {
-            "No external people from new meetings yet."
+            (
+                "No external people yet",
+                "External people appear here after new meetings.",
+            )
         };
-        out = out.child(cards::panel(p).child(roles::SMALL.wrap(text, p.soft).padding(14.0)));
+        out = out.child(empty_state(title, body, None, p));
     } else {
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for person in filtered {
@@ -686,6 +715,75 @@ mod tests {
     use crate::ui::{Event, edit_worker::Job};
     use rune::{Key, Runtime};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn external_suggestion_wraps_and_confirm_is_reachable_in_shared_shell() {
+        use crate::ui::theme;
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.store.root = root.path().into();
+            let roster = "| Person | Role |\n|---|---|\n| Jamie | Designer |";
+            s.people.affiliations = core::people::Affiliations::with_roster(&s.config, roster);
+            s.meetings[0].summary.people.push("Jamie".into());
+            s.people.search = TextEdit::new("Jamie");
+            s.open_people_tab(1);
+        });
+        let mut text = rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
+        let (full_width, line) = text.measure("Suggested: Our team", roles::META.style(), 1.0);
+        for window in [1320.0, COLUMN + 2.0 * SIDE_GUTTER] {
+            rt.set_viewport((window, 900.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let rect = |key| rt.presented(key).unwrap().0;
+            assert_eq!(rect("people-roster")[2], 640.0);
+            let [x, y, width, height] = rect("person-suggestion-jamie");
+            let confirm = rect("person-confirm-jamie");
+            let right = |key| {
+                let [x, _, width, _] = rect(key);
+                x + width
+            };
+            let inner = right("people-card-unassigned") - 1.0;
+            let edges = [right("person-side-jamie"), right("person-more-jamie")];
+            let label = [x + width, rect("person-company-cell-jamie")[0]];
+            eprintln!("{window} px: label/company {label:?}, side/menu {edges:?}, card {inner}");
+            assert!(height >= line && height % line == 0.0);
+            assert!(width + 0.5 >= full_width || height > line);
+            assert!(label[0] <= label[1]);
+            assert!(x + width <= confirm[0] || y + height <= confirm[1]);
+            assert!(edges.iter().all(|&edge| edge <= inner));
+        }
+        tap(&mut rt, "person-confirm-jamie");
+        assert_eq!(rt.state.people.prefs.people_sides["jamie"], Side::OurTeam);
+    }
+
+    #[test]
+    fn people_page_uses_the_shared_shell_header_and_states() {
+        let mut rt = fixture(1320.0, 900.0);
+        assert_eq!(rt.presented("page-frame").unwrap().0[2], 672.0);
+        assert_eq!(rt.presented("people-title").unwrap().0[3], 32.0);
+
+        rt.update(|s, _| {
+            s.people.search = TextEdit::new("no matching fixture person");
+            s.people.notice = Some("The fixture edit could not be saved.".into());
+            s.edit_busy = true;
+        });
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let rect = |text| {
+            elements
+                .iter()
+                .find(|e| e.text.as_deref() == Some(text))
+                .unwrap()
+                .rect
+        };
+        let [title, body] = ["No matching people", "Try a different search."].map(rect);
+        assert_eq!(title[3], 20.0);
+        assert_eq!(body[1] - (title[1] + title[3]), 4.0);
+        rect("Could not update People");
+        rect("The fixture edit could not be saved.");
+        rect("Saving changes...");
+    }
 
     fn press(rt: &mut Runtime<State>, key: &str, action: Key) {
         rt.update(|_, tx| tx.focus(key, true));
