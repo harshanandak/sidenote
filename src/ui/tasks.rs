@@ -3863,26 +3863,19 @@ fn list_column(
     for (n, g) in v.groups.iter().enumerate() {
         doc = doc.child(group_card(s, k, g, n, lay, p));
     }
-    let mut footer = col().w_full().pb(super::ask::FADE_CLEAR);
+    let wide = wide_board && board.is_some();
+    doc = doc.children(board).pb(super::ask::FADE_CLEAR);
     if !t.items.is_empty() || t.cutoff.is_some() {
-        footer = footer.child(cleared_line(s, k, p, layer));
+        doc = doc.child(cleared_line(s, k, p, layer));
     }
     if !narrow && t.panel.is_none() {
-        footer = footer.child(key_hints(board_mode, p));
+        doc = doc.child(key_hints(board_mode, p));
     }
-    let (doc, wide) = match board {
-        // Four draggable columns need the workspace width. Keep them in the same scroll
-        // as the shared header and toolbar.
-        Some(board) if wide_board => (
-            doc,
-            Some(col().w_full().px(board_gutter).child(board).child(footer)),
-        ),
-        board => (doc.children(board).child(footer), None),
+    let content = if wide {
+        doc.px(board_gutter)
+    } else {
+        page_shell(doc, None, p)
     };
-    let content = col()
-        .w_full()
-        .child(page_shell(doc, None, p))
-        .children(wide);
     let viewport = super::ask::page_scroll(s, content, "tasks-scroll");
     col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
@@ -4393,6 +4386,25 @@ mod tests {
             assert_eq!(body[1] - (title[1] + title[3]), 4.0);
             let add = rt.presented("tasks-empty-add").unwrap().0;
             assert_eq!(add[1] - (body[1] + body[3]), 8.0);
+        }
+    }
+
+    #[test]
+    fn wide_tasks_board_aligns_with_its_header() {
+        let mut rt = tasks_page();
+        rt.set_viewport((1320.0, 900.0), 1.0);
+        rt.update(|s, _| {
+            seed_manual_tasks(&mut s.tasks, &[("open", false)]);
+            s.tasks.layout = core::TasksLayout::Board;
+            s.sidebar_sized.set(true);
+        });
+        for docked in [true, false] {
+            rt.update(|s, _| s.sidebar_open.set(docked));
+            rt.settle_all();
+            rt.frame(0.0);
+            let header = rt.presented("tasks-header").unwrap().0;
+            let first_column = rt.presented("tasks-board-column-0").unwrap().0;
+            assert_eq!(header[0], first_column[0], "sidebar docked: {docked}");
         }
     }
 
