@@ -26,6 +26,12 @@ mod fixture;
 
 const UNASSIGNED_KEY: &str = "unassigned";
 const UNASSIGNED_LABEL: &str = "Unassigned (no team)";
+const TABLE_ROW_PADDING: f32 = 12.0;
+const TABLE_ROW_GAP: f32 = 8.0;
+const PERSON_MIN: f32 = 138.0;
+const COMPANY_CELL: f32 = 88.0;
+const LAST_SEEN_CELL: f32 = 56.0;
+const OPEN_CELL: f32 = 30.0;
 
 fn team_group_key(id: &str, name: &str) -> String {
     if id.is_empty() {
@@ -282,18 +288,25 @@ pub fn heading(compact: bool, affiliation: Option<bool>, p: Palette) -> El {
         return col();
     }
     cards::row_shell()
+        .px(TABLE_ROW_PADDING)
+        .gap(TABLE_ROW_GAP)
         .pt(10.0)
         .pb(0.0)
         .mb(8.0)
-        .child(roles::META.line("Person", p.faint).grow(1.0).min_w(190.0))
+        .child(
+            roles::META
+                .line("Person", p.faint)
+                .grow(1.0)
+                .min_w(PERSON_MIN),
+        )
         .children(affiliation.map(|external| {
             roles::META
                 .line(if external { "Company" } else { "Team" }, p.faint)
-                .w(100.0)
+                .w(COMPANY_CELL)
         }))
         .child(roles::META.line("Meetings", p.faint).w(52.0))
-        .child(roles::META.line("Last seen", p.faint).w(65.0))
-        .child(roles::META.line("Open", p.faint).w(40.0))
+        .child(roles::META.line("Last seen", p.faint).w(LAST_SEEN_CELL))
+        .child(roles::META.line("Open", p.faint).w(OPEN_CELL))
         .child(roles::META.line("Relationship", p.faint).w(168.0))
         .child(col().w(32.0))
 }
@@ -378,7 +391,7 @@ pub fn person_row(
         name = name.child(roles::META.line("Relationship not set", p.faint));
     }
     let identity = row()
-        .min_w(190.0)
+        .min_w(if compact { 190.0 } else { PERSON_MIN })
         .grow(1.0)
         .gap(12.0)
         .items_center()
@@ -432,15 +445,21 @@ pub fn person_row(
         );
     } else {
         line = line
+            .px(TABLE_ROW_PADDING)
+            .gap(TABLE_ROW_GAP)
             .child(identity)
-            .children(affiliation.map(|cell| cell.w(100.0)))
+            .children(affiliation.map(|cell| cell.w(COMPANY_CELL)))
             .child(
                 roles::META
                     .line(person.meetings.to_string(), p.soft)
                     .w(52.0),
             )
-            .child(roles::META.line(date, p.soft).w(65.0))
-            .child(roles::META.line(person.open.to_string(), p.soft).w(40.0))
+            .child(roles::META.line(date, p.soft).w(LAST_SEEN_CELL))
+            .child(
+                roles::META
+                    .line(person.open.to_string(), p.soft)
+                    .w(OPEN_CELL),
+            )
             .child(side_control(person, k, p))
             .child(menu.w(32.0));
     }
@@ -452,8 +471,7 @@ pub fn person_row(
 }
 pub fn pane(s: &State, k: &Kit, p: Palette, _narrow: bool, layer: &mut Vec<El>) -> El {
     let tab = s.people.tab;
-    // External rows need an extra company column.
-    let compact = tab == 1 || s.app_w.get() - nav::width(s) < COLUMN + 2.0 * SIDE_GUTTER;
+    let compact = s.app_w.get() - nav::width(s) < COLUMN + 2.0 * SIDE_GUTTER;
     let doc = col()
         .pt(22.0)
         .pb(32.0)
