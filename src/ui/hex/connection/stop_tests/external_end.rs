@@ -277,6 +277,7 @@ fn failed_save_retains_ownership_and_retries_only_a_matching_record() {
 fn assert_reopens(api: &Fixture, id: &str, notes: &str) {
     let mut state = State::new();
     isolate_poll(&mut state);
+    state.hex_apply(Msg::Installation(Installation::Incomplete, None));
     // Avoid a capabilities probe unrelated to the reopen.
     state.hex.caps_version = Some("test".into());
     report(api, &mut state, "idle", None);
