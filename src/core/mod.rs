@@ -20,6 +20,7 @@ pub mod growing_wav;
 #[cfg(any(windows, test))]
 pub(crate) mod hex_pin;
 pub(crate) mod idle_pass;
+pub mod knowledge_scope;
 pub mod lid;
 pub mod meeting_completion;
 pub mod meeting_delete;
