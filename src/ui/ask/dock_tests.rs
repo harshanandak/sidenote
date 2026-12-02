@@ -37,7 +37,7 @@ pub(super) fn focus_question(rt: &mut Runtime<State>) {
 }
 
 #[test]
-fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
+fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
     let mut rt = home((900.0, 480.0));
     assert!(rt.find("ask-attach").is_none());
     let rest = element(&rt, "ask-pill").rect;
@@ -55,32 +55,13 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
     assert_eq!(suggestions.rect[3], 48.0);
     assert_eq!(suggestions.rect[1] + suggestions.rect[3], field.rect[1]);
     assert!(rt.find("ask-attach").is_none());
-    let mic = element(&rt, "ask-mic");
+    assert!(rt.find("ask-mic").is_none());
     let send = element(&rt, "ask-send");
     let [left, _, width, _] = field.rect;
     assert_eq!(element(&rt, "ask-input").rect[0] - left, 20.0);
     assert_eq!(left + width - send.rect[0] - send.rect[2], 8.0);
-    assert_eq!(send.rect[0] - mic.rect[0] - mic.rect[2], 4.0);
     let options = element(&rt, "ask-options");
-    assert_eq!(mic.rect[0] - options.rect[0] - options.rect[2], 4.0);
-    assert_eq!(mic.label.as_deref(), Some("Microphone"));
-    assert!(!mic.focusable);
-    assert!(mic.rect[2] > 0.0 && mic.opacity > 0.0);
-    assert_eq!(
-        mic.help.as_deref(),
-        Some("Voice input is unavailable in Ask")
-    );
-    assert_eq!((mic.rect[2], mic.rect[3]), (32.0, 32.0));
-    rt.update(|_, tx| tx.focus("ask-options", true));
-    settle(&mut rt);
-    let key = "ask-mic";
-    let (x, y) = rt.find(key).unwrap();
-    rt.pointer_move(x, y);
-    rt.pointer_down(x, y);
-    rt.pointer_up(x, y);
-    settle(&mut rt);
-    assert!(element(&rt, "ask-options").focused, "{key} moved focus");
-    focus_question(&mut rt);
+    assert_eq!(send.rect[0] - options.rect[0] - options.rect[2], 4.0);
 
     rt.key(Key::Text("x".into()).into());
     settle(&mut rt);
@@ -92,7 +73,7 @@ fn focused_ask_shows_unavailable_controls_and_typing_switches_to_send() {
 
     rt.key(Key::Backspace.into());
     settle(&mut rt);
-    assert_eq!(element(&rt, "ask-mic").label.as_deref(), Some("Microphone"));
+    assert!(rt.find("ask-mic").is_none());
 }
 
 #[test]
