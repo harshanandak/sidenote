@@ -887,12 +887,13 @@ fn meeting_source_time_works_by_keyboard_in_the_new_rows() {
         return;
     }
     let mut rt = page_with_cited_point();
-    // The pill is hidden, 21 px high, 6 px in from the row's right edge, and reachable by Tab.
+    // The hidden pill uses the 16 px META line plus 2 px padding on each side.
+    // It sits 6 px in from the row's right edge and is reachable by Tab.
     let (row, pill) = (
         rect_of(&rt, "meeting-point-pt-0-0"),
         rect_of(&rt, "meeting-source-pt-0-0"),
     );
-    assert_eq!(pill[3], 21.0);
+    assert_eq!(pill[3], 20.0);
     assert_eq!(row[0] + row[2] - (pill[0] + pill[2]), 6.0);
     rt.update(|_, tx| tx.focus("meeting-source-pt-0-0", true));
     rt.frame(0.2);
@@ -5735,7 +5736,7 @@ fn the_hidden_time_pill_leaves_the_whole_row_to_the_text_on_a_phone() {
     let pill = rect_of(&rt, "meeting-source-pt-0-0");
     assert_eq!(
         (pill[3], row[0] + row[2] - (pill[0] + pill[2])),
-        (21.0, 6.0)
+        (20.0, 6.0)
     );
     // On the wide page the pill is in the row, so the text has less.
     let (_, text, free) = space(&page_with_cited_point());

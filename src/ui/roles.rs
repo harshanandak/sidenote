@@ -93,6 +93,8 @@ pub const READ: Role = Role::new(BODY, 400.0, BODY_LH);
 pub const SMALL: Role = Role::new(12.0, 400.0, 18.0);
 /// The name in a dense row: a setting, a finding, a memory claim, a sidebar place.
 pub const NAME: Role = Role::new(12.5, 600.0, 19.0);
+/// The wordmark beside the sidebar logo.
+pub const WORDMARK: Role = Role::new(14.0, 600.0, 20.0);
 /// Places in the sidebar and Settings list, and menu labels.
 pub const NAV: Role = Role::new(12.5, 400.0, 18.0);
 /// Tabs, buttons, links and menu items.
@@ -187,6 +189,7 @@ mod tests {
             ("r-meta", META, (11.5, 16.0, 400.0, 0.1, "'tnum' 1")),
             ("r-small", SMALL, (12.0, 18.0, 400.0, 0.0, "")),
             ("r-name", NAME, (12.5, 19.0, 600.0, 0.0, "")),
+            ("r-word", WORDMARK, (14.0, 20.0, 600.0, 0.0, "")),
             ("r-group", GROUP, (12.5, 18.0, 600.0, 0.05, "")),
             ("r-title", TITLE, (13.5, 20.0, 500.0, 0.0, "")),
             ("reading text", READ, (13.5, 22.0, 400.0, 0.0, "")),
