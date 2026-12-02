@@ -167,7 +167,7 @@ pub(super) fn chosen_sized(
         duration_ms,
     )
 }
-fn joined_selection((revision, rendered, reasons, language): Reading) -> Selection {
+pub(super) fn joined_selection((revision, rendered, reasons, language): Reading) -> Selection {
     Selection {
         revision,
         transcript: None,

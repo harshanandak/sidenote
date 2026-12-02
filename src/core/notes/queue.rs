@@ -1,11 +1,13 @@
 use super::{
     Admission, Engine, Helper, JobState, Language, NotesSettings, Request,
     attempt::{self, Generation},
+    external_baselines::{self, Capture},
     helper::{self, Failure, Run},
-    language, prompt, schema, transcript, translation,
+    joined, language, prompt, schema, transcript, translation,
 };
 use crate::core::failure::{AtStage, Stage};
 use crate::core::meeting_job::{self, Stage as JobStage};
+use crate::core::meeting_router::inputs::Snapshot;
 use crate::core::{self, agent_instructions::Agent, file_reads, store_io};
 use crate::platform::CommandExt;
 use serde::{Deserialize, Serialize};
@@ -83,15 +85,36 @@ impl Job {
         }
     }
     fn ready(&self, time: i64, root: &Path) -> bool {
-        (matches!(self.state, JobState::Queued | JobState::Running)
-            && (self.message != "waiting for transcript revision"
-                || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
-                || self.next_try_at.is_none_or(|at| at <= time)))
+        (matches!(
+            self.state,
+            JobState::Queued | JobState::Running | JobState::InputBlocked
+        ) && (self.message != WAITING_FOR_TRANSCRIPT
+            || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
+            || self.next_try_at.is_none_or(|at| at <= time)))
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
     }
+    pub(super) fn waiting_for_transcript(&self) -> bool {
+        self.state == JobState::Queued && self.message == WAITING_FOR_TRANSCRIPT
+    }
 }
+
+pub(super) const WAITING_FOR_TRANSCRIPT: &str = "waiting for transcript revision";
+
+pub(crate) fn verified_ended_capture(
+    root: &Path,
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+) -> io::Result<Option<Capture>> {
+    let job = read(root, &saved.id)?;
+    let revision = job.as_ref().and_then(|job| job.input_revision.as_deref());
+    if !binding(folder, saved.parts.len(), revision)? {
+        return Ok(None);
+    }
+    verify_capture(folder, saved, revision).map(Some)
+}
+
 enum Input {
-    Original,
+    Original(Option<Box<Capture>>),
     Saved(String),
     Pinned(Box<transcript::Selection>),
 }
@@ -106,7 +129,138 @@ fn saved_redo(folder: &Path, job: &Job) -> Option<Input> {
     let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX).ok()?;
     (!saved.trim().is_empty()).then_some(Input::Saved(saved))
 }
-fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Option<Input>> {
+
+fn binding_path(folder: &Path, parts: usize) -> PathBuf {
+    folder.join(format!("sidenote-notes-binding-{parts}"))
+}
+
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(super) static BINDING_READ_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
+fn read_binding_marker(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(all(test, windows))]
+    if let Some(code) = BINDING_READ_ERROR.get() {
+        return Err(io::Error::from_raw_os_error(code));
+    }
+    Snapshot::read_file(path, 128)
+}
+
+fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<bool> {
+    let ended = revision.and_then(|r| r.strip_prefix("ended:"));
+    let current = ended.is_some_and(|r| {
+        r.split(':')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .is_none_or(|n: usize| n == parts)
+    });
+    let valid = ended
+        .and_then(|r| r.split_once(':'))
+        .is_some_and(|(_, digest)| {
+            current && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
+        });
+    match read_binding_marker(&binding_path(folder, parts)) {
+        Ok(bytes) if valid && revision.map(str::as_bytes) == Some(bytes.as_slice()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !current => Ok(false),
+        Err(error)
+            if error.kind() == io::ErrorKind::PermissionDenied
+                && !core::meeting_delete::busy(&error) =>
+        {
+            Err(store_io::invalid(
+                "Restore read access to the original notes binding",
+            ))
+        }
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Err(store_io::invalid(
+            "Restore the original notes receipt and prepared input",
+        )),
+    }
+}
+
+fn current_binding(
+    root: &Path,
+    id: &str,
+    revision: Option<&str>,
+) -> io::Result<Option<(PathBuf, core::meeting_parts::Meeting)>> {
+    let Some(saved) = core::meeting_parts::read(root, id)?
+        .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len())
+    else {
+        return Ok(None);
+    };
+    let folder = core::meeting_parts::inputs(root).join(id);
+    Ok(binding(&folder, saved.parts.len(), revision)?.then_some((folder, saved)))
+}
+
+fn binding_refused(root: &Path, id: &str, revision: Option<&str>) -> bool {
+    current_binding(root, id, revision).is_err_and(|e| e.kind() == io::ErrorKind::InvalidData)
+}
+
+pub(super) fn visible_state(
+    root: &Path,
+    id: &str,
+    revision: Option<&str>,
+    state: JobState,
+    transcript_wait: bool,
+) -> JobState {
+    // Project the refusal from the admitted files without rewriting the receipt.
+    let refused = match current_binding(root, id, revision) {
+        Err(error) => error.kind() == io::ErrorKind::InvalidData,
+        Ok(Some((folder, saved)))
+            if state == JobState::Queued
+                || (state == JobState::Running && !job_owned(root, id).unwrap_or(false)) =>
+        {
+            (transcript_wait && core::recording_guard::receipt_unreadable(root, id))
+                || verify_capture(&folder, &saved, revision).is_err_and(|error| {
+                    !core::meeting_delete::busy(&error)
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::InvalidData
+                                | io::ErrorKind::UnexpectedEof
+                                | io::ErrorKind::PermissionDenied
+                        )
+                })
+        }
+        Ok(_) => false,
+    };
+    if refused {
+        JobState::InputBlocked
+    } else {
+        state
+    }
+}
+
+fn retained_capture(
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    job: &Job,
+) -> io::Result<Option<Capture>> {
+    if !binding(folder, saved.parts.len(), job.input_revision.as_deref())? {
+        return Ok(None);
+    }
+    verify_capture(folder, saved, job.input_revision.as_deref()).map(Some)
+}
+
+fn verify_capture(
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    revision: Option<&str>,
+) -> io::Result<Capture> {
+    let capture = Capture::read(folder, saved)?;
+    if revision != Some(capture.revision().as_str()) {
+        return Err(store_io::invalid("Admitted recording input changed"));
+    }
+    Ok(capture)
+}
+
+fn job_input(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    job: &Job,
+    publish: bool,
+) -> io::Result<Option<Input>> {
+    let receipt = job.input_revision.as_deref();
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
     if let Some(m) = core::meeting_parts::read(root, id)? {
@@ -127,8 +281,28 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         }
-        let revision = core::recording_source::revision::input(&folder)?;
         let automatic_aggregate = m.ended_in_hex() && m.requested_parts == m.parts.len();
+        if automatic_aggregate {
+            match (retained_capture(&folder, &m, job), receipt) {
+                (Ok(Some(capture)), Some(revision)) => {
+                    return match capture.eligible(root, id, revision, publish) {
+                        Ok(true) => Ok(Some(Input::Original(Some(Box::new(capture))))),
+                        Ok(false) => Ok(None),
+                        Err(error)
+                            if job.state == JobState::InputBlocked
+                                || job.waiting_for_transcript()
+                                || core::meeting_delete::busy(&error) =>
+                        {
+                            Ok(None)
+                        }
+                        Err(error) => Err(error),
+                    };
+                }
+                (Ok(None), _) => {}
+                _ => return Ok(None),
+            }
+        }
+        let revision = core::recording_source::revision::input(&folder)?;
         if m.requested_parts == 0
             || (job.request.is_none() && !automatic_aggregate)
             || job.input_revision.as_ref() != Some(&revision)
@@ -136,10 +310,13 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
             return Ok(None);
         }
     }
+    if receipt.is_some_and(|revision| revision.starts_with("ended:")) {
+        return Ok(None);
+    }
     use core::recording_guard::Eligibility;
     let folder = meetings.join(id);
     match core::recording_guard::eligibility(root, meetings, id)? {
-        Eligibility::Eligible => Ok(Some(Input::Original)),
+        Eligibility::Eligible => Ok(Some(Input::Original(None))),
         Eligibility::Unknown if complete(&folder) => {
             if let Some(pin) = job.transcript_revision.as_deref()
                 && core::meeting_router::jobs::notes_enabled(root)?
@@ -242,8 +419,22 @@ fn scheduled_job(root: &Path, id: &str) -> io::Result<Option<Arc<Job>>> {
     Ok(job)
 }
 pub(crate) fn accepted(root: &Path, meetings: &Path, id: &str) -> io::Result<bool> {
-    let revision = core::recording_source::revision::input(&meetings.join(id))?;
-    Ok(read(root, id)?.is_some_and(|job| job.input_revision.as_ref() == Some(&revision)))
+    match read(root, id)? {
+        Some(job) => matches_input(root, &meetings.join(id), id, &job),
+        None => Ok(false),
+    }
+}
+
+fn matches_input(root: &Path, folder: &Path, id: &str, job: &Job) -> io::Result<bool> {
+    if let Some(saved) = core::meeting_parts::read(root, id)?
+        .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len())
+    {
+        let capture = retained_capture(folder, &saved, job);
+        if !matches!(capture, Ok(None)) {
+            return Ok(capture.is_ok());
+        }
+    }
+    Ok(job.input_revision.as_ref() == Some(&core::recording_source::revision::input(folder)?))
 }
 
 pub(in crate::core) fn try_job_claim(
@@ -253,14 +444,28 @@ pub(in crate::core) fn try_job_claim(
     core::meeting_delete::MeetingClaim::try_lock(&jobs(root).join(format!("{id}.lock")))
 }
 
+#[cfg(all(test, windows))]
+type JobClaimCheckpoint = Box<dyn FnMut(&str)>;
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(super) static BEFORE_JOB_CLAIM: std::cell::RefCell<Option<JobClaimCheckpoint>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 #[cfg(test)]
 thread_local! {
     pub(super) static ON_ADMISSION_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+    pub(super) static AFTER_BOUND_CAPTURE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
 }
 fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -> io::Result<()> {
     if state != JobState::Running {
         job.active_attempt = None;
+    }
+    let sorting_pending = job.sorting_pending;
+    if matches!(state, JobState::Done { .. }) {
+        job.sorting_pending = false;
     }
     job.state = state;
     job.updated_at = now();
@@ -269,7 +474,8 @@ fn write(root: &Path, id: &str, job: &mut Job, state: JobState, message: &str) -
         JobState::BackendError { next_try_ms, .. } => next_try_ms,
         _ => None,
     };
-    store_io::write(&job_path(root, id), job)?;
+    store_io::write(&job_path(root, id), job)
+        .inspect_err(|_| job.sorting_pending = sorting_pending)?;
     let _ = log(root, id, message);
     Ok(())
 }
@@ -369,7 +575,13 @@ pub(crate) fn enqueue_request(
         (mode.is_none() && unchanged(job))
             || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
     };
-    if let Some(job) = read(root, id)?.filter(keep) {
+    let previous = read(root, id)?;
+    let check = |job: Option<&Job>| {
+        current_binding(root, id, job.and_then(|j| j.input_revision.as_deref()))
+            .map(|binding| binding.is_some())
+    };
+    check(previous.as_ref())?;
+    if let Some(job) = previous.filter(keep) {
         return Ok(Admission::Existing(job.generation));
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
@@ -378,6 +590,11 @@ pub(crate) fn enqueue_request(
         checkpoint();
     }
     let previous = read(root, id)?;
+    if check(previous.as_ref())? {
+        return Err(store_io::invalid(
+            "This notes request is already bound to its prepared input",
+        ));
+    }
     if let Some(job) = previous.as_ref().filter(|job| keep(job)) {
         return Ok(Admission::Existing(job.generation.clone()));
     }
@@ -463,6 +680,7 @@ fn failure(root: &Path, id: &str, job: &mut Job, error: Failure) -> io::Result<(
             "HELPER_UNAVAILABLE_LINUX",
         ),
         Failure::Consent => (JobState::NoHelper, "notes permission changed"),
+        Failure::InputBlocked => (JobState::InputBlocked, "recording guard could not be read"),
         Failure::Missing => (JobState::HelperMissing, "agent missing"),
         Failure::Limit { exit } => (JobState::HelperLimit { exit }, "HELPER_LIMIT"),
         Failure::Auth { exit } => (JobState::HelperAuth { exit }, "HELPER_AUTH"),
@@ -537,7 +755,18 @@ fn process(
     run: &mut impl Run,
     input: Input,
 ) -> io::Result<()> {
-    if !matches!(input, Input::Pinned(_))
+    let captured = match input {
+        Input::Original(ref capture) => capture.as_deref(),
+        _ => None,
+    };
+    let resume_sorting = captured.is_some() && job.sorting_pending;
+    let extract_redo = job.request == Some(Request::RedoTasks) && !resume_sorting;
+    let bound_retry = captured.is_some()
+        && !resume_sorting
+        && matches!(job.request, Some(Request::TryAgain | Request::RedoTasks));
+    let keep_saved_input = resume_sorting || bound_retry;
+    if !keep_saved_input
+        && !matches!(input, Input::Pinned(_))
         && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
     {
         job.transcript_revision = None;
@@ -559,8 +788,20 @@ fn process(
         }
         Err(e) => return Err(e),
     };
+    if bound_retry && !folder.join("english-summary.json").try_exists()? {
+        return write(
+            root,
+            id,
+            job,
+            JobState::InputBlocked,
+            "saved notes are missing",
+        );
+    }
     let _ = log(root, id, &format!("notes engine=app meeting={id}"));
-    let m = manifest(&folder)?;
+    let m = match captured {
+        Some(input) => serde_json::from_slice(&input.manifest)?,
+        None => manifest(&folder)?,
+    };
     if m["status"] != "complete" {
         return write(
             root,
@@ -572,7 +813,9 @@ fn process(
     }
     let sort_only =
         job.sorting_pending || matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
-    job.input_revision = core::recording_source::revision::input(&folder).ok();
+    if captured.is_none() {
+        job.input_revision = core::recording_source::revision::input(&folder).ok();
+    }
     if meeting_job::preserve_summary(&folder, sort_only || job.replace_summary) {
         return write(
             root,
@@ -620,11 +863,73 @@ fn process(
     pinned.helper = Some(helper);
     pinned.model = job.model.clone();
     let settings = &pinned;
+    if let Some((input, revision)) = captured.zip(job.input_revision.as_deref())
+        && let Err(error) = (prompt::Source::Captured {
+            input,
+            id,
+            revision,
+        })
+        .check(root)
+    {
+        return failure(root, id, job, error);
+    }
     let attempt = attempt::Attempt::start(root, id, job)?;
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
+    let saved_export = || -> io::Result<Option<String>> {
+        let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
+        Ok((!saved.trim().is_empty()).then_some(saved))
+    };
     let (routed, saved) = match input {
-        Input::Original => (
+        _ if resume_sorting => (None, None),
+        Input::Original(Some(ref capture)) if bound_retry => {
+            // RedoTasks uses its saved export. TryAgain prefers the accepted immutable reading.
+            let redo = if extract_redo { saved_export()? } else { None };
+            let pin = job.transcript_revision.as_deref();
+            if redo.is_some() {
+                (None, redo)
+            } else if let Some(reading) = pin
+                .map(|pin| joined::pinned(root, id, pin))
+                .transpose()?
+                .flatten()
+            {
+                (Some(transcript::joined_selection(reading)), None)
+            } else if let Some(saved) = if extract_redo { None } else { saved_export()? } {
+                (None, Some(saved))
+            } else if pin.is_none() {
+                (None, Some(transcript::render(capture.transcript()?)))
+            } else {
+                return write(
+                    root,
+                    id,
+                    job,
+                    JobState::InputBlocked,
+                    "saved notes transcript and pinned reading unavailable",
+                );
+            }
+        }
+        Input::Original(Some(ref capture)) => {
+            let frames = external_baselines::frames(&capture.baselines, capture.parts.len())?;
+            let retained = joined::Retained {
+                requested_ms: m["notes_requested_at_ms"]
+                    .as_i64()
+                    .unwrap_or(job.updated_at),
+                parts: &capture.parts,
+                frames: &frames,
+                transcript: capture.transcript()?,
+            };
+            let reading = joined::chosen_with(
+                root,
+                meetings,
+                id,
+                &folder,
+                job.transcript_revision.as_deref(),
+                (end.unwrap_or(job.updated_at), now()),
+                Some(&retained),
+            )?;
+            (reading.map(transcript::joined_selection), None)
+        }
+        Input::Original(None) => (
             transcript::chosen_sized(
                 root,
                 id,
@@ -645,11 +950,11 @@ fn process(
             (Some(*selection), None)
         }
     };
-    if let Some(selection) = &routed {
+    if !keep_saved_input && let Some(selection) = &routed {
         job.transcript_revision = Some(selection.revision.clone());
         job.routing_fallbacks = selection.reasons.clone();
     }
-    if !sort_only {
+    if !sort_only && !keep_saved_input {
         let previous = job.translation.as_ref().filter(|state| {
             state.snapshot.as_ref().is_some_and(|snapshot| {
                 routed
@@ -666,16 +971,26 @@ fn process(
     }
     store_io::write(&job_path(root, id), job)?;
     let mut english = None;
-    if !sort_only && let Some(state) = job.translation.as_mut() {
+    if !sort_only
+        && !keep_saved_input
+        && let Some(state) = job.translation.as_mut()
+    {
         english = translation::invoke(routed.as_ref(), state, run);
         store_io::write(&job_path(root, id), job)?;
     }
     // Status only: how the passes went for the transcript this summary is written from.
-    let passes = routed
-        .as_ref()
-        .map_or(Some(Language::EnglishOnly), |selection| selection.language);
+    let passes = routed.as_ref().map_or(
+        (!bound_retry).then_some(Language::EnglishOnly),
+        |selection| selection.language,
+    );
     let passes_revision = routed.as_ref().map(|selection| selection.revision.clone());
-    let mut transcript = if let Some(selection) = routed {
+    let baseline = || match captured {
+        Some(input) => Ok(transcript::render(input.transcript()?)),
+        None => transcript::read(&folder),
+    };
+    let mut transcript = if resume_sorting {
+        String::new()
+    } else if let Some(selection) = routed {
         // Translation is all or nothing: a failure leaves the original text in place.
         english.map_or_else(|| selection.render(), |e| selection.render_english(&e))
     } else if let Some(saved) = saved {
@@ -683,18 +998,18 @@ fn process(
     } else if job.request == Some(Request::RedoTasks) {
         let existing = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
         if existing.trim().is_empty() {
-            transcript::read(&folder)?
+            baseline()?
         } else {
             existing
         }
-    } else if job.replace_summary {
-        let fresh = transcript::read(&folder)?;
+    } else if job.replace_summary || captured.is_some() {
+        let fresh = baseline()?;
         store_io::atomic_write(&folder.join("english-transcript.md"), fresh.as_bytes())?;
         fresh
     } else {
         transcript::write(&folder)?
     };
-    if transcript.is_empty() {
+    if !resume_sorting && transcript.is_empty() {
         return write(root, id, job, JobState::Empty, "empty transcript");
     }
     let minutes = duration
@@ -732,8 +1047,14 @@ fn process(
             );
         }
     }
-    let typed = text(&folder.join("notes.md"), file_reads::JOURNAL_MAX)?;
-    let glossary = run.glossary();
+    let (typed, glossary) = if resume_sorting {
+        (String::new(), Vec::new())
+    } else {
+        (
+            text(&folder.join("notes.md"), file_reads::JOURNAL_MAX)?,
+            run.glossary(),
+        )
+    };
     if !prompt::bounded_inputs(&typed, &glossary) {
         return write(
             root,
@@ -767,7 +1088,16 @@ fn process(
         .and_then(chrono::DateTime::from_timestamp_millis)
         .map(|d| d.with_timezone(&chrono::Local).date_naive())
         .ok_or_else(|| store_io::invalid("Missing meeting date"))?;
-    if job.request == Some(Request::RedoTasks) {
+    let capture_revision = captured.map(Capture::revision);
+    let prompt_source = captured.zip(capture_revision.as_deref()).map_or(
+        prompt::Source::File(&folder, id),
+        |(input, revision)| prompt::Source::Captured {
+            input,
+            id,
+            revision,
+        },
+    );
+    if extract_redo {
         // The automatic Tasks switch does not apply to an explicit redo.
         return redo_tasks(
             job,
@@ -776,6 +1106,7 @@ fn process(
                 root,
                 folder: &folder,
                 id,
+                prompt_source,
                 settings,
                 transcript: &transcript,
                 typed: &typed,
@@ -789,15 +1120,20 @@ fn process(
     let (summary, fallback) = if sort_only {
         let mut summary = edits.generated()?;
         let replacement = job.sorting_pending && job.replace_summary;
-        if !replacement {
+        if !replacement && job.request != Some(Request::RedoTasks) {
             edits.overlay(&mut summary)?;
         }
         (
             existing_summary(summary)?,
-            replacement && job.instructions == "default-fallback",
+            (resume_sorting || replacement) && job.instructions == "default-fallback",
         )
     } else {
         if !folder.join("quick-title.json").exists() {
+            if captured.is_some()
+                && let Err(error) = prompt_source.check(root)
+            {
+                return failure(root, id, job, error);
+            }
             stage(root, id, job, JobStage::Title)?;
             let title_model = if helper == Helper::Claude {
                 "claude-haiku-5-5"
@@ -840,17 +1176,21 @@ fn process(
             &teams,
             &glossary,
         );
+        let mut saved_stamp = None;
         if job.replace_summary {
             match edits.generated() {
                 Ok(previous) => {
-                    prompt::append_corrections(&mut material, &edits.corrections(&previous)?)?
+                    prompt::append_corrections(&mut material, &edits.corrections(&previous)?)?;
+                    if bound_retry && passes.is_none() {
+                        saved_stamp = previous.get("made_by").cloned();
+                    }
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
         }
         let call = prompt::Call {
-            source: Some((&folder, id)),
+            source: Some(prompt_source),
             base_override: crate::core::UiPrefs::load(root)
                 .meeting_summary_templates
                 .get(id)
@@ -885,6 +1225,8 @@ fn process(
         let mut made_by = prompt::provenance(helper, model, answer.custom, answer.fallback);
         if let Some(passes) = passes {
             language::stamp(&mut made_by, passes, passes_revision.as_deref());
+        } else if let Some(stamp) = saved_stamp {
+            language::inherit_stamp(&mut made_by, &stamp);
         }
         summary.made_by = Some(made_by);
         let bytes = serde_json::to_vec_pretty(&summary)?;
@@ -898,7 +1240,12 @@ fn process(
         );
         stage(root, id, job, JobStage::Publish)?;
         match settle.publish_summary(id, &serde_json::from_slice(&bytes)?, !job.replace_summary) {
-            Ok(()) => job.sorting_pending = job.replace_summary,
+            Ok(()) => {
+                job.sorting_pending = job.replace_summary || captured.is_some();
+                if captured.is_some() {
+                    stage(root, id, job, JobStage::Tasks)?;
+                }
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 return write(
                     root,
@@ -935,7 +1282,7 @@ fn process(
             );
         }
     };
-    if !tasks_enabled {
+    if !tasks_enabled && job.request != Some(Request::RedoTasks) {
         return write(
             root,
             id,
@@ -951,7 +1298,7 @@ fn process(
     let material = prompt::task_material(&summary, &projects)?;
     let call = prompt::Call {
         base_override: None,
-        source: Some((&folder, id)),
+        source: Some(prompt_source),
         root,
         helper,
         model,
@@ -963,6 +1310,7 @@ fn process(
     });
     let tasks_failed = match answer {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
+        Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
         Ok(answer) => {
             if answer.fallback {
                 let _ = log(root, id, "tasks used default fallback");
@@ -1081,11 +1429,16 @@ pub(super) fn drain_locked(
             }
             match scheduled_job(root, id) {
                 Ok(Some(job)) if job.ready(now(), root) => {
-                    if job_input(root, meetings, id, &job)?.is_some() {
+                    if job_input(root, meetings, id, &job, false)?.is_some() {
                         ready.push(id.to_owned());
+                    } else if job.state == JobState::InputBlocked {
+                        deferred.insert(id.to_owned());
                     }
                 }
-                Ok(Some(job)) if job.state == JobState::HelperMissing => {
+                Ok(Some(job))
+                    if job.state == JobState::HelperMissing
+                        && !binding_refused(root, id, job.input_revision.as_deref()) =>
+                {
                     missing.push((id.to_owned(), job.as_ref().clone()))
                 }
                 Err(_) => {
@@ -1138,8 +1491,20 @@ pub(super) fn drain_locked(
         let Some(id) = ready.into_iter().next() else {
             return Ok(());
         };
-        let Some(_recycle) = core::meeting_delete::claim_write(root, &id)? else {
-            continue;
+        #[cfg(all(test, windows))]
+        BEFORE_JOB_CLAIM.with_borrow_mut(|checkpoint| {
+            if let Some(checkpoint) = checkpoint {
+                checkpoint(&id);
+            }
+        });
+        let _recycle = match core::meeting_delete::claim_write(root, &id) {
+            Ok(Some(claim)) => claim,
+            Ok(None) => continue,
+            Err(error) if core::meeting_delete::busy(&error) => {
+                deferred.insert(id);
+                continue;
+            }
+            Err(error) => return Err(error),
         };
         let _job_lock =
             core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
@@ -1150,9 +1515,16 @@ pub(super) fn drain_locked(
             continue;
         }
         // Keep the input read under the claims so processing cannot fall back to the capture.
-        let Some(mut input) = job_input(root, meetings, &id, &job)? else {
+        let Some(mut input) = job_input(root, meetings, &id, &job, true)? else {
+            deferred.insert(id);
             continue;
         };
+        #[cfg(test)]
+        if matches!(input, Input::Original(Some(_)))
+            && let Some(checkpoint) = AFTER_BOUND_CAPTURE.take()
+        {
+            checkpoint();
+        }
         #[cfg(all(test, windows))]
         if let Some(hook) = BEFORE_PIN_CHECK.take() {
             assert!(matches!(input, Input::Pinned(_)));
@@ -1173,24 +1545,30 @@ pub(super) fn drain_locked(
             let routing_pending = result
                 .as_ref()
                 .is_err_and(|e| store_io::message(e) == Some("routing_pending"));
+            if routing_pending {
+                let time = now();
+                before.state = JobState::Queued;
+                before.next_try_at = Some(
+                    before
+                        .next_try_at
+                        .filter(|&due| due > time)
+                        .unwrap_or(time.saturating_add(1000)),
+                );
+                before.message = WAITING_FOR_TRANSCRIPT.into();
+                store_io::write(&job_path(root, &id), &before)?;
+                continue;
+            }
             before.transcript_revision = job.transcript_revision;
             before.routing_fallbacks = job.routing_fallbacks;
             before.translation = job.translation;
-            if routing_pending {
-                before.next_try_at = Some(now().saturating_add(1000));
-                before.message = "waiting for transcript revision".into();
-            }
             before.sorting_pending |= job.sorting_pending
                 || (!before.replace_summary
                     && before.request != Some(Request::RedoTasks)
                     && meetings.join(&id).join("english-summary.json").is_file());
-            if before.replace_summary && job.sorting_pending {
+            if job.sorting_pending {
                 before.instructions = job.instructions;
             }
             store_io::write(&job_path(root, &id), &before)?;
-            if routing_pending {
-                continue;
-            }
             return Ok(());
         }
         if result.is_err() {
@@ -1205,6 +1583,9 @@ pub(super) fn drain_locked(
                 },
                 "local notes data could not be read or written",
             )?;
+        }
+        if job.state == JobState::InputBlocked {
+            deferred.insert(id);
         }
     }
 }
@@ -1338,7 +1719,8 @@ pub(in crate::core) fn start_worker_in(
             match scheduled_job(root, id) {
                 Ok(Some(job)) => {
                     job.ready(time, root)
-                        && job_input(root, meetings, id, &job).is_ok_and(|input| input.is_some())
+                        && job_input(root, meetings, id, &job, false)
+                            .is_ok_and(|input| input.is_some())
                 }
                 Err(_) => true,
                 Ok(None) => false,
@@ -1434,6 +1816,7 @@ struct Redo<'a> {
     root: &'a Path,
     folder: &'a Path,
     id: &'a str,
+    prompt_source: prompt::Source<'a>,
     settings: &'a NotesSettings,
     transcript: &'a str,
     typed: &'a str,
@@ -1446,6 +1829,7 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
         root,
         folder,
         id,
+        prompt_source,
         settings,
         transcript,
         typed,
@@ -1480,7 +1864,7 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
         helper,
         model,
         timeout: helper::TASKS_TIMEOUT,
-        source: Some((folder, id)),
+        source: Some(prompt_source),
     };
     stage(root, id, job, JobStage::Tasks)?;
     let answer = match call.ladder_output(run,Agent::Tasks,&material,|raw| {
@@ -1501,6 +1885,16 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
     core::TaskStore::new(root.to_owned()).preserve_redo(id, &old.todo, &new.todo)?;
     core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
         .publish_summary(id, &source, false)?;
+    if matches!(prompt_source, prompt::Source::Captured { .. }) {
+        job.sorting_pending = true;
+        job.instructions = match (answer.fallback, answer.custom) {
+            (true, _) => "default-fallback",
+            (_, true) => "custom",
+            _ => "default",
+        }
+        .into();
+        stage(root, id, job, JobStage::Tasks)?;
+    }
     let sorted = call.ladder(
         run,
         Agent::Tasks,
@@ -1509,6 +1903,7 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
     );
     let tasks_failed = match sorted {
         Err(Failure::Busy) => return Err(io::ErrorKind::WouldBlock.into()),
+        Err(Failure::InputBlocked) => return failure(root, id, job, Failure::InputBlocked),
         Ok(sorted) => {
             core::settle::Store::new(root.to_owned(), folder.parent().unwrap().to_owned())
                 .publish_projects(
@@ -1534,10 +1929,12 @@ fn redo_tasks(job: &mut Job, run: &mut impl Run, redo: Redo<'_>) -> io::Result<(
 
 /// Publication must belong to this joined input, rather than the previous notes job.
 pub fn input_finished(root: &Path, folder: &Path, id: &str) -> io::Result<bool> {
-    let revision = core::recording_source::revision::input(folder)?;
-    Ok(read(root, id)?.is_some_and(|job| {
-        matches!(job.state, JobState::Done { .. }) && job.input_revision.as_ref() == Some(&revision)
-    }))
+    match read(root, id)? {
+        Some(job) if matches!(job.state, JobState::Done { .. }) => {
+            matches_input(root, folder, id, &job)
+        }
+        _ => Ok(false),
+    }
 }
 
 pub(crate) fn recycle_busy(
@@ -1554,8 +1951,37 @@ pub(crate) fn recycle_busy(
 }
 
 pub fn active(root: &Path, id: &str) -> io::Result<bool> {
-    Ok(
-        read(root, id)?
-            .is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running)),
-    )
+    Ok(read(root, id)?.is_some_and(|job| {
+        let transcript_wait = job.waiting_for_transcript();
+        matches!(
+            visible_state(
+                root,
+                id,
+                job.input_revision.as_deref(),
+                job.state,
+                transcript_wait
+            ),
+            JobState::Queued | JobState::Running
+        )
+    }))
+}
+
+#[cfg(all(test, windows))]
+pub(super) fn bind_fixture(
+    root: &Path,
+    folder: &Path,
+    saved: &core::meeting_parts::Meeting,
+    settings: &NotesSettings,
+) -> io::Result<Generation> {
+    let revision = Capture::read(folder, saved)?.revision();
+    let generation = Generation::new()?;
+    let mut job = Job::new(None, settings);
+    job.generation = Some(generation.clone());
+    store_io::atomic_write(
+        &binding_path(folder, saved.parts.len()),
+        revision.as_bytes(),
+    )?;
+    job.input_revision = Some(revision);
+    store_io::write(&job_path(root, &saved.id), &job)?;
+    Ok(generation)
 }

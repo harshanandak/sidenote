@@ -1,0 +1,297 @@
+{
+  "revision": "ba0ee7cad2e9af36df4d8c2b5ad4a4ceda3c44ae181009e21964fdcaebb5eda1",
+  "generation": "700",
+  "plan_revision": "3000000000000000000000000000000000000000000000000000000000000003",
+  "baseline": [
+    {
+      "id": "capture-a-000",
+      "start": 0.0,
+      "end": 8.0,
+      "track": "microphone",
+      "speaker": "Aarav Menon",
+      "turn": "turn-1",
+      "english": "We need the Aurora launch checklist ready before Friday.",
+      "audio_start": 0.0,
+      "words": [
+        {
+          "text": "We",
+          "start": 0.0,
+          "end": 0.4
+        },
+        {
+          "text": "need",
+          "start": 0.4,
+          "end": 0.8
+        },
+        {
+          "text": "the",
+          "start": 0.8,
+          "end": 1.0
+        },
+        {
+          "text": "Aurora",
+          "start": 1.0,
+          "end": 1.8
+        }
+      ]
+    },
+    {
+      "id": "capture-a-001",
+      "start": 8.0,
+      "end": 16.0,
+      "track": "microphone",
+      "speaker": "Meera Kulkarni",
+      "turn": "turn-2",
+      "english": "Hindi capture placeholder for the launch risk.",
+      "audio_start": 8.0,
+      "words": [
+        {
+          "text": "Hindi",
+          "start": 8.0,
+          "end": 8.5
+        },
+        {
+          "text": "capture",
+          "start": 8.5,
+          "end": 9.2
+        },
+        {
+          "text": "placeholder",
+          "start": 9.2,
+          "end": 10.1
+        }
+      ]
+    },
+    {
+      "id": "capture-a-002",
+      "start": 16.0,
+      "end": 24.0,
+      "track": "system",
+      "speaker": "Priya Nair",
+      "turn": "turn-3",
+      "english": "The retrieval index must respect workspace grants.",
+      "audio_start": 16.0,
+      "words": [
+        {
+          "text": "The",
+          "start": 16.0,
+          "end": 16.3
+        },
+        {
+          "text": "retrieval",
+          "start": 16.3,
+          "end": 17.0
+        },
+        {
+          "text": "index",
+          "start": 17.0,
+          "end": 17.5
+        }
+      ]
+    }
+  ],
+  "mixed_calls": 0,
+  "mixed_seconds": 0.0,
+  "schema": "transcript.segments.v1",
+  "experimental": true,
+  "input_checksum": "1000000000000000000000000000000000000000000000000000000000000001",
+  "config_checksum": "2000000000000000000000000000000000000000000000000000000000000002",
+  "segments": [
+    {
+      "start": 0.0,
+      "end": 8.0,
+      "track": "microphone",
+      "route": "en",
+      "lang": "en",
+      "lang_conf": null,
+      "text_original": "We need the Aurora launch checklist ready before Friday.",
+      "text_en": "We need the Aurora launch checklist ready before Friday.",
+      "english_reading": "We need the Aurora launch checklist ready before Friday.",
+      "provider": "hex",
+      "model": "parakeet_unified_en",
+      "status": "language not checked: fixture language pass unavailable; English retained",
+      "sources": [
+        {
+          "chunk": {
+            "id": "capture-a-000",
+            "start": 0.0,
+            "end": 8.0,
+            "track": "microphone",
+            "speaker": "Aarav Menon",
+            "turn": "turn-1",
+            "english": "We need the Aurora launch checklist ready before Friday.",
+            "audio_start": 0.0,
+            "words": [
+              {
+                "text": "We",
+                "start": 0.0,
+                "end": 0.4
+              },
+              {
+                "text": "need",
+                "start": 0.4,
+                "end": 0.8
+              },
+              {
+                "text": "the",
+                "start": 0.8,
+                "end": 1.0
+              },
+              {
+                "text": "Aurora",
+                "start": 1.0,
+                "end": 1.8
+              }
+            ]
+          },
+          "joined_start": 0.0,
+          "joined_end": 8.0,
+          "scores": null
+        }
+      ],
+      "translate": false
+    },
+    {
+      "start": 8.0,
+      "end": 16.0,
+      "track": "microphone",
+      "route": "hi",
+      "lang": "hi",
+      "lang_conf": 0.97,
+      "text_original": "शुक्रवार से पहले लॉन्च जोखिम की समीक्षा करें।",
+      "text_en": "Review the launch risk before Friday.",
+      "english_reading": "Hindi capture placeholder for the launch risk.",
+      "provider": "local",
+      "model": "fixture-indicconformer-hi",
+      "status": "validated-samples",
+      "sources": [
+        {
+          "chunk": {
+            "id": "capture-a-001",
+            "start": 8.0,
+            "end": 16.0,
+            "track": "microphone",
+            "speaker": "Meera Kulkarni",
+            "turn": "turn-2",
+            "english": "Hindi capture placeholder for the launch risk.",
+            "audio_start": 8.0,
+            "words": [
+              {
+                "text": "Hindi",
+                "start": 8.0,
+                "end": 8.5
+              },
+              {
+                "text": "capture",
+                "start": 8.5,
+                "end": 9.2
+              },
+              {
+                "text": "placeholder",
+                "start": 9.2,
+                "end": 10.1
+              }
+            ]
+          },
+          "joined_start": 0.0,
+          "joined_end": 8.0,
+          "scores": null
+        }
+      ],
+      "translate": true
+    },
+    {
+      "start": 16.0,
+      "end": 24.0,
+      "track": "system",
+      "route": "en",
+      "lang": "en",
+      "lang_conf": null,
+      "text_original": "The retrieval index must respect workspace grants.",
+      "text_en": "The retrieval index must respect workspace grants.",
+      "english_reading": "The retrieval index must respect workspace grants.",
+      "provider": "hex",
+      "model": "parakeet_unified_en",
+      "status": "language not checked: fixture language pass unavailable; English retained",
+      "sources": [
+        {
+          "chunk": {
+            "id": "capture-a-002",
+            "start": 16.0,
+            "end": 24.0,
+            "track": "system",
+            "speaker": "Priya Nair",
+            "turn": "turn-3",
+            "english": "The retrieval index must respect workspace grants.",
+            "audio_start": 16.0,
+            "words": [
+              {
+                "text": "The",
+                "start": 16.0,
+                "end": 16.3
+              },
+              {
+                "text": "retrieval",
+                "start": 16.3,
+                "end": 17.0
+              },
+              {
+                "text": "index",
+                "start": 17.0,
+                "end": 17.5
+              }
+            ]
+          },
+          "joined_start": 0.0,
+          "joined_end": 8.0,
+          "scores": null
+        }
+      ],
+      "translate": false
+    }
+  ],
+  "english_reading": "We need the Aurora launch checklist ready before Friday. Hindi capture placeholder for the launch risk. The retrieval index must respect workspace grants.",
+  "wall_seconds": 0.0,
+  "lid_load_seconds": null,
+  "hi_load_seconds": null,
+  "warnings": [
+    "fixture language pass unavailable"
+  ],
+  "alternatives": [],
+  "evidence": {
+    "capture-a-001": {
+      "end_sample": 256000,
+      "language": "hi",
+      "route": "hi",
+      "start_sample": 128000,
+      "timing": "validated-samples",
+      "tokens": [
+        {
+          "end_sample": 24000,
+          "start_sample": 0,
+          "text": "शुक्रवार"
+        },
+        {
+          "end_sample": 52000,
+          "start_sample": 24000,
+          "text": " से पहले"
+        },
+        {
+          "end_sample": 128000,
+          "start_sample": 52000,
+          "text": " लॉन्च जोखिम की समीक्षा करें।"
+        }
+      ]
+    }
+  },
+  "provenance": {
+    "fixture": "knowledge-writer-guard",
+    "fixture_clock": "2026-02-15T12:00:00Z",
+    "input": "hex-input/1767605400000-101",
+    "language_pass": {
+      "model": "fixture-indicconformer-hi",
+      "provider": "local",
+      "timing": "validated-samples"
+    }
+  }
+}

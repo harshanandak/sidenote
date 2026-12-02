@@ -380,7 +380,7 @@ fn draft_recording_guard_also_rejects_too_few_words() {
 fn enqueue(root: &Path, settings: &NotesSettings, mode: Option<Request>) {
     queue::enqueue_in(root, &root.join("meetings"), ID, mode, settings).unwrap();
 }
-fn drain(root: &Path, settings: &NotesSettings, fake: &mut Fake) {
+fn drain(root: &Path, settings: &NotesSettings, fake: &mut impl Run) {
     queue::drain(root, &root.join("meetings"), fake, || Ok(settings.clone())).unwrap();
 }
 

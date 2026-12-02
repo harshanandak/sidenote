@@ -12,6 +12,8 @@ pub(super) mod helper;
 #[cfg(feature = "idle-cpu-proof")]
 pub mod idle_fixture;
 mod joined;
+#[cfg(test)]
+mod knowledge_fixture_tests;
 mod language;
 #[cfg(test)]
 mod long_meetings;
@@ -67,6 +69,7 @@ pub enum JobState {
     NeedsClick,
     HelperMissing,
     HelperUnavailableOnLinux,
+    InputBlocked,
     BackendError {
         next_try_ms: Option<i64>,
         exit: Option<i32>,
@@ -278,10 +281,17 @@ pub fn detect() -> Vec<(Helper, bool)> {
         .collect()
 }
 pub fn status(meeting_id: &str) -> Option<JobState> {
-    queue::read(&super::state_dir(), meeting_id)
-        .ok()
-        .flatten()
-        .map(|j| j.state)
+    let root = super::state_dir();
+    queue::read(&root, meeting_id).ok().flatten().map(|job| {
+        let transcript_wait = job.waiting_for_transcript();
+        queue::visible_state(
+            &root,
+            meeting_id,
+            job.input_revision.as_deref(),
+            job.state,
+            transcript_wait,
+        )
+    })
 }
 /// Explain the correction and review behavior before calling regenerate.
 pub const REGENERATE_CONFIRM: &str = "Regenerate notes? Your edits will be sent as corrections. Edits that no longer match will be kept for review.";

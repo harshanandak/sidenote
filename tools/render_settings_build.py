@@ -13,8 +13,12 @@ from prepare_people_fixture import prepare
 PAGES=[('general','settings-general',900),('meetings-recording','settings-recording',2200),('meetings-summaries','settings-summaries',1200),('meetings-tasks','settings-tasks',900),('meetings-engine','settings-engine',4600),('meetings-engine-invalid','settings-engine-invalid',4600),('meetings-engine-notes-error','settings-engine-notes-error',4600),('prompt-library','settings-prompts',1800),('prompts-edited','settings-prompts-edited',900),('prompts-diff','settings-prompts-diff',900),('prompts-sort','settings-prompts-sort',900),('prompts-redo','settings-prompts-redo',900),('prompts-conflict','settings-prompts-conflict',900),('prompts-readonly','settings-prompts-readonly',900),('people','settings-people',1800),('people-external','people-external',1800),('hex-dictation','settings-hex',1800),('models-agents','settings-helpers',3200),('models-speech','settings-speech',1400),('connected-apps','settings-mcp-mixed',2200),('appearance','settings-appearance',900),('sync','settings-sync',900),('privacy-data','settings-privacy',1800),('updates','settings-updates',900),('diagnostics','settings-diagnostics',1800)]
 
 PAGES.append(('experimental', 'settings-experimental', 900))
+PAGES.append(('notes-input-refusal', 'screens-summary', 1200))
+PAGES.append(('notes-capture-refusal', 'screens-summary', 1200))
+PAGES.append(('notes-routing-wait', 'screens-summary', 1200))
+PAGES.append(('notes-routing-wait-list', 'screens-summary', 1200))
 
-def render(job, allow_missing_scene=False, *, flow_at=None, video=None):
+def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_phase=None):
  name,scene,width,theme,height,events=job
  tool_path=os.pathsep.join((str(gnu_bin()),os.environ.get('PATH','')))
  base=OUT/f'settings-{name}-{width}-{theme}'
@@ -36,6 +40,29 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None):
   meetings=state/'screen-meetings'
   shutil.copytree(ROOT/'tools/ui-fixtures/screens/meetings',meetings,dirs_exist_ok=True)
   summary=meetings/'1793955600000-1/english-summary.json'
+  if name in ('notes-routing-wait', 'notes-routing-wait-list'):
+   jobs=state/'local/notes-jobs'
+   jobs.mkdir(parents=True,exist_ok=True)
+   receipt=dict(state='input_blocked' if picture_phase=='before' else 'queued',
+                message='waiting for transcript revision')
+   (jobs/f'{summary.parent.name}.json').write_text(json.dumps(receipt),encoding='utf-8')
+   if name=='notes-routing-wait-list':
+    events=[tap('meeting-back')]
+  if name in ('notes-input-refusal', 'notes-capture-refusal'):
+   shutil.copytree(ROOT/'tools/ui-fixtures/notes-input-refusal',state/'local',dirs_exist_ok=True)
+   prepared=state/'local/meeting-inputs'/summary.parent.name
+   shutil.copytree(summary.parent,prepared,dirs_exist_ok=True)
+   if name=='notes-capture-refusal':
+    revision='ended:1:'+'a'*64
+    receipt=state/'local/notes-jobs'/f'{summary.parent.name}.json'
+    receipt.write_text(json.dumps(dict(state='queued',input_revision=revision,request='redo_tasks')),encoding='utf-8')
+    (prepared/'sidenote-notes-binding-1').write_bytes(revision.encode('ascii'))
+    meeting=json.loads((state/'local/meeting-parts'/receipt.name).read_text(encoding='utf-8'))
+    (prepared/'sidenote-parts.json').write_text(json.dumps(meeting['parts']),encoding='utf-8')
+    manifest=prepared/'manifest.json'
+    manifest.write_text(json.dumps(dict(json.loads(manifest.read_text(encoding='utf-8')),notes_requested_at_ms=1)),encoding='utf-8')
+    (prepared/'transcript.ndjson').write_bytes(b'{"start_ms":1000,"text":"Synthetic capture"}\n')
+    (prepared/'sidenote-part-baselines.bin').write_bytes(b'invalid frames')
   if '-tabs-' in name:
    # The older tabbed meeting layout (off by default) is a saved preference.
    (meetings/'local').mkdir(parents=True,exist_ok=True)
@@ -104,6 +131,19 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None):
  assert base.with_suffix('.png').is_file(),base
  tree=json.loads(base.with_suffix('.json').read_text(encoding='utf-8-sig'))
  assert not tree['warnings'],(base.name,tree['warnings'])
+ if name=='notes-input-refusal':
+  expected='This often means you need to sign in again.' if picture_phase=='before' else 'Restore the original notes receipt'
+  assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in tree['elements']),(base.name,expected)
+ if name=='notes-capture-refusal':
+  expected='Summary queued' if picture_phase=='before' else 'recording state files'
+  assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in tree['elements']),(base.name,expected)
+ if name in ('notes-routing-wait', 'notes-routing-wait-list'):
+  expected='Notes files need attention' if picture_phase=='before' else 'Waiting for the transcript'
+  elements=tree['elements']
+  if name=='notes-routing-wait-list':
+   row=next(e['path'] for e in elements if e.get('key')=='meeting-row-1793955600000-1')
+   elements=[e for e in elements if e['path'].startswith(row+'/')]
+  assert any(expected in (e.get('text') or '') and e['rect'][1]+e['rect'][3]<=height for e in elements),(base.name,expected)
  if scene == 'settings-general':
   name_field = next(element for element in tree['elements'] if element.get('key') == 'notes-name')
   name_height = name_field['rect'][3]
@@ -527,7 +567,7 @@ def main():
  parser.add_argument('--review-pictures',action='store_true',help='render the named pages at 1320 and 360 pixels in both themes')
  parser.add_argument('--validate-only',action='store_true',help='validate --only or --video-flow and exit')
  parser.add_argument('--allow-missing-scenes',action='store_true',help='record scenes absent from the base executable')
- parser.add_argument('--picker-phase',choices=('before','after'),default=None,help='before or after pictures for the picker aliases; inert for other jobs')
+ parser.add_argument('--picker-phase',choices=('before','after'),default=None,help='before or after pictures for picker aliases and notes input refusal')
  parser.add_argument('--channel', choices=('stable','dev'), default='dev')
  modes=parser.add_mutually_exclusive_group()
  modes.add_argument('--video-flow',choices=VIDEO_FLOWS,help='render a scripted synthetic flow as MP4')
@@ -646,7 +686,7 @@ def main():
   with tempfile.TemporaryDirectory(prefix='sidenote-review-render-') as state:
    STATE=Path(state)
    with ThreadPoolExecutor(max_workers=2) as pool:
-    paths=list(pool.map(lambda job: render(job,args.allow_missing_scenes),jobs))
+    paths=list(pool.map(lambda job: render(job,args.allow_missing_scenes,picture_phase=args.picker_phase),jobs))
   if args.allow_missing_scenes:
    missing={job[0] for job,path in zip(jobs,paths) if path is None}
    if any(path and job[0] in missing for job,path in zip(jobs,paths)):

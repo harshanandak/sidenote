@@ -1,5 +1,6 @@
 use super::{
     Helper,
+    external_baselines::Capture,
     helper::{Failure, Run},
     schema::{self, Summary, Team},
 };
@@ -166,10 +167,41 @@ pub(super) struct Answer<T> {
     pub custom: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Source<'a> {
+    File(&'a Path, &'a str),
+    Captured {
+        input: &'a Capture,
+        id: &'a str,
+        revision: &'a str,
+    },
+}
+
+impl Source<'_> {
+    pub(super) fn check(self, root: &Path) -> Result<(), Failure> {
+        match self {
+            Self::File(folder, id) if crate::core::recording_guard::hidden(root, folder, id) => {
+                Err(Failure::Consent)
+            }
+            Self::Captured {
+                input,
+                id,
+                revision,
+            } => match input.eligible(root, id, revision, true) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(Failure::Consent),
+                Err(error) if crate::core::meeting_delete::busy(&error) => Err(Failure::Busy),
+                Err(_) => Err(Failure::InputBlocked),
+            },
+            Self::File(..) => Ok(()),
+        }
+    }
+}
+
 pub(super) struct Call<'a> {
     pub base_override: Option<(String, bool)>,
     pub root: &'a Path,
-    pub source: Option<(&'a Path, &'a str)>,
+    pub source: Option<Source<'a>>,
     pub helper: Helper,
     pub model: &'a str,
     pub timeout: Duration,
@@ -209,10 +241,8 @@ impl Call<'_> {
                 if attempt == 1 { reason } else { None },
                 output,
             );
-            if self.source.is_some_and(|(folder, id)| {
-                crate::core::recording_guard::hidden(self.root, folder, id)
-            }) {
-                return Err(Failure::Consent);
+            if let Some(source) = self.source {
+                source.check(self.root)?;
             }
             let raw = run.run(self.helper, self.model, prompt, self.timeout)?;
             match validate(&raw) {

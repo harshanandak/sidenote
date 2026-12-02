@@ -19,7 +19,29 @@ fn stamp(meta: &fs::Metadata) -> Stamp {
 #[derive(Default)]
 struct Cache {
     root: PathBuf,
-    jobs: BTreeMap<String, (Stamp, StatusDetail)>,
+    jobs: BTreeMap<String, (Stamp, StatusReceipt)>,
+}
+
+#[derive(Clone, Deserialize)]
+struct StatusReceipt {
+    #[serde(flatten)]
+    detail: StatusDetail,
+    #[serde(default)]
+    input_revision: Option<String>,
+}
+
+impl StatusReceipt {
+    fn with_binding_state(mut self, root: &Path, id: &str) -> StatusDetail {
+        let transcript_wait = self.detail.waiting_for_transcript();
+        self.detail.state = super::queue::visible_state(
+            root,
+            id,
+            self.input_revision.as_deref(),
+            self.detail.state,
+            transcript_wait,
+        );
+        self.detail
+    }
 }
 
 pub fn status_records<'a>(
@@ -87,7 +109,7 @@ pub fn status_records<'a>(
             Some(job.clone())
         } else {
             cache.jobs.remove(id);
-            let job = status_record(root, id);
+            let job = read_status(root, id);
             let path = directory.join(format!("{id}.json"));
             if before.1.is_some()
                 && let Some(job) = &job
@@ -99,7 +121,7 @@ pub fn status_records<'a>(
             job
         };
         if let Some(job) = job {
-            result.insert(id.to_owned(), job);
+            result.insert(id.to_owned(), job.with_binding_state(root, id));
         }
     }
     result
@@ -115,6 +137,8 @@ pub struct TranslationStatus {
 pub struct StatusDetail {
     #[serde(flatten)]
     pub state: JobState,
+    #[serde(default, rename = "message", deserialize_with = "read_transcript_wait")]
+    pub transcript_wait: bool,
     #[serde(default)]
     pub generation: Option<super::Generation>,
     #[serde(default)]
@@ -130,6 +154,13 @@ pub struct StatusDetail {
     #[serde(default)]
     pub translation: Option<TranslationStatus>,
 }
+
+fn read_transcript_wait<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<bool, D::Error> {
+    Ok(String::deserialize(deserializer)? == super::queue::WAITING_FOR_TRANSCRIPT)
+}
+
 impl StatusDetail {
     pub fn retry_request(&self) -> Request {
         self.request.unwrap_or(Request::TryAgain)
@@ -137,6 +168,7 @@ impl StatusDetail {
     pub fn queued() -> Self {
         Self {
             state: JobState::Queued,
+            transcript_wait: false,
             generation: None,
             helper: None,
             updated_at: 0,
@@ -145,6 +177,9 @@ impl StatusDetail {
             routing_fallbacks: Vec::new(),
             translation: None,
         }
+    }
+    pub fn waiting_for_transcript(&self) -> bool {
+        self.state == JobState::Queued && self.transcript_wait
     }
     pub fn routing_message(&self) -> String {
         if self.transcript_revision.is_some() {
@@ -173,6 +208,10 @@ impl StatusDetail {
     }
 }
 pub fn status_record(root: &Path, id: &str) -> Option<StatusDetail> {
+    read_status(root, id).map(|job| job.with_binding_state(root, id))
+}
+
+fn read_status(root: &Path, id: &str) -> Option<StatusReceipt> {
     if !super::queue::valid_id(id) {
         return None;
     }

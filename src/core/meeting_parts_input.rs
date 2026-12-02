@@ -18,6 +18,9 @@ pub enum EndedNotes<A> {
     Admitted(A),
 }
 #[cfg(test)]
+type LegacyClassificationHook = Box<dyn FnOnce(&Path, &Path)>;
+
+#[cfg(test)]
 thread_local! {
     pub(super) static BEFORE_PREPARE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
@@ -25,6 +28,8 @@ thread_local! {
         const { std::cell::Cell::new(false) };
     pub(super) static FAIL_BACKFILL_AFTER_PUBLISH: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    pub(super) static AFTER_LEGACY_CLASSIFICATION: std::cell::Cell<Option<LegacyClassificationHook>> =
+        const { std::cell::Cell::new(None) };
 }
 
 fn remove_new_sidecar(path: &Path) -> io::Result<()> {
@@ -133,6 +138,17 @@ impl Meeting {
                 Err(error) => return Err(error),
             }
         }
+        let verified = if reuse {
+            super::super::notes::queue::verified_ended_capture(root, &folder, self)
+        } else {
+            Ok(None)
+        };
+        #[cfg(test)]
+        if matches!(verified, Ok(None))
+            && let Some(hook) = AFTER_LEGACY_CLASSIFICATION.take()
+        {
+            hook(&folder, hex);
+        }
         let mut transcript = String::new();
         let mut baselines = Vec::new();
         let mut offset = 0u64;
@@ -186,12 +202,16 @@ impl Meeting {
         if external {
             external_baselines::frames(&baselines, self.parts.len())?;
         }
+        let verified = verified?;
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
         let snapshot = external_baselines::PreparedSnapshot::new(&folder);
         if reuse {
-            let saved: Value = serde_json::from_slice(&snapshot.manifest()?)?;
+            let saved: Value = match &verified {
+                Some(capture) => serde_json::from_slice(&capture.manifest)?,
+                None => serde_json::from_slice(&snapshot.manifest()?)?,
+            };
             manifest["notes_requested_at_ms"] = saved["notes_requested_at_ms"].clone();
             let parts: Vec<Part> = serde_json::from_slice(&snapshot.parts()?)?;
             let raw = snapshot.transcript()?;
@@ -206,8 +226,17 @@ impl Meeting {
             let english = Snapshot::read_file(&english, file_reads::STORE_MAX)?;
             std::str::from_utf8(&english)
                 .map_err(|_| store_io::invalid("Invalid prepared transcript"))?;
+            if let Some(capture) = &verified
+                && snapshot.manifest()? != capture.manifest
+            {
+                return Err(store_io::invalid("Admitted recording input changed"));
+            }
             let path = folder.join(PART_BASELINES);
-            match snapshot.baselines()? {
+            let saved_baselines = match verified {
+                Some(capture) => Some(capture.baselines),
+                None => snapshot.baselines()?,
+            };
+            match saved_baselines {
                 Some(saved) if saved == baselines => {}
                 Some(saved) => {
                     external_baselines::frames(&saved, self.parts.len())?;
@@ -215,6 +244,11 @@ impl Meeting {
                 }
                 // Backfill a missing legacy capture only after the prepared inputs match.
                 None => {
+                    use super::super::notes::queue;
+                    let _job = queue::try_job_claim(root, &self.id).map_err(record_busy)?;
+                    if queue::verified_ended_capture(root, &folder, self)?.is_some() {
+                        return Err(store_io::invalid("Input was admitted during preparation"));
+                    }
                     backfill_baselines(&path, &baselines)?;
                 }
             }
