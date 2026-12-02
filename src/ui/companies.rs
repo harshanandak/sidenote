@@ -107,7 +107,8 @@ impl State {
     }
     fn retry_company_read(&mut self) {
         self.companies.reload(&self.store.root);
-        if let Some(id) = &self.companies.selected
+        if self.companies.open
+            && let Some(id) = &self.companies.selected
             && !self.companies.data.catalog.records.contains_key(id)
         {
             self.show_company(None);
@@ -506,15 +507,9 @@ fn task_group(
     out = out.child(panel);
     out
 }
-pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
-    let content_width = s.app_w.get() - super::nav::width(s) - 2.0 * SIDE_GUTTER;
-    let mut doc = col().w_full().min_w(0.0).py(24.0).gap(12.0).children(
-        s.edit_busy
-            .then(|| loading_state("Saving changes...", s, p).role("status")),
-    );
-    let read_failed = s.companies.read_error.is_some();
-    if read_failed {
-        doc = doc.child(error_state(
+pub(super) fn company_notice(s: &State, p: Palette) -> Option<El> {
+    if s.companies.read_error.is_some() {
+        Some(error_state(
             "Could not read companies",
             "Your saved files are kept.",
             Some(
@@ -523,11 +518,28 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .on_press(State::retry_company_read),
             ),
             p,
-        ));
+        ))
+    } else {
+        s.companies
+            .notice
+            .as_deref()
+            .map(|message| error_state("Company error", message, None, p))
     }
-    if let Some(message) = &s.companies.notice {
-        doc = doc.child(error_state("Company error", message, None, p));
-    }
+}
+
+pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+    let content_width = s.app_w.get() - super::nav::width(s) - 2.0 * SIDE_GUTTER;
+    let read_failed = s.companies.read_error.is_some();
+    let mut doc = col()
+        .w_full()
+        .min_w(0.0)
+        .py(24.0)
+        .gap(12.0)
+        .children(
+            s.edit_busy
+                .then(|| loading_state("Saving changes...", s, p).role("status")),
+        )
+        .children(company_notice(s, p));
     if let Some(undo) = &s.companies.data.undo {
         doc = doc.child(
             row()
