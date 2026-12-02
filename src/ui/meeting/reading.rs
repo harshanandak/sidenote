@@ -1081,6 +1081,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0);
+    // Rune caches only the layout keys the current view reads. Measure while notes are in flow.
+    let notes_size = rune::memo::layout_size("meeting-scroll-frame");
+    let notes_content_h = rune::memo::layout_with("summary-top", |rect| rect[3]);
     let notes_frame = if let Some(doc) = doc {
         Some(notes_frame.child(ask::page_scroll(
             s,
@@ -1088,9 +1091,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             "meeting-scroll",
         )))
     } else {
-        let frame = rune::memo::layout_with("meeting-scroll-frame", |[_, _, w, h]| (w, h));
-        let content = rune::memo::layout_with("summary-top", |rect| rect[3]);
-        frame.zip(content).map(|((w, h), content_h)| {
+        notes_size.zip(notes_content_h).map(|([w, h], content_h)| {
             // Keep the viewport and its scroll extent while the transcript owns the rail controls.
             notes_frame
                 .pin(Some(0.0), Some(0.0), None, None)
