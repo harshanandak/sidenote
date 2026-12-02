@@ -271,4 +271,6 @@ impl<S: ConsentSource, M: MembershipSource<S::Caller>> KnowledgeScopeResolver
 }
 
 #[cfg(test)]
+mod regression_tests;
+#[cfg(test)]
 mod tests;
