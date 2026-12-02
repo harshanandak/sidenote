@@ -1571,9 +1571,10 @@ fn assert_no_ask_alert(rt: &Runtime<State>) {
     assert!(!rt.state.ask_errors.contains_key(MEETING));
     assert!(!rt.elements().iter().any(|e| {
         e.role == "alert"
-            && e.text
-                .as_deref()
-                .is_some_and(|text| text.starts_with("Could not answer."))
+            && (e.key.as_deref() == Some("ask-answer-error")
+                || e.text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("Could not answer.")))
     }));
 }
 
@@ -4261,9 +4262,57 @@ fn ask_bar_error_rings_the_pill_in_warn() {
             },
         );
         assert!(rt.state.ask_open);
-        assert_rendered(rt, &format!("Could not answer. {message}"), true);
+        assert_rendered(rt, "Could not answer.", true);
+        assert_rendered(rt, message, true);
+        let banner = element(rt, "ask-answer-error");
+        assert_eq!(banner.role, "alert");
+        assert_eq!(banner.fill, p.warnbg);
         assert_ask_bar_edge(rt, p.warn, (12.0, 32.0), p);
     });
+}
+
+#[test]
+fn ask_answer_states_fit_with_the_sidebar_docked_and_folded() {
+    if in_parent("ask_answer_states_fit_with_the_sidebar_docked_and_folded") {
+        return;
+    }
+    let mut rt = ask_page_fixture((1320.0, 900.0));
+    rt.update(|s, _| s.go_home());
+
+    let check_widths = |rt: &mut Runtime<State>, key| {
+        for width in [1320.0, 900.0, 820.0, 640.0, 360.0] {
+            rt.set_viewport((width, 900.0), 1.0);
+            for open in [true, false] {
+                rt.update(|s, _| s.sidebar_open.set(open));
+                settle_ask_bar(rt);
+                assert_eq!(rt.state.sidebar_docked(), open && width >= NARROW);
+                let state = presented_rect(rt, key);
+                assert!(
+                    state[2] > 0.0
+                        && state[3] > 0.0
+                        && inside(state, presented_rect(rt, "ask-thread")),
+                    "{key} must fit in Ask at {width} px with sidebar open = {open}"
+                );
+            }
+        }
+    };
+
+    begin_ask_bar_run(&mut rt);
+    assert!(rt.find("loading-spinner").is_some());
+    check_widths(&mut rt, "ask-progress");
+    rt.set_system_reduced_motion(true);
+    settle_ask_bar(&mut rt);
+    assert!(rt.find("loading-spinner").is_none());
+    assert!(rt.find("ask-stop").is_some());
+
+    progress_ask_bar(
+        &mut rt,
+        AskProgress::Failed {
+            message: "The selected model could not read the notes. Choose a model and try again."
+                .into(),
+        },
+    );
+    check_widths(&mut rt, "ask-answer-error");
 }
 
 const QUIET_ASK_SIZES: [(f32, f32); 2] = [DEFAULT_SIZE, (390.0, 844.0)];
