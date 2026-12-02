@@ -3743,26 +3743,66 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         );
     }
     pane = pane.child(super::diary::return_link(s, p));
-    let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
-    let (detail, list_w) = match (panel(s, k, p, split.is_none(), layer), split) {
+    let (detail, list_w, covering) = match (panel(s, k, p, split.is_none(), layer), split) {
         (Some(panel), None) => {
-            return pane
-                .child(body.child(panel.grow(1.0)))
-                .child(super::ask::overlay(s, k, p, "tasks-panel-scroll", layer));
+            // Stop above Ask while keeping detail at the same path as the split pane.
+            let height =
+                rune::memo::layout_with("tasks-content", |rect| rect[3]).unwrap_or_default();
+            (
+                Some(panel.w_full().h(height).absolute(0.0, 0.0)),
+                width,
+                true,
+            )
         }
         (Some(panel), Some((list, detail))) => {
-            (Some(pane_edge(panel, p).w(detail.width)), list.width)
+            (Some(pane_edge(panel, p).w(detail.width)), list.width, false)
         }
-        (None, _) => (None, width),
+        (None, _) => (None, width, false),
     };
-    let list = list_column(s, k, p, narrow, list_w, layer).child(super::ask::overlay(
+    let mut hidden_menus = Vec::new();
+    let list_layer = if covering {
+        &mut hidden_menus
+    } else {
+        &mut *layer
+    };
+    let list = list_column(
         s,
         k,
         p,
-        "tasks-scroll",
-        layer,
-    ));
-    pane.child(body.child(list).children(detail))
+        narrow,
+        list_w,
+        detail.is_some() && !covering,
+        list_layer,
+    );
+    let list = if covering {
+        // Keep the scroll viewport's path and dimensions while detail takes input.
+        list.opacity(0.0).inert().a11y_hidden()
+    } else {
+        list
+    };
+    let scroll = if covering {
+        "tasks-panel-scroll"
+    } else {
+        "tasks-scroll"
+    };
+    let primary = col()
+        .key("tasks-primary")
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0)
+        .child(list.key("tasks-content"))
+        .child(super::ask::overlay(s, k, p, scroll, layer));
+    let body = row()
+        .key("tasks-body")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .min_w(0.0);
+    pane.child(if covering {
+        body.children(detail).child(primary)
+    } else {
+        body.child(primary).children(detail)
+    })
 }
 
 fn list_column(
@@ -3771,6 +3811,7 @@ fn list_column(
     p: Palette,
     narrow: bool,
     list_w: f32,
+    split: bool,
     layer: &mut Vec<El>,
 ) -> El {
     let t = &s.tasks;
@@ -3841,7 +3882,7 @@ fn list_column(
                 ),
         );
     }
-    let board_gutter = if t.panel.is_some() { 24.0 } else { 30.0 };
+    let board_gutter = if split { 24.0 } else { 30.0 };
     let board = if board_mode {
         let width = wide_board.then_some(list_w - 2.0 * board_gutter);
         board::board(s, k, p, width, layer)
@@ -3859,7 +3900,7 @@ fn list_column(
     if !t.items.is_empty() || t.cutoff.is_some() {
         doc = doc.child(cleared_line(s, k, p, layer));
     }
-    if !narrow && t.panel.is_none() {
+    if !narrow && !split {
         doc = doc.child(key_hints(board_mode, p));
     }
     let content = if wide {
@@ -4388,7 +4429,8 @@ mod tests {
                 assert_eq!(list[0] + list[2], detail[0], "{width}px");
                 list
             } else {
-                assert!(rt.presented("tasks-scroll").is_none(), "{width}px");
+                let scroll = task_element(&rt, "tasks-scroll");
+                assert!(scroll.inert && scroll.opacity == 0.0, "{width}px");
                 assert!(rt.presented("detail-pane-edge").is_none(), "{width}px");
                 assert_eq!((detail[0], detail[2]), (page[0], page[2]), "{width}px");
                 assert!(detail[1] + detail[3] <= ask[1], "{width}px");
@@ -4420,10 +4462,149 @@ mod tests {
             let page = rt.presented("tasks-pane").unwrap().0;
             let detail = rt.presented("tasks-panel").unwrap().0;
             assert_eq!(detail[2], if split { 372.0 } else { page[2] }, "{width}px");
+            let column = task_element(&rt, "tasks-board-column-0");
+            assert_eq!(column.inert, !split, "{width}px");
+            assert_eq!(column.opacity, if split { 1.0 } else { 0.0 }, "{width}px");
+        }
+    }
+
+    fn docked_tasks_with_ask() -> rune::Runtime<State> {
+        let mut rt = tasks_page();
+        rt.on_key = Some(super::super::on_key);
+        rt.set_viewport((900.0, 900.0), 1.0);
+        rt.update(|s, _| {
+            s.sidebar_sized.set(true);
+            s.sidebar_open.set(true);
+            super::super::scene_agents(s, super::super::ALL_AGENTS);
+            seed_manual_tasks(&mut s.tasks, &[("handmade", false)]);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    fn sync_ask_focus(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, tx| s.ask_open = super::super::ask::focus_open(s, tx));
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn focus_ask_options(rt: &mut rune::Runtime<State>) {
+        tap_task_control(rt, "ask-input");
+        sync_ask_focus(rt);
+        rt.key(Key::Tab.into());
+        sync_ask_focus(rt);
+        assert!(task_element(rt, "ask-options").focused);
+    }
+
+    #[test]
+    fn closing_full_width_task_detail_keeps_ask_keyboard_focus() {
+        let mut rt = docked_tasks_with_ask();
+        tap_task_control(&mut rt, "ttask-manual/handmade-0");
+        assert!(rt.find("panel-back").is_some());
+        focus_ask_options(&mut rt);
+
+        rt.key(Key::Escape.into());
+        sync_ask_focus(&mut rt);
+        assert!(rt.state.tasks.panel.is_none());
+        assert!(rt.state.ask_open);
+        assert!(task_element(&rt, "ask-options").focused);
+
+        rt.update(|s, _| s.go_home());
+        rt.settle_all();
+        rt.frame(0.0);
+        focus_ask_options(&mut rt);
+        rt.set_viewport((860.0, 900.0), 1.0);
+        sync_ask_focus(&mut rt);
+        assert!(rt.state.page() == super::super::nav::Page::Home);
+        assert!(rt.state.ask_open && task_element(&rt, "ask-options").focused);
+    }
+
+    #[test]
+    fn toggling_full_width_task_detail_keeps_ask_thread_scroll() {
+        let mut rt = docked_tasks_with_ask();
+        rt.update(|s, _| {
+            s.saved.messages = vec![
+                core::Message {
+                    role: "user".into(),
+                    text: "What did we decide?".into(),
+                    ..Default::default()
+                },
+                core::Message {
+                    role: "assistant".into(),
+                    text: "This is a synthetic answer with room to scroll.\n\n".repeat(36),
+                    ..Default::default()
+                },
+            ];
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.scroll_to_y("thread-scroll", 180.0));
+        rt.settle_all();
+        rt.frame(0.0);
+        let answer = rt.state.msg_key(1);
+        let before = task_element(&rt, &answer).scrolled[1];
+        assert!(before > 0.0);
+
+        rt.update(|s, _| assert!(s.open_task(MANUAL_ROW, 0)));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("panel-back").is_some());
+        assert_eq!(task_element(&rt, &answer).scrolled[1], before);
+        tap_task_control(&mut rt, "panel-back");
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.tasks.panel.is_none());
+        assert_eq!(task_element(&rt, &answer).scrolled[1], before);
+    }
+
+    #[test]
+    fn backing_out_of_full_width_task_detail_keeps_list_and_board_scroll() {
+        let ids: Vec<_> = (0..36).map(|i| format!("task-{i:02}")).collect();
+        let tasks: Vec<_> = ids.iter().map(|id| (id.as_str(), false)).collect();
+        for (layout, width) in [
+            (core::TasksLayout::List, 360.0),
+            (core::TasksLayout::Board, 1320.0),
+        ] {
+            let mut rt = tasks_page();
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.update(|s, _| {
+                s.tasks.layout = layout;
+                s.sidebar_sized.set(true);
+                s.sidebar_open.set(width > 360.0);
+                seed_manual_tasks(&mut s.tasks, &tasks);
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.update(|_, tx| tx.scroll_to_y("tasks-scroll", 340.0));
+            rt.settle_all();
+            rt.frame(0.0);
+            let before = task_element(&rt, "tasks-top").scrolled[1];
+            assert!(before > 0.0, "{layout:?}");
+            let visible_task = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    e.key
+                        .as_deref()
+                        .is_some_and(|key| key.starts_with("ttask-manual/"))
+                        && e.rect == e.visible
+                        && e.rect[3] > 0.0
+                })
+                .and_then(|e| e.key)
+                .expect("a task should be visible after scrolling");
+
+            tap_task_control(&mut rt, &visible_task);
+            rt.settle_all();
+            rt.frame(0.0);
+            tap_task_control(&mut rt, "panel-back");
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.state.tasks.panel.is_none(), "{layout:?}");
             assert_eq!(
-                rt.presented("tasks-board-column-0").is_some(),
-                split,
-                "{width}px"
+                task_element(&rt, "tasks-top").scrolled[1],
+                before,
+                "{layout:?}"
             );
         }
     }
