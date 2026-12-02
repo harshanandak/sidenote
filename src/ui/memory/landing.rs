@@ -83,23 +83,21 @@ fn filter_chip(
                     .into_iter()
                     .chain(KINDS.into_iter().map(|t| (kind_label(t), Some(t))))
                 {
-                    let count = m
-                        .records
-                        .iter()
-                        .filter(|r| {
-                            r.status != RecordStatus::Forgotten
-                                && kind.is_none_or(|t| r.record_type == t)
-                        })
-                        .count();
+                    let count = if m.tab == Tab::Review {
+                        m.shown_proposals(kind).count()
+                    } else {
+                        m.records
+                            .iter()
+                            .filter(|r| {
+                                r.status != RecordStatus::Forgotten
+                                    && kind.is_none_or(|t| r.record_type == t)
+                            })
+                            .count()
+                    };
                     menu = menu.item(
                         MenuItem::new(format!("{name} ({count})"))
                             .checked(m.kind == kind)
-                            .on_select(move |s: &mut State| {
-                                s.close_record();
-                                s.memory.kind = kind;
-                                s.memory.filter_menu = None;
-                                s.save_memory_filters();
-                            }),
+                            .on_select(move |s: &mut State| s.set_memory_kind(kind)),
                     );
                 }
             }
@@ -119,14 +117,17 @@ fn filter_chip(
                     ("Not recently confirmed", Scope::NeedsReview),
                     ("Retired and superseded", Scope::Retired),
                 ] {
-                    menu = menu.item(MenuItem::new(name).checked(m.scope == scope).on_select(
-                        move |s: &mut State| {
-                            s.close_record();
-                            s.memory.scope = scope;
-                            s.memory.filter_menu = None;
-                            s.save_memory_filters();
-                        },
-                    ));
+                    menu = menu.item(
+                        MenuItem::new(name)
+                            .checked(m.tab == Tab::All && m.scope == scope)
+                            .on_select(move |s: &mut State| {
+                                s.close_record();
+                                s.memory.tab = Tab::All;
+                                s.memory.scope = scope;
+                                s.memory.filter_menu = None;
+                                s.save_memory_filters();
+                            }),
+                    );
                 }
             }
             FilterMenu::Project => {
@@ -222,11 +223,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             )
             .h(28.0)
             .label(format!("Remove type filter: {label}"))
-            .on_press(|s: &mut State| {
-                s.close_record();
-                s.memory.kind = None;
-                s.save_memory_filters();
-            }),
+            .on_press(|s: &mut State| s.set_memory_kind(None)),
         );
     }
     if m.tab == Tab::Review {

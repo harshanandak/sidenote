@@ -99,7 +99,7 @@ pub struct MemState {
     pub preview_running: bool,
     pub legacy: String,
     pub tab: Tab,
-    kind: Option<RecordType>,
+    pub(super) kind: Option<RecordType>,
     pub scope: Scope,
     pub before: Before,
     pub search: TextEdit,
@@ -490,10 +490,11 @@ impl MemState {
             && self.matches_query(r)
             && self.matches_meeting(&r.sources)
     }
-    fn shown_proposal(&self, proposal: &PendingProposal) -> bool {
-        self.kind
-            .is_none_or(|kind| proposal.proposal.record_type == kind)
-            && self.matches_meeting(&proposal.proposal.sources)
+    fn shown_proposals(&self, kind: Option<RecordType>) -> impl Iterator<Item = &PendingProposal> {
+        self.proposals.iter().filter(move |pp| {
+            kind.is_none_or(|kind| pp.proposal.record_type == kind)
+                && self.matches_meeting(&pp.proposal.sources)
+        })
     }
 
     fn matches_meeting(&self, sources: &[MemorySource]) -> bool {
@@ -523,9 +524,7 @@ impl MemState {
         }
         if self.tab == Tab::Review {
             return self
-                .proposals
-                .iter()
-                .filter(|p| self.shown_proposal(p))
+                .shown_proposals(self.kind)
                 .map(|p| p.proposal.id.clone())
                 .collect();
         }
@@ -682,6 +681,24 @@ impl State {
         if prefs.save(&self.store.root).is_err() {
             self.memory.notice = Some("Could not remember filters on this PC.".into());
         }
+    }
+
+    fn set_memory_kind(&mut self, kind: Option<RecordType>) {
+        self.memory.filter_menu = None;
+        self.close_record();
+        if self.memory.editing {
+            return;
+        }
+        self.memory.kind = kind;
+        let m = &mut self.memory;
+        if m.cursor
+            .as_ref()
+            .is_some_and(|id| !m.shown_ids().contains(id))
+        {
+            m.cursor = None;
+            m.keyboard = false;
+        }
+        self.save_memory_filters();
     }
 
     pub fn open_record(&mut self, id: &str) {
@@ -1454,10 +1471,17 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
 
 fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
     let m = &s.memory;
-    let proposals: Vec<_> = m.proposals.iter().filter(|p| m.shown_proposal(p)).collect();
+    let proposals: Vec<_> = m.shown_proposals(m.kind).collect();
     if proposals.is_empty() {
         if !m.can_show_empty() {
             return el();
+        }
+        if !m.proposals.is_empty() {
+            return memory_empty(
+                "No proposals match these filters",
+                "Clear a filter to see other pending proposals.",
+                p,
+            );
         }
         return memory_empty(
             "No proposals waiting",
@@ -2443,7 +2467,12 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => move_cursor(s, 1, tx),
         Key::Up => move_cursor(s, -1, tx),
         Key::Enter => match s.memory.cursor.clone() {
-            Some(id) if s.memory.keyboard => s.open_record(&id),
+            Some(id)
+                if s.memory.keyboard
+                    && (!s.memory.browse || s.memory.shown_ids().contains(&id)) =>
+            {
+                s.open_record(&id);
+            }
             _ => return false,
         },
         Key::Escape => {
@@ -2536,6 +2565,34 @@ mod refresh_tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn click_memory_key(rt: &mut Runtime<State>, key: &str) {
+        let spot = rt.find(key).unwrap();
+        click_memory(rt, spot);
+    }
+
+    fn select_memory_item(rt: &mut Runtime<State>, label: &str) {
+        let [x, y, w, h] = rt
+            .elements()
+            .iter()
+            .find(|el| {
+                !el.exiting && el.role == "menuitemcheckbox" && el.label.as_deref() == Some(label)
+            })
+            .unwrap()
+            .rect;
+        click_memory(rt, (x + w / 2.0, y + h / 2.0));
+    }
+
+    fn assert_checked_state(rt: &Runtime<State>, label: &str) {
+        let selected: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|el| !el.exiting && el.role == "menuitemcheckbox" && el.item_selected)
+            .filter_map(|el| el.label)
+            .collect();
+        assert_eq!(selected, [label]);
     }
 
     fn migrated_snapshot() -> Snapshot {
@@ -2981,40 +3038,110 @@ mod refresh_tests {
         person.proposal.id = "person-proposal".into();
         person.proposal.record_type = RecordType::Person;
         memory.proposals = vec![sample_proposal(), person];
+        let mut retired = synthetic_record("retired", RecordType::Decision, "Workshop");
+        retired.status = RecordStatus::Retired;
+        memory.records.push(retired);
         let root = tempfile::tempdir().unwrap();
         let mut state = memory_page_state(false);
         state.store.root = root.path().to_owned();
         state.memory = memory;
         let mut rt = render_memory_page(state, 1320.0);
-        let browse = rt.find("memory-browse").unwrap();
-        click_memory(&mut rt, browse);
-        for (menu, label) in [
-            (
-                "memory-filter-type",
-                format!("{} (1)", kind_label(RecordType::Decision)),
-            ),
-            ("memory-filter-state", "Pending proposals".into()),
-        ] {
-            let spot = rt.find(menu).unwrap();
-            click_memory(&mut rt, spot);
-            let [x, y, w, h] = rt
-                .elements()
-                .iter()
-                .find(|el| el.text.as_deref() == Some(label.as_str()))
-                .unwrap()
-                .rect;
-            click_memory(&mut rt, (x + w / 2.0, y + h / 2.0));
-        }
+        click_memory_key(&mut rt, "memory-browse");
+        click_memory_key(&mut rt, "memory-filter-type");
+        select_memory_item(&mut rt, "Decisions (2)");
+        click_memory_key(&mut rt, "memory-filter-state");
+        select_memory_item(&mut rt, "Pending proposals");
         assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
         assert!(rt.find("mprop-sample").is_some());
         assert!(rt.find("mprop-person-proposal").is_none());
-        let clear = rt.find("memory-clear-pending").unwrap();
-        click_memory(&mut rt, clear);
+        let assert_reopens = |tab| {
+            let prefs = sidenote::core::UiPrefs::load(root.path());
+            assert_eq!(prefs.memory_pending, tab == Tab::Review);
+            assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
+            let mut state = memory_page_state(false);
+            state.store.root = root.path().to_owned();
+            state.open_memory();
+            assert_eq!(
+                (state.memory.tab, state.memory.kind),
+                (tab, Some(RecordType::Decision))
+            );
+        };
+        assert_reopens(Tab::Review);
+        click_memory_key(&mut rt, "memory-clear-pending");
         assert_eq!(rt.state.memory.shown_ids(), ["decision"]);
-        assert_eq!(
-            sidenote::core::UiPrefs::load(root.path()).memory_kind,
-            Some(RecordType::Decision)
-        );
+        assert_reopens(Tab::All);
+        for (label, id) in [
+            ("Active", "decision"),
+            ("Not recently confirmed", "decision"),
+            ("Retired and superseded", "retired"),
+        ] {
+            click_memory_key(&mut rt, "memory-filter-state");
+            select_memory_item(&mut rt, "Pending proposals");
+            click_memory_key(&mut rt, "memory-filter-state");
+            assert_checked_state(&rt, "Pending proposals");
+            select_memory_item(&mut rt, label);
+            assert_eq!(rt.state.memory.shown_ids(), [id]);
+            let prefs = sidenote::core::UiPrefs::load(root.path());
+            assert!(!prefs.memory_pending);
+            assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
+            click_memory_key(&mut rt, "memory-filter-state");
+            assert_checked_state(&rt, label);
+            click_memory_key(&mut rt, "memory-filter-state");
+        }
+    }
+
+    #[test]
+    fn pending_type_counts_empty_copy_and_keyboard_use_the_filtered_queue() {
+        let source = MemorySource::Meeting {
+            reference: "[[synthetic-workshop]]".into(),
+        };
+        let mut decision = sample_proposal();
+        decision.proposal.sources.push(source);
+        let mut person = decision.clone();
+        person.proposal.id = "people-proposal".into();
+        person.proposal.record_type = RecordType::Person;
+        let mut excluded = person.clone();
+        excluded.proposal.id = "other-meeting".into();
+        excluded.proposal.sources.clear();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = memory_page_state(true);
+        state.store.root = root.path().to_owned();
+        state.memory.tab = Tab::Review;
+        state.memory.snapshot_loaded = true;
+        state.memory.meeting = Some("synthetic-workshop".into());
+        state.memory.proposals = vec![person, decision, excluded];
+        let mut rt = render_memory_page(state, 1320.0);
+        rt.update(|s, tx| {
+            assert!(on_key(s, &Key::Down.into(), tx));
+        });
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("people-proposal"));
+        click_memory_key(&mut rt, "memory-filter-type");
+        assert!(has_text(&rt, "People (1)") && has_text(&rt, "All types (2)"));
+        select_memory_item(&mut rt, "Decisions (1)");
+        assert!(rt.state.memory.cursor.is_none() && !rt.state.memory.keyboard);
+        rt.update(|s, tx| {
+            s.memory.cursor = Some("people-proposal".into());
+            s.memory.keyboard = true;
+            assert!(!on_key(s, &Key::Enter.into(), tx));
+            assert!(!s.memory.panel);
+            assert!(on_key(s, &Key::Down.into(), tx));
+            assert!(on_key(s, &Key::Enter.into(), tx));
+        });
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
+        assert!(rt.state.memory.panel);
+        rt.update(|s, _| {
+            s.close_record();
+            s.memory.proposals.retain(|pp| pp.proposal.id != "sample");
+        });
+        rt.frame(0.0);
+        assert!(has_text(&rt, "No proposals match these filters"));
+        assert!(!has_text(&rt, "No proposals waiting"));
+        click_memory_key(&mut rt, "memory-clear-type");
+        assert_eq!(rt.state.memory.shown_ids(), ["people-proposal"]);
+        assert!(rt.find("mprop-people-proposal").is_some());
+        rt.update(|s, _| s.memory.proposals.clear());
+        rt.frame(0.0);
+        assert!(has_text(&rt, "No proposals waiting"));
     }
 
     #[test]

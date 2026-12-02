@@ -975,6 +975,7 @@ impl State {
         self.remember_diary();
         self.open_memory();
         self.memory.tab = Tab::Review;
+        self.memory.kind = None;
         self.memory.project = None;
         self.memory.meeting = None;
         self.memory.search = rune::TextEdit::default();
@@ -1007,13 +1008,15 @@ impl State {
                 index,
             } => self.diary_task(meeting, stable, *index),
             Route::Memory(id) => {
-                if !self.memory.records.iter().any(|r| r.id == *id) {
+                let Some(record) = self.memory.records.iter().find(|r| r.id == *id) else {
                     self.check.notice =
                         Some("Source unavailable. Open Memory to browse current claims.".into());
                     return;
-                }
+                };
+                let kind = record.record_type;
                 self.open_memory();
                 self.memory.tab = Tab::All;
+                self.memory.kind = self.memory.kind.filter(|selected| *selected == kind);
                 self.memory.scope = super::memory::Scope::Active;
                 self.memory.project = None;
                 self.memory.meeting = None;
@@ -1021,20 +1024,22 @@ impl State {
                 self.open_record(id);
             }
             Route::Proposal(id) => {
-                if !self
+                let Some(proposal) = self
                     .memory
                     .proposals
                     .iter()
-                    .any(|r| r.proposal.id == *id && r.status == ProposalStatus::Pending)
-                {
+                    .find(|r| r.proposal.id == *id && r.status == ProposalStatus::Pending)
+                else {
                     self.check.notice = Some(
                         "Source unavailable. Open Memory Review to browse current proposals."
                             .into(),
                     );
                     return;
-                }
+                };
+                let kind = proposal.proposal.record_type;
                 self.open_memory();
                 self.memory.tab = Tab::Review;
+                self.memory.kind = self.memory.kind.filter(|selected| *selected == kind);
                 self.memory.project = None;
                 self.memory.meeting = None;
                 self.memory.search = rune::TextEdit::default();
@@ -1536,6 +1541,53 @@ fn rail_key(_s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diary_memory_routes_reveal_targets_without_overwriting_saved_type() {
+        use core::{UiPrefs, diary::Route, memory::RecordType};
+        let root = tempfile::tempdir().unwrap();
+        let prefs = UiPrefs {
+            memory_kind: Some(RecordType::Decision),
+            ..UiPrefs::default()
+        };
+        prefs.save(root.path()).unwrap();
+        let mut state = State::new();
+        state.store.root = root.path().into();
+        state.config.features.memory = true;
+        state.memory.migrated = true;
+        let mut proposal = super::super::memory::sample_proposal();
+        proposal.proposal.record_type = RecordType::Person;
+        state.memory.proposals = vec![proposal];
+        state.memory.records = vec![serde_json::from_value(serde_json::json!({
+            "id": "person-record", "type": "person", "text": "Synthetic person", "sources": [],
+            "status": "active", "basis": "source_supported", "updated_at": "2026-11-01T00:00:00Z",
+            "source_fingerprint": "synthetic"
+        })).unwrap()];
+
+        state.diary_memory_review();
+        assert!(state.on_memory());
+        assert_eq!(state.memory.kind, None);
+        assert_eq!(state.memory.shown_ids(), ["sample"]);
+        for (route, id) in [
+            (Route::Memory("person-record".into()), "person-record"),
+            (Route::Proposal("sample".into()), "sample"),
+        ] {
+            state.memory.kind = Some(RecordType::Decision);
+            state.diary_route(&route, &mut Tx::default());
+            assert_eq!(state.memory.kind, None);
+            assert_eq!(state.memory.shown_ids(), [id]);
+            assert_eq!(state.memory.cursor.as_deref(), Some(id));
+            assert!(state.memory.panel_target().is_some());
+        }
+        state.memory.kind = Some(RecordType::Person);
+        state.diary_route(&Route::Proposal("sample".into()), &mut Tx::default());
+        assert_eq!(state.memory.kind, Some(RecordType::Person));
+        assert_eq!(
+            UiPrefs::load(root.path()).memory_kind,
+            Some(RecordType::Decision)
+        );
+    }
+
     #[test]
     fn display_copy_and_summary_boundaries() {
         assert_eq!(
