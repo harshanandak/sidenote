@@ -13,12 +13,12 @@ use super::{
     },
 };
 use regex::{Captures, Regex};
-use rune::tok::motion::{SNAP, pair};
 use rune::{
     Align, Anim, Curve, Easing, El, Key, KeyEvent, Shadow, Side, Spring, SpringPair, Transition,
     Tx, col, el, row,
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, Spinner, TextInput};
+use rune_motion::tokens::{SNAP, pair};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking};
 use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
@@ -170,11 +170,6 @@ pub(super) fn answer_label(s: &State, m: &Message) -> Option<String> {
     })
 }
 
-/// One ease for the whole bar: 180 ms in, 140 ms out, no bounce.
-pub(super) const EASE_IN: Spring = Spring::new(0.18, 0.0);
-const EASE_OUT: Spring = Spring::new(0.14, 0.0);
-const PAINT: Spring = Spring::new(0.12, 0.0);
-
 #[derive(Clone, Copy)]
 struct AskMotion {
     card: Spring,
@@ -193,16 +188,16 @@ fn motion_policy(s: &State) -> AskMotion {
         };
     }
     AskMotion {
-        card: EASE_IN,
+        card: pair::SNAP.enter,
         chip_fade: Curve::tween(0.12, Easing::ENTER).into(),
         chip_delay: 0.06,
-        paint: PAINT,
+        paint: pair::SNAP.exit,
     }
 }
 
 /// Fades in while sliding up `rise` points, and out the same way.
 pub(super) fn rise(rise: f32) -> Transition {
-    slide(rise, SpringPair::new(EASE_IN, EASE_OUT))
+    slide(rise, pair::SNAP)
 }
 
 fn slide(rise: f32, springs: SpringPair) -> Transition {
@@ -262,9 +257,9 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
         let spring = if s.ask_settings.reduced_motion.get() {
             Spring::NONE
         } else if open {
-            EASE_IN
+            pair::SNAP.enter
         } else {
-            EASE_OUT
+            pair::SNAP.exit
         };
         tx.motion(spring);
         tx.color_motion(spring);
@@ -1409,6 +1404,8 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips)
 }
+const VOICE_INPUT_AVAILABLE: bool = false;
+
 static MICROPHONE: rune::Icon = rune::Icon {
     name: "ask-microphone",
     view: 24.0,
@@ -1661,7 +1658,7 @@ fn overlay_at(
     } else {
         (20.0, 8.0, 4.0)
     };
-    let show_mic = open && empty && !pending;
+    let show_mic = VOICE_INPUT_AVAILABLE && open && empty && !pending;
     let editor_min = if compact_lead {
         let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
         let field_overhead = left + right + 3.0 * gap + DOCK_BUTTON + mic_room;
