@@ -512,7 +512,7 @@ pub fn person_row(
 
 fn plain_enter(
     open: impl Fn(&mut State, &mut rune::Tx) + 'static,
-) -> impl Fn(&mut State, &rune::KeyEvent, &mut rune::Tx) + 'static {
+) -> impl Fn(&mut State, &rune::KeyEvent, &mut rune::Tx) -> bool + 'static {
     move |s, event, tx| {
         let enter = event.key == rune::Key::Enter && event.mods == rune::Mods::default();
         if enter && !tx.key_repeat() {
