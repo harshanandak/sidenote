@@ -294,7 +294,7 @@ impl TasksState {
             names: Vec::new(),
             counts: TaskCounts::default(),
             today: Local::now().date_naive(),
-            grouping: TaskGrouping::Status,
+            grouping: TaskGrouping::default(),
             grouping_loaded: false,
             group_menu: false,
             filters_menu: false,

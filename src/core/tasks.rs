@@ -954,12 +954,12 @@ impl TaskFilter {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskGrouping {
-    #[default]
     Project,
     Meeting,
     Team,
     Status,
     Owner,
+    #[default]
     Due,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
