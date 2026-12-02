@@ -6,8 +6,8 @@ use super::{
     icons, roles,
     theme::Palette,
     widgets::{
-        hairline, label, page_shell, pressable, quiet_button, screen_header, spaced_caps,
-        state::empty_state,
+        hairline, label, page_shell, pane_edge, pane_layout, pane_open, pressable, quiet_button,
+        screen_header, spaced_caps, state::empty_state,
     },
 };
 use chrono::{Duration, Local, NaiveDate};
@@ -3712,27 +3712,15 @@ fn panel(s: &State, k: &Kit, p: Palette, overlay: bool, layer: &mut Vec<El>) -> 
 
 // ---- the page ------------------------------------------------------------------------------
 
-/// The list column's width with the panel open, and how the panel sits: beside the list, or
-/// over it when there is not enough room for both.
-fn geometry(s: &State, narrow: bool) -> (f32, f32, bool) {
-    let pane = s.app_w.get() - super::nav::width(s);
-    let panel = (pane * 0.38).clamp(340.0, 400.0);
-    // Four columns need more room than a list, so the panel covers the board unless the window
-    // leaves them all of it beside the panel (about 1600 px).
-    let board_too_tight =
-        s.tasks.layout == core::TasksLayout::Board && pane - panel - 1.0 < board::WIDE_MIN;
-    let overlay = narrow || pane < 780.0 || board_too_tight;
-    let list = if s.tasks.panel.is_some() && !overlay {
-        pane - panel - 1.0
-    } else {
-        pane
-    };
-    (list, panel, overlay)
-}
-
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let t = &s.tasks;
-    let (list_w, panel_w, overlay) = geometry(s, narrow);
+    let width = (s.app_w.get() - super::nav::width(s)).max(0.0);
+    let layout = pane_layout(width, s.app_h.get(), narrow, pane_open(s));
+    // Keep the board behind the detail when its four columns cannot fit beside it.
+    let split = layout
+        .list
+        .zip(layout.detail)
+        .filter(|(list, _)| t.layout != core::TasksLayout::Board || list.width >= board::WIDE_MIN);
     let mut pane = col()
         .key("tasks-pane")
         .grow(1.0)
@@ -3756,22 +3744,25 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     }
     pane = pane.child(super::diary::return_link(s, p));
     let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
-    let panel = panel(s, k, p, overlay, layer);
-    let scroll = if overlay && panel.is_some() {
-        "tasks-panel-scroll"
-    } else {
-        "tasks-scroll"
+    let (detail, list_w) = match (panel(s, k, p, split.is_none(), layer), split) {
+        (Some(panel), None) => {
+            return pane
+                .child(body.child(panel.grow(1.0)))
+                .child(super::ask::overlay(s, k, p, "tasks-panel-scroll", layer));
+        }
+        (Some(panel), Some((list, detail))) => {
+            (Some(pane_edge(panel, p).w(detail.width)), list.width)
+        }
+        (None, _) => (None, width),
     };
-    let body = match panel {
-        None => body.child(list_column(s, k, p, narrow, list_w, layer)),
-        Some(panel) if overlay => body.child(panel.grow(1.0)),
-        Some(panel) => body
-            .child(list_column(s, k, p, narrow, list_w, layer))
-            .child(el().w(1.0).h_full().fill(p.line))
-            .child(panel.w(panel_w)),
-    };
-    pane.child(body)
-        .child(super::ask::overlay(s, k, p, scroll, layer))
+    let list = list_column(s, k, p, narrow, list_w, layer).child(super::ask::overlay(
+        s,
+        k,
+        p,
+        "tasks-scroll",
+        layer,
+    ));
+    pane.child(body.child(list).children(detail))
 }
 
 fn list_column(
@@ -4354,6 +4345,86 @@ mod tests {
             let scroll = rt.presented("tasks-scroll").unwrap().0;
             assert_eq!(body[2], body_width);
             assert_eq!(body[0], scroll[0] + (scroll[2] - body_width) / 2.0);
+        }
+    }
+
+    #[test]
+    fn task_detail_uses_the_shared_pane_and_ask_stays_in_the_visible_column() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            super::super::scene_agents(s, super::super::ALL_AGENTS);
+            s.sidebar_sized.set(true);
+            seed_manual_tasks(&mut s.tasks, &[("handmade", false)]);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        tap_task_control(&mut rt, "ttask-manual/handmade-0");
+        rt.update(|s, _| {
+            s.question.focused = true;
+            s.ask_open = true;
+        });
+
+        for (width, docked, split, ask_width) in [
+            (1320.0, true, true, 480.0),
+            (820.0, false, true, 416.0),
+            (819.0, false, false, 480.0),
+            (360.0, false, false, 328.0),
+        ] {
+            rt.update(|s, _| s.sidebar_open.set(docked));
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let page = rt.presented("tasks-pane").unwrap().0;
+            let detail = rt.presented("tasks-panel").unwrap().0;
+            let ask = rt.presented("ask-wrap").unwrap().0;
+            assert_eq!(detail[0] + detail[2], page[0] + page[2], "{width}px");
+            assert_eq!(ask[2], ask_width, "{width}px");
+            let column = if split {
+                let list = rt.presented("tasks-scroll").unwrap().0;
+                let edge = rt.presented("detail-pane-edge").unwrap().0;
+                assert_eq!(detail[2], 372.0, "{width}px");
+                assert_eq!(edge, [detail[0], detail[1], 1.0, detail[3]], "{width}px");
+                assert_eq!(list[0] + list[2], detail[0], "{width}px");
+                list
+            } else {
+                assert!(rt.presented("tasks-scroll").is_none(), "{width}px");
+                assert!(rt.presented("detail-pane-edge").is_none(), "{width}px");
+                assert_eq!((detail[0], detail[2]), (page[0], page[2]), "{width}px");
+                assert!(detail[1] + detail[3] <= ask[1], "{width}px");
+                detail
+            };
+            assert_eq!(
+                ask[0] + ask[2] / 2.0,
+                column[0] + column[2] / 2.0,
+                "{width}px"
+            );
+            assert!(ask[0] + ask[2] <= column[0] + column[2], "{width}px");
+        }
+    }
+
+    #[test]
+    fn task_detail_covers_the_board_until_its_columns_fit() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_manual_tasks(&mut s.tasks, &[("open", false)]);
+            s.tasks.layout = core::TasksLayout::Board;
+            s.sidebar_sized.set(true);
+            s.sidebar_open.set(true);
+            s.open_add();
+        });
+        for (width, split) in [(1320.0, false), (1600.0, true)] {
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let page = rt.presented("tasks-pane").unwrap().0;
+            let detail = rt.presented("tasks-panel").unwrap().0;
+            assert_eq!(detail[2], if split { 372.0 } else { page[2] }, "{width}px");
+            assert_eq!(
+                rt.presented("tasks-board-column-0").is_some(),
+                split,
+                "{width}px"
+            );
         }
     }
 
