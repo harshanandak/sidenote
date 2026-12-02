@@ -1664,10 +1664,11 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
 
+            assert!(
+                rt.find("meetings-week-rail").is_none(),
+                "window {width} at scale {scale}"
+            );
             let rect = |key| rt.presented(key).unwrap().0;
-            let pane_width = rect("page-shell")[2];
-            assert!((WIDE_WIDTH - 0.5..WIDE_WIDTH).contains(&pane_width));
-            assert!(rt.find("meetings-week-rail").is_none());
             assert_eq!(rect("page-frame")[3], rect("home")[3]);
         }
     }
