@@ -3,9 +3,9 @@ mod page;
 mod pane;
 pub(super) mod state;
 pub(super) use page::{page_shell, screen_header};
-pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_layout};
+pub(super) use pane::{ASK_HEIGHT, ORDINARY_ASK_WIDTH, pane_edge, pane_layout, pane_open};
 #[cfg(test)]
-pub use pane::{PaneLayout, PaneRect, pane_edge};
+pub use pane::{PaneLayout, PaneRect};
 
 use super::{
     State, icons, roles,
@@ -747,16 +747,16 @@ pub fn dot(size: f32, ink: Color) -> El {
 
 /// Where a list page and its right-hand panel sit: the list's width with the panel open, the
 /// panel's width, and whether the panel covers the list because there is no room for both.
-pub fn split_geometry(s: &State, narrow: bool, panel_open: bool) -> (f32, f32, bool) {
-    let pane = s.app_w.get() - super::nav::width(s);
-    let overlay = narrow || pane < 780.0;
-    let panel = (pane * 0.38).clamp(340.0, 420.0);
-    let list = if panel_open && !overlay {
-        pane - panel - 1.0
-    } else {
-        pane
-    };
-    (list, panel, overlay)
+pub fn split_geometry(s: &State, panel_open: bool) -> (f32, f32, bool) {
+    let width = (s.app_w.get() - super::nav::width(s)).max(0.0);
+    // Callers also probe the mode before deciding whether they have a panel to render.
+    let layout = pane_layout(width, s.pane_h.get(), false, true);
+    let list = layout
+        .list
+        .filter(|_| panel_open)
+        .map_or(width, |r| r.width);
+    let detail = layout.detail.expect("an open pane has a detail rect");
+    (list, detail.width, layout.list.is_none())
 }
 
 /// The panel's top strip: a caption, the way back on a narrow window, and the close button.
@@ -772,10 +772,15 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
         close(s);
         tx.blur();
     });
-    let mut top = row().w_full().h(48.0).px(12.0).gap(8.0).items_center();
-    if overlay {
-        top = top.child(
-            pressable(roles::CONTROL.icon_label(format!("\u{2039}  {back}"), p.soft))
+    let top = row().w_full().h(48.0).pr(12.0).gap(8.0).items_center();
+    let top = if overlay {
+        top.pl(12.0)
+            .child(
+                pressable(
+                    roles::CONTROL
+                        .medium()
+                        .icon_label(format!("\u{2039}  {back}"), p.soft),
+                )
                 .key("panel-back")
                 .label(format!("Back to {back} (Escape)"))
                 .px(10.0)
@@ -786,14 +791,13 @@ pub fn panel_top(title: &str, back: &str, overlay: bool, close: fn(&mut State), 
                     close(s);
                     tx.blur();
                 }),
-        );
-    }
-    top.child(
-        spaced_caps(if overlay { "" } else { title }, p)
-            .ml(if overlay { 0.0 } else { 8.0 })
-            .grow(1.0),
-    )
-    .child(shut)
+            )
+            .child(el().grow(1.0))
+    } else {
+        top.pl(24.0)
+            .child(roles::META.line(title, p.faint).grow(1.0))
+    };
+    top.child(shut)
 }
 
 /// A panel's frame: top strip, scrolling body, hairline, footer.
@@ -810,17 +814,22 @@ pub fn panel_frame(key: &str, top: El, viewport: El, foot: El, p: Palette) -> El
         .child(foot)
 }
 
-/// The list column, a hairline and the panel, side by side; or the panel alone when it covers
-/// the list.
+/// The list and panel side by side, or the panel alone when it covers the list.
 pub fn list_and_panel(list: El, panel: Option<El>, panel_w: f32, overlay: bool, p: Palette) -> El {
     let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
     match panel {
         None => body.child(list),
         Some(panel) if overlay => body.child(panel.grow(1.0)),
-        Some(panel) => body
-            .child(list)
-            .child(el().w(1.0).h_full().fill(p.line))
-            .child(panel.w(panel_w)),
+        Some(panel) => body.child(list).child(
+            panel.w(panel_w).child(
+                el().key("panel-divider")
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(1.0)
+                    .fill(p.line)
+                    .inert()
+                    .a11y_hidden(),
+            ),
+        ),
     }
 }
 
