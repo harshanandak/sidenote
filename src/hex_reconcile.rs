@@ -8,6 +8,7 @@ use crate::{
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 trait Backend {
@@ -132,9 +133,16 @@ fn reconcile_failure_message(outcome: Result<Phase>) -> Option<String> {
     ))
 }
 
+static STARTUP_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn enable_startup() {
+    STARTUP_ENABLED.store(true, Ordering::Release);
+}
+
 pub fn startup() {
     use velopack::locator::{LocationContext, auto_locate_app_manifest};
-    if !desktop_command(&std::env::args_os().skip(1).collect::<Vec<_>>())
+    if !STARTUP_ENABLED.swap(false, Ordering::AcqRel)
+        || !desktop_command(&std::env::args_os().skip(1).collect::<Vec<_>>())
         || !auto_locate_app_manifest(LocationContext::FromCurrentExe)
             .is_ok_and(|app| !app.get_is_portable())
     {
@@ -148,15 +156,8 @@ pub fn startup() {
         root,
         registry: UserRegistry,
     };
-    let worker = std::thread::Builder::new()
-        .name("hex-reconcile".into())
-        .spawn(move || {
-            if let Some(message) = reconcile_failure_message(reconcile_in(&journal, &mut backend)) {
-                crate::listener::log_process(&message);
-            }
-        });
-    if worker.is_err() {
-        crate::listener::log_process("hex_pin_worker_failed");
+    if let Some(message) = reconcile_failure_message(reconcile_in(&journal, &mut backend)) {
+        crate::listener::log_process(&message);
     }
 }
 

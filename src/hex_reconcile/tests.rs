@@ -3,15 +3,16 @@ use serde_json::json;
 use std::collections::VecDeque;
 
 #[derive(Default)]
-struct Fake {
+struct Fake<'a> {
     registry: hex_pin::FakeRegistry,
     samples: VecDeque<Option<bool>>,
     status: Option<EngineState>,
     install: Option<Installation>,
     swap_pointer: bool,
+    verifier: Option<&'a mut dyn FnMut(&Installation) -> bool>,
 }
 
-impl Backend for Fake {
+impl Backend for Fake<'_> {
     fn registry(&mut self) -> &mut impl hex_policy::Backend {
         &mut self.registry
     }
@@ -23,8 +24,8 @@ impl Backend for Fake {
                 exe: PathBuf::from("fixture/hex.exe"),
             })
     }
-    fn verify(&mut self, _: &Installation) -> bool {
-        true
+    fn verify(&mut self, install: &Installation) -> bool {
+        self.verifier.as_mut().is_none_or(|verify| verify(install))
     }
     fn status(&mut self) -> Option<EngineState> {
         if self.swap_pointer {
@@ -191,9 +192,18 @@ fn busy_unknown_and_identity_change_defer() {
 }
 
 pub(crate) fn reconcile_fixture(root: &Path, install: Installation) -> Result<Phase> {
+    reconcile_fixture_with_verifier(root, install, &mut |_| true)
+}
+
+pub(crate) fn reconcile_fixture_with_verifier(
+    root: &Path,
+    install: Installation,
+    verifier: &mut dyn FnMut(&Installation) -> bool,
+) -> Result<Phase> {
     let mut fake = Fake {
         install: Some(install),
         samples: [Some(true)].into(),
+        verifier: Some(verifier),
         ..Fake::default()
     };
     reconcile_in(root, &mut fake)

@@ -12,7 +12,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     let headless = headless_args(std::env::args().skip(1));
     let offscreen_bench = crate::env_var("SIDENOTE_BENCH_OFFSCREEN").is_some();
     #[cfg(windows)]
-    let reconcile = crate::hex_reconcile::startup;
+    let reconcile = crate::hex_reconcile::enable_startup;
     #[cfg(not(windows))]
     let reconcile = || {};
     let _instance = match launch_instance(
@@ -65,6 +65,13 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     // Stop Ask and Memory helpers before exiting so their processes and scratch folders go with them.
     crate::core::ask::cancel_all(std::time::Duration::from_secs(3));
     std::process::exit(0);
+}
+
+/// Called by the UI worker after the desktop instance policy has run.
+pub fn detect_hex_installation() -> crate::hex_install::Installation {
+    #[cfg(windows)]
+    crate::hex_reconcile::startup();
+    crate::hex_install::detect()
 }
 
 enum DesktopInstance<T> {

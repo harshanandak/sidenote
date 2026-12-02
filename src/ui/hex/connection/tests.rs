@@ -1,7 +1,7 @@
 use super::*;
 use crate::ui::{
     State,
-    hex::{self, Capabilities, Feature, Msg, Support},
+    hex::{self, Capabilities, Feature, HexState, InstallState, Installation, Msg, Support},
     theme,
 };
 use sidenote::hex_engine::sample_status;
@@ -23,6 +23,7 @@ fn setup(
     recording: bool,
 ) -> (State, FakeControl) {
     let mut state = State::new();
+    state.hex.installation = Installation::Incomplete;
     state.hex.caps_version = Some("test".into());
     state.hex.caps = Some(Capabilities::from([
         (Feature::RecordStart, Support::Supported),
@@ -62,6 +63,96 @@ fn setup(
     )
 }
 
+#[test]
+fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
+    use crate::ui::Event;
+    use std::sync::mpsc;
+
+    let mut state = State::new();
+    (state.events_tx, state.events_rx) = mpsc::channel();
+    let (entered, wait_for_entry) = mpsc::channel();
+    let (release, wait_for_release) = mpsc::channel();
+    assert_eq!(state.hex.installation, Installation::Checking);
+
+    state.hex_check_installation(move || {
+        entered.send(()).unwrap();
+        wait_for_release
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        (Installation::Missing, None)
+    });
+    wait_for_entry.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(HexState::default().installation, Installation::Checking);
+    assert_eq!(state.hex.installation, Installation::Checking);
+    assert!(state.hex.install_busy());
+    assert!(!state.hex_needs_install());
+    assert!(matches!(
+        state.events_rx.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+
+    release.send(()).unwrap();
+    let event = state
+        .events_rx
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    assert!(matches!(
+        event,
+        Event::Hex(Msg::Installation(Installation::Missing, None))
+    ));
+    state.apply_event(event);
+    assert_eq!(state.hex.installation, Installation::Missing);
+    assert!(!state.hex.install_busy());
+    assert!(state.hex_needs_install());
+}
+
+#[test]
+fn unresolved_and_resolved_hex_keep_their_action_guards() {
+    use super::super::{CHECKING, recorder_start_block_reason};
+
+    let (mut state, mut control) = setup([], false);
+    control.poll(&mut state);
+    let running = state.hex.status.clone().unwrap();
+    state.hex.installation = Installation::Checking;
+    assert_eq!(recorder_start_block_reason(&state), Some(CHECKING));
+    assert!(!state.hex.install.begin(&state.hex.installation));
+
+    state.hex_apply(Msg::Installation(Installation::Incomplete, None));
+    assert_eq!(recorder_start_block_reason(&state), None);
+    assert!(!state.hex.install.begin(&state.hex.installation));
+
+    control.replies.push_back(Err(HexError::HexNotRunning));
+    control.poll(&mut state);
+    assert_eq!(
+        recorder_start_block_reason(&state),
+        Some("Open Hex, then try New meeting again.")
+    );
+    state.hex_apply(Msg::Installation(Installation::Missing, None));
+    assert_eq!(
+        recorder_start_block_reason(&state),
+        Some("Install Hex in Settings > Hex and dictation to record and transcribe.")
+    );
+    assert!(state.hex.install.begin(&state.hex.installation));
+    assert!(state.hex.install_busy());
+    assert!(!state.hex.install.begin(&state.hex.installation));
+
+    state.hex.install = InstallState::Idle;
+    state.hex_apply(Msg::Installation(
+        Installation::Installed {
+            version: "test".into(),
+            exe: "fixture/hex.exe".into(),
+        },
+        None,
+    ));
+    assert_eq!(
+        recorder_start_block_reason(&state),
+        Some("Open Hex, then try New meeting again.")
+    );
+    assert!(!state.hex.install.begin(&state.hex.installation));
+    control.replies.push_back(running);
+    control.poll(&mut state);
+    assert_eq!(recorder_start_block_reason(&state), None);
+}
 #[test]
 fn timeout_and_transport_keep_recording_until_recovery() {
     for failure in [

@@ -27,6 +27,7 @@ use sidenote::hex_engine::{
     RecordStopResult, Recording, Setting, StartOutcome, StatusSample, Support, VocabularyEntry,
     sample_status,
 };
+use sidenote::hex_install::{Installation, State as InstallState};
 use std::{
     collections::{HashMap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -131,7 +132,8 @@ pub enum Msg {
         result: Result<Option<sidenote::core::notes::Submission>, HexError>,
     },
     Meetings(Result<(Instant, EngineState), HexError>),
-    Install(sidenote::hex_install::State),
+    Installation(Installation, Option<&'static str>),
+    Install(InstallState, Option<Installation>),
     ObservedStatus(StatusSample),
     RecoveryStatus(StatusSample),
     WatcherStopped,
@@ -186,8 +188,9 @@ fn plain(e: &HexError) -> &'static str {
 pub struct HexState {
     pub(super) parts_restore_checked: bool,
     meetings_setup_checked: bool,
-    installation: sidenote::hex_install::Installation,
-    install: sidenote::hex_install::State,
+    installation: Installation,
+    install_check_pending: bool,
+    install: InstallState,
     engine: HexEngine,
     /// Tells the forwarder thread when the window is shown or hidden.
     visibility: Option<Sender<bool>>,
@@ -246,18 +249,19 @@ thread_local! { pub(super) static SKIP_INSTALL_DETECT: std::cell::Cell<bool> = c
 
 impl Default for HexState {
     fn default() -> Self {
+        let installation = Installation::Checking;
+        #[cfg(test)]
+        let installation = if SKIP_INSTALL_DETECT.get() {
+            Installation::Incomplete
+        } else {
+            installation
+        };
         Self {
             parts_restore_checked: false,
             meetings_setup_checked: false,
-            #[cfg(not(test))]
-            installation: sidenote::hex_install::detect(),
-            #[cfg(test)]
-            installation: if SKIP_INSTALL_DETECT.get() {
-                sidenote::hex_install::Installation::Incomplete
-            } else {
-                sidenote::hex_install::detect()
-            },
-            install: sidenote::hex_install::State::default(),
+            installation,
+            install_check_pending: false,
+            install: InstallState::default(),
             engine: HexEngine::new(),
             visibility: None,
             visible: false,
@@ -309,6 +313,10 @@ impl Default for HexState {
 }
 
 impl HexState {
+    fn install_busy(&self) -> bool {
+        self.install_check_pending || self.install.busy()
+    }
+
     pub fn language_picker_open(&self) -> bool {
         self.open_groups.contains("languages")
     }
@@ -514,6 +522,9 @@ impl State {
 
     /// Starts the status watcher. Its forwarder thread owns the watcher and reads its updates.
     pub fn hex_start(&mut self, waker: Waker) {
+        if self.hex.installation == Installation::Checking {
+            self.hex_refresh_installation();
+        }
         self.hex.visible = window_shown();
         let watcher = match self.hex.engine.watch() {
             Ok(w) => w,
@@ -606,9 +617,12 @@ impl State {
                     }
                 }
             }
-            Msg::Install(state) => {
-                if !state.busy() {
-                    self.hex.installation = sidenote::hex_install::detect();
+            Msg::Installation(installation, error) => {
+                self.hex_installation_checked(installation, error);
+            }
+            Msg::Install(state, installation) => {
+                if let Some(installation) = installation {
+                    self.hex.installation = installation;
                     self.hex_refresh_if_due();
                 }
                 self.hex.install = state;
@@ -793,14 +807,13 @@ impl State {
         let stopped = self.hex_observed_stop(sent, &r, false);
         let changed = self.hex.status.as_ref() != Some(&r) || self.live.is_some();
         let before = (
-            self.hex.installation.clone(),
             self.hex.caps.clone(),
             self.hex.caps_loading,
             self.hex.data_loading,
             self.ask_settings.recording,
             self.hex_receipt_error(),
         );
-        // Keep capability retries, install detection and visibility handling on every sample.
+        // Keep capability retries and visibility handling on every sample.
         self.hex_status_at(r, sent);
         if let Some(recording) = stopped {
             self.hex_complete_stop(recording);
@@ -810,7 +823,6 @@ impl State {
             || self.live.is_some()
             || before
                 != (
-                    self.hex.installation.clone(),
                     self.hex.caps.clone(),
                     self.hex.caps_loading,
                     self.hex.data_loading,
@@ -831,11 +843,8 @@ impl State {
             && r.as_ref()
                 .is_ok_and(|state| state.labs.state("meetings") == Some(false));
         self.hex.meetings_setup_checked |= r.is_ok();
-        let check_installation = !self.hex.install.busy() && !super::isolated();
-        #[cfg(test)]
-        let check_installation = check_installation && !SKIP_INSTALL_DETECT.get();
-        if check_installation {
-            self.hex.installation = sidenote::hex_install::detect();
+        if self.waker.is_some() {
+            self.hex_refresh_installation();
         }
         let running = r.is_ok();
         let model_changed = r
@@ -1385,6 +1394,7 @@ impl State {
             return;
         }
         if !super::updates::listener_ready(self)
+            || self.hex.installation == Installation::Checking
             || self.hex_record_busy()
             || self.hex.connection.slow(&self.hex.status)
             || !self.hex.can(Feature::RecordStart)
@@ -1735,6 +1745,8 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
         Some(WAIT_FOR_STOP)
     } else if !h.finishing_stops.is_empty() && h.state().is_some_and(stop::transcribing) {
         Some(stop::FINISHING)
+    } else if h.installation == Installation::Checking {
+        Some(CHECKING)
     } else if s.hex_status_unknown() || s.hex_start_needs_recheck() {
         if h.record_busy {
             Some("Checking Hex before New meeting")
@@ -2642,6 +2654,9 @@ pub fn scene(s: &mut State, recording: bool) {
     let Ok(f) = serde_json::from_str::<Fixture>(&text) else {
         return;
     };
+    if s.hex.installation == Installation::Checking {
+        s.hex.installation = Installation::Incomplete;
+    }
     let caps: Capabilities = [
         Feature::RecordStart,
         Feature::RecordStop,

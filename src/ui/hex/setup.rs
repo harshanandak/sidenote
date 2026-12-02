@@ -1,6 +1,6 @@
 use super::*;
 use crate::ui::widgets::{ButtonRole, button};
-use sidenote::hex_install::{self, Installation, State as InstallState};
+use sidenote::hex_install;
 
 impl State {
     fn enable_hex_meetings(&mut self) {
@@ -28,11 +28,44 @@ impl State {
         self.hex.installation == Installation::Missing
     }
 
+    pub(super) fn hex_refresh_installation(&mut self) {
+        if !cfg!(test) && !super::super::isolated() {
+            self.hex_check_installation(|| (sidenote::desktop::detect_hex_installation(), None));
+        }
+    }
+
+    pub(super) fn hex_check_installation(
+        &mut self,
+        verify: impl FnOnce() -> (Installation, Option<&'static str>) + Send + 'static,
+    ) {
+        if !self.hex.install_busy() {
+            self.hex.install_check_pending = self.hex_spawn(move |_| {
+                let (installation, error) = verify();
+                Msg::Installation(installation, error)
+            });
+        }
+    }
+
+    pub(in crate::ui) fn hex_installation_checked(
+        &mut self,
+        installation: Installation,
+        error: Option<&'static str>,
+    ) -> bool {
+        self.hex.install_check_pending = false;
+        let changed = self.hex.installation != installation || error.is_some();
+        self.hex.installation = installation;
+        if let Some(error) = error {
+            self.hex.install = InstallState::Failed(error);
+        }
+        let loading = self.hex.data_loading;
+        self.hex_refresh_if_due();
+        changed || loading != self.hex.data_loading
+    }
+
     fn install_hex(&mut self) {
-        if super::super::isolated() || self.hex.running() {
+        if super::super::isolated() || self.hex.running() || self.hex.install_busy() {
             return;
         }
-        self.hex.installation = hex_install::detect();
         if !self.hex.install.begin(&self.hex.installation) {
             return;
         }
@@ -42,7 +75,8 @@ impl State {
             .name("hex-install".into())
             .spawn(move || {
                 hex_install::install_after_click(|state| {
-                    let _ = events.send(Event::Hex(Msg::Install(state)));
+                    let installation = (!state.busy()).then(hex_install::detect);
+                    let _ = events.send(Event::Hex(Msg::Install(state, installation)));
                     if let Some(waker) = &waker {
                         waker();
                     }
@@ -56,28 +90,31 @@ impl State {
 
     #[cfg(windows)]
     fn open_installed_hex(&mut self) {
-        if super::super::isolated() {
+        if super::super::isolated()
+            || !matches!(self.hex.installation, Installation::Installed { .. })
+        {
             return;
         }
-        self.hex.installation = hex_install::detect();
-        if let Installation::Installed { exe, .. } = &self.hex.installation {
+        self.hex_check_installation(|| {
             use std::{
                 os::windows::process::CommandExt,
                 process::{Command, Stdio},
             };
-            if Command::new(exe)
-                .arg("app")
-                .creation_flags(0x08000000)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .is_err()
-            {
-                self.hex.install =
-                    InstallState::Failed("Could not open Hex. Open it from the Start menu.");
-            }
-        }
+            let installation = hex_install::detect();
+            let failed = matches!(&installation, Installation::Installed { exe, .. }
+                if Command::new(exe)
+                    .arg("app")
+                    .creation_flags(0x08000000)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_err());
+            (
+                installation,
+                failed.then_some("Could not open Hex. Open it from the Start menu."),
+            )
+        });
     }
 
     #[cfg(windows)]
@@ -181,6 +218,7 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
         return None;
     }
     let (title, message) = match (&h.install, &h.installation) {
+        (_, Installation::Checking) => ("Checking Hex", CHECKING.into()),
         (InstallState::Idle, Installation::Installed { version, .. }) => (
             "Open Hex", format!("Hex {version} is installed. Open Hex to record and transcribe."),
         ),
@@ -227,14 +265,13 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
             )
             .child(
                 button("Check again", "hex-install-recheck", ButtonRole::Ghost, p)
-                    .disabled(h.install.busy())
+                    .disabled(h.install.busy() || h.installation == Installation::Checking)
                     .on_press(|s: &mut State| {
-                        if super::super::isolated() {
+                        if super::super::isolated() || s.hex.install_busy() {
                             return;
                         }
-                        s.hex.installation = hex_install::detect();
                         s.hex.install = InstallState::Idle;
-                        s.hex_refresh_if_due();
+                        s.hex_check_installation(|| (hex_install::detect(), None));
                     }),
             );
     }

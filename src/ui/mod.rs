@@ -2147,6 +2147,9 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
             Ok(event) => {
                 changed |= match event {
                     Event::Hex(hex::Msg::ObservedStatus(sample)) => s.hex_observed_event(sample),
+                    Event::Hex(hex::Msg::Installation(installation, error)) => {
+                        s.hex_installation_checked(installation, error)
+                    }
                     event => {
                         apply(s, event, tx);
                         true

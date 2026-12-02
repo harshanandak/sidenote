@@ -65,13 +65,8 @@ pub(crate) fn verify_for_reconcile(root: &Path, install: &Installation) -> bool 
     let Ok(mut detector) = DETECTOR.lock() else {
         return false;
     };
-    let cache = &mut detector.verified;
-    *cache = None;
     let pin = hex_dependency::select_asset(hex_dependency::PACKAGED, std::env::consts::ARCH);
-    let checked =
-        pin.and_then(|pin| verify_installed(install, &pin, cache, || detect_raw(root), || Ok(())));
-    detector.rejected = checked.is_err();
-    !detector.rejected
+    detector.verify_for_reconcile(install, pin.as_ref().ok(), || detect_raw(root))
 }
 
 pub fn detect() -> Installation {
@@ -91,6 +86,19 @@ struct Detector {
 }
 
 impl Detector {
+    fn verify_for_reconcile(
+        &mut self,
+        install: &Installation,
+        pin: Option<&HexDependency>,
+        raw: impl FnOnce() -> Installation,
+    ) -> bool {
+        self.verified = None;
+        self.rejected = !pin.is_some_and(|pin| {
+            verify_installed(install, pin, &mut self.verified, raw, || Ok(())).is_ok()
+        });
+        !self.rejected
+    }
+
     fn detect_in(
         &mut self,
         root: &Path,
@@ -509,6 +517,36 @@ mod tests {
         fs::write(version.join("hex.exe"), b"def").unwrap();
         fs::write(version.join("hex.com"), b"ghi").unwrap();
         (pin, version)
+    }
+
+    #[test]
+    fn startup_detection_reuses_reconciliation_verification() {
+        use crate::hex_reconcile::tests::reconcile_fixture_with_verifier;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("hex");
+        let journal = temp.path().join("journal");
+        let (pin, _) = verified_fixture(&root);
+        let installed = detect_raw(&root);
+        let mut detector = Detector::default();
+        let hashes = Cell::new(0);
+        let mut verify = |install: &Installation| {
+            detector.verify_for_reconcile(install, Some(&pin), || {
+                hashes.set(hashes.get() + 1);
+                detect_raw(&root)
+            })
+        };
+        assert_eq!(
+            reconcile_fixture_with_verifier(&journal, installed.clone(), &mut verify),
+            Ok(Phase::Pending(hex_pin::Pending::AwaitExit))
+        );
+        assert_eq!(hashes.get(), 1);
+        let raw = Cell::new(Some(installed.clone()));
+        // A second hash would need to sample the pointer again after reading the files.
+        assert_eq!(
+            detector.detect_in(&journal, Some(&pin), || raw.take().unwrap()),
+            installed
+        );
     }
 
     #[test]
