@@ -93,10 +93,6 @@ impl Job {
             || self.next_try_at.is_none_or(|at| at <= time)))
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
     }
-    fn bound_parts(&self) -> Option<usize> {
-        let revision = self.input_revision.as_deref()?.strip_prefix("ended:")?;
-        revision.split_once(':')?.0.parse().ok()
-    }
     pub(super) fn waiting_for_transcript(&self) -> bool {
         self.state == JobState::Queued && self.message == WAITING_FOR_TRANSCRIPT
     }
@@ -109,12 +105,12 @@ pub(crate) fn verified_ended_capture(
     folder: &Path,
     saved: &core::meeting_parts::Meeting,
 ) -> io::Result<Option<Capture>> {
-    let Some(job) =
-        read(root, &saved.id)?.filter(|job| job.bound_parts() == Some(saved.parts.len()))
-    else {
+    let job = read(root, &saved.id)?;
+    let revision = job.as_ref().and_then(|job| job.input_revision.as_deref());
+    if !binding(folder, saved.parts.len(), revision)? {
         return Ok(None);
-    };
-    verify_capture(folder, saved, job.input_revision.as_deref()).map(Some)
+    }
+    verify_capture(folder, saved, revision).map(Some)
 }
 
 enum Input {
