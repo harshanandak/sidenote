@@ -1607,6 +1607,7 @@ fn overlay_at(
         16.0
     };
     let mut stack = col()
+        .key("ask-stack")
         .w_full()
         .max_w(COLUMN.max(ask_width) + 2.0 * gutter)
         .px(gutter)
