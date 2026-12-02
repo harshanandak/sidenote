@@ -250,7 +250,16 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 pub(super) fn atomic_write_checked(
     path: &Path,
     bytes: &[u8],
+    check: impl FnMut(WriteStage) -> io::Result<()>,
+) -> io::Result<()> {
+    staged_write_checked(path, bytes, check, crate::platform::replace_file)
+}
+
+fn staged_write_checked(
+    path: &Path,
+    bytes: &[u8],
     mut check: impl FnMut(WriteStage) -> io::Result<()>,
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     #[cfg(all(test, target_os = "linux"))]
     super::speech_sessions::tests::interrupt(path, None)?;
@@ -267,8 +276,48 @@ pub(super) fn atomic_write_checked(
         .path
         .join(path.file_name().ok_or_else(|| invalid("Missing name"))?);
     check(WriteStage::Replace)?;
-    crate::platform::replace_file(&temp.path, &target)?;
+    publish(&temp.path, &target)?;
     check(WriteStage::Published)
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+pub(super) fn publish_rename_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnMut(WriteStage) -> io::Result<()>,
+) -> io::Result<()> {
+    staged_write_checked(path, bytes, check, |from, to| {
+        #[cfg(windows)]
+        {
+            crate::platform::publish_file(from, to)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            rename_noreplace(from, to)?;
+            fs::File::open(to.parent().ok_or(io::ErrorKind::InvalidInput)?)?.sync_all()
+        }
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let from =
+        CString::new(from.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let to = CString::new(to.as_os_str().as_bytes()).map_err(|_| io::ErrorKind::InvalidInput)?;
+    if unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Stable FNV-1a over length-delimited UTF-8 parts, independent of Rust's default hasher.

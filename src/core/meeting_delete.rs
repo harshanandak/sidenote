@@ -700,7 +700,6 @@ fn move_member(
     }
     #[cfg(target_os = "linux")]
     {
-        use std::{ffi::CString, os::unix::ffi::OsStrExt};
         let from_parent = store_io::checked_parent_existing(from)?;
         let to_parent = store_io::checked_parent_existing(to)?;
         let from_path = from_parent.path.join(from.file_name().ok_or_else(invalid)?);
@@ -708,23 +707,9 @@ fn move_member(
         if pending && !expected_member(&from_path, member)? {
             return Err(invalid());
         }
-        let from = CString::new(from_path.as_os_str().as_bytes()).map_err(|_| invalid())?;
-        let to = CString::new(to_path.as_os_str().as_bytes()).map_err(|_| invalid())?;
         // A local recreation after preflight must never be overwritten.
-        if pending
-            && unsafe {
-                libc::renameat2(
-                    libc::AT_FDCWD,
-                    from.as_ptr(),
-                    libc::AT_FDCWD,
-                    to.as_ptr(),
-                    libc::RENAME_NOREPLACE,
-                )
-            } != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
         if pending {
+            store_io::rename_noreplace(&from_path, &to_path)?;
             checkpoint(MoveEvent::Moved(index))?;
         }
         checkpoint(MoveEvent::SyncMove(index, true))?;

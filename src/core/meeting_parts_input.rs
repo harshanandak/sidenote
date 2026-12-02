@@ -202,7 +202,14 @@ impl Meeting {
         if external {
             external_baselines::frames(&baselines, self.parts.len())?;
         }
-        let verified = verified?;
+        use super::super::notes::queue;
+        let verified = match verified {
+            Err(error) if queue::binding_mismatch(&error) => {
+                let _job = queue::try_job_claim(root, &self.id).map_err(record_busy)?;
+                queue::verified_ended_capture(root, &folder, self)?
+            }
+            result => result?,
+        };
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
@@ -244,7 +251,6 @@ impl Meeting {
                 }
                 // Backfill a missing legacy capture only after the prepared inputs match.
                 None => {
-                    use super::super::notes::queue;
                     let _job = queue::try_job_claim(root, &self.id).map_err(record_busy)?;
                     if queue::verified_ended_capture(root, &folder, self)?.is_some() {
                         return Err(store_io::invalid("Input was admitted during preparation"));

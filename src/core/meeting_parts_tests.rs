@@ -483,6 +483,30 @@ fn unexpected_admission(_: NotesIntent, _: &Path, _: &str) -> io::Result<Option<
     panic!("admission was called")
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn guard2_binding_publication_preserves_an_occupant() {
+    use store_io::WriteStage::{Published, Replace};
+    let temp = tempfile::tempdir().unwrap();
+    let marker = temp.path().join("sidenote-notes-binding-2");
+    for occupant in ["matching", "conflicting"] {
+        let result = queue::publish_binding(&marker, "matching", |stage| {
+            if stage == Replace {
+                fs::write(&marker, occupant)?;
+            }
+            assert_ne!(stage, Published, "an occupied marker was replaced");
+            Ok(())
+        });
+        if occupant == "matching" {
+            result.unwrap();
+        } else {
+            assert!(queue::binding_mismatch(&result.unwrap_err()));
+        }
+        assert_saved_bytes(&marker, occupant.as_bytes());
+        fs::remove_file(&marker).unwrap();
+    }
+}
+
 #[test]
 fn guard2_marked_receipt_damage_refuses_backfill() {
     let temp = tempfile::tempdir().unwrap();
@@ -610,24 +634,46 @@ fn guard2_backfill_rechecks_binding_under_the_job_claim() {
     assert!(matches!(result.unwrap(), EndedNotes::Prepared(None)));
     assert_saved_bytes(&sidecar, &bytes[3]);
     let (receipt, binding) = bound_receipt(&legacy, &bytes);
-    input::AFTER_LEGACY_CLASSIFICATION.set(Some(Box::new({
-        let job = job.clone();
-        let (receipt, binding) = (receipt.clone(), binding.clone());
-        move |folder, hex| {
-            fs::write(job, receipt).unwrap();
-            fs::write(folder.join("sidenote-notes-binding-2"), binding).unwrap();
-            fs::remove_file(folder.join(input::PART_BASELINES)).unwrap();
-            change_physical_override(hex, "Synthetic changed frame");
+    for commit_at_claim in [false, true] {
+        input::AFTER_LEGACY_CLASSIFICATION.set(Some(Box::new({
+            let root = root.to_path_buf();
+            let id = ended.id.clone();
+            let job = job.clone();
+            let (receipt, binding) = (receipt.clone(), binding.clone());
+            move |folder, hex| {
+                let claim = queue::try_job_claim(&root, &id).unwrap();
+                let marker = folder.join("sidenote-notes-binding-2");
+                let commit = move || {
+                    let _claim = claim;
+                    fs::write(job, receipt).unwrap();
+                    fs::write(marker, binding).unwrap();
+                };
+                fs::remove_file(folder.join(input::PART_BASELINES)).unwrap();
+                change_physical_override(hex, "Synthetic changed frame");
+                if commit_at_claim {
+                    queue::BEFORE_TRY_JOB_CLAIM.set(Some(Box::new(commit)));
+                } else {
+                    commit();
+                }
+            }
+        })));
+        let error = rejected_preparation(ended.admit_ended_notes(
+            root,
+            &hex,
+            Automatic,
+            unexpected_admission,
+        ));
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!sidecar.exists());
+        assert_saved_bytes(&job, &receipt);
+        assert_saved_bytes(&marker, binding.as_bytes());
+        for path in &outputs {
+            assert_saved_bytes(path, b"Synthetic prior notes");
         }
-    })));
-    let error =
-        rejected_preparation(ended.admit_ended_notes(root, &hex, Automatic, unexpected_admission));
-    assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    assert!(!sidecar.exists());
-    assert_saved_bytes(&job, &receipt);
-    assert_saved_bytes(&marker, binding.as_bytes());
-    for path in &outputs {
-        assert_saved_bytes(path, b"Synthetic prior notes");
+        fs::write(&job, &legacy).unwrap();
+        fs::remove_file(&marker).unwrap();
+        fs::write(&sidecar, &bytes[3]).unwrap();
+        fs::remove_file(hex.join("200-2/hex-original/transcript.ndjson")).unwrap();
     }
 }
 
