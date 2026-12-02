@@ -10,6 +10,7 @@ use super::{
     widgets::{
         ButtonDisabled, badge, dot, hairline, list_and_panel, notice_bar, page_shell, panel_frame,
         panel_top, pressable, screen_header, spaced_caps, split_geometry,
+        state::{empty_state, error_state},
     },
 };
 use chrono::{DateTime, Local, NaiveDate};
@@ -1340,7 +1341,9 @@ fn migration_banner(s: &State, narrow: bool, p: Palette) -> El {
         }
     }
     if let Some(e) = m.errors.get("migration") {
-        card = card.child(roles::SMALL.medium().wrap(e, p.warn).role("alert"));
+        card = card.child(
+            error_state("Memory migration failed", e, None, p).key("memory-migration-error"),
+        );
     }
     card
 }
@@ -1352,16 +1355,6 @@ fn search_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     false
-}
-
-fn empty_note(head: &str, body: &str, p: Palette) -> El {
-    col()
-        .w_full()
-        .gap(6.0)
-        .pt(36.0)
-        .items_center()
-        .child(roles::SECTION.wrap(head, p.ink))
-        .child(roles::SMALL.wrap(body, p.soft))
 }
 
 fn record_list(s: &State, width: f32, p: Palette) -> El {
@@ -1384,7 +1377,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
                 "Try another tab, another filter or a different search.",
             )
         };
-        return empty_note(head, body, p);
+        return empty_state(head, body, None, p);
     }
     let mut out = col().w_full();
     for kind in KINDS {
@@ -1444,9 +1437,10 @@ fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
         .filter(|p| m.matches_meeting(&p.proposal.sources))
         .collect();
     if proposals.is_empty() {
-        return empty_note(
+        return empty_state(
             "No proposals waiting",
             "When the daily check suggests a change to memory, it waits here for you to accept or reject it.",
+            None,
             p,
         );
     }
@@ -1472,7 +1466,12 @@ fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
 
 fn candidate_list(s: &State, lay: Lay, p: Palette) -> El {
     let Some(v) = &s.memory.preview else {
-        return empty_note("Nothing to import", "There is no legacy memory to move.", p);
+        return empty_state(
+            "Nothing to import",
+            "There is no legacy memory to move.",
+            None,
+            p,
+        );
     };
     let mut out = col().w_full();
     let mut groups: Vec<(String, Vec<&sidenote::core::memory::MigrationCandidate>)> = Vec::new();
@@ -2520,6 +2519,78 @@ mod refresh_tests {
     #[test]
     fn memory_browse_uses_the_shared_shell_and_header() {
         assert_memory_page_geometry(true);
+    }
+
+    #[test]
+    fn memory_landing_and_browse_use_the_shared_empty_state() {
+        for (browse, title, body) in [
+            (
+                false,
+                "No saved memory yet",
+                "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
+            ),
+            (
+                true,
+                "No memory yet",
+                "Claims appear here after the daily check proposes them and you approve.",
+            ),
+        ] {
+            let mut state = memory_page_state(browse);
+            state.memory.tab = Tab::All;
+            let rt = render_memory_page(state, 360.0);
+            let elements = rt.elements();
+            let rect = |label| {
+                elements
+                    .iter()
+                    .find(|el| el.text.as_deref() == Some(label))
+                    .unwrap()
+                    .rect
+            };
+            let [title_x, title_y, title_w, title_h] = rect(title);
+            let [body_x, body_y, body_w, _] = rect(body);
+            let [header_x, _, header_w, _] = page_rect(&rt, "screen-header");
+            assert_eq!((title_x, title_w), (header_x, header_w));
+            assert_eq!((body_x, body_w), (header_x, header_w));
+            assert_eq!(body_y - (title_y + title_h), 4.0);
+        }
+    }
+
+    #[test]
+    fn memory_migration_failure_uses_the_shared_error_banner() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(root.path().to_path_buf());
+        let mut state = memory_page_state(true);
+        state.theme_mode = sidenote::core::ThemeMode::Light;
+        state.memory.migrated = false;
+        state.memory.preview = Some(store.preview_migration().unwrap());
+        assert!(!state.memory_done("migration", Err(io::ErrorKind::PermissionDenied.into())));
+        let rt = render_memory_page(state, 1320.0);
+        let elements = rt.elements();
+        let banner = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("memory-migration-error"))
+            .unwrap();
+        assert_eq!(banner.fill, theme::palette(false).warnbg);
+        let message = rt.state.memory.errors.get("migration").unwrap();
+        assert!(elements.iter().any(|el| el.text.as_ref() == Some(message)));
+        assert!(rt.find("mig-rerun").is_some());
+    }
+
+    #[test]
+    fn memory_draws_one_shared_divider_on_the_desktop_pane() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::All;
+        state.memory.records = vec![synthetic_record("sample", RecordType::Decision, "Workshop")];
+        state.open_record("sample");
+        let rt = render_memory_page(state, 1320.0);
+        let [x, y, width, height] = page_rect(&rt, "memory-panel");
+        assert_eq!(width, 372.0);
+        let elements = rt.elements();
+        let mut dividers = elements
+            .iter()
+            .filter(|el| el.key.as_deref() == Some("detail-pane-edge"));
+        assert_eq!(dividers.next().unwrap().rect, [x, y, 1.0, height]);
+        assert!(dividers.next().is_none());
     }
 
     #[test]

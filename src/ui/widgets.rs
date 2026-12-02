@@ -820,16 +820,7 @@ pub fn list_and_panel(list: El, panel: Option<El>, panel_w: f32, overlay: bool, 
     match panel {
         None => body.child(list),
         Some(panel) if overlay => body.child(panel.grow(1.0)),
-        Some(panel) => body.child(list).child(
-            panel.w(panel_w).child(
-                el().key("panel-divider")
-                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
-                    .w(1.0)
-                    .fill(p.line)
-                    .inert()
-                    .a11y_hidden(),
-            ),
-        ),
+        Some(panel) => body.child(list).child(pane_edge(panel, p).w(panel_w)),
     }
 }
 

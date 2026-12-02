@@ -609,15 +609,11 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
         .child(search(s, k, p).w_full().mb(6.0));
     let query = m.search.text.trim().to_lowercase();
     if query.is_empty() && m.records.is_empty() && m.proposals.is_empty() {
-        content = content.child(cards::panel(p).child(
-            col()
-                .padding(16.0)
-                .gap(6.0)
-                .child(roles::NAME.wrap("No saved memory yet", p.ink))
-                .child(roles::SMALL.wrap(
-                    "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
-                    p.soft,
-                )),
+        content = content.child(empty_state(
+            "No saved memory yet",
+            "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
+            None,
+            p,
         ));
     }
     let pending: Vec<_> = m
