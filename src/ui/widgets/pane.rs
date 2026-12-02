@@ -348,6 +348,11 @@ mod tests {
     #[test]
     fn pane_open_reports_each_detail_pane() {
         let root = tempfile::tempdir().unwrap();
+        let mut check = detail_state(nav::Page::Check, root.path());
+        assert!(pane_open(&check));
+        check.close_finding();
+        assert!(!check.check.panel && !pane_open(&check));
+
         let mut s = detail_state(nav::Page::Meetings, root.path());
         assert!(pane_open(&s));
         s.meeting_ui.tabs = false;
@@ -393,8 +398,6 @@ mod tests {
         check.update(|s, _| s.check.apply_refresh(CheckState::read_refresh(None)));
         check.frame(0.0);
         assert!(check.state.check.panel && check.find("check-panel").is_none());
-        assert!(!pane_open(&check.state));
-        check.update(|s, _| s.close_finding());
         assert!(!pane_open(&check.state));
 
         let mut memory = detail_runtime(detail_state(nav::Page::Memory, root.path()));
