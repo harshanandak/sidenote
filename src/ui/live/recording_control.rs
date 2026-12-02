@@ -353,6 +353,8 @@ mod tests {
 
     #[test]
     fn live_transcript_error_scrolls_recovery_copy_beneath_hide() {
+        const SCROLL: &str = "live-tx-error-scroll";
+
         crate::test_paths::isolate();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
@@ -369,10 +371,10 @@ mod tests {
         });
         let live = state.live.as_mut().unwrap();
         live.panel_open = true;
-        live.feed.lock().unwrap().error = Some(format!(
+        let error = format!(
             "Could not read the live transcript ({})",
             std::io::ErrorKind::PermissionDenied
-        ));
+        );
         let mut rt = Runtime::with_text(
             state,
             view,
@@ -382,6 +384,22 @@ mod tests {
         );
         rt.settle_all();
         rt.frame(0.0);
+        rt.update(|_, tx| tx.focus("live-panel-hide", true));
+        rt.frame(0.0);
+        rt.update(|s, _| s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(error.clone()));
+        rt.settle_all();
+        rt.frame(0.0);
+        let element = |rt: &Runtime<State>, key| {
+            rt.elements()
+                .into_iter()
+                .find(|el| el.key.as_deref() == Some(key))
+                .unwrap()
+        };
+        assert!(element(&rt, "live-panel-hide").focused);
+        assert!(element(&rt, SCROLL).rect[3] > 0.0);
+        let alert = element(&rt, "live-panel-note");
+        assert_eq!(alert.role, "alert");
+        assert_eq!(alert.label.as_deref(), Some(error.as_str()));
         let recovery = |rt: &Runtime<State>| {
             rt.elements()
                 .into_iter()
@@ -403,11 +421,37 @@ mod tests {
         assert!(after.rect[1] < before.rect[1]);
         assert!(after.visible[3] + 1.0 >= after.rect[3]);
         assert_eq!(rt.presented("live-panel-hide").unwrap().0, hide);
+
+        rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0.0, 0.0));
+        rt.frame(0.0);
+        assert_eq!(rt.scroll_at_bottom(SCROLL), Some(false));
+        let (x, y) = rt.find("live-notes").unwrap();
+        rt.pointer_move(x, y);
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.0);
+        assert!(element(&rt, SCROLL).focused);
+        rt.key(rune::Key::End.into());
+        rt.frame(0.0);
+        assert_eq!(rt.scroll_at_bottom(SCROLL), Some(true));
+        let after = recovery(&rt);
+        assert!(after.visible[3] + 1.0 >= after.rect[3]);
+        assert_eq!(rt.presented("live-panel-hide").unwrap().0, hide);
+
         let [x, y, w, h] = hide;
         rt.pointer_down(x + w / 2.0, y + h / 2.0);
         rt.pointer_up(x + w / 2.0, y + h / 2.0);
         rt.frame(0.0);
         assert!(!rt.state.live.as_ref().unwrap().panel_open);
+
+        rt.set_viewport((360.0, 1040.0), 1.0);
+        rt.update(|s, _| s.live.as_mut().unwrap().panel_open = true);
+        rt.settle_all();
+        rt.frame(0.0);
+        let viewport = element(&rt, SCROLL);
+        let alert = element(&rt, "live-panel-note");
+        assert!((viewport.rect[3] - alert.rect[3]).abs() <= 1.0);
+        let copy = recovery(&rt);
+        assert!(copy.visible[3] + 1.0 >= copy.rect[3]);
     }
 
     #[test]

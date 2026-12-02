@@ -1546,16 +1546,27 @@ fn transcript_panel(s: &State, p: Palette, cap: f32) -> El {
                 }),
         );
     let body = if let Some(error) = &feed.error {
-        super::widgets::scroll(
-            error_state(
-                error,
-                "Your notes are still saved, and the full transcript appears after you stop.",
-                None,
-                p,
+        // Keep the content-based flex size so the auto-height panel can size this viewport.
+        col()
+            .key("live-tx-error-scroll")
+            .w_full()
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .role("region")
+            .label("Transcript error")
+            .focusable(true)
+            .focus_ring(2.0, -2.0, p.accent)
+            .child(
+                error_state(
+                    error,
+                    "Your notes are still saved, and the full transcript appears after you stop.",
+                    None,
+                    p,
+                )
+                .label(error.as_str())
+                .key("live-panel-note"),
             )
-            .key("live-panel-note"),
-            "live-tx-error-scroll",
-        )
     } else if feed.lines.is_empty() {
         let message = if live.phase == Phase::Paused {
             empty_state(
