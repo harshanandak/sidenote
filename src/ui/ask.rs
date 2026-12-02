@@ -5,11 +5,13 @@ use super::ask_settings::{AskOptionsSection, PickerGroup, picker_groups};
 use super::{
     AskRun, State, icons,
     meeting::COLUMN,
+    nav::Page,
     roles,
     theme::Palette,
     widgets::{
         ASK_HEIGHT, ButtonDisabled, ButtonRole, ORDINARY_ASK_WIDTH, button, hairline, menu_row,
-        menu_row_base, menu_separator, pane_layout, pressable, quiet_button, state::loading_state,
+        menu_row_base, menu_separator, pane_layout, pane_open, pressable, quiet_button,
+        state::loading_state,
     },
 };
 use regex::{Captures, Regex};
@@ -474,6 +476,11 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
             stick_bottom: false,
         })
         .child(messages);
+    let list = if matches!(s.page(), Page::Check | Page::Memory) {
+        list.scroll_anchor()
+    } else {
+        list
+    };
     Some(
         panel
             .max_w(COLUMN)
@@ -1591,8 +1598,15 @@ fn overlay_at(
     let pending = s.asks.contains_key(&id);
     let pane_width = s.app_w.get() - super::nav::width(s);
     let compact = pane_width < 600.0;
-    let pane = pane_layout(pane_width, s.pane_h.get(), compact, false);
-    let ask_width = if reading.is_some() || s.page() == super::nav::Page::Home {
+    let page = s.page();
+    // Check and Memory mount Ask across the page. Tasks and tabbed Meetings mount it in the list.
+    let pane = pane_layout(
+        pane_width,
+        s.pane_h.get(),
+        compact,
+        matches!(page, Page::Check | Page::Memory) && pane_open(s),
+    );
+    let ask_width = if reading.is_some() || page == Page::Home {
         ORDINARY_ASK_WIDTH.min((pane_width - 2.0 * super::meeting::PHONE_SIDE).max(0.0))
     } else {
         pane.ask.width
@@ -1606,10 +1620,18 @@ fn overlay_at(
     } else {
         16.0
     };
+    let stack_width = COLUMN.max(ask_width) + 2.0 * gutter;
+    let (stack_width, detail_width) = pane
+        .list
+        .zip(pane.detail)
+        .map_or((stack_width, 0.0), |(list, detail)| {
+            (stack_width.min(list.width), detail.width)
+        });
     let mut stack = col()
         .key("ask-stack")
         .w_full()
-        .max_w(COLUMN.max(ask_width) + 2.0 * gutter)
+        .max_w(stack_width)
+        .mr(detail_width)
         .px(gutter)
         .gap(6.0);
     if s.back.is_some() && !(s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open) {

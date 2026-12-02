@@ -7322,3 +7322,222 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
         assert_eq!(dock_y + dock_h - y - h, 14.0);
     });
 }
+
+fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
+    let mut rt = ask_page_fixture(size);
+    // Dev starts a Memory refresh at startup whose reply replaces the record list.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
+        assert!(Instant::now() < deadline, "Memory update timed out");
+        std::thread::sleep(Duration::from_millis(1));
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+    }
+    rt.update(|s, _| {
+        s.go_home();
+        s.memory_open = true;
+        s.memory.migrated = true;
+        s.memory.browse = true;
+        s.memory.tab = memory::Tab::All;
+        s.memory.records = vec![serde_json::from_value(serde_json::json!({
+            "id": "ask-record", "type": "decision", "text": "Synthetic decision", "project": "Demo",
+            "people": [], "sources": [], "first_seen": null, "last_confirmed": null,
+            "status": "active", "basis": "source_supported", "supersedes": null,
+            "updated_at": "2026-11-01T00:00:00Z", "source_fingerprint": "synthetic"
+        }))
+        .unwrap()];
+    });
+    rt
+}
+
+#[test]
+fn ask_centres_on_the_list_beside_detail_panes() {
+    if in_parent("ask_centres_on_the_list_beside_detail_panes") {
+        return;
+    }
+    let mut rt = ask_memory_fixture((1320.0, 900.0));
+    for (page, panel, list) in [
+        ("memory-pane", "memory-panel", "memory-scroll"),
+        ("tasks-pane", "tasks-panel", "tasks-primary"),
+        ("check-pane", "check-panel", "check-scroll"),
+    ] {
+        rt.update(|s, _| match page {
+            "memory-pane" => s.open_record("ask-record"),
+            "tasks-pane" => {
+                s.set_view(tasks::View::Tasks);
+                s.tasks.layout = core::TasksLayout::List;
+                s.open_add();
+            }
+            "check-pane" => {
+                s.go_home();
+                s.check_open = true;
+                s.check.report_open = true;
+                let mut report = fade_check_report();
+                report.content.findings[0].id = "ask-finding".into();
+                s.check.report = Some(report);
+                s.open_finding("ask-finding");
+            }
+            _ => unreachable!(),
+        });
+        for (width, folded_split, docked_split) in [
+            (1320.0, true, true),
+            (900.0, true, false),
+            (820.0, true, false),
+            (640.0, false, false),
+            (360.0, false, false),
+        ] {
+            rt.set_viewport((width, 900.0), 1.0);
+            for (docked, split) in [(false, folded_split), (true, docked_split)] {
+                rt.update(|s, _| s.sidebar_open.set(docked));
+                settle_ask_bar(&mut rt);
+                let [page_x, _, page_w, _] = presented_rect(&rt, page);
+                let [detail_x, _, detail_w, _] = presented_rect(&rt, panel);
+                let [pill_x, _, pill_w, pill_h] = presented_rect(&rt, "ask-pill");
+                let (column_x, column_w) = if split {
+                    let [list_x, _, list_w, _] = presented_rect(&rt, list);
+                    assert_eq!(detail_w, 372.0, "{page} at {width}, docked={docked}");
+                    assert!((list_x + list_w - detail_x).abs() <= 1.0);
+                    (list_x, list_w)
+                } else {
+                    assert_eq!((detail_x, detail_w), (page_x, page_w));
+                    (page_x, page_w)
+                };
+                assert_eq!(pill_h, 48.0);
+                assert!((pill_w - 480.0_f32.min(column_w - 32.0)).abs() <= 1.0);
+                assert!(
+                    (pill_x + pill_w / 2.0 - column_x - column_w / 2.0).abs() <= 1.0,
+                    "{page} at {width}, docked={docked}, split={split}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn opening_and_closing_a_memory_record_keeps_ask_focus_draft_and_scroll() {
+    if in_parent("opening_and_closing_a_memory_record_keeps_ask_focus_draft_and_scroll") {
+        return;
+    }
+    let mut rt = ask_memory_fixture((1320.0, 900.0));
+    rt.update(|s, _| {
+        s.saved.messages = vec![
+            Message {
+                role: "user".into(),
+                text: "What did we decide?".into(),
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: "This is a synthetic answer with room to scroll.\n\n".repeat(36),
+                ..Default::default()
+            },
+        ];
+    });
+    settle_ask_bar(&mut rt);
+    focus_ask_card(&mut rt);
+    rt.key(Key::Text("Keep this Ask draft".into()).into());
+    rt.update(|_, tx| tx.scroll_to_y("thread-scroll", 180.0));
+    settle_ask_bar(&mut rt);
+
+    let answer = rt.state.msg_key(1);
+    let scroll = element(&rt, &answer).scrolled[1];
+    assert!(scroll > 0.0);
+    let closed_pill = presented_rect(&rt, "ask-pill");
+    let input = ask_editor(&rt);
+    assert!(input.focused);
+
+    for open in [true, false] {
+        rt.update(|s, _| {
+            if open {
+                s.open_record("ask-record");
+            } else {
+                s.close_record();
+            }
+        });
+        settle_ask_bar(&mut rt);
+        assert_eq!(rt.presented("memory-panel").is_some(), open);
+        let pill = presented_rect(&rt, "ask-pill");
+        let shift = if open { 186.0 } else { 0.0 };
+        assert!((pill[0] - closed_pill[0] + shift).abs() <= 1.0);
+        let [thread_x, _, thread_w, _] = presented_rect(&rt, "ask-thread");
+        assert!((thread_x + thread_w / 2.0 - pill[0] - pill[2] / 2.0).abs() <= 1.0);
+        let editor = ask_editor(&rt);
+        assert_eq!(editor.path, input.path);
+        assert!(editor.focused && rt.state.ask_open);
+        assert_eq!(rt.state.question.text, "Keep this Ask draft");
+        assert_eq!(element(&rt, &answer).scrolled[1], scroll);
+    }
+}
+
+#[test]
+fn memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread() {
+    if in_parent("memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread") {
+        return;
+    }
+    const ANCHOR: &str = "The rehearsal is scheduled for Thursday morning.";
+    let mut rt = ask_memory_fixture((820.0, 900.0));
+    rt.update(|s, _| {
+        s.sidebar_open.set(false);
+        let wrapping =
+            "The staging checklist covers access, sample data, smoke tests and rollback. "
+                .repeat(12);
+        let paragraph = wrapping.trim_end();
+        s.saved.messages = vec![
+            Message {
+                role: "user".into(),
+                text: "What is the rehearsal plan?".into(),
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: [
+                    paragraph, paragraph, ANCHOR, paragraph, paragraph, paragraph,
+                ]
+                .join("\n\n"),
+                ..Default::default()
+            },
+        ];
+    });
+    settle_ask_bar(&mut rt);
+
+    let paragraph = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(ANCHOR) && !e.exiting)
+            .expect("the anchor paragraph in the Ask answer")
+    };
+    let assert_at_top = |rt: &Runtime<State>| {
+        let offset = paragraph(rt).rect[1] - rect_of(rt, "thread-scroll")[1];
+        assert!(
+            (offset - 1.0).abs() <= 2.0,
+            "paragraph starts {offset}px below the viewport top"
+        );
+    };
+
+    let path = paragraph(&rt).path;
+    rt.update(|_, tx| tx.scroll_key_to(path, 1.0));
+    settle_ask_bar(&mut rt);
+    let scroll_before = paragraph(&rt).scrolled[1];
+    assert!(scroll_before > 0.0);
+    assert_eq!(presented_rect(&rt, "ask-thread")[2], 620.0);
+    assert_at_top(&rt);
+
+    for (open, thread_width) in [(true, 416.0), (false, 620.0)] {
+        rt.update(|s, _| {
+            if open {
+                s.open_record("ask-record");
+            } else {
+                s.close_record();
+            }
+        });
+        settle_ask_bar(&mut rt);
+        assert_eq!(rt.presented("memory-panel").is_some(), open);
+        assert_eq!(presented_rect(&rt, "ask-thread")[2], thread_width);
+        assert_at_top(&rt);
+        if open {
+            assert!(
+                paragraph(&rt).scrolled[1] > scroll_before,
+                "the text above the paragraph reflows"
+            );
+        }
+    }
+}
