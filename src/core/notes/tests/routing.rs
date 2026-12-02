@@ -230,6 +230,12 @@ fn optimistic_binding_read_converges_on_the_admitted_generation() {
             move || {
                 let _claim = queue::try_job_claim(&root, ID).unwrap();
                 queue::bind_fixture(&root, &folder, &ended, &settings).unwrap();
+                if prepare {
+                    queue::BEFORE_BINDING_MARKER_READ.set(Some(Box::new(move || {
+                        let claim = queue::try_job_claim(&root, ID);
+                        assert!(claim.is_err_and(|e| crate::core::meeting_delete::busy(&e)));
+                    })));
+                }
             }
         })));
         let submit = || {
@@ -254,6 +260,7 @@ fn optimistic_binding_read_converges_on_the_admitted_generation() {
             submit().unwrap()
         };
         let saved = queue::read(root, ID).unwrap().unwrap();
+        assert!(queue::BEFORE_BINDING_MARKER_READ.take().is_none());
         assert!(saved.generation.is_some());
         assert_eq!(admission, Admission::Existing(saved.generation));
         assert_eq!(
@@ -265,6 +272,11 @@ fn optimistic_binding_read_converges_on_the_admitted_generation() {
 
 #[test]
 fn missing_helper_sweep_preserves_the_receipt_that_won_the_job_claim() {
+    sweep_claim(false);
+    sweep_claim(true);
+}
+
+fn sweep_claim(busy: bool) {
     struct Installing<F>(std::cell::Cell<Option<F>>, Fake);
     impl<F: FnOnce()> Run for Installing<F> {
         fn installed(&self, _: Helper) -> bool {
@@ -304,9 +316,17 @@ fn missing_helper_sweep_preserves_the_receipt_that_won_the_job_claim() {
     store_io::write(&path, &missing).unwrap();
 
     let later = enqueue_later(root, hex, &settings);
+    let _claim = busy.then(|| queue::try_job_claim(root, ID).unwrap());
+    if busy {
+        queue::BEFORE_JOB_CLAIM.set(Some(Box::new(|id| assert_ne!(id, ID))));
+    }
     let marker = folder.join("sidenote-notes-binding-1");
     let winner = std::cell::Cell::new(None);
     let checkpoint = || {
+        if busy {
+            winner.set(Some((fs::read(&path).unwrap(), None)));
+            return;
+        }
         let _claim = queue::try_job_claim(root, ID).unwrap();
         let generation = queue::bind_fixture(root, &folder, &ended, &settings).unwrap();
         let mut accepted = queue::read(root, ID).unwrap().unwrap();
@@ -314,16 +334,18 @@ fn missing_helper_sweep_preserves_the_receipt_that_won_the_job_claim() {
         assert_eq!(accepted.generation, Some(generation));
         accepted.state = JobState::NoHelper;
         store_io::write(&path, &accepted).unwrap();
-        winner.set(Some((fs::read(&path).unwrap(), fs::read(&marker).unwrap())));
+        let binding = fs::read(&marker).unwrap();
+        winner.set(Some((fs::read(&path).unwrap(), Some(binding))));
     };
     let mut run = Installing(
         std::cell::Cell::new(Some(checkpoint)),
         Fake::new(vec![Ok(summary()), Ok(sorted())]),
     );
     drain(root, &settings, &mut run);
+    drop(queue::BEFORE_JOB_CLAIM.take());
     let (receipt, binding) = winner.take().unwrap();
     assert_eq!(fs::read(path).unwrap(), receipt);
-    assert_eq!(fs::read(marker).unwrap(), binding);
+    assert_eq!(fs::read(marker).ok(), binding);
     assert!(later.join("english-summary.json").is_file());
 }
 
