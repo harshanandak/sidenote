@@ -7461,3 +7461,78 @@ fn opening_and_closing_a_memory_record_keeps_ask_focus_draft_and_scroll() {
         assert_eq!(element(&rt, &answer).scrolled[1], scroll);
     }
 }
+
+#[test]
+fn memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread() {
+    if in_parent("memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread") {
+        return;
+    }
+    const ANCHOR: &str = "The rehearsal is scheduled for Thursday morning.";
+    let mut rt = ask_page_fixture((820.0, 900.0));
+    rt.update(|s, _| {
+        seed_ask_memory_record(s);
+        s.sidebar_open.set(false);
+        let wrapping =
+            "The staging checklist covers access, sample data, smoke tests and rollback. "
+                .repeat(12);
+        let paragraph = wrapping.trim_end();
+        s.saved.messages = vec![
+            Message {
+                role: "user".into(),
+                text: "What is the rehearsal plan?".into(),
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: [
+                    paragraph, paragraph, ANCHOR, paragraph, paragraph, paragraph,
+                ]
+                .join("\n\n"),
+                ..Default::default()
+            },
+        ];
+    });
+    settle_ask_bar(&mut rt);
+
+    let paragraph = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(ANCHOR) && !e.exiting)
+            .expect("the anchor paragraph in the Ask answer")
+    };
+    let assert_at_top = |rt: &Runtime<State>| {
+        let offset = paragraph(rt).rect[1] - rect_of(rt, "thread-scroll")[1];
+        assert!(
+            (offset - 1.0).abs() <= 2.0,
+            "paragraph starts {offset}px below the viewport top"
+        );
+    };
+
+    let path = paragraph(&rt).path;
+    rt.update(|_, tx| tx.scroll_key_to(path, 1.0));
+    settle_ask_bar(&mut rt);
+    let scroll_before = paragraph(&rt).scrolled[1];
+    assert!(scroll_before > 0.0);
+    assert_eq!(presented_rect(&rt, "ask-thread")[2], 620.0);
+    assert_at_top(&rt);
+
+    for (open, thread_width) in [(true, 416.0), (false, 620.0)] {
+        rt.update(|s, _| {
+            if open {
+                s.open_record("ask-record");
+            } else {
+                s.close_record();
+            }
+        });
+        settle_ask_bar(&mut rt);
+        assert_eq!(rt.presented("memory-panel").is_some(), open);
+        assert_eq!(presented_rect(&rt, "ask-thread")[2], thread_width);
+        assert_at_top(&rt);
+        if open {
+            assert!(
+                paragraph(&rt).scrolled[1] > scroll_before,
+                "the text above the paragraph reflows"
+            );
+        }
+    }
+}

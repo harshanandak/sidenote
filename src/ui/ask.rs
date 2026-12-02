@@ -476,6 +476,11 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
             stick_bottom: false,
         })
         .child(messages);
+    let list = if matches!(s.page(), Page::Check | Page::Memory) {
+        list.scroll_anchor()
+    } else {
+        list
+    };
     Some(
         panel
             .max_w(COLUMN)
