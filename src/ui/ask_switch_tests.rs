@@ -2679,7 +2679,7 @@ fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
                     let column = match (tabs, transcript) {
                         (false, false) => "meeting-point-pt-0-0",
                         (false, true) => "meeting-transcript-surface",
-                        (true, true) if rt.state.transcript_covers() => "transcript-panel",
+                        (true, true) if rt.state.transcript_covers() => "meeting-transcript-column",
                         (true, _) => "summary-top",
                     };
                     let [column_x, _, column_w, _] = rect_of(&rt, column);

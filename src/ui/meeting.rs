@@ -784,12 +784,7 @@ fn transcript_panel(
             };
             roles::meta(count, p).px(4.0)
         }));
-    let mut frame = col()
-        .key("transcript-panel")
-        .h_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .fill(p.card);
+    let mut frame = col().h_full().min_w(0.0).min_h(0.0);
     // A source jump keeps its return link above the transcript.
     if !s.meeting_ui.tabs {
         let back = s.back.as_ref().map(|_| {
@@ -882,9 +877,24 @@ fn transcript_panel(
     // Covering the page, the floating Ask bar sits over the panel's bottom edge. Keep the foot
     // above it.
     if overlay && s.meeting_ui.tabs {
-        frame = frame.child(el().h(s.overlay_h.get()));
+        col()
+            .key("transcript-panel")
+            .w_full()
+            .min_h(0.0)
+            .fill(p.card)
+            .px(SIDE_GUTTER)
+            .items_center()
+            .child(
+                frame
+                    .key("meeting-transcript-column")
+                    .w_full()
+                    .max_w(READING_COLUMN)
+                    .grow(1.0)
+                    .child(el().h(s.overlay_h.get())),
+            )
+    } else {
+        frame.key("transcript-panel").fill(p.card)
     }
-    frame
 }
 
 // ---- the page ----------------------------------------------------------------------------
@@ -1137,20 +1147,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .child(text_title(&m.title, 24.0, p).mb(12.0))
                     .child(tab_row(s, k, m, p, layer)),
             )
-            .child(
-                col()
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .px(SIDE_GUTTER)
-                    .items_center()
-                    .child(
-                        transcript_panel(s, k, m, true, true, p)
-                            .w_full()
-                            .max_w(READING_COLUMN)
-                            .grow(1.0),
-                    ),
-            )
+            .child(transcript_panel(s, k, m, true, true, p).grow(1.0))
             .child(ask(layer, "transcript-scroll"));
     }
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
