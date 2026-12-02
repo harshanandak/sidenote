@@ -2102,7 +2102,7 @@ mod tests {
 
             if keyboard {
                 rt.update(|_, tx| tx.focus("meetings-clear-search", true));
-                key(&mut rt, Key::Enter);
+                key(&mut rt, Key::Text(" ".into()));
             } else {
                 tap(&mut rt, "meetings-clear-search");
             }
