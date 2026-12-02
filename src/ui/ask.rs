@@ -659,7 +659,7 @@ fn ask_menu_selection(row: El, p: Palette, checked: bool) -> El {
 
 fn ask_menu_checked(row: El, p: Palette, checked: bool) -> El {
     let row = ask_menu_selection(row, p, checked);
-    row.children(checked.then(|| icons::draw(&icons::CHECK, 14.0, p.soft).a11y_hidden()))
+    row.children(checked.then(|| icons::draw(&icons::CHECK, icons::INLINE, p.soft).a11y_hidden()))
 }
 
 fn ask_menu_disabled(row: El) -> El {
@@ -1058,13 +1058,11 @@ pub(super) fn picker_model_row(label: &str, p: Palette, chosen: bool) -> El {
         .focus_within_flat();
     let row = ask_menu_selection(ask_menu_focus(row, p), p, chosen);
     if chosen {
-        row.pr(32.0)
-            .child(icons::draw(&icons::CHECK, 14.0, p.soft).a11y_hidden().pin(
-                None,
-                Some(8.0),
-                Some(8.0),
-                None,
-            ))
+        row.pr(32.0).child(
+            icons::draw(&icons::CHECK, icons::INLINE, p.soft)
+                .a11y_hidden()
+                .pin(None, Some(8.0), Some(8.0), None),
+        )
     } else {
         row
     }
@@ -1205,9 +1203,11 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         for (level, detail) in Thinking::ALL.into_iter().zip(details) {
             let model = model.clone();
             let selected = level == current;
+            let fill = if selected { p.sel } else { p.button_hover };
             menu.item(
                 picker_choice(level.label(), p, Some(detail), selected)
-                    .hover(if selected { p.sel } else { p.button_hover })
+                    .hover(fill)
+                    .focus_fill(fill)
                     .key(effort_key(level))
                     .on_press_tx(move |s: &mut State, tx| {
                         let Some(group) = picker_group(s, agent)
@@ -1245,6 +1245,11 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         let current = s.ask_model();
         for (index, (label, id)) in models.into_iter().enumerate() {
             let chosen = s.ask_runner_name() == Some(runner.as_str()) && current == id;
+            #[cfg(test)]
+            let label = dock_tests::FIRST_MODEL_LABEL
+                .get()
+                .filter(|_| index == 0)
+                .map_or(label, str::to_owned);
             let row = picker_model_row(&label, p, chosen);
             let row = if thinks {
                 picker_press(row, Key::Text("e".into()), move |s, tx| {
