@@ -795,66 +795,230 @@ fn title_guard_repair_respects_routing_wait_and_reaches_the_helper() {
     assert!(title.is_file());
 }
 
-#[test]
-fn bound_routed_retry_preserves_saved_redo_and_falls_back_for_empty_export() {
-    let (temp, first, settings) = routing_setup();
-    let root = &temp.0;
-    let hex = first.parent().unwrap();
-    let preferred = first.join("hex-original/transcript.ndjson");
-    store_io::atomic_write(
-        &preferred,
-        br#"{"start_ms":1000,"text":"Synthetic routed speech"}"#,
-    )
-    .unwrap();
-    Meeting::begin(root, ID, 1793946600000).unwrap();
-    let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
-    let folder = ended.prepare_notes(root, hex).unwrap();
-    let path = folder.join("manifest.json");
-    let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
-    manifest["notes_requested_at_ms"] = 1.into();
-    store_io::write(&path, &manifest).unwrap();
-    queue::bind_fixture(root, &folder, &ended, &settings).unwrap();
-    fs::write(preferred, b"Modified physical override").unwrap();
-    fs::write(folder.join("quick-title.json"), r#"{"title":"Synthetic"}"#).unwrap();
-    let mut first_run = Fake::new(vec![Ok(summary()), Ok(sorted())]);
-    drain(root, &settings, &mut first_run);
-    assert!(first_run.calls[0].0.contains("Synthetic routed speech"));
-    assert!(queue::input_finished(root, &folder, ID).unwrap());
-    let read_job = || queue::read(root, ID).unwrap().unwrap();
-    let pin = read_job().transcript_revision.unwrap();
-    let job_path = root.join("local/notes-jobs").join(format!("{ID}.json"));
-    let run = |request, text: &str| {
-        let mut job = read_job();
+struct BoundRetry {
+    temp: Temp,
+    folder: PathBuf,
+    settings: NotesSettings,
+    pin: String,
+}
+
+impl BoundRetry {
+    fn completed(language: Language) -> Self {
+        let (temp, first, settings) = routing_setup();
+        let root = &temp.0;
+        let preferred = first.join("hex-original/transcript.ndjson");
+        store_io::atomic_write(
+            &preferred,
+            br#"{"start_ms":1000,"end_ms":2000,"source":"microphone","text":"Synthetic routed speech"}"#,
+        )
+        .unwrap();
+        if language == Language::Routed {
+            selected(root, &first);
+        }
+        Meeting::begin(root, ID, 1793946600000).unwrap();
+        let mut ended = meeting_parts::end_in_hex(root, ID, ID).unwrap().unwrap();
+        let folder = ended.prepare_notes(root, first.parent().unwrap()).unwrap();
+        let path = folder.join("manifest.json");
+        let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
+        let requested = if language == Language::Routed {
+            chrono::Utc::now().timestamp_millis()
+        } else {
+            1
+        };
+        manifest["notes_requested_at_ms"] = requested.into();
+        store_io::write(&path, &manifest).unwrap();
+        queue::bind_fixture(root, &folder, &ended, &settings).unwrap();
+        fs::write(preferred, b"Modified physical override").unwrap();
+        fs::write(folder.join("quick-title.json"), r#"{"title":"Synthetic"}"#).unwrap();
+        let mut run = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+        drain(root, &settings, &mut run);
+        let expected = if language == Language::Routed {
+            "selected revision"
+        } else {
+            "Synthetic routed speech"
+        };
+        assert!(run.calls[0].0.contains(expected));
+        assert!(queue::input_finished(root, &folder, ID).unwrap());
+        let job = queue::read(root, ID).unwrap().unwrap();
+        assert!(matches!(job.state, JobState::Done { .. }));
+        fs::write(folder.join("audio-evidence.json"), b"{broken").unwrap();
+        Self {
+            temp,
+            folder,
+            settings,
+            pin: job.transcript_revision.unwrap(),
+        }
+    }
+
+    fn root(&self) -> &Path {
+        &self.temp.0
+    }
+
+    fn set_routing(&self, enabled: bool) {
+        let path = self.root().join("config.json");
+        let mut config: crate::core::Config = store_io::read(&path).unwrap();
+        config.labs.after_stop_language_routing = enabled;
+        store_io::write(&path, &config).unwrap();
+    }
+
+    fn remove_pin(&self) {
+        fs::remove_file(
+            self.root()
+                .join("local/joined-transcripts")
+                .join(ID)
+                .join(format!("{}.json", self.pin)),
+        )
+        .unwrap();
+    }
+
+    fn requeue(&self, request: Request) {
+        let mut job = queue::read(self.root(), ID).unwrap().unwrap();
         job.request = Some(request);
         job.state = JobState::Queued;
         job.replace_summary = true;
-        store_io::write(&job_path, &job).unwrap();
-        let mut fake = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
-        drain(root, &settings, &mut fake);
-        assert!(fake.calls[0].0.contains(text));
-    };
-    fs::write(folder.join("audio-evidence.json"), b"{broken").unwrap();
-    run(Request::TryAgain, "Synthetic routed speech");
-    assert_eq!(
-        read_job().transcript_revision.as_deref(),
-        Some(pin.as_str())
-    );
-    fs::remove_file(
-        root.join("local/joined-transcripts")
-            .join(ID)
-            .join(format!("{pin}.json")),
-    )
-    .unwrap();
-    let summary_path = folder.join("english-summary.json");
-    let summary_before = fs::read(&summary_path).unwrap();
-    let export = folder.join("english-transcript.md");
-    let saved = fs::read(&export).unwrap();
-    run(Request::RedoTasks, "Synthetic routed speech");
-    assert_eq!(fs::read(&export).unwrap(), saved);
-    fs::write(&export, []).unwrap();
-    run(Request::RedoTasks, PRIVATE);
-    assert!(fs::read_to_string(&export).unwrap().contains(PRIVATE));
-    assert_eq!(fs::read(summary_path).unwrap(), summary_before);
+        let path = self.root().join(format!("local/notes-jobs/{ID}.json"));
+        store_io::write(&path, &job).unwrap();
+    }
+
+    fn outputs(&self) -> (Vec<u8>, Option<Vec<u8>>, Option<String>) {
+        let summary = match fs::read(self.folder.join("english-summary.json")) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => panic!("{error}"),
+        };
+        (
+            fs::read(self.folder.join("english-transcript.md")).unwrap(),
+            summary,
+            queue::read(self.root(), ID)
+                .unwrap()
+                .unwrap()
+                .transcript_revision,
+        )
+    }
+
+    fn failed_retry(&self, request: Request) {
+        let before = self.outputs();
+        self.requeue(request);
+        let mut run = AfterReply(
+            Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]),
+            || assert_eq!(self.outputs(), before),
+        );
+        drain(self.root(), &self.settings, &mut run);
+        assert_eq!(run.0.calls.len(), 1);
+        assert!(run.0.calls[0].0.contains("Synthetic routed speech"));
+        assert_eq!(self.outputs(), before);
+        assert_eq!(
+            super::super::status_record(self.root(), ID).unwrap().state,
+            JobState::HelperAuth { exit: Some(1) }
+        );
+    }
+
+    fn refused_retry(&self, request: Request) {
+        let before = self.outputs();
+        self.requeue(request);
+        let mut run = Fake::new(vec![]);
+        drain(self.root(), &self.settings, &mut run);
+        assert!(run.calls.is_empty());
+        assert_eq!(self.outputs(), before);
+        assert_eq!(
+            super::super::status_record(self.root(), ID).unwrap().state,
+            JobState::InputBlocked
+        );
+    }
+}
+
+#[test]
+fn bound_try_again_keeps_saved_export_when_joined_pin_is_missing() {
+    let retry = BoundRetry::completed(Language::EnglishOnly);
+    retry.remove_pin();
+    retry.failed_retry(Request::TryAgain);
+}
+
+#[test]
+fn bound_try_again_keeps_saved_input_with_routing_off() {
+    let retry = BoundRetry::completed(Language::EnglishOnly);
+    retry.set_routing(false);
+    retry.failed_retry(Request::TryAgain);
+}
+
+#[test]
+fn bound_redo_tasks_keeps_pin_with_routing_off_or_joined_reading_missing() {
+    let retry = BoundRetry::completed(Language::EnglishOnly);
+    retry.set_routing(false);
+    retry.failed_retry(Request::RedoTasks);
+    retry.set_routing(true);
+    retry.remove_pin();
+    retry.failed_retry(Request::RedoTasks);
+}
+
+#[test]
+fn bound_try_again_prefers_accepted_pin_to_changed_or_invalid_export() {
+    let retry = BoundRetry::completed(Language::EnglishOnly);
+    for bytes in [b"Unrelated saved text".as_slice(), b"\xff"] {
+        fs::write(retry.folder.join("english-transcript.md"), bytes).unwrap();
+        retry.failed_retry(Request::TryAgain);
+    }
+}
+
+#[test]
+fn bound_try_again_with_missing_summary_preserves_export_and_pin() {
+    let retry = BoundRetry::completed(Language::EnglishOnly);
+    retry.set_routing(false);
+    fs::remove_file(retry.folder.join("english-summary.json")).unwrap();
+    retry.refused_retry(Request::TryAgain);
+}
+
+#[test]
+fn bound_redo_tasks_with_empty_export_uses_pin_or_refuses() {
+    let retry = BoundRetry::completed(Language::EnglishOnly);
+    fs::write(retry.folder.join("english-transcript.md"), []).unwrap();
+    retry.failed_retry(Request::RedoTasks);
+    retry.remove_pin();
+    retry.refused_retry(Request::RedoTasks);
+}
+
+#[test]
+fn successful_bound_try_again_keeps_saved_language_provenance() {
+    for language in [Language::EnglishOnly, Language::Routed] {
+        let retry = BoundRetry::completed(language);
+        let before = retry.outputs();
+        let path = retry.folder.join("english-summary.json");
+        let read_summary = || store_io::read::<serde_json::Value>(&path).unwrap();
+        let original = read_summary();
+        assert_eq!(
+            original["made_by"]["language_passes"],
+            serde_json::json!(language)
+        );
+        assert_eq!(original["made_by"]["transcript_revision"], retry.pin);
+        retry.remove_pin();
+        retry.requeue(Request::TryAgain);
+        let mut reply: serde_json::Value = serde_json::from_str(&summary()).unwrap();
+        reply["title"] = "Retried synthetic notes".into();
+        let mut run = Fake::new(vec![Ok(reply.to_string()), Ok(sorted())]);
+        drain(retry.root(), &retry.settings, &mut run);
+        assert_eq!(run.calls.len(), 2);
+        let expected = if language == Language::Routed {
+            "selected revision"
+        } else {
+            "Synthetic routed speech"
+        };
+        assert!(run.calls[0].0.contains(expected));
+        let refreshed = read_summary();
+        assert_eq!(refreshed["title"], "Retried synthetic notes");
+        for key in ["language_passes", "transcript_revision"] {
+            assert_eq!(refreshed["made_by"][key], original["made_by"][key]);
+        }
+        let meeting = crate::core::Meeting::load(&retry.folder).unwrap();
+        assert!(meeting.has_summary());
+        assert_eq!(meeting.summary_language, Some(language));
+        assert_eq!(
+            meeting.summary_language == Some(Language::EnglishOnly),
+            language == Language::EnglishOnly
+        );
+        let after = retry.outputs();
+        assert_eq!(after.0, before.0);
+        assert_eq!(after.2, before.2);
+    }
 }
 
 #[test]
