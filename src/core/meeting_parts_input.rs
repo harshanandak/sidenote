@@ -18,6 +18,9 @@ pub enum EndedNotes<A> {
     Admitted(A),
 }
 #[cfg(test)]
+type LegacyClassificationHook = Box<dyn FnOnce(&Path, &Path)>;
+
+#[cfg(test)]
 thread_local! {
     pub(super) static BEFORE_PREPARE_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::Cell::new(None) };
@@ -25,6 +28,8 @@ thread_local! {
         const { std::cell::Cell::new(false) };
     pub(super) static FAIL_BACKFILL_AFTER_PUBLISH: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+    pub(super) static AFTER_LEGACY_CLASSIFICATION: std::cell::Cell<Option<LegacyClassificationHook>> =
+        const { std::cell::Cell::new(None) };
 }
 
 fn remove_new_sidecar(path: &Path) -> io::Result<()> {
@@ -134,10 +139,16 @@ impl Meeting {
             }
         }
         let verified = if reuse {
-            super::super::notes::queue::verified_ended_capture(root, &folder, self)?
+            super::super::notes::queue::verified_ended_capture(root, &folder, self)
         } else {
-            None
+            Ok(None)
         };
+        #[cfg(test)]
+        if matches!(verified, Ok(None))
+            && let Some(hook) = AFTER_LEGACY_CLASSIFICATION.take()
+        {
+            hook(&folder, hex);
+        }
         let mut transcript = String::new();
         let mut baselines = Vec::new();
         let mut offset = 0u64;
@@ -191,6 +202,7 @@ impl Meeting {
         if external {
             external_baselines::frames(&baselines, self.parts.len())?;
         }
+        let verified = verified?;
         let mut manifest = serde_json::json!({"schema_version":1,"status":"complete",
             "created_at_ms":self.parts[0].started_ms,"duration_ms":self.elapsed_ms(),
             "ended_at_ms": self.parts.last().map(|p| p.started_ms.saturating_add(p.duration_ms as i64))});
@@ -232,6 +244,11 @@ impl Meeting {
                 }
                 // Backfill a missing legacy capture only after the prepared inputs match.
                 None => {
+                    use super::super::notes::queue;
+                    let _job = queue::try_job_claim(root, &self.id).map_err(record_busy)?;
+                    if queue::verified_ended_capture(root, &folder, self)?.is_some() {
+                        return Err(store_io::invalid("Input was admitted during preparation"));
+                    }
                     backfill_baselines(&path, &baselines)?;
                 }
             }

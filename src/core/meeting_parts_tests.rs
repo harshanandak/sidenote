@@ -412,6 +412,207 @@ fn guard2_prepared_baseline_limit_includes_both_frames() {
     }
 }
 
+fn receipt_at_revision(legacy: &[u8], revision: &str) -> Vec<u8> {
+    let mut receipt: serde_json::Value = serde_json::from_slice(legacy).unwrap();
+    receipt["input_revision"] = revision.into();
+    serde_json::to_vec(&receipt).unwrap()
+}
+
+fn bound_receipt(legacy: &[u8], bytes: &[Vec<u8>; 4]) -> (Vec<u8>, String) {
+    let mut hash = blake3::Hasher::new();
+    for bytes in bytes {
+        hash.update(blake3::hash(bytes).as_bytes());
+    }
+    let revision = format!("ended:2:{}", hash.finalize().to_hex());
+    (receipt_at_revision(legacy, &revision), revision)
+}
+
+fn seed_bound_receipt(job: &Path, marker: &Path, legacy: &[u8], bytes: &[Vec<u8>; 4]) {
+    let (receipt, revision) = bound_receipt(legacy, bytes);
+    fs::write(job, receipt).unwrap();
+    fs::write(marker, revision).unwrap();
+}
+
+fn prepared_capture_bytes(folder: &Path) -> [Vec<u8>; 4] {
+    [
+        "manifest.json",
+        "sidenote-parts.json",
+        "transcript.ndjson",
+        input::PART_BASELINES,
+    ]
+    .map(|name| fs::read(folder.join(name)).unwrap())
+}
+
+fn legacy_preparation(root: &Path, hex: &Path) -> (Meeting, PathBuf, PathBuf) {
+    let id = guard2_recording(root, hex).id;
+    let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    crate::core::recording_guard::keep_in(root, &id).unwrap();
+    let result = ended
+        .admit_ended_notes(root, hex, Automatic, |_, source, id| {
+            guard2_automatic(root, source, id)?;
+            Err::<Option<()>, _>(io::Error::other("Synthetic admission failure"))
+        })
+        .unwrap();
+    assert!(matches!(result, EndedNotes::Prepared(Some(_))));
+    let job = root.join("local/notes-jobs").join(format!("{id}.json"));
+    (ended, inputs(root).join(&id), job)
+}
+
+fn change_physical_override(hex: &Path, text: &str) {
+    let path = hex.join("200-2/hex-original/transcript.ndjson");
+    let row = serde_json::json!({"start_ms":0,"text":text,"source":"microphone"});
+    store_io::atomic_write(&path, row.to_string().as_bytes()).unwrap();
+}
+
+fn synthetic_outputs(folder: &Path) -> [PathBuf; 2] {
+    ["english-summary.json", crate::core::live::NOTES_FILE].map(|name| {
+        let path = folder.join(name);
+        fs::write(&path, b"Synthetic prior notes").unwrap();
+        path
+    })
+}
+
+fn rejected_preparation(result: io::Result<EndedNotes<()>>) -> io::Error {
+    match result.unwrap() {
+        EndedNotes::Waiting(error) => error,
+        outcome => panic!("expected preparation to wait, got {outcome:?}"),
+    }
+}
+
+fn unexpected_admission(_: NotesIntent, _: &Path, _: &str) -> io::Result<Option<()>> {
+    panic!("admission was called")
+}
+
+#[test]
+fn guard2_marked_receipt_damage_refuses_backfill() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let (ended, folder, job) = legacy_preparation(root, &hex);
+    let legacy = fs::read(&job).unwrap();
+    let marker = folder.join("sidenote-notes-binding-2");
+    let bytes = prepared_capture_bytes(&folder);
+    seed_bound_receipt(&job, &marker, &legacy, &bytes);
+    let marker_bytes = fs::read(&marker).unwrap();
+    let outputs = synthetic_outputs(&folder);
+    let sidecar = folder.join(input::PART_BASELINES);
+    let calls = Cell::new(0);
+    let submit = || {
+        ended.admit_ended_notes(root, &hex, Automatic, |_, _, id| {
+            let _claim = queue::try_job_claim(root, id)?;
+            calls.set(calls.get() + 1);
+            Ok(None::<()>)
+        })
+    };
+    let receipt_at = |revision: &str| receipt_at_revision(&legacy, revision);
+    let damaged = [
+        None,
+        Some(receipt_at("ended:2")),
+        Some(receipt_at(&format!("ended:1:{}", "a".repeat(64)))),
+        Some(legacy),
+        Some(b"{".to_vec()),
+    ];
+    for (index, receipt) in damaged.into_iter().enumerate() {
+        match &receipt {
+            None => fs::remove_file(&job).unwrap(),
+            Some(bytes) => fs::write(&job, bytes).unwrap(),
+        }
+        fs::write(&sidecar, &bytes[3]).unwrap();
+        fs::remove_file(&sidecar).unwrap();
+        change_physical_override(&hex, &format!("Synthetic replacement speech {index}"));
+        let error = rejected_preparation(submit());
+        if receipt.as_deref() == Some(b"{") {
+            assert!(error.get_ref().unwrap().is::<serde_json::Error>());
+        } else {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(
+                store_io::message(&error),
+                Some("Restore the original notes receipt and prepared input")
+            );
+        }
+        assert!(!sidecar.exists());
+        assert_eq!(calls.get(), 0);
+        assert_eq!(fs::read(&job).ok(), receipt);
+        assert_saved_bytes(&marker, &marker_bytes);
+        for path in &outputs {
+            assert_saved_bytes(path, b"Synthetic prior notes");
+        }
+    }
+    fs::remove_file(job).unwrap();
+    fs::remove_file(marker).unwrap();
+    assert!(matches!(submit().unwrap(), EndedNotes::Prepared(None)));
+    assert!(sidecar.is_file());
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn guard2_unfinished_part_is_reported_before_a_bad_receipt() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let (ended, folder, job) = legacy_preparation(root, &hex);
+    let sidecar = folder.join(input::PART_BASELINES);
+    fs::write(folder.join("sidenote-notes-binding-2"), b"synthetic marker").unwrap();
+    fs::remove_file(&sidecar).unwrap();
+    let submit = || ended.admit_ended_notes(root, &hex, Automatic, unexpected_admission);
+    fs::write(&job, b"{").unwrap();
+    for directory in [false, true] {
+        if directory {
+            fs::remove_file(&job).unwrap();
+            fs::create_dir(&job).unwrap();
+        }
+        part(&hex, "200-2", 20_000, "recording");
+        let error = rejected_preparation(submit());
+        assert_eq!(
+            store_io::message(&error),
+            Some("Wait for Hex to finish the transcript")
+        );
+        assert!(!sidecar.exists());
+        part(&hex, "200-2", 20_000, "complete");
+        let actual = rejected_preparation(submit());
+        assert!(!sidecar.exists());
+        if directory {
+            let expected = store_io::read_bounded(&job, file_reads::JOURNAL_MAX).unwrap_err();
+            assert_eq!(actual.kind(), expected.kind());
+            assert_eq!(actual.to_string(), expected.to_string());
+        } else {
+            assert!(actual.get_ref().unwrap().is::<serde_json::Error>());
+        }
+    }
+}
+
+#[test]
+fn guard2_backfill_rechecks_binding_under_the_job_claim() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let (ended, folder, job) = legacy_preparation(root, &hex);
+    let marker = folder.join("sidenote-notes-binding-2");
+    let sidecar = folder.join(input::PART_BASELINES);
+    let outputs = synthetic_outputs(&folder);
+    let bytes = prepared_capture_bytes(&folder);
+    let (receipt, binding) = bound_receipt(&fs::read(&job).unwrap(), &bytes);
+    input::AFTER_LEGACY_CLASSIFICATION.set(Some(Box::new({
+        let job = job.clone();
+        let (receipt, binding) = (receipt.clone(), binding.clone());
+        move |folder, hex| {
+            fs::write(job, receipt).unwrap();
+            fs::write(folder.join("sidenote-notes-binding-2"), binding).unwrap();
+            fs::remove_file(folder.join(input::PART_BASELINES)).unwrap();
+            change_physical_override(hex, "Synthetic changed frame");
+        }
+    })));
+    let error =
+        rejected_preparation(ended.admit_ended_notes(root, &hex, Automatic, unexpected_admission));
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    assert!(!sidecar.exists());
+    assert_saved_bytes(&job, &receipt);
+    assert_saved_bytes(&marker, binding.as_bytes());
+    for path in &outputs {
+        assert_saved_bytes(path, b"Synthetic prior notes");
+    }
+}
+
 #[test]
 fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
     let temp = tempfile::tempdir().unwrap();
@@ -455,17 +656,8 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
     assert_saved_bytes(sidecar, &snapshot[3]);
     assert_saved_bytes(&job, &legacy);
 
-    // Seed the future receipt from the published bytes without using the verifier.
-    let receipt = |bytes: &[Vec<u8>; 4]| {
-        let mut hash = blake3::Hasher::new();
-        for bytes in bytes {
-            hash.update(blake3::hash(bytes).as_bytes());
-        }
-        let mut job: serde_json::Value = serde_json::from_slice(&legacy).unwrap();
-        job["input_revision"] = format!("ended:2:{}", hash.finalize().to_hex()).into();
-        job
-    };
-    store_io::write(&job, &receipt(&snapshot)).unwrap();
+    let marker = folder.join("sidenote-notes-binding-2");
+    seed_bound_receipt(&job, &marker, &legacy, &snapshot);
     let bound = fs::read(&job).unwrap();
     ended
         .clone()
@@ -547,7 +739,7 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
         let mut changed = snapshot.clone();
         changed[index] = bytes;
         fs::write(&files[index], &changed[index]).unwrap();
-        store_io::write(&job, &receipt(&changed)).unwrap();
+        seed_bound_receipt(&job, &marker, &legacy, &changed);
         let invalid_receipt = fs::read(&job).unwrap();
         let EndedNotes::Waiting(error) = submit() else {
             panic!("a matching digest cannot authorize invalid input");
@@ -557,7 +749,7 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
         fs::write(&files[index], &snapshot[index]).unwrap();
     }
     assert_eq!(calls.get(), 2);
-    fs::write(&job, &bound).unwrap();
+    seed_bound_receipt(&job, &marker, &legacy, &snapshot);
     for after_verification in [false, true] {
         let mut changed_manifest: serde_json::Value = serde_json::from_slice(&snapshot[0]).unwrap();
         let requested = changed_manifest["notes_requested_at_ms"].as_i64().unwrap();

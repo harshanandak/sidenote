@@ -20,7 +20,7 @@ pub enum Eligibility {
     Short,
     Unknown,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Serialize, Deserialize)]
 struct State {
     short: bool,
     detected_at: Option<i64>,
@@ -29,6 +29,11 @@ struct State {
     work_queued: bool,
     #[serde(default)]
     input_revision: Option<String>,
+}
+#[cfg(test)]
+thread_local! {
+    static BEFORE_GUARD_LOCK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -140,6 +145,7 @@ pub fn eligibility(root: &Path, meetings: &Path, id: &str) -> io::Result<Eligibi
         id,
         classification.unwrap_or(Eligibility::Unknown),
         None,
+        true,
     )?;
     if result == Eligibility::Short
         && state.input_revision != revision
@@ -177,6 +183,22 @@ pub(crate) fn eligibility_captured(
         id,
         classify_reader(manifest, &mut io::Cursor::new(transcript)).unwrap_or(Eligibility::Unknown),
         revision,
+        true,
+    )
+}
+pub(crate) fn eligibility_observed(
+    root: &Path,
+    id: &str,
+    manifest: &[u8],
+    transcript: &[u8],
+    revision: Option<&str>,
+) -> io::Result<Eligibility> {
+    apply_eligibility(
+        root,
+        id,
+        classify_reader(manifest, &mut io::Cursor::new(transcript)).unwrap_or(Eligibility::Unknown),
+        revision,
+        false,
     )
 }
 fn apply_eligibility(
@@ -184,6 +206,7 @@ fn apply_eligibility(
     id: &str,
     result: Eligibility,
     revision: Option<&str>,
+    publish: bool,
 ) -> io::Result<Eligibility> {
     if !valid_id(id) {
         return Err(store_io::invalid("Invalid meeting id"));
@@ -202,12 +225,21 @@ fn apply_eligibility(
     if state.short && !stale(&state) {
         return Ok(Eligibility::Short);
     }
-    if result != Eligibility::Unknown
+    if publish
+        && result != Eligibility::Unknown
         && (result == Eligibility::Short || stale(&state))
         && !super::paths::read_only()
     {
+        #[cfg(test)]
+        if let Some(hook) = BEFORE_GUARD_LOCK.take() {
+            hook();
+        }
         let _lock = store_io::lock(&path.with_extension("lock"))?;
-        let mut state: State = store_io::read(&path)?;
+        let current: State = store_io::read(&path)?;
+        if revision.is_some() && current != state {
+            return Ok(Eligibility::Unknown);
+        }
+        let mut state = current;
         if state.kept {
             return Ok(Eligibility::Eligible);
         }
@@ -418,6 +450,32 @@ mod tests {
             Eligibility::Eligible
         );
         assert_eq!(receipt(root, ID), Eligibility::Unknown);
+    }
+
+    #[test]
+    fn delayed_capture_keeps_a_later_short_decision() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let short = br#"{"status":"complete","duration_ms":20000}"#;
+        let resumed = br#"{"status":"complete","duration_ms":60000}"#;
+        let speech = serde_json::json!({"text": "synthetic ".repeat(25)}).to_string();
+        let classify = |manifest: &[u8], key| {
+            eligibility_captured(root, ID, manifest, speech.as_bytes(), Some(key)).unwrap()
+        };
+        assert_eq!(classify(short, "a"), Eligibility::Short);
+        BEFORE_GUARD_LOCK.set(Some(Box::new({
+            let root = root.to_owned();
+            let speech = speech.clone();
+            move || {
+                eligibility_captured(&root, ID, short, speech.as_bytes(), Some("c")).unwrap();
+            }
+        })));
+        let result = classify(resumed, "b");
+        let state: State = store_io::read(&state_path(root, ID)).unwrap();
+        assert!(state.short);
+        assert_eq!(state.input_revision.as_deref(), Some("c"));
+        assert_eq!(result, Eligibility::Unknown);
+        assert_eq!(classify(short, "c"), Eligibility::Short);
     }
 
     #[test]

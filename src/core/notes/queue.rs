@@ -93,10 +93,6 @@ impl Job {
             || self.next_try_at.is_none_or(|at| at <= time)))
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
     }
-    fn bound_parts(&self) -> Option<usize> {
-        let revision = self.input_revision.as_deref()?.strip_prefix("ended:")?;
-        revision.split_once(':')?.0.parse().ok()
-    }
     pub(super) fn waiting_for_transcript(&self) -> bool {
         self.state == JobState::Queued && self.message == WAITING_FOR_TRANSCRIPT
     }
@@ -109,12 +105,12 @@ pub(crate) fn verified_ended_capture(
     folder: &Path,
     saved: &core::meeting_parts::Meeting,
 ) -> io::Result<Option<Capture>> {
-    let Some(job) =
-        read(root, &saved.id)?.filter(|job| job.bound_parts() == Some(saved.parts.len()))
-    else {
+    let job = read(root, &saved.id)?;
+    let revision = job.as_ref().and_then(|job| job.input_revision.as_deref());
+    if !binding(folder, saved.parts.len(), revision)? {
         return Ok(None);
-    };
-    verify_capture(folder, saved, job.input_revision.as_deref()).map(Some)
+    }
+    verify_capture(folder, saved, revision).map(Some)
 }
 
 enum Input {
@@ -257,7 +253,13 @@ fn verify_capture(
     Ok(capture)
 }
 
-fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Option<Input>> {
+fn job_input(
+    root: &Path,
+    meetings: &Path,
+    id: &str,
+    job: &Job,
+    publish: bool,
+) -> io::Result<Option<Input>> {
     let receipt = job.input_revision.as_deref();
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
@@ -283,7 +285,7 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
         if automatic_aggregate {
             match (retained_capture(&folder, &m, job), receipt) {
                 (Ok(Some(capture)), Some(revision)) => {
-                    return match capture.eligible(root, id, revision) {
+                    return match capture.eligible(root, id, revision, publish) {
                         Ok(true) => Ok(Some(Input::Original(Some(Box::new(capture))))),
                         Ok(false) => Ok(None),
                         Err(error)
@@ -1419,7 +1421,7 @@ pub(super) fn drain_locked(
             }
             match scheduled_job(root, id) {
                 Ok(Some(job)) if job.ready(now(), root) => {
-                    if job_input(root, meetings, id, &job)?.is_some() {
+                    if job_input(root, meetings, id, &job, false)?.is_some() {
                         ready.push(id.to_owned());
                     } else if job.state == JobState::InputBlocked {
                         deferred.insert(id.to_owned());
@@ -1493,7 +1495,7 @@ pub(super) fn drain_locked(
             continue;
         }
         // Keep the input read under the claims so processing cannot fall back to the capture.
-        let Some(mut input) = job_input(root, meetings, &id, &job)? else {
+        let Some(mut input) = job_input(root, meetings, &id, &job, true)? else {
             if job.state == JobState::InputBlocked {
                 deferred.insert(id);
             }
@@ -1699,7 +1701,8 @@ pub(in crate::core) fn start_worker_in(
             match scheduled_job(root, id) {
                 Ok(Some(job)) => {
                     job.ready(time, root)
-                        && job_input(root, meetings, id, &job).is_ok_and(|input| input.is_some())
+                        && job_input(root, meetings, id, &job, false)
+                            .is_ok_and(|input| input.is_some())
                 }
                 Err(_) => true,
                 Ok(None) => false,
