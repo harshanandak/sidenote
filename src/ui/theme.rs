@@ -637,9 +637,9 @@ pub fn kit(p: &Palette) -> Kit {
     kit
 }
 
-/// Reading text: summary points, to-dos and answers (14.5 px, line height 1.6).
-pub const BODY: f32 = 14.5;
-pub const BODY_LH: f32 = 23.0;
+/// Reading text: summary points, to-dos and answers.
+pub const BODY: f32 = 13.5;
+pub const BODY_LH: f32 = 22.0;
 
 /// The largest a page title gets. Every page title goes through `display`, so one number sets
 /// them all.
@@ -650,9 +650,29 @@ const DISPLAY: Family = Family::Named("Fraunces");
 
 pub fn display(size: f32) -> TextStyle {
     let size = size.min(PAGE_TITLE);
-    TextStyle::new(size, 400.0)
-        .family(DISPLAY)
-        .lh((size * 1.25).round())
+    let line_height = (size * 1.25).round().min(32.0);
+    TextStyle::new(size, 400.0).family(DISPLAY).lh(line_height)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::display;
+
+    #[test]
+    fn display_titles_use_mock_line_heights() {
+        for (request, expected) in [
+            (24.0, (24.0, 30.0)),
+            (26.0, (26.0, 32.0)),
+            (28.0, (26.0, 32.0)),
+        ] {
+            let style = display(request);
+            assert_eq!(
+                (style.size, style.line_height),
+                expected,
+                "requested {request}"
+            );
+        }
+    }
 }
 
 /// The sans list. Figtree draws Latin, with Inter behind it. Windows ships Nirmala UI, which

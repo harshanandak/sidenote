@@ -1,6 +1,5 @@
 //! Text roles: the few sizes, weights and greys the app reads in. See docs/design/typography.md.
-//! The scale follows the v3 approval: section heading 15 semibold, note text 14.5 on 1.6,
-//! tasks and chips 12.5, 28 between sections; page titles are capped in `theme::display`.
+//! Page titles are capped in `theme::display`.
 //! Pages use these instead of raw sizes, so every page keeps the same hierarchy.
 use super::theme::{BODY, BODY_LH, Palette};
 use rune::{Color, El, TextStyle, row, text};
@@ -34,7 +33,7 @@ impl Role {
         }
     }
 
-    /// The same size in the title weight, for a name inside a dense row or a lead word.
+    /// The same size at 600, for a name inside a dense row or a lead word.
     pub const fn bold(self) -> Role {
         Role {
             weight: 600.0,
@@ -82,39 +81,45 @@ impl Role {
 }
 
 /// Page sections: Decisions, To do, Needs attention, a settings group.
-pub const SECTION: Role = Role::new(15.0, 600.0, 22.0);
+pub const SECTION: Role = TITLE;
 /// Date headings and summaries in narrow reading views.
-pub const COMPACT_SECTION: Role = Role::new(14.0, 600.0, 20.0);
+pub const COMPACT_SECTION: Role = Role::new(13.0, 600.0, 20.0);
 pub const COMPACT_READ: Role = Role::new(13.0, 400.0, 21.0);
 /// Item titles: a meeting in a list, a topic, a model card, a panel's subject.
-pub const TITLE: Role = Role::new(14.5, 600.0, 22.0);
+pub const TITLE: Role = Role::new(13.5, 500.0, 20.0);
 /// Reading text: summary points, to-dos, answers and live notes.
 pub const READ: Role = Role::new(BODY, 400.0, BODY_LH);
 /// Dense rows and descriptions: tasks, findings, transcript lines, form text.
-pub const SMALL: Role = Role::new(12.5, 400.0, 19.0);
+pub const SMALL: Role = Role::new(12.0, 400.0, 18.0);
 /// The name in a dense row: a setting, a finding, a memory claim, a sidebar place.
-pub const NAME: Role = SMALL.bold();
+pub const NAME: Role = Role::new(12.5, 600.0, 19.0);
 /// Places in the sidebar and Settings list, and menu labels.
-pub const NAV: Role = Role::new(13.5, 400.0, 20.0);
+pub const NAV: Role = Role::new(12.5, 400.0, 18.0);
 /// Tabs, buttons, links and menu items.
-pub const CONTROL: Role = Role::new(12.5, 400.0, 18.0).tabular(0.05);
+pub const CONTROL: Role = Role::new(12.0, 400.0, 17.0).tabular(0.05);
 /// Dates, durations and other facts shown alongside a control.
-pub const FACT: Role = Role::new(12.5, 400.0, 18.0).tabular(0.05);
+pub const FACT: Role = META;
 /// Fine print, sources and help text.
-pub const META: Role = Role::new(12.0, 400.0, 17.0).tabular(0.1);
-pub const MEETING_META: Role = Role::new(11.5, 400.0, 16.0).tabular(0.1);
-pub const MEETING_CONTROL: Role = Role::new(12.0, 400.0, 17.0).tabular(0.05);
-pub const MEETING_READ: Role = Role::new(13.5, 400.0, 22.0);
-pub const MEETING_REPLY: Role = Role::new(13.0, 400.0, 22.0);
-pub const MEETING_PROJECT: Role = Role::new(12.5, 500.0, 20.0);
+pub const META: Role = Role::new(11.5, 400.0, 16.0).tabular(0.1);
+pub const MEETING_META: Role = META;
+pub const MEETING_CONTROL: Role = CONTROL;
+pub const MEETING_READ: Role = READ;
+pub const MEETING_REPLY: Role = Role { size: 13.0, ..READ };
+pub const MEETING_PROJECT: Role = Role {
+    size: 12.5,
+    ..TITLE
+};
 /// Recording positions.
 pub const TIME: Role = META;
 /// Counts accompanying a label.
 pub const COUNT: Role = FACT;
 /// Group labels inside a section (Today, This week, Medium) and field labels.
-pub const GROUP: Role = Role::new(13.0, 600.0, 20.0);
+pub const GROUP: Role = Role {
+    tracking: 0.05,
+    ..Role::new(12.5, 600.0, 18.0)
+};
 /// Panel captions in capitals, and the number in a count pill.
-pub const CAPTION: Role = Role::new(12.0, 600.0, 16.0);
+pub const CAPTION: Role = COMPACT_SECTION;
 
 /// Space above a section heading. Sections are grouped by space first, lines second.
 pub const SECTION_TOP: f32 = 28.0;
@@ -168,4 +173,69 @@ pub fn count(n: usize, p: Palette) -> El {
         .px(7.0)
         .radius(999.0)
         .fill(p.chip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roles_match_the_approved_type_scale() {
+        for (name, role, expected) in [
+            ("r-nav", NAV, (12.5, 18.0, 400.0, 0.0, "")),
+            ("r-control", CONTROL, (12.0, 17.0, 400.0, 0.05, "'tnum' 1")),
+            ("r-meta", META, (11.5, 16.0, 400.0, 0.1, "'tnum' 1")),
+            ("r-small", SMALL, (12.0, 18.0, 400.0, 0.0, "")),
+            ("r-name", NAME, (12.5, 19.0, 600.0, 0.0, "")),
+            ("r-group", GROUP, (12.5, 18.0, 600.0, 0.05, "")),
+            ("r-title", TITLE, (13.5, 20.0, 500.0, 0.0, "")),
+            ("reading text", READ, (13.5, 22.0, 400.0, 0.0, "")),
+            ("section title", SECTION, (13.5, 20.0, 500.0, 0.0, "")),
+            (
+                "r-group13 section",
+                COMPACT_SECTION,
+                (13.0, 20.0, 600.0, 0.0, ""),
+            ),
+            ("r-group13 caption", CAPTION, (13.0, 20.0, 600.0, 0.0, "")),
+            ("tabular count", COUNT, (11.5, 16.0, 400.0, 0.1, "'tnum' 1")),
+            (
+                "meeting meta",
+                MEETING_META,
+                (11.5, 16.0, 400.0, 0.1, "'tnum' 1"),
+            ),
+            (
+                "meeting control",
+                MEETING_CONTROL,
+                (12.0, 17.0, 400.0, 0.05, "'tnum' 1"),
+            ),
+            (
+                "meeting reading text",
+                MEETING_READ,
+                (13.5, 22.0, 400.0, 0.0, ""),
+            ),
+            (
+                "meeting nested reply",
+                MEETING_REPLY,
+                (13.0, 22.0, 400.0, 0.0, ""),
+            ),
+            (
+                "meeting project tag",
+                MEETING_PROJECT,
+                (12.5, 20.0, 500.0, 0.0, ""),
+            ),
+        ] {
+            let style = role.style();
+            assert_eq!(
+                (
+                    style.size,
+                    style.line_height,
+                    style.weight,
+                    style.tracking,
+                    style.features,
+                ),
+                expected,
+                "{name}"
+            );
+        }
+    }
 }
