@@ -1377,7 +1377,7 @@ mod tests {
             "context": ["Set up the library open house."],
             "topics": [{"title": "Welcome", "points": [
                 {"type": "open", "text": "How many maps should we print?"},
-                {"type": "response", "text": "Use the small print run first."}
+                {"type": "response", "text": "Use the small print run first, then count the maps."}
             ]}],
         });
         std::fs::write(
@@ -1385,7 +1385,7 @@ mod tests {
             summary.to_string(),
         )
         .unwrap();
-        let rt = reading_page(&id, 1320.0, None);
+        let mut rt = reading_page(&id, 1320.0, None);
         let gap = |above, below| {
             let [_, y, _, h] = element(&rt, above).rect;
             element(&rt, below).rect[1] - y - h
@@ -1399,6 +1399,14 @@ mod tests {
             text_x("meeting-point-text-pt-0-1") - text_x("meeting-point-text-pt-0-0"),
             25.0
         );
+
+        // At this width the reply fits on one line at 13 px and wraps at 13.5 px.
+        rt.set_viewport((370.0, 600.0), 1.0);
+        rt.update(|s, _| s.sidebar_open.set(false));
+        rt.settle_all();
+        rt.frame(0.0);
+        let reply = element(&rt, "meeting-point-text-pt-0-1");
+        assert_eq!(reply.rect[3], 44.0);
     }
 
     #[test]
