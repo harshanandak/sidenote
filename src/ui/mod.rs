@@ -46,6 +46,7 @@ mod refresh;
 mod relay;
 mod response_time_fixture;
 mod response_times;
+mod review_scenes;
 mod roles;
 mod rows;
 mod sync_scene;
@@ -3223,6 +3224,12 @@ fn scene_screens_home(s: &mut State) {
 }
 
 pub fn spec() -> AppSpec<State> {
+    let mut spec = core_spec();
+    spec.scenes = review_scenes::all(spec.scenes);
+    spec
+}
+
+fn core_spec() -> AppSpec<State> {
     AppSpec {
         min_size: Some((360.0, 480.0)),
         fonts: theme::fonts(),

@@ -1,0 +1,16 @@
+[
+  ["home-open", "home-open", 900],
+  ["empty", "empty", 900],
+  ["list", "list", 900],
+  ["meeting", "meeting", 900],
+  ["meeting-reading-review", "meeting-reading-review", 900],
+  ["ask-in-meeting", "ask-in-meeting", 900],
+  ["tasks", "tasks", 900],
+  ["tasks-panel", "tasks-panel", 900],
+  ["people-our-team", "people-our-team", 900],
+  ["memory", "memory", 900],
+  ["memory-panel", "memory-panel", 900],
+  ["annotations-list", "annotations-list", 900],
+  ["settings-appearance", "settings-appearance", 900],
+  ["sidebar-meetings", "sidebar-meetings", 900]
+]

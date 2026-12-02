@@ -1,8 +1,9 @@
 # Maintainer tool: used for releases and proofs, not needed to contribute.
 """Render Settings in the isolated offscreen application, never on the desktop."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
-import argparse,json,os,subprocess,sys,shutil,tempfile
+import argparse,json,math,os,re,subprocess,sys,shutil,tempfile
 ROOT=Path(__file__).resolve().parents[1]
 OUT=ROOT/'artifacts/settings-build'
 STATE=ROOT/'target/settings-build-render'
@@ -10,15 +11,51 @@ EXE=Path(os.environ.get('CARGO_TARGET_DIR',str(ROOT/'target')))/'x86_64-pc-windo
 sys.path.insert(0,str(ROOT/'tools'))
 from gnu_toolchain import gnu_bin
 from prepare_people_fixture import prepare
-PAGES=[('general','settings-general',900),('meetings-recording','settings-recording',2200),('meetings-summaries','settings-summaries',1200),('meetings-tasks','settings-tasks',900),('meetings-engine','settings-engine',4600),('meetings-engine-invalid','settings-engine-invalid',4600),('meetings-engine-notes-error','settings-engine-notes-error',4600),('prompt-library','settings-prompts',1800),('prompts-edited','settings-prompts-edited',900),('prompts-diff','settings-prompts-diff',900),('prompts-sort','settings-prompts-sort',900),('prompts-redo','settings-prompts-redo',900),('prompts-conflict','settings-prompts-conflict',900),('prompts-readonly','settings-prompts-readonly',900),('people','settings-people',1800),('people-external','people-external',1800),('hex-dictation','settings-hex',1800),('models-agents','settings-helpers',3200),('models-speech','settings-speech',1400),('connected-apps','settings-mcp-mixed',2200),('appearance','settings-appearance',900),('sync','settings-sync',900),('privacy-data','settings-privacy',1800),('updates','settings-updates',900),('diagnostics','settings-diagnostics',1800)]
+SETTINGS_PAGES=[('general','settings-general',900),('meetings-recording','settings-recording',2200),('meetings-summaries','settings-summaries',1200),('meetings-tasks','settings-tasks',900),('meetings-engine','settings-engine',4600),('meetings-engine-invalid','settings-engine-invalid',4600),('meetings-engine-notes-error','settings-engine-notes-error',4600),('prompt-library','settings-prompts',1800),('prompts-edited','settings-prompts-edited',900),('prompts-diff','settings-prompts-diff',900),('prompts-sort','settings-prompts-sort',900),('prompts-redo','settings-prompts-redo',900),('prompts-conflict','settings-prompts-conflict',900),('prompts-readonly','settings-prompts-readonly',900),('people','settings-people',1800),('people-external','people-external',1800),('hex-dictation','settings-hex',1800),('models-agents','settings-helpers',3200),('models-speech','settings-speech',1400),('connected-apps','settings-mcp-mixed',2200),('appearance','settings-appearance',900),('sync','settings-sync',900),('privacy-data','settings-privacy',1800),('updates','settings-updates',900),('diagnostics','settings-diagnostics',1800)]
 
-PAGES.append(('experimental', 'settings-experimental', 900))
-PAGES.append(('notes-input-refusal', 'screens-summary', 1200))
-PAGES.append(('notes-capture-refusal', 'screens-summary', 1200))
-PAGES.append(('notes-routing-wait', 'screens-summary', 1200))
-PAGES.append(('notes-routing-wait-list', 'screens-summary', 1200))
+SETTINGS_PAGES.append(('experimental', 'settings-experimental', 900))
+SETTINGS_PAGES.append(('notes-input-refusal', 'screens-summary', 1200))
+SETTINGS_PAGES.append(('notes-capture-refusal', 'screens-summary', 1200))
+SETTINGS_PAGES.append(('notes-routing-wait', 'screens-summary', 1200))
+SETTINGS_PAGES.append(('notes-routing-wait-list', 'screens-summary', 1200))
 
-def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_phase=None):
+
+def unique_names(pairs, *, ignore_case=False):
+ catalog={}
+ seen=set()
+ for name,value in pairs:
+  key=name.casefold() if ignore_case else name
+  if key in seen:
+   raise ValueError(f'duplicate render name: {name}')
+  seen.add(key)
+  catalog[name]=value
+ return catalog
+
+
+def render_name(value):
+ return isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9-]+',value) is not None
+
+
+def load_render_pages(directory):
+ pages=SETTINGS_PAGES.copy()
+ for path in sorted(directory.glob('*.json')):
+  rows=json.loads(path.read_text(encoding='utf-8'))
+  if not isinstance(rows,list):
+   raise ValueError(f'{path.name}: expected a render page array')
+  for index,row in enumerate(rows,1):
+   if not isinstance(row,list) or len(row)!=3:
+    raise ValueError(f'{path.name}: invalid render page row {index}')
+   name,scene,height=row
+   if not (render_name(name) and render_name(scene) and type(height) is int and height>0):
+    raise ValueError(f'{path.name}: invalid render page row {index}')
+   pages.append((name,scene,height))
+ names=RESERVED_PICTURES+[name for name,_,_ in pages]
+ unique_names(((name,None) for name in names),ignore_case=True)
+ return pages
+
+
+def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_phase=None,
+           picker_flow=False, video_frames=None):
  name,scene,width,theme,height,events=job
  tool_path=os.pathsep.join((str(gnu_bin()),os.environ.get('PATH','')))
  base=OUT/f'settings-{name}-{width}-{theme}'
@@ -33,10 +70,10 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
  (state/'config.json').write_text(json.dumps(dict(version=1,features=features)),encoding='utf-8')
  (state/'projects.json').write_text(json.dumps(dict(projects=['Northwind Atlas','Northwind Field Guide'],aliases={})),encoding='utf-8')
  meetings=prepare(state)
- if scene=='memory':
+ if scene in ('memory','memory-panel'):
   from prepare_memory_fixture import prepare as prepare_memory
-  meetings=prepare_memory(state)
- if scene.startswith('screens-'):
+  meetings=prepare_memory(state,now=datetime(2026,11,10,12,tzinfo=timezone.utc))
+ if scene.startswith('screens-') or scene in ('meeting-reading-review','tasks-panel'):
   meetings=state/'screen-meetings'
   shutil.copytree(ROOT/'tools/ui-fixtures/screens/meetings',meetings,dirs_exist_ok=True)
   summary=meetings/'1793955600000-1/english-summary.json'
@@ -86,7 +123,7 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
      projects.write_text(json.dumps(data),encoding='utf-8')
     elif '-unassigned-' not in name:
      (summary.parent/'tasks.json').write_text('{"meeting_project":"Northwind Atlas"}',encoding='utf-8')
-  else:
+  elif scene.startswith('screens-'):
    value=json.loads(summary.read_text(encoding='utf-8'));value['title']='Planning the next Northwind workshop, partner review, delivery timeline and follow-up decisions for the whole team'
    summary.write_text(json.dumps(value),encoding='utf-8')
  env={key: value for key, value in os.environ.items() if not key.startswith('HEX_MEETING_')}
@@ -96,23 +133,25 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
  if flow_at is None:
   args+=['--snap',str(base)+'.png','--tree',str(base)+'.json']
  else:
-  # Opening the picker refreshes runner discovery. These headers pass the Windows
-  # presence check and contain no executable code. The flow never submits a question.
-  bin_dir=state/'bin'
-  bin_dir.mkdir()
-  for program in ('claude','codex','opencode'):
-   (bin_dir/f'{program}.exe').write_bytes(b'MZ'+bytes(58)+(64).to_bytes(4,'little')+b'PE\0\0')
-  env['PATH']=os.pathsep.join((str(bin_dir),tool_path))
-  # Start from a different model and effort so a no-op Apply cannot pass.
-  prefs_file=state/'local/ui.json'
-  prefs=json.loads(prefs_file.read_text(encoding='utf-8'))
-  prefs.update(ask_models={'Claude Sonnet':'claude-opus-5-5'},
-               ask_meeting_thinking='low',ask_chat_thinking='low')
-  prefs_file.write_text(json.dumps(prefs),encoding='utf-8')
+  if picker_flow:
+   # Opening the picker refreshes runner discovery. These headers pass the Windows
+   # presence check and contain no executable code. The flow never submits a question.
+   bin_dir=state/'bin'
+   bin_dir.mkdir()
+   for program in ('claude','codex','opencode'):
+    (bin_dir/f'{program}.exe').write_bytes(b'MZ'+bytes(58)+(64).to_bytes(4,'little')+b'PE\0\0')
+   env['PATH']=os.pathsep.join((str(bin_dir),tool_path))
+   # Start from a different model and effort so a no-op Apply cannot pass.
+   prefs_file=state/'local/ui.json'
+   prefs=json.loads(prefs_file.read_text(encoding='utf-8'))
+   prefs.update(ask_models={'Claude Sonnet':'claude-opus-5-5'},
+                ask_meeting_thinking='low',ask_chat_thinking='low')
+   prefs_file.write_text(json.dumps(prefs),encoding='utf-8')
   flow_tree=state/'flow-tree.json'
-  args+=['--fps','30','--tree',str(flow_tree)]
+  args+=['--fps',str(VIDEO_FPS),'--tree',str(flow_tree)]
   if video is not None:
-   args+=['--video',str(video),'--duration','16','--pointer']
+   length=['--duration','16'] if video_frames is None else ['--frames',str(video_frames)]
+   args+=['--video',str(video),*length,'--pointer']
  if events:
   script=state/'events.json';script.write_text(json.dumps(dict(events=events+[dict(t=max(e['t'] for e in events)+1,type='mark',name='end')])),encoding='utf-8')
   args+=['--script',str(script),'--at','mark:end' if flow_at is None else str(flow_at)]
@@ -234,6 +273,27 @@ PICKER_THINKING_KEYS=('ask-model-picker-thinking-Low','ask-model-picker-thinking
 PICKER_JOBS=[('ask-picker-agents',PICKER_SCENE,1280,'dark',900,None),('ask-picker-models',PICKER_SCENE,1280,'dark',900,None),('ask-picker-effort',PICKER_SCENE,1280,'dark',900,None)]
 _PICKER_CTX=None
 
+SETUP_SCENES=[('hex-setup','settings-hex-setup'),('hex-installing','settings-hex-installing'),('hex-install-failed','settings-hex-install-failed'),('hex-installed','settings-hex-installed'),('hex-meetings-off','settings-hex-meetings-off'),('hex-meetings-enable','settings-hex-meetings-enable')]
+EXPANDED_SCENES=[('updates-available','updates-ready',None),('updates-checking','updates-checking',None),('hex-scrolled','settings-hex-expanded',[tap('settings-jump-5')]),('recording-expanded','settings-recording-expanded',None),('summaries-expanded','settings-summaries-expanded',None),('helpers-expanded','settings-helpers-expanded',None),('speech-expanded','settings-speech-expanded',None),('privacy-expanded','settings-privacy',[tap('notes-privacy-details')]),('diagnostics-expanded','settings-diagnostics',None),('sync-expanded','settings-sync-expanded',None),('people-editor','people-team-editor',[tap('team-advanced')])]
+MCP_SEARCH_QUERIES=('MCP','connect','Claude','Codex','Cursor','OpenCode')
+HIDDEN_SEARCH_QUERIES=('Sync','Connected apps')
+CLOUD_ASK_JOBS=[('cloud-ask','settings-cloud-ask',1280,'dark',1400,None),('cloud-ask-label','cloud-ask-answer',1280,'dark',900,[tap('ask-endpoint-details')])]
+# The legacy search proof keeps its original viewport and recorded interaction.
+SETTINGS_SEARCH_EVENTS=json.loads((ROOT/'tools/ui-scripts/settings-search.json').read_text())['events'][:-1]
+EXTRA_PICTURE_JOBS=[
+ ('people-suggestion','people-suggestion',1280,'dark',1800,None),
+ ('search','settings-search',1280,'light',800,SETTINGS_SEARCH_EVENTS),
+]
+LEGACY_SEARCH_MAPPING=json.loads((ROOT/'tools/ui-fixtures/settings-search-map.json').read_text(encoding='utf-8'))
+LEGACY_SEARCH_NAMES=[f'legacy-search-{index:02d}' for index in range(len(LEGACY_SEARCH_MAPPING))]
+RESERVED_PICTURES=(
+ [entry[0] for entry in SETUP_SCENES+EXPANDED_SCENES+PICKER_JOBS+CLOUD_ASK_JOBS+EXTRA_PICTURE_JOBS]
+ + ['mcp-search-'+query for query in MCP_SEARCH_QUERIES]
+ + [prefix+query for prefix in ('hidden-search-','hidden-finder-') for query in HIDDEN_SEARCH_QUERIES]
+ + LEGACY_SEARCH_NAMES
+)
+PAGES=load_render_pages(ROOT/'tools/render-pages')
+
 def _probe_picker_tree(events):
  global OUT,STATE
  keep=OUT,STATE
@@ -273,7 +333,39 @@ def _picker_events(alias):
  if alias=='ask-picker-effort':return [tap(PICKER_AGENT_KEY,.3),tap(PICKER_MODEL0_KEY,.9)]
  raise AssertionError(alias)
 
-VIDEO_FLOWS={
+VIDEO_FPS=30
+
+
+def lane_video_frames(events):
+ times=[event.get('t') if isinstance(event,dict) else None for event in events]
+ if any(type(t) not in (int,float) or not 0<=t<float('inf') for t in times):
+  raise ValueError('event times must be finite and nonnegative')
+ last=max(times)
+ # Rune encodes frame zero first. Leave at least one second after the final event.
+ if last>20-1-1/VIDEO_FPS:
+  raise ValueError('final event leaves less than one second in a 20-second video')
+ return max(5*VIDEO_FPS,math.ceil(last*VIDEO_FPS)+VIDEO_FPS+1)
+
+
+def load_video_flows(builtin, directory):
+ entries=list(builtin.items())
+ for path in sorted(directory.glob('*.json')):
+  flows=json.loads(path.read_text(encoding='utf-8'),object_pairs_hook=unique_names)
+  for name,flow in flows.items():
+   scene,width,theme,height,events=flow
+   if not (render_name(name) and render_name(scene) and theme in ('light','dark')
+           and type(width) is int and width>0 and type(height) is int and height>0
+           and isinstance(events,list) and events):
+    raise ValueError(f'{path.name}: invalid video flow {name!r}')
+   try:
+    lane_video_frames(events)
+   except ValueError as error:
+    raise ValueError(f'{path.name}: video flow {name!r}: {error}') from error
+   entries.append((name,tuple(flow)))
+ return unique_names(entries,ignore_case=True)
+
+
+VIDEO_FLOWS=load_video_flows({
  'ask-picker-flow':('ask',1320,'light',900,[
   tap('ask-input',.5),tap('ask-options',1.2),tap('ask-options-model',2),
   tap(PICKER_AGENT_KEY,3),tap(PICKER_MODEL0_KEY,5),tap(PICKER_THINKING_KEYS[-1],7),
@@ -281,7 +373,7 @@ VIDEO_FLOWS={
   tap('ask-input',10.2),tap('ask-options',11),tap('ask-options-model',12),
   tap(PICKER_AGENT_KEY,13),tap(PICKER_MODEL0_KEY,14),
  ]),
-}
+},ROOT/'tools/render-flows')
 
 
 def assert_video_picker_tree(stage,tree):
@@ -328,8 +420,73 @@ def probe_video(path,width,height):
  return {'name':path.name,'bytes':size,'duration':duration}
 
 
+def self_test_render_catalogs():
+ from unittest import TestCase
+ from unittest.mock import patch
+ case=TestCase()
+ with tempfile.TemporaryDirectory(prefix='sidenote-catalog-check-') as temp:
+  root=Path(temp)
+  page_dir,flow_dir=root/'pages',root/'flows'
+  page_dir.mkdir()
+  flow_dir.mkdir()
+  page_file=page_dir/'lane-pages.json'
+  for source,message in (
+   ('[["hex-setup","list",900]]','duplicate render name: hex-setup'),
+   ('[["Appearance","list",900]]','duplicate render name: Appearance'),
+   ('{}',r'lane-pages\.json: expected a render page array'),
+   ('""',r'lane-pages\.json: expected a render page array'),
+   ('[["lane-page","list"]]',r'lane-pages\.json: invalid render page row 1'),
+   ('[["lane-page","list",true]]',r'lane-pages\.json: invalid render page row 1'),
+  ):
+   page_file.write_text(source,encoding='utf-8')
+   with case.assertRaisesRegex(ValueError,message):
+    load_render_pages(page_dir)
+  flow_file=flow_dir/'lane-flows.json'
+  picker={'ask-picker-flow':VIDEO_FLOWS['ask-picker-flow']}
+  late=('ask',1320,'light',900,[tap('ask-input',18)])
+  flow_file.write_text(json.dumps({'Ask-Picker-Flow':late}),encoding='utf-8')
+  with case.assertRaisesRegex(ValueError,'duplicate render name: Ask-Picker-Flow'):
+   load_video_flows(picker,flow_dir)
+  for time,message in (
+   (19,'final event leaves less than one second'),
+   (20,'final event leaves less than one second'),
+   (-1,'event times must be finite and nonnegative'),
+   (float('inf'),'event times must be finite and nonnegative'),
+   (float('nan'),'event times must be finite and nonnegative'),
+   ('invalid','event times must be finite and nonnegative'),
+  ):
+   flow=(*late[:4],[tap('ask-input',time)])
+   flow_file.write_text(json.dumps({'lane-late':flow}),encoding='utf-8')
+   with case.assertRaisesRegex(ValueError,message):
+    load_video_flows(picker,flow_dir)
+  flow_file.write_text(json.dumps({'lane-late':late}),encoding='utf-8')
+  flows=load_video_flows(picker,flow_dir)
+  calls,checkpoints=[],[]
+
+  def record(job, **options):
+   calls.append((job,options))
+   if options.get('video'):
+    options['video'].write_bytes(b'synthetic video')
+   return {}
+
+  with patch.dict(globals(), VIDEO_FLOWS=flows, OUT=root/'out', render=record,
+                  probe_video=lambda path,*_: {'name':path.name},
+                  assert_video_picker_tree=lambda stage,_: checkpoints.append(stage)):
+   render_video_flow('lane-late')
+   job,options=calls.pop()
+   assert job==('lane-late',*late) and options['video_frames']==571 and options['flow_at']==19
+   assert not checkpoints and (OUT/'lane-late.mp4').is_file()
+   render_video_flow('ask-picker-flow')
+   assert checkpoints==['models','effort','applied-model','applied-effort']
+   assert [options['flow_at'] for _,options in calls]==[4,6,11.5,15]
+   assert all(options['picker_flow'] and 'video_frames' not in options for _,options in calls)
+   assert [bool(options['video']) for _,options in calls]==[False,False,False,True]
+ print('PASS: render catalogs reject conflicting aliases, malformed rows and invalid video times')
+
+
 def self_test_video():
  from unittest.mock import patch
+ self_test_render_catalogs()
  with tempfile.TemporaryDirectory(prefix='sidenote-video-check-') as temp:
   video=Path(temp)/'test.mp4'
   video.write_bytes(b'fixture')
@@ -369,10 +526,15 @@ def render_video_flow(name):
  with tempfile.TemporaryDirectory(prefix='sidenote-flow-render-') as temp:
   STATE=Path(temp)/'state'
   video=Path(temp)/f'{name}.mp4'
-  for stage,at in (('models',4),('effort',6),('applied-model',11.5),('applied-effort',15)):
-   checkpoint=render((f'{name}-{stage}',scene,width,theme,height,events),flow_at=at,
-                     video=video if stage=='applied-effort' else None)
-   assert_video_picker_tree(stage,checkpoint)
+  if name=='ask-picker-flow':
+   for stage,at in (('models',4),('effort',6),('applied-model',11.5),('applied-effort',15)):
+    checkpoint=render((f'{name}-{stage}',scene,width,theme,height,events),flow_at=at,
+                      video=video if stage=='applied-effort' else None,picker_flow=True)
+    assert_video_picker_tree(stage,checkpoint)
+  else:
+   frames=lane_video_frames(events)
+   render((name,scene,width,theme,height,events),flow_at=(frames-1)/VIDEO_FPS,
+          video=video,video_frames=frames)
   receipt=probe_video(video,width,height)
   OUT.mkdir(parents=True,exist_ok=True)
   shutil.move(video,OUT/video.name)
@@ -625,35 +787,33 @@ def main():
  if args.exe:
   EXE=args.exe.resolve()
  jobs=[]
- setup_scenes=[('hex-setup','settings-hex-setup'),('hex-installing','settings-hex-installing'),('hex-install-failed','settings-hex-install-failed'),('hex-installed','settings-hex-installed'),('hex-meetings-off','settings-hex-meetings-off'),('hex-meetings-enable','settings-hex-meetings-enable')]
+ # Lane pages are opt-in so the release Settings batch keeps its original scope.
+ pages=PAGES if args.only else SETTINGS_PAGES
  for theme in ('dark','light'):
   for width in (1280,390):
-   for name,scene in setup_scenes:
+   for name,scene in SETUP_SCENES:
     jobs.append((name,scene,width,theme,900,None))
-   for name,scene,height in PAGES:
+   for name,scene,height in pages:
     if args.channel=='stable' and name in ('sync','connected-apps'):continue
     # The narrow Engine tab is longer than the wide one; the render checks that nothing is cut off.
     jobs.append((name,scene,width,theme,7600 if width==390 and scene.startswith('settings-engine') else height,None))
-   for name,scene,events in [('updates-available','updates-ready',None),('updates-checking','updates-checking',None),('hex-scrolled','settings-hex-expanded',[tap('settings-jump-5')]),('recording-expanded','settings-recording-expanded',None),('summaries-expanded','settings-summaries-expanded',None),('helpers-expanded','settings-helpers-expanded',None),('speech-expanded','settings-speech-expanded',None),('privacy-expanded','settings-privacy',[tap('notes-privacy-details')]),('diagnostics-expanded','settings-diagnostics',None),('sync-expanded','settings-sync-expanded',None),('people-editor','people-team-editor',[tap('team-advanced')])]:
+   for name,scene,events in EXPANDED_SCENES:
     if args.channel=='stable' and name=='sync-expanded':continue
     jobs.append((name,scene,width,theme,2200 if 'expanded' in name or 'editor' in name else 900,events))
- jobs.append(('people-suggestion','people-suggestion',1280,'dark',1800,None))
- # Existing legacy search proof keeps its original 800px viewport and exact interaction.
- events=json.loads((ROOT/'tools/ui-scripts/settings-search.json').read_text())['events'][:-1]
- jobs.append(('search','settings-search',1280,'light',800,events))
+ jobs.extend(EXTRA_PICTURE_JOBS)
  mcp_scene='settings-general' if args.channel=='stable' else 'settings-mcp-mixed'
- for query in ('MCP','connect','Claude','Codex','Cursor','OpenCode'):
+ for query in MCP_SEARCH_QUERIES:
   jobs.append(('mcp-search-'+query,mcp_scene,1280,'light',1200,[tap('hex-filter',.2),dict(type='type',text=query,t=.4)]))
  if args.channel=='stable':
-  for query in ('Sync','Connected apps'):
+  for query in HIDDEN_SEARCH_QUERIES:
    typed=dict(type='type',text=query,t=.4)
    jobs.append(('hidden-search-'+query,'settings-general',1280,'light',900,[tap('hex-filter',.2),typed]))
    jobs.append(('hidden-finder-'+query,'settings-general',1280,'light',900,[dict(type='key',name='k',cmd=True,t=.2),typed]))
  if args.cloud_ask:
-  jobs=[('cloud-ask','settings-cloud-ask',1280,'dark',1400,None),('cloud-ask-label','cloud-ask-answer',1280,'dark',900,[tap('ask-endpoint-details')])]
+  jobs=CLOUD_ASK_JOBS
  if args.search_keys:
-  mapping=json.loads((ROOT/'tools/ui-fixtures/settings-search-map.json').read_text(encoding='utf-8'))
-  jobs=[('legacy-search-'+str(i).zfill(2),'settings-search',1280,'light',900,[tap('hex-filter',.2),dict(type='type',text=item['key'],t=.4),dict(type='key',name='Enter',t=1.)]) for i,item in enumerate(mapping)]
+  mapping=LEGACY_SEARCH_MAPPING
+  jobs=[(name,'settings-search',1280,'light',900,[tap('hex-filter',.2),dict(type='type',text=item['key'],t=.4),dict(type='key',name='Enter',t=1.)]) for name,item in zip(LEGACY_SEARCH_NAMES,mapping)]
  if args.quick:jobs=[j for j in jobs if j[0] in ('updates','hex-dictation','meetings-recording') and j[2]==1280 and j[3]=='dark']
  if args.only:
   selected={name.strip() for name in args.only.split(',')}
@@ -661,6 +821,9 @@ def main():
   if not selected <= universe:
    parser.error('unknown name in --only; choose from: '+', '.join(sorted(universe)))
   jobs=[job for job in jobs if job[0] in selected]+[job for job in PICKER_JOBS if job[0] in selected]
+  job_keys={(name.casefold(),width,theme) for name,_,width,theme,_,_ in jobs}
+  if len(job_keys)!=len(jobs):
+   parser.error('duplicate render page name for the same width and theme')
   if any(job[0] in PICKER_ALIASES for job in jobs) and not args.validate_only:
    if args.picker_phase is None:
     parser.error('--picker-phase before|after is required to render the picker aliases')
