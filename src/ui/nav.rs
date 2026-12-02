@@ -566,7 +566,7 @@ pub(crate) fn workspace_row(p: Palette, controls: bool) -> El {
         .px(6.0)
         .radius(9.0)
         .items_center()
-        .child(logo(p.ink).key("nav-logo").a11y_hidden())
+        .child(logo(p).key("nav-logo").a11y_hidden())
         .child(roles::WORDMARK.line("Sidenote", p.ink).key("nav-name"));
     let mut out = row()
         .key("nav-workspace")
@@ -584,10 +584,7 @@ pub(crate) fn workspace_row(p: Palette, controls: bool) -> El {
 }
 
 pub(crate) fn compact_mark(p: Palette) -> El {
-    logo(p.ink)
-        .key("nav-logo")
-        .label("Sidenote")
-        .help("Sidenote")
+    logo(p).key("nav-logo").label("Sidenote").help("Sidenote")
 }
 
 /// The sidebar's collapse button. It lives in the workspace row and folds the sidebar.
@@ -928,7 +925,7 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
         .child(action)
 }
 
-fn logo(ink: Color) -> El {
+fn logo(p: Palette) -> El {
     const SIZE: f32 = 18.0;
     // Rune tints monochrome icons independently. Both paths are from assets/icon/free-18.svg.
     static CURVE: rune::Icon = rune::Icon {
@@ -943,10 +940,10 @@ fn logo(ink: Color) -> El {
         body: r#"<path d="M 14.87 9.335 H 15.317 V 9.224 H 16.211 C 16.703 9.224 17.106 9.626 17.106 10.118 C 17.106 10.61 16.703 11.012 16.211 11.012 H 15.317 V 10.901 H 14.87 Z" fill="currentColor"/>"#,
     };
     el().size(SIZE, SIZE)
-        .child(rune::icon(&CURVE, SIZE).color(ink).absolute(0.0, 0.0))
+        .child(rune::icon(&CURVE, SIZE).color(p.ink).absolute(0.0, 0.0))
         .child(
             rune::icon(&TIP, SIZE)
-                .color(rune::color::hex("#e3aa55").expect("logo tip colour"))
+                .color(p.logo_accent)
                 .absolute(0.0, 0.0),
         )
 }
@@ -1919,27 +1916,44 @@ mod tests {
     }
 
     #[test]
-    fn hex_page_logo_uses_sidebar_ink_and_amber_tip_without_a_tile() {
-        let rt = chrome_page("hex").0;
-        let logo = el(&rt, "nav-logo");
-        assert_eq!(&logo.rect[2..], &[18.0, 18.0]);
-        let workspace = el(&rt, "nav-workspace");
-        let sidebar = el(&rt, "settings-sidebar");
-        let header = el(&rt, "page-header");
-        assert!(logo.path.starts_with(&format!("{}/", workspace.path)));
-        assert!(workspace.path.starts_with(&format!("{}/", sidebar.path)));
-        assert!(!logo.path.starts_with(&format!("{}/", header.path)));
-        assert_eq!(workspace.rect[3], 48.0);
+    fn logo_tip_follows_the_theme_accent() {
+        for (dark, sidebar_tip, page_tip) in
+            [(false, "#b8cf6c", "#55682a"), (true, "#b7ce64", "#b7ce64")]
+        {
+            let mut rt = chrome_page("hex").0;
+            rt.set_system_dark(dark);
+            settle(&mut rt);
+            let logo = el(&rt, "nav-logo");
+            assert_eq!(&logo.rect[2..], &[18.0, 18.0]);
+            let workspace = el(&rt, "nav-workspace");
+            let sidebar = el(&rt, "settings-sidebar");
+            let header = el(&rt, "page-header");
+            assert!(logo.path.starts_with(&format!("{}/", workspace.path)));
+            assert!(workspace.path.starts_with(&format!("{}/", sidebar.path)));
+            assert!(!logo.path.starts_with(&format!("{}/", header.path)));
+            assert_eq!(workspace.rect[3], 48.0);
+            let ink = el(&rt, "nav-name").text_color.expect("workspace label ink");
+            let tip = rune::color::hex(sidebar_tip).expect("sidebar tip colour");
+            assert_eq!(logo_tints(&rt, &logo.path), [ink, tip], "dark={dark}");
+
+            let rt = identity_rt(390.0, 844.0, dark);
+            let logo = el(&rt, "nav-logo");
+            let header = el(&rt, "page-header");
+            assert!(logo.path.starts_with(&format!("{}/", header.path)));
+            let page = super::super::theme::palette(dark);
+            let tip = rune::color::hex(page_tip).expect("page tip colour");
+            assert_eq!(logo_tints(&rt, &logo.path), [page.ink, tip], "dark={dark}");
+        }
+    }
+
+    fn logo_tints(rt: &rune::Runtime<State>, logo_path: &str) -> Vec<Color> {
         let elements = rt.elements();
-        let prefix = format!("{}/", logo.path);
-        let tints: Vec<_> = elements
+        let prefix = format!("{logo_path}/");
+        elements
             .iter()
             .filter(|e| e.path.starts_with(&prefix))
             .filter_map(|e| e.text_color)
-            .collect();
-        let ink = el(&rt, "nav-name").text_color.expect("workspace label ink");
-        let amber = rune::color::hex("#e3aa55").expect("logo tip colour");
-        assert_eq!(tints, [ink, amber]);
+            .collect()
     }
 
     const INVENTED_MEETING_ID: &str = "1800000000000-9";

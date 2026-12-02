@@ -28,6 +28,8 @@ pub struct Palette {
     pub mark: Color,
     /// Focus ring. The primary button uses its own fill.
     pub accent: Color,
+    /// The logo tip uses the focus-ring colour of its surface.
+    pub logo_accent: Color,
     /// Preset link colour. Classic uses the current page ink.
     pub link: Option<Color>,
     pub ok: Color,
@@ -232,13 +234,19 @@ type PresetConstructor = fn(bool) -> MeaningTokens;
 const PRESETS: [(&str, PresetConstructor); 3] =
     [("Olive", olive), ("Lime", lime), ("Rose Clay", rose_clay)];
 
+const OLIVE_CHARCOAL_BG: &str = "#1b1d17";
+const OLIVE_CHARCOAL_CARD: &str = "#2b2e25";
+const OLIVE_CHARCOAL_RAISED: &str = "#32352c";
+const OLIVE_CHARCOAL_SIDE: &str = "#252820";
+const OLIVE_CHARCOAL_LINE: &str = "#3f4337";
+
 fn olive(dark: bool) -> MeaningTokens {
     let pick = |light, night| hex(if dark { night } else { light });
     let base = classic::meaning(dark);
-    let accent = pick("#55682a", "#a9c25a");
+    let accent = pick("#55682a", "#b7ce64");
     let ink_on_accent = pick("#ffffff", "#141a08");
     let page = SurfaceTokens {
-        fill: pick("#f5f0e6", "#161a12"),
+        fill: pick("#f5f0e6", OLIVE_CHARCOAL_BG),
         text: TextTokens {
             primary: pick("#1f2118", "#eef0e6"),
             body: pick("#3b3d31", "#d3d7c6"),
@@ -246,8 +254,8 @@ fn olive(dark: bool) -> MeaningTokens {
             tertiary: pick("#5f6152", "#a7a890"),
         },
         quiet_fill: pick("#ece4d3", "#232a1d"),
-        selected_fill: pick("#e9e1cf", "#2c3424"),
-        border_subtle: pick("#e2d9c6", "#2f3628"),
+        selected_fill: pick("#e9e1cf", "#3a3d32"),
+        border_subtle: pick("#e2d9c6", OLIVE_CHARCOAL_LINE),
         focus_ring: accent,
         link: Some(pick("#55682a", "#b8cf6c")),
         warning: pick("#8f5200", "#e8b25e"),
@@ -256,7 +264,9 @@ fn olive(dark: bool) -> MeaningTokens {
     };
     let sidebar = if dark {
         SurfaceTokens {
-            fill: hex("#11140d"),
+            fill: hex(OLIVE_CHARCOAL_SIDE),
+            quiet_fill: hex("#353930"),
+            selected_fill: hex(OLIVE_CHARCOAL_RAISED),
             ..page
         }
     } else {
@@ -284,9 +294,9 @@ fn olive(dark: bool) -> MeaningTokens {
         page,
         sidebar,
         page_inset: page.quiet_fill,
-        surface: pick("#fffdf8", "#1e2319"),
-        floating_surface: pick("#fffdf8", "#252b1f"),
-        border_strong: pick("#d8ceb9", "#2f3628"),
+        surface: pick("#fffdf8", OLIVE_CHARCOAL_CARD),
+        floating_surface: pick("#fffdf8", OLIVE_CHARCOAL_RAISED),
+        border_strong: pick("#d8ceb9", OLIVE_CHARCOAL_LINE),
         mark: pick("#8d8b79", "#6d7360"),
         accent_solid: accent,
         accent_on: ink_on_accent,
@@ -411,6 +421,7 @@ fn component_sidebar_palette(sidebar: SurfaceTokens, page: Palette) -> Palette {
         soft: sidebar.text.secondary,
         faint: sidebar.text.tertiary,
         line: sidebar.border_subtle,
+        logo_accent: sidebar.focus_ring,
         warn: sidebar.warning,
         danger: sidebar.danger,
         chip: sidebar.quiet_fill,
@@ -453,13 +464,13 @@ pub(super) fn preset_palettes(
         ThemePreset::RoseClay => rose_clay,
     };
     let mut tokens = constructor(dark);
-    if dark {
+    if dark && matches!(preset, ThemePreset::Lime | ThemePreset::RoseClay) {
         // Every preset shares the olive-charcoal layers in dark mode.
-        let line = hex("#3f4337");
-        tokens.page.fill = hex("#1b1d17");
-        tokens.sidebar.fill = hex("#252820");
-        tokens.surface = hex("#2b2e25");
-        tokens.floating_surface = hex("#32352c");
+        let line = hex(OLIVE_CHARCOAL_LINE);
+        tokens.page.fill = hex(OLIVE_CHARCOAL_BG);
+        tokens.sidebar.fill = hex(OLIVE_CHARCOAL_SIDE);
+        tokens.surface = hex(OLIVE_CHARCOAL_CARD);
+        tokens.floating_surface = hex(OLIVE_CHARCOAL_RAISED);
         tokens.page.border_subtle = line;
         tokens.sidebar.border_subtle = line;
         tokens.border_strong = line;
@@ -526,6 +537,7 @@ fn custom_palette(palette: Palette, custom: Option<Color>, fills: &[Color]) -> P
     };
     Palette {
         accent,
+        logo_accent: accent,
         button_fill: accent,
         button_ink: ink,
         switch_on: accent,
@@ -576,6 +588,7 @@ fn component_palette(tokens: &MeaningTokens) -> Palette {
         line: page.border_subtle,
         mark: tokens.mark,
         accent: page.focus_ring,
+        logo_accent: page.focus_ring,
         link: page.link,
         ok: tokens.positive,
         okbg: tokens.positive_fill,
@@ -656,7 +669,7 @@ pub fn display(size: f32) -> TextStyle {
 
 #[cfg(test)]
 mod tests {
-    use super::display;
+    use super::{display, hex, palette, sidebar_palette};
 
     #[test]
     fn display_titles_use_mock_line_heights() {
@@ -672,6 +685,51 @@ mod tests {
                 "requested {request}"
             );
         }
+    }
+
+    #[test]
+    fn dark_palette_uses_olive_charcoal_layers() {
+        let page = palette(true);
+        let sidebar = sidebar_palette(true, page);
+        assert_eq!(
+            [
+                page.bg,
+                page.card,
+                page.raised,
+                sidebar.side,
+                page.line,
+                page.accent
+            ],
+            [
+                "#1b1d17", "#2b2e25", "#32352c", "#252820", "#3f4337", "#b7ce64"
+            ]
+            .map(hex)
+        );
+        assert_eq!(sidebar.line, page.line);
+        assert_eq!(page.button_border, page.line);
+    }
+
+    #[test]
+    fn light_palette_is_unchanged() {
+        let page = palette(false);
+        let sidebar = sidebar_palette(false, page);
+        assert_eq!(
+            [
+                page.bg,
+                page.card,
+                page.raised,
+                sidebar.side,
+                page.line,
+                page.accent
+            ],
+            [
+                "#f5f0e6", "#fffdf8", "#fffdf8", "#2f3a28", "#e2d9c6", "#55682a"
+            ]
+            .map(hex)
+        );
+        assert_eq!(sidebar.line, hex("#3d4a35"));
+        assert_eq!(page.button_border, hex("#d8ceb9"));
+        assert_eq!([sidebar.chip, sidebar.sel], ["#3b4732", "#45533b"].map(hex));
     }
 }
 
@@ -866,24 +924,6 @@ mod token_tests {
         assert_eq!(p.raised, hex("#fffdf8"));
         assert_eq!(p.ink, hex("#1f2118"));
     }
-
-    #[test]
-    fn olive_page_card_sidebar_and_accent_tokens_are_exact() {
-        for (dark, page, card, sidebar, accent) in [
-            (false, "#f5f0e6", "#fffdf8", "#2f3a28", "#55682a"),
-            (true, "#161a12", "#1e2319", "#11140d", "#a9c25a"),
-        ] {
-            let p = component_palette(&olive(dark));
-            assert_eq!(p.bg, hex(page), "page, dark={dark}");
-            assert_eq!(p.card, hex(card), "card, dark={dark}");
-            assert_eq!(
-                olive(dark).sidebar.fill,
-                hex(sidebar),
-                "sidebar, dark={dark}"
-            );
-            assert_eq!(p.accent, hex(accent), "accent, dark={dark}");
-        }
-    }
 }
 
 #[cfg(test)]
@@ -903,7 +943,7 @@ mod preset_role_tests {
 
         for (preset, dark, focus, button, switch) in [
             (Olive, false, "#55682a", "#55682a", "#55682a"),
-            (Olive, true, "#a9c25a", "#a9c25a", "#a9c25a"),
+            (Olive, true, "#b7ce64", "#b7ce64", "#b7ce64"),
             (Lime, false, "#3f6212", "#c8f53a", "#14160f"),
             (Lime, true, "#c8f53a", "#c8f53a", "#c8f53a"),
             (RoseClay, false, "#a3244f", "#a3244f", "#a3244f"),
@@ -969,9 +1009,9 @@ mod preset_role_tests {
                 Olive,
                 false,
                 None,
-                ["#55682a", "#b8cf6c", "#55682a", "#a9c25a"],
+                ["#55682a", "#b8cf6c", "#55682a", "#b7ce64"],
             ),
-            (Olive, true, None, ["#a9c25a"; 4]),
+            (Olive, true, None, ["#b7ce64"; 4]),
             (
                 Lime,
                 false,
@@ -1020,9 +1060,9 @@ mod preset_role_tests {
         for (dark, accent, page, sidebar, tile) in [
             (false, Some([58, 99, 201]), "#3a63c9", "#b8cf6c", "#3a63c9"),
             (false, Some([238; 3]), "#55682a", "#eeeeee", "#eeeeee"),
-            (true, Some([20; 3]), "#a9c25a", "#a9c25a", "#a9c25a"),
-            (false, None, "#55682a", "#b8cf6c", "#a9c25a"),
-            (true, None, "#a9c25a", "#a9c25a", "#a9c25a"),
+            (true, Some([20; 3]), "#b7ce64", "#b7ce64", "#b7ce64"),
+            (false, None, "#55682a", "#b8cf6c", "#b7ce64"),
+            (true, None, "#b7ce64", "#b7ce64", "#b7ce64"),
         ] {
             let p = preset_palettes(ThemePreset::Custom, accent, dark);
             for (palette, expected, fills) in [
@@ -1033,6 +1073,11 @@ mod preset_role_tests {
                     [palette.accent, palette.button_fill, palette.switch_on],
                     [hex(expected); 3],
                     "{accent:?}, dark={dark}"
+                );
+                assert_eq!(
+                    palette.logo_accent,
+                    hex(expected),
+                    "logo tip, {accent:?}, dark={dark}"
                 );
                 assert!(fills.iter().all(|&fill| ratio(palette.accent, fill) >= 3.0));
                 assert!(ratio(palette.button_ink, palette.button_fill) >= 4.5);
@@ -1051,7 +1096,7 @@ mod preset_role_tests {
     fn custom_page_accent_has_a_three_to_one_boundary() {
         // The raised card is the limiting fill for these dark accents.
         for (rgb, candidate, expected, boundary) in [
-            ([124; 3], "#7c7c7c", "#a9c25a", 2.95..3.0),
+            ([124; 3], "#7c7c7c", "#b7ce64", 2.95..3.0),
             ([125; 3], "#7d7d7d", "#7d7d7d", 3.0..3.05),
         ] {
             let p = preset_palettes(ThemePreset::Custom, Some(rgb), true).page;
@@ -1372,7 +1417,7 @@ mod type_and_contrast_tests {
     #[test]
     fn olive_accent_is_the_primary_button_and_the_ring_and_selection_is_warm() {
         for (dark, accent, selection) in
-            [(false, "#55682a", "#e9e1cf"), (true, "#a9c25a", "#2c3424")]
+            [(false, "#55682a", "#e9e1cf"), (true, "#b7ce64", "#3a3d32")]
         {
             let p = palette(dark);
             assert_eq!(p.accent, hex(accent));
@@ -1409,6 +1454,19 @@ mod type_and_contrast_tests {
                     assert!(contrast >= 4.5, "dark={dark}: {contrast:.2}:1");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn dark_olive_sidebar_row_fills_have_contrast() {
+        let sidebar = sidebar_palette(true, palette(true));
+        for (name, fill, expected, minimum) in [
+            ("hover", sidebar.chip, "#353930", 1.26),
+            ("selected", sidebar.sel, "#32352c", 1.19),
+        ] {
+            let contrast = ratio(fill, sidebar.side);
+            assert!(contrast >= minimum, "{name}: {contrast:.3}:1");
+            assert_eq!(fill, hex(expected), "{name} fill");
         }
     }
 
