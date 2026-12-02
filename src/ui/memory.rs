@@ -10,10 +10,11 @@ use super::{
     widgets::{
         ButtonDisabled, badge, dot, hairline, list_and_panel, notice_bar, page_shell, panel_frame,
         panel_top, pressable, screen_header, spaced_caps, split_geometry,
+        state::{empty_state, error_state, loading_state},
     },
 };
 use chrono::{DateTime, Local, NaiveDate};
-use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, TextEdit, Transition, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea, TextInput};
 use sidenote::core::memory::{
     AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryRecord, MemorySource, MemoryStore,
@@ -118,6 +119,7 @@ pub struct MemState {
     record_retries: HashMap<String, RecordWrite>,
     pub notice: Option<String>,
     pub refresh_pending: bool,
+    snapshot_loaded: bool,
     refresh_generation: u64,
     refresh_again: Option<bool>,
     pub(super) refresh_error: Option<String>,
@@ -179,6 +181,7 @@ impl Default for MemState {
             record_retries: HashMap::new(),
             notice: None,
             refresh_pending: false,
+            snapshot_loaded: false,
             refresh_generation: 0,
             refresh_again: None,
             refresh_error: None,
@@ -423,8 +426,10 @@ impl MemState {
     }
 
     pub(super) fn apply_file(&mut self, view: MemoryView) -> bool {
-        let changed =
-            self.history != view.history || self.comments_not_used != view.comments_not_used;
+        let changed = !self.snapshot_loaded
+            || self.history != view.history
+            || self.comments_not_used != view.comments_not_used;
+        self.snapshot_loaded = true;
         self.history = view.history;
         self.comments_not_used = view.comments_not_used;
         let file = view.file;
@@ -439,6 +444,11 @@ impl MemState {
             .collect();
         changed
     }
+
+    fn can_show_empty(&self) -> bool {
+        self.snapshot_loaded && !self.refresh_pending && self.refresh_error.is_none()
+    }
+
     pub fn typing(&self) -> bool {
         self.search.focused || self.edit.focused || self.comment.focused
     }
@@ -1340,7 +1350,9 @@ fn migration_banner(s: &State, narrow: bool, p: Palette) -> El {
         }
     }
     if let Some(e) = m.errors.get("migration") {
-        card = card.child(roles::SMALL.medium().wrap(e, p.warn).role("alert"));
+        card = card.child(
+            error_state("Memory migration failed", e, None, p).key("memory-migration-error"),
+        );
     }
     card
 }
@@ -1354,20 +1366,22 @@ fn search_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     false
 }
 
-fn empty_note(head: &str, body: &str, p: Palette) -> El {
-    col()
-        .w_full()
-        .gap(6.0)
-        .pt(36.0)
-        .items_center()
-        .child(roles::SECTION.wrap(head, p.ink))
-        .child(roles::SMALL.wrap(body, p.soft))
+fn state_message(message: El, key: &str) -> El {
+    // Replace status copy together so an old message cannot contradict the new state.
+    message.key(key).transition(Transition::none())
+}
+
+fn memory_empty(title: &str, body: &str, p: Palette) -> El {
+    state_message(empty_state(title, body, None, p), "memory-empty")
 }
 
 fn record_list(s: &State, width: f32, p: Palette) -> El {
     let m = &s.memory;
     let recs = m.sorted_records();
     if recs.is_empty() {
+        if !m.can_show_empty() {
+            return el();
+        }
         let (head, body) = if m.records.is_empty() {
             (
                 "No memory yet",
@@ -1384,7 +1398,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
                 "Try another tab, another filter or a different search.",
             )
         };
-        return empty_note(head, body, p);
+        return memory_empty(head, body, p);
     }
     let mut out = col().w_full();
     for kind in KINDS {
@@ -1444,7 +1458,10 @@ fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
         .filter(|p| m.matches_meeting(&p.proposal.sources))
         .collect();
     if proposals.is_empty() {
-        return empty_note(
+        if !m.can_show_empty() {
+            return el();
+        }
+        return memory_empty(
             "No proposals waiting",
             "When the daily check suggests a change to memory, it waits here for you to accept or reject it.",
             p,
@@ -1471,12 +1488,32 @@ fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
 }
 
 fn candidate_list(s: &State, lay: Lay, p: Palette) -> El {
-    let Some(v) = &s.memory.preview else {
-        return empty_note("Nothing to import", "There is no legacy memory to move.", p);
-    };
+    let m = &s.memory;
+    let candidates = m
+        .preview
+        .as_ref()
+        .map_or(&[][..], |v| v.candidates.as_slice());
+    if candidates.is_empty() {
+        if !m.can_show_empty() {
+            return el();
+        }
+        if m.preview_running {
+            let loading = loading_state("Preparing migration preview...", s, p).role("status");
+            return state_message(loading, "memory-preview-loading");
+        }
+        if m.preview.is_none() {
+            let hint = roles::SMALL.wrap("Reopen Memory to load the migration preview.", p.soft);
+            return state_message(hint, "memory-preview-unavailable");
+        }
+        return memory_empty(
+            "No claims to import",
+            "The preview found no claims it can import from the old memory.",
+            p,
+        );
+    }
     let mut out = col().w_full();
     let mut groups: Vec<(String, Vec<&sidenote::core::memory::MigrationCandidate>)> = Vec::new();
-    for c in &v.candidates {
+    for c in candidates {
         let name = c.record.project.clone().unwrap_or_else(|| "Company".into());
         match groups.iter_mut().find(|(n, _)| *n == name) {
             Some((_, v)) => v.push(c),
@@ -1584,6 +1621,9 @@ fn legacy_text(s: &State, k: &Kit, p: Palette) -> El {
         .gap(6.0)
         .child(spaced_caps("Current memory text", p));
     if m.legacy.trim().is_empty() {
+        if !m.can_show_empty() || m.preview.is_none() {
+            return el();
+        }
         return c.child(roles::SMALL.wrap(
             "There is no company memory yet. New memory needs owner approval.",
             p.soft,
@@ -2320,8 +2360,17 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .w_full()
         .fill(p.bg)
-        .child(super::diary::return_link(s, p))
-        .child(refresh_status(m, p).px(16.0));
+        .child(super::diary::return_link(s, p));
+    if let Some(error) = &m.refresh_error {
+        let banner = error_state("Memory could not load", error, None, p);
+        let banner = col().w_full().px(16.0).child(banner);
+        pane = pane.child(state_message(banner, "memory-load-error"));
+    } else if m.refresh_pending || !m.snapshot_loaded {
+        let loading = loading_state("Loading Memory...", s, p)
+            .role("status")
+            .px(16.0);
+        pane = pane.child(state_message(loading, "memory-loading"));
+    }
     if let Some(note) = m.notice.as_ref().or(s.notice.as_ref()) {
         pane = pane.child(notice_bar(note, p));
     }
@@ -2430,6 +2479,17 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 #[cfg(test)]
+pub(super) fn sample_proposal() -> PendingProposal {
+    serde_json::from_value(serde_json::json!({
+        "id": "sample", "op": "add", "type": "decision",
+        "text": "The synthetic workshop will use the library entrance.",
+        "project": "Workshop", "sources": [], "rationale": "Synthetic proposal.",
+        "status": "pending", "created_at": "2026-11-01T00:00:00Z"
+    }))
+    .unwrap()
+}
+
+#[cfg(test)]
 mod refresh_tests {
     use super::*;
     use crate::ui::theme;
@@ -2441,6 +2501,7 @@ mod refresh_tests {
         state.sidebar_open.set(true);
         state.config.features.memory = true;
         state.memory_open = true;
+        state.memory = MemState::default();
         state.memory.migrated = true;
         state.memory.browse = browse;
         state
@@ -2464,6 +2525,23 @@ mod refresh_tests {
         rt.presented(key)
             .unwrap_or_else(|| panic!("Missing {key}"))
             .0
+    }
+
+    fn has_text(rt: &Runtime<State>, text: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|el| el.text.as_deref() == Some(text))
+    }
+
+    fn migrated_snapshot() -> Snapshot {
+        let mut loaded = snapshot(7, "");
+        loaded.file.file.migration = Some(sidenote::core::memory::MigrationInfo {
+            version: 1,
+            source_path: "local/memory/company.legacy.md".into(),
+            fingerprint: "synthetic".into(),
+            accepted_at: "2026-11-01T00:00:00Z".into(),
+        });
+        loaded
     }
 
     fn assert_memory_page_geometry(browse: bool) {
@@ -2523,6 +2601,205 @@ mod refresh_tests {
     }
 
     #[test]
+    fn memory_landing_and_browse_use_the_shared_empty_state() {
+        for (browse, title, body) in [
+            (
+                false,
+                "No saved memory yet",
+                "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
+            ),
+            (
+                true,
+                "No memory yet",
+                "Claims appear here after the daily check proposes them and you approve.",
+            ),
+        ] {
+            let mut state = memory_page_state(browse);
+            state.memory.tab = Tab::All;
+            state.memory.apply_snapshot(migrated_snapshot());
+            let rt = render_memory_page(state, 360.0);
+            let elements = rt.elements();
+            let rect = |label| {
+                elements
+                    .iter()
+                    .find(|el| el.text.as_deref() == Some(label))
+                    .unwrap()
+                    .rect
+            };
+            let [title_x, title_y, title_w, title_h] = rect(title);
+            let [body_x, body_y, body_w, _] = rect(body);
+            let [header_x, _, header_w, _] = page_rect(&rt, "screen-header");
+            assert_eq!((title_x, title_w), (header_x, header_w));
+            assert_eq!((body_x, body_w), (header_x, header_w));
+            assert_eq!(body_y - (title_y + title_h), 4.0);
+        }
+    }
+
+    #[test]
+    fn memory_renders_pending_failed_empty_and_populated_reads() {
+        const ERROR: &str = "Reopen Memory or Diary to try again.";
+        for (browse, tab, empty, row_key) in [
+            (false, Tab::All, "No saved memory yet", "memory-need-sample"),
+            (true, Tab::All, "No memory yet", "mrow-sample"),
+            (true, Tab::Review, "No proposals waiting", "mprop-sample"),
+        ] {
+            let mut state = memory_page_state(browse);
+            state.memory.tab = tab;
+            let initial = state.memory.begin_refresh(false).unwrap();
+            let mut rt = render_memory_page(state, 1320.0);
+            assert!(!has_text(&rt, empty));
+            assert!(has_text(&rt, "Loading Memory..."));
+
+            rt.update(|s, _| {
+                s.memory.finish_refresh(initial, 7, Err(ERROR.into()));
+            });
+            rt.frame(0.0);
+            assert!(!has_text(&rt, empty));
+            assert!(has_text(&rt, "Memory could not load") && has_text(&rt, ERROR));
+
+            rt.update(|s, _| {
+                let generation = s.memory.begin_refresh(false).unwrap();
+                s.memory
+                    .finish_refresh(generation, 7, Ok(migrated_snapshot()));
+            });
+            rt.frame(0.0);
+            assert!(has_text(&rt, empty));
+            assert!(!has_text(&rt, "Memory could not load") && !has_text(&rt, "Loading Memory..."));
+
+            rt.update(|s, _| {
+                let generation = s.memory.begin_refresh(false).unwrap();
+                let mut loaded = migrated_snapshot();
+                loaded.file.file.records =
+                    vec![synthetic_record("sample", RecordType::Decision, "Workshop")];
+                loaded.file.file.proposals = vec![sample_proposal()];
+                s.memory.finish_refresh(generation, 7, Ok(loaded));
+            });
+            rt.frame(0.0);
+            assert!(rt.find(row_key).is_some());
+            assert!(!has_text(&rt, empty));
+
+            rt.update(|s, _| {
+                s.memory.begin_refresh(false);
+            });
+            rt.frame(0.0);
+            assert!(has_text(&rt, "Loading Memory...") && rt.find(row_key).is_some());
+            rt.update(|s, _| {
+                s.memory
+                    .finish_refresh(s.memory.refresh_generation, 7, Err(ERROR.into()));
+            });
+            rt.frame(0.0);
+            assert!(has_text(&rt, ERROR) && rt.find(row_key).is_some());
+            assert!(!has_text(&rt, empty));
+        }
+    }
+
+    #[test]
+    fn memory_search_keeps_the_saved_record_result_separate_from_proposals() {
+        const NO_MATCH: &str = "No saved memory matches this search. Press Enter to ask Sidenote.";
+        let mut state = memory_page_state(false);
+        let mut loaded = migrated_snapshot();
+        loaded.file.file.records =
+            vec![synthetic_record("other", RecordType::Decision, "Workshop")];
+        loaded.file.file.proposals = vec![sample_proposal()];
+        state.memory.apply_snapshot(loaded);
+        state.memory.search = TextEdit::new("library");
+        let generation = state.memory.begin_refresh(false).unwrap();
+        let mut rt = render_memory_page(state, 1320.0);
+        assert!(rt.find("memory-need-sample").is_some());
+        assert!(!has_text(&rt, NO_MATCH));
+
+        rt.update(|s, _| {
+            let mut loaded = migrated_snapshot();
+            loaded.file.file.records = std::mem::take(&mut s.memory.records);
+            loaded.file.file.proposals = std::mem::take(&mut s.memory.proposals);
+            s.memory.finish_refresh(generation, 7, Ok(loaded));
+        });
+        rt.frame(0.0);
+        assert!(rt.find("memory-need-sample").is_some());
+        assert!(has_text(&rt, "Saved memory results"));
+        assert!(has_text(&rt, NO_MATCH));
+        assert!(!has_text(&rt, "No saved memory yet"));
+    }
+
+    #[test]
+    fn memory_skim_shows_a_completed_preview_with_no_importable_claims() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(root.path().to_path_buf());
+        std::fs::create_dir(root.path().join("memory")).unwrap();
+        std::fs::write(root.path().join("memory/company.md"), "# Workshop notes\n").unwrap();
+        let loaded = Snapshot::read(&store, false).unwrap();
+        assert!(loaded.legacy.contains("Workshop notes"));
+        assert!(loaded.preview.as_ref().unwrap().candidates.is_empty());
+        let mut state = memory_page_state(true);
+        state.memory.apply_snapshot(loaded);
+        let mut rt = render_memory_page(state, 1320.0);
+        let (x, y) = rt.find("mig-skim").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+        assert!(rt.state.memory.before == Before::Candidates);
+        assert!(has_text(&rt, "No claims to import"));
+        for key in ["mig-skim", "mig-rerun", "mig-accept"] {
+            assert!(rt.find(key).is_some());
+        }
+
+        rt.update(|s, _| s.memory.preview_running = true);
+        rt.frame(0.2);
+        assert!(has_text(&rt, "Preparing migration preview..."));
+        assert!(!has_text(&rt, "No claims to import"));
+
+        rt.update(|s, _| {
+            s.memory.preview_running = false;
+            s.memory.preview = None;
+        });
+        rt.frame(0.2);
+        assert!(has_text(
+            &rt,
+            "Reopen Memory to load the migration preview."
+        ));
+        assert!(!has_text(&rt, "No claims to import"));
+    }
+
+    #[test]
+    fn memory_migration_failure_uses_the_shared_error_banner() {
+        let root = tempfile::tempdir().unwrap();
+        let store = MemoryStore::new(root.path().to_path_buf());
+        let mut state = memory_page_state(true);
+        state.theme_mode = sidenote::core::ThemeMode::Light;
+        state.memory.migrated = false;
+        state.memory.preview = Some(store.preview_migration().unwrap());
+        assert!(!state.memory_done("migration", Err(io::ErrorKind::PermissionDenied.into())));
+        let rt = render_memory_page(state, 1320.0);
+        let elements = rt.elements();
+        let banner = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("memory-migration-error"))
+            .unwrap();
+        assert_eq!(banner.fill, theme::palette(false).warnbg);
+        let message = rt.state.memory.errors.get("migration").unwrap();
+        assert!(elements.iter().any(|el| el.text.as_ref() == Some(message)));
+        assert!(rt.find("mig-rerun").is_some());
+    }
+
+    #[test]
+    fn memory_draws_one_shared_divider_on_the_desktop_pane() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::All;
+        state.memory.records = vec![synthetic_record("sample", RecordType::Decision, "Workshop")];
+        state.open_record("sample");
+        let rt = render_memory_page(state, 1320.0);
+        let [x, y, width, height] = page_rect(&rt, "memory-panel");
+        assert_eq!(width, 372.0);
+        let elements = rt.elements();
+        let mut dividers = elements
+            .iter()
+            .filter(|el| el.key.as_deref() == Some("detail-pane-edge"));
+        assert_eq!(dividers.next().unwrap().rect, [x, y, 1.0, height]);
+        assert!(dividers.next().is_none());
+    }
+
+    #[test]
     fn memory_browse_proposal_rows_follow_the_reading_column() {
         let heights = [
             (1320.0, true, true),
@@ -2533,15 +2810,7 @@ mod refresh_tests {
             let mut state = memory_page_state(true);
             state.sidebar_open.set(sidebar_open);
             state.memory.tab = Tab::Review;
-            state.memory.proposals = vec![
-                serde_json::from_value(serde_json::json!({
-                    "id": "sample", "op": "add", "type": "decision",
-                    "text": "The synthetic workshop will use the library entrance.",
-                    "project": "Workshop", "sources": [], "rationale": "Synthetic proposal.",
-                    "status": "pending", "created_at": "2026-11-01T00:00:00Z"
-                }))
-                .unwrap(),
-            ];
+            state.memory.proposals = vec![sample_proposal()];
             if panel_open {
                 state.open_record("sample");
             }
