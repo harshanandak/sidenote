@@ -1611,7 +1611,7 @@ mod tests {
     #[test]
     fn week_rail_and_notes_header_use_the_shared_page_shell() {
         crate::test_paths::isolate();
-        let mut state = home_state(solo_meeting());
+        let state = home_state(solo_meeting());
         state.sidebar_open.set(true);
         let mut rt = render_home(state, 1320.0);
         rt.settle_all();
