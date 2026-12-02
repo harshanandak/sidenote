@@ -259,35 +259,14 @@ fn company_save_notice_is_visible_inside_the_covering_person_editor() {
 }
 
 #[test]
-fn people_detail_reconciles_removed_people_and_returns_to_visible_search() {
+fn closing_person_detail_focuses_search_when_opener_is_filtered_out() {
     let mut rt = fixture(1320.0, 900.0);
-    rt.on_key = Some(crate::ui::on_key);
     let opener = "person-open-delivery person 00";
     tap(&mut rt, opener);
     rt.update(|s, _| s.people.search = rune::TextEdit::new("No such fixture person"));
     rt.frame(0.0);
     tap(&mut rt, "people-panel-close");
     assert!(focused(&rt, "people-search"));
-
-    rt.update(|s, _| s.people.search = rune::TextEdit::default());
-    rt.frame(0.0);
-    tap(&mut rt, opener);
-    assert!(focused(&rt, "people-panel-close"));
-    let mut meetings = Vec::new();
-    rt.update(|s, _| meetings = std::mem::take(&mut s.meetings));
-    rt.settle_all();
-    rt.frame(0.0);
-    assert!(rt.find("person-card").is_none());
-    assert!(focused(&rt, "people-search"));
-    rt.update(|s, tx| {
-        s.meetings = meetings;
-        tx.blur();
-    });
-    rt.frame(0.0);
-    assert!(rt.find("person-card").is_none());
-    rt.key(rune::Key::Escape.into());
-    rt.frame(0.0);
-    assert!(rt.state.page() == crate::ui::nav::Page::Meetings);
 }
 
 #[test]
