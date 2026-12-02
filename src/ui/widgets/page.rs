@@ -3,13 +3,13 @@ use crate::ui::theme::{PAGE_TITLE, Palette, display};
 use rune::{El, col, row};
 
 const SHELL_KEY: &str = "page-shell";
-const COLUMN: f32 = 640.0;
-const RAIL: f32 = 304.0;
-const RAIL_GAP: f32 = 48.0;
-const WIDE_GUTTER: f32 = 44.0;
-const SIDE_GUTTER: f32 = 16.0;
+pub(in crate::ui) const COLUMN: f32 = 640.0;
+pub(in crate::ui) const RAIL: f32 = 304.0;
+pub(in crate::ui) const RAIL_GAP: f32 = 48.0;
+pub(in crate::ui) const WIDE_GUTTER: f32 = 44.0;
+pub(in crate::ui) const SIDE_GUTTER: f32 = 16.0;
 const STACK_GAP: f32 = 24.0;
-const WIDE_WIDTH: f32 = COLUMN + RAIL_GAP + RAIL + 2.0 * WIDE_GUTTER;
+pub(in crate::ui) const WIDE_WIDTH: f32 = COLUMN + RAIL_GAP + RAIL + 2.0 * WIDE_GUTTER;
 
 /// Reserve room for both desktop gutters before moving the rail beside the body.
 pub(in crate::ui) fn page_shell(body: El, rail: Option<El>, p: Palette) -> El {
