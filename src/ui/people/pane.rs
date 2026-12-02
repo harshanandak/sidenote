@@ -12,7 +12,7 @@ const DETAIL_SCROLL: &str = "people-detail-scroll";
 
 pub(in crate::ui) fn reveal_search(s: &mut State) {
     if s.people.covering.get() {
-        *s.people.detail.get_mut() = None;
+        s.people.detail = None;
         if s.people.team_editor_visible() {
             s.people.team_editor_hidden = true;
         }
@@ -24,7 +24,7 @@ fn selected_person<'a>(id: &str, people: &'a [Person]) -> Option<&'a Person> {
 }
 
 pub(in crate::ui) fn close_detail(s: &mut State, tx: &mut Tx) -> bool {
-    let Some(id) = s.people.detail.get_mut().take() else {
+    let Some(id) = s.people.detail.take() else {
         return false;
     };
     if selected_person(&id, &roster(s)).is_none() {
@@ -84,15 +84,11 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette) -> El {
 
 pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let people = roster(s);
-    // Discard a missing selection in the same view that removes its focus scope.
-    let person = {
-        let mut detail = s.people.detail.borrow_mut();
-        let person = detail
-            .as_deref()
-            .and_then(|id| selected_person(id, &people));
-        let _ = detail.take_if(|_| person.is_none());
-        person
-    };
+    let person = s
+        .people
+        .detail
+        .as_deref()
+        .and_then(|id| selected_person(id, &people));
     let team = s.people.team_editor_visible();
     let card_edit =
         person.is_some_and(|person| s.companies.person.as_deref() == Some(&person.name));
@@ -173,6 +169,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
         .min_w(0.0)
         .min_h(0.0)
         .fill(p.bg);
+    let removed_person = person.is_none().then(|| s.people.detail.clone()).flatten();
     let covered_menu = s
         .more_menu
         .as_ref()
@@ -180,9 +177,12 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
         .cloned();
     let team_editor_closed =
         s.people.team_editor.is_none() && s.people.team_editor_origin.is_some();
-    let page = if covered_menu.is_some() || team_editor_closed {
+    let page = if removed_person.is_some() || covered_menu.is_some() || team_editor_closed {
         // Reconcile after layout, when the revealed list can accept focus.
         page.on_layout_tx(move |s: &mut State, _, tx| {
+            if removed_person.is_some() && s.people.detail == removed_person {
+                s.people.detail = None;
+            }
             if covered_menu.is_some() && s.more_menu == covered_menu {
                 s.more_menu = None;
             }

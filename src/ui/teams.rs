@@ -28,7 +28,7 @@ pub fn open(s: &mut State, original: Option<core::Team>) {
             .join(", "),
     );
     s.tasks.teams_notice = None;
-    *s.people.detail.get_mut() = None;
+    s.people.detail = None;
     s.people.team_editor_hidden = false;
     s.people.team_editor_origin = None;
     s.people.team_editor = Some(TeamEditor {
@@ -55,7 +55,7 @@ fn open_or_resume(s: &mut State, original: Option<core::Team>, tx: &mut Tx) {
         && editor.original.as_ref().map(|team| &team.name)
             == original.as_ref().map(|team| &team.name)
     {
-        *s.people.detail.get_mut() = None;
+        s.people.detail = None;
         s.people.team_editor_hidden = false;
     } else {
         open(s, original);
@@ -70,7 +70,7 @@ pub(super) fn restore_editor_focus(s: &mut State, tx: &mut Tx) {
     let Some(origin) = s.people.team_editor_origin.take() else {
         return;
     };
-    if s.people.tab == 2 || s.people.detail.get_mut().is_some() {
+    if s.people.tab == 2 || s.people.detail.is_some() {
         return;
     }
     let target = match origin {
