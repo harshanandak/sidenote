@@ -282,10 +282,16 @@ pub fn detect() -> Vec<(Helper, bool)> {
 }
 pub fn status(meeting_id: &str) -> Option<JobState> {
     let root = super::state_dir();
-    queue::read(&root, meeting_id)
-        .ok()
-        .flatten()
-        .map(|j| queue::visible_state(&root, meeting_id, j.input_revision.as_deref(), j.state))
+    queue::read(&root, meeting_id).ok().flatten().map(|job| {
+        let transcript_wait = job.waiting_for_transcript();
+        queue::visible_state(
+            &root,
+            meeting_id,
+            job.input_revision.as_deref(),
+            job.state,
+            transcript_wait,
+        )
+    })
 }
 /// Explain the correction and review behavior before calling regenerate.
 pub const REGENERATE_CONFIRM: &str = "Regenerate notes? Your edits will be sent as corrections. Edits that no longer match will be kept for review.";

@@ -88,7 +88,7 @@ impl Job {
         (matches!(
             self.state,
             JobState::Queued | JobState::Running | JobState::InputBlocked
-        ) && (self.message != "waiting for transcript revision"
+        ) && (self.message != WAITING_FOR_TRANSCRIPT
             || !core::meeting_router::jobs::notes_enabled(root).unwrap_or(false)
             || self.next_try_at.is_none_or(|at| at <= time)))
             || matches!(self.state, JobState::BackendError {next_try_ms: Some(at), ..} if at <= time)
@@ -97,7 +97,12 @@ impl Job {
         let revision = self.input_revision.as_deref()?.strip_prefix("ended:")?;
         revision.split_once(':')?.0.parse().ok()
     }
+    pub(super) fn waiting_for_transcript(&self) -> bool {
+        self.state == JobState::Queued && self.message == WAITING_FOR_TRANSCRIPT
+    }
 }
+
+pub(super) const WAITING_FOR_TRANSCRIPT: &str = "waiting for transcript revision";
 
 pub(crate) fn verified_ended_capture(
     root: &Path,
@@ -200,6 +205,7 @@ pub(super) fn visible_state(
     id: &str,
     revision: Option<&str>,
     state: JobState,
+    transcript_wait: bool,
 ) -> JobState {
     // Project the refusal from the admitted files without rewriting the receipt.
     let refused = match current_binding(root, id, revision) {
@@ -208,15 +214,16 @@ pub(super) fn visible_state(
             if state == JobState::Queued
                 || (state == JobState::Running && !job_owned(root, id).unwrap_or(false)) =>
         {
-            verify_capture(&folder, &saved, revision).is_err_and(|error| {
-                !core::meeting_delete::busy(&error)
-                    && matches!(
-                        error.kind(),
-                        io::ErrorKind::InvalidData
-                            | io::ErrorKind::UnexpectedEof
-                            | io::ErrorKind::PermissionDenied
-                    )
-            })
+            (transcript_wait && core::recording_guard::receipt_unreadable(root, id))
+                || verify_capture(&folder, &saved, revision).is_err_and(|error| {
+                    !core::meeting_delete::busy(&error)
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::InvalidData
+                                | io::ErrorKind::UnexpectedEof
+                                | io::ErrorKind::PermissionDenied
+                        )
+                })
         }
         Ok(_) => false,
     };
@@ -281,6 +288,7 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
                         Ok(false) => Ok(None),
                         Err(error)
                             if job.state == JobState::InputBlocked
+                                || job.waiting_for_transcript()
                                 || core::meeting_delete::busy(&error) =>
                         {
                             Ok(None)
@@ -1471,13 +1479,22 @@ pub(super) fn drain_locked(
             let routing_pending = result
                 .as_ref()
                 .is_err_and(|e| store_io::message(e) == Some("routing_pending"));
+            if routing_pending {
+                let time = now();
+                before.state = JobState::Queued;
+                before.next_try_at = Some(
+                    before
+                        .next_try_at
+                        .filter(|&due| due > time)
+                        .unwrap_or(time.saturating_add(1000)),
+                );
+                before.message = WAITING_FOR_TRANSCRIPT.into();
+                store_io::write(&job_path(root, &id), &before)?;
+                continue;
+            }
             before.transcript_revision = job.transcript_revision;
             before.routing_fallbacks = job.routing_fallbacks;
             before.translation = job.translation;
-            if routing_pending {
-                before.next_try_at = Some(now().saturating_add(1000));
-                before.message = "waiting for transcript revision".into();
-            }
             before.sorting_pending |= job.sorting_pending
                 || (!before.replace_summary
                     && before.request != Some(Request::RedoTasks)
@@ -1486,9 +1503,6 @@ pub(super) fn drain_locked(
                 before.instructions = job.instructions;
             }
             store_io::write(&job_path(root, &id), &before)?;
-            if routing_pending {
-                continue;
-            }
             return Ok(());
         }
         if result.is_err() {
@@ -1871,8 +1885,15 @@ pub(crate) fn recycle_busy(
 
 pub fn active(root: &Path, id: &str) -> io::Result<bool> {
     Ok(read(root, id)?.is_some_and(|job| {
+        let transcript_wait = job.waiting_for_transcript();
         matches!(
-            visible_state(root, id, job.input_revision.as_deref(), job.state),
+            visible_state(
+                root,
+                id,
+                job.input_revision.as_deref(),
+                job.state,
+                transcript_wait
+            ),
             JobState::Queued | JobState::Running
         )
     }))

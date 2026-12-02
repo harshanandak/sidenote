@@ -226,6 +226,12 @@ fn apply_eligibility(
     }
     Ok(result)
 }
+pub(super) fn receipt_unreadable(root: &Path, id: &str) -> bool {
+    valid_id(id)
+        && store_io::read::<State>(&state_path(root, id))
+            .is_err_and(|error| !super::meeting_delete::busy(&error))
+}
+
 /// UI status reads only the listener's receipt; missing or unreadable means unclassified.
 pub fn receipt(root: &Path, id: &str) -> Eligibility {
     if !valid_id(id) {

@@ -1545,14 +1545,10 @@ mod tests {
         a.jobs.insert(
             id.clone(),
             super::super::notes_status::Job {
-                generation: None,
                 state: notes::JobState::HelperLimit { exit: Some(1) },
                 helper: Some(Helper::Claude),
-                updated_at: 0,
                 request: Some(Request::FirstPart),
-                transcript_revision: None,
-                routing_fallbacks: Vec::new(),
-                translation: None,
+                ..super::super::notes_status::Job::queued()
             },
         );
         assert!(a.saved_recovery_request().is_none()); // A limit alone cannot schedule recovery.

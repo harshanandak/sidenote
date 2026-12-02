@@ -272,7 +272,7 @@ fn home_row(
         // Other failures (sign-in, usage limit, too long, retry scheduled) keep their reason.
         let tasks_only = matches!(job.request, Some(Request::SortAgain | Request::RedoTasks));
         match job.state {
-            _ if tasks_only => super::notes_status::list_label(job),
+            _ if tasks_only || job.waiting_for_transcript() => super::notes_status::list_label(job),
             JobState::Queued | JobState::Running => Some("Writing the summary now."),
             JobState::BackendError {
                 next_try_ms: None, ..

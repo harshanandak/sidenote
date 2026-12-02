@@ -3621,14 +3621,10 @@ pub fn spec() -> AppSpec<State> {
                 s.ai_notes.jobs.insert(
                     id,
                     notes_status::Job {
-                        generation: None,
                         state: notes_scene::state("helper-limit"),
                         helper: Some(core::notes::Helper::Claude),
                         updated_at: 1,
-                        request: None,
-                        transcript_revision: None,
-                        routing_fallbacks: Vec::new(),
-                        translation: None,
+                        ..notes_status::Job::queued()
                     },
                 );
             }),
