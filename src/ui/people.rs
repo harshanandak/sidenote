@@ -365,11 +365,13 @@ pub fn person_row(
         let person_name = person.name.clone();
         name = name.child(
             row()
+                .flex_wrap()
                 .gap(8.0)
                 .items_center()
                 .child(
                     roles::META
-                        .line("Suggested: Our team", p.soft)
+                        .wrap("Suggested: Our team", p.soft)
+                        .min_w(0.0)
                         .key(format!("person-suggestion-{id}")),
                 )
                 .child(
@@ -720,6 +722,32 @@ mod tests {
     use crate::ui::{Event, edit_worker::Job};
     use rune::{Key, Runtime};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn external_suggestion_wraps_and_confirm_is_reachable_in_shared_shell() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.store.root = root.path().into();
+            s.people.affiliations = core::people::Affiliations::with_roster(
+                &s.config,
+                "| Person | Role |\n|---|---|\n| Jamie | Designer |",
+            );
+            for meeting in &mut s.meetings {
+                meeting.summary.people.push("Jamie".into());
+            }
+            s.people.search = TextEdit::new("Jamie");
+            s.open_people_tab(1);
+        });
+        rt.frame(0.0);
+        assert_eq!(rt.presented("people-roster").unwrap().0[2], 640.0);
+        let suggestion = rt.presented("person-suggestion-jamie").unwrap().0;
+        let confirm = rt.presented("person-confirm-jamie").unwrap().0;
+        assert_eq!(suggestion[3], 32.0);
+        assert!(confirm[1] >= suggestion[1] + suggestion[3]);
+        tap(&mut rt, "person-confirm-jamie");
+        assert_eq!(rt.state.people.prefs.people_sides["jamie"], Side::OurTeam);
+    }
 
     #[test]
     fn people_page_uses_the_shared_shell_header_and_states() {
