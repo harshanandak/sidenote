@@ -822,7 +822,6 @@ impl State {
             self.ask_settings.recording,
             self.hex_receipt_error(),
         );
-        // Keep capability retries and visibility handling on every sample.
         self.hex_status_at(r, sent);
         if let Some(recording) = stopped {
             self.hex_complete_stop(recording);

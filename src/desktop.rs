@@ -67,7 +67,6 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     std::process::exit(0);
 }
 
-/// Called by the UI worker after the desktop instance policy has run.
 pub fn detect_hex_installation() -> crate::hex_install::Installation {
     #[cfg(windows)]
     crate::hex_reconcile::startup();

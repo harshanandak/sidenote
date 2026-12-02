@@ -4,7 +4,6 @@ use sidenote::hex_install;
 
 const CHECK_FAILED: &str =
     "Could not check Hex. Open Settings > Hex and dictation and check again.";
-
 fn install_scene() -> bool {
     rune::tooling::headless_run().is_some()
         || sidenote::env_var("SIDENOTE_BENCH_OFFSCREEN").is_some()
@@ -59,7 +58,6 @@ impl State {
             }
         }
     }
-
     pub(in crate::ui) fn hex_installation_checked(
         &mut self,
         installation: Installation,
@@ -75,6 +73,7 @@ impl State {
         if self.hex.installation != Installation::Checking
             && std::mem::take(&mut self.hex.setup_on_missing)
             && self.hex_needs_install()
+            && self.page() == super::super::nav::Page::Home
         {
             self.open_hex();
             self.hex.section = Section::Dictation;
@@ -130,10 +129,8 @@ impl State {
                     .stderr(Stdio::null())
                     .spawn()
                     .is_err());
-            (
-                installation,
-                failed.then_some("Could not open Hex. Open it from the Start menu."),
-            )
+            let error = failed.then_some("Could not open Hex. Open it from the Start menu.");
+            (installation, error)
         });
     }
 
