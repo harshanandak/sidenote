@@ -667,8 +667,14 @@ impl State {
     }
 
     fn save_memory_filters(&mut self) {
+        self.write_memory_filters(false);
+    }
+
+    fn write_memory_filters(&mut self, save_kind: bool) {
         let mut prefs = sidenote::core::UiPrefs::load(&self.store.root);
-        prefs.memory_kind = self.memory.kind;
+        if save_kind {
+            prefs.memory_kind = self.memory.kind;
+        }
         prefs.memory_pending = self.memory.tab == Tab::Review;
         prefs.memory_scope = match self.memory.scope {
             Scope::Active => "active",
@@ -698,6 +704,12 @@ impl State {
             m.cursor = None;
             m.keyboard = false;
         }
+        self.write_memory_filters(true);
+    }
+
+    pub(super) fn clear_memory_pending(&mut self) {
+        self.close_record();
+        self.memory.tab = Tab::All;
         self.save_memory_filters();
     }
 

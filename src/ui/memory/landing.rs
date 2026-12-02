@@ -237,11 +237,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             )
             .h(28.0)
             .label("Show saved memory")
-            .on_press(|s: &mut State| {
-                s.close_record();
-                s.memory.tab = Tab::All;
-                s.save_memory_filters();
-            }),
+            .on_press(State::clear_memory_pending),
         );
     }
     if m.scope != Scope::Active {
@@ -309,12 +305,12 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
                 |s: &mut State| {
                     s.close_record();
                     s.memory.tab = Tab::All;
-                    s.memory.kind = None;
+                    let clear_kind = s.memory.kind.take().is_some();
                     s.memory.scope = Scope::Active;
                     s.memory.project = None;
                     s.memory.meeting = None;
                     s.memory.filter_menu = None;
-                    s.save_memory_filters();
+                    s.write_memory_filters(clear_kind);
                 },
             ),
         ));

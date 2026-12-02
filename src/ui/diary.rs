@@ -1568,6 +1568,15 @@ mod tests {
         assert!(state.on_memory());
         assert_eq!(state.memory.kind, None);
         assert_eq!(state.memory.shown_ids(), ["sample"]);
+        state.clear_memory_pending();
+        assert_eq!(state.memory.tab, Tab::All);
+        assert_eq!(state.memory.kind, None);
+        let mut reopened = State::new();
+        reopened.store.root = root.path().into();
+        reopened.config.features.memory = true;
+        reopened.open_memory();
+        assert_eq!(reopened.memory.tab, Tab::All);
+        assert_eq!(reopened.memory.kind, Some(RecordType::Decision));
         for (route, id) in [
             (Route::Memory("person-record".into()), "person-record"),
             (Route::Proposal("sample".into()), "sample"),
