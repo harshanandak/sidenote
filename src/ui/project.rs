@@ -255,17 +255,13 @@ fn chip_with(
     } else {
         p.ink
     };
-    let name_style = if quiet {
-        roles::MEETING_PROJECT
-    } else {
-        roles::META.medium()
-    };
     let trigger_row = row()
         .gap(4.0)
         .children(quiet.then(|| icons::draw(&icons::FOLDER, 13.0, p.soft).a11y_hidden()))
         .items_center()
         .child(
-            name_style
+            roles::META
+                .medium()
                 .line(
                     display_name.unwrap_or_else(|| "Add to project".into()),
                     if mp.name.is_some() { name_ink } else { p.faint },
