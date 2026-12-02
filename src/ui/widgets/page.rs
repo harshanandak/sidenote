@@ -1,10 +1,8 @@
 //! Shared geometry for reading pages and their headers.
-use crate::ui::{
-    State, nav,
-    theme::{PAGE_TITLE, Palette, display},
-};
+use crate::ui::theme::{PAGE_TITLE, Palette, display};
 use rune::{El, col, row};
 
+const SHELL_KEY: &str = "page-shell";
 const COLUMN: f32 = 640.0;
 const RAIL: f32 = 304.0;
 const RAIL_GAP: f32 = 48.0;
@@ -14,9 +12,11 @@ const STACK_GAP: f32 = 24.0;
 const WIDE_WIDTH: f32 = COLUMN + RAIL_GAP + RAIL + 2.0 * WIDE_GUTTER;
 
 /// Reserve room for both desktop gutters before moving the rail beside the body.
-pub(in crate::ui) fn page_shell(s: &State, body: El, rail: Option<El>, p: Palette) -> El {
+pub(in crate::ui) fn page_shell(body: El, rail: Option<El>, p: Palette) -> El {
+    let wide = rail.is_some()
+        && rune::memo::layout_with(SHELL_KEY, |rect| rect[2] >= WIDE_WIDTH).unwrap_or(false);
     let frame = match rail {
-        Some(rail) if s.app_w.get() - nav::width(s) >= WIDE_WIDTH => row()
+        Some(rail) if wide => row()
             .w_full()
             .max_w(WIDE_WIDTH)
             .px(WIDE_GUTTER)
@@ -33,7 +33,7 @@ pub(in crate::ui) fn page_shell(s: &State, body: El, rail: Option<El>, p: Palett
             .children(rail.map(El::w_full)),
     };
     col()
-        .key("page-shell")
+        .key(SHELL_KEY)
         .w_full()
         .items_center()
         .fill(p.bg)
@@ -67,7 +67,7 @@ pub(in crate::ui) fn screen_header(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::theme;
+    use crate::ui::{State, nav, theme};
     use rune::{Env, Runtime, el, text, text::TextSystem};
 
     #[test]
@@ -77,9 +77,8 @@ mod tests {
         state.sidebar_open.set(true);
         state.narrow.set(false);
         state.app_w.set(1320.0);
-        let view = |s: &State, _: &mut rune::Cx<State>| {
+        let view = |_: &State, _: &mut rune::Cx<State>| {
             page_shell(
-                s,
                 el().key("body").h(100.0),
                 Some(el().key("rail").h(80.0)),
                 theme::palette(false),
@@ -114,6 +113,35 @@ mod tests {
         rt.frame(0.0);
         assert_eq!(rect(&rt, "body"), [16.0, 0.0, 328.0, 100.0]);
         assert_eq!(rect(&rt, "rail"), [16.0, 124.0, 328.0, 80.0]);
+    }
+
+    fn assert_rail_stacks(window_width: f32, slot_width: f32, scale: f32) {
+        let view = |&width: &f32, _: &mut rune::Cx<f32>| {
+            let shell = page_shell(
+                el().key("body").h(100.0),
+                Some(el().key("rail").h(80.0)),
+                theme::palette(false),
+            );
+            col().w_full().child(col().w(width).child(shell))
+        };
+        let viewport = (window_width, 400.0);
+        let mut rt = Runtime::new(slot_width, view, viewport, Env::default());
+        rt.set_viewport(viewport, scale);
+        rt.frame(0.0);
+        let body = rt.presented("body").unwrap().0;
+        let rail = rt.presented("rail").unwrap().0;
+        assert_eq!(rail[1], body[1] + body[3] + STACK_GAP);
+        assert_eq!((rail[0], rail[2]), (body[0], body[2]));
+    }
+
+    #[test]
+    fn page_shell_stacks_rail_in_a_narrow_slot() {
+        assert_rail_stacks(1320.0, 900.0, 1.0);
+    }
+
+    #[test]
+    fn page_shell_stacks_rail_just_below_the_breakpoint() {
+        assert_rail_stacks(1284.8, 1079.8, 1.25);
     }
 
     #[test]

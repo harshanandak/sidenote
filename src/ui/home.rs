@@ -229,7 +229,7 @@ fn document(s: &State, p: Palette, narrow: bool, today: NaiveDate, hour: u32) ->
         .pb(ask::FADE_CLEAR)
         .child(screen_header(hello, Some(date), Vec::new(), p))
         .child(cards);
-    page_shell(s, body, None, p)
+    page_shell(body, None, p)
 }
 
 pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
