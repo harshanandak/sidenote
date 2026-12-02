@@ -5,10 +5,11 @@ from pathlib import Path
 from prepare_check_fixture import sources_fp, proposal_id
 
 
-def prepare(root, count=1, empty=False):
+def prepare(root, count=1, empty=False, *, now=None):
     root=Path(root)
     meetings=root/'memory-meetings'
-    now=datetime.now().astimezone()
+    if now is None:
+        now=datetime.now().astimezone()
     for i,title in enumerate(['Workshop planning','Atlas review']):
         folder=meetings/f'180000000000{i}-1'
         folder.mkdir(parents=True,exist_ok=True)

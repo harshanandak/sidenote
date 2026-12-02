@@ -1,6 +1,7 @@
 # Maintainer tool: used for releases and proofs, not needed to contribute.
 """Render Settings in the isolated offscreen application, never on the desktop."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 import argparse,json,os,re,subprocess,sys,shutil,tempfile
 ROOT=Path(__file__).resolve().parents[1]
@@ -64,7 +65,7 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
  meetings=prepare(state)
  if scene in ('memory','memory-panel'):
   from prepare_memory_fixture import prepare as prepare_memory
-  meetings=prepare_memory(state)
+  meetings=prepare_memory(state,now=datetime(2026,11,10,12,tzinfo=timezone.utc))
  if scene.startswith('screens-') or scene in ('meeting-reading-review','tasks-panel'):
   meetings=state/'screen-meetings'
   shutil.copytree(ROOT/'tools/ui-fixtures/screens/meetings',meetings,dirs_exist_ok=True)
