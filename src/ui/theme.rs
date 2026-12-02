@@ -254,7 +254,7 @@ fn olive(dark: bool) -> MeaningTokens {
             tertiary: pick("#5f6152", "#a7a890"),
         },
         quiet_fill: pick("#ece4d3", "#232a1d"),
-        selected_fill: pick("#e9e1cf", "#2c3424"),
+        selected_fill: pick("#e9e1cf", "#3a3d32"),
         border_subtle: pick("#e2d9c6", OLIVE_CHARCOAL_LINE),
         focus_ring: accent,
         link: Some(pick("#55682a", "#b8cf6c")),
@@ -265,6 +265,8 @@ fn olive(dark: bool) -> MeaningTokens {
     let sidebar = if dark {
         SurfaceTokens {
             fill: hex(OLIVE_CHARCOAL_SIDE),
+            quiet_fill: hex("#353930"),
+            selected_fill: hex(OLIVE_CHARCOAL_RAISED),
             ..page
         }
     } else {
@@ -535,6 +537,7 @@ fn custom_palette(palette: Palette, custom: Option<Color>, fills: &[Color]) -> P
     };
     Palette {
         accent,
+        logo_accent: accent,
         button_fill: accent,
         button_ink: ink,
         switch_on: accent,
@@ -726,6 +729,7 @@ mod tests {
         );
         assert_eq!(sidebar.line, hex("#3d4a35"));
         assert_eq!(page.button_border, hex("#d8ceb9"));
+        assert_eq!([sidebar.chip, sidebar.sel], ["#3b4732", "#45533b"].map(hex));
     }
 }
 
@@ -1070,6 +1074,11 @@ mod preset_role_tests {
                     [hex(expected); 3],
                     "{accent:?}, dark={dark}"
                 );
+                assert_eq!(
+                    palette.logo_accent,
+                    hex(expected),
+                    "logo tip, {accent:?}, dark={dark}"
+                );
                 assert!(fills.iter().all(|&fill| ratio(palette.accent, fill) >= 3.0));
                 assert!(ratio(palette.button_ink, palette.button_fill) >= 4.5);
                 assert!(ratio(palette.switch_knob, palette.switch_on) >= 4.5);
@@ -1408,7 +1417,7 @@ mod type_and_contrast_tests {
     #[test]
     fn olive_accent_is_the_primary_button_and_the_ring_and_selection_is_warm() {
         for (dark, accent, selection) in
-            [(false, "#55682a", "#e9e1cf"), (true, "#b7ce64", "#2c3424")]
+            [(false, "#55682a", "#e9e1cf"), (true, "#b7ce64", "#3a3d32")]
         {
             let p = palette(dark);
             assert_eq!(p.accent, hex(accent));
@@ -1445,6 +1454,19 @@ mod type_and_contrast_tests {
                     assert!(contrast >= 4.5, "dark={dark}: {contrast:.2}:1");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn dark_olive_sidebar_row_fills_have_contrast() {
+        let sidebar = sidebar_palette(true, palette(true));
+        for (name, fill, expected, minimum) in [
+            ("hover", sidebar.chip, "#353930", 1.26),
+            ("selected", sidebar.sel, "#32352c", 1.19),
+        ] {
+            let contrast = ratio(fill, sidebar.side);
+            assert!(contrast >= minimum, "{name}: {contrast:.3}:1");
+            assert_eq!(fill, hex(expected), "{name} fill");
         }
     }
 
