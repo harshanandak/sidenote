@@ -281,8 +281,10 @@ fn stage_write(
 }
 
 #[cfg(all(test, target_os = "linux"))]
+type BindingParentSync = Box<dyn FnOnce(&fs::File) -> io::Result<()>>;
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {
-    pub(super) static FAIL_BINDING_SYNC: Cell<bool> = const { Cell::new(false) };
+    pub(super) static BINDING_PARENT_SYNC: Cell<Option<BindingParentSync>> = const { Cell::new(None) };
 }
 
 #[cfg(all(test, any(windows, target_os = "linux")))]
@@ -318,13 +320,9 @@ pub(super) fn publish_rename_checked(
         Err(error) => return Err(error),
     };
     #[cfg(target_os = "linux")]
-    {
-        #[cfg(test)]
-        if FAIL_BINDING_SYNC.replace(false) {
-            return Err(io::Error::other("Synthetic binding sync failure"));
-        }
-        parent.sync_all()?;
-    }
+    BINDING_PARENT_SYNC
+        .take()
+        .map_or_else(|| parent.sync_all(), |sync| sync(parent))?;
     if published {
         check(WriteStage::Published)?;
     }

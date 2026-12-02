@@ -530,16 +530,23 @@ fn guard2_binding_publication_propagates_checkpoint_errors() {
     }
     #[cfg(target_os = "linux")]
     {
+        use std::os::unix::fs::MetadataExt;
         fs::remove_file(&marker).unwrap();
+        let parent = fs::metadata(temp.path()).unwrap();
+        let identity = (parent.dev(), parent.ino());
         for _ in 0..2 {
-            store_io::FAIL_BINDING_SYNC.set(true);
+            store_io::BINDING_PARENT_SYNC.set(Some(Box::new(move |directory| {
+                let actual = directory.metadata()?;
+                assert!(actual.is_dir());
+                assert_eq!((actual.dev(), actual.ino()), identity);
+                Err(io::Error::other("Synthetic binding sync failure"))
+            })));
             let error = queue::publish_binding(&marker, "matching", |_| Ok(())).unwrap_err();
             assert_eq!(error.to_string(), "Synthetic binding sync failure");
             assert_saved_bytes(&marker, b"matching");
         }
         queue::publish_binding(&marker, "matching", |_| Ok(())).unwrap();
         fs::remove_file(&marker).unwrap();
-        use std::os::unix::fs::MetadataExt;
         let mut stages = Vec::new();
         queue::publish_binding(&marker, "matching", |stage| {
             stages.push(stage);
@@ -551,6 +558,31 @@ fn guard2_binding_publication_propagates_checkpoint_errors() {
         .unwrap();
         assert_eq!(stages, [Flush, Replace, Published]);
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn guard2_binding_collision_reads_the_retained_parent() {
+    use store_io::WriteStage::{Published, Replace};
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().join("prepared");
+    let retained = temp.path().join("retained");
+    let marker = parent.join("sidenote-notes-binding-2");
+    let retained_marker = retained.join(marker.file_name().unwrap());
+    fs::create_dir(&parent).unwrap();
+    queue::publish_binding(&marker, "matching", |stage| {
+        if stage == Replace {
+            fs::rename(&parent, &retained)?;
+            fs::write(&retained_marker, b"matching")?;
+            fs::create_dir(&parent)?;
+            fs::write(&marker, b"conflicting")?;
+        }
+        assert_ne!(stage, Published);
+        Ok(())
+    })
+    .unwrap();
+    assert_saved_bytes(&retained_marker, b"matching");
+    assert_saved_bytes(&marker, b"conflicting");
 }
 
 #[test]
