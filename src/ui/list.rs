@@ -532,13 +532,13 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 .items_center()
                 .gap(8.0)
                 .mb(10.0)
-                .child(text_title("Meetings", if narrow { 28.0 } else { 34.0 }, p))
+                .child(text_title("Notes", if narrow { 28.0 } else { 34.0 }, p))
                 .child(roles::meta(count, p))
                 .child(el().grow(1.0))
                 .child(title_more(s, k, p, layer)),
         )
         .children((s.filter != Filter::All).then(|| {
-            link("Show all meetings", p)
+            link("Show all notes", p)
                 .key("filter-clear")
                 .self_start()
                 .mb(10.0)
@@ -615,7 +615,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
 /// The key of the open title menu, so only one menu is ever open.
 const TITLE_MENU: &str = "meetings-title-menu";
 
-/// The title row's More button. Its menu holds `Deleted meetings`, which opens the same
+/// The title row's More button. Its menu holds `Deleted notes`, which opens the same
 /// deleted list as the old quiet button did; there is no meetings-root folder action, so
 /// no "Open meeting folder" row.
 /// One row of the title menu: a named, focusable menu item that closes the menu.
@@ -647,7 +647,7 @@ fn title_more(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         // The delete gate stays, as with the old button; hidden without the capability.
         if s.delete_available() {
             menu = menu.child(title_menu_row(
-                "Deleted meetings",
+                "Deleted notes",
                 "meetings-open-deleted",
                 p,
                 |s| {
@@ -761,7 +761,7 @@ fn filter_button(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         let mut names: Vec<&String> = s.nav.project_counts.keys().filter(|_| on).collect();
         names.sort();
         let mut menu = col().child(
-            menu_row("All meetings", p, None, None, None)
+            menu_row("All notes", p, None, None, None)
                 .key("meetings-filter-all")
                 .on_press(|s: &mut State| {
                     s.more_menu = None;
@@ -818,7 +818,7 @@ fn short_recordings(s: &State, p: Palette, narrow: bool) -> El {
         ))
         .child(roles::SMALL.wrap(core::recording_guard::EXPLANATION, p.soft))
         .child(
-            link("Show all meetings", p)
+            link("Show all notes", p)
                 .key("filter-clear")
                 .self_start()
                 .on_press(|s: &mut State| s.go_meetings()),
@@ -1675,7 +1675,7 @@ mod tests {
     fn title_row_shows_the_inline_count_and_no_short_tab() {
         let elements = title_snapshot(trio_meetings(), "");
         let under = under(&elements);
-        assert!(under.iter().any(|e| e.text.as_deref() == Some("Meetings")));
+        assert!(under.iter().any(|e| e.text.as_deref() == Some("Notes")));
         assert!(under.iter().any(|e| e.text.as_deref() == Some("3")));
         assert!(
             elements
@@ -1697,6 +1697,45 @@ mod tests {
     }
 
     #[test]
+    fn notes_menus_and_filter_reset_use_destination_copy() {
+        crate::test_paths::isolate();
+        let mut state = home_state(solo_meeting());
+        state.enable_delete_for_tests();
+        state.config.features.other_devices = true;
+        let mut rt = render_home(state, 1334.0);
+        let element = |rt: &rune::Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key}"))
+        };
+
+        tap(&mut rt, "meetings-filter");
+        assert_eq!(
+            element(&rt, "meetings-filter-all").label.as_deref(),
+            Some("All notes")
+        );
+        tap(&mut rt, "meetings-filter-all");
+        tap(&mut rt, "meetings-title-more");
+        assert_eq!(
+            element(&rt, "meetings-open-deleted").label.as_deref(),
+            Some("Deleted notes")
+        );
+        tap(&mut rt, "meetings-open-short");
+        assert_eq!(
+            element(&rt, "filter-clear").text.as_deref(),
+            Some("Show all notes")
+        );
+        rt.update(|s, _| s.set_filter(Filter::Peers));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(
+            element(&rt, "filter-clear").text.as_deref(),
+            Some("Show all notes")
+        );
+    }
+
+    #[test]
     fn title_menu_opens_the_deleted_list() {
         let mut state = home_state(solo_meeting());
         // The row keeps the capability gate (old: at the button).
@@ -1705,7 +1744,7 @@ mod tests {
         tap(&mut rt, "meetings-title-more");
         assert!(
             rt.find("meetings-open-deleted").is_some(),
-            "pressing the title More button exposes Deleted meetings"
+            "pressing the title More button exposes Deleted notes"
         );
         tap(&mut rt, "meetings-open-deleted");
         assert!(
