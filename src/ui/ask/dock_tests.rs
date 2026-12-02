@@ -1,6 +1,12 @@
-use super::{ASK_HEIGHT, State};
-use crate::ui::{ALL_AGENTS, scene_agents, view};
-use rune::{ElementInfo, Env, Key, Runtime};
+use super::{ASK_HEIGHT, PickerPage, State, effort_key, model_key, picker_group};
+use crate::ui::{ALL_AGENTS, scene_agents, theme, view};
+use rune::{ElementInfo, Env, Key, Runtime, color::over, render::KIND_RECT};
+use sidenote::core::{ThemeMode, ask_options::Thinking};
+use std::cell::Cell;
+
+thread_local! {
+    pub(super) static FIRST_MODEL_LABEL: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
 
 pub(super) fn home(size: (f32, f32)) -> Runtime<State> {
     crate::test_paths::isolate();
@@ -89,4 +95,100 @@ fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
     assert_eq!(element(&rt, "ask-field").rect, rest);
     assert_eq!(pill.radius, ASK_HEIGHT / 2.0);
     assert_eq!(dock_y + dock_height - y - height, 14.0);
+}
+
+#[test]
+fn ask_picker_shows_no_tooltip_for_a_model_that_fits() {
+    let mut rt = home((1320.0, 800.0));
+    rt.update(|s, _| {
+        s.runner_open = true;
+        s.ask_settings.picker_page = PickerPage::Models("Claude Code");
+    });
+    settle(&mut rt);
+    let key = model_key(0);
+    let (x, y) = rt.find(&key).unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    rt.frame(rt.help_delay + 0.1);
+    assert!(element(&rt, &key).hover > 0.0);
+    assert!(rt.help_tooltip().is_none());
+}
+
+#[test]
+fn ask_picker_shows_the_full_tooltip_for_a_clipped_model() {
+    const LABEL: &str = "Synthetic model with a deliberately long name and a distinct final suffix";
+    let mut rt = home((360.0, 800.0));
+    FIRST_MODEL_LABEL.set(Some(LABEL));
+    rt.update(|s, _| {
+        s.runner_open = true;
+        s.ask_settings.picker_page = PickerPage::Models("Claude Code");
+    });
+    settle(&mut rt);
+    let key = model_key(0);
+    let (x, y) = rt.find(&key).unwrap();
+    rt.pointer_move(x, y);
+    rt.frame(0.0);
+    assert!(rt.help_tooltip().is_none());
+    rt.frame(rt.help_delay + 0.1);
+    FIRST_MODEL_LABEL.set(None);
+    assert!(element(&rt, &key).hover > 0.0);
+    assert_eq!(rt.help_tooltip().map(|(text, _)| text), Some(LABEL));
+}
+
+#[test]
+fn ask_picker_effort_hover_fill_differs_from_selection() {
+    for mode in [ThemeMode::Light, ThemeMode::Dark] {
+        check_effort_fills(mode);
+    }
+}
+
+fn check_effort_fills(mode: ThemeMode) {
+    let mut rt = home((360.0, 800.0));
+    rt.update(|s, _| {
+        let (_, _, models, _) = picker_group(s, "Codex").unwrap();
+        s.theme_mode = mode;
+        s.runner_open = true;
+        s.ask_settings.chat = Thinking::Medium;
+        s.ask_settings.picker_page = PickerPage::Effort("Codex", models[0].1.clone());
+    });
+    settle(&mut rt);
+    let high = effort_key(Thinking::High);
+    let medium = effort_key(Thinking::Medium);
+    let (x, y) = rt.find(&high).unwrap();
+    rt.pointer_move(x, y);
+    settle(&mut rt);
+
+    let fill = |rt: &Runtime<State>, key| {
+        let rect = element(rt, key).rect.map(f32::round);
+        rt.instances
+            .iter()
+            .find(|quad| quad.params[1] == KIND_RECT && quad.rect == rect && quad.fill[3] > 0.0)
+            .unwrap_or_else(|| panic!("missing fill for {key}"))
+            .fill
+    };
+    let p = theme::palette(mode.is_dark(rt.env.system_dark));
+    assert!(element(&rt, &medium).item_selected);
+    assert!(!element(&rt, &high).item_selected);
+    let selection = fill(&rt, &medium);
+    assert_eq!(selection, p.sel.premul(1.0));
+    let hover = over(fill(&rt, &high), p.raised.premul(1.0));
+    assert_ne!(hover, selection);
+    assert_eq!(
+        hover,
+        over(p.button_hover.premul(1.0), p.raised.premul(1.0))
+    );
+
+    rt.key(Key::Text("3".into()).into());
+    settle(&mut rt);
+    let focused = element(&rt, &high);
+    assert!(focused.focused && focused.focus_visible && focused.hover > 0.0);
+    assert!(!focused.item_selected);
+    assert!(element(&rt, &medium).item_selected);
+    assert_eq!(rt.state.ask_thinking(), Thinking::Medium);
+    assert_eq!(fill(&rt, &medium), selection);
+    assert_ne!(
+        over(fill(&rt, &high), p.raised.premul(1.0)),
+        selection,
+        "focused High matches selected Medium in {mode:?}"
+    );
 }

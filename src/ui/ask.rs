@@ -649,16 +649,17 @@ fn ask_menu_focus(row: El, p: Palette) -> El {
     row.focus_fill(p.sel).focus_ring(2.0, -2.0, p.accent)
 }
 
-fn ask_menu_checked(row: El, p: Palette, checked: bool) -> El {
-    let item = row
+fn ask_menu_selection(row: El, p: Palette, checked: bool) -> El {
+    let row = row
         .role("menuitemcheckbox")
         .checked(checked)
         .focus_selected(checked);
-    if !checked {
-        return item;
-    }
-    item.fill(p.sel)
-        .child(icons::draw(&icons::CHECK, 14.0, p.soft).a11y_hidden())
+    if checked { row.fill(p.sel) } else { row }
+}
+
+fn ask_menu_checked(row: El, p: Palette, checked: bool) -> El {
+    let row = ask_menu_selection(row, p, checked);
+    row.children(checked.then(|| icons::draw(&icons::CHECK, icons::INLINE, p.soft).a11y_hidden()))
 }
 
 fn ask_menu_disabled(row: El) -> El {
@@ -1042,7 +1043,29 @@ fn picker_choice(name: &str, p: Palette, detail: Option<&str>, checked: bool) ->
 }
 
 pub(super) fn picker_model_row(label: &str, p: Palette, chosen: bool) -> El {
-    picker_choice(label, p, None, chosen).help(label.to_owned())
+    // Rune checks truncation on the help element itself. Let the row draw its label.
+    let row = roles::NAV
+        .line(label, p.ink)
+        .label(label)
+        .help_when_truncated(label)
+        .h(30.0)
+        .px(8.0)
+        .py(5.0)
+        .radius(6.0)
+        .focusable(true)
+        .no_focus_ring()
+        .hover(p.chip)
+        .focus_within_flat();
+    let row = ask_menu_selection(ask_menu_focus(row, p), p, chosen);
+    if chosen {
+        row.pr(32.0).child(
+            icons::draw(&icons::CHECK, icons::INLINE, p.soft)
+                .a11y_hidden()
+                .pin(None, Some(8.0), Some(8.0), None),
+        )
+    } else {
+        row
+    }
 }
 
 fn picker_group(s: &State, agent: &str) -> Option<PickerGroup> {
@@ -1179,8 +1202,12 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         let details = ["Quick answers", "Speed and care", "More time to check"];
         for (level, detail) in Thinking::ALL.into_iter().zip(details) {
             let model = model.clone();
+            let selected = level == current;
+            let fill = if selected { p.sel } else { p.button_hover };
             menu.item(
-                picker_choice(level.label(), p, Some(detail), level == current)
+                picker_choice(level.label(), p, Some(detail), selected)
+                    .hover(fill)
+                    .focus_fill(fill)
                     .key(effort_key(level))
                     .on_press_tx(move |s: &mut State, tx| {
                         let Some(group) = picker_group(s, agent)
@@ -1218,6 +1245,11 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         let current = s.ask_model();
         for (index, (label, id)) in models.into_iter().enumerate() {
             let chosen = s.ask_runner_name() == Some(runner.as_str()) && current == id;
+            #[cfg(test)]
+            let label = dock_tests::FIRST_MODEL_LABEL
+                .get()
+                .filter(|_| index == 0)
+                .map_or(label, str::to_owned);
             let row = picker_model_row(&label, p, chosen);
             let row = if thinks {
                 picker_press(row, Key::Text("e".into()), move |s, tx| {
