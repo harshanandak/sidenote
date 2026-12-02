@@ -1,5 +1,5 @@
 use super::{NotesIntent::Automatic, *};
-use crate::core::notes::{Admission, NotesSettings, external_baselines, queue};
+use crate::core::notes::{Admission, NotesSettings, Request, external_baselines, queue};
 use std::{cell::Cell, fs};
 fn guard2_recording(root: &Path, hex: &Path) -> Meeting {
     let mut m = Meeting::pending(root, 100).unwrap();
@@ -10,13 +10,15 @@ fn guard2_recording(root: &Path, hex: &Path) -> Meeting {
     part(hex, "200-2", 20_000, "complete");
     m
 }
-fn guard2_automatic(root: &Path, source: &Path, id: &str) -> io::Result<Option<Admission>> {
-    let settings = NotesSettings {
+fn guard2_settings() -> NotesSettings {
+    NotesSettings {
         helper: Some(crate::core::notes::Helper::Codex),
         enabled_at_ms: Some(1),
         ..NotesSettings::default()
-    };
-    queue::enqueue_request(root, source, id, None, &settings, false)
+    }
+}
+fn guard2_automatic(root: &Path, source: &Path, id: &str) -> io::Result<Option<Admission>> {
+    queue::enqueue_request(root, source, id, None, &guard2_settings(), false)
         .map(|admission| (admission != Admission::Skipped).then_some(admission))
 }
 #[test]
@@ -449,13 +451,24 @@ fn legacy_preparation(root: &Path, hex: &Path) -> (Meeting, PathBuf, PathBuf) {
     crate::core::recording_guard::keep_in(root, &id).unwrap();
     let result = ended
         .admit_ended_notes(root, hex, Automatic, |_, source, id| {
-            guard2_automatic(root, source, id)?;
-            Err::<Option<()>, _>(io::Error::other("Synthetic admission failure"))
+            let sidecar = source.join(id).join(input::PART_BASELINES);
+            let bytes = fs::read(&sidecar)?;
+            fs::remove_file(&sidecar)?;
+            let admission = guard2_automatic(root, source, id);
+            fs::write(sidecar, bytes)?;
+            admission
         })
         .unwrap();
-    assert!(matches!(result, EndedNotes::Prepared(Some(_))));
+    assert!(matches!(result, EndedNotes::Admitted(Admission::Queued(_))));
+    let folder = inputs(root).join(&id);
     let job = root.join("local/notes-jobs").join(format!("{id}.json"));
-    (ended, inputs(root).join(&id), job)
+    (ended, folder, job)
+}
+
+fn legacy_receipt(folder: &Path, job: &Path) -> Vec<u8> {
+    let revision = crate::core::recording_source::revision::input(folder).unwrap();
+    fs::remove_file(folder.join("sidenote-notes-binding-2")).unwrap();
+    receipt_at_revision(&fs::read(job).unwrap(), &revision)
 }
 
 fn change_physical_override(hex: &Path, text: &str) {
@@ -609,13 +622,34 @@ fn guard2_backfill_rechecks_binding_under_the_job_claim() {
     let result = ended.admit_ended_notes(root, &hex, Automatic, |_, _, _| Ok(None::<()>));
     assert!(matches!(result.unwrap(), EndedNotes::Prepared(None)));
     assert_saved_bytes(&sidecar, &bytes[3]);
-    let (receipt, binding) = bound_receipt(&legacy, &bytes);
+    let unchanged = ended.admit_ended_notes(root, &hex, Automatic, |_, source, id| {
+        guard2_automatic(root, source, id)
+    });
+    assert!(matches!(
+        unchanged.unwrap(),
+        EndedNotes::Admitted(Admission::Existing(Some(_)))
+    ));
+    assert_saved_bytes(&job, &legacy);
+    assert!(!marker.exists());
+    let accepted = std::rc::Rc::new(Cell::new(None));
     input::AFTER_LEGACY_CLASSIFICATION.set(Some(Box::new({
         let job = job.clone();
-        let (receipt, binding) = (receipt.clone(), binding.clone());
+        let root = root.to_path_buf();
+        let id = ended.id.clone();
+        let marker = marker.clone();
+        let accepted = accepted.clone();
         move |folder, hex| {
-            fs::write(job, receipt).unwrap();
-            fs::write(folder.join("sidenote-notes-binding-2"), binding).unwrap();
+            let admission = queue::enqueue_request(
+                &root,
+                &inputs(&root),
+                &id,
+                Some(Request::TryAgain),
+                &guard2_settings(),
+                false,
+            )
+            .unwrap();
+            assert!(matches!(admission, Admission::Queued(_)));
+            accepted.set(Some((fs::read(job).unwrap(), fs::read(marker).unwrap())));
             fs::remove_file(folder.join(input::PART_BASELINES)).unwrap();
             change_physical_override(hex, "Synthetic changed frame");
         }
@@ -624,8 +658,9 @@ fn guard2_backfill_rechecks_binding_under_the_job_claim() {
         rejected_preparation(ended.admit_ended_notes(root, &hex, Automatic, unexpected_admission));
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
     assert!(!sidecar.exists());
+    let (receipt, binding) = accepted.take().unwrap();
     assert_saved_bytes(&job, &receipt);
-    assert_saved_bytes(&marker, binding.as_bytes());
+    assert_saved_bytes(&marker, &binding);
     for path in &outputs {
         assert_saved_bytes(path, b"Synthetic prior notes");
     }
@@ -668,7 +703,8 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
             .unwrap()
     };
 
-    let legacy = fs::read(&job).unwrap();
+    let legacy = legacy_receipt(&folder, &job);
+    fs::write(&job, &legacy).unwrap();
     fs::remove_file(sidecar).unwrap();
     assert!(matches!(submit(), EndedNotes::Prepared(None)));
     assert_saved_bytes(sidecar, &snapshot[3]);
@@ -809,6 +845,112 @@ fn guard2_preparation_verifies_bound_capture_before_legacy_backfill() {
         files.each_ref().map(|file| fs::read(file).unwrap()),
         snapshot
     );
+}
+
+#[test]
+fn guard2_interrupted_binding_recovers_the_same_admission() {
+    use store_io::WriteStage::{Flush, Published, Replace};
+    for stage in [Flush, Replace, Published] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let hex = root.join("hex");
+        let id = guard2_recording(root, &hex).id;
+        let ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+        ended.clone().prepare_notes(root, &hex).unwrap();
+        crate::core::recording_guard::keep_in(root, &id).unwrap();
+        let folder = inputs(root).join(&id);
+        let job = root.join("local/notes-jobs").join(format!("{id}.json"));
+        store_io::write(
+            &root.join("local/recording-source.json"),
+            &serde_json::json!({"delivered":[id],"revisions":{}}),
+        )
+        .unwrap();
+        let mut outputs = synthetic_outputs(&folder).to_vec();
+        outputs.push(folder.join("previous-summary.json"));
+        fs::write(&outputs[2], b"Synthetic prior notes").unwrap();
+        let marker = folder.join("sidenote-notes-binding-2");
+        let sidecar = folder.join(input::PART_BASELINES);
+        let revision = external_baselines::Capture::read(&folder, &ended)
+            .unwrap()
+            .revision();
+        let submit = || {
+            read(root, &ended.id)
+                .unwrap()
+                .unwrap()
+                .admit_ended_notes(root, &hex, Automatic, |_, source, id| {
+                    guard2_automatic(root, source, id)
+                })
+                .unwrap()
+        };
+
+        queue::FAIL_BINDING_AT.set(Some(stage));
+        let EndedNotes::Prepared(Some(error)) = submit() else {
+            panic!("binding fault did not interrupt admission");
+        };
+        assert_eq!(error.to_string(), "Synthetic binding publication failure");
+        let receipt = fs::read(&job).unwrap();
+        let row: serde_json::Value = serde_json::from_slice(&receipt).unwrap();
+        assert_eq!(row["input_revision"], revision);
+        assert_eq!(row["state"], "queued");
+        let generation = serde_json::from_value(row["generation"].clone()).unwrap();
+        assert_eq!(marker.exists(), stage == Published);
+        let check_outputs = || {
+            for path in &outputs {
+                assert_saved_bytes(path, b"Synthetic prior notes");
+            }
+        };
+        check_outputs();
+
+        if stage == Flush {
+            let frames = fs::read(&sidecar).unwrap();
+            let refuse = || {
+                rejected_preparation(ended.admit_ended_notes(
+                    root,
+                    &hex,
+                    Automatic,
+                    unexpected_admission,
+                ))
+            };
+            fs::remove_file(&sidecar).unwrap();
+            assert_eq!(refuse().kind(), io::ErrorKind::NotFound);
+            assert!(!marker.exists());
+            assert_saved_bytes(&job, &receipt);
+            let mut edited = frames.clone();
+            let text = edited
+                .windows(9)
+                .position(|bytes| bytes == b"Synthetic")
+                .unwrap();
+            edited[text] = b's';
+            fs::write(&sidecar, edited).unwrap();
+            assert_eq!(
+                store_io::message(&refuse()),
+                Some("Admitted recording input changed")
+            );
+            assert!(!marker.exists());
+            assert_saved_bytes(&job, &receipt);
+            fs::write(&sidecar, frames).unwrap();
+        }
+
+        assert!(
+            matches!(submit(), EndedNotes::Admitted(Admission::Existing(Some(actual)))
+            if actual == generation)
+        );
+        assert_saved_bytes(&job, &receipt);
+        assert_saved_bytes(&marker, revision.as_bytes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(fs::metadata(&marker).unwrap().nlink(), 1);
+        }
+        let launches = Cell::new(0);
+        queue::start_worker_in(root, &hex, i64::MAX, || {
+            launches.set(launches.get() + 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(launches.get(), 1);
+        check_outputs();
+    }
 }
 
 #[test]

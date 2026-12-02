@@ -257,19 +257,18 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
     ended = end(second_id);
     let folder = meeting_parts::inputs(root).join(ID);
     let admitted = ended
-        .admit_ended_notes(root, hex, Automatic, |_, _, id| {
-            let saved = meeting_parts::read(root, id)?.unwrap();
-            let capture = Capture::read(&folder, &saved)?;
-            if !capture.eligible(root, id, &capture.revision(), true)? {
-                return Ok(None);
-            }
-            queue::bind_fixture(root, &folder, &saved, &settings).map(Some)
+        .admit_ended_notes(root, hex, Automatic, |_, inputs, id| {
+            queue::enqueue_request(root, inputs, id, None, &settings, false).map(Some)
         })
         .unwrap();
-    let EndedNotes::Admitted(generation) = admitted else {
+    let EndedNotes::Admitted(Admission::Queued(generation)) = admitted else {
         panic!("resumed capture was not admitted")
     };
     let mut unknown = Capture::read(&folder, &ended).unwrap();
+    assert_eq!(
+        fs::read(folder.join("sidenote-notes-binding-2")).unwrap(),
+        unknown.revision().as_bytes()
+    );
     let mut manifest: serde_json::Value = serde_json::from_slice(&unknown.manifest).unwrap();
     manifest["duration_ms"] = serde_json::Value::Null;
     unknown.manifest = serde_json::to_vec(&manifest).unwrap();
@@ -326,6 +325,7 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
     );
     let job = queue::read(root, ID).unwrap().unwrap();
     assert_eq!(job.state, expected);
+    assert_eq!(job.generation, Some(generation));
     if expected == JobState::InputBlocked {
         assert_eq!(fs::read_to_string(&export).unwrap(), "stale export");
     }
@@ -339,7 +339,6 @@ fn retained_capture_after_change(speech_after_capture: &str, expected: JobState)
         "prompt lost retained duration"
     );
     assert!(fs::read_to_string(export).unwrap().contains(PRIVATE));
-    assert_eq!(job.generation, Some(generation));
 }
 
 fn blocked_capture_setup() -> (Temp, PathBuf, NotesSettings, Generation) {

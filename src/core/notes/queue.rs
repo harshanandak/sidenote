@@ -107,7 +107,7 @@ pub(crate) fn verified_ended_capture(
 ) -> io::Result<Option<Capture>> {
     let job = read(root, &saved.id)?;
     let revision = job.as_ref().and_then(|job| job.input_revision.as_deref());
-    if !binding(folder, saved.parts.len(), revision)? {
+    if binding(folder, saved.parts.len(), revision)? == Binding::Unbound {
         return Ok(None);
     }
     verify_capture(folder, saved, revision).map(Some)
@@ -147,7 +147,14 @@ fn read_binding_marker(path: &Path) -> io::Result<Vec<u8>> {
     Snapshot::read_file(path, 128)
 }
 
-fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<bool> {
+#[derive(PartialEq)]
+enum Binding {
+    Unbound,
+    Bound,
+    Pending(String),
+}
+
+fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<Binding> {
     let ended = revision.and_then(|r| r.strip_prefix("ended:"));
     let current = ended.is_some_and(|r| {
         r.split(':')
@@ -157,13 +164,21 @@ fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<bo
     });
     let valid = ended
         .and_then(|r| r.split_once(':'))
-        .is_some_and(|(_, digest)| {
-            current && digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())
-        });
-    match read_binding_marker(&binding_path(folder, parts)) {
-        Ok(bytes) if valid && revision.map(str::as_bytes) == Some(bytes.as_slice()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound && !current => Ok(false),
-        Err(error)
+        .filter(|(count, digest)| {
+            count.parse::<usize>().ok() == Some(parts)
+                && digest.len() == 64
+                && digest.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .and(revision);
+    match (read_binding_marker(&binding_path(folder, parts)), valid) {
+        (Ok(bytes), Some(key)) if bytes == key.as_bytes() => Ok(Binding::Bound),
+        (Err(error), Some(key)) if error.kind() == io::ErrorKind::NotFound => {
+            Ok(Binding::Pending(key.to_owned()))
+        }
+        (Err(error), _) if error.kind() == io::ErrorKind::NotFound && !current => {
+            Ok(Binding::Unbound)
+        }
+        (Err(error), _)
             if error.kind() == io::ErrorKind::PermissionDenied
                 && !core::meeting_delete::busy(&error) =>
         {
@@ -171,11 +186,16 @@ fn binding(folder: &Path, parts: usize, revision: Option<&str>) -> io::Result<bo
                 "Restore read access to the original notes binding",
             ))
         }
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        (Err(error), _) if error.kind() != io::ErrorKind::NotFound => Err(error),
         _ => Err(store_io::invalid(
             "Restore the original notes receipt and prepared input",
         )),
     }
+}
+
+fn ended_aggregate(root: &Path, id: &str) -> io::Result<Option<core::meeting_parts::Meeting>> {
+    Ok(core::meeting_parts::read(root, id)?
+        .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len()))
 }
 
 fn current_binding(
@@ -183,13 +203,14 @@ fn current_binding(
     id: &str,
     revision: Option<&str>,
 ) -> io::Result<Option<(PathBuf, core::meeting_parts::Meeting)>> {
-    let Some(saved) = core::meeting_parts::read(root, id)?
-        .filter(|saved| saved.ended_in_hex() && saved.requested_parts == saved.parts.len())
-    else {
+    let Some(saved) = ended_aggregate(root, id)? else {
         return Ok(None);
     };
     let folder = core::meeting_parts::inputs(root).join(id);
-    Ok(binding(&folder, saved.parts.len(), revision)?.then_some((folder, saved)))
+    Ok(
+        (binding(&folder, saved.parts.len(), revision)? != Binding::Unbound)
+            .then_some((folder, saved)),
+    )
 }
 
 fn binding_refused(root: &Path, id: &str, revision: Option<&str>) -> bool {
@@ -235,7 +256,7 @@ fn retained_capture(
     saved: &core::meeting_parts::Meeting,
     job: &Job,
 ) -> io::Result<Option<Capture>> {
-    if !binding(folder, saved.parts.len(), job.input_revision.as_deref())? {
+    if binding(folder, saved.parts.len(), job.input_revision.as_deref())? == Binding::Unbound {
         return Ok(None);
     }
     verify_capture(folder, saved, job.input_revision.as_deref()).map(Some)
@@ -507,6 +528,40 @@ fn complete(folder: &Path) -> bool {
     manifest(folder).is_ok_and(|m| m["status"] == "complete")
 }
 
+fn has_baselines(folder: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(folder.join(external_baselines::FILE)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(in crate::core) static FAIL_BINDING_AT: std::cell::Cell<Option<store_io::WriteStage>> =
+        const { std::cell::Cell::new(None) };
+}
+
+// Called under the job lock, after classifying this marker as absent.
+fn publish_binding(path: &Path, revision: &str) -> io::Result<()> {
+    store_io::atomic_write_checked(path, revision.as_bytes(), |_stage| {
+        #[cfg(test)]
+        if FAIL_BINDING_AT.get() == Some(_stage) {
+            FAIL_BINDING_AT.set(None);
+            return Err(io::Error::other("Synthetic binding publication failure"));
+        }
+        Ok(())
+    })
+}
+
+fn commit(path: &Path, job: &Job, marker: Option<&Path>) -> io::Result<()> {
+    store_io::write(path, job)?;
+    if let Some((path, revision)) = marker.zip(job.input_revision.as_deref()) {
+        publish_binding(path, revision)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(super) fn regenerate_in(
     root: &Path,
@@ -555,47 +610,83 @@ pub(crate) fn enqueue_request(
         }
         return Ok(Admission::Skipped);
     }
-    if mode.is_none()
+    let source = core::meeting_parts::source(root, meetings, id);
+    let folder = source.join(id);
+    let saved = ended_aggregate(root, id)?;
+    let prepared = saved.is_some() && has_baselines(&folder)?;
+    if !prepared
+        && mode.is_none()
         && core::recording_guard::eligibility(root, meetings, id)?
             != core::recording_guard::Eligibility::Eligible
     {
         return Ok(Admission::Skipped);
     }
-    let source = core::meeting_parts::source(root, meetings, id);
-    let meetings = source.as_path();
-    let revision = core::recording_source::revision::input(&meetings.join(id))?;
-    let unchanged = |job: &Job| {
-        job.input_revision.as_ref() == Some(&revision)
+    let legacy_revision = (!prepared)
+        .then(|| core::recording_source::revision::input(&folder))
+        .transpose()?;
+    let unchanged = |job: &Job, revision: &str| {
+        job.input_revision.as_deref() == Some(revision)
             && (!matches!(job.state, JobState::Done { .. })
-                || meetings.join(id).join("english-summary.json").is_file())
+                || folder.join("english-summary.json").is_file())
     };
     // A running job holds the job lock for its whole run. An existing job that needs no
     // change answers without taking that lock, so enqueue never waits on or fails at it.
-    let keep = |job: &Job| {
-        (mode.is_none() && unchanged(job))
-            || (mode.is_some() && matches!(job.state, JobState::Running | JobState::Queued))
+    let active = |job: &Job| matches!(job.state, JobState::Running | JobState::Queued);
+    let keep = |job: &Job, revision: &str| {
+        (mode.is_none() && unchanged(job, revision)) || (mode.is_some() && active(job))
     };
     let previous = read(root, id)?;
-    let check = |job: Option<&Job>| {
-        current_binding(root, id, job.and_then(|j| j.input_revision.as_deref()))
-            .map(|binding| binding.is_some())
+    let receipt = previous
+        .as_ref()
+        .and_then(|job| job.input_revision.as_deref());
+    let binding_before_lock = match &saved {
+        Some(saved) => binding(&folder, saved.parts.len(), receipt)?,
+        None => Binding::Unbound,
     };
-    check(previous.as_ref())?;
-    if let Some(job) = previous.filter(keep) {
-        return Ok(Admission::Existing(job.generation));
+    if let Some(job) = previous.as_ref().filter(|job| match binding_before_lock {
+        Binding::Bound => prepared && (mode.is_none() || active(job)),
+        Binding::Unbound => legacy_revision.as_deref().is_some_and(|key| keep(job, key)),
+        Binding::Pending(_) => false,
+    }) {
+        return Ok(Admission::Existing(job.generation.clone()));
     }
     let _lock = core::meeting_delete::MeetingClaim::lock(&jobs(root).join(format!("{id}.lock")))?;
     #[cfg(test)]
     if let Some(checkpoint) = ON_ADMISSION_LOCK.take() {
         checkpoint();
     }
+    let saved = ended_aggregate(root, id)?;
     let previous = read(root, id)?;
-    if check(previous.as_ref())? {
-        return Err(store_io::invalid(
-            "This notes request is already bound to its prepared input",
-        ));
-    }
-    if let Some(job) = previous.as_ref().filter(|job| keep(job)) {
+    let capture_parts = if let Some(saved) = saved {
+        let receipt = previous
+            .as_ref()
+            .and_then(|job| job.input_revision.as_deref());
+        let state = binding(&folder, saved.parts.len(), receipt)?;
+        if state != Binding::Unbound {
+            verify_capture(&folder, &saved, receipt)?;
+            if let Binding::Pending(revision) = state {
+                publish_binding(&binding_path(&folder, saved.parts.len()), &revision)?;
+            }
+            if mode.is_none() || previous.as_ref().is_some_and(active) {
+                return Ok(Admission::Existing(previous.and_then(|job| job.generation)));
+            }
+            return Err(store_io::invalid(
+                "This notes request is already bound to its prepared input",
+            ));
+        }
+        (prepared || has_baselines(&folder)?).then_some(saved)
+    } else if prepared {
+        return Ok(Admission::Skipped);
+    } else {
+        None
+    };
+    let legacy_revision = match legacy_revision {
+        Some(key) if capture_parts.is_none() => key,
+        _ => core::recording_source::revision::input(&folder)?,
+    };
+    if capture_parts.is_none()
+        && let Some(job) = previous.as_ref().filter(|job| keep(job, &legacy_revision))
+    {
         return Ok(Admission::Existing(job.generation.clone()));
     }
     let recovery = mode == Some(Request::UseCodex);
@@ -616,17 +707,43 @@ pub(crate) fn enqueue_request(
     } else {
         mode
     };
-    let folder = meetings.join(id);
     store_io::reject_reparse(&folder)?;
     if !complete(&folder) {
         return Err(store_io::invalid("Meeting is not complete"));
     }
+    let marker = capture_parts
+        .as_ref()
+        .map(|saved| binding_path(&folder, saved.parts.len()));
+    let path = job_path(root, id);
+    let revision = if let Some(saved) = &capture_parts {
+        let capture = Capture::read(&folder, saved)?;
+        let revision = capture.revision();
+        if mode.is_none() && !capture.eligible(root, id, &revision, true)? {
+            return Ok(Admission::Skipped);
+        }
+        if mode.is_none()
+            && let Some(job) = previous
+                .as_ref()
+                .filter(|job| unchanged(job, &legacy_revision))
+        {
+            return Ok(Admission::Existing(job.generation.clone()));
+        }
+        revision
+    } else {
+        legacy_revision.clone()
+    };
     let sorting = matches!(mode, Some(Request::SortAgain | Request::RedoTasks));
     let changed = (mode.is_none() || core::meeting_parts::read(root, id)?.is_some())
-        && (previous
-            .as_ref()
-            .is_some_and(|job| job.input_revision.as_ref() != Some(&revision))
-            || (previous.is_none() && core::recording_source::input_changed(root, id, &revision)));
+        && (previous.as_ref().is_some_and(|job| {
+            let prior = job.input_revision.as_deref();
+            let key = if prior.is_some_and(|key| key.starts_with("ended:")) {
+                &revision
+            } else {
+                &legacy_revision
+            };
+            prior != Some(key)
+        }) || (previous.is_none()
+            && core::recording_source::input_changed(root, id, &legacy_revision)));
     let replace_summary = confirmed_regeneration
         || (core::meeting_parts::read(root, id)?.is_some() && mode.is_some())
         || changed
@@ -641,7 +758,7 @@ pub(crate) fn enqueue_request(
             fallback: false,
             tasks_failed: !folder.join("tasks.json").is_file(),
         };
-        store_io::write(&job_path(root, id), &preserved)?;
+        commit(&path, &preserved, marker.as_deref())?;
         return Ok(Admission::Existing(preserved.generation));
     }
     if sorting && !folder.join("english-summary.json").is_file() {
@@ -668,7 +785,7 @@ pub(crate) fn enqueue_request(
     }
     let generation = Generation::new()?;
     next.generation = Some(generation.clone());
-    store_io::write(&job_path(root, id), &next)?;
+    commit(&path, &next, marker.as_deref())?;
     Ok(Admission::Queued(generation))
 }
 
