@@ -81,8 +81,8 @@ pub fn pane_layout(width: f32, height: f32, narrow: bool, detail_open: bool) -> 
 /// Whether the current page has opened a detail pane beside or over its list.
 pub(in crate::ui) fn pane_open(s: &State) -> bool {
     match s.page() {
-        Page::Check => s.check.panel,
-        Page::Memory => s.memory.panel,
+        Page::Check => s.finding_panel_target().is_some(),
+        Page::Memory => s.memory.panel_target().is_some(),
         Page::Tasks => s.tasks.panel.is_some(),
         Page::Meetings => {
             s.meeting_ui.tabs
@@ -126,9 +126,11 @@ pub fn pane_edge(pane: El, p: Palette) -> El {
 #[cfg(test)]
 mod tests {
     use crate::ui::{
-        State, nav, tasks,
+        State,
+        check::CheckState,
+        memory, nav, tasks,
         theme::{self, palette},
-        widgets::{PaneLayout, PaneRect, pane_edge, pane_layout, pane_open},
+        widgets::{PaneLayout, PaneRect, pane_edge, pane_layout, pane_open, split_geometry},
     };
     use rune::{
         Color, Cx, El, Env, Runtime, Shadow, el,
@@ -233,6 +235,7 @@ mod tests {
             nav::Page::Memory => {
                 s.memory_open = true;
                 s.memory.migrated = true;
+                s.memory.browse = true;
                 s.memory.records.push(serde_json::from_value(json!({
                     "id": "demo-record", "type": "decision", "text": "Synthetic decision", "project": "Demo",
                     "people": [], "sources": [], "first_seen": null, "last_confirmed": null,
@@ -247,7 +250,7 @@ mod tests {
                 std::fs::create_dir_all(&folder).unwrap();
                 std::fs::write(
                     folder.join("english-summary.json"),
-                    r#"{"title":"Demo meeting","context":["Synthetic summary"]}"#,
+                    r#"{"title":"Demo meeting","context":["Synthetic summary"],"todo":[{"task":"Confirm the date"}]}"#,
                 )
                 .unwrap();
                 std::fs::write(
@@ -265,6 +268,20 @@ mod tests {
         s
     }
 
+    fn detail_runtime(s: State) -> Runtime<State> {
+        s.sidebar_sized.set(true);
+        s.app_w.set(1320.0);
+        let mut rt = Runtime::with_text(
+            s,
+            crate::ui::view,
+            (1320.0, 820.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.frame(0.0);
+        rt
+    }
+
     #[test]
     fn split_geometry_uses_the_372_pane() {
         let root = tempfile::tempdir().unwrap();
@@ -275,22 +292,21 @@ mod tests {
         ] {
             let s = detail_state(page, root.path());
             s.sidebar_open.set(true);
-            s.sidebar_sized.set(true);
-            s.app_w.set(1320.0);
-            let mut rt = Runtime::with_text(
-                s,
-                crate::ui::view,
-                (1320.0, 820.0),
-                Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
-            );
-            let (border, overlay) = (780.0 + nav::width(&rt.state), 779.0 + nav::width(&rt.state));
-            for (width, expected_detail) in [
-                (1320.0, 372.0),
-                (border, 372.0),
-                (overlay, 779.0),
-                (360.0, 360.0),
+            let mut rt = detail_runtime(s);
+            let sidebar = nav::width(&rt.state);
+            for (width, expected_detail, docked) in [
+                (1320.0, 372.0, true),
+                (1172.0 + sidebar, 372.0, true),
+                (1072.0 + sidebar, 372.0, true),
+                (780.0 + sidebar, 372.0, true),
+                (779.0 + sidebar, 779.0, true),
+                (780.0 + sidebar, 372.0, true),
+                (780.0, 372.0, false),
+                (779.0, 779.0, false),
+                (780.0, 372.0, false),
+                (360.0, 360.0, false),
             ] {
+                rt.update(|s, _| s.sidebar_open.set(docked));
                 rt.set_viewport((width, 820.0), 1.0);
                 rt.settle_all();
                 rt.frame(0.0);
@@ -305,14 +321,25 @@ mod tests {
                     page_rect[0] + page_rect[2],
                     "{panel_key} at {width}"
                 );
-                if page == nav::Page::Check {
-                    let edge = rt.presented("detail-pane-edge").map(|pose| pose.0);
+                let divider_key = match page {
+                    nav::Page::Check => Some("detail-pane-edge"),
+                    nav::Page::Memory => Some("panel-divider"),
+                    _ => None,
+                };
+                if let Some(key) = divider_key {
+                    let edge = rt.presented(key).map(|pose| pose.0);
                     assert_eq!(
                         edge,
                         (expected_detail == 372.0)
                             .then_some([detail[0], detail[1], 1.0, detail[3]]),
-                        "Check divider at {width}"
+                        "{key} at {width}"
                     );
+                }
+                if page == nav::Page::Memory && expected_detail == 372.0 {
+                    let list = rt.presented("memory-scroll").unwrap().0;
+                    let budget = split_geometry(&rt.state, true).0;
+                    assert_eq!(list[2], budget, "Memory list at {width}");
+                    assert_eq!(list[0] + list[2], detail[0], "Memory divider at {width}");
                 }
             }
         }
@@ -332,15 +359,9 @@ mod tests {
         s.meetings.iter_mut().for_each(|m| m.lines.clear());
         assert!(!pane_open(&s), "no transcript to show");
 
-        s.selected = None;
-        s.check_open = true;
-        s.open_finding("demo-finding");
-        assert!(pane_open(&s));
-        s.close_finding();
-        assert!(!pane_open(&s));
-
-        s.memory_open = true;
-        s.open_record("demo-record");
+        let meetings = s.meetings;
+        let mut s = detail_state(nav::Page::Memory, root.path());
+        s.meetings = meetings;
         assert!(pane_open(&s));
         s.close_record();
         assert!(!pane_open(&s));
@@ -348,12 +369,44 @@ mod tests {
 
         s.view = tasks::View::Tasks;
         assert!(!pane_open(&s), "the Memory flag is still set");
-        for panel in [tasks::Panel::Add, tasks::Panel::Task(("demo".into(), 0))] {
-            s.tasks.panel = Some(panel);
-            assert!(pane_open(&s));
-        }
+        s.open_add();
+        assert!(pane_open(&s));
+        let t = &mut s.tasks;
+        t.items = core::build_tasks(
+            &s.meetings,
+            &t.pipeline,
+            &t.projects,
+            &t.overrides,
+            &t.checked,
+        );
+        assert!(s.open_task("1800000000001-1", 0));
+        assert!(pane_open(&s));
         s.view = tasks::View::People;
         assert!(!pane_open(&s), "the Tasks flag is still set");
+    }
+
+    #[test]
+    fn pane_open_follows_the_view_when_a_target_disappears() {
+        let root = tempfile::tempdir().unwrap();
+        let mut check = detail_runtime(detail_state(nav::Page::Check, root.path()));
+        assert!(check.find("check-panel").is_some() && pane_open(&check.state));
+        check.update(|s, _| s.check.apply_refresh(CheckState::read_refresh(None)));
+        check.frame(0.0);
+        assert!(check.state.check.panel && check.find("check-panel").is_none());
+        assert!(!pane_open(&check.state));
+        check.update(|s, _| s.close_finding());
+        assert!(!pane_open(&check.state));
+
+        let mut memory = detail_runtime(detail_state(nav::Page::Memory, root.path()));
+        assert!(memory.find("memory-panel").is_some() && pane_open(&memory.state));
+        memory.update(|s, _| {
+            s.memory_edit_start("demo-record");
+            s.close_record();
+            s.memory.tab = memory::Tab::Review;
+        });
+        memory.frame(0.0);
+        assert!(memory.state.memory.panel && memory.find("memory-panel").is_none());
+        assert!(!pane_open(&memory.state));
     }
 
     #[test]

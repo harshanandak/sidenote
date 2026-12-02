@@ -744,10 +744,10 @@ pub fn dot(size: f32, ink: Color) -> El {
 
 /// Where a list page and its right-hand panel sit: the list's width with the panel open, the
 /// panel's width, and whether the panel covers the list because there is no room for both.
-pub fn split_geometry(s: &State, narrow: bool, panel_open: bool) -> (f32, f32, bool) {
+pub fn split_geometry(s: &State, panel_open: bool) -> (f32, f32, bool) {
     let width = (s.app_w.get() - super::nav::width(s)).max(0.0);
     // Callers also probe the mode before deciding whether they have a panel to render.
-    let layout = pane_layout(width, s.pane_h.get(), narrow, true);
+    let layout = pane_layout(width, s.pane_h.get(), false, true);
     let list = layout
         .list
         .filter(|_| panel_open)
@@ -811,17 +811,22 @@ pub fn panel_frame(key: &str, top: El, viewport: El, foot: El, p: Palette) -> El
         .child(foot)
 }
 
-/// The list column, a hairline and the panel, side by side; or the panel alone when it covers
-/// the list.
+/// The list and panel side by side, or the panel alone when it covers the list.
 pub fn list_and_panel(list: El, panel: Option<El>, panel_w: f32, overlay: bool, p: Palette) -> El {
     let body = row().w_full().grow(1.0).min_h(0.0).min_w(0.0);
     match panel {
         None => body.child(list),
         Some(panel) if overlay => body.child(panel.grow(1.0)),
-        Some(panel) => body
-            .child(list)
-            .child(el().w(1.0).h_full().fill(p.line))
-            .child(panel.w(panel_w)),
+        Some(panel) => body.child(list).child(
+            panel.w(panel_w).child(
+                el().key("panel-divider")
+                    .pin(Some(0.0), Some(0.0), None, Some(0.0))
+                    .w(1.0)
+                    .fill(p.line)
+                    .inert()
+                    .a11y_hidden(),
+            ),
+        ),
     }
 }
 

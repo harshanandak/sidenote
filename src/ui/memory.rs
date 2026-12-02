@@ -18,7 +18,8 @@ use rune::{El, Key, KeyEvent, TextEdit, Tx, col, el, row};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea, TextInput};
 use sidenote::core::memory::{
     AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryRecord, MemorySource, MemoryStore,
-    MigrationPreview, PendingProposal, ProposalOp, RecordStatus, RecordType, RevisionRequest,
+    MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp, RecordStatus, RecordType,
+    RevisionRequest,
 };
 use std::{collections::HashMap, io, rc::Rc};
 mod landing;
@@ -2261,27 +2262,31 @@ fn candidate_panel(
     )
 }
 
-fn panel(s: &State, k: &Kit, overlay: bool, p: Palette) -> Option<El> {
-    let m = &s.memory;
-    if !m.panel {
-        return None;
+pub(super) enum PanelTarget<'a> {
+    Candidate(&'a MigrationCandidate),
+    Proposal(&'a PendingProposal),
+    Record(&'a MemoryRecord),
+}
+
+impl MemState {
+    pub(super) fn panel_target(&self) -> Option<PanelTarget<'_>> {
+        let id = self.cursor.as_deref().filter(|_| self.panel)?;
+        if !self.migrated {
+            self.preview
+                .as_ref()?
+                .candidates
+                .iter()
+                .find(|c| c.record.id == id)
+                .map(PanelTarget::Candidate)
+        } else if self.tab == Tab::Review {
+            self.proposals
+                .iter()
+                .find(|p| p.proposal.id == id)
+                .map(PanelTarget::Proposal)
+        } else {
+            self.record(id).map(PanelTarget::Record)
+        }
     }
-    let id = m.cursor.as_deref()?;
-    if !m.migrated {
-        let c = m
-            .preview
-            .as_ref()?
-            .candidates
-            .iter()
-            .find(|c| c.record.id == id)?;
-        return Some(candidate_panel(s, k, c, overlay, p));
-    }
-    if m.tab == Tab::Review {
-        let pp = m.proposals.iter().find(|x| x.proposal.id == id)?;
-        return Some(proposal_panel(s, pp, overlay, p));
-    }
-    let r = m.record(id)?;
-    Some(record_panel(s, k, r, overlay, p))
 }
 
 pub(super) fn refresh_status(m: &MemState, p: Palette) -> El {
@@ -2296,9 +2301,13 @@ pub(super) fn refresh_status(m: &MemState, p: Palette) -> El {
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
-    let probe = split_geometry(s, narrow, true);
-    let shown = panel(s, k, probe.2, p);
-    let (list_w, panel_w, overlay) = split_geometry(s, narrow, shown.is_some());
+    let target = m.panel_target();
+    let (list_w, panel_w, overlay) = split_geometry(s, target.is_some());
+    let shown = target.map(|target| match target {
+        PanelTarget::Candidate(c) => candidate_panel(s, k, c, overlay, p),
+        PanelTarget::Proposal(proposal) => proposal_panel(s, proposal, overlay, p),
+        PanelTarget::Record(record) => record_panel(s, k, record, overlay, p),
+    });
     let ask_scroll = if overlay && shown.is_some() {
         "memory-panel-scroll"
     } else if m.settle_all {

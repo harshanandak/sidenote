@@ -232,7 +232,7 @@ impl State {
     /// True when the transcript would take the whole page, because there is no room for it
     /// beside the summary.
     pub fn transcript_covers(&self) -> bool {
-        self.meeting_ui.tabs && split_geometry(self, self.narrow.get(), true).2
+        self.meeting_ui.tabs && split_geometry(self, true).2
     }
 
     /// Shows or hides the transcript, when this meeting has one.
@@ -365,10 +365,10 @@ fn tab_button(
 }
 
 /// Summary, Your notes and Transcript, then the "..." menu at the far end.
-fn tab_row(s: &State, k: &Kit, m: &Meeting, narrow: bool, p: Palette, layer: &mut Vec<El>) -> El {
+fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> El {
     let tab = main_tab(s, m);
     let panel_on = s.transcript_open && !m.lines.is_empty();
-    let covers = panel_on && split_geometry(s, narrow, true).2;
+    let covers = panel_on && s.transcript_covers();
     let mut tabs = row().gap(14.0).items_end().min_w(0.0).child(
         tab_button(
             "tab-summary",
@@ -1040,7 +1040,7 @@ fn document(
         body = body.child(form);
     }
     body = body.children(super::notes_status::meeting_banner(s, m, p).map(|b| b.mt(20.0)));
-    body = body.child(tab_row(s, k, m, narrow, p, layer).mt(20.0));
+    body = body.child(tab_row(s, k, m, p, layer).mt(20.0));
     match main_tab(s, m) {
         Tab::Summary => {
             let body = summary_sections(s, m, p, body);
@@ -1081,7 +1081,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         pane = pane.child(notice_bar(note, p));
     }
     let panel_on = s.transcript_open && !m.lines.is_empty();
-    let (_, panel_w, covers) = split_geometry(s, narrow, panel_on);
+    let (_, panel_w, covers) = split_geometry(s, panel_on);
     // No room beside the summary: the transcript is the page, and the Ask bar stays at the
     // bottom so people can still ask about what they are reading.
     if panel_on && covers {
@@ -1092,7 +1092,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .px(if narrow { 20.0 } else { 40.0 })
                     .pt(if narrow { 8.0 } else { 18.0 })
                     .child(text_title(&m.title, 24.0, p).mb(12.0))
-                    .child(tab_row(s, k, m, narrow, p, layer)),
+                    .child(tab_row(s, k, m, p, layer)),
             )
             .child(transcript_panel(s, k, m, true, true, p).grow(1.0))
             .child(ask::overlay(s, k, p, "transcript-scroll", layer));

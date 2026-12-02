@@ -579,6 +579,13 @@ impl State {
             .map(|i| (i, &r.content.findings[i]))
     }
 
+    pub(super) fn finding_panel_target(&self) -> Option<(&DailyCheck, usize)> {
+        let c = &self.check;
+        let r = c.report.as_ref().filter(|_| c.panel)?;
+        let (i, _) = self.finding_by_key(c.cursor.as_deref()?)?;
+        Some((r, i))
+    }
+
     pub fn open_finding(&mut self, key: &str) {
         self.check.cursor = Some(key.to_string());
         self.check.panel = true;
@@ -2605,7 +2612,7 @@ fn list_column(
     }
     let side = if narrow {
         16.0
-    } else if s.check.panel {
+    } else if pane_open(s) {
         24.0
     } else {
         40.0
@@ -2638,13 +2645,8 @@ fn list_column(
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let c = &s.check;
-    let open_row = c.report.as_ref().filter(|_| pane_open(s)).and_then(|r| {
-        let key = c.cursor.as_deref()?;
-        (0..r.content.findings.len())
-            .find(|&i| key_of(r, i) == key)
-            .map(|i| (r, i))
-    });
-    let (list_w, panel_w, overlay) = split_geometry(s, narrow, open_row.is_some());
+    let open_row = s.finding_panel_target();
+    let (list_w, panel_w, overlay) = split_geometry(s, open_row.is_some());
     let mut pane = col()
         .key("check-pane")
         .grow(1.0)
