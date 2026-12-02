@@ -1,4 +1,4 @@
-//! Compact manual teams and one guarded inline editor.
+//! Compact manual teams and their guarded editor.
 use super::{
     State, cards, icons, people::TeamEditor, roles, tasks::button, theme::Palette,
     widgets::hairline,
@@ -23,6 +23,7 @@ pub fn open(s: &mut State, original: Option<core::Team>) {
             .join(", "),
     );
     s.tasks.teams_notice = None;
+    s.people.detail = None;
     s.people.team_editor = Some(TeamEditor {
         original,
         advanced: false,
@@ -119,13 +120,20 @@ fn save(s: &mut State) {
         }),
     });
 }
-fn editor(s: &State, k: &Kit, p: Palette) -> El {
+pub(super) fn editor(s: &State, k: &Kit, p: Palette) -> El {
     let editor = s.people.team_editor.as_ref().unwrap();
     let mut out = col()
         .key("team-editor")
         .w_full()
         .padding(14.0)
         .gap(8.0)
+        .children(
+            s.tasks
+                .teams_notice
+                .as_ref()
+                .filter(|_| s.page() == super::nav::Page::People)
+                .map(|message| roles::SMALL.wrap(message, p.warn).role("status")),
+        )
         .child(roles::NAME.wrap(
             if editor.original.is_some() {
                 "Edit team"
@@ -293,6 +301,7 @@ fn editor(s: &State, k: &Kit, p: Palette) -> El {
     )
 }
 pub fn section(s: &State, k: &Kit, p: Palette) -> El {
+    let inline = s.page() != super::nav::Page::People;
     let mut out = col()
         .key("settings-teams")
         .fill(super::hex::settings::group_highlight(
@@ -383,24 +392,22 @@ pub fn section(s: &State, k: &Kit, p: Palette) -> El {
                     }),
                 ),
         );
-        if s.people
-            .team_editor
-            .as_ref()
-            .and_then(|e| e.original.as_ref())
-            .is_some_and(|t| t.name == team.name)
-        {
+        if inline && opened {
             panel = panel.child(hairline(p)).child(editor(s, k, p));
         }
     }
-    if s.people
-        .team_editor
-        .as_ref()
-        .is_some_and(|e| e.original.is_none())
+    if inline
+        && s.people
+            .team_editor
+            .as_ref()
+            .is_some_and(|e| e.original.is_none())
     {
         panel = panel.child(hairline(p)).child(editor(s, k, p));
     }
     out = out.child(panel);
-    if let Some(message) = &s.tasks.teams_notice {
+    if let Some(message) = &s.tasks.teams_notice
+        && (inline || s.people.team_editor.is_none())
+    {
         out = out.child(
             roles::SMALL
                 .wrap(
