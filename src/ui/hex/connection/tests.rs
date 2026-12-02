@@ -65,8 +65,9 @@ fn setup(
 
 #[test]
 fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
-    use crate::ui::Event;
-    use std::sync::mpsc;
+    use crate::ui::Event::Hex;
+    use Installation::Missing;
+    use std::sync::mpsc::{self, TryRecvError::Empty};
 
     let mut state = State::new();
     state.hex.settings_status_pending = true;
@@ -91,14 +92,11 @@ fn startup_verifier_does_not_block_construction_and_publishes_to_ui() {
     assert_eq!(state.hex.installation, Installation::Checking);
     assert!(state.hex.install_busy());
     assert!(!state.hex_needs_install());
-    assert!(matches!(
-        state.events_rx.try_recv(),
-        Err(mpsc::TryRecvError::Empty)
-    ));
+    assert!(matches!(state.events_rx.try_recv(), Err(Empty)));
 
     release.send(()).unwrap();
     let event = state.events_rx.recv_timeout(wait).unwrap();
-    assert!(matches!(event, Event::Hex(Msg::Installation(..))));
+    assert!(matches!(event, Hex(Msg::Installation(Missing, None))));
     state.apply_event(event);
     assert_eq!(state.hex.installation, Installation::Missing);
     assert!(!state.hex.install_busy());
