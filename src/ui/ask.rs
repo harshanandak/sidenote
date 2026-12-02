@@ -1678,6 +1678,9 @@ fn overlay_at(
         stack = stack.child(panel.max_w(ask_width).self_center());
     }
     if let Some(mut panel) = thread(s, k, &id, p) {
+        if reading.is_some() {
+            panel = panel.max_w(READING_COLUMN);
+        }
         if s.selected.is_some() && !s.meeting_ui.tabs && !s.on_live() {
             let mut slot = col().key("ask-thread-slot").w_full();
             if reading
