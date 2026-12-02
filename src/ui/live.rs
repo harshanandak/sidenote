@@ -1546,13 +1546,16 @@ fn transcript_panel(s: &State, p: Palette, cap: f32) -> El {
                 }),
         );
     let body = if let Some(error) = &feed.error {
-        error_state(
-            error,
-            "Your notes are still saved, and the full transcript appears after you stop.",
-            None,
-            p,
+        super::widgets::scroll(
+            error_state(
+                error,
+                "Your notes are still saved, and the full transcript appears after you stop.",
+                None,
+                p,
+            )
+            .key("live-panel-note"),
+            "live-tx-error-scroll",
         )
-        .key("live-panel-note")
     } else if feed.lines.is_empty() {
         let message = if live.phase == Phase::Paused {
             empty_state(

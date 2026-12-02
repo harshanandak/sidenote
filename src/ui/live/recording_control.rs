@@ -352,6 +352,65 @@ mod tests {
     }
 
     #[test]
+    fn live_transcript_error_scrolls_recovery_copy_beneath_hide() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        super::super::parts_scene(&mut state, "recording");
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        state.sidebar_open.set(false);
+        state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        state.live_notes = TextEdit::new("An invented note.\n".repeat(80));
+        state.saved.messages.push(core::Message {
+            role: "assistant".into(),
+            text: "An earlier answer.\n\n".repeat(40),
+            ..Default::default()
+        });
+        let live = state.live.as_mut().unwrap();
+        live.panel_open = true;
+        live.feed.lock().unwrap().error = Some(format!(
+            "Could not read the live transcript ({})",
+            std::io::ErrorKind::PermissionDenied
+        ));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (360.0, 835.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let recovery = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|el| {
+                    el.text.as_deref().is_some_and(|text| {
+                        text.ends_with("the full transcript appears after you stop.")
+                    })
+                })
+                .expect("transcript recovery copy")
+        };
+        let [x, y, w, h] = rt.presented("live-panel").unwrap().0;
+        assert_eq!(w, 271.0);
+        let hide = rt.presented("live-panel-hide").unwrap().0;
+        let before = recovery(&rt);
+        assert!(before.visible[3] + 1.0 < before.rect[3]);
+        rt.wheel(x + w / 2.0, y + h * 0.75, -300.0);
+        rt.frame(0.0);
+        let after = recovery(&rt);
+        assert!(after.rect[1] < before.rect[1]);
+        assert!(after.visible[3] + 1.0 >= after.rect[3]);
+        assert_eq!(rt.presented("live-panel-hide").unwrap().0, hide);
+        let [x, y, w, h] = hide;
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        rt.pointer_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(0.0);
+        assert!(!rt.state.live.as_ref().unwrap().panel_open);
+    }
+
+    #[test]
     fn live_recording_shows_elapsed_time_in_the_header_and_a_dot_in_the_dock() {
         crate::test_paths::isolate();
         for (width, height, narrow) in [
