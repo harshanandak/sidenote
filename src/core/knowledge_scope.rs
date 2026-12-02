@@ -1,5 +1,7 @@
 //! Authorization for knowledge reads, independent of the transport and grant store.
 
+pub mod consent;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
