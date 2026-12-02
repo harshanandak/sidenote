@@ -2587,10 +2587,8 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
         (16.0, 16.0, 358.0)
     };
     assert_eq!(pill[2], width);
-    assert_eq!(
-        pill[0] + pill[2] / 2.0,
-        pane[0] + (pane[2] + left - right) / 2.0
-    );
+    let notes = rect("sec-context");
+    assert_eq!((pill[0], pill[2]), (notes[0], notes[2]));
     assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0);
     assert!(pill[0] >= pane[0] + left);
     assert!(pill[0] + pill[2] <= pane[0] + pane[2] - right);
@@ -2628,6 +2626,69 @@ fn the_ask_bar_is_centered_at_390_wide() {
 #[test]
 fn the_ask_bar_is_centered_at_the_default_width() {
     the_bar_is_centered("the_ask_bar_is_centered_at_the_default_width", DEFAULT_SIZE);
+}
+
+#[test]
+fn the_ask_bar_is_centered_on_the_meeting_reading_column() {
+    if in_parent("the_ask_bar_is_centered_on_the_meeting_reading_column") {
+        return;
+    }
+    let mut rt = page_with_cited_point_at((1320.0, 900.0));
+    wait_for_memory_startup(&mut rt);
+    rt.set_system_reduced_motion(true);
+    rt.update(|s, _| {
+        scene_agents(s, ALL_AGENTS);
+        s.sidebar_sized.set(true);
+        s.thread_hidden = false;
+        s.saved.messages.push(Message {
+            role: "assistant".into(),
+            text: "The team decided to ship on Friday.".into(),
+            ..Default::default()
+        });
+    });
+    for tabs in [false, true] {
+        for width in [1320.0, 900.0, 820.0, 640.0, 360.0] {
+            rt.set_viewport((width, 900.0), 1.0);
+            for sidebar in [true, false] {
+                rt.update(|s, _| {
+                    s.sidebar_open.set(sidebar);
+                    s.meeting_ui.tabs = tabs;
+                    s.transcript_open = false;
+                });
+                settle_ask_bar(&mut rt);
+                assert_eq!(rt.state.sidebar_docked(), sidebar && width >= NARROW);
+                for transcript in [false, true] {
+                    if transcript {
+                        tap(
+                            &mut rt,
+                            if tabs {
+                                "tab-transcript"
+                            } else {
+                                "meeting-transcript"
+                            },
+                        );
+                        settle_ask_bar(&mut rt);
+                    }
+                    assert_eq!(rt.state.transcript_open, transcript);
+                    let column = match (tabs, transcript) {
+                        (false, false) => "meeting-point-pt-0-0",
+                        (false, true) => "meeting-transcript-surface",
+                        (true, true) if rt.state.transcript_covers() => "transcript-panel",
+                        (true, _) => "summary-top",
+                    };
+                    let [column_x, _, column_w, _] = rect_of(&rt, column);
+                    for key in ["ask-pill", "ask-thread"] {
+                        let [x, _, w, _] = rect_of(&rt, key);
+                        assert_eq!(
+                            (x, w),
+                            (column_x, column_w),
+                            "{key} at {width}, sidebar={sidebar}, tabs={tabs}, transcript={transcript}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 type AskPage = (fn(&mut State), &'static str, &'static str);

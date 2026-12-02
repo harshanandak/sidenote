@@ -8,7 +8,7 @@ use super::{
     todo,
     widgets::{
         COLUMN as READING_COLUMN, RAIL, RAIL_GAP, SIDE_GUTTER, WIDE_GUTTER, WIDE_WIDTH, chip,
-        hairline, heading, notice_bar, panel_top, point_row, pressable, quiet_button,
+        hairline, heading, notice_bar, page_shell, panel_top, point_row, pressable, quiet_button,
         screen_header, scroll, spaced_caps, split_geometry,
     },
 };
@@ -1055,8 +1055,6 @@ fn document(
     let mut body = col()
         .key("summary-top")
         .w_full()
-        .max_w(PAGE_COLUMN)
-        .px(if narrow { 20.0 } else { 40.0 })
         .pt(if narrow { 8.0 } else { 18.0 })
         // Room under the last line for the floating Ask bar.
         .pb(if floating_ask {
@@ -1113,6 +1111,20 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     }
     let panel_on = s.transcript_open && !m.lines.is_empty();
     let (_, panel_w, covers) = split_geometry(s, panel_on);
+    let ask = |layer: &mut Vec<El>, scroll| {
+        ask::reading_overlay(
+            s,
+            k,
+            p,
+            layer,
+            None,
+            ask::ReadingPlacement {
+                gutter: SIDE_GUTTER,
+                yield_thread: false,
+                scroll,
+            },
+        )
+    };
     // No room beside the summary: the transcript is the page, and the Ask bar stays at the
     // bottom so people can still ask about what they are reading.
     if panel_on && covers {
@@ -1125,17 +1137,27 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .child(text_title(&m.title, 24.0, p).mb(12.0))
                     .child(tab_row(s, k, m, p, layer)),
             )
-            .child(transcript_panel(s, k, m, true, true, p).grow(1.0))
-            .child(ask::overlay(s, k, p, "transcript-scroll", layer));
+            .child(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .px(SIDE_GUTTER)
+                    .items_center()
+                    .child(
+                        transcript_panel(s, k, m, true, true, p)
+                            .w_full()
+                            .max_w(READING_COLUMN)
+                            .grow(1.0),
+                    ),
+            )
+            .child(ask(layer, "transcript-scroll"));
     }
-    let doc = col()
-        .w_full()
-        .items_center()
-        .child(document(s, k, m, narrow, true, p, layer));
+    let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
     if !panel_on {
         return pane
             .child(ask::page_scroll(s, doc, "meeting-scroll"))
-            .child(ask::overlay(s, k, p, "meeting-scroll", layer));
+            .child(ask(layer, "meeting-scroll"));
     }
     // Wide: the summary and its Ask bar on the left, a hairline, the transcript on the right.
     let main = col()
@@ -1145,7 +1167,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .fill(p.bg)
         .child(ask::page_scroll(s, doc, "meeting-scroll"))
-        .child(ask::overlay(s, k, p, "meeting-scroll", layer));
+        .child(ask(layer, "meeting-scroll"));
     pane.child(
         row()
             .w_full()
