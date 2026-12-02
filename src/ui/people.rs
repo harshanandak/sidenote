@@ -371,7 +371,7 @@ pub fn person_row(
                 .child(
                     roles::META
                         .wrap("Suggested: Our team", p.soft)
-                        .min_w(0.0)
+                        .shrink()
                         .key(format!("person-suggestion-{id}")),
                 )
                 .child(
@@ -445,6 +445,7 @@ pub fn person_row(
                 .pl(46.0),
         );
     } else {
+        let open = person.open.to_string();
         line = line
             .px(TABLE_ROW_PADDING)
             .gap(TABLE_ROW_GAP)
@@ -456,11 +457,7 @@ pub fn person_row(
                     .w(52.0),
             )
             .child(roles::META.line(date, p.soft).w(LAST_SEEN_CELL))
-            .child(
-                roles::META
-                    .line(person.open.to_string(), p.soft)
-                    .w(OPEN_CELL),
-            )
+            .child(roles::META.line(open, p.soft).w(OPEN_CELL))
             .child(side_control(person, k, p))
             .child(menu.w(32.0));
     }
@@ -587,12 +584,8 @@ fn section(s: &State, k: &Kit, p: Palette, compact: bool, layer: &mut Vec<El>) -
     if let Some(message) = &s.people.notice {
         out = out.child(error_state("Could not update People", message, None, p));
     } else if let Some(message) = &s.people.affiliations.notice {
-        out = out.child(error_state(
-            "Could not read the team roster",
-            message,
-            None,
-            p,
-        ));
+        let title = "Could not read the team roster";
+        out = out.child(error_state(title, message, None, p));
     }
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();
     let label = if teams_open { "Close teams" } else { "Teams" };
@@ -719,37 +712,47 @@ fn section(s: &State, k: &Kit, p: Palette, compact: bool, layer: &mut Vec<El>) -
 mod tests {
     use super::fixture::{fixture, tap};
     use super::*;
-    use crate::ui::{Event, edit_worker::Job, theme};
-    use rune::{Key, Runtime, text::TextSystem};
+    use crate::ui::{Event, edit_worker::Job};
+    use rune::{Key, Runtime};
     use std::time::{Duration, Instant};
 
     #[test]
     fn external_suggestion_wraps_and_confirm_is_reachable_in_shared_shell() {
+        use crate::ui::theme;
         let root = tempfile::tempdir().unwrap();
         let mut rt = fixture(1320.0, 900.0);
         rt.update(|s, _| {
             s.store.root = root.path().into();
-            s.people.affiliations = core::people::Affiliations::with_roster(
-                &s.config,
-                "| Person | Role |\n|---|---|\n| Jamie | Designer |",
-            );
-            for meeting in &mut s.meetings {
-                meeting.summary.people.push("Jamie".into());
-            }
+            let roster = "| Person | Role |\n|---|---|\n| Jamie | Designer |";
+            s.people.affiliations = core::people::Affiliations::with_roster(&s.config, roster);
+            s.meetings[0].summary.people.push("Jamie".into());
             s.people.search = TextEdit::new("Jamie");
             s.open_people_tab(1);
         });
-        rt.frame(0.0);
-        assert_eq!(rt.presented("people-roster").unwrap().0[2], 640.0);
-        let [x, y, width, height] = rt.presented("person-suggestion-jamie").unwrap().0;
-        let confirm = rt.presented("person-confirm-jamie").unwrap().0;
-        let company = rt.presented("person-company-cell-jamie").unwrap().0;
-        let mut text = TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
+        let mut text = rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
         let (full_width, line) = text.measure("Suggested: Our team", roles::META.style(), 1.0);
-        assert!(height >= line && height % line == 0.0);
-        assert!(width + 0.5 >= full_width || height > line);
-        assert!(x + width <= company[0]);
-        assert!(x + width <= confirm[0] || y + height <= confirm[1]);
+        for window in [1320.0, COLUMN + 2.0 * SIDE_GUTTER] {
+            rt.set_viewport((window, 900.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            let rect = |key| rt.presented(key).unwrap().0;
+            assert_eq!(rect("people-roster")[2], 640.0);
+            let [x, y, width, height] = rect("person-suggestion-jamie");
+            let confirm = rect("person-confirm-jamie");
+            let right = |key| {
+                let [x, _, width, _] = rect(key);
+                x + width
+            };
+            let inner = right("people-card-unassigned") - 1.0;
+            let edges = [right("person-side-jamie"), right("person-more-jamie")];
+            let label = [x + width, rect("person-company-cell-jamie")[0]];
+            eprintln!("{window} px: label/company {label:?}, side/menu {edges:?}, card {inner}");
+            assert!(height >= line && height % line == 0.0);
+            assert!(width + 0.5 >= full_width || height > line);
+            assert!(label[0] <= label[1]);
+            assert!(x + width <= confirm[0] || y + height <= confirm[1]);
+            assert!(edges.iter().all(|&edge| edge <= inner));
+        }
         tap(&mut rt, "person-confirm-jamie");
         assert_eq!(rt.state.people.prefs.people_sides["jamie"], Side::OurTeam);
     }
@@ -774,8 +777,7 @@ mod tests {
                 .unwrap()
                 .rect
         };
-        let title = rect("No matching people");
-        let body = rect("Try a different search.");
+        let [title, body] = ["No matching people", "Try a different search."].map(rect);
         assert_eq!(title[3], 20.0);
         assert_eq!(body[1] - (title[1] + title[3]), 4.0);
         rect("Could not update People");
