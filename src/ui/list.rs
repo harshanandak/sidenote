@@ -6,9 +6,9 @@ use super::{
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        empty_state, highlighted, icon_button, link, menu_row, menu_surface, menu_trigger,
-        notice_bar, page_shell, pressable, quiet_button, row_button, screen_header, scroll,
-        shell_is_wide,
+        highlighted, icon_button, link, menu_row, menu_surface, menu_trigger, notice_bar,
+        page_shell, pressable, quiet_button, row_button, screen_header, scroll, shell_is_wide,
+        state::empty_state,
     },
 };
 use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
