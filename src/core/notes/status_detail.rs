@@ -32,11 +32,13 @@ struct StatusReceipt {
 
 impl StatusReceipt {
     fn with_binding_state(mut self, root: &Path, id: &str) -> StatusDetail {
+        let transcript_wait = self.detail.waiting_for_transcript();
         self.detail.state = super::queue::visible_state(
             root,
             id,
             self.input_revision.as_deref(),
             self.detail.state,
+            transcript_wait,
         );
         self.detail
     }

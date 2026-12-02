@@ -97,6 +97,9 @@ impl Job {
         let revision = self.input_revision.as_deref()?.strip_prefix("ended:")?;
         revision.split_once(':')?.0.parse().ok()
     }
+    pub(super) fn waiting_for_transcript(&self) -> bool {
+        self.state == JobState::Queued && self.message == WAITING_FOR_TRANSCRIPT
+    }
 }
 
 pub(super) const WAITING_FOR_TRANSCRIPT: &str = "waiting for transcript revision";
@@ -202,6 +205,7 @@ pub(super) fn visible_state(
     id: &str,
     revision: Option<&str>,
     state: JobState,
+    transcript_wait: bool,
 ) -> JobState {
     // Project the refusal from the admitted files without rewriting the receipt.
     let refused = match current_binding(root, id, revision) {
@@ -210,15 +214,16 @@ pub(super) fn visible_state(
             if state == JobState::Queued
                 || (state == JobState::Running && !job_owned(root, id).unwrap_or(false)) =>
         {
-            verify_capture(&folder, &saved, revision).is_err_and(|error| {
-                !core::meeting_delete::busy(&error)
-                    && matches!(
-                        error.kind(),
-                        io::ErrorKind::InvalidData
-                            | io::ErrorKind::UnexpectedEof
-                            | io::ErrorKind::PermissionDenied
-                    )
-            })
+            (transcript_wait && core::recording_guard::receipt_unreadable(root, id))
+                || verify_capture(&folder, &saved, revision).is_err_and(|error| {
+                    !core::meeting_delete::busy(&error)
+                        && matches!(
+                            error.kind(),
+                            io::ErrorKind::InvalidData
+                                | io::ErrorKind::UnexpectedEof
+                                | io::ErrorKind::PermissionDenied
+                        )
+                })
         }
         Ok(_) => false,
     };
@@ -283,6 +288,7 @@ fn job_input(root: &Path, meetings: &Path, id: &str, job: &Job) -> io::Result<Op
                         Ok(false) => Ok(None),
                         Err(error)
                             if job.state == JobState::InputBlocked
+                                || job.waiting_for_transcript()
                                 || core::meeting_delete::busy(&error) =>
                         {
                             Ok(None)
@@ -745,6 +751,13 @@ fn process(
     };
     let resume_sorting = captured.is_some() && job.sorting_pending;
     let extract_redo = job.request == Some(Request::RedoTasks) && !resume_sorting;
+    if !resume_sorting
+        && !matches!(input, Input::Pinned(_))
+        && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
+    {
+        job.transcript_revision = None;
+        job.routing_fallbacks.clear();
+    }
     let source = core::meeting_parts::source(root, meetings, id);
     let meetings = source.as_path();
     let folder = meetings.join(id);
@@ -761,18 +774,6 @@ fn process(
         }
         Err(e) => return Err(e),
     };
-    let retry_saved = !resume_sorting
-        && captured.is_some()
-        && matches!(job.request, Some(Request::TryAgain | Request::RedoTasks))
-        && folder.join("english-summary.json").try_exists()?;
-    let keep_saved_input = resume_sorting || retry_saved;
-    if !keep_saved_input
-        && !matches!(input, Input::Pinned(_))
-        && (matches!(input, Input::Saved(_)) || !core::meeting_router::jobs::notes_enabled(root)?)
-    {
-        job.transcript_revision = None;
-        job.routing_fallbacks.clear();
-    }
     let _ = log(root, id, &format!("notes engine=app meeting={id}"));
     let m = match captured {
         Some(input) => serde_json::from_slice(&input.manifest)?,
@@ -852,7 +853,7 @@ fn process(
     let attempt = attempt::Attempt::start(root, id, job)?;
     job.active_attempt = attempt.as_ref().map(|attempt| attempt.identity().clone());
     stage(root, id, job, JobStage::Prepare)?;
-    let saved_export = if captured.is_some() && (retry_saved || extract_redo) {
+    let saved_redo = if captured.is_some() && extract_redo {
         let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
         (!saved.trim().is_empty()).then_some(saved)
     } else {
@@ -860,24 +861,7 @@ fn process(
     };
     let (routed, saved) = match input {
         _ if resume_sorting => (None, None),
-        Input::Original(Some(_)) if saved_export.is_some() => (None, saved_export),
-        Input::Original(Some(ref capture)) if retry_saved => {
-            // A retry can read the published export or its accepted input without publishing again.
-            if let Some(pin) = job.transcript_revision.as_deref() {
-                let Some(reading) = joined::pinned(root, id, pin)? else {
-                    return write(
-                        root,
-                        id,
-                        job,
-                        JobState::InputBlocked,
-                        "saved notes transcript and pinned reading unavailable",
-                    );
-                };
-                (Some(transcript::joined_selection(reading)), None)
-            } else {
-                (None, Some(transcript::render(capture.transcript()?)))
-            }
-        }
+        Input::Original(Some(_)) if saved_redo.is_some() => (None, saved_redo),
         Input::Original(Some(ref capture)) => {
             let frames = external_baselines::frames(&capture.baselines, capture.parts.len())?;
             let retained = joined::Retained {
@@ -920,11 +904,11 @@ fn process(
             (Some(*selection), None)
         }
     };
-    if !keep_saved_input && let Some(selection) = &routed {
+    if let Some(selection) = &routed {
         job.transcript_revision = Some(selection.revision.clone());
         job.routing_fallbacks = selection.reasons.clone();
     }
-    if !sort_only && !keep_saved_input {
+    if !sort_only {
         let previous = job.translation.as_ref().filter(|state| {
             state.snapshot.as_ref().is_some_and(|snapshot| {
                 routed
@@ -941,18 +925,14 @@ fn process(
     }
     store_io::write(&job_path(root, id), job)?;
     let mut english = None;
-    if !sort_only
-        && !keep_saved_input
-        && let Some(state) = job.translation.as_mut()
-    {
+    if !sort_only && let Some(state) = job.translation.as_mut() {
         english = translation::invoke(routed.as_ref(), state, run);
         store_io::write(&job_path(root, id), job)?;
     }
     // Status only: how the passes went for the transcript this summary is written from.
-    let passes = routed.as_ref().map_or(
-        (!retry_saved).then_some(Language::EnglishOnly),
-        |selection| selection.language,
-    );
+    let passes = routed
+        .as_ref()
+        .map_or(Some(Language::EnglishOnly), |selection| selection.language);
     let passes_revision = routed.as_ref().map(|selection| selection.revision.clone());
     let baseline = || match captured {
         Some(input) => Ok(transcript::render(input.transcript()?)),
@@ -1905,8 +1885,15 @@ pub(crate) fn recycle_busy(
 
 pub fn active(root: &Path, id: &str) -> io::Result<bool> {
     Ok(read(root, id)?.is_some_and(|job| {
+        let transcript_wait = job.waiting_for_transcript();
         matches!(
-            visible_state(root, id, job.input_revision.as_deref(), job.state),
+            visible_state(
+                root,
+                id,
+                job.input_revision.as_deref(),
+                job.state,
+                transcript_wait
+            ),
             JobState::Queued | JobState::Running
         )
     }))

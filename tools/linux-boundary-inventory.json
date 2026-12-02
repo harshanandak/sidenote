@@ -255,7 +255,7 @@
 
   "src/core/notes/tests/review.rs": "857fcf69160dfae6a0741873e6ce298b255b0f35dff05969f61510fccb2487fd",
 
-  "src/core/notes/tests/routing.rs": "b88234f57596a2d29411c265862bff407270fabfc88bfb8b090ecee1a9869e9d",
+  "src/core/notes/tests/routing.rs": "07ae9ab49281068aa75e1c7b6d455d10f67a1f0dde6dc24c8cffd61e44e52c64",
 
   "src/core/notes/tests/translated/claude.rs": "f39973c8924cf54194c5a13de1612054d4c8dbdf4c7d12d11759831fd5d0ba74",
 
@@ -281,7 +281,7 @@
 
   "src/core/provider.rs": "32d7948ba91589e4a1932eec767cf5ccf76a5fbf6706a0ab0170ed07521d5726",
 
-  "src/core/recording_guard.rs": "da9b985505d475ed1cdb7ad9f7e55258add8302490ef11166a6c656304fa1d5c",
+  "src/core/recording_guard.rs": "0d860c548f07823b00b8e85ef99fb11d593657d3eac8ef8fd357956f268a305f",
 
   "src/core/recording_source.rs": "d6853fa9a92cc347d48d60809906a2057c56da6a22c2583e5815f03a2c7c1321",
 

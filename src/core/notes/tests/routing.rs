@@ -692,22 +692,28 @@ fn title_guard_repair_respects_routing_wait_and_reaches_the_helper() {
     assert_refused(root, &settings, &generation);
     assert!(!title.exists());
     assert_eq!(fs::read_to_string(&export).unwrap(), saved);
-    fs::write(guard, original).unwrap();
+    fs::write(&guard, &original).unwrap();
     let meetings = root.join("meetings");
     let path = root.join("config.json");
     let mut config: crate::core::Config = store_io::read(&path).unwrap();
     config.labs.after_stop_language_routing = true;
     store_io::write(&path, &config).unwrap();
     let mut older = queue::read(root, ID).unwrap().unwrap();
-    older.transcript_revision = Some("0".repeat(64));
-    store_io::write(&root.join(format!("local/notes-jobs/{ID}.json")), &older).unwrap();
+    let joined = br#"{"text":"Synthetic routed speech","reasons":[],"parts":[]}"#;
+    let pin = blake3::hash(joined).to_hex().to_string();
+    older.transcript_revision = Some(pin.clone());
+    let receipt_path = root.join(format!("local/notes-jobs/{ID}.json"));
+    store_io::write(&receipt_path, &older).unwrap();
+    let enqueue_later = |id| {
+        let second = meetings.join(id);
+        fs::create_dir(&second).unwrap();
+        for name in ["manifest.json", "transcript.ndjson", "quick-title.json"] {
+            fs::copy(meetings.join(ID).join(name), second.join(name)).unwrap();
+        }
+        queue::enqueue_in(root, &meetings, id, None, &settings).unwrap();
+    };
     let later = "1793946600001-123";
-    let second = meetings.join(later);
-    fs::create_dir(&second).unwrap();
-    for name in ["manifest.json", "transcript.ndjson", "quick-title.json"] {
-        fs::copy(meetings.join(ID).join(name), second.join(name)).unwrap();
-    }
-    queue::enqueue_in(root, &meetings, later, None, &settings).unwrap();
+    enqueue_later(later);
     let passes = std::cell::Cell::new(0);
     let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
     queue::drain(root, &meetings, &mut fake, || {
@@ -721,7 +727,7 @@ fn title_guard_repair_respects_routing_wait_and_reaches_the_helper() {
         queue::read(root, later).unwrap().unwrap().state,
         JobState::Done { .. }
     ));
-    let waiting = queue::read(root, ID).unwrap().unwrap();
+    let mut waiting = queue::read(root, ID).unwrap().unwrap();
     assert_eq!(waiting.state, JobState::Queued);
     assert_eq!(waiting.generation, Some(generation.clone()));
     assert_eq!(waiting.transcript_revision, older.transcript_revision);
@@ -736,8 +742,49 @@ fn title_guard_repair_respects_routing_wait_and_reaches_the_helper() {
     }
     let due = waiting.next_try_at.unwrap();
     queue::start_worker_in(root, &meetings, due - 1, || panic!("routing wait bypassed")).unwrap();
-    config.labs.after_stop_language_routing = false;
-    store_io::write(&path, &config).unwrap();
+    let mut launched = false;
+    queue::start_worker_in(root, &meetings, due, || {
+        launched = true;
+        Ok(())
+    })
+    .unwrap();
+    assert!(launched);
+    let future = chrono::Utc::now().timestamp_millis() + 60_000;
+    waiting.next_try_at = Some(future);
+    store_io::write(&receipt_path, &waiting).unwrap();
+    let mut off = config.clone();
+    off.labs.after_stop_language_routing = false;
+    store_io::write(&path, &off).unwrap();
+    queue::AFTER_BOUND_CAPTURE.set(Some(Box::new(move || {
+        store_io::write(&path, &config).unwrap();
+    })));
+    drain(root, &settings, &mut fake);
+    assert_eq!(
+        queue::read(root, ID).unwrap().unwrap().next_try_at,
+        Some(future)
+    );
+
+    waiting.next_try_at = Some(0);
+    store_io::write(&receipt_path, &waiting).unwrap();
+    let receipt = fs::read(&receipt_path).unwrap();
+    fs::write(&guard, b"{broken").unwrap();
+    assert_refused(root, &settings, &generation);
+    let latest = "1793946600002-123";
+    enqueue_later(latest);
+    let mut healthy = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+    assert_launches(root);
+    drain(root, &settings, &mut healthy);
+    assert_eq!(healthy.calls.len(), 2);
+    assert!(matches!(
+        queue::read(root, latest).unwrap().unwrap().state,
+        JobState::Done { .. }
+    ));
+    assert_eq!(fs::read(&receipt_path).unwrap(), receipt);
+    assert_eq!(fs::read_to_string(&export).unwrap(), saved);
+    fs::write(&guard, original).unwrap();
+    let cache = root.join("local/joined-transcripts").join(ID);
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join(format!("{pin}.json")), joined).unwrap();
     assert_launches(root);
     let mut run = Fake::new(vec![
         Ok("Synthetic title".into()),
@@ -748,12 +795,8 @@ fn title_guard_repair_respects_routing_wait_and_reaches_the_helper() {
     assert!(title.is_file());
 }
 
-fn bound_retry_preserves_saved_input(
-    request: Request,
-    routing: bool,
-    joined: bool,
-    saved_export: bool,
-) {
+#[test]
+fn bound_routed_retry_preserves_saved_redo_and_falls_back_for_empty_export() {
     let (temp, first, settings) = routing_setup();
     let root = &temp.0;
     let hex = first.parent().unwrap();
@@ -778,93 +821,40 @@ fn bound_retry_preserves_saved_input(
     assert!(first_run.calls[0].0.contains("Synthetic routed speech"));
     assert!(queue::input_finished(root, &folder, ID).unwrap());
     let read_job = || queue::read(root, ID).unwrap().unwrap();
-    let mut job = read_job();
-    assert!(matches!(job.state, JobState::Done { .. }));
-    let pin = job.transcript_revision.clone().unwrap();
+    let pin = read_job().transcript_revision.unwrap();
     let job_path = root.join("local/notes-jobs").join(format!("{ID}.json"));
-    let path = root.join("config.json");
-    let mut config: crate::core::Config = store_io::read(&path).unwrap();
-    config.labs.after_stop_language_routing = routing;
-    store_io::write(&path, &config).unwrap();
+    let run = |request, text: &str| {
+        let mut job = read_job();
+        job.request = Some(request);
+        job.state = JobState::Queued;
+        job.replace_summary = true;
+        store_io::write(&job_path, &job).unwrap();
+        let mut fake = Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]);
+        drain(root, &settings, &mut fake);
+        assert!(fake.calls[0].0.contains(text));
+    };
     fs::write(folder.join("audio-evidence.json"), b"{broken").unwrap();
-    if !joined {
-        fs::remove_file(
-            root.join("local/joined-transcripts")
-                .join(ID)
-                .join(format!("{pin}.json")),
-        )
-        .unwrap();
-    }
-    let summary_path = folder.join("english-summary.json");
-    let export = folder.join("english-transcript.md");
-    if !saved_export {
-        fs::write(&export, []).unwrap();
-    }
-    let snapshot = || {
-        (
-            fs::read(&export).unwrap(),
-            fs::read(&summary_path).unwrap(),
-            read_job().transcript_revision,
-        )
-    };
-    let before = snapshot();
-    job.request = Some(request);
-    job.state = JobState::Queued;
-    job.replace_summary = true;
-    store_io::write(&job_path, &job).unwrap();
-    let expected = if joined || saved_export {
-        let mut run = AfterReply(
-            Fake::new(vec![Err(Failure::Auth { exit: Some(1) })]),
-            || {
-                assert_eq!(snapshot(), before);
-            },
-        );
-        drain(root, &settings, &mut run);
-        assert_eq!(run.0.calls.len(), 1);
-        assert!(run.0.calls[0].0.contains("Synthetic routed speech"));
-        JobState::HelperAuth { exit: Some(1) }
-    } else {
-        let mut run = Fake::new(vec![]);
-        drain(root, &settings, &mut run);
-        assert!(run.calls.is_empty());
-        JobState::InputBlocked
-    };
-    assert_eq!(snapshot(), before);
+    run(Request::TryAgain, "Synthetic routed speech");
     assert_eq!(
-        super::super::status_record(root, ID).unwrap().state,
-        expected
+        read_job().transcript_revision.as_deref(),
+        Some(pin.as_str())
     );
-}
-
-#[test]
-fn bound_try_again_keeps_saved_export_when_joined_pin_is_missing() {
-    bound_retry_preserves_saved_input(Request::TryAgain, true, false, true);
-}
-
-#[test]
-fn bound_try_again_uses_saved_export_with_routing_off() {
-    bound_retry_preserves_saved_input(Request::TryAgain, false, true, true);
-}
-
-#[test]
-fn bound_redo_tasks_keeps_pin_with_routing_off() {
-    bound_retry_preserves_saved_input(Request::RedoTasks, false, true, true);
-}
-
-#[test]
-fn bound_retry_uses_saved_export_with_routing_available() {
-    bound_retry_preserves_saved_input(Request::TryAgain, true, true, true);
-    bound_retry_preserves_saved_input(Request::RedoTasks, true, false, true);
-}
-
-#[test]
-fn bound_redo_tasks_reads_pin_without_rewriting_empty_export() {
-    bound_retry_preserves_saved_input(Request::RedoTasks, true, true, false);
-}
-
-#[test]
-fn bound_redo_tasks_refuses_without_saved_export_or_pin() {
-    bound_retry_preserves_saved_input(Request::RedoTasks, true, false, false);
+    fs::remove_file(
+        root.join("local/joined-transcripts")
+            .join(ID)
+            .join(format!("{pin}.json")),
+    )
+    .unwrap();
+    let summary_path = folder.join("english-summary.json");
+    let summary_before = fs::read(&summary_path).unwrap();
+    let export = folder.join("english-transcript.md");
+    let saved = fs::read(&export).unwrap();
+    run(Request::RedoTasks, "Synthetic routed speech");
+    assert_eq!(fs::read(&export).unwrap(), saved);
+    fs::write(&export, []).unwrap();
+    run(Request::RedoTasks, PRIVATE);
+    assert!(fs::read_to_string(&export).unwrap().contains(PRIVATE));
+    assert_eq!(fs::read(summary_path).unwrap(), summary_before);
 }
 
 #[test]
