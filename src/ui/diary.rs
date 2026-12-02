@@ -1544,7 +1544,7 @@ mod tests {
 
     #[test]
     fn diary_memory_routes_reveal_targets_without_overwriting_saved_type() {
-        use core::{UiPrefs, diary::Route, memory::RecordType};
+        use sidenote::core::{UiPrefs, diary::Route, memory::RecordType};
         let root = tempfile::tempdir().unwrap();
         let prefs = UiPrefs {
             memory_kind: Some(RecordType::Decision),
