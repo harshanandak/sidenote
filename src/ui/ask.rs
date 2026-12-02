@@ -277,8 +277,8 @@ fn elapsed(secs: u64) -> String {
 }
 
 /// What a running Ask shows: a quiet line with the seconds so far and the step it is on.
-fn status(run: &AskRun) -> String {
-    if run.cancel.stopped() {
+fn status(run: &AskRun) -> (String, &'static str) {
+    let phase = if run.cancel.stopped() {
         "Stopping...".to_string()
     } else if run.starting_codex {
         "Starting Codex\u{2026}".into()
@@ -288,11 +288,12 @@ fn status(run: &AskRun) -> String {
             .cloned()
             .unwrap_or_else(|| "Reading the meeting...".into())
     } else {
-        elapsed(run.started.elapsed().as_secs())
-    }
+        return (elapsed(run.started.elapsed().as_secs()), "group");
+    };
+    (phase, "status")
 }
 fn progress(run: &AskRun, s: &State, p: Palette) -> El {
-    let head = status(run);
+    let (head, role) = status(run);
     let step = if run.starting_codex || !run.turn_started {
         String::new()
     } else {
@@ -310,7 +311,7 @@ fn progress(run: &AskRun, s: &State, p: Palette) -> El {
         .px(8.0)
         .pt(4.0)
         .pb(14.0)
-        .child(loading_state(&head, s, p))
+        .child(loading_state(&head, s, p).role(role))
         .child(
             roles::META
                 .wrap(step, p.faint)
@@ -2030,9 +2031,12 @@ mod meeting_agent_tests {
         let mut run = AskRun::stand_in("Codex", &[], 14);
         run.starting_codex = true;
         run.turn_started = false;
-        assert_eq!(status(&run), "Starting Codex\u{2026}");
+        assert_eq!(
+            status(&run),
+            ("Starting Codex\u{2026}".to_owned(), "status")
+        );
         run.starting_codex = false;
         run.turn_started = true;
-        assert!(status(&run).starts_with("Thinking,"));
+        assert!(status(&run).0.starts_with("Thinking,"));
     }
 }

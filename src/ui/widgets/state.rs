@@ -12,7 +12,7 @@ pub(in crate::ui) fn empty_state(title: &str, body: &str, action: Option<El>, p:
         .items_start()
         .pt(40.0)
         .gap(4.0)
-        .child(roles::GROUP.wrap(title, p.ink).w_full())
+        .child(roles::COMPACT_SECTION.wrap(title, p.ink).w_full())
         .child(roles::SMALL.wrap(body, p.soft).w_full())
         .children(action.map(|action| action.mt(4.0)))
 }
@@ -31,7 +31,7 @@ pub(in crate::ui) fn loading_state(label: &str, s: &State, p: Palette) -> El {
         .min_w(0.0)
         .gap(8.0)
         .children(spinner)
-        .child(roles::CONTROL.wrap(label, p.soft).min_w(0.0).role("status"))
+        .child(roles::CONTROL.wrap(label, p.soft).min_w(0.0))
 }
 
 pub(in crate::ui) fn error_state(title: &str, body: &str, retry: Option<El>, p: Palette) -> El {
@@ -72,6 +72,7 @@ mod tests {
                     .rect
             };
             let [x, y, _, h] = rect("No meetings yet");
+            assert_eq!(h, 20.0);
             let [body_x, body_y, ..] = rect("Summaries will appear here.");
             assert_eq!((x, y, body_x, body_y - (y + h)), (0.0, 40.0, 0.0, 4.0));
             assert_eq!(rt.find("open-meetings").is_some(), has_action);

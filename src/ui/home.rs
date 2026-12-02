@@ -205,7 +205,11 @@ fn document(s: &State, p: Palette, narrow: bool, today: NaiveDate, hour: u32) ->
     // Task tiles and cards follow the Tasks feature switch, like the sidebar row.
     let on = s.config.features.tasks;
     let t = &s.tasks;
-    let cards = if s.meetings.is_empty() && (!on || t.all.is_empty()) && summary.is_none() {
+    let cards = if s.scan_errors.is_empty()
+        && s.meetings.is_empty()
+        && (!on || t.all.is_empty())
+        && summary.is_none()
+    {
         empty_state(
             "No meetings yet",
             "Summaries and follow-ups from your meetings will appear here.",
@@ -276,6 +280,7 @@ mod tests {
         state.go_home();
         state.meetings.clear();
         state.tasks.all.clear();
+        state.scan_errors = vec!["Synthetic catalog read error".into()];
         state.config.features.tasks = true;
         let mut rt = rune::Runtime::with_text(
             state,
@@ -286,14 +291,18 @@ mod tests {
         );
         rt.settle_all();
         rt.frame(0.0);
-        let elements = rt.elements();
-        assert_eq!(
-            elements
+        let first_run_titles = |rt: &rune::Runtime<State>| {
+            rt.elements()
                 .iter()
                 .filter(|el| el.text.as_deref() == Some("No meetings yet"))
-                .count(),
-            1
-        );
+                .count()
+        };
+        assert!(rt.find("refresh-notice").is_some());
+        assert_eq!(first_run_titles(&rt), 0);
+        rt.update(|s, _| s.scan_errors.clear());
+        rt.frame(0.0);
+        assert!(rt.find("refresh-notice").is_none());
+        assert_eq!(first_run_titles(&rt), 1);
         for key in [
             "home-tasks-tile",
             "home-meetings-tile",
