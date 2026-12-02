@@ -7323,20 +7323,30 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
     });
 }
 
-fn seed_ask_memory_record(s: &mut State) {
-    s.go_home();
-    s.memory_open = true;
-    s.memory.migrated = true;
-    s.memory.browse = true;
-    s.memory.tab = memory::Tab::All;
-    s.memory.records =
-        vec![serde_json::from_value(serde_json::json!({
-        "id": "ask-record", "type": "decision", "text": "Synthetic decision", "project": "Demo",
-        "people": [], "sources": [], "first_seen": null, "last_confirmed": null,
-        "status": "active", "basis": "source_supported", "supersedes": null,
-        "updated_at": "2026-11-01T00:00:00Z", "source_fingerprint": "synthetic"
-    }))
-    .unwrap()];
+fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
+    let mut rt = ask_page_fixture(size);
+    // Dev starts a Memory refresh at startup whose reply replaces the record list.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
+        assert!(Instant::now() < deadline, "Memory update timed out");
+        std::thread::sleep(Duration::from_millis(1));
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+    }
+    rt.update(|s, _| {
+        s.go_home();
+        s.memory_open = true;
+        s.memory.migrated = true;
+        s.memory.browse = true;
+        s.memory.tab = memory::Tab::All;
+        s.memory.records = vec![serde_json::from_value(serde_json::json!({
+            "id": "ask-record", "type": "decision", "text": "Synthetic decision", "project": "Demo",
+            "people": [], "sources": [], "first_seen": null, "last_confirmed": null,
+            "status": "active", "basis": "source_supported", "supersedes": null,
+            "updated_at": "2026-11-01T00:00:00Z", "source_fingerprint": "synthetic"
+        }))
+        .unwrap()];
+    });
+    rt
 }
 
 #[test]
@@ -7344,17 +7354,14 @@ fn ask_centres_on_the_list_beside_detail_panes() {
     if in_parent("ask_centres_on_the_list_beside_detail_panes") {
         return;
     }
-    let mut rt = ask_page_fixture((1320.0, 900.0));
+    let mut rt = ask_memory_fixture((1320.0, 900.0));
     for (page, panel, list) in [
         ("memory-pane", "memory-panel", "memory-scroll"),
         ("tasks-pane", "tasks-panel", "tasks-primary"),
         ("check-pane", "check-panel", "check-scroll"),
     ] {
         rt.update(|s, _| match page {
-            "memory-pane" => {
-                seed_ask_memory_record(s);
-                s.open_record("ask-record");
-            }
+            "memory-pane" => s.open_record("ask-record"),
             "tasks-pane" => {
                 s.set_view(tasks::View::Tasks);
                 s.tasks.layout = core::TasksLayout::List;
@@ -7410,9 +7417,8 @@ fn opening_and_closing_a_memory_record_keeps_ask_focus_draft_and_scroll() {
     if in_parent("opening_and_closing_a_memory_record_keeps_ask_focus_draft_and_scroll") {
         return;
     }
-    let mut rt = ask_page_fixture((1320.0, 900.0));
+    let mut rt = ask_memory_fixture((1320.0, 900.0));
     rt.update(|s, _| {
-        seed_ask_memory_record(s);
         s.saved.messages = vec![
             Message {
                 role: "user".into(),
@@ -7468,9 +7474,8 @@ fn memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread() {
         return;
     }
     const ANCHOR: &str = "The rehearsal is scheduled for Thursday morning.";
-    let mut rt = ask_page_fixture((820.0, 900.0));
+    let mut rt = ask_memory_fixture((820.0, 900.0));
     rt.update(|s, _| {
-        seed_ask_memory_record(s);
         s.sidebar_open.set(false);
         let wrapping =
             "The staging checklist covers access, sample data, smoke tests and rollback. "
