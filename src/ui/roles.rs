@@ -103,8 +103,6 @@ pub const CONTROL: Role = Role::new(12.0, 400.0, 17.0).tabular(0.05);
 pub const FACT: Role = META;
 /// Fine print, sources and help text.
 pub const META: Role = Role::new(11.5, 400.0, 16.0).tabular(0.1);
-pub const MEETING_META: Role = META;
-pub const MEETING_CONTROL: Role = CONTROL;
 /// Recording positions.
 pub const TIME: Role = META;
 /// Counts accompanying a label.
@@ -195,16 +193,6 @@ mod tests {
             ),
             ("r-group13 caption", CAPTION, (13.0, 20.0, 600.0, 0.0, "")),
             ("tabular count", COUNT, (11.5, 16.0, 400.0, 0.1, "'tnum' 1")),
-            (
-                "meeting meta",
-                MEETING_META,
-                (11.5, 16.0, 400.0, 0.1, "'tnum' 1"),
-            ),
-            (
-                "meeting control",
-                MEETING_CONTROL,
-                (12.0, 17.0, 400.0, 0.05, "'tnum' 1"),
-            ),
         ] {
             let style = role.style();
             assert_eq!(
