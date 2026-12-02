@@ -79,31 +79,24 @@ fn filter_chip(
         menu = menu.on_close(|s: &mut State| s.memory.filter_menu = None);
         match kind {
             FilterMenu::Type => {
-                for (name, tab) in [("All types", Tab::All), ("Pending proposals", Tab::Review)]
+                for (name, kind) in [("All types", None)]
                     .into_iter()
-                    .chain(KINDS.into_iter().map(|t| (kind_label(t), Tab::Kind(t))))
+                    .chain(KINDS.into_iter().map(|t| (kind_label(t), Some(t))))
                 {
-                    let count = match tab {
-                        Tab::Review => m.proposals.len(),
-                        Tab::All => m
-                            .records
-                            .iter()
-                            .filter(|r| r.status != RecordStatus::Forgotten)
-                            .count(),
-                        Tab::Kind(kind) => m
-                            .records
-                            .iter()
-                            .filter(|r| {
-                                r.record_type == kind && r.status != RecordStatus::Forgotten
-                            })
-                            .count(),
-                    };
+                    let count = m
+                        .records
+                        .iter()
+                        .filter(|r| {
+                            r.status != RecordStatus::Forgotten
+                                && kind.is_none_or(|t| r.record_type == t)
+                        })
+                        .count();
                     menu = menu.item(
                         MenuItem::new(format!("{name} ({count})"))
-                            .checked(m.tab == tab)
+                            .checked(m.kind == kind)
                             .on_select(move |s: &mut State| {
                                 s.close_record();
-                                s.memory.tab = tab;
+                                s.memory.kind = kind;
                                 s.memory.filter_menu = None;
                                 s.save_memory_filters();
                             }),
@@ -111,6 +104,16 @@ fn filter_chip(
                 }
             }
             FilterMenu::State => {
+                menu = menu.item(
+                    MenuItem::new("Pending proposals")
+                        .checked(m.tab == Tab::Review)
+                        .on_select(|s: &mut State| {
+                            s.close_record();
+                            s.memory.tab = Tab::Review;
+                            s.memory.filter_menu = None;
+                            s.save_memory_filters();
+                        }),
+                );
                 for (name, scope) in [
                     ("Active", Scope::Active),
                     ("Not recently confirmed", Scope::NeedsReview),
@@ -207,12 +210,9 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
     );
     let mut active = row().w_full().flex_wrap().gap(8.0).items_center();
     let mut any = false;
-    if m.tab != Tab::All {
+    if let Some(kind) = m.kind {
         any = true;
-        let label = match m.tab {
-            Tab::Kind(kind) => kind_label(kind),
-            _ => "Pending proposals",
-        };
+        let label = kind_label(kind);
         active = active.child(
             crate::ui::widgets::button(
                 format!("Type: {label} \u{d7}"),
@@ -222,6 +222,24 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             )
             .h(28.0)
             .label(format!("Remove type filter: {label}"))
+            .on_press(|s: &mut State| {
+                s.close_record();
+                s.memory.kind = None;
+                s.save_memory_filters();
+            }),
+        );
+    }
+    if m.tab == Tab::Review {
+        any = true;
+        active = active.child(
+            crate::ui::widgets::button(
+                "Pending proposals ×",
+                "memory-clear-pending",
+                crate::ui::widgets::ButtonRole::Secondary,
+                p,
+            )
+            .h(28.0)
+            .label("Show saved memory")
             .on_press(|s: &mut State| {
                 s.close_record();
                 s.memory.tab = Tab::All;
@@ -294,6 +312,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
                 |s: &mut State| {
                     s.close_record();
                     s.memory.tab = Tab::All;
+                    s.memory.kind = None;
                     s.memory.scope = Scope::Active;
                     s.memory.project = None;
                     s.memory.meeting = None;
