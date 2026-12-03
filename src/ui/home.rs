@@ -255,7 +255,7 @@ fn task_row(task: &TaskItem, waiting: bool, projects: bool, today: NaiveDate, p:
         .grow(1.0)
         .min_w(0.0)
         .gap(1.0)
-        .child(TASK_TITLE.wrap(&task.title, p.ink))
+        .child(TASK_TITLE.wrap(&task.title, p.ink).wrap_anywhere())
         .child(meta);
     row().items_start().py(5.0).gap(9.0).child(mark).child(copy)
 }
@@ -609,6 +609,9 @@ mod tests {
         s.ai_notes.settings = Some(profile("Casey"));
         s.refresh_areas();
         wait_for_areas(&mut s);
+        let token = "abcdef0123456789".repeat(4);
+        // Edited task titles can exceed the generated title length.
+        s.tasks.all[0].title = token.clone();
         let mut rt = enter_overview(s);
         let [brief_key, needs_key] = ["home-daily-brief", "home-needs-you"];
         let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
@@ -645,6 +648,13 @@ mod tests {
                     close(needs[1], brief[1] + brief[3] + 16.0);
                 }
                 let elements = rt.elements();
+                let title = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(&token))
+                    .expect("Owned task title");
+                if pane == 780.0 {
+                    assert!(title.rect[3] > 18.0, "Unbroken title should wrap");
+                }
                 for (key, card) in [(brief_key, brief), (needs_key, needs)] {
                     let prefix = format!("/{key}/");
                     for e in elements
@@ -735,11 +745,18 @@ mod tests {
                 "{metadata}"
             );
         }
-        rt.update(|_, tx| tx.focus("home-open-tasks", true));
+        rt.update(|s, tx| {
+            // A drawer left open on a phone can survive resizing to desktop.
+            s.drawer_open.set(true);
+            tx.focus("home-open-tasks", true);
+        });
         settle(&mut rt);
         rt.key(rune::Key::Text(" ".into()).into());
         settle(&mut rt);
-        rt.update(|s, _| assert!(s.page() == Page::Tasks));
+        rt.update(|s, _| {
+            assert!(s.page() == Page::Tasks);
+            assert!(!s.drawer_open.get(), "Tasks route must close the drawer");
+        });
         settle_areas(&mut rt);
         assert!(rt.find("tasks-content").is_some());
         assert!(texts(&rt).iter().any(|label| label == "File notes"));
@@ -748,7 +765,9 @@ mod tests {
         rt.update(|s, _| s.tasks.all.retain(|t| t.status == TaskStatus::Waiting));
         settle(&mut rt);
         assert_waiting(&rt);
-        assert!(texts(&rt).iter().any(|text| text == "No tasks"));
+        let waiting_only = texts(&rt);
+        assert!(waiting_only.iter().any(|text| text == "Reserve room"));
+        assert!(waiting_only.iter().any(|text| text == "No tasks"));
         rt.update(|s, _| s.tasks.all.clear());
         settle(&mut rt);
         assert!(rt.find("home-needs-you").is_some() && rt.find("home-waiting").is_none());
