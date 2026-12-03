@@ -2016,6 +2016,7 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
         let space = super::live::limits(s).space;
         col()
             .key("ask-overlay")
+            .motion(Spring::NONE)
             .w_full()
             .max_h(space)
             .min_h(0.0)
