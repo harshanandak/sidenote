@@ -75,6 +75,38 @@ fn isolated_api_test(name: &str) -> bool {
 }
 
 #[test]
+fn restored_resume_waits_for_terminal_status_sampled_after_its_window() {
+    if isolated_api_test("restored_resume_waits_for_terminal_status_sampled_after_its_window") {
+        return;
+    }
+    use sidenote::core::{self, meeting_parts};
+    let (_api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let folder = core::meetings_dir().join("100-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        r#"{"status":"complete","created_at_ms":100,"duration_ms":1000}"#,
+    )
+    .unwrap();
+    let mut meeting = meeting_parts::Meeting::begin(&root, "100-1", 100).unwrap();
+    meeting.pause(&root).unwrap();
+    let idle = state.hex.engine.status_for_command().unwrap();
+    let sent = Instant::now() - Duration::from_secs(4);
+    let pending = Some(chrono::Utc::now().timestamp_millis() - 26_000);
+    meeting.pending_start_ms = pending;
+    meeting.save(&root).unwrap();
+    state.hex.parts_restore_checked = false;
+
+    let saved = || meeting_parts::read(&root, &meeting.id).unwrap().unwrap();
+    state.hex_apply(Msg::ObservedStatus((sent, Ok(idle))));
+    assert_eq!(saved().pending_start_ms, pending);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert_eq!(saved().pending_start_ms, None);
+    assert_eq!(saved().phase, meeting_parts::Phase::Paused);
+}
+
+#[test]
 fn malformed_hex_status_preserves_stop_and_in_flight_recording() {
     if isolated_api_test("malformed_hex_status_preserves_stop_and_in_flight_recording") {
         return;

@@ -846,19 +846,28 @@ impl Meeting {
         {
             return Ok(self);
         }
-        if let Some(since) = self.pending_start_ms {
-            match adoption_candidate(hex, since, &self.parts) {
-                Ok(Some(candidate)) => {
-                    self.adopt_candidate(root, None, false, candidate)?;
-                }
-                Ok(None) if self.terminal_reason.is_some() => {
-                    self = retire_start(root, &self.id, since, None)?
-                        .ok_or(io::ErrorKind::NotFound)?;
-                }
-                _ => {}
-            }
-        }
+        self.recover_pending_resume(root, hex, self.terminal_reason.is_some())?;
         self.restore_view(root, hex)
+    }
+
+    /// Retirement requires an ended meeting or a fresh terminal status after the adoption window.
+    pub fn recover_pending_resume(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        retire_unmatched: bool,
+    ) -> io::Result<bool> {
+        let Some(since) = self.pending_start_ms else {
+            return Ok(false);
+        };
+        match adoption_candidate(hex, since, &self.parts) {
+            Ok(Some(candidate)) => self.adopt_candidate(root, None, false, candidate),
+            Ok(None) if retire_unmatched => {
+                *self = retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
+                Ok(self.pending_start_ms.is_none())
+            }
+            _ => Ok(false),
+        }
     }
 
     pub fn restore_view(mut self, root: &Path, hex: &Path) -> io::Result<Self> {

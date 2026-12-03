@@ -456,6 +456,26 @@ impl State {
             self.parts_retire_start(None);
         }
     }
+
+    pub(in crate::ui) fn parts_recover_interrupted_resume(&mut self) {
+        let Some(meeting) = self
+            .live
+            .as_mut()
+            .filter(|live| live.phase == Phase::Paused)
+            .and_then(|live| live.session.as_mut())
+            .filter(|meeting| !meeting.parts.is_empty())
+        else {
+            return;
+        };
+        let parts = meeting.parts.len();
+        if meeting
+            .recover_pending_resume(&core::state_dir(), &core::meetings_dir(), true)
+            .is_ok_and(|resolved| resolved && meeting.parts.len() > parts)
+        {
+            self.parts_paused();
+        }
+    }
+
     pub(in crate::ui) fn parts_paused(&mut self) {
         let Some(live) = &mut self.live else {
             return;
