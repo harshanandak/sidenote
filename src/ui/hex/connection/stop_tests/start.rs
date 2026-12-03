@@ -258,6 +258,11 @@ fn recording_without_id_keeps_safety_stop() {
     deliver_status(&mut rt);
     assert_eq!(session(&rt).id, first);
     assert!(session(&rt).pending_start_ms.is_some());
+    assert_eq!(
+        element(&rt, "recording-open").label.as_deref(),
+        Some("Recording 0:01. Open the live meeting")
+    );
+    assert!(rt.find("recording-live-dot").is_some());
     assert!(element(&rt, "hex-stop").focusable);
     expire_pending(&mut rt);
     deliver_status(&mut rt);
