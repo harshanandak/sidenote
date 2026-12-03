@@ -184,6 +184,10 @@ pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
     Ok(result)
 }
 pub fn owner(root: &Path, part: &str) -> io::Result<Option<Meeting>> {
+    scan_owner(root, part, true)
+}
+
+fn scan_owner(root: &Path, part: &str, require_unique: bool) -> io::Result<Option<Meeting>> {
     let directory = root.join("local/meeting-parts");
     if !file_reads::directory(&directory) {
         return if directory.try_exists()? {
@@ -201,9 +205,13 @@ pub fn owner(root: &Path, part: &str) -> io::Result<Option<Meeting>> {
             let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
             if let Some(meeting) = read_locked(&path, id)?
                 && meeting.parts.iter().any(|p| p.id == part)
-                && owner.replace(meeting).is_some()
             {
-                return Err(store_io::invalid("Recording part has multiple owners"));
+                if !require_unique {
+                    return Ok(Some(meeting));
+                }
+                if owner.replace(meeting).is_some() {
+                    return Err(store_io::invalid("Recording part has multiple owners"));
+                }
             }
         }
     }
@@ -222,9 +230,12 @@ fn with_part_owner<T>(
 ) -> io::Result<T> {
     path(root, part)?;
     let lock = root
-        .join("local/meeting-parts/owners")
+        .join("local/meeting-part-owners")
         .join(format!("{part}.lock"));
     let _part = store_io::lock(&lock).map_err(record_busy)?;
+    // Undo takes the exclusive recycle claim for each part before restoring its record.
+    let _recycle =
+        super::meeting_delete::claim_write(root, part)?.ok_or(io::ErrorKind::NotFound)?;
     write(owner(root, part)?)
 }
 pub enum Draft {
@@ -462,6 +473,21 @@ impl Meeting {
         self.write_view_claimed(root)
     }
 
+    fn repair_missing_view(&self, root: &Path) -> io::Result<Self> {
+        let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
+        let view = inputs(root).join(&saved.id).join("manifest.json");
+        match std::fs::symlink_metadata(view) {
+            Ok(meta) if file_reads::regular(&meta) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => saved.write_view_claimed(root)?,
+            Err(e) => return Err(e),
+            Ok(_) => return Err(store_io::invalid("Unsafe meeting view")),
+        }
+        Ok(saved)
+    }
+
     fn view_manifest(&self) -> serde_json::Value {
         serde_json::json!({"schema_version":1,
         "status":"complete","created_at_ms":self.parts.first().map(|p|p.started_ms).or(self.pending_start_ms),"duration_ms":self.elapsed_ms()})
@@ -618,8 +644,7 @@ impl Meeting {
             m.save(root)?;
             Ok(m)
         })?;
-        meeting.write_view(root)?;
-        Ok(meeting)
+        meeting.repair_missing_view(root)
     }
     pub fn resume(&mut self, root: &Path, id: &str, started_ms: i64) -> io::Result<()> {
         with_part_owner(root, id, |owner| {
@@ -763,21 +788,12 @@ impl Meeting {
                 }
                 let raw = file_reads::read(&entry.path().join("manifest.json"), 1024 * 1024)?;
                 let m: serde_json::Value = serde_json::from_slice(&raw)?;
-                let Some(at) = m["created_at_ms"]
+                if m["created_at_ms"]
                     .as_i64()
-                    .filter(|at| *at >= since && *at <= since.saturating_add(25_000))
-                else {
-                    continue;
-                };
-                if m["status"] != "complete"
-                    || m["id"]
-                        .as_str()
-                        .is_some_and(|manifest_id| manifest_id != id)
-                    || owner(root, &id)?.is_some_and(|meeting| meeting.id != self.id)
+                    .is_some_and(|at| at >= since && at <= since.saturating_add(25_000))
                 {
-                    continue;
+                    found.push((id, m["created_at_ms"].as_i64().unwrap()));
                 }
-                found.push((id, at));
             }
             if found.len() == 1 {
                 if !self.confirm_pending(root, &found[0].0, found[0].1)? {
@@ -808,7 +824,7 @@ impl Meeting {
 }
 /// Physical parts never enter automatic notes, title, tasks, routing or Memory work.
 pub fn held(root: &Path, id: &str) -> io::Result<bool> {
-    Ok(owner(root, id)?.is_some())
+    Ok(scan_owner(root, id, false)?.is_some())
 }
 
 #[path = "meeting_parts_input.rs"]
@@ -818,6 +834,12 @@ pub use input::{EndedNotes, NotesIntent};
 #[cfg(test)]
 #[path = "meeting_parts_tests.rs"]
 mod tests;
+
+fn manifest_matches_part(manifest: &serde_json::Value, id: &str) -> bool {
+    manifest
+        .get("id")
+        .is_none_or(|value| value.as_str() == Some(id))
+}
 
 /// A finished notification can beat the UI's first status reply after Start.
 pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
@@ -831,6 +853,9 @@ pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
         };
         let raw = file_reads::read(&hex.join(id).join("manifest.json"), 1024 * 1024)?;
         let v: serde_json::Value = serde_json::from_slice(&raw)?;
+        if !manifest_matches_part(&v, id) {
+            return Ok(false);
+        }
         if let Some(at) = v["created_at_ms"]
             .as_i64()
             .filter(|at| *at >= since && *at <= since.saturating_add(25_000))
