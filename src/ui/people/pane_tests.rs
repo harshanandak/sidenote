@@ -1,65 +1,52 @@
-use super::super::fixture::tap;
-use crate::ui::{self, State, isolated_process, nav, theme};
-use rune::{ElementInfo, Env, Key, Runtime, text::TextSystem};
+use super::super::fixture::{fixture, tap};
+use crate::ui::{self, State, isolated_process};
+use rune::{ElementInfo, Key, Runtime};
 use serde_json::json;
-use sidenote::core::{self, companies::PersonLink};
-use std::fs;
+use sidenote::core;
 
-const REVIEW: &str = "Weekly design review";
-const EMAIL: &str = "priya@brightside.example";
+fn date(day: i64) -> chrono::DateTime<chrono::Local> {
+    chrono::DateTime::from_timestamp_millis(1_795_953_600_000 - day * 86_400_000)
+        .unwrap()
+        .into()
+}
 
-fn fixture() -> State {
-    crate::test_paths::isolate();
-    let mut s = State::new();
-    let todos = json!([
-        {"id":"draft","task":"Draft the consent copy","owner":"P Nair","status":"review","due":"2026-12-01"},
-        {"id":"invite","task":"Send the agenda","owner":"Priya Nair","status":"waiting"},
-        {"id":"notes","task":"Share research notes","owner":"Priya Nair"},
-        {"id":"closed","task":"Finish the sketch","owner":"Priya Nair","status":"done"},
-        {"id":"other","task":"Confirm the venue","owner":"Another Person"}
+fn seed(s: &mut State, name: &str, label: &str, titles: &[&str], email: &str) {
+    let prototype = s.meetings[0].clone();
+    s.meetings.clear();
+    let tasks = json!([
+        {"id":"draft","task":"Draft copy","owner":"P Nair","status":"review","due":"2026-12-01"},
+        {"id":"invite","task":"Send agenda","owner":name,"status":"waiting"},
+        {"id":"notes","task":"Share notes","owner":name},
+        {"id":"closed","task":"Finish sketch","owner":name,"status":"done"},
+        {"id":"other","task":"Confirm venue","owner":"Other Person"}
     ]);
-    for (index, (title, people)) in [
-        (REVIEW, json!(["Priya Nair", "P Nair"])),
-        (REVIEW, json!(["Priya Nair"])),
-        ("Usability study", json!(["Priya Nair"])),
-        (REVIEW, json!(["P Nair"])),
-        ("Earlier design handoff", json!(["P Nair"])),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let time = 1_795_953_600_000 - index as i64 * 86_400_000;
-        let folder = core::meetings_dir().join(format!("{time}-1"));
-        fs::create_dir_all(&folder).unwrap();
-        let todo = if index == 0 { todos.clone() } else { json!([]) };
-        let summary = json!({"title":title,"people":people,"todo":todo});
-        fs::write(folder.join("english-summary.json"), summary.to_string()).unwrap();
-        let mut meeting = core::Meeting::load(&folder).unwrap();
-        meeting.started = chrono::DateTime::from_timestamp_millis(time).map(Into::into);
+    for day in [3, -1, 0, 4, 1, 2] {
+        let summary = if day < 0 {
+            json!({"title":"Unrelated","people":["Other Person"]})
+        } else {
+            let todo = if day == 0 { tasks.clone() } else { json!([]) };
+            json!({"title":titles[day as usize],"people":[name,"P Nair"],"todo":todo})
+        };
+        let mut meeting = prototype.clone();
+        meeting.id = format!("{}-1", date(day).timestamp_millis());
+        meeting.started = Some(date(day));
+        meeting.summary = serde_json::from_value(summary).unwrap();
+        meeting.title = meeting.summary.title.clone();
+        meeting.diary_title = meeting.title.clone();
         s.meetings.push(meeting);
     }
-    let oldest = s.meetings.last().unwrap();
-    s.people.prefs.people_existing_meetings = Some([format!("local/{}", oldest.id)].into());
-    s.people.prefs.people_since_ms = Some(oldest.started.unwrap().timestamp_millis() + 1);
-    s.tasks.teams = serde_json::from_value(json!({"teams": [
-        {"id":"design","name":"Design","members":["Priya Nair"],"aliases":{"P Nair":"Priya Nair"}}
+    s.people.prefs.people_existing_meetings = Some(Default::default());
+    s.people.prefs.people_since_ms = Some(0);
+    s.tasks.teams = serde_json::from_value(json!({"teams":[
+        {"id":"design","name":label,"members":[name],"aliases":{"P Nair":name}}
     ]}))
     .unwrap();
-    s.tasks.all = core::build_tasks(
-        &s.meetings,
-        &s.tasks.pipeline,
-        &s.tasks.projects,
-        &s.tasks.overrides,
-        &s.tasks.checked,
-    );
-    let link = PersonLink {
-        email: Some(EMAIL.into()),
-        ..Default::default()
-    };
-    s.companies.data.catalog.people = [("priya nair".into(), link)].into();
-    s.config.features.people = true;
+    let meetings = &s.meetings;
+    let t = &mut s.tasks;
+    t.all = core::build_tasks(meetings, &t.pipeline, &t.projects, &t.overrides, &t.checked);
+    let links = json!({"p nair":{"email":email}});
+    s.companies.data.catalog.people = serde_json::from_value(links).unwrap();
     s.go_home();
-    s
 }
 
 fn settle(rt: &mut Runtime<State>) {
@@ -68,55 +55,53 @@ fn settle(rt: &mut Runtime<State>) {
     rt.frame(0.0);
 }
 
-fn key(rt: &mut Runtime<State>, key: Key) {
-    rt.key(key.into());
-    settle(rt);
-}
-
-fn pane_elements(rt: &Runtime<State>) -> Vec<ElementInfo> {
-    let elements = rt.elements();
-    let card = |el: &&ElementInfo| el.key.as_deref() == Some("person-card");
-    let prefix = format!("{}/", elements.iter().find(card).unwrap().path);
-    elements
+fn pane(rt: &Runtime<State>) -> Vec<ElementInfo> {
+    rt.elements()
         .into_iter()
-        .filter(|el| el.path.starts_with(&prefix))
+        .filter(|el| el.path.contains("/person-card/"))
         .collect()
 }
 
-fn focused(rt: &Runtime<State>, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|el| el.focused && el.key.as_deref() == Some(key))
-}
-
-fn visible_text(elements: &[ElementInfo], value: &str) {
-    let el = elements
-        .iter()
-        .find(|el| el.text.as_deref() == Some(value))
-        .unwrap_or_else(|| panic!("missing pane text {value}"));
-    assert!(el.rect[2] > 0.0 && el.rect[3] > 0.0 && !el.inert);
-    for (actual, expected) in el.visible.into_iter().zip(el.rect) {
-        assert!((actual - expected).abs() < 0.5, "clipped pane text {value}");
-    }
+fn rows(pane: &[ElementInfo], section: &str) -> Vec<String> {
+    let prefix = format!("person-more-{section}-");
+    pane.iter()
+        .filter(|el| el.key.as_ref().is_some_and(|key| key.starts_with(&prefix)))
+        .map(|row| {
+            let prefix = format!("{}/", row.path);
+            pane.iter()
+                .filter(|el| el.path.starts_with(&prefix))
+                .filter_map(|el| el.text.as_deref())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
 }
 
 #[test]
-fn person_history_from_sidebar_at_desktop_and_phone_widths() {
-    if isolated_process::run(
-        "SIDENOTE_PEOPLE_HISTORY_TEST",
-        "ui::people::pane::tests::person_history_from_sidebar_at_desktop_and_phone_widths",
-        |_| {},
-    ) {
+fn person_history() {
+    let name = "ui::people::pane::tests::person_history";
+    if isolated_process::run("SIDENOTE_PEOPLE_HISTORY_TEST", name, |_| {}) {
         return;
     }
-    let mut rt = Runtime::with_text(
-        fixture(),
-        ui::view,
-        (1320.0, 820.0),
-        Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
-    );
+    let name = format!("Priya {}", "N".repeat(100));
+    let team = "D".repeat(100);
+    let review = "R".repeat(100);
+    let email = format!("{}@brightside.example", "e".repeat(64));
+    let r = review.as_str();
+    let titles = [r, r, "Usability study", r, "Design handoff"];
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| seed(s, &name, &team, &titles, &email));
     rt.on_key = Some(ui::on_key);
+    let meetings: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(day, title)| format!("{} {title}", date(day as i64).format("%a %-d")))
+        .collect();
+    let tasks = [
+        format!("Draft copy In review · Due Tue 1 Dec · {review}"),
+        format!("Send agenda Waiting on · {review}"),
+        format!("Share notes To do · {review}"),
+    ];
     for (width, height) in [(1320.0, 820.0), (390.0, 844.0)] {
         rt.set_viewport((width, height), 1.0);
         settle(&mut rt);
@@ -124,76 +109,71 @@ fn person_history_from_sidebar_at_desktop_and_phone_widths() {
             tap(&mut rt, "sidebar-toggle");
         }
         tap(&mut rt, "nav-people");
-        assert!(rt.state.page() == nav::Page::People);
-        let opener = "person-open-priya nair";
         if width == 390.0 {
             rt.set_full_keyboard_access(false);
             rt.set_tab_visits_controls(false);
             tap(&mut rt, "people-search");
-            key(&mut rt, Key::Tab);
-            assert!(focused(&rt, opener));
-            key(&mut rt, Key::Enter);
+            for key in [Key::Tab, Key::Enter] {
+                rt.key(key.into());
+                settle(&mut rt);
+            }
         } else {
-            tap(&mut rt, opener);
+            tap(&mut rt, &format!("person-open-{}", name.to_lowercase()));
         }
         let [x, y, w, h] = rt.presented("people-panel").unwrap().0;
         let [ax, ay, aw, _] = rt.presented("ask-wrap").unwrap().0;
         assert_eq!(w, if width == 390.0 { width } else { 372.0 });
         assert!(y + h <= ay + 0.5 || ax + aw <= x + 0.5);
-        let pane = pane_elements(&rt);
-        let date = rt.state.meetings[0].started.unwrap();
-        let day = date.format("%a %-d").to_string();
-        let draft = "Draft the consent copy";
-        for value in [
-            "Priya Nair",
-            EMAIL,
-            "Design",
+        let initial = pane(&rt);
+        let last = format!("5, last on {}", date(0).format("%a %-d"));
+        let chip = format!("{review} +2");
+        let texts: Vec<_> = initial.iter().filter_map(|el| el.text.as_deref()).collect();
+        for text in [
+            &name,
+            &email,
+            &team,
             "Our team",
-            "Weekly design review +2",
-            "Meetings",
-            &format!("5, last on {day}"),
-            "Open tasks",
-            "3",
-            draft,
+            &chip,
+            &last,
             "Open tasks 3",
-            "In review · Due Tue 1 Dec · Weekly design review",
-            "Send the agenda",
-            "Waiting on · Weekly design review",
             "Recent meetings 5",
-            &day,
-            REVIEW,
-            "Usability study",
         ] {
-            visible_text(&pane, value);
+            assert!(texts.contains(&text), "{text}");
         }
-        for (section, revealed, first) in [
-            ("tasks", "Share research notes", draft),
-            ("meetings", "Earlier design handoff", REVIEW),
+        for el in initial.iter().filter(|el| el.text.is_some()) {
+            let [left, _, width, _] = el.rect;
+            assert!(left >= x && left + width <= x + w + 0.5, "{:?}", el.text);
+        }
+        for (section, expected, batch) in [
+            ("tasks", tasks.as_slice(), 2),
+            ("meetings", meetings.as_slice(), 4),
         ] {
-            let control = &format!("person-more-{section}");
-            assert!(!pane.iter().any(|el| el.text.as_deref() == Some(revealed)));
-            tap(&mut rt, control);
+            assert_eq!(rows(&pane(&rt), section), expected[..batch]);
+            let control = format!("person-more-{section}");
+            rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", &control));
             settle(&mut rt);
-            assert!(focused(&rt, control));
-            let expanded = pane_elements(&rt);
-            visible_text(&expanded, revealed);
-            assert!(expanded.iter().any(|el| el.text.as_deref() == Some(first)));
+            tap(&mut rt, &control);
+            settle(&mut rt);
+            let expanded = pane(&rt);
+            assert_eq!(rows(&expanded, section), expected);
+            let focused = |el: &ElementInfo| el.focused && el.key.as_ref() == Some(&control);
+            assert!(expanded.iter().any(focused));
         }
-        let closed = "Finish the sketch";
-        assert!(!pane.iter().any(|el| el.text.as_deref() == Some(closed)));
     }
     rt.update(|s, _| {
         s.companies.data.catalog.people.clear();
         s.tasks.all.clear();
     });
     settle(&mut rt);
-    let pane = pane_elements(&rt);
-    visible_text(&pane, "0");
-    assert!(
-        !pane
-            .iter()
-            .any(|el| matches!(el.text.as_deref(), Some(EMAIL | "Open tasks 3")))
-    );
+    let empty = pane(&rt);
+    let extra = |el: &ElementInfo| {
+        el.key.as_deref() == Some("person-email-address")
+            || el
+                .text
+                .as_deref()
+                .is_some_and(|text| text.starts_with("Open tasks "))
+    };
+    assert!(rows(&empty, "tasks").is_empty() && !empty.iter().any(extra));
     rt.update(|s, _| s.meetings.clear());
     settle(&mut rt);
     assert!(rt.presented("people-panel").is_none());

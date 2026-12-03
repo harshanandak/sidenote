@@ -4,7 +4,7 @@ use crate::ui::{
     theme::Palette,
     widgets::{ButtonDisabled, ButtonRole, button, chip, pane_edge, pane_layout},
 };
-use rune::{El, Tx, col, row};
+use rune::{Color, El, Tx, col, row};
 use rune_kit::Kit;
 use sidenote::core::{
     Meeting, TaskItem, Teams,
@@ -103,32 +103,42 @@ fn history_section(
         History::Meetings => ("Recent meetings", "meetings", "person-more-meetings", 4),
     };
     let total = rows.len();
-    if total == 0 {
-        return None;
-    }
     let slot = history as usize;
     let visible = shown[slot].max(initial);
     let more = total.saturating_sub(visible).min(initial);
+    let row_key = move |index| format!("{control}-{index}");
     let control_button = (total > initial).then(|| {
-        let (label, next) = if more == 0 {
-            (format!("Show fewer {noun}"), initial)
+        let (label, next, anchor) = if more == 0 {
+            (format!("Show fewer {noun}"), initial, control.into())
         } else {
-            (format!("Show {more} more {noun}"), visible + more)
+            (
+                format!("Show {more} more {noun}"),
+                visible + more,
+                row_key(visible),
+            )
         };
         let show = move |s: &mut State, tx: &mut Tx| {
             s.people.history_pages.get_mut().shown[slot] = next;
             tx.focus(control, tx.by_keys() || tx.focus_visible());
-            tx.scroll_into_view_in(DETAIL_SCROLL, control);
+            tx.scroll_into_view_in(DETAIL_SCROLL, &anchor);
         };
         button(label, control, ButtonRole::Ghost, p)
-            .on_press_tx(show)
+            .on_press_tx(show.clone())
             .on_key(plain_enter(show))
     });
     let heading = roles::GROUP
         .wrap(format!("{title} {total}"), p.ink)
         .role("heading");
-    let rows = std::iter::once(heading).chain(rows.take(visible));
-    Some(col().w_full().gap(7.0).children(rows.chain(control_button)))
+    let rows = rows
+        .take(visible)
+        .enumerate()
+        .map(|(index, row)| row.key(row_key(index)));
+    let rows = std::iter::once(heading).chain(rows);
+    (total > 0).then(|| col().w_full().gap(7.0).children(rows.chain(control_button)))
+}
+
+fn wrap(role: roles::Role, text: impl Into<String>, ink: Color) -> El {
+    role.wrap(text, ink).wrap_anywhere()
 }
 
 fn task_row(task: &TaskItem, p: Palette) -> El {
@@ -145,13 +155,13 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
     col()
         .w_full()
         .gap(2.0)
-        .child(roles::SMALL.medium().wrap(&task.title, p.ink))
-        .child(roles::META.wrap(facts.join(" · "), p.soft))
+        .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
+        .child(wrap(roles::META, facts.join(" · "), p.soft))
 }
 
 fn meeting_row(meeting: &Meeting, p: Palette) -> El {
     let date = meeting.started.map(|d| d.format("%a %-d").to_string());
-    let title = roles::SMALL.wrap(&meeting.diary_title, p.ink);
+    let title = wrap(roles::SMALL, &meeting.diary_title, p.ink);
     row()
         .w_full()
         .gap(8.0)
@@ -161,16 +171,15 @@ fn meeting_row(meeting: &Meeting, p: Palette) -> El {
 
 fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2]) -> El {
     let id = key(&person.name);
-    let email = s
-        .companies
-        .data
-        .catalog
-        .people
-        .get(&id)
-        .and_then(|link| link.email.as_deref())
+    let links = &s.companies.data.catalog.people;
+    let teams = &s.tasks.teams;
+    let email = std::iter::once(&person.name)
+        .chain(&person.aliases)
+        .filter(|name| key(name) == id || key(&teams.owner_name(name)) == id)
+        .filter_map(|name| links.get(&key(name))?.email.as_deref())
         .map(str::trim)
-        .filter(|email| !email.is_empty());
-    let history = person_meetings(&s.meetings, &s.tasks.teams, &id);
+        .find(|email| !email.is_empty());
+    let history = person_meetings(&s.meetings, teams, &id);
     let tasks: Vec<_> = s
         .tasks
         .all
@@ -180,7 +189,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                 && task
                     .owner
                     .as_deref()
-                    .is_some_and(|owner| key(&s.tasks.teams.owner_name(owner)) == id)
+                    .is_some_and(|owner| key(&teams.owner_name(owner)) == id)
         })
         .collect();
     let meetings = match person.last_seen {
@@ -197,6 +206,10 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         Some(side.into()),
         recurring_meeting(&history),
     ];
+    let chips = chips
+        .into_iter()
+        .flatten()
+        .map(|text| chip(text, p).wrap_anywhere().shrink().min_w(0.0));
     let name = person.name.clone();
     let company_label = format!("Choose company for {name}");
     let edit_company = move |s: &mut State, _: &mut Tx| s.edit_person_company(&name);
@@ -210,6 +223,8 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
     .button_disabled(s.company_edit_blocked())
     .on_press_tx(edit_company.clone())
     .on_key(plain_enter(edit_company));
+    let title = wrap(roles::TITLE, &person.name, p.ink).w_full();
+    let address = email.map(|email| wrap(roles::META, email, p.soft).key("person-email-address"));
     let task_rows = tasks.into_iter().map(|task| task_row(task, p));
     let meeting_rows = history.into_iter().map(|meeting| meeting_row(meeting, p));
     col()
@@ -219,16 +234,9 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .px(24.0)
         .pb(24.0)
         .gap(8.0)
-        .child(roles::TITLE.wrap(&person.name, p.ink).role("heading"))
-        .children(email.map(|email| roles::META.wrap(email, p.soft).w_full().selectable(true)))
-        .child(
-            row().w_full().gap(6.0).flex_wrap().children(
-                chips
-                    .into_iter()
-                    .flatten()
-                    .map(|text| chip(text, p).shrink().min_w(0.0)),
-            ),
-        )
+        .child(title.role("heading"))
+        .children(address.map(|line| line.w_full().selectable(true)))
+        .child(row().w_full().gap(6.0).flex_wrap().children(chips))
         .child(company)
         .children(
             (s.companies.person.as_deref() == Some(&person.name))
@@ -306,6 +314,10 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
             .on_key(plain_enter(close));
         let top = row().w_full().h(48.0).px(12.0).items_center();
         let top = if covering { top } else { top.justify_end() };
+        let scroll = ask::detail_scroll(s, body, DETAIL_SCROLL, covering);
+        // A new person gets a fresh viewport without changing the Ask scroll scope.
+        let person_key = selected.unwrap_or("team-editor");
+        let viewport = col().key(person_key).grow(1.0).min_h(0.0);
         let panel = col()
             .key("people-panel")
             .h_full()
@@ -313,7 +325,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
             .min_w(0.0)
             .fill(p.card)
             .child(top.child(close))
-            .child(ask::detail_scroll(s, body, DETAIL_SCROLL, covering));
+            .child(viewport.child(scroll));
         if covering {
             // Match the live list height so a focused or expanded Ask stays below the detail.
             let height =
