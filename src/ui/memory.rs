@@ -2572,29 +2572,34 @@ mod refresh_tests {
             .any(|el| el.text.as_deref() == Some(text))
     }
 
-    fn click_memory(rt: &mut Runtime<State>, (x, y): (f32, f32)) {
+    fn click_memory_key(rt: &mut Runtime<State>, key: &str) {
+        rt.settle_all();
+        rt.frame(0.0);
+        let (x, y) = rt.find(key).unwrap();
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
+        rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
     }
 
-    fn click_memory_key(rt: &mut Runtime<State>, key: &str) {
-        let spot = rt.find(key).unwrap();
-        click_memory(rt, spot);
-    }
-
     fn select_memory_item(rt: &mut Runtime<State>, label: &str) {
-        let [x, y, w, h] = rt
+        let item = rt
             .elements()
-            .iter()
-            .find(|el| {
-                !el.exiting && el.role == "menuitemcheckbox" && el.label.as_deref() == Some(label)
-            })
-            .unwrap()
-            .rect;
-        click_memory(rt, (x + w / 2.0, y + h / 2.0));
+            .into_iter()
+            .find(|el| !el.exiting && el.text.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("Missing Memory menu item {label}"));
+        let key = item
+            .path
+            .split('/')
+            .find(|key| key.contains("-menu-item"))
+            .unwrap();
+        rt.update(|_, tx| tx.focus(key, true));
+        rt.frame(0.0);
+        rt.key(Key::Text(" ".into()).into());
+        rt.settle_all();
+        rt.frame(0.0);
     }
 
     fn assert_checked_state(rt: &Runtime<State>, label: &str) {
@@ -3061,8 +3066,10 @@ mod refresh_tests {
         click_memory_key(&mut rt, "memory-browse");
         click_memory_key(&mut rt, "memory-filter-type");
         select_memory_item(&mut rt, "Decisions (2)");
+        assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
         click_memory_key(&mut rt, "memory-filter-state");
         select_memory_item(&mut rt, "Pending proposals");
+        assert_eq!(rt.state.memory.tab, Tab::Review);
         assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
         assert!(rt.find("mprop-sample").is_some());
         assert!(rt.find("mprop-person-proposal").is_none());
