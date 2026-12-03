@@ -431,12 +431,10 @@ fn late_start_error_preserves_attached_recording_and_notes() {
         return;
     }
     let (api, mut rt) = fixture_runtime();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release = hold_start(&api, false, false, "starting");
     {
         let mut data = api.data.lock().unwrap();
-        data.start_failure = true;
-        data.start_release = Some(release_rx);
-        data.meeting_state = Some("starting");
+        data.start_reply = Some((504, String::new()));
         data.id = Some("300-3");
     }
     click_new(&mut rt);
@@ -445,8 +443,9 @@ fn late_start_error_preserves_attached_recording_and_notes() {
     let before = session(&rt).id;
     api.data.lock().unwrap().meeting_state = Some("recording");
     deliver_status(&mut rt);
-    release_tx.send(()).unwrap();
+    release.send(()).unwrap();
     finish_busy(&mut rt);
+    assert_eq!(rt.state.hex.error, Some("Hex did not answer in time."));
     deliver_status(&mut rt);
     let after = session(&rt);
     assert_eq!(after.id, before);
@@ -931,6 +930,12 @@ fn resume_attaches_new_part(api: &Fixture, rt: &mut Runtime<State>) {
     start_fixture(api, "recording", Some("300-3"));
     deliver_status(rt);
     assert!(rt.state.hex.record_busy);
+    assert!(session(rt).pending_start_ms.is_some());
+    assert_eq!(session(rt).parts.len(), 1);
+
+    release.send(()).unwrap();
+    finish_busy(rt);
+    observed(rt);
     let attached = session(rt);
     assert_eq!(attached.id, meeting_id);
     assert_eq!(attached.pending_start_ms, None);
@@ -938,9 +943,6 @@ fn resume_attaches_new_part(api: &Fixture, rt: &mut Runtime<State>) {
     assert_eq!(attached.parts[0].id, "100-1");
     assert_eq!(attached.parts[1].id, "300-3");
 
-    release.send(()).unwrap();
-    finish_busy(rt);
-    observed(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
     assert_editor_notes(rt, "matrix old notes");
@@ -952,7 +954,13 @@ fn resume_attaches_new_part(api: &Fixture, rt: &mut Runtime<State>) {
 
 fn late_error_matrix(api: &Fixture, rt: &mut Runtime<State>, recording_before_error: bool) {
     let release_tx = hold_start(api, true, true, "starting");
-    api.data.lock().unwrap().id = Some("300-3");
+    {
+        let mut data = api.data.lock().unwrap();
+        data.id = Some("300-3");
+        if recording_before_error {
+            data.start_reply = Some((504, String::new()));
+        }
+    }
     click_new(rt);
     wait_starts(api, 1);
     deliver_status(rt);
@@ -1488,11 +1496,8 @@ restore_test!(
 
 restore_test!(unchanged_start_outcome_cannot_retire_a_later_resume, {
     let (api, mut rt) = fixture_runtime();
-    api.data.lock().unwrap().start_reply = Some((
-        200,
-        json!({"version":6,"status":"done","changed":false}).to_string(),
-    ));
     click_new(&mut rt);
+    let first_sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
     start_fixture(&api, "recording", Some("300-3"));
     finish_busy(&mut rt);
     observed(&mut rt);
@@ -1504,6 +1509,7 @@ restore_test!(unchanged_start_outcome_cannot_retire_a_later_resume, {
     let resume = hold_start(&api, false, false, "idle");
     tap(&mut rt, "meeting-resume");
     wait_starts(&api, 2);
+    rt.update(|s, _| s.hex_apply(Msg::StartDone(first_sequence, StartOutcome::Unchanged)));
     deliver_status(&mut rt);
     let pending = session(&rt);
     assert_eq!(pending.id, first.id);
@@ -1511,6 +1517,25 @@ restore_test!(unchanged_start_outcome_cannot_retire_a_later_resume, {
     assert!(rt.state.hex_owns_live_start());
     resume.send(()).unwrap();
     finish_busy(&mut rt);
+});
+
+restore_test!(unchanged_start_does_not_attach_after_a_fresh_status, {
+    let (api, mut rt) = fixture_runtime();
+    api.data.lock().unwrap().start_reply = Some((
+        200,
+        json!({"version":6,"status":"done","changed":false}).to_string(),
+    ));
+    click_new(&mut rt);
+    let pending = session(&rt);
+    start_fixture(&api, "recording", Some("300-3"));
+    finish_busy(&mut rt);
+    deliver_status(&mut rt);
+    assert!(rt.state.hex_fresh_recording());
+    let after = session(&rt);
+    assert_eq!(after.id, pending.id);
+    assert_eq!(after.pending_start_ms, pending.pending_start_ms);
+    assert!(after.pending_start_ms.is_some());
+    assert!(after.parts.is_empty());
 });
 
 #[test]
