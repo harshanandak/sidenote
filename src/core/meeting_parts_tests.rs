@@ -1370,7 +1370,7 @@ fn begin_retries_a_missing_view_without_creating_a_new_owner() {
     let published = br#"{"status":"complete","duration_ms":45000}"#;
     std::fs::write(&manifest, published).unwrap();
     assert_eq!(Meeting::begin(state, "200-2", 500).unwrap().id, "200-2");
-    assert_eq!(std::fs::read(&manifest).unwrap(), published);
+    assert_saved_bytes(&manifest, published);
 }
 #[test]
 fn notes_wait_for_all_parts_and_resume_marks_previous_notes_stale() {
