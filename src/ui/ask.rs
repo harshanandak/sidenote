@@ -1469,8 +1469,7 @@ fn more_prompts(s: &State, p: Palette) -> El {
 }
 
 fn history(s: &State, p: Palette) -> El {
-    let has_history = !s.saved.messages.is_empty();
-    focus_layer_button(
+    let button = focus_layer_button(
         row()
             .items_center()
             .justify_center()
@@ -1489,9 +1488,12 @@ fn history(s: &State, p: Palette) -> El {
     .label("History")
     .help("Past chats")
     .size(28.0, 28.0)
-    .radius(14.0)
-    .button_disabled(!has_history)
-    .focusable(has_history)
+    .radius(14.0);
+    if s.saved.messages.is_empty() {
+        ask_menu_disabled(button)
+    } else {
+        button
+    }
 }
 
 #[rustfmt::skip]
