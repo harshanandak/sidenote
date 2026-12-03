@@ -227,7 +227,7 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{isolated_process, nav, theme, view};
+    use crate::ui::{Event::Hex, isolated_process, nav, theme, view};
     use rune::{Env, Runtime, text::TextSystem};
 
     #[test]
@@ -957,33 +957,48 @@ mod tests {
     }
 
     #[test]
-    fn external_stop_preserves_a_focused_ask_draft() {
-        if run_isolated("external_stop_preserves_a_focused_ask_draft") {
+    fn external_stop_preserves_focused_drafts() {
+        use hex::Msg::ObservedStatus;
+        if run_isolated("external_stop_preserves_focused_drafts") {
             return;
         }
-        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&[], true));
-        rt.update(|_, tx| tx.focus("ask-input", true));
-        settle_transcript(&mut rt);
-        rt.key(rune::Key::Text("An invented question".into()).into());
-        settle_transcript(&mut rt);
-        assert!(transcript_element(&rt, "ask-input").focused);
-        assert_eq!(rt.state.question.text, "An invented question");
-        rt.update(|s, tx| {
-            let mut stopped = crate::ui::ask_switch_tests::hex_engine_recording();
-            stopped.recording = None;
-            stopped.meeting_state = "transcribing".into();
-            s.events_tx
-                .send(crate::ui::Event::Hex(hex::Msg::ObservedStatus((
-                    Instant::now(),
-                    Ok(stopped),
-                ))))
-                .unwrap();
-            crate::ui::poll(s, 0.0, tx);
-        });
-        settle_transcript(&mut rt);
-        assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Making);
-        assert!(transcript_element(&rt, "ask-input").focused);
-        assert_eq!(rt.state.question.text, "An invented question");
+        let editors: [(&str, fn(&State) -> &str); 2] = [
+            ("ask-input", |s| &s.question.text),
+            ("live-notes-input", |s| &s.live_notes.text),
+        ];
+        for (key, draft) in editors {
+            let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
+            let work = rt.state.capture_live_work();
+            rt.state.live_notes = TextEdit::default();
+            rt.update(|_, tx| tx.focus(key, true));
+            settle_transcript(&mut rt);
+            rt.key(rune::Key::Text("An invented draft".into()).into());
+            settle_transcript(&mut rt);
+            assert!(transcript_element(&rt, key).focused);
+            assert_eq!(draft(&rt.state), "An invented draft");
+            rt.update(|s, tx| {
+                let mut stopped = crate::ui::ask_switch_tests::hex_engine_recording();
+                stopped.recording = None;
+                stopped.meeting_state = "transcribing".into();
+                let sample = (Instant::now(), Ok(stopped));
+                s.events_tx.send(Hex(ObservedStatus(sample))).unwrap();
+                crate::ui::poll(s, 0.0, tx);
+            });
+            settle_transcript(&mut rt);
+            assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Making);
+            assert!(transcript_element(&rt, key).focused);
+            assert_eq!(draft(&rt.state), "An invented draft");
+            if key == "live-notes-input" {
+                rt.key(rune::Key::Text("!".into()).into());
+                settle_transcript(&mut rt);
+                assert_eq!(draft(&rt.state), "An invented draft!");
+                rt.state.live_flush();
+                work.try_iter().for_each(|save| save());
+                rt.state.live_saved();
+                let live = rt.state.live.as_ref().unwrap();
+                assert_eq!(live.recovered.as_deref(), Some("An invented draft!"));
+            }
+        }
         isolated_process::acknowledge_pass();
     }
 
