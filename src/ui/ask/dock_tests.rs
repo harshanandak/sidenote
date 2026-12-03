@@ -1,5 +1,5 @@
 use super::{ASK_HEIGHT, PickerPage, State, effort_key, model_key, picker_group};
-use crate::ui::{ALL_AGENTS, scene_agents, theme, view};
+use crate::ui::{ALL_AGENTS, isolated_process, scene_agents, theme, view};
 use rune::{ElementInfo, Env, Key, Runtime, color::over, render::KIND_RECT};
 use sidenote::core::{ThemeMode, ask_options::Thinking};
 use std::cell::Cell;
@@ -33,17 +33,31 @@ pub(super) fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
         .unwrap_or_else(|| panic!("missing {key}"))
 }
 
-pub(super) fn focus_question(rt: &mut Runtime<State>) {
-    let (x, y) = rt.find("ask-input").unwrap();
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
+}
+
+pub(super) fn focus_question(rt: &mut Runtime<State>) {
+    click(rt, "ask-input");
     assert!(rt.state.question.focused);
 }
 
 #[test]
 fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_FOCUS_TEST",
+        concat!(
+            module_path!(),
+            "::focused_ask_hides_unavailable_controls_and_typing_enables_send"
+        ),
+        |_| {},
+    ) {
+        return;
+    }
     let mut rt = home((900.0, 480.0));
     assert!(rt.find("ask-attach").is_none());
     let rest = element(&rt, "ask-pill").rect;
@@ -58,7 +72,7 @@ fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
     assert_eq!(field.rect, rest);
     assert_eq!(field.rect[3], ASK_HEIGHT);
     assert_eq!(field.radius, ASK_HEIGHT / 2.0);
-    assert_eq!(suggestions.rect[3], 48.0);
+    assert_eq!(suggestions.rect[3], 42.0);
     assert_eq!(suggestions.rect[1] + suggestions.rect[3], field.rect[1]);
     assert!(rt.find("ask-attach").is_none());
     assert!(rt.find("ask-mic").is_none());
@@ -80,6 +94,7 @@ fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
     rt.key(Key::Backspace.into());
     settle(&mut rt);
     assert!(rt.find("ask-mic").is_none());
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
@@ -95,6 +110,121 @@ fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
     assert_eq!(element(&rt, "ask-field").rect, rest);
     assert_eq!(pill.radius, ASK_HEIGHT / 2.0);
     assert_eq!(dock_y + dock_height - y - height, 14.0);
+}
+
+#[test]
+fn reading_ask_focus_layer_has_prompt_and_history_actions() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_FOCUS_TEST",
+        concat!(
+            module_path!(),
+            "::reading_ask_focus_layer_has_prompt_and_history_actions"
+        ),
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let id = "1800000000000-1";
+    let meeting = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&meeting).unwrap();
+    std::fs::write(
+        meeting.join("english-summary.json"),
+        br#"{"title":"Synthetic planning"}"#,
+    )
+    .unwrap();
+    let mut rt = home((1334.0, 900.0));
+    click(&mut rt, "nav-meetings");
+    click(&mut rt, &format!("meeting-{id}"));
+    rt.update(|s, _| {
+        s.saved.messages.push(sidenote::core::Message {
+            role: "assistant".into(),
+            text: "Synthetic answer".into(),
+            ..Default::default()
+        });
+        s.thread_hidden = true;
+    });
+    settle(&mut rt);
+    focus_question(&mut rt);
+    let pill = element(&rt, "ask-pill").rect;
+    let shell = element(&rt, "ask-wrap").rect;
+    assert_eq!((shell[2], shell[3]), (pill[2] + 8.0, 90.0));
+    for (key, name) in [
+        ("ask-more-prompts", "More prompts"),
+        ("ask-history", "History"),
+    ] {
+        let control = element(&rt, key);
+        assert!(control.rect[1] + control.rect[3] <= pill[1]);
+        assert!(control.focusable && !control.inert);
+        assert!(
+            rt.accessibility_tree()
+                .nodes
+                .iter()
+                .any(|(_, node)| { node.author_id() == Some(key) && node.label() == Some(name) })
+        );
+    }
+
+    click(&mut rt, "ask-options");
+    let options = element(&rt, "ask-options-menu");
+    let rows: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|row| row.path.starts_with(&options.path) && row.role == "menuitem" && !row.exiting)
+        .filter_map(|row| row.label)
+        .collect();
+    assert_eq!(rows, ["Scope", "Model", "Mode"]);
+    press(&mut rt, Key::Escape);
+
+    click(&mut rt, "ask-more-prompts");
+    assert_saved_prompts(&rt);
+    press(&mut rt, Key::Escape);
+    click(&mut rt, "ask-history");
+    assert!(!rt.state.thread_hidden && rt.find("ask-thread").is_some());
+    assert!(rt.state.question.focused);
+
+    rt.update(|s, _| s.thread_hidden = true);
+    settle(&mut rt);
+    tab_to_prompts(&mut rt);
+    press(&mut rt, Key::Enter);
+    assert_saved_prompts(&rt);
+    press(&mut rt, Key::Escape);
+    assert!(rt.state.question.focused);
+    tab_to_prompts(&mut rt);
+    press(&mut rt, Key::Tab);
+    assert!(element(&rt, "ask-history").focused);
+    press(&mut rt, Key::Text(" ".into()));
+    assert!(!rt.state.thread_hidden);
+    assert!(rt.state.question.focused);
+
+    tab_to_prompts(&mut rt);
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.ask_open && !rt.state.question.focused);
+    assert!(rt.find("ask-more-prompts").is_none() && rt.find("ask-history").is_none());
+    isolated_process::acknowledge_pass();
+}
+
+fn press(rt: &mut Runtime<State>, key: Key) {
+    rt.key(key.into());
+    settle(rt);
+}
+
+fn assert_saved_prompts(rt: &Runtime<State>) {
+    let menu = element(rt, "ask-prompts-menu");
+    let all = element(rt, "ask-options-all-prompts");
+    assert!(all.path.starts_with(&menu.path) && all.focused);
+}
+
+fn tab_to_prompts(rt: &mut Runtime<State>) {
+    press(rt, Key::Tab);
+    assert!(element(rt, "ask-options").focused);
+    for key in ["ask-quick-0", "ask-quick-1", "ask-quick-2"] {
+        if rt.find(key).is_some() {
+            press(rt, Key::Tab);
+            assert!(element(rt, key).focused);
+        }
+    }
+    press(rt, Key::Tab);
+    assert!(element(rt, "ask-more-prompts").focused);
 }
 
 #[test]
