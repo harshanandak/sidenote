@@ -363,6 +363,30 @@ mod tests {
                 "{key} is out of reach"
             );
         }
+
+        let answer = rt.state.saved.messages.clone();
+        rt.update(|_, tx| tx.focus("ask-toggle", true));
+        rt.frame(0.0);
+        rt.key(rune::Key::Text(" ".into()).into());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.thread_hidden);
+        assert_eq!(rt.state.saved.messages, answer);
+        let elements = rt.elements();
+        for key in [
+            "live-panel-title",
+            "live-panel-note",
+            "ask-toggle",
+            "ask-input",
+        ] {
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some(key) && e.visible[3] > 0.0),
+                "{key} is out of reach after hiding the answer"
+            );
+        }
     }
 
     #[test]
@@ -495,6 +519,27 @@ mod tests {
         assert!((viewport.rect[3] - alert.rect[3]).abs() <= 1.0);
         let copy = recovery(&rt);
         assert!(copy.visible[3] + 1.0 >= copy.rect[3]);
+
+        for height in [490.0, 590.0] {
+            rt.set_viewport((360.0, height), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            for key in ["live-panel", "live-panel-title", "live-panel-note", SCROLL] {
+                assert!(
+                    rt.find(key).is_none(),
+                    "{key} mounted at {height}px without room for the body"
+                );
+            }
+        }
+        rt.set_viewport((360.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(element(&rt, SCROLL).visible[3] > 0.0);
+        rt.update(|_, tx| tx.focus("live-notes-input", true));
+        rt.frame(0.0);
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.0);
+        assert!(element(&rt, SCROLL).focused);
     }
 
     #[test]

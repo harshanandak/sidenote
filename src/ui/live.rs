@@ -1459,6 +1459,10 @@ pub(super) struct PanelLimits {
 }
 
 const TRANSCRIPT_HEADER_HEIGHT: f32 = 44.0;
+const TRANSCRIPT_CHROME_HEIGHT: f32 = TRANSCRIPT_HEADER_HEIGHT + 1.0;
+// An 18 px line plus its trailing row and scroll padding takes 27 px.
+const TRANSCRIPT_MIN_BODY_HEIGHT: f32 = 28.0;
+const TRANSCRIPT_MAX_HEIGHT: f32 = 384.0;
 
 pub(super) fn gutter(s: &State) -> f32 {
     if s.narrow.get() { 16.0 } else { 40.0 }
@@ -1494,7 +1498,7 @@ fn panel_limits(
         0.0
     };
     let transcript = if has_transcript {
-        (panels - thread).min(384.0)
+        (panels - thread).min(TRANSCRIPT_MAX_HEIGHT)
     } else {
         0.0
     };
@@ -1506,8 +1510,8 @@ fn panel_limits(
 }
 pub(super) fn limits(s: &State) -> PanelLimits {
     let id = s.ask_key();
-    let has_ask =
-        !s.saved.messages.is_empty() || s.asks.contains_key(&id) || s.ask_errors.contains_key(&id);
+    let pending = s.asks.contains_key(&id);
+    let has_ask = !s.saved.messages.is_empty() || pending || s.ask_errors.contains_key(&id);
     let has_transcript = s.live.as_ref().is_some_and(|live| {
         matches!(live.phase, Phase::Recording | Phase::Paused) && (!live.scene || live.panel_open)
     });
@@ -1520,8 +1524,34 @@ pub(super) fn limits(s: &State) -> PanelLimits {
             s.ask_settings.fallback_notice.is_some(),
         )
     };
-    let limits = budget(has_transcript);
-    if has_transcript && limits.transcript < TRANSCRIPT_HEADER_HEIGHT {
+    let mut limits = budget(has_transcript);
+    let minimum = TRANSCRIPT_CHROME_HEIGHT + TRANSCRIPT_MIN_BODY_HEIGHT;
+    if has_ask && s.thread_hidden && !pending {
+        // The two header children keep their natural height even when the thread clips.
+        let height =
+            |key, fallback| rune::memo::layout_with(key, |rect| rect[3]).unwrap_or(fallback);
+        let header = height("ask-caption", 0.0).max(height("ask-toggle", 28.0)) + 16.0;
+        let dock = height("ask-controls", 48.0) + 8.0;
+        let dock = if s.runner_error.is_some() {
+            dock.max(140.0)
+        } else {
+            dock
+        };
+        let notice = if s.ask_settings.fallback_notice.is_some() {
+            64.0
+        } else {
+            0.0
+        };
+        let available = (limits.space - dock - notice - 6.0).max(0.0);
+        limits.thread = header.min(available);
+        let transcript = (available - limits.thread - 6.0).min(TRANSCRIPT_MAX_HEIGHT);
+        limits.transcript = if has_transcript && transcript >= minimum {
+            transcript
+        } else {
+            0.0
+        };
+        limits
+    } else if has_transcript && limits.transcript < minimum {
         budget(false)
     } else {
         limits
@@ -1632,7 +1662,7 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
                     .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0)),
             );
         }
-        let max_h = (cap - TRANSCRIPT_HEADER_HEIGHT).max(0.0);
+        let max_h = cap - TRANSCRIPT_CHROME_HEIGHT;
         col().w_full().min_h(0.0).shrink().child(
             col()
                 .key("live-tx-scroll")
