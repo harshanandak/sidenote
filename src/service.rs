@@ -156,7 +156,7 @@ pub fn configure(args: &[OsString]) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn load_role(root: &std::path::Path) -> std::io::Result<DeviceRole> {
+pub(crate) fn load_role(root: &std::path::Path) -> std::io::Result<DeviceRole> {
     let bytes = match crate::core::store_io::read_bounded(
         &root.join("device.json"),
         crate::core::file_reads::SUMMARY_MAX,

@@ -125,12 +125,12 @@ fn decode<T: DeserializeOwned + Default>(bytes: io::Result<Vec<u8>>) -> io::Resu
     }
 }
 
-pub(super) struct Parent {
+pub(crate) struct Parent {
     pub(super) path: std::path::PathBuf,
     _pins: Vec<fs::File>,
 }
 #[cfg(windows)]
-fn checked_parent(path: &Path) -> io::Result<Parent> {
+pub(crate) fn checked_parent(path: &Path) -> io::Result<Parent> {
     use std::os::windows::fs::MetadataExt;
     let parent = std::path::absolute(path.parent().ok_or_else(|| invalid("Missing parent"))?)?;
     let mut pins = Vec::new();

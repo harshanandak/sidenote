@@ -5,6 +5,8 @@ use std::{
     sync::{Mutex, OnceLock},
     time::Instant,
 };
+mod fixture;
+use fixture::PrivateRoot;
 
 const ROOT: &str = "SIDENOTE_STARTUP_PROBE_ROOT";
 const EXPECT: &str = "SIDENOTE_STARTUP_PROBE_EXPECT";
@@ -22,7 +24,7 @@ const ROOTS: &[(&str, &str)] = &[
     ("PATH", "bin"),
 ];
 
-static PROBE: OnceLock<Probe> = OnceLock::new();
+static PROBE: OnceLock<Result<Option<Probe>, &'static str>> = OnceLock::new();
 type Marks = Vec<(Stage, u128)>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -52,6 +54,7 @@ struct Receipt {
 }
 
 struct Probe {
+    _fixture: PrivateRoot,
     entry: Instant,
     output: PathBuf,
     expected: Vec<(String, String)>,
@@ -59,15 +62,24 @@ struct Probe {
 }
 
 pub fn active() -> bool {
-    PROBE.get().is_some()
+    current().is_some()
 }
 
-pub fn start(args: &[OsString], entry: Instant) -> Result<(), &'static str> {
-    let root = std::env::var_os(ROOT);
-    if root.is_none() && std::env::var_os(EXPECT).is_none() {
-        return Ok(());
+fn current() -> Option<&'static Probe> {
+    PROBE.get()?.as_ref().ok()?.as_ref()
+}
+
+pub fn start(args: &[OsString], entry: Instant) -> Result<bool, &'static str> {
+    match PROBE.get_or_init(|| configure(args, entry)) {
+        Ok(probe) => Ok(probe.is_some()),
+        Err(code) => Err(code),
     }
-    let root = root.ok_or("STARTUP_PROBE_INVALID_ROOTS")?;
+}
+
+fn configure(args: &[OsString], entry: Instant) -> Result<Option<Probe>, &'static str> {
+    let Some(root) = std::env::var_os(ROOT) else {
+        return Ok(None);
+    };
     if !cfg!(windows) || !args.is_empty() {
         return Err("STARTUP_PROBE_REQUIRES_WINDOWS_DESKTOP");
     }
@@ -82,11 +94,6 @@ pub fn start(args: &[OsString], entry: Instant) -> Result<(), &'static str> {
             return Err("STARTUP_PROBE_UNEXPECTED_ENVIRONMENT");
         }
     }
-    let output = validate_roots(Path::new(&root), |name| std::env::var_os(name))?;
-    let cwd = std::env::current_dir().and_then(|p| p.canonicalize());
-    if cwd.ok().as_deref() != output.parent().and_then(Path::parent) {
-        return Err("STARTUP_PROBE_INVALID_WORKING_DIRECTORY");
-    }
     let invalid = "STARTUP_PROBE_EXPECTED_CONTENT";
     let value = std::env::var(EXPECT).map_err(|_| invalid)?;
     let expected: Vec<(String, String)> = serde_json::from_str(&value).map_err(|_| invalid)?;
@@ -97,49 +104,49 @@ pub fn start(args: &[OsString], entry: Instant) -> Result<(), &'static str> {
     {
         return Err(invalid);
     }
-    PROBE
-        .set(Probe {
-            entry,
-            output,
-            expected,
-            marks: Mutex::new(Some(vec![(Stage::RustEntry, 0)])),
-        })
-        .map_err(|_| "STARTUP_PROBE_ALREADY_STARTED")
+    let source = Path::new(&root);
+    let fixture = prepare_fixture(source)?;
+    std::env::set_current_dir(fixture.path())
+        .map_err(|_| "STARTUP_PROBE_INVALID_WORKING_DIRECTORY")?;
+    // Entry runs before dispatch, worker creation, or any application path lookup.
+    for (name, relative) in ROOTS {
+        unsafe { std::env::set_var(name, fixture.path().join(relative)) };
+    }
+    Ok(Some(Probe {
+        _fixture: fixture,
+        entry,
+        output: source.join("receipts/launch.json"),
+        expected,
+        marks: Mutex::new(Some(vec![(Stage::RustEntry, 0)])),
+    }))
 }
 
-fn validate_roots(
-    root: &Path,
-    get: impl Fn(&str) -> Option<OsString>,
-) -> Result<PathBuf, &'static str> {
-    let invalid = "STARTUP_PROBE_INVALID_ROOTS";
-    if !root.is_absolute()
-        || root
-            .components()
-            .any(|part| part == std::path::Component::ParentDir)
-        || !root
-            .file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("sidenote-startup-"))
-    {
-        return Err(invalid);
-    }
-    let root = root.canonicalize().map_err(|_| invalid)?;
-    for (name, relative) in ROOTS {
-        let supplied = PathBuf::from(get(name).ok_or(invalid)?);
-        let child = root.join(relative);
-        if !supplied.is_absolute()
-            || supplied.canonicalize().ok().as_ref() != Some(&child)
-            || !child.is_dir()
-        {
-            return Err(invalid);
+fn prepare_fixture(source: &Path) -> Result<PrivateRoot, &'static str> {
+    let fixture = PrivateRoot::copy(source).map_err(|_| "STARTUP_PROBE_INVALID_FIXTURE")?;
+    let required = ROOTS
+        .iter()
+        .map(|&(_, path)| path)
+        .chain(["receipts", "localappdata/Sidenote/updates"]);
+    for relative in required {
+        if !fixture.path().join(relative).is_dir() {
+            return Err("STARTUP_PROBE_INVALID_ROOTS");
         }
     }
-    for relative in ["localappdata/Sidenote/updates", "receipts"] {
-        let child = root.join(relative);
-        if child.canonicalize().ok().as_ref() != Some(&child) || !child.is_dir() {
-            return Err(invalid);
-        }
+    validate_device(&fixture.path().join("data"))?;
+    Ok(fixture)
+}
+
+fn validate_device(data: &Path) -> Result<(), &'static str> {
+    use crate::{core::relay_preview::Settings, service::DeviceRole};
+    if !matches!(crate::service::load_role(data), Ok(DeviceRole::Full)) {
+        return Err("STARTUP_PROBE_REQUIRES_FULL_ROLE");
     }
-    Ok(root.join("receipts/launch.json"))
+    let relay: Settings = crate::core::store_io::read(&data.join("local/relay/settings.json"))
+        .map_err(|_| "STARTUP_PROBE_INVALID_RELAY_SETTINGS")?;
+    if relay.enabled {
+        return Err("STARTUP_PROBE_RELAY_DISABLED");
+    }
+    Ok(())
 }
 
 fn elapsed(entry: Instant, at: Instant) -> u128 {
@@ -149,7 +156,7 @@ fn elapsed(entry: Instant, at: Instant) -> u128 {
 }
 
 pub fn mark(stage: Stage, at: impl FnOnce() -> Instant) {
-    if let Some(probe) = PROBE.get()
+    if let Some(probe) = current()
         && let Some(marks) = probe.marks.lock().unwrap().as_mut()
         && (stage != Stage::ViewBuilt || !marks.iter().any(|&(seen, _)| seen == stage))
     {
@@ -158,7 +165,7 @@ pub fn mark(stage: Stage, at: impl FnOnce() -> Instant) {
 }
 
 pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
-    let Some(probe) = PROBE.get() else { return };
+    let Some(probe) = current() else { return };
     let Some(mut marks_us) = probe.marks.lock().unwrap().take() else {
         return;
     };
@@ -202,6 +209,9 @@ pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
     };
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let writer = super::spawn_writer(receive, move |receipt: &Receipt| {
+        #[cfg(windows)]
+        let _pinned_receiver = crate::core::store_io::checked_parent(&probe.output)
+            .unwrap_or_else(|_| fail("STARTUP_PROBE_RECEIPT_WRITER"));
         let written = std::fs::File::create_new(&probe.output)
             .is_ok_and(|file| serde_json::to_writer(file, receipt).is_ok());
         std::process::exit(i32::from(!written || !receipt.valid()));
@@ -318,23 +328,66 @@ mod tests {
         assert!(!receipt.valid());
     }
 
-    #[test]
-    fn requires_every_isolated_root() {
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("sidenote-startup-proof");
         let extra = ["localappdata/Sidenote/updates", "receipts"];
         for relative in ROOTS.iter().map(|&(_, path)| path).chain(extra) {
             std::fs::create_dir_all(root.join(relative)).unwrap();
         }
-        let get = |key: &str| {
-            ROOTS
-                .iter()
-                .find(|(name, _)| *name == key)
-                .map(|(_, p)| root.join(p).into_os_string())
-        };
-        assert!(validate_roots(&root, get).is_ok());
-        for &(missing, _) in ROOTS {
-            assert!(validate_roots(&root, |key| get(key).filter(|_| key != missing)).is_err());
-        }
+        (temp, root)
+    }
+
+    #[test]
+    fn bad_config_logging_does_not_modify_linked_source_log() {
+        let (temp, root) = fixture();
+        let outside = temp.path().join("outside.log");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::fs::hard_link(&outside, root.join("data/sidenote.log")).unwrap();
+        std::fs::write(root.join("data/config.json"), b"{bad json").unwrap();
+        let copy = prepare_fixture(&root).unwrap();
+        let data = copy.path().join("data");
+        assert!(crate::core::Config::load_in(&data).is_err());
+        crate::listener::log_at(&data.join("sidenote.log"), "config rejected");
+        assert_eq!(std::fs::read(outside).unwrap(), b"outside");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_swapped_after_admission_is_never_read() {
+        let (temp, root) = fixture();
+        let source = root.join("data/config.json");
+        let outside = temp.path().join("outside.json");
+        std::fs::write(&source, b"{bad fixture config").unwrap();
+        std::fs::write(&outside, br#"{"version":1,"features":{}}"#).unwrap();
+        let copy = prepare_fixture(&root).unwrap();
+        let data = copy.path().join("data");
+        std::fs::remove_file(&source).unwrap();
+        std::os::unix::fs::symlink(outside, source).unwrap();
+        assert!(crate::core::Config::read_config(&data).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_log_file() {
+        let (temp, root) = fixture();
+        let outside = temp.path().join("outside.log");
+        std::fs::write(&outside, b"outside").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("data/sidenote.log")).unwrap();
+        assert!(matches!(
+            prepare_fixture(&root),
+            Err("STARTUP_PROBE_INVALID_FIXTURE")
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_linked_directory() {
+        let (temp, root) = fixture();
+        std::os::unix::fs::symlink(temp.path(), root.join("appdata/linked")).unwrap();
+        assert!(matches!(
+            prepare_fixture(&root),
+            Err("STARTUP_PROBE_INVALID_FIXTURE")
+        ));
     }
 }

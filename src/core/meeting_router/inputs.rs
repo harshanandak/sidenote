@@ -133,6 +133,17 @@ impl Directory {
     }
 
     fn open_file(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
+        let file = self.open_regular(relative, required)?;
+        #[cfg(unix)]
+        if let Some(m) = file.as_ref().map(fs::File::metadata).transpose()?
+            && m.nlink() != 1
+        {
+            return Err(invalid());
+        }
+        Ok(file)
+    }
+
+    fn open_regular(&mut self, relative: &str, required: bool) -> io::Result<Option<fs::File>> {
         let parts: Vec<_> = Path::new(relative).components().collect();
         if parts.is_empty() || parts.iter().any(|p| !matches!(p, Component::Normal(_))) {
             return Err(invalid());
@@ -171,10 +182,6 @@ impl Directory {
             Err(e) => Err(e),
             Ok(f) => {
                 let m = f.metadata()?;
-                #[cfg(unix)]
-                if m.nlink() != 1 {
-                    return Err(invalid());
-                }
                 #[cfg(windows)]
                 if m.file_attributes() & 0x400 != 0 {
                     return Err(invalid());
@@ -186,6 +193,43 @@ impl Directory {
             }
         }
     }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn copy_fixture(source: &Path, destination: &Path) -> io::Result<()> {
+    const FILE_LIMIT: u64 = 64 * 1024 * 1024;
+    let mut pending = vec![(source.to_owned(), destination.to_owned())];
+    while let Some((source, destination)) = pending.pop() {
+        let mut scan = MeetingScan::open(&source)?;
+        for name in scan.names {
+            let metadata = scan.metadata.get(&name).ok_or_else(invalid)?;
+            if crate::platform::linked(metadata) {
+                return Err(invalid());
+            }
+            let target = destination.join(&name);
+            if metadata.is_dir() {
+                fs::create_dir(&target)?;
+                pending.push((source.join(name), target));
+            } else {
+                let name = name.to_str().ok_or_else(invalid)?;
+                let input = scan
+                    .directory
+                    .open_regular(name, true)?
+                    .ok_or_else(invalid)?;
+                if input.metadata()?.len() > FILE_LIMIT {
+                    return Err(invalid());
+                }
+                let mut output = fs::File::options()
+                    .write(true)
+                    .create_new(true)
+                    .open(target)?;
+                if io::copy(&mut input.take(FILE_LIMIT + 1), &mut output)? > FILE_LIMIT {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    Ok(())
 }
 struct Input {
     name: &'static str,

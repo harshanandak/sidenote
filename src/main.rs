@@ -41,8 +41,15 @@ fn main() {
     let process_started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(feature = "desktop")]
-    sidenote::desktop::startup::probe::start(&args, process_started)
-        .unwrap_or_else(|code| sidenote::desktop::startup::probe::fail(code));
+    if sidenote::desktop::startup::probe::start(&args, process_started)
+        .unwrap_or_else(|code| sidenote::desktop::startup::probe::fail(code))
+    {
+        sidenote::core::configure_paths(&args).unwrap_or_else(|_| {
+            sidenote::desktop::startup::probe::fail("STARTUP_PROBE_INVALID_ROOTS")
+        });
+        sidenote::desktop::run(process_started, ui::run);
+        sidenote::desktop::startup::probe::fail("STARTUP_PROBE_NATIVE_FRAME_UNAVAILABLE");
+    }
     if matches!(sidenote::core::CHANNEL, sidenote::core::Channel::Stable)
         && let Some(arg) = unavailable_in_stable(&args)
     {
@@ -88,12 +95,8 @@ fn main() {
         }
         return;
     }
-    #[cfg(all(windows, feature = "desktop"))]
-    let probe = sidenote::desktop::startup::probe::active();
-    #[cfg(all(windows, not(feature = "desktop")))]
-    let probe = false;
     #[cfg(windows)]
-    if !probe {
+    {
         sidenote::updates::init_logging();
         velopack::VelopackApp::build()
             .set_auto_apply_on_startup(false)
@@ -143,9 +146,7 @@ fn main() {
         std::process::exit(2);
     }
     #[cfg(windows)]
-    if !probe {
-        sidenote::updates::init_activity();
-    }
+    sidenote::updates::init_activity();
     if let Err(code) = sidenote::service::configure(&args) {
         eprintln!("{code}");
         std::process::exit(2);
