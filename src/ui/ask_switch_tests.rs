@@ -3570,9 +3570,9 @@ fn ask_card_typing_keeps_the_scope_label_on_top_with_no_hint() {
         settle_ask_bar(&mut rt);
         let card = element(&rt, "ask-wrap");
         let scope = element(&rt, "ask-scope");
+        assert_eq!(card.rect[3], 90.0);
+        assert_eq!(rect_of(&rt, "ask-top-slot")[3], 42.0);
         if wide {
-            assert_eq!(card.rect[3], 90.0);
-            assert_eq!(rect_of(&rt, "ask-top-slot")[3], 42.0);
             let field = rect_of(&rt, "ask-field");
             assert_eq!(rt.state.question.text, "A draft");
             // ask_card_pages covers Home and Tasks, both "All notes" scope.
@@ -3589,7 +3589,6 @@ fn ask_card_typing_keeps_the_scope_label_on_top_with_no_hint() {
             );
             assert!(!scope.focusable && !scope.focused);
         } else {
-            assert_eq!(card.rect[3], MOTION_PILL_H);
             assert_eq!(scope.text.as_deref(), Some("All notes"));
         }
         assert!(!element(&rt, "ask-send").inert);
@@ -3685,13 +3684,16 @@ fn ask_card_focus_shows_quick_asks_and_more_on_every_page() {
         let wide = rt.state.app_w.get() - super::nav::width(&rt.state) >= 600.0;
         let shown = quick_want(&rt);
         assert_eq!(quick_count(&rt), shown);
-        assert!(key_count(&rt, "ask-prompt") == 0 && rt.find("ask-options").is_some());
+        assert_eq!(key_count(&rt, "ask-prompt"), 0);
         let card = rect_of(&rt, "ask-wrap");
         let field = rect_of(&rt, "ask-field");
         let row = rect_of(&rt, "ask-top-slot");
         let (height, _) = focused_card_geometry(&rt);
         assert_eq!((card[3], bottom(card)), (height, bottom(field)));
         assert!(inside(row, card) && bottom(row) <= field[1] + 1.0);
+        assert_quick_row_fits(&rt);
+        assert!(inside(rect_of(&rt, "ask-more-prompts"), row));
+        assert!(inside(rect_of(&rt, "ask-history"), row));
         let more = rect_of(&rt, "ask-options");
         assert!(inside(more, field));
         if wide {
@@ -3706,12 +3708,13 @@ fn assert_quick_row_fits(rt: &Runtime<State>) {
     let slot = rect_of(rt, "ask-top-slot");
     let right = slot[0] + slot[2] + 0.5;
     let mut end = slot[0];
-    for e in rt.elements() {
-        let Some(key) = e.key else { continue };
-        if !key.starts_with("ask-quick-") {
-            continue;
-        }
-        let rect = e.rect;
+    let chips = ["ask-quick-0", "ask-quick-1", "ask-quick-2"];
+    for key in chips
+        .into_iter()
+        .filter(|key| rt.find(key).is_some())
+        .chain(["ask-more-prompts", "ask-history"])
+    {
+        let rect = rect_of(rt, key);
         assert!(rect[0] + 0.5 >= end && rect[0] + rect[2] <= right, "{key}");
         end = rect[0] + rect[2];
     }
@@ -3749,6 +3752,7 @@ fn ask_card_quick_chip_press_sends_and_keeps_focus() {
         assert!(!rt.state.asks.is_empty());
         assert!(rt.state.question.focused && ask_editor(&rt).focused);
         poll_ask_bar(&mut rt);
+        assert!(rt.find("ask-more-prompts").is_some() && rt.find("ask-history").is_some());
         assert!(rt.state.ask_open && rect_of(&rt, "ask-pill")[3] == MOTION_PILL_H);
     });
 }

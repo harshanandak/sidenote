@@ -701,6 +701,11 @@ fn mount_ask_menu(
     } else {
         Transition::opacity().springs(pair::SNAP)
     };
+    let return_to = if key == "ask-prompts" {
+        "ask-input"
+    } else {
+        OPTIONS_KEY
+    };
     let preferred: f32 = if key == PICKER_KEY { 240.0 } else { 300.0 };
     let width = preferred.min((s.app_w.get() - 16.0).max(0.0));
     let width = if menu.agents.is_some() { 424.0 } else { width };
@@ -743,11 +748,7 @@ fn mount_ask_menu(
         .anchored_fit(anchor, Side::Top, Align::End, gutter)
         .transition(motion)
         .token_motion(k.motion.overlay)
-        .focus_return(if key == "ask-prompts" {
-            "ask-input"
-        } else {
-            OPTIONS_KEY
-        })
+        .focus_return(return_to)
         .on_key(move |s, e, tx| match key {
             PICKER_KEY => picker_key(s, e, tx),
             _ => type_in_question(s, e, tx),
@@ -758,11 +759,8 @@ fn mount_ask_menu(
 }
 
 fn prompts_open(s: &State) -> bool {
-    s.ask_settings.scope_open
-        && matches!(
-            s.ask_settings.options_section,
-            Some(AskOptionsSection::Prompts)
-        )
+    use AskOptionsSection::Prompts;
+    s.ask_settings.scope_open && matches!(s.ask_settings.options_section, Some(Prompts))
 }
 
 fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: usize) {
@@ -781,20 +779,22 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
             },
         );
     } else if s.ask_settings.scope_open && !no_agent && card_open(s) {
-        let (menu, placement) = if prompts_open(s) {
-            (
-                prompt_choices(s, p, shown),
-                ("ask-prompts", "Saved prompts", "ask-wrap", 8.0),
-            )
+        let placement = if prompts_open(s) {
+            ("ask-prompts", "Saved prompts", "ask-wrap", 8.0)
         } else {
-            (
-                options_choices(s, p),
-                (OPTIONS_KEY, "Ask options", "ask-pill", 8.0),
-            )
+            (OPTIONS_KEY, "Ask options", "ask-pill", 8.0)
         };
-        mount_ask_menu(s, k, p, layer, menu, placement, |s| {
-            s.ask_settings.scope_open = false;
-        });
+        mount_ask_menu(
+            s,
+            k,
+            p,
+            layer,
+            options_choices(s, p, shown),
+            placement,
+            |s| {
+                s.ask_settings.scope_open = false;
+            },
+        );
     }
 }
 
@@ -805,7 +805,8 @@ fn prompt_list(s: &State) -> Vec<&'static str> {
         .collect()
 }
 fn quick_chip_count(s: &State, reading: bool) -> usize {
-    3 - usize::from(reading || s.app_w.get() - super::nav::width(s) < 652.0)
+    let narrow = reading || s.app_w.get() - super::nav::width(s) < 652.0;
+    3 - usize::from(narrow) - usize::from(s.app_w.get() < 390.0)
 }
 fn shown_quick_chips(s: &State, pending: bool, reading: bool) -> usize {
     let empty = s.question.text.trim().is_empty();
@@ -817,7 +818,7 @@ fn shown_quick_chips(s: &State, pending: bool, reading: bool) -> usize {
     }
     quick_chip_count(s, reading).min(prompt_list(s).len())
 }
-fn options_choices(s: &State, p: Palette) -> AskMenu {
+fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
     use AskOptionsSection::{Mode, Prompts, Scope};
     let mut menu = AskMenu::default();
     let scope_item = if s.companies.open {
@@ -835,12 +836,13 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
     };
     match s.ask_settings.options_section {
         Some(Scope) => scope_choices(s, p, &mut menu),
+        Some(Prompts) => prompt_choices(s, p, shown, &mut menu),
         Some(Mode) => menu.item(
             ask_menu_checked(ask_menu_row("Read only", p, None), p, true)
                 .key("ask-options-read-only")
                 .on_press(|s: &mut State| s.ask_settings.scope_open = false),
         ),
-        None | Some(Prompts) => {
+        None => {
             menu.item(
                 ask_menu_row("Scope", p, Some(scope_text(s)))
                     .key("ask-options-scope")
@@ -875,8 +877,7 @@ fn options_choices(s: &State, p: Palette) -> AskMenu {
     menu
 }
 
-fn prompt_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
-    let mut menu = AskMenu::default();
+fn prompt_choices(s: &State, p: Palette, shown: usize, menu: &mut AskMenu) {
     for prompt in prompt_list(s).into_iter().skip(shown) {
         menu.item(
             ask_menu_row(prompt, p, None)
@@ -897,7 +898,6 @@ fn prompt_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
                 super::scene_scroll(s, "agent-instructions");
             }),
     );
-    menu
 }
 
 fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
@@ -1497,7 +1497,8 @@ fn history(s: &State, p: Palette) -> El {
 }
 
 #[rustfmt::skip]
-fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, shown: bool, tray: f32) -> El {
+fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, open: bool, pending: bool) -> El {
+    let shown = open && s.question.text.trim().is_empty() && !pending;
     let mut fade = motion.chip_fade;
     fade.delay = if shown { motion.chip_delay } else { 0.0 };
     let chip = |e: El| {
@@ -1515,12 +1516,12 @@ fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, shown: b
             .fill(p.sel).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
     });
     row().key("ask-chip-row").w_full()
-        .h(tray)
+        .h(if open { 42.0 } else { 0.0 })
         .pl(8.0).pr(4.0)
-        .items_center().gap(if tray > 0.0 { 6.0 } else { 0.0 })
+        .items_center().gap(if open { 6.0 } else { 0.0 })
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips)
-        .children((tray > 0.0 && s.ask_open).then(|| [more_prompts(s, p), el().grow(1.0).a11y_hidden(), history(s, p)]).into_iter().flatten())
+        .children((open && s.ask_open).then(|| [more_prompts(s, p), el().grow(1.0).a11y_hidden(), history(s, p)]).into_iter().flatten())
         .on_key(|s: &mut State, e, tx| {
             if e.key != Key::Escape { return false; }
             if s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open {
@@ -1821,14 +1822,8 @@ fn overlay_at(
     } else {
         0.0
     };
-    let show_chips = open && empty && !pending;
-    let tray = if show_chips || open && !compact {
-        42.0
-    } else {
-        0.0
-    };
-    let layer_pad = if tray > 0.0 { 4.0 } else { 0.0 };
-    let wrap_radius = if tray > 0.0 { 28.0 } else { ASK_HEIGHT / 2.0 };
+    let layer_pad = if open { 4.0 } else { 0.0 };
+    let wrap_radius = if open { 28.0 } else { ASK_HEIGHT / 2.0 };
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
@@ -1838,21 +1833,20 @@ fn overlay_at(
         .pl(left)
         .pr(right)
         .motion(motion.card);
-    // The tray sits above the pill visually, after it in Tab order.
     let top_slot = col()
         .key("ask-top-slot")
-        .pin(Some(layer_pad), Some(0.0), Some(layer_pad), None)
+        .w_full()
         .motion(motion.card)
-        .child(quick_chips(s, p, reading_dock, motion, show_chips, tray));
+        .child(quick_chips(s, p, reading_dock, motion, open, pending));
     let wrap = col()
         .key("ask-wrap")
         .w_full()
         .max_w(ask_width + 2.0 * layer_pad)
         .self_center()
         .px(layer_pad)
-        .pt(tray)
         .radius(wrap_radius)
-        .motion(motion.card);
+        .motion(motion.card)
+        .child(top_slot);
     let pill = col().key("ask-pill").w_full().radius(ASK_HEIGHT / 2.0);
     let dock = col().key("ask-controls").self_stretch().mx(-layer_pad);
     let bottom_inset = if reading_dock {
@@ -1983,8 +1977,7 @@ fn overlay_at(
         .fill(if open { fill } else { rune::Color::TRANSPARENT })
         .shadow(y, blur, p.shadow)
         .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
-        .child(pill)
-        .child(top_slot);
+        .child(pill);
     place(s, stack.child(dock.child(wrap)), bottom_inset, p)
 }
 

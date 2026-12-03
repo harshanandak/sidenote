@@ -1,6 +1,6 @@
 use super::{ASK_HEIGHT, PickerPage, State, effort_key, model_key, picker_group};
 use crate::ui::{ALL_AGENTS, isolated_process, scene_agents, theme, view};
-use rune::{ElementInfo, Env, Key, Runtime, color::over, render::KIND_RECT};
+use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime, color::over, render::KIND_RECT};
 use sidenote::core::{ThemeMode, ask_options::Thinking};
 use std::cell::Cell;
 
@@ -96,10 +96,11 @@ fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
 
 #[test]
 fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
-    let mut rt = home((360.0, 844.0));
+    let mut rt = home((360.0, 480.0));
     let rest = element(&rt, "ask-pill").rect;
     assert_eq!((rest[2], rest[3]), (328.0, ASK_HEIGHT));
     focus_question(&mut rt);
+    assert!(rt.find("ask-quick-0").is_some() && rt.find("ask-quick-1").is_none());
     let pill = element(&rt, "ask-pill");
     let [_, y, _, height] = pill.rect;
     let [_, dock_y, _, dock_height] = element(&rt, "ask-overlay").rect;
@@ -170,56 +171,75 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     assert_eq!(rows, ["Scope", "Model", "Mode"]);
     press(&mut rt, Key::Escape);
 
-    click(&mut rt, "ask-more-prompts");
-    assert_saved_prompts(&rt);
-    press(&mut rt, Key::Escape);
-    click(&mut rt, "ask-history");
-    assert!(!rt.state.thread_hidden && rt.find("ask-thread").is_some());
-    assert!(rt.state.question.focused);
-
-    rt.update(|s, _| s.thread_hidden = true);
+    rt.update(|_, tx| tx.focus("ask-quick-0", true));
     settle(&mut rt);
-    tab_to_prompts(&mut rt);
-    press(&mut rt, Key::Enter);
-    assert_saved_prompts(&rt);
-    press(&mut rt, Key::Escape);
-    assert!(rt.state.question.focused);
-    tab_to_prompts(&mut rt);
+    for key in ["ask-quick-1", "ask-more-prompts", "ask-history"] {
+        press(&mut rt, Key::Tab);
+        assert!(element(&rt, key).focused, "{key}");
+    }
     press(&mut rt, Key::Tab);
-    assert!(element(&rt, "ask-history").focused);
-    press(&mut rt, Key::Text(" ".into()));
-    assert!(!rt.state.thread_hidden);
     assert!(rt.state.question.focused);
+    press(&mut rt, Key::Tab);
+    assert!(element(&rt, "ask-options").focused);
+    focus_question(&mut rt);
+    check_actions(&mut rt);
 
-    tab_to_prompts(&mut rt);
+    rt.set_viewport((390.0, 844.0), 1.0);
+    settle(&mut rt);
+    press(&mut rt, Key::Text("Draft".into()));
+    check_actions(&mut rt);
+    assert_eq!(rt.state.question.text, "Draft");
+    back_to(&mut rt, "ask-history");
     press(&mut rt, Key::Escape);
     assert!(!rt.state.ask_open && !rt.state.question.focused);
     assert!(rt.find("ask-more-prompts").is_none() && rt.find("ask-history").is_none());
     isolated_process::acknowledge_pass();
 }
 
-fn press(rt: &mut Runtime<State>, key: Key) {
+fn press(rt: &mut Runtime<State>, key: impl Into<KeyEvent>) {
     rt.key(key.into());
     settle(rt);
 }
 
-fn assert_saved_prompts(rt: &Runtime<State>) {
-    let menu = element(rt, "ask-prompts-menu");
-    let all = element(rt, "ask-options-all-prompts");
-    assert!(all.path.starts_with(&menu.path) && all.focused);
+fn back_to(rt: &mut Runtime<State>, key: &str) {
+    press(
+        rt,
+        KeyEvent {
+            key: Key::Tab,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        },
+    );
+    assert!(element(rt, key).focused, "{key}");
 }
 
-fn tab_to_prompts(rt: &mut Runtime<State>) {
-    press(rt, Key::Tab);
-    assert!(element(rt, "ask-options").focused);
-    for key in ["ask-quick-0", "ask-quick-1", "ask-quick-2"] {
-        if rt.find(key).is_some() {
-            press(rt, Key::Tab);
-            assert!(element(rt, key).focused);
+fn check_actions(rt: &mut Runtime<State>) {
+    for keyboard in [false, true] {
+        rt.update(|s, _| s.thread_hidden = true);
+        settle(rt);
+        if keyboard {
+            back_to(rt, "ask-history");
+            back_to(rt, "ask-more-prompts");
+            press(rt, Key::Enter);
+        } else {
+            click(rt, "ask-more-prompts");
         }
+        let menu = element(rt, "ask-prompts-menu");
+        let all = element(rt, "ask-options-all-prompts");
+        assert!(all.path.starts_with(&menu.path) && all.focused);
+        press(rt, Key::Escape);
+        assert!(rt.state.question.focused);
+        if keyboard {
+            back_to(rt, "ask-history");
+            press(rt, Key::Text(" ".into()));
+        } else {
+            click(rt, "ask-history");
+        }
+        assert!(!rt.state.thread_hidden && rt.find("ask-thread").is_some());
+        assert!(rt.state.question.focused);
     }
-    press(rt, Key::Tab);
-    assert!(element(rt, "ask-more-prompts").focused);
 }
 
 #[test]
