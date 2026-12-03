@@ -4420,7 +4420,7 @@ mod tests {
             let detail = rt.presented("tasks-panel").unwrap().0;
             let ask = rt.presented("ask-wrap").unwrap().0;
             assert_eq!(detail[0] + detail[2], page[0] + page[2], "{width}px");
-            assert_eq!(ask[2], ask_width, "{width}px");
+            assert_eq!(rt.presented("ask-pill").unwrap().0[2], ask_width, "{width}");
             let column = if split {
                 let list = rt.presented("tasks-scroll").unwrap().0;
                 let edge = rt.presented("detail-pane-edge").unwrap().0;

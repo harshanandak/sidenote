@@ -183,7 +183,6 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     assert!(element(&rt, "ask-options").focused);
     focus_question(&mut rt);
     check_actions(&mut rt);
-
     rt.set_viewport((390.0, 844.0), 1.0);
     settle(&mut rt);
     press(&mut rt, Key::Text("Draft".into()));
