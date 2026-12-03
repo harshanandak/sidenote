@@ -544,10 +544,16 @@ impl State {
         true
     }
     pub(in crate::ui) fn meeting_pause(&mut self) {
-        self.pause_meeting(false, false);
+        self.pause_meeting(false, |s| s.hex_submit_stop(hex::recording_id(s), false));
     }
-    pub(in crate::ui) fn meeting_pause_for(&mut self, rendered_id: Option<&str>) {
+    pub(in crate::ui) fn meeting_pause_for(
+        &mut self,
+        rendered_id: Option<&str>,
+        wire_id: Option<String>,
+        start_ms: Option<i64>,
+    ) {
         if self.live.is_none()
+            || (rendered_id.is_none() && (!self.on_live() || wire_id != hex::recording_id(self)))
             || rendered_id
                 != self
                     .live
@@ -558,9 +564,15 @@ impl State {
             self.hex.error = Some("This meeting is not the live recording.");
             return;
         }
-        self.pause_meeting(false, true);
+        self.pause_meeting(false, |s| {
+            if rendered_id.is_none() {
+                s.hex_stop_observed(wire_id, start_ms);
+            } else {
+                s.hex.error = Some("This meeting is not the live recording.");
+            }
+        });
     }
-    fn pause_meeting(&mut self, generate_notes: bool, require_aggregate: bool) {
+    fn pause_meeting(&mut self, generate_notes: bool, fallback: impl FnOnce(&mut Self)) {
         if self.hex_stop_pending() {
             return;
         }
@@ -575,10 +587,6 @@ impl State {
             self.hex_submit_scoped_stop(part.id.clone(), generate_notes);
             return;
         }
-        if require_aggregate {
-            self.hex.error = Some("This meeting is not the live recording.");
-            return;
-        }
         if !self.hex_recording()
             && self
                 .live
@@ -588,7 +596,7 @@ impl State {
         {
             return;
         }
-        self.hex_submit_stop(hex::recording_id(self), generate_notes);
+        fallback(self);
     }
     pub(in crate::ui) fn parts_select(&mut self) -> bool {
         if let Some(live) = &self.live {
@@ -676,7 +684,7 @@ impl State {
             return;
         }
         if self.hex_recording() {
-            self.pause_meeting(true, false);
+            self.pause_meeting(true, |s| s.hex_submit_stop(hex::recording_id(s), true));
             return;
         }
         self.generate_live_notes();

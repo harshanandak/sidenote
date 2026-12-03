@@ -1542,6 +1542,16 @@ impl State {
         self.hex_submit_stop(displayed_id, false);
     }
 
+    pub(super) fn hex_stop_observed(
+        &mut self,
+        displayed_id: Option<String>,
+        start_ms: Option<i64>,
+    ) {
+        self.hex_submit_stop_with(displayed_id, None, false, move |engine, id, cached| {
+            engine.record_stop_observed(id, cached, start_ms)
+        });
+    }
+
     pub(super) fn hex_submit_stop(&mut self, displayed_id: Option<String>, generate_notes: bool) {
         self.hex_submit_stop_with(displayed_id, None, generate_notes, HexEngine::record_stop);
     }
@@ -1815,6 +1825,10 @@ pub fn short_status(s: &State, p: Palette) -> (Color, String) {
 /// The id Hex gives the running recording, which is the name of its meeting folder.
 pub fn recording_id(s: &State) -> Option<String> {
     s.hex.recording().and_then(|r| r.id.clone())
+}
+
+pub(super) fn recording_start_ms(s: &State) -> Option<i64> {
+    s.hex.recording()?.start_ms()
 }
 
 pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {

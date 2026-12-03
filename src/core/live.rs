@@ -134,6 +134,9 @@ pub fn find_folder(root: &Path, hint: Option<&str>, start_ms: Option<i64>) -> Op
     find_recording(root, start_ms?, false)
 }
 
+// Allow elapsed-second rounding and status request latency in Stop's identity check.
+pub(crate) const STOP_START_TOLERANCE_MS: u64 = 3_000;
+
 pub(crate) fn recording_matches(root: &Path, id: &str, start_ms: i64) -> bool {
     find_recording(root, start_ms, true)
         .is_some_and(|folder| folder.file_name().and_then(|name| name.to_str()) == Some(id))
@@ -158,12 +161,16 @@ fn find_recording(root: &Path, start_ms: i64, checked: bool) -> Option<PathBuf> 
         };
         let folder = entry.path();
         let name = entry.file_name();
+        // Hex puts the creation timestamp in the folder name. Skip history before reading.
         if checked
             && !name.to_str().is_some_and(|name| {
                 name.split_once('-').is_some_and(|(at, pid)| {
                     !at.is_empty()
                         && !pid.is_empty()
                         && at.bytes().chain(pid.bytes()).all(|b| b.is_ascii_digit())
+                        && at
+                            .parse::<i64>()
+                            .is_ok_and(|at| at.abs_diff(start_ms) <= START_TOLERANCE_MS)
                 })
             })
         {
@@ -194,6 +201,9 @@ fn find_recording(root: &Path, start_ms: i64, checked: bool) -> Option<PathBuf> 
         if checked {
             let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
             if manifest.status.as_deref() != Some("recording")
+                || manifest
+                    .created_at_ms
+                    .is_none_or(|made| made.abs_diff(start_ms) > STOP_START_TOLERANCE_MS)
                 || !value
                     .get("id")
                     .is_none_or(|id| id.as_str() == name.to_str())
@@ -326,6 +336,19 @@ mod tests {
         let current = manifest(&root, "1800000000000-45464", "recording", START_MS);
         assert_eq!(folder_from_no_id_status(&root), Some(current));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recording_match_ignores_broken_folders_outside_the_start_window() {
+        let root = folder_fixture("broken-history");
+        let id = "1800000000000-1";
+        manifest(&root, id, "recording", START_MS);
+        fs::create_dir(root.join("1799996400000-2")).unwrap();
+        let matches_with_old_folder = recording_matches(&root, id, START_MS);
+        fs::create_dir(root.join("1800000000001-3")).unwrap();
+        assert!(!recording_matches(&root, id, START_MS));
+        fs::remove_dir_all(root).unwrap();
+        assert!(matches_with_old_folder);
     }
 
     #[test]

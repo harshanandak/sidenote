@@ -563,6 +563,13 @@ pub struct Recording {
     pub since: Option<SystemTime>,
     pub elapsed_seconds: Option<u64>,
 }
+impl Recording {
+    pub fn start_ms(&self) -> Option<i64> {
+        let elapsed = self.since?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        i64::try_from(elapsed.as_millis()).ok()
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub struct EngineState {
     pub running: bool,
@@ -644,6 +651,12 @@ pub struct HexEngine {
     cache: Arc<Mutex<Cache>>,
 }
 pub type RecordStopResult = (Option<StatusSample>, Result<()>);
+
+enum StopScope {
+    Unscoped,
+    OwnedPart,
+    ObservedStart(Option<i64>),
+}
 pub type StatusSample = (Instant, Result<EngineState>);
 
 pub fn sample_status(read: impl FnOnce() -> Result<EngineState>) -> StatusSample {
@@ -1040,21 +1053,30 @@ impl HexEngine {
         }
     }
     pub fn record_stop(&self, expected_id: &str, cached: &Capabilities) -> RecordStopResult {
-        self.stop_with_scope(expected_id, cached, false)
+        self.stop_with_scope(expected_id, cached, StopScope::Unscoped)
     }
 
     pub fn record_stop_scoped(&self, expected_id: &str, cached: &Capabilities) -> RecordStopResult {
-        self.stop_with_scope(expected_id, cached, true)
+        self.stop_with_scope(expected_id, cached, StopScope::OwnedPart)
+    }
+
+    pub fn record_stop_observed(
+        &self,
+        expected_id: &str,
+        cached: &Capabilities,
+        start_ms: Option<i64>,
+    ) -> RecordStopResult {
+        self.stop_with_scope(expected_id, cached, StopScope::ObservedStart(start_ms))
     }
 
     fn stop_with_scope(
         &self,
         expected_id: &str,
         cached: &Capabilities,
-        scoped: bool,
+        scope: StopScope,
     ) -> RecordStopResult {
         let mut observed = None;
-        let result = self.record_stop_checked(expected_id, cached, scoped, &mut observed);
+        let result = self.record_stop_checked(expected_id, cached, scope, &mut observed);
         (observed, result)
     }
 
@@ -1062,7 +1084,7 @@ impl HexEngine {
         &self,
         expected_id: &str,
         cached: &Capabilities,
-        scoped: bool,
+        scope: StopScope,
         observed: &mut Option<StatusSample>,
     ) -> Result<()> {
         let refused = |code: &str| HexError::Failed {
@@ -1103,24 +1125,23 @@ impl HexEngine {
         let status = self
             .parse_status(current)
             .map_err(|_| refused("stop-unconfirmed"))?;
-        let verified = !scoped
-            || !missing_id
-            || status.recording.as_ref().is_some_and(|r| {
-                let since = r.since.or_else(|| {
-                    std::time::SystemTime::now()
-                        .checked_sub(std::time::Duration::from_secs(r.elapsed_seconds?))
-                });
-                since
-                    .and_then(|since| since.duration_since(std::time::UNIX_EPOCH).ok())
-                    .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
-                    .is_some_and(|at| {
-                        crate::core::live::recording_matches(
-                            &crate::core::meetings_dir(),
-                            expected_id,
-                            at,
-                        )
+        let fresh_start = status.recording.as_ref().and_then(Recording::start_ms);
+        let verified = !missing_id
+            || match scope {
+                StopScope::Unscoped => true,
+                StopScope::OwnedPart => fresh_start.is_some_and(|at| {
+                    crate::core::live::recording_matches(
+                        &crate::core::meetings_dir(),
+                        expected_id,
+                        at,
+                    )
+                }),
+                StopScope::ObservedStart(start) => {
+                    start.zip(fresh_start).is_some_and(|(expected, fresh)| {
+                        expected.abs_diff(fresh) <= crate::core::live::STOP_START_TOLERANCE_MS
                     })
-            });
+                }
+            };
         *observed = Some((sent, Ok(status)));
         if let Some(code) = refusal.or((!verified).then_some("recording-changed")) {
             return Err(refused(code));
