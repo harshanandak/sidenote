@@ -8,7 +8,7 @@ use super::{
     todo,
     widgets::{
         COLUMN as READING_COLUMN, RAIL, RAIL_GAP, SIDE_GUTTER, WIDE_GUTTER, WIDE_WIDTH, chip,
-        hairline, heading, notice_bar, panel_top, point_row, pressable, quiet_button,
+        hairline, heading, notice_bar, page_shell, panel_top, point_row, pressable, quiet_button,
         screen_header, scroll, spaced_caps, split_geometry,
     },
 };
@@ -784,12 +784,7 @@ fn transcript_panel(
             };
             roles::meta(count, p).px(4.0)
         }));
-    let mut frame = col()
-        .key("transcript-panel")
-        .h_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .fill(p.card);
+    let mut frame = col().h_full().min_w(0.0).min_h(0.0);
     // A source jump keeps its return link above the transcript.
     if !s.meeting_ui.tabs {
         let back = s.back.as_ref().map(|_| {
@@ -882,9 +877,24 @@ fn transcript_panel(
     // Covering the page, the floating Ask bar sits over the panel's bottom edge. Keep the foot
     // above it.
     if overlay && s.meeting_ui.tabs {
-        frame = frame.child(el().h(s.overlay_h.get()));
+        col()
+            .key("transcript-panel")
+            .w_full()
+            .min_h(0.0)
+            .fill(p.card)
+            .px(SIDE_GUTTER)
+            .items_center()
+            .child(
+                frame
+                    .key("meeting-transcript-column")
+                    .w_full()
+                    .max_w(READING_COLUMN)
+                    .grow(1.0)
+                    .child(el().h(s.overlay_h.get())),
+            )
+    } else {
+        frame.key("transcript-panel").fill(p.card)
     }
-    frame
 }
 
 // ---- the page ----------------------------------------------------------------------------
@@ -1055,8 +1065,6 @@ fn document(
     let mut body = col()
         .key("summary-top")
         .w_full()
-        .max_w(PAGE_COLUMN)
-        .px(if narrow { 20.0 } else { 40.0 })
         .pt(if narrow { 8.0 } else { 18.0 })
         // Room under the last line for the floating Ask bar.
         .pb(if floating_ask {
@@ -1113,6 +1121,20 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     }
     let panel_on = s.transcript_open && !m.lines.is_empty();
     let (_, panel_w, covers) = split_geometry(s, panel_on);
+    let ask = |layer: &mut Vec<El>, scroll| {
+        ask::reading_overlay(
+            s,
+            k,
+            p,
+            layer,
+            None,
+            ask::ReadingPlacement {
+                gutter: SIDE_GUTTER,
+                yield_thread: false,
+                scroll,
+            },
+        )
+    };
     // No room beside the summary: the transcript is the page, and the Ask bar stays at the
     // bottom so people can still ask about what they are reading.
     if panel_on && covers {
@@ -1126,16 +1148,13 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                     .child(tab_row(s, k, m, p, layer)),
             )
             .child(transcript_panel(s, k, m, true, true, p).grow(1.0))
-            .child(ask::overlay(s, k, p, "transcript-scroll", layer));
+            .child(ask(layer, "transcript-scroll"));
     }
-    let doc = col()
-        .w_full()
-        .items_center()
-        .child(document(s, k, m, narrow, true, p, layer));
+    let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
     if !panel_on {
         return pane
             .child(ask::page_scroll(s, doc, "meeting-scroll"))
-            .child(ask::overlay(s, k, p, "meeting-scroll", layer));
+            .child(ask(layer, "meeting-scroll"));
     }
     // Wide: the summary and its Ask bar on the left, a hairline, the transcript on the right.
     let main = col()
@@ -1145,7 +1164,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .fill(p.bg)
         .child(ask::page_scroll(s, doc, "meeting-scroll"))
-        .child(ask::overlay(s, k, p, "meeting-scroll", layer));
+        .child(ask(layer, "meeting-scroll"));
     pane.child(
         row()
             .w_full()

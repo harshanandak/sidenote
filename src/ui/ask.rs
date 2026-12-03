@@ -9,8 +9,9 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ASK_HEIGHT, ButtonDisabled, ButtonRole, ORDINARY_ASK_WIDTH, button, hairline, menu_row,
-        menu_row_base, menu_separator, pane_layout, pane_open, pressable, quiet_button,
+        ASK_HEIGHT, ButtonDisabled, ButtonRole, COLUMN as READING_COLUMN, ORDINARY_ASK_WIDTH,
+        button, hairline, menu_row, menu_row_base, menu_separator, pane_layout, pane_open,
+        pressable, quiet_button,
         state::{error_state, loading_state},
     },
 };
@@ -1584,7 +1585,7 @@ pub fn overlay_with(
 }
 
 pub(super) struct ReadingPlacement {
-    pub center_offset: f32,
+    pub gutter: f32,
     pub yield_thread: bool,
     pub scroll: &'static str,
 }
@@ -1622,12 +1623,16 @@ fn overlay_at(
         compact,
         matches!(page, Page::Check | Page::Memory) && pane_open(s),
     );
-    let ask_width = if reading.is_some() || page == Page::Home {
+    let ask_width = if reading.is_some() {
+        READING_COLUMN
+    } else if page == Page::Home {
         ORDINARY_ASK_WIDTH.min((pane_width - 2.0 * super::meeting::PHONE_SIDE).max(0.0))
     } else {
         pane.ask.width
     };
-    let gutter = if s.companies.open {
+    let gutter = if let Some(placement) = &reading {
+        placement.gutter
+    } else if s.companies.open {
         0.0
     } else if s.selected.is_some() && !s.meeting_ui.tabs {
         super::meeting::gutter(s)
@@ -1673,6 +1678,9 @@ fn overlay_at(
         stack = stack.child(panel.max_w(ask_width).self_center());
     }
     if let Some(mut panel) = thread(s, k, &id, p) {
+        if reading.is_some() {
+            panel = panel.max_w(READING_COLUMN);
+        }
         if s.selected.is_some() && !s.meeting_ui.tabs && !s.on_live() {
             let mut slot = col().key("ask-thread-slot").w_full();
             if reading
@@ -1707,7 +1715,7 @@ fn overlay_at(
     let no_agent = !s.has_agent() && !pending && s.runner_error.is_none();
     let open = !no_agent && card_open(s);
     let empty = s.question.text.trim().is_empty();
-    let reading_dock = reading.is_some();
+    let reading_dock = reading.is_some() && !s.meeting_ui.tabs;
     let paused_live = s.on_live()
         && s.live
             .as_ref()
@@ -1775,19 +1783,14 @@ fn overlay_at(
         .child(top_slot);
     let pill = col().key("ask-pill").w_full().radius(ASK_HEIGHT / 2.0);
     let dock = col().key("ask-controls").w_full();
-    let (dock, bottom_inset) = if let Some(placement) = reading {
-        // Center alignment divides the difference between the two side margins in half.
-        let bias = placement.center_offset;
-        (dock.self_center().ml(bias).mr(-bias), 16.0)
+    let bottom_inset = if reading_dock {
+        16.0
+    } else if s.companies.open {
+        0.0
+    } else if s.on_live() || s.selected.is_some() {
+        8.0
     } else {
-        let inset = if s.companies.open {
-            0.0
-        } else if s.on_live() || s.selected.is_some() {
-            8.0
-        } else {
-            14.0
-        };
-        (dock, inset)
+        14.0
     };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {

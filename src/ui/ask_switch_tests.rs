@@ -2587,10 +2587,8 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
         (16.0, 16.0, 358.0)
     };
     assert_eq!(pill[2], width);
-    assert_eq!(
-        pill[0] + pill[2] / 2.0,
-        pane[0] + (pane[2] + left - right) / 2.0
-    );
+    let notes = rect("sec-context");
+    assert_eq!((pill[0], pill[2]), (notes[0], notes[2]));
     assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0);
     assert!(pill[0] >= pane[0] + left);
     assert!(pill[0] + pill[2] <= pane[0] + pane[2] - right);
@@ -2628,6 +2626,107 @@ fn the_ask_bar_is_centered_at_390_wide() {
 #[test]
 fn the_ask_bar_is_centered_at_the_default_width() {
     the_bar_is_centered("the_ask_bar_is_centered_at_the_default_width", DEFAULT_SIZE);
+}
+
+#[test]
+fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
+    if in_parent("the_ask_bar_is_centered_at_each_meeting_reading_width") {
+        return;
+    }
+    let mut rt = page_with_cited_point_at((1320.0, 900.0));
+    wait_for_memory_startup(&mut rt);
+    rt.set_system_reduced_motion(true);
+    rt.update(|s, _| {
+        scene_agents(s, ALL_AGENTS);
+        s.sidebar_sized.set(true);
+        s.thread_hidden = false;
+        s.saved.messages.push(Message {
+            role: "assistant".into(),
+            text: "The team decided to ship on Friday.".into(),
+            ..Default::default()
+        });
+    });
+    let short_height = 560.0;
+    let sizes = [
+        (1320.0, 900.0),
+        (900.0, 900.0),
+        (820.0, 900.0),
+        (640.0, 900.0),
+        (360.0, 900.0),
+        (640.0, short_height),
+    ];
+    for (tabs, open, close, inset) in [
+        (false, "meeting-transcript", "segment0", 16.0),
+        (true, "tab-transcript", "tab-transcript", 8.0),
+    ] {
+        for (width, height) in sizes {
+            rt.set_viewport((width, height), 1.0);
+            for sidebar in [true, false] {
+                rt.update(|s, _| {
+                    s.sidebar_open.set(sidebar);
+                    s.meeting_ui.tabs = tabs;
+                });
+                settle_ask_bar(&mut rt);
+                assert_eq!(rt.state.sidebar_docked(), sidebar && width >= NARROW);
+                for (transcript, control) in
+                    [(false, None), (true, Some(open)), (false, Some(close))]
+                {
+                    if let Some(control) = control {
+                        tap(&mut rt, control);
+                        settle_ask_bar(&mut rt);
+                    }
+                    assert_eq!(rt.state.transcript_open, transcript);
+                    let column = match (tabs, transcript) {
+                        (false, false) => "meeting-point-pt-0-0",
+                        (false, true) => "meeting-transcript-surface",
+                        (true, true) if rt.state.transcript_covers() => "meeting-transcript-column",
+                        (true, _) => "summary-top",
+                    };
+                    let [column_x, _, column_w, _] = rect_of(&rt, column);
+                    for key in ["ask-pill", "ask-thread"] {
+                        let [x, _, w, _] = rect_of(&rt, key);
+                        assert_eq!(
+                            (x, w),
+                            (column_x, column_w),
+                            "{key} at {width}x{height}, sidebar={sidebar}, tabs={tabs}, transcript={transcript}"
+                        );
+                    }
+                    if height == short_height {
+                        assert_short_meeting_ask_clearance(&rt, open, inset);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str, inset: f32) {
+    let thread = element(rt, "ask-thread");
+    let pill = element(rt, "ask-pill");
+    assert!(!thread.inert && thread.opacity > 0.0);
+    assert!(element(rt, "thread-scroll").visible[3] > 0.0);
+    assert_eq!(thread.visible, thread.rect, "clipped answer thread");
+    assert_eq!(pill.visible, pill.rect, "clipped Ask pill");
+    assert!(bottom(thread.rect) <= pill.rect[1]);
+    assert_eq!(
+        bottom(rect_of(rt, "meeting-pane")) - bottom(pill.rect),
+        inset
+    );
+
+    let controls: &[_] = if rt.state.transcript_open {
+        &[transcript_tab, "transcript-toolbar", "transcript-footer"]
+    } else {
+        &[transcript_tab]
+    };
+    for key in controls {
+        let control = element(rt, key);
+        assert!(control.visible[3] > 0.0, "{key} is hidden");
+        assert_eq!(control.visible, control.rect, "{key} is clipped");
+        assert!(
+            bottom(control.rect) <= thread.rect[1] + 0.5,
+            "{key} overlaps Ask"
+        );
+    }
 }
 
 type AskPage = (fn(&mut State), &'static str, &'static str);
@@ -5206,10 +5305,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     assert_eq!(head[0], main[0], "title and notes align");
     let pill = rect(&rt, "ask-pill");
     assert_eq!(pill[2], 640.0, "Ask bar width");
-    assert_eq!(
-        pill[0] + pill[2] / 2.0,
-        pane[0] + (pane[2] + 32.0 - 358.0) / 2.0
-    );
+    assert_eq!((pill[0], pill[2]), (main[0], main[2]), "Ask bar edges");
     assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0, "Ask bar inset");
     assert!(rt.find("meeting-scroll-fade").is_none());
     rt.update(|_, tx| tx.scroll_to_bottom_instant("meeting-rail-scroll"));
@@ -5448,18 +5544,15 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         settle_ask_bar(&mut rt);
         assert!(rt.state.question.focused);
         assert_eq!(rt.state.question.text, "Recentre check 336");
-        let pill_centre = |rt: &Runtime<State>| {
+        let assert_pill_alignment = |rt: &Runtime<State>| {
             let pill = presented_rect(rt, "ask-pill");
             let pane = presented_rect(rt, "meeting-pane");
+            let notes = presented_rect(rt, "meeting-main");
             assert_eq!(pill[2], 640.0, "Ask bar width");
-            assert_eq!(
-                pill[0] + pill[2] / 2.0,
-                pane[0] + (pane[2] + 32.0 - 358.0) / 2.0,
-                "Ask bar centre"
-            );
+            assert_eq!((pill[0], pill[2]), (notes[0], notes[2]), "Ask bar edges");
             assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0, "Ask bar inset");
         };
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
         // A pointer tap folds the sidebar: the scroll offsets and the text survive, and
         // focus follows the toggle that appears, by design (`nav::press_toggle`).
         tap(&mut rt, "nav-collapse");
@@ -5480,7 +5573,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
             "text survives"
         );
         rt.update(|_, tx| assert_eq!(tx.focused(), Some("sidebar-toggle")));
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
         // Back open by pointer: same survivals.
         tap(&mut rt, "sidebar-toggle");
         rt.settle_all();
@@ -5489,7 +5582,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         assert_eq!(element(&rt, "meeting-task-0").scrolled[1], rail_scrolled);
         assert_eq!(rt.state.question.text, "Recentre check 336");
         rt.update(|_, tx| assert_eq!(tx.focused(), Some("nav-collapse")));
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
         // Twice by keyboard: Ctrl+\ never moves focus, so the editor keeps it.
         rt.update(|_, tx| tx.focus("ask-input", true));
         rt.frame(0.0);
@@ -5503,7 +5596,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         assert_eq!(element(&rt, "sec-context").scrolled[1], 96.0);
         assert_eq!(element(&rt, "meeting-task-0").scrolled[1], rail_scrolled);
         assert_eq!(rt.state.question.text, "Recentre check 336");
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
         ctrl_backslash(&mut rt);
         assert!(rt.state.sidebar_is_open(), "second Ctrl+\\ opens");
         assert!(
@@ -5514,7 +5607,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         assert_eq!(element(&rt, "sec-context").scrolled[1], 96.0);
         assert_eq!(element(&rt, "meeting-task-0").scrolled[1], rail_scrolled);
         assert_eq!(rt.state.question.text, "Recentre check 336");
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
     }
 }
 
