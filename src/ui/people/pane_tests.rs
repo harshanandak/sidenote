@@ -2,7 +2,7 @@ use super::super::fixture::{fixture, tap};
 use crate::ui::{self, State, isolated_process};
 use rune::{ElementInfo, Key, Runtime};
 use serde_json::json;
-use sidenote::core;
+use sidenote::core::{self, companies::Companies};
 
 fn date(day: i64) -> chrono::DateTime<chrono::Local> {
     chrono::DateTime::from_timestamp_millis(1_795_953_600_000 - day * 86_400_000)
@@ -44,8 +44,7 @@ fn seed(s: &mut State, name: &str, label: &str, titles: &[&str], email: &str) {
     let meetings = &s.meetings;
     let t = &mut s.tasks;
     t.all = core::build_tasks(meetings, &t.pipeline, &t.projects, &t.overrides, &t.checked);
-    let links = json!({"p nair":{"email":email}});
-    s.companies.data.catalog.people = serde_json::from_value(links).unwrap();
+    s.companies.data = Companies::link(&s.store.root, "P Nair", None, Some(email.into())).unwrap();
     s.go_home();
 }
 
@@ -161,7 +160,7 @@ fn person_history() {
         }
     }
     rt.update(|s, _| {
-        s.companies.data.catalog.people.clear();
+        s.companies.data = Companies::link(&s.store.root, &name, None, Some("".into())).unwrap();
         s.tasks.all.clear();
     });
     settle(&mut rt);

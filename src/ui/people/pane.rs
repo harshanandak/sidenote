@@ -111,11 +111,8 @@ fn history_section(
         let (label, next, anchor) = if more == 0 {
             (format!("Show fewer {noun}"), initial, control.into())
         } else {
-            (
-                format!("Show {more} more {noun}"),
-                visible + more,
-                row_key(visible),
-            )
+            let label = format!("Show {more} more {noun}");
+            (label, visible + more, row_key(visible))
         };
         let show = move |s: &mut State, tx: &mut Tx| {
             s.people.history_pages.get_mut().shown[slot] = next;
@@ -126,9 +123,8 @@ fn history_section(
             .on_press_tx(show.clone())
             .on_key(plain_enter(show))
     });
-    let heading = roles::GROUP
-        .wrap(format!("{title} {total}"), p.ink)
-        .role("heading");
+    let heading = format!("{title} {total}");
+    let heading = roles::GROUP.wrap(heading, p.ink).role("heading");
     let rows = rows
         .take(visible)
         .enumerate()
@@ -173,12 +169,17 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
     let id = key(&person.name);
     let links = &s.companies.data.catalog.people;
     let teams = &s.tasks.teams;
-    let email = std::iter::once(&person.name)
-        .chain(&person.aliases)
-        .filter(|name| key(name) == id || key(&teams.owner_name(name)) == id)
-        .filter_map(|name| links.get(&key(name))?.email.as_deref())
-        .map(str::trim)
-        .find(|email| !email.is_empty());
+    let alias_email = || {
+        person
+            .aliases
+            .iter()
+            .filter(|name| key(&teams.owner_name(name)) == id)
+            .filter_map(|name| links.get(&key(name))?.email.as_deref())
+            .find(|email| !email.trim().is_empty())
+    };
+    let canonical = links.get(&id);
+    let email = canonical.map_or_else(alias_email, |link| link.email.as_deref());
+    let email = email.map(str::trim).filter(|email| !email.is_empty());
     let history = person_meetings(&s.meetings, teams, &id);
     let tasks: Vec<_> = s
         .tasks
