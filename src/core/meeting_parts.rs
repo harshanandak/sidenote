@@ -817,6 +817,26 @@ impl Meeting {
         })
     }
 
+    pub fn recover_recording(&mut self, root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
+        let Some((part, earlier)) = self.parts.split_last().filter(|(part, _)| {
+            part.id == id && self.pending_start_ms.is_none() && self.terminal_reason.is_none()
+        }) else {
+            return Ok(false);
+        };
+        if !adoption_candidate(hex, part.started_ms, earlier).is_some_and(
+            |(candidate, _, manifest)| {
+                candidate == id
+                    && manifest["status"] == "recording"
+                    && manifest["id"].as_str() == Some(id)
+            },
+        ) {
+            return Ok(false);
+        }
+        self.phase = Phase::Recording;
+        *self = self.save_with_claim(root, None)?;
+        Ok(self.phase == Phase::Recording)
+    }
+
     pub fn begin_from_hex(root: &Path, hex: &Path, id: &str, at: i64) -> io::Result<Option<Self>> {
         path(root, id)?;
         let manifest = file_reads::read(&hex.join(id).join("manifest.json"), 1024 * 1024)?;

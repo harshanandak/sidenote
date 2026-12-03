@@ -124,6 +124,7 @@ impl State {
         let confirmed = self.hex_confirmed_recording();
         let attach_pending = self.hex_can_attach_pending();
         let start = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
+        let idless_recovery = self.hex_fresh_recording() && hint.is_none();
         let adopting = confirmed
             && self.live.as_ref().is_some_and(|live| {
                 live.session.is_none() && matches!(live.phase, Phase::Starting | Phase::Recording)
@@ -226,7 +227,17 @@ impl State {
             feed.lines = lines;
             feed.version += 1;
         }
-        if live.recovering_part && status_known {
+        if live.recovering_part
+            && idless_recovery
+            && let Some(m) = live.session.as_mut()
+            && let Some(folder) = feed_io::find_folder(&hex, None, start)
+            && let Some(id) = folder.file_name().and_then(|id| id.to_str())
+            && m.recover_recording(&root, &hex, id).unwrap_or(false)
+        {
+            live.recovering_part = false;
+            live.phase = Phase::Recording;
+        }
+        if live.recovering_part && status_known && !idless_recovery {
             live.recovering_part = false;
             if active_id.is_some()
                 && live
