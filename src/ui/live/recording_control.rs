@@ -611,10 +611,20 @@ mod tests {
     }
 
     #[test]
-    fn live_transcript_focus_survives_feed_changes_without_pausing() {
+    fn live_transcript_focus_stays_safe_across_feed_changes_and_panel_removal() {
         crate::test_paths::isolate();
         let mut rt = live_transcript_runtime(Live::new(Phase::Recording, Default::default()));
         let work = rt.state.capture_live_work();
+        let notes = rt.state.live_notes.text.clone();
+        let press_space = |rt: &mut Runtime<State>| {
+            rt.key(rune::Key::Text(" ".into()).into());
+            settle_transcript(rt);
+            assert!(matches!(work.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            assert!(!rt.state.hex_stop_pending());
+            assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
+            assert_eq!(rt.state.live_notes.text, notes);
+            assert!(rt.state.question.text.is_empty());
+        };
         settle_transcript(&mut rt);
         rt.update(|_, tx| tx.focus("live-notes-input", true));
         settle_transcript(&mut rt);
@@ -646,23 +656,28 @@ mod tests {
             });
             settle_transcript(&mut rt);
             let after = focused(&rt);
-            rt.key(rune::Key::Text(" ".into()).into());
-            settle_transcript(&mut rt);
-
-            assert!(
-                matches!(work.try_recv(), Err(mpsc::TryRecvError::Empty)),
-                "{label}: Space queued recording work"
-            );
-            assert!(
-                !rt.state.hex_stop_pending(),
-                "{label}: Space submitted a stop"
-            );
-            assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
+            press_space(&mut rt);
             for focus in [after, focused(&rt)] {
                 let focus = focus.expect("focus still on the transcript");
                 assert_eq!(focus.path, status.path, "{label}");
                 assert_eq!(focus.label.as_deref(), Some(label));
             }
+        }
+        rt.set_viewport((360.0, 835.0), 1.0);
+        settle_transcript(&mut rt);
+        rt.update(|s, _| s.ask_settings.fallback_notice = Some("Using another agent.".into()));
+        settle_transcript(&mut rt);
+        assert_eq!(
+            focused(&rt).unwrap().key.as_deref(),
+            Some(TRANSCRIPT_SCROLL)
+        );
+        rt.set_viewport((360.0, 480.0), 1.0);
+        settle_transcript(&mut rt);
+        assert!(rt.find(TRANSCRIPT_SCROLL).is_none());
+        let after = focused(&rt);
+        press_space(&mut rt);
+        for focus in [after, focused(&rt)] {
+            assert_eq!(focus.unwrap().key.as_deref(), Some("live-title"));
         }
     }
 
@@ -773,6 +788,7 @@ mod tests {
                 );
             }
         }
+        assert!(element(&rt, "live-title").focused);
         rt.set_viewport((360.0, 600.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);

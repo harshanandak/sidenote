@@ -1719,6 +1719,7 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
         .role("region")
         .label(region_label)
         .focusable(true)
+        .focus_return("live-title")
         .focus_ring(2.0, -2.0, p.accent)
         .child(content);
     let transition = if s.ask_settings.reduced_motion.get() {
@@ -1779,7 +1780,10 @@ fn notes_view(
             .role("status")
     });
     let head = screen_header(
-        text(heading(s)).key("live-title"),
+        text(heading(s))
+            .key("live-title")
+            .focusable(true)
+            .tab_index(-1),
         status,
         more.into_iter().collect(),
         p,
