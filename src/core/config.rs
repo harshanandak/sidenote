@@ -1,4 +1,5 @@
 //! Device-local user choices. Only state/** is synchronized.
+use super::meetings::SkippedSummaries;
 use super::{CHANNEL, Channel, StateStore, TaskStore, memory::MemoryStore, state_dir, store_io};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::Path, sync::Mutex, time::Instant};
@@ -360,6 +361,14 @@ impl std::fmt::Display for KnowledgeBaseSaveError {
 
 impl std::error::Error for KnowledgeBaseSaveError {}
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct PendingMeetingMigration {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    projects: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    other_devices: bool,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
@@ -378,6 +387,8 @@ pub struct Config {
     pub pipeline: super::meeting_router::RoutingConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<super::notes::NotesSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_meeting_migration: Option<PendingMeetingMigration>,
     #[serde(flatten)]
     extra: BTreeMap<String, serde_json::Value>,
     #[serde(skip)]
@@ -400,6 +411,7 @@ impl Default for Config {
             knowledge_base: KnowledgeBase::default(),
             pipeline: super::meeting_router::RoutingConfig::default(),
             notes: None,
+            pending_meeting_migration: None,
             baseline: None,
             extra: BTreeMap::new(),
         }
@@ -412,25 +424,40 @@ impl Config {
     }
 
     pub fn load_in(root: &Path) -> io::Result<Self> {
-        Self::load_with_scan(root, super::scan)
+        Self::load_with_scan(root, || {
+            super::meetings::scan_migration(root, &super::meetings_dir(), &super::peers_dir())
+        })
+    }
+
+    fn needs_migration(&self) -> bool {
+        self.notes.is_none() || self.pending_meeting_migration.is_some()
     }
 
     fn load_with_scan(
         root: &Path,
-        scan: impl FnOnce() -> (Vec<super::Meeting>, Vec<String>),
+        scan: impl FnOnce() -> io::Result<(Vec<super::Meeting>, SkippedSummaries)>,
     ) -> io::Result<Self> {
         let mut config = Self::read_config(root)?;
-        if config.as_ref().is_none_or(|c| c.notes.is_none()) {
+        if config.as_ref().is_none_or(Self::needs_migration) {
             #[cfg(all(test, windows))]
             tests::before_migration_lock();
             let _lock = lock(root)?;
             // Another writer may have published or migrated while we waited.
             config = Self::read_config(root)?;
-            if config.as_ref().is_none_or(|c| c.notes.is_none()) {
+            if config.as_ref().is_none_or(Self::needs_migration) {
+                let mut changed = config.is_none();
                 let mut migrated = match config {
+                    Some(mut config) if config.pending_meeting_migration.is_some() => {
+                        changed = operation(
+                            scan().and_then(|result| config.retry_meeting_migration(root, result)),
+                            "migration_read",
+                            "legacy_settings",
+                        )?;
+                        config
+                    }
                     Some(config) => config,
                     None => operation(
-                        Self::migrate(root, scan()),
+                        scan().and_then(|result| Self::migrate(root, result)),
                         "migration_read",
                         "legacy_settings",
                     )?,
@@ -439,12 +466,15 @@ impl Config {
                     migrated.notes = Some(super::notes::migrated_settings(
                         &super::live::notes_pipeline(),
                     ));
+                    changed = true;
                 }
-                operation(
-                    store_io::write(&root.join("config.json"), &migrated),
-                    "migration_write",
-                    "config.json",
-                )?;
+                if changed {
+                    operation(
+                        store_io::write(&root.join("config.json"), &migrated),
+                        "migration_write",
+                        "config.json",
+                    )?;
+                }
                 config = Some(migrated);
             }
         }
@@ -551,6 +581,15 @@ impl Config {
             .ok_or_else(|| store_io::invalid("Reload settings before saving"))?;
         let edited = serde_json::to_value(&*self)?;
         merge_edits(&mut latest, baseline, &edited);
+        if let Some(serde_json::Value::Object(pending)) =
+            latest.get_mut("pending_meeting_migration")
+        {
+            for key in ["projects", "other_devices"] {
+                if baseline["features"][key] != edited["features"][key] {
+                    pending.remove(key);
+                }
+            }
+        }
         super::engine_settings::prepare_save(&mut latest, baseline, &edited)?;
         let merged: Self = serde_json::from_value(latest.clone())?;
         if baseline.get("knowledge_base") != edited.get("knowledge_base")
@@ -611,28 +650,23 @@ impl Config {
         Ok(())
     }
 
-    fn migrate(
+    fn infer_projects(
         root: &Path,
-        (meetings, errors): (Vec<super::Meeting>, Vec<String>),
-    ) -> io::Result<Self> {
-        if !errors.is_empty() {
-            return Err(store_io::invalid(
-                "Could not inspect meetings for feature migration",
-            ));
-        }
+        meetings: &[super::Meeting],
+        stores: &[String],
+    ) -> io::Result<bool> {
         let store = TaskStore {
             root: root.to_owned(),
         };
         let projects = store.load_projects()?;
         let overrides = store.load_overrides()?;
-        let stores = super::sync_state::stores(root)?;
         let saved = StateStore::new(root.to_owned());
         let mut checked = std::collections::HashMap::new();
-        for meeting in &meetings {
+        for meeting in meetings {
             checked.insert(meeting.id.clone(), saved.load(&meeting.id)?.checked);
         }
         // Retain opt-in for ticks whose source meeting is no longer on this device.
-        for name in &stores {
+        for name in stores {
             if let Some(id) = name.strip_suffix(".json")
                 && id.split_once('-').is_some_and(|(a, b)| {
                     !a.is_empty()
@@ -644,8 +678,21 @@ impl Config {
                 checked.insert(id.to_owned(), saved.load(id)?.checked);
             }
         }
-        let pipeline = super::load_pipeline(&meetings);
-        let tasks = super::build_tasks(&meetings, &pipeline, &projects, &overrides, &checked);
+        let pipeline = super::load_pipeline(meetings);
+        let tasks = super::build_tasks(meetings, &pipeline, &projects, &overrides, &checked);
+        Ok(CHANNEL == Channel::Dev
+            || !projects.projects.is_empty()
+            || !projects.aliases.is_empty()
+            || tasks.iter().any(|t| t.project != super::UNSORTED))
+    }
+
+    fn migrate(
+        root: &Path,
+        (meetings, skipped): (Vec<super::Meeting>, SkippedSummaries),
+    ) -> io::Result<Self> {
+        let stores = super::sync_state::stores(root)?;
+        let projects = Self::infer_projects(root, &meetings, &stores)?;
+        let other_devices = meetings.iter().any(|meeting| meeting.device.is_some());
         let memory = MemoryStore::new(root.to_owned());
         let records = memory.load()?;
         let mut report_proposals = false;
@@ -668,6 +715,10 @@ impl Config {
             notes: Some(super::notes::migrated_settings(
                 &super::live::notes_pipeline(),
             )),
+            pending_meeting_migration: skipped.any.then_some(PendingMeetingMigration {
+                projects: !projects,
+                other_devices: skipped.peer && !other_devices,
+            }),
             features: Features {
                 memory: CHANNEL == Channel::Dev
                     || report_proposals
@@ -675,15 +726,37 @@ impl Config {
                     || !records.proposals.is_empty()
                     || !memory.legacy_text()?.trim().is_empty(),
                 daily_check,
-                projects: CHANNEL == Channel::Dev
-                    || !projects.projects.is_empty()
-                    || !projects.aliases.is_empty()
-                    || tasks.iter().any(|t| t.project != super::UNSORTED),
-                other_devices: meetings.iter().any(|m| m.device.is_some()),
+                projects,
+                other_devices,
                 ..Features::default()
             },
             ..Self::default()
         })
+    }
+
+    fn retry_meeting_migration(
+        &mut self,
+        root: &Path,
+        (meetings, skipped): (Vec<super::Meeting>, SkippedSummaries),
+    ) -> io::Result<bool> {
+        let mut pending = self
+            .pending_meeting_migration
+            .clone()
+            .expect("pending meeting migration");
+        if pending.projects
+            && Self::infer_projects(root, &meetings, &super::sync_state::stores(root)?)?
+        {
+            self.features.projects = true;
+            pending.projects = false;
+        }
+        if pending.other_devices && meetings.iter().any(|meeting| meeting.device.is_some()) {
+            self.features.other_devices = true;
+            pending.other_devices = false;
+        }
+        let remaining = skipped.any.then_some(pending);
+        let changed = self.pending_meeting_migration != remaining;
+        self.pending_meeting_migration = remaining;
+        Ok(changed)
     }
 
     pub(crate) fn save_notes(
@@ -783,14 +856,106 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn load_fixture(root: &Path) -> io::Result<Config> {
+        Config::load_with_scan(root, || {
+            super::super::meetings::scan_migration(
+                root,
+                &root.join("meetings"),
+                &root.join("peers"),
+            )
+        })
+    }
+
+    fn summary_fixture(root: &Path, folder: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let folder = root.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let summary = folder.join("english-summary.json");
+        std::fs::write(&summary, bytes).unwrap();
+        summary
+    }
+
+    #[test]
+    fn first_run_migrates_valid_meetings_with_damaged_summaries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        summary_fixture(root, "meetings/82701-1", b"{");
+        summary_fixture(root, "meetings/82701-2", b"");
+        summary_fixture(root, "meetings/82701-3", b"{\"title\":\"\xc3");
+        summary_fixture(root, "peers/synthetic/82701-4", b"{}");
+        let config = load_fixture(root).unwrap();
+        assert!(config.notes.is_some());
+        assert!(config.features.other_devices);
+        assert!(Config::load_existing(root).unwrap().features.other_devices);
+        let log = std::fs::read_to_string(root.join("sidenote.log")).unwrap();
+        for id in ["82701-1", "82701-2", "82701-3"] {
+            assert!(log.contains(id));
+        }
+    }
+
+    #[test]
+    fn first_run_fails_on_meeting_listing_and_file_read_errors() {
+        for listing_failure in [true, false] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            if listing_failure {
+                std::fs::write(root.join("meetings"), b"not a directory").unwrap();
+            } else {
+                std::fs::create_dir_all(root.join("meetings/82703-1/english-summary.json"))
+                    .unwrap();
+            }
+            let error = load_fixture(root).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(Config::read_config(root).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn repaired_summary_completes_migration_and_preserves_explicit_choices() {
+        for (id, explicit_choice) in [("82704-1", false), ("82704-2", true)] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let summary = summary_fixture(root, &format!("peers/synthetic/{id}"), b"{");
+            let mut config = load_fixture(root).unwrap();
+            assert!(!config.features.other_devices);
+            let pending = config.pending_meeting_migration.as_ref().unwrap();
+            assert!(pending.other_devices);
+            config.meeting_icon_in_captures = true;
+            if explicit_choice {
+                config.features.other_devices = true;
+                config.save(root).unwrap();
+                config.features.other_devices = false;
+            }
+            config.save(root).unwrap();
+            let still_pending = load_fixture(root).unwrap().pending_meeting_migration;
+            assert!(still_pending.is_some());
+            std::fs::write(
+                summary,
+                br#"{"todo":[{"id":"follow-up","task":"Write a synthetic recap"}]}"#,
+            )
+            .unwrap();
+            let repaired = load_fixture(root).unwrap();
+            assert_eq!(repaired.features.other_devices, !explicit_choice);
+            assert!(repaired.meeting_icon_in_captures);
+            assert!(repaired.pending_meeting_migration.is_none());
+            let (meetings, _) =
+                super::super::scan_catalog(root, &root.join("meetings"), &root.join("peers"));
+            let tasks = super::super::build_tasks(
+                &meetings,
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+            );
+            assert_eq!(tasks.len(), 1);
+            assert_eq!(tasks[0].task, "Write a synthetic recap");
+        }
+    }
+
     #[test]
     fn fresh_install_persists_its_channel_defaults() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let installed = Config::load_with_scan(root, || {
-            super::super::scan_catalog(root, &root.join("meetings"), &root.join("peers"))
-        })
-        .unwrap();
+        let installed = load_fixture(root).unwrap();
         let reopened = Config::load_in(root).unwrap();
         for config in [installed, reopened] {
             assert!(config.features.tasks);
