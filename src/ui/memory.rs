@@ -2520,7 +2520,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 pub(super) fn sample_proposal() -> PendingProposal {
     serde_json::from_value(serde_json::json!({
-        "id": "sample", "op": "add", "type": "decision",
+        "id": "sample", "op": "add", "record_type": "decision",
         "text": "The synthetic workshop will use the library entrance.",
         "project": "Workshop", "sources": [], "rationale": "Synthetic proposal.",
         "status": "pending", "created_at": "2026-11-01T00:00:00Z"
