@@ -1193,11 +1193,16 @@ impl State {
         self.hex_spawn(|engine| Msg::SettingsStatus(sample_status(|| engine.status_for_command())));
     }
 
-    pub fn hex_status_unknown(&self) -> bool {
+    fn hex_connection_status_unknown(&self) -> bool {
         self.hex.connection.expired()
-            || (self.hex_recording()
-                && (!matches!(self.hex.status, Some(Ok(_)))
-                    || (self.hex.retry_start.is_some() && !self.hex_fresh_recording())))
+            || (self.hex.retry_start.is_some()
+                && self.hex_recording()
+                && !self.hex_fresh_recording())
+    }
+
+    pub fn hex_status_unknown(&self) -> bool {
+        self.hex_connection_status_unknown()
+            || (self.hex_recording() && !matches!(self.hex.status, Some(Ok(_))))
     }
 
     pub(super) fn hex_has_starting_target(&self) -> bool {
@@ -1215,7 +1220,7 @@ impl State {
         {
             tx.wake_after(left);
         }
-        if self.hex.visibility.is_some() && !self.hex_status_unknown() {
+        if self.hex.visibility.is_some() && !self.hex_connection_status_unknown() {
             self.hex.connection.reset_recovery_backoff();
         } else if cfg!(windows)
             && self.hex.visible
@@ -1834,7 +1839,7 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
         Some(stop::FINISHING)
     } else if h.installation_blocker().is_some() {
         Some(h.recording().map_or(CHECKING, |_| "Already recording"))
-    } else if s.hex_status_unknown() || s.hex_start_needs_recheck() {
+    } else if s.hex_connection_status_unknown() || s.hex_start_needs_recheck() {
         if h.record_busy {
             Some("Checking Hex before New meeting")
         } else {

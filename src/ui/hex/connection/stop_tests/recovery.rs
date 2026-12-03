@@ -109,6 +109,8 @@ fn recovery_restarts_stopped_watcher_and_rejects_an_older_reply() {
         return;
     }
     let (api, mut state, _) = Fixture::start();
+    let fresh = command_status_sample(&state);
+    state.apply_event(Event::Hex(Msg::ObservedStatus(fresh)));
     state.waker = Some(std::sync::Arc::new(|| {}));
     let (commands, _watcher) = mpsc::channel();
     state.hex.visibility = Some(commands);

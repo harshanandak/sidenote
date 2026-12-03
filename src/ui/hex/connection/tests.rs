@@ -168,6 +168,7 @@ fn timeout_and_transport_keep_recording_until_recovery() {
         client.poll(&mut state);
         assert!(state.hex_running());
         assert!(state.hex_recording());
+        assert!(state.hex_status_unknown());
         assert_eq!(hex::stop_blocked(&state), None);
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
