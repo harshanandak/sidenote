@@ -87,7 +87,8 @@ fn person_history() {
     let review = "R".repeat(100);
     let email = format!("{}@brightside.example", "e".repeat(64));
     let r = review.as_str();
-    let titles = [r, r, "Usability study", r, "Design handoff"];
+    let tall = "W".repeat(5000);
+    let titles = [r, r, "Usability study", r, tall.as_str()];
     let mut rt = fixture(1320.0, 820.0);
     rt.update(|s, _| seed(s, &name, &team, &titles, &email));
     rt.on_key = Some(ui::on_key);
@@ -158,6 +159,12 @@ fn person_history() {
             let focused = |el: &ElementInfo| el.focused && el.key.as_ref() == Some(&control);
             assert!(expanded.iter().any(focused));
         }
+        let viewport = rt.presented("people-detail-scroll").unwrap().0;
+        let row = rt.presented("person-more-meetings-4").unwrap().0;
+        assert!(row[3] > viewport[3], "fixture row must exceed the viewport");
+        let offset = row[1] - viewport[1];
+        let visible = (-0.5..viewport[3]).contains(&offset);
+        assert!(visible, "row top offset {offset}");
     }
     rt.update(|s, _| {
         s.companies.data = Companies::link(&s.store.root, &name, None, Some("".into())).unwrap();
@@ -166,11 +173,8 @@ fn person_history() {
     settle(&mut rt);
     let empty = pane(&rt);
     let extra = |el: &ElementInfo| {
-        el.key.as_deref() == Some("person-email-address")
-            || el
-                .text
-                .as_deref()
-                .is_some_and(|text| text.starts_with("Open tasks "))
+        let text = el.text.as_deref().unwrap_or_default();
+        el.key.as_deref() == Some("person-email-address") || text.starts_with("Open tasks ")
     };
     assert!(rows(&empty, "tasks").is_empty() && !empty.iter().any(extra));
     rt.update(|s, _| s.meetings.clear());

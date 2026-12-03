@@ -98,38 +98,37 @@ fn history_section(
     rows: impl ExactSizeIterator<Item = El>,
     p: Palette,
 ) -> Option<El> {
-    let (title, noun, control, initial) = match history {
-        History::Tasks => ("Open tasks", "tasks", "person-more-tasks", 2),
-        History::Meetings => ("Recent meetings", "meetings", "person-more-meetings", 4),
+    let (title, noun, control, initial, slot) = match history {
+        History::Tasks => ("Open tasks", "tasks", "person-more-tasks", 2, 0),
+        History::Meetings => ("Recent meetings", "meetings", "person-more-meetings", 4, 1),
     };
     let total = rows.len();
-    let slot = history as usize;
     let visible = shown[slot].max(initial);
     let more = total.saturating_sub(visible).min(initial);
     let row_key = move |index| format!("{control}-{index}");
     let control_button = (total > initial).then(|| {
-        let (label, next, anchor) = if more == 0 {
-            (format!("Show fewer {noun}"), initial, control.into())
+        let (label, next) = if more == 0 {
+            (format!("Show fewer {noun}"), initial)
         } else {
-            let label = format!("Show {more} more {noun}");
-            (label, visible + more, row_key(visible))
+            (format!("Show {more} more {noun}"), visible + more)
         };
         let show = move |s: &mut State, tx: &mut Tx| {
             s.people.history_pages.get_mut().shown[slot] = next;
             tx.focus(control, tx.by_keys() || tx.focus_visible());
-            tx.scroll_into_view_in(DETAIL_SCROLL, &anchor);
+            if more == 0 {
+                tx.scroll_into_view_in(DETAIL_SCROLL, control);
+            } else {
+                tx.scroll_key_to(row_key(visible), 0.0);
+            }
         };
         button(label, control, ButtonRole::Ghost, p)
-            .on_press_tx(show.clone())
+            .on_press_tx(show)
             .on_key(plain_enter(show))
     });
     let heading = format!("{title} {total}");
     let heading = roles::GROUP.wrap(heading, p.ink).role("heading");
-    let rows = rows
-        .take(visible)
-        .enumerate()
-        .map(|(index, row)| row.key(row_key(index)));
-    let rows = std::iter::once(heading).chain(rows);
+    let preview = rows.take(visible).enumerate();
+    let rows = std::iter::once(heading).chain(preview.map(|(i, row)| row.key(row_key(i))));
     (total > 0).then(|| col().w_full().gap(7.0).children(rows.chain(control_button)))
 }
 
@@ -186,11 +185,8 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .all
         .iter()
         .filter(|task| {
-            !task.done
-                && task
-                    .owner
-                    .as_deref()
-                    .is_some_and(|owner| key(&teams.owner_name(owner)) == id)
+            let owner = task.owner.as_deref();
+            !task.done && owner.is_some_and(|owner| key(&teams.owner_name(owner)) == id)
         })
         .collect();
     let meetings = match person.last_seen {
