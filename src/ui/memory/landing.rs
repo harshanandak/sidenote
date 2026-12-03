@@ -321,7 +321,6 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
     let id = pr.id.clone();
     let shown = pp.clone();
     let reject_id = id.clone();
-    let comment_id = id.clone();
     let (title, yes, no) = match pr.op {
         ProposalOp::Add => ("Add this to memory?", "Add to memory", "Leave out"),
         ProposalOp::Supersede => (
@@ -399,45 +398,8 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
                 .on_press(move |s: &mut State| s.proposal_reject(&reject_id)),
             ),
     );
-    if s.memory.comment_for.as_deref() == Some(&id) {
-        let save_id = id.clone();
-        body = body
-            .child(
-                TextInput::new(&s.memory.comment)
-                    .placeholder(if pp.can_rewrite() {
-                        "Add a correction or context"
-                    } else {
-                        "Add a note to this decision"
-                    })
-                    .on_edit(|s: &mut State| &mut s.memory.comment)
-                    .on_submit(move |s: &mut State, _| s.memory_comment_save(&save_id))
-                    .height(36.0)
-                    .build(k)
-                    .key("memory-comment-input")
-                    .w_full(),
-            )
-            .child(
-                button("Save comment", "memory-comment-save", true, p)
-                    .on_press(move |s: &mut State| s.memory_comment_save(&comment_id)),
-            );
-    } else {
-        let initial = pp.comment.clone().unwrap_or_default();
-        body = body.child(
-            button(
-                if pp.comment.is_some() {
-                    "Edit comment"
-                } else {
-                    "Add a comment for Sidenote"
-                },
-                format!("memory-comment-{id}"),
-                false,
-                p,
-            )
-            .on_press(move |s: &mut State| {
-                s.memory.comment_for = Some(comment_id.clone());
-                s.memory.comment = TextEdit::new(&initial);
-            }),
-        );
+    if !(s.memory.panel && s.memory.cursor.as_deref() == Some(id.as_str())) {
+        body = comment_editor(body, s, k, pp, p);
     }
     if let Some(error) = s.memory.errors.get(&id) {
         body = body.child(roles::SMALL.wrap(error, p.warn).role("alert"));
@@ -454,6 +416,91 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
             .child(cards::icon_tile(&icons::HELP, p))
             .child(body),
     )
+}
+
+pub(super) fn comment_editor(
+    mut body: El,
+    s: &State,
+    k: &Kit,
+    pp: &PendingProposal,
+    p: Palette,
+) -> El {
+    let id = &pp.proposal.id;
+    if let Some(draft) = s.memory.comment_drafts.get(id) {
+        let edit_id = id.clone();
+        let submit_id = id.clone();
+        let save_id = id.clone();
+        let cancel_id = id.clone();
+        body = body
+            .child(
+                TextInput::new(draft)
+                    .placeholder(if pp.can_rewrite() {
+                        "Add a correction or context"
+                    } else {
+                        "Add a note to this decision"
+                    })
+                    .on_edit(move |s: &mut State| {
+                        s.memory
+                            .comment_drafts
+                            .get_mut(&edit_id)
+                            .expect("mounted draft")
+                    })
+                    .on_key(|_: &mut State, e, tx| {
+                        if e.key != Key::Escape {
+                            return false;
+                        }
+                        tx.blur();
+                        true
+                    })
+                    .on_submit(move |s: &mut State, _| s.memory_comment_save(&submit_id))
+                    .height(36.0)
+                    .build(k)
+                    .key(format!("memory-comment-input-{id}"))
+                    .w_full(),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap(8.0)
+                    .child(
+                        button("Save comment", format!("memory-comment-save-{id}"), true, p)
+                            .on_press(move |s: &mut State| s.memory_comment_save(&save_id)),
+                    )
+                    .child(
+                        button(
+                            "Cancel comment",
+                            format!("memory-comment-cancel-{id}"),
+                            false,
+                            p,
+                        )
+                        .on_press(move |s: &mut State| {
+                            s.memory.comment_drafts.remove(&cancel_id);
+                        }),
+                    ),
+            );
+    } else {
+        let initial = pp.comment.clone().unwrap_or_default();
+        let comment_id = id.clone();
+        body = body.child(
+            button(
+                if pp.comment.is_some() {
+                    "Edit comment"
+                } else {
+                    "Add a comment for Sidenote"
+                },
+                format!("memory-comment-{id}"),
+                false,
+                p,
+            )
+            .on_press(move |s: &mut State| {
+                s.memory
+                    .comment_drafts
+                    .entry(comment_id.clone())
+                    .or_insert_with(|| TextEdit::new(&initial));
+            }),
+        );
+    }
+    body
 }
 
 fn recent(s: &State, p: Palette) -> El {
