@@ -124,15 +124,20 @@ Assert-JobGuard 'select-green-ci' @'
 github.event_name == 'pull_request' &&
 !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof')
 '@
+Assert-JobGuard 'latest-candidate' @'
+github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+github.event.workflow_run.head_repository.full_name == github.repository
+'@
+Assert-Route ($jobs['package'] -cmatch '(?m)^    needs: latest-candidate$') 'package_latest_dependency'
 Assert-JobGuard 'package' @'
+!cancelled() &&
 (github.event_name != 'workflow_dispatch' || inputs.hex_qualification == 'none') &&
 (github.event_name != 'push' || !github.event.deleted) && !inputs.prove_published &&
 (github.event_name != 'pull_request' ||
 !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof')) &&
 (github.event_name != 'workflow_run' ||
-(github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' &&
-github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository &&
-github.event.workflow_run.head_sha == github.sha))
+(needs.latest-candidate.result == 'success' && needs.latest-candidate.outputs.eligible == 'true'))
 '@
 Assert-JobGuard 'update-proof' @'
 github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'release-proof') &&
@@ -146,12 +151,14 @@ Assert-JobGuard 'exact-package-proof' @'
 (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release-proof'))))
 '@
 Assert-JobGuard 'publish-dry-run' @'
-github.event_name == 'pull_request' ||
-(github.event_name == 'workflow_dispatch' && inputs.hex_qualification == 'none')
+!cancelled() && needs.package.result == 'success' &&
+(github.event_name == 'pull_request' ||
+(github.event_name == 'workflow_dispatch' && inputs.hex_qualification == 'none'))
 '@
 Assert-JobGuard 'publish' @'
 !cancelled() &&
 (github.event_name == 'push' || github.event_name == 'workflow_run') &&
+needs.package.result == 'success' &&
 needs.exact-package-proof.result == 'success' &&
 needs.exact-package-proof.outputs.artifact-id != '' &&
 needs.exact-package-proof.outputs.artifact-id == needs.package.outputs.artifact-id
