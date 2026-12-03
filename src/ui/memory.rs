@@ -38,6 +38,14 @@ pub enum Tab {
     Accepted,
 }
 
+pub(super) fn proposal_tab(pp: &PendingProposal) -> Tab {
+    if pp.proposal.op == ProposalOp::Supersede {
+        Tab::Conflicts
+    } else {
+        Tab::Review
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Active,
@@ -497,29 +505,31 @@ impl MemState {
         })
     }
 
-    fn shown_record(&self, r: &MemoryRecord) -> bool {
+    fn record_matches_tab(&self, r: &MemoryRecord, tab: Tab) -> bool {
+        match if tab == Tab::Accepted {
+            Scope::Active
+        } else {
+            self.scope
+        } {
+            Scope::Active => r.status == RecordStatus::Active,
+            Scope::NeedsReview => needs_review(r, self.today),
+            Scope::Retired => matches!(r.status, RecordStatus::Retired | RecordStatus::Superseded),
+        }
+    }
+
+    fn record_matches_filters(&self, r: &MemoryRecord, query: &str) -> bool {
         let text = r.text.as_deref().unwrap_or_default();
         r.status != RecordStatus::Forgotten
             && !text.is_empty()
             && self.kind.is_none_or(|kind| r.record_type == kind)
-            && match if self.tab == Tab::Accepted {
-                Scope::Active
-            } else {
-                self.scope
-            } {
-                Scope::Active => r.status == RecordStatus::Active,
-                Scope::NeedsReview => needs_review(r, self.today),
-                Scope::Retired => {
-                    matches!(r.status, RecordStatus::Retired | RecordStatus::Superseded)
-                }
-            }
             && self
                 .project
                 .as_ref()
                 .is_none_or(|p| r.project.as_deref() == Some(p.as_str()))
-            && self.matches_query(r)
+            && self.matches_query(r, query)
             && self.matches_meeting(&r.sources)
     }
+
     fn shown_proposals(&self, kind: Option<RecordType>) -> impl Iterator<Item = &PendingProposal> {
         self.proposals.iter().filter(move |pp| {
             kind.is_none_or(|kind| pp.proposal.record_type == kind)
@@ -530,16 +540,15 @@ impl MemState {
     fn matches_meeting(&self, sources: &[MemorySource]) -> bool {
         self.meeting.as_ref().is_none_or(|id| sources.iter().any(|s| matches!(s,MemorySource::Meeting{reference} if reference == &format!("[[{id}]]") || reference.starts_with(&format!("[[{id}@")))))
     }
-    fn matches_query(&self, r: &MemoryRecord) -> bool {
-        let q = self.search.text.trim().to_lowercase();
+    fn matches_query(&self, r: &MemoryRecord, q: &str) -> bool {
         q.is_empty()
             || r.text
                 .as_deref()
-                .is_some_and(|text| text.to_lowercase().contains(&q))
+                .is_some_and(|text| text.to_lowercase().contains(q))
             || r.project
                 .as_deref()
-                .is_some_and(|p| self.projects.project_matches_query(p, &q))
-            || r.people.iter().any(|p| p.to_lowercase().contains(&q))
+                .is_some_and(|p| self.projects.project_matches_query(p, q))
+            || r.people.iter().any(|p| p.to_lowercase().contains(q))
     }
 
     /// The ids of the rows on screen, in order.
@@ -568,10 +577,13 @@ impl MemState {
 
     /// Rows grouped by kind of claim, each group in the order of the file.
     fn sorted_records(&self) -> Vec<&MemoryRecord> {
+        let query = self.search.text.trim().to_lowercase();
         let mut v: Vec<&MemoryRecord> = self
             .records
             .iter()
-            .filter(|r| self.shown_record(r))
+            .filter(|r| {
+                self.record_matches_tab(r, self.tab) && self.record_matches_filters(r, &query)
+            })
             .collect();
         v.sort_by_key(|r| KINDS.iter().position(|k| *k == r.record_type));
         v
@@ -3400,7 +3412,7 @@ mod refresh_tests {
         assert_eq!(launch().state.memory.tab, Tab::Review);
         saved_all.save(root.path()).unwrap();
         press_memory_button(&mut rt, "memory-filter-type");
-        select_memory_item(&mut rt, "Decisions (2)");
+        select_memory_item(&mut rt, "Decisions (1)");
         let prefs = sidenote::core::UiPrefs::load(root.path());
         assert!(!prefs.memory_pending);
         assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
