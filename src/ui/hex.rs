@@ -975,7 +975,7 @@ impl State {
             && self.hex_stop_confirmed()
             && self.start_confirmation_left_at(now) == Some(Duration::ZERO)
         {
-            self.parts_recover_interrupted_resume();
+            self.parts_recover_interrupted_start();
         }
         self.hex_refresh_if_due();
         // A minimize can slip past the focus event; this catches it on the next sample.

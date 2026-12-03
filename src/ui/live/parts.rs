@@ -4,7 +4,7 @@ use rune::Tx;
 use sidenote::core::{
     self,
     meeting_completion::{self, NotesIntent, Record},
-    meeting_parts::{self, Draft, Meeting, Phase as SavedPhase},
+    meeting_parts::{self, Draft, Meeting, PendingStartRecovery, Phase as SavedPhase},
 };
 
 const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
@@ -457,22 +457,14 @@ impl State {
         }
     }
 
-    pub(in crate::ui) fn parts_recover_interrupted_resume(&mut self) {
-        let Some(meeting) = self
-            .live
-            .as_mut()
-            .filter(|live| live.phase == Phase::Paused)
-            .and_then(|live| live.session.as_mut())
-            .filter(|meeting| !meeting.parts.is_empty())
-        else {
+    pub(in crate::ui) fn parts_recover_interrupted_start(&mut self) {
+        let Some(meeting) = self.live.as_mut().and_then(|live| live.session.as_mut()) else {
             return;
         };
-        let parts = meeting.parts.len();
-        if meeting
-            .recover_pending_resume(&core::state_dir(), &core::meetings_dir(), true)
-            .is_ok_and(|resolved| resolved && meeting.parts.len() > parts)
-        {
-            self.parts_paused();
+        match meeting.recover_pending_start(&core::state_dir(), &core::meetings_dir()) {
+            Ok(PendingStartRecovery::Adopted) => self.parts_paused(),
+            Ok(PendingStartRecovery::Unmatched) => self.parts_start_failed(),
+            _ => {}
         }
     }
 

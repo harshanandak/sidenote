@@ -244,6 +244,12 @@ pub enum Draft {
     Recovery,
 }
 
+pub enum PendingStartRecovery {
+    Adopted,
+    Unmatched,
+    Waiting,
+}
+
 /// Returns true when the pending record was removed or finished.
 pub fn discard_pending(root: &Path, id: &str, draft: Draft) -> io::Result<bool> {
     let _write = super::live::NOTES_WRITE_LOCK
@@ -846,29 +852,37 @@ impl Meeting {
         {
             return Ok(self);
         }
-        self.recover_pending_resume(root, hex, self.terminal_reason.is_some())?;
+        if matches!(
+            self.recover_pending_start(root, hex)?,
+            PendingStartRecovery::Unmatched
+        ) && self.terminal_reason.is_some()
+            && let Some(since) = self.pending_start_ms
+        {
+            self = retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
+        }
         self.restore_view(root, hex)
     }
 
-    /// Retirement requires an ended meeting or a fresh terminal status after the adoption window.
-    pub fn recover_pending_resume(
+    /// Only a complete scan with no candidate can report an unmatched attempt.
+    pub fn recover_pending_start(
         &mut self,
         root: &Path,
         hex: &Path,
-        retire_unmatched: bool,
-    ) -> io::Result<bool> {
+    ) -> io::Result<PendingStartRecovery> {
         let Some(since) = self.pending_start_ms else {
-            return Ok(false);
+            return Ok(PendingStartRecovery::Waiting);
         };
-        match adoption_candidate(hex, since, &self.parts) {
-            Ok(Some(candidate)) => self.adopt_candidate(root, None, false, candidate),
-            Ok(None) if retire_unmatched => {
-                *self =
-                    retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
-                Ok(self.pending_start_ms.is_none())
+        Ok(match adoption_candidate(hex, since, &self.parts) {
+            Ok(Some(candidate)) => {
+                if self.adopt_candidate(root, None, false, candidate)? {
+                    PendingStartRecovery::Adopted
+                } else {
+                    PendingStartRecovery::Waiting
+                }
             }
-            _ => Ok(false),
-        }
+            Ok(None) => PendingStartRecovery::Unmatched,
+            _ => PendingStartRecovery::Waiting,
+        })
     }
 
     pub fn restore_view(mut self, root: &Path, hex: &Path) -> io::Result<Self> {

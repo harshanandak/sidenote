@@ -107,6 +107,85 @@ fn restored_resume_waits_for_terminal_status_sampled_after_its_window() {
 }
 
 #[test]
+fn restored_initial_start_retires_and_preserves_draft() {
+    if isolated_api_test("restored_initial_start_retires_and_preserves_draft") {
+        return;
+    }
+    use sidenote::core::{self, meeting_parts};
+    let (api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let idle = state.hex.engine.status_for_command().unwrap();
+    let sent = Instant::now() - Duration::from_secs(5);
+    let since = chrono::Utc::now().timestamp_millis() - 26_000;
+    let pending = meeting_parts::Meeting::pending(&root, since).unwrap();
+    let folder = meeting_parts::inputs(&root).join(&pending.id);
+    let draft = "Synthetic draft from before restart";
+    core::live::write_notes(&folder, draft).unwrap();
+    state.hex.parts_restore_checked = false;
+
+    state.hex_apply(Msg::ObservedStatus((sent, Ok(idle))));
+    assert!(state.pending_recording_start());
+    assert_eq!(state.live_notes.text, draft);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(state.live.is_none());
+    assert!(!state.pending_recording_start());
+    let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
+    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
+    assert_eq!(saved.pending_start_ms, None);
+    assert!(saved.parts.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(folder.join(core::live::NOTES_FILE)).unwrap(),
+        draft
+    );
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+
+    #[cfg(windows)]
+    {
+        crate::ui::updates::settings_fixture(&mut state);
+        state.listener_probed(
+            Some(ListenerStatus {
+                ready: true,
+                ..Default::default()
+            }),
+            None,
+        );
+        state.new_meeting();
+        Fixture::finish(&mut state);
+        assert_eq!(api.data.lock().unwrap().starts, 1);
+        let live = state.live.as_ref().unwrap().session.as_ref().unwrap();
+        assert_ne!(live.id, pending.id);
+    }
+}
+
+#[test]
+fn restored_initial_start_adopts_a_part_from_its_window() {
+    if isolated_api_test("restored_initial_start_adopts_a_part_from_its_window") {
+        return;
+    }
+    use sidenote::core::{self, meeting_parts};
+    let (api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let since = chrono::Utc::now().timestamp_millis() - 26_000;
+    let pending = meeting_parts::Meeting::pending(&root, since).unwrap();
+    let folder = core::meetings_dir().join("100-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        json!({"status":"complete","created_at_ms":since + 1000,"duration_ms":1000}).to_string(),
+    )
+    .unwrap();
+    state.hex.parts_restore_checked = false;
+
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.phase, meeting_parts::Phase::Paused);
+    assert_eq!(saved.parts.len(), 1);
+    assert_eq!(saved.parts[0].id, "100-1");
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+}
+
+#[test]
 fn malformed_hex_status_preserves_stop_and_in_flight_recording() {
     if isolated_api_test("malformed_hex_status_preserves_stop_and_in_flight_recording") {
         return;
