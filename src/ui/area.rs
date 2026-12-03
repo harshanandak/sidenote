@@ -29,6 +29,7 @@ pub struct AreaUi {
     pub error: Option<String>,
     error_is_refresh: bool,
     has_snapshot: bool,
+    snapshot_projects_enabled: bool,
     #[cfg(test)]
     test_refresh_error: Option<i32>,
     #[cfg(test)]
@@ -50,6 +51,11 @@ pub struct AreaUi {
     pub receipt_devices: BTreeMap<String, String>,
     pub show_all: bool,
 }
+impl AreaUi {
+    pub(super) fn has_projects_snapshot(&self) -> bool {
+        self.has_snapshot && self.snapshot_projects_enabled
+    }
+}
 pub enum Completion {
     Refreshed(Box<Snapshot>),
     Preview(Box<(Preview, core::area_ops::Inventory)>),
@@ -62,6 +68,7 @@ pub struct Snapshot {
     task_grouping: Option<core::TaskGrouping>,
     task_notice: Option<String>,
     mutation_generation: u64,
+    projects_enabled: bool,
     revision: String,
     inventory: Option<core::area_ops::Inventory>,
     undo_available: std::collections::BTreeSet<String>,
@@ -277,6 +284,7 @@ impl State {
                         .collect();
                     Ok(Completion::Refreshed(Box::new(Snapshot {
                         mutation_generation,
+                        projects_enabled,
                         revision: blake3::hash(&serde_json::to_vec(&projects)?)
                             .to_hex()
                             .to_string(),
@@ -547,6 +555,7 @@ impl State {
                 }
                 self.tasks.names = snapshot.task_names;
                 self.tasks.counts = snapshot.task_counts;
+                self.areas.snapshot_projects_enabled = snapshot.projects_enabled;
                 self.areas.meeting_projects = snapshot.meeting_projects;
                 self.areas.project_labels = snapshot.project_labels;
                 self.areas.alias_names = snapshot.alias_names;

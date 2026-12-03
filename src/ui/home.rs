@@ -87,9 +87,17 @@ fn tile(
 ) -> El {
     let label = counted_label(count, labels);
     let separator = if subline.is_empty() { "" } else { ". " };
+    let accessible = format!("{count} {label}{separator}{subline}");
+    let detail = roles::META.line(subline, sub_ink).a11y_hidden();
+    #[cfg(test)]
+    let detail = if key == "home-projects-tile" {
+        detail.help_when_truncated("Project names")
+    } else {
+        detail
+    };
     cards::panel(p)
         .key(key)
-        .label(format!("{count} {label}{separator}{subline}"))
+        .label(accessible)
         .px(16.0)
         .py(12.0)
         .gap(1.0)
@@ -101,7 +109,7 @@ fn tile(
                 .child(roles::METRIC.wrap(count.to_string(), p.ink))
                 .child(roles::SMALL.medium().wrap(label, p.ink).mb(roles::META_GAP)),
         )
-        .child(roles::META.line(subline, sub_ink).a11y_hidden())
+        .child(detail)
 }
 
 fn brief_group<'a>(
@@ -260,22 +268,10 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
     } else {
         let recent: Vec<_> = recent_meetings(&s.meetings, now).collect();
         let (brief, decisions, questions) = daily_brief(&recent, summary.map(String::as_str), p);
-        let mut seen = HashSet::new();
-        let projects: Vec<_> = recent
-            .iter()
-            .filter_map(|meeting| s.nav.meeting_project.get(&meeting.id))
-            .filter_map(|name| s.cached_project(name))
-            .filter(|name| seen.insert(name.clone()))
-            .collect();
         let (mut needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
         let future = s.meetings.iter().filter(|m| m.started > Some(now));
         let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
         needs.retain(|task| !future.contains(task.meeting_id.as_str()));
-        let tiles = if wide {
-            col().equal_columns(2 + usize::from(on))
-        } else {
-            col()
-        };
         let tasks = on.then(|| {
             let (late, subline) = late_tasks(&needs, today);
             tile(
@@ -289,14 +285,31 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
         });
         let ds = if decisions == 1 { "" } else { "s" };
         let qs = if questions == 1 { "" } else { "s" };
-        let projects = tile(
-            "home-projects-tile",
-            projects.len(),
-            ["project moved", "projects moved"],
-            projects.join(", "),
-            p.faint,
-            p,
-        );
+        let projects = s.config.features.projects.then(|| {
+            let key = "home-projects-tile";
+            if !s.areas.has_projects_snapshot() {
+                return cards::panel(p)
+                    .key(key)
+                    .px(16.0)
+                    .py(12.0)
+                    .child(roles::SMALL.wrap("Loading project counts...", p.faint));
+            }
+            let mut seen = HashSet::new();
+            let names: Vec<_> = recent
+                .iter()
+                .filter_map(|meeting| s.nav.meeting_project.get(&meeting.id))
+                .filter_map(|name| s.cached_project(name))
+                .filter(|name| seen.insert(name.clone()))
+                .collect();
+            tile(
+                key,
+                names.len(),
+                ["project moved", "projects moved"],
+                names.join(", "),
+                p.faint,
+                p,
+            )
+        });
         let meetings = tile(
             "home-meetings-tile",
             recent.len(),
@@ -305,7 +318,12 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
             p.faint,
             p,
         );
-        let tiles = tiles.children(tasks).child(projects).child(meetings);
+        let tiles = if wide {
+            col().equal_columns(1 + usize::from(tasks.is_some()) + usize::from(projects.is_some()))
+        } else {
+            col()
+        };
+        let tiles = tiles.children(tasks).children(projects).child(meetings);
         col()
             .gap(16.0)
             .child(tiles.gap(16.0))
@@ -432,6 +450,7 @@ mod tests {
             state.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Workshop"}"#)];
             state.sidebar_open.set(true);
             state.config.features.tasks = true;
+            state.config.features.projects = true;
             let mut rt = Runtime::with_text(
                 state,
                 super::super::view,
@@ -490,6 +509,224 @@ mod tests {
         meeting.started = noon.and_local_timezone(Local).single();
         assert!(meeting.started.is_some());
         meeting
+    }
+
+    fn wait_for_areas(s: &mut State) {
+        use std::time::{Duration, Instant};
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while s.areas.refresh_pending {
+            let event = s
+                .events_rx
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap();
+            s.apply_event(event);
+        }
+    }
+
+    fn settle_areas(rt: &mut rune::Runtime<State>) {
+        rt.update(|s, _| wait_for_areas(s));
+        settle(rt);
+    }
+
+    fn projects_home(block_device_creation: bool, area_only: bool) -> rune::Runtime<State> {
+        use sidenote::core;
+        let root = core::state_dir();
+        let mut config = core::Config::load_in(&root).unwrap();
+        config.features.projects = true;
+        config.features.tasks = true;
+        config.save(&root).unwrap();
+        if block_device_creation {
+            // Reads can still load projects, but the Areas worker cannot create the device ID.
+            std::fs::create_dir(root.join("device.lock")).unwrap();
+        }
+        let meetings = core::meetings_dir();
+        std::fs::create_dir_all(&meetings).unwrap();
+        let sample = meeting(&meetings, TODAY, r#"{"title":"Workshop"}"#);
+        let manifest =
+            serde_json::json!({"created_at_ms": sample.started.unwrap().timestamp_millis()});
+        std::fs::write(sample.folder.join("manifest.json"), manifest.to_string()).unwrap();
+        let mut projects = core::Projects::default();
+        projects.projects.push("Vendor pilot".into());
+        projects
+            .meeting_projects
+            .insert(sample.id.clone(), "Vendor pilot".into());
+        if area_only {
+            let area_id = "a".repeat(32);
+            projects.other.insert(
+                format!("area:{area_id}"),
+                serde_json::json!({"id":area_id,"name":"Operations","aliases":[],"status":"active"}),
+            );
+            projects.other.insert(
+                format!("area-link:{}", core::areas::meeting_key(&sample.id)),
+                serde_json::json!({
+                    "target":{"area_id":area_id,"project_id":null},
+                    "baseline":core::areas::meeting_baseline(&projects, &Default::default(), &sample.id)
+                }),
+            );
+        }
+        std::fs::write(
+            root.join("projects.json"),
+            serde_json::to_vec(&projects).unwrap(),
+        )
+        .unwrap();
+        let mut s = State::new();
+        s.go_meetings();
+        s.sidebar_open.set(false);
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1500.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        settle(&mut rt);
+        rt.update(|s, _| s.go_home());
+        settle(&mut rt);
+        rt
+    }
+
+    fn assert_project_count(rt: &rune::Runtime<State>) {
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("project moved"))
+        );
+        assert!(
+            rt.accessibility_tree()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.label() == Some("1 project moved. Vendor pilot"))
+        );
+    }
+
+    fn assert_no_project_count(rt: &rune::Runtime<State>) {
+        assert!(rt.find("home-projects-tile").is_some());
+        let moved = |text: &str| text.contains("project moved") || text.contains("projects moved");
+        assert!(
+            !rt.elements()
+                .iter()
+                .filter_map(|e| e.text.as_deref())
+                .any(moved)
+        );
+        assert!(
+            !rt.accessibility_tree()
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| n.label())
+                .any(moved)
+        );
+    }
+
+    #[test]
+    fn projects_tile_follows_the_projects_switch() {
+        if in_parent("projects_tile_follows_the_projects_switch") {
+            return;
+        }
+        let mut rt = projects_home(false, true);
+        settle_areas(&mut rt);
+        let assert_area_only = |rt: &rune::Runtime<State>| {
+            assert!(
+                rt.accessibility_tree()
+                    .nodes
+                    .iter()
+                    .any(|(_, n)| n.label() == Some("0 projects moved"))
+            );
+        };
+        assert_area_only(&rt);
+        rt.update(|s, _| s.toggle_feature(sidenote::core::Feature::Projects));
+        settle(&mut rt);
+        assert!(rt.find("home-projects-tile").is_none());
+        let project_data = |text: &str| {
+            text.contains("Vendor pilot")
+                || text.contains("project moved")
+                || text.contains("projects moved")
+        };
+        assert!(
+            !rt.elements()
+                .iter()
+                .filter_map(|e| e.text.as_deref())
+                .any(project_data)
+        );
+        assert!(
+            !rt.accessibility_tree()
+                .nodes
+                .iter()
+                .filter_map(|(_, n)| n.label())
+                .any(project_data)
+        );
+        for (width, column) in [(390.0, 358.0), (780.0, 716.0), (1500.0, 936.0)] {
+            rt.set_viewport((width, 900.0), 1.0);
+            settle(&mut rt);
+            let [x, y, w, h] = rt.presented("home-tasks-tile").unwrap().0;
+            let [mx, my, mw, _] = rt.presented("home-meetings-tile").unwrap().0;
+            if width < 780.0 {
+                assert_eq!((mx, my, w, mw), (x, y + h + 16.0, column, column));
+            } else {
+                assert_eq!((mx - x - w, my, w, mw), (16.0, y, (column - 16.0) / 2.0, w));
+            }
+        }
+        settle_areas(&mut rt);
+        let device = sidenote::core::state_dir().join("device.json");
+        let saved_device = sidenote::core::DeviceSettings::load().unwrap();
+        std::fs::write(&device, "invalid").unwrap();
+        rt.update(|s, _| {
+            assert_eq!(
+                s.nav.meeting_project.values().next().map(String::as_str),
+                Some("Vendor pilot")
+            );
+            s.toggle_feature(sidenote::core::Feature::Projects);
+            assert!(s.areas.refresh_pending);
+        });
+        settle(&mut rt);
+        assert_no_project_count(&rt);
+        settle_areas(&mut rt);
+        rt.update(|s, _| assert!(s.areas.error.is_some()));
+        settle(&mut rt);
+        assert_no_project_count(&rt);
+        std::fs::write(&device, serde_json::to_vec(&saved_device).unwrap()).unwrap();
+        rt.update(|s, _| s.refresh_areas());
+        settle(&mut rt);
+        settle_areas(&mut rt);
+        assert_area_only(&rt);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn projects_tile_waits_for_the_first_snapshot() {
+        if in_parent("projects_tile_waits_for_the_first_snapshot") {
+            return;
+        }
+        let mut rt = projects_home(true, false);
+        assert_no_project_count(&rt);
+        let root = sidenote::core::state_dir();
+        rt.update(|s, _| {
+            assert!(s.areas.refresh_pending && s.areas.error.is_none());
+            wait_for_areas(s);
+            assert_eq!(s.tasks.projects.projects, ["Vendor pilot"]);
+            assert_eq!(
+                s.areas.error.as_deref(),
+                Some("Could not load Areas. Try reloading.")
+            );
+        });
+        settle(&mut rt);
+        assert_no_project_count(&rt);
+        std::fs::rename(root.join("device.lock"), root.join("blocked-device-lock")).unwrap();
+        for error in [
+            None,
+            Some("Could not refresh Areas. Showing the last available data. Try reloading."),
+        ] {
+            if error.is_some() {
+                std::fs::write(root.join("device.json"), "invalid").unwrap();
+            }
+            rt.update(|s, _| {
+                s.refresh_areas();
+                wait_for_areas(s);
+                assert_eq!(s.areas.error.as_deref(), error);
+            });
+            settle(&mut rt);
+            assert_project_count(&rt);
+        }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
@@ -555,6 +792,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let today = TODAY;
         let mut state = State::new();
+        state.config.features.projects = true;
+        state.refresh_areas();
+        wait_for_areas(&mut state);
         state.ai_notes.settings = Some(profile("Casey Morgan"));
         state.meetings = vec![
             meeting(
@@ -688,7 +928,7 @@ mod tests {
             ["2", "projects moved", "Vendor pilot, Design"],
             ["3", "meetings since yesterday", brief_counts],
         ];
-        for width in [1500.0, 360.0] {
+        for width in [1500.0, 780.0, 360.0] {
             rt.set_viewport((width, 1200.0), 1.0);
             settle(&mut rt);
             let elements = rt.elements();
@@ -703,7 +943,13 @@ mod tests {
                             x >= left && x + ew <= left + w && y >= top && y + eh <= top + h;
                         ew > 0.0 && eh > 0.0 && inside
                     })
-                    .filter_map(|e| e.text.as_deref())
+                    .filter_map(|e| {
+                        if e.text.as_deref() == Some("Vendor pilot, Design") {
+                            // Rune runtime/elements.rs:344 exposes conditional help only when text_cut is true.
+                            assert!(e.help.is_none(), "project names elided at {width}");
+                        }
+                        e.text.as_deref()
+                    })
                     .collect();
                 assert_eq!(visible, expected, "{key} at {width}");
                 let label = format!("{} {}. {}", expected[0], expected[1], expected[2]);
