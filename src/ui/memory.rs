@@ -2879,7 +2879,13 @@ mod refresh_tests {
             click_memory_key(&mut rt, &format!("diary-fold-{date}:outcomes"));
             press_memory_button(&mut rt, &format!("diary-memory-{date}-{id}"));
             wait_memory(&mut rt);
-            assert!(has_text(&rt, "Saved claims from Diary ×"));
+            let mut elements = rt.elements().into_iter();
+            let chip = elements
+                .find(|el| el.key.as_deref() == Some("memory-clear-diary"))
+                .unwrap();
+            assert_eq!(chip.role, "button");
+            assert_eq!(chip.label.as_deref(), Some("Clear Saved claims from Diary"));
+            assert!(chip.focusable && has_text(&rt, "Saved claims from Diary"));
             assert!(rt.find("mprop-sample").is_none());
             if search {
                 click_memory_key(&mut rt, "mem-search");
