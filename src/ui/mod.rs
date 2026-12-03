@@ -1440,6 +1440,7 @@ impl State {
             self.ask_settings.connection.labels.remove(&id);
             self.ask_settings.connection.metrics.remove(&id);
         }
+        let current_live = self.ask_current_live();
         let live_aggregate = self
             .live
             .as_ref()
@@ -1447,7 +1448,7 @@ impl State {
             .filter(|meeting| {
                 let target = self
                     .ask_meeting_id()
-                    .or_else(|| self.ask_current_live().then_some(meeting.id.as_str()));
+                    .or_else(|| current_live.then_some(meeting.id.as_str()));
                 target == Some(meeting.id.as_str())
             })
             .map(|meeting| meeting.id.clone());
@@ -1475,9 +1476,8 @@ impl State {
                 None
             },
             live: None,
-            live_notes: live_aggregate
-                .as_ref()
-                .map(|_| self.live_notes.text.clone()),
+            live_notes: (current_live || live_aggregate.is_some())
+                .then(|| self.live_notes.text.clone()),
             live_aggregate,
         };
         let used_model = options.model.clone();
@@ -1511,7 +1511,7 @@ impl State {
             }
         };
         let cancel = core::ask::Cancel::new();
-        let (rx, first_step) = if self.ask_current_live() {
+        let (rx, first_step) = if current_live {
             (
                 core::ask::spawn_live(
                     id.clone(),

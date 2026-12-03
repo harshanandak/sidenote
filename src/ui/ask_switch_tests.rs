@@ -2179,7 +2179,7 @@ fn ask_uses_the_transcript_of_the_target_meeting() {
             } else {
                 std::fs::write(
                     folder.join("transcript.rolling.ndjson"),
-                    serde_json::json!({"source":"microphone","text":text}).to_string(),
+                    serde_json::json!({"source":"microphone","start_ms":0,"text":text}).to_string(),
                 )
                 .unwrap();
             }
@@ -2237,6 +2237,59 @@ fn ask_uses_the_transcript_of_the_target_meeting() {
         !live_prompt.contains("synthetic other transcript"),
         "{live_prompt}"
     );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn ask_uses_live_notes_when_the_transcript_is_unavailable() {
+    if in_parent("ask_uses_live_notes_when_the_transcript_is_unavailable") {
+        return;
+    }
+    const START_MS: i64 = 1_800_000_000_100;
+    const OTHER_TRANSCRIPT: &str = "synthetic other transcript";
+    let mut rt = page_with(DEFAULT_SIZE, || {
+        // An unrelated recording with the same start time could match an ID-less lookup.
+        let folder = core::meetings_dir().join("1800000000100-2");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({"status":"recording","created_at_ms":START_MS}).to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("transcript.rolling.ndjson"),
+            serde_json::json!({"source":"microphone","start_ms":0,"text":OTHER_TRANSCRIPT})
+                .to_string(),
+        )
+        .unwrap();
+    });
+    *core::ask_session::STAND_IN.lock().unwrap() = Some(|_, prompt, _| Ok(prompt.into()));
+    rt.update(|s, _| {
+        scene_agents(s, ALL_AGENTS);
+        let mut status = hex_engine_recording();
+        let recording = status.recording.as_mut().unwrap();
+        recording.id = None;
+        recording.since = chrono::DateTime::from_timestamp_millis(START_MS).map(Into::into);
+        s.hex.status = Some(Ok(status));
+        s.ask_settings.recording_source = Some(core::ask_options::LiveSource {
+            hint: None,
+            start_ms: Some(START_MS),
+        });
+        s.open_live();
+        s.live_notes = TextEdit::new("synthetic typed notes");
+        assert!(s.live.as_ref().unwrap().session.is_none());
+        assert!(s.ask_current_live());
+        s.send("What did we say here?");
+    });
+    let key = rt.state.ask_key();
+    finish_answer_in_scope(&mut rt, &key);
+    let prompt = &rt.state.saved.messages.last().unwrap().text;
+    assert!(prompt.contains("synthetic typed notes"), "{prompt}");
+    assert!(
+        prompt.contains("transcript is not available yet"),
+        "{prompt}"
+    );
+    assert!(!prompt.contains(OTHER_TRANSCRIPT), "{prompt}");
 }
 
 #[test]

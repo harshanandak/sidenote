@@ -176,6 +176,8 @@ impl Options {
         }
         if self.live.is_some() || self.live_aggregate.is_some() {
             instructions.push_str("\nIf the live transcript is empty, no speech is available yet. Do not infer the current meeting from older meetings.");
+        } else if self.live_notes.is_some() {
+            instructions.push_str("\nThe meeting transcript is not available yet. Use the live notes to answer, and do not infer the current meeting from older meetings.");
         }
         prompt.insert_str(boundary, &instructions);
         if let Some(notes) = &self.live_notes {
