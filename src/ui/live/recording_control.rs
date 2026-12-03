@@ -809,11 +809,8 @@ mod tests {
     }
 
     fn run_isolated(name: &str) -> bool {
-        isolated_process::run(
-            "SIDENOTE_LIVE_TRANSCRIPT_TEST",
-            &format!("ui::live::recording_control::tests::{name}"),
-            |_| {},
-        )
+        let test = format!("ui::live::recording_control::tests::{name}");
+        isolated_process::run("SIDENOTE_LIVE_TRANSCRIPT_TEST", &test, |_| {})
     }
 
     fn navigate_to_live(live: Live) -> Runtime<State> {
@@ -962,11 +959,12 @@ mod tests {
         if run_isolated("external_stop_preserves_focused_drafts") {
             return;
         }
-        let editors: [(&str, fn(&State) -> &str); 2] = [
-            ("ask-input", |s| &s.question.text),
-            ("live-notes-input", |s| &s.live_notes.text),
-        ];
-        for (key, draft) in editors {
+        for key in ["ask-input", "live-notes-input"] {
+            let draft: fn(&State) -> &str = if key == "live-notes-input" {
+                |s| &s.live_notes.text
+            } else {
+                |s| &s.question.text
+            };
             let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
             let work = rt.state.capture_live_work();
             rt.state.live_notes = TextEdit::default();
