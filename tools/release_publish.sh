@@ -617,7 +617,7 @@ refresh_latest_release() {
                 echo 'Could not identify the published Latest package version.' >&2
                 exit 1
             fi
-            if [[ $published_cmp == -1 && ( $latest_status != identical || $feed_missing == true ) ]]; then
+            if [[ $published_cmp == -1 ]]; then
                 echo "Package $tag is older than published Latest v$published_version; skipping Latest publish."
                 return 0
             fi

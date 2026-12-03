@@ -462,6 +462,7 @@ run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload
 )
 run_case 'published Dev version is higher despite a lower main number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.1-dev.3.main.1
 run_case 'published core version is higher despite a lower Dev number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.2-dev.0.main.1
+run_case 'older version on the same commit cannot publish' 0 'older than published Latest' '' ahead exact identical exists 0.1.1-dev.2.main.136
 run_case 'identical complete release skips' 0 'Latest already publishes the proved package' '' ahead exact identical complete
 run_case 'identical interrupted draft finishes' 0 '--draft=false' edit ahead exact identical draft
 run_case 'identical public release with stale metadata finishes' 0 '--draft=false' edit ahead exact identical incomplete

@@ -84,12 +84,17 @@ def verify_jobs(jobs, run_id, attempt, sha):
     require(results["tools"] == results["tools-windows"], "tools jobs disagree on the path-based skip")
 
 
-def verify_ancestry(get, repo, sha):
+def main_head(get, repo):
     ref = get(f"{repo}/git/ref/heads/main")
     commit = ref.get("object", {})
     main_sha = commit.get("sha")
     require(ref.get("ref") == "refs/heads/main" and commit.get("type") == "commit" and full_sha(main_sha),
             "could not resolve main to a commit")
+    return main_sha
+
+
+def verify_ancestry(get, repo, sha):
+    main_sha = main_head(get, repo)
     comparison = get(f"{repo}/compare/{sha}...{main_sha}?per_page=1")
     require(comparison.get("status") in {"identical", "ahead"}
             and comparison.get("merge_base_commit", {}).get("sha") == sha,
@@ -97,11 +102,51 @@ def verify_ancestry(get, repo, sha):
     return main_sha
 
 
-def select(get, repository, repo_id):
-    repo = f"repos/{repository}"
+def ci_workflow_id(get, repo):
     workflow = get(f"{repo}/actions/workflows/ci.yml")
     workflow_id = workflow.get("id")
     require(workflow.get("path") == CI_PATH and positive_int(workflow_id), "could not resolve the CI workflow")
+    return workflow_id
+
+
+def latest_eligible(get, repository, repo_id, event_run):
+    repo = f"repos/{repository}"
+    workflow_id = ci_workflow_id(get, repo)
+    run_id, attempt, run_number, sha = run_identity(event_run)
+    require(all(positive_int(value) for value in (run_id, attempt, run_number)) and full_sha(sha),
+            "invalid triggering CI run identity")
+    run = get(f"{repo}/actions/runs/{run_id}/attempts/{attempt}")
+    require(green_run(run, workflow_id, repository, repo_id) and run_identity(run) == run_identity(event_run),
+            "triggering CI attempt is not the expected green main push")
+
+    main_sha = main_head(get, repo)
+    if sha == main_sha:
+        return True
+    pages = get(f"{repo}/compare/{sha}...{main_sha}?per_page=100", paginate=True)
+    comparison = pages[0]
+    if comparison["status"] in {"behind", "diverged"}:
+        print(f"CI commit {sha} is outside current main history.")
+        return False
+    require(comparison["status"] == "ahead" and comparison["merge_base_commit"]["sha"] == sha,
+            "could not verify the triggering CI commit is on main")
+    newer = [commit["sha"] for page in pages for commit in page["commits"]]
+    require(len(newer) == comparison["ahead_by"] and main_sha in newer and all(map(full_sha, newer)),
+            "incomplete comparison with current main")
+
+    # Look up only commits in the comparison. A skipped push may have no run, and
+    # neither CI run numbering nor completion order determines commit ancestry.
+    query = f"{repo}/actions/workflows/{workflow_id}/runs?branch=main&event=push&status=success&per_page=100"
+    for head in reversed(newer):
+        runs = collect(get, f"{query}&head_sha={head}", "workflow_runs")
+        if any(run["head_sha"] == head and green_run(run, workflow_id, repository, repo_id) for run in runs):
+            print(f"Newer main commit {head} already has green CI.")
+            return False
+    return True
+
+
+def select(get, repository, repo_id):
+    repo = f"repos/{repository}"
+    workflow_id = ci_workflow_id(get, repo)
     query = f"{repo}/actions/workflows/{workflow_id}/runs?branch=main&event=push&status=success&per_page=100"
 
     def green(run):
@@ -130,6 +175,12 @@ def select(get, repository, repo_id):
 def main():
     repository = os.environ["GITHUB_REPOSITORY"]
     repo_id = int(os.environ["GITHUB_REPOSITORY_ID"])
+    if sys.argv[1:] == ["--latest-admission"]:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        eligible = latest_eligible(github_get, repository, repo_id, event["workflow_run"])
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+            print(f"eligible={str(eligible).lower()}", file=output)
+        return
     chosen = select(github_get, repository, repo_id)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for key, value in chosen.items():
@@ -143,5 +194,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
+    except (IndexError, KeyError, OSError, TypeError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Select green CI run: {error}")
