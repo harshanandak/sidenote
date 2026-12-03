@@ -810,7 +810,11 @@ impl State {
                         Ok(())
                     }
                     StartOutcome::Failed {
-                        kind: StartFailure::Busy,
+                        kind:
+                            StartFailure::Busy
+                            | StartFailure::FeatureOff
+                            | StartFailure::Unavailable
+                            | StartFailure::OtherRefusal,
                         error,
                     } => {
                         self.hex_retire_start(plain(&error));
@@ -1338,6 +1342,14 @@ impl State {
     pub(super) fn hex_fresh_recording(&self) -> bool {
         !self.hex.connection.expired()
             && matches!(&self.hex.status, Some(Ok(state)) if state.meeting_state == "recording")
+    }
+
+    pub(super) fn hex_start_recording_observed(&self) -> bool {
+        let start = self.hex.start_observation.as_ref();
+        self.hex_fresh_recording()
+            && start
+                .zip(self.hex.last_status_request)
+                .is_some_and(|(start, sent)| sent > start.requested_at)
     }
 
     /// A fresh status confirms that Hex is recording and gives the part Sidenote can own.

@@ -1360,11 +1360,22 @@ fn apply_result_for_start(rt: &mut Runtime<State>, sequence: u64) {
 
 const INSTALL_WAIT: Option<&str> = Some("Waiting for the Hex recording command.");
 
-restore_test!(post_click_recording_does_not_override_busy, {
+restore_test!(post_click_recording_does_not_override_refusal, {
+    for (code, message) in [
+        ("busy", "Hex is busy."),
+        ("feature-off", "That feature is off in Hex."),
+        ("unavailable", "Hex is unavailable."),
+        ("not-ready", "Hex is not ready yet."),
+    ] {
+        assert_refused_start_retires(code, message);
+    }
+});
+
+fn assert_refused_start_retires(code: &str, message: &str) {
     let (api, mut rt) = fixture_runtime();
     api.data.lock().unwrap().start_reply = Some((
         200,
-        r#"{"version":6,"status":"error","code":"busy"}"#.into(),
+        json!({"version":6,"status":"error","code":code}).to_string(),
     ));
     click_new(&mut rt);
     let id = session(&rt).id;
@@ -1372,15 +1383,14 @@ restore_test!(post_click_recording_does_not_override_busy, {
     deliver_status(&mut rt);
     assert!(rt.state.hex_fresh_recording());
     finish_busy(&mut rt);
-    assert_eq!(rt.state.hex.error, Some("Hex is busy."));
+    assert_eq!(rt.state.hex.error, Some(message));
+    let root = sidenote::core::state_dir();
+    let retired = || meeting_parts::read(&root, &id).unwrap().is_none();
+    assert!(retired());
     start_fixture(&api, "recording", Some("300-3"));
     deliver_status(&mut rt);
-    assert!(
-        meeting_parts::read(&sidenote::core::state_dir(), &id)
-            .unwrap()
-            .is_none()
-    );
-});
+    assert!(retired());
+}
 
 restore_test!(resume_keeps_its_pending_part_through_a_missed_poll, {
     let (api, mut rt) = fixture_runtime();
@@ -1459,6 +1469,11 @@ restore_test!(
         rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(before_click)));
         rt.frame(0.2);
         assert!(rt.state.hex_fresh_recording());
+        assert_eq!(
+            element(&rt, "recording-open").label.as_deref(),
+            Some("Starting. Open the live meeting")
+        );
+        assert!(rt.find("recording-live-dot").is_none());
         finish_busy(&mut rt);
         let root = sidenote::core::state_dir();
         assert!(meeting_parts::read(&root, &id).unwrap().is_none());
