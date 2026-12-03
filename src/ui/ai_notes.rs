@@ -1570,13 +1570,20 @@ mod tests {
     const SAVED_MODEL: &str = "synthetic-saved";
 
     // The save worker resolves its write path from the process-wide state directory.
-    fn model_save_in_parent() -> bool {
-        isolated_process::run("SIDENOTE_MODEL_SAVE_TEST", |state| {
-            let config = serde_json::json!({
-                "version": 1,
-                "notes": {"engine": "app", "helper": "claude", "model": SAVED_MODEL},
+    fn model_save_in_parent(name: &str) -> bool {
+        isolated_process::run("SIDENOTE_MODEL_SAVE_TEST", name, |state| {
+            let mut config = sidenote::core::Config::default();
+            config.notes = Some(NotesSettings {
+                engine: "app".into(),
+                helper: Some(Helper::Claude),
+                model: SAVED_MODEL.into(),
+                ..NotesSettings::default()
             });
-            std::fs::write(state.join("config.json"), config.to_string()).unwrap();
+            std::fs::write(
+                state.join("config.json"),
+                serde_json::to_vec(&config).unwrap(),
+            )
+            .unwrap();
         })
     }
 
@@ -1617,7 +1624,9 @@ mod tests {
 
     #[test]
     fn a_failed_model_save_keeps_what_was_typed_and_shows_the_error() {
-        if model_save_in_parent() {
+        if model_save_in_parent(
+            "ui::ai_notes::tests::a_failed_model_save_keeps_what_was_typed_and_shows_the_error",
+        ) {
             return;
         }
         let invalid = "synthetic-\tmodel";
@@ -1650,11 +1659,14 @@ mod tests {
         assert!(a.error.is_none());
         assert_eq!(a.settings.as_ref().unwrap().model, "synthetic-typed");
         assert!(rt.find("notes-model-other").is_none());
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn a_model_save_keeps_edits_typed_before_completion() {
-        if model_save_in_parent() {
+        if model_save_in_parent(
+            "ui::ai_notes::tests::a_model_save_keeps_edits_typed_before_completion",
+        ) {
             return;
         }
         let (mut rt, index) = other_model_editor("");
@@ -1693,6 +1705,7 @@ mod tests {
         assert!(a.error.is_none() && a.notice.is_none());
         assert!(rt.state.hex.shell.saved.is_none());
         assert!(rt.find("notes-model-other").is_some());
+        isolated_process::acknowledge_pass();
     }
     #[test]
     fn sign_in_is_only_offered_for_a_detected_helper_without_a_known_reply() {
