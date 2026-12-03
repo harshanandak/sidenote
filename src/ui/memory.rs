@@ -3563,7 +3563,7 @@ mod refresh_tests {
         let mut rt = open_memory_fixture(root.path());
         type_proposal_comment(&mut rt, "sample", "Keep the south entrance");
         click_memory_key(&mut rt, "nav-home");
-        assert!(rt.state.page() == super::super::Page::Home);
+        assert!(rt.state.page() == super::super::nav::Page::Home);
         click_memory_key(&mut rt, "view-memory");
         wait_memory(&mut rt);
         assert!(rt.find("memory-comment-input").is_some());
