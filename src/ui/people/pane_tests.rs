@@ -18,11 +18,11 @@ fn seed(s: &mut State, name: &str, label: &str, titles: &[&str], email: &str) {
         {"id":"invite","task":"Send agenda","owner":name,"status":"waiting"},
         {"id":"notes","task":"Share notes","owner":name},
         {"id":"closed","task":"Finish sketch","owner":name,"status":"done"},
-        {"id":"other","task":"Confirm venue","owner":"Other Person"}
+        {"id":"other","task":"Confirm venue","owner":"Meetings-4"}
     ]);
     for day in [3, -1, 0, 4, 1, 2] {
         let summary = if day < 0 {
-            json!({"title":"Unrelated","people":["Other Person"]})
+            json!({"title":"Unrelated","people":["Meetings-4"]})
         } else {
             let todo = if day == 0 { tasks.clone() } else { json!([]) };
             json!({"title":titles[day as usize],"people":[name,"P Nair"],"todo":todo})
@@ -38,7 +38,7 @@ fn seed(s: &mut State, name: &str, label: &str, titles: &[&str], email: &str) {
     s.people.prefs.people_existing_meetings = Some(Default::default());
     s.people.prefs.people_since_ms = Some(0);
     s.tasks.teams = serde_json::from_value(json!({"teams":[
-        {"id":"design","name":label,"members":[name],"aliases":{"P Nair":name}}
+        {"id":"design","name":label,"members":[name,"Meetings-4"],"aliases":{"P Nair":name}}
     ]}))
     .unwrap();
     let meetings = &s.meetings;
@@ -87,8 +87,7 @@ fn person_history() {
     let review = "R".repeat(100);
     let email = format!("{}@brightside.example", "e".repeat(64));
     let r = review.as_str();
-    let tall = "W".repeat(5000);
-    let titles = [r, r, "Usability study", r, tall.as_str()];
+    let titles = [r, r, "Usability study", r, &"W".repeat(5000)];
     let mut rt = fixture(1320.0, 820.0);
     rt.update(|s, _| seed(s, &name, &team, &titles, &email));
     rt.on_key = Some(ui::on_key);
@@ -113,11 +112,12 @@ fn person_history() {
             rt.set_full_keyboard_access(false);
             rt.set_tab_visits_controls(false);
             tap(&mut rt, "people-search");
-            for key in [Key::Tab, Key::Enter] {
+            for key in [Key::Text("Priya".into()), Key::Tab, Key::Enter] {
                 rt.key(key.into());
                 settle(&mut rt);
             }
         } else {
+            assert!(rt.find("person-more-meetings-4").is_some());
             tap(&mut rt, &format!("person-open-{}", name.to_lowercase()));
         }
         let [x, y, w, h] = rt.presented("people-panel").unwrap().0;
@@ -160,11 +160,11 @@ fn person_history() {
             assert!(expanded.iter().any(focused));
         }
         let viewport = rt.presented("people-detail-scroll").unwrap().0;
-        let row = rt.presented("person-more-meetings-4").unwrap().0;
+        let is_row = |el: &ElementInfo| el.key.as_deref() == Some("person-more-meetings-4");
+        let row = pane(&rt).into_iter().find(is_row).unwrap().rect;
         assert!(row[3] > viewport[3], "fixture row must exceed the viewport");
         let offset = row[1] - viewport[1];
-        let visible = (-0.5..viewport[3]).contains(&offset);
-        assert!(visible, "row top offset {offset}");
+        assert!(offset.abs() <= 0.5, "row top offset {offset}");
     }
     rt.update(|s, _| {
         s.companies.data = Companies::link(&s.store.root, &name, None, Some("".into())).unwrap();

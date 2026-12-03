@@ -118,7 +118,7 @@ fn history_section(
             if more == 0 {
                 tx.scroll_into_view_in(DETAIL_SCROLL, control);
             } else {
-                tx.scroll_key_to(row_key(visible), 0.0);
+                tx.scroll_key_to(format!("{DETAIL_SCROLL}/{}", row_key(visible)), 0.0);
             }
         };
         button(label, control, ButtonRole::Ghost, p)
