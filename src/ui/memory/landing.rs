@@ -21,7 +21,7 @@ pub(super) fn count(s: &State, p: Palette) -> El {
 
 pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
     TextInput::new(&s.memory.search)
-        .disabled(s.memory.comment_dirty())
+        .disabled(s.memory.dirty_proposal().is_some())
         .plain()
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::ROW)
@@ -422,17 +422,14 @@ pub(super) fn comment_editor(
                         "Add a note to this decision"
                     })
                     .on_edit(|s: &mut State| &mut s.memory.comment)
-                    .on_key(|_: &mut State, e, tx| {
-                        if e.key != Key::Escape {
-                            return false;
-                        }
-                        tx.blur();
-                        true
+                    .on_change(|_: &mut State, tx| {
+                        tx.focus_when_shown("memory-comment-input", tx.focus_visible())
                     })
                     .on_submit(move |s: &mut State, _| s.memory_comment_save(&submit_id))
                     .height(36.0)
                     .build(k)
                     .key("memory-comment-input")
+                    .focus_return("memory-pane")
                     .w_full(),
             )
             .child(

@@ -448,10 +448,8 @@ impl MemState {
             .into_iter()
             .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
             .collect();
-        if self
-            .comment_for
-            .as_ref()
-            .is_some_and(|id| !self.proposals.iter().any(|p| p.proposal.id == *id))
+        if let Some(id) = &self.comment_for
+            && !self.proposals.iter().any(|p| p.proposal.id == *id)
         {
             self.cancel_comment();
             return true;
@@ -459,14 +457,11 @@ impl MemState {
         changed
     }
 
-    fn comment_dirty(&self) -> bool {
-        let Some(id) = &self.comment_for else {
-            return false;
-        };
-        self.proposals
-            .iter()
-            .find(|p| p.proposal.id == *id)
-            .is_some_and(|p| self.comment.text != p.comment.as_deref().unwrap_or_default())
+    fn dirty_proposal(&self) -> Option<&PendingProposal> {
+        let id = self.comment_for.as_ref()?;
+        self.proposals.iter().find(|p| {
+            p.proposal.id == *id && self.comment.text != p.comment.as_deref().unwrap_or_default()
+        })
     }
 
     fn cancel_comment(&mut self) {
@@ -480,7 +475,9 @@ impl MemState {
     }
 
     pub fn typing(&self) -> bool {
-        self.edit.focused || self.comment.focused || (self.search.focused && !self.comment_dirty())
+        self.edit.focused
+            || self.comment.focused
+            || (self.search.focused && self.dirty_proposal().is_none())
     }
 
     fn has_target(&self, id: &str) -> bool {
@@ -600,7 +597,7 @@ impl State {
 
     fn block_comment_change(&mut self, proposal: Option<&str>) -> bool {
         let blocked = proposal.is_none_or(|id| self.memory.comment_for.as_deref() == Some(id))
-            && self.memory.comment_dirty();
+            && self.memory.dirty_proposal().is_some();
         if blocked {
             self.memory.notice = Some("Save or cancel your comment first".into());
         }
@@ -672,13 +669,6 @@ impl State {
 
     pub fn open_memory(&mut self) {
         if !self.config.features.memory {
-            return;
-        }
-        if self.block_comment_change(None) {
-            if !self.on_memory() {
-                self.go_home();
-                self.memory_open = true;
-            }
             return;
         }
         self.go_home();
@@ -1090,10 +1080,7 @@ impl State {
     }
 
     pub fn migration_accept(&mut self) {
-        if !self.config.features.memory
-            || self.memory.preview_running
-            || self.block_comment_change(None)
-        {
+        if !self.config.features.memory || self.memory.preview_running {
             return;
         }
         let Some(fingerprint) = self
@@ -1433,9 +1420,6 @@ fn migration_banner(s: &State, narrow: bool, p: Palette) -> El {
     )
     .label("Switch between the old text and the claims that would be imported")
     .on_press(|s: &mut State| {
-        if s.block_comment_change(None) {
-            return;
-        }
         s.memory.before = if s.memory.before == Before::Candidates {
             Before::Text
         } else {
@@ -2303,8 +2287,6 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
     };
     let current_sources = target.map(|claim| {
         col()
-            .w_full()
-            .gap(4.0)
             .child(spaced_caps("Current claim", p))
             .children(
                 pp.revision_text()
@@ -2485,6 +2467,9 @@ pub(super) enum PanelTarget<'a> {
 
 impl MemState {
     pub(super) fn panel_target(&self) -> Option<PanelTarget<'_>> {
+        if let Some(proposal) = self.dirty_proposal() {
+            return Some(PanelTarget::Proposal(proposal));
+        }
         let id = self.cursor.as_deref().filter(|_| self.panel)?;
         if !self.migrated {
             self.preview
@@ -2531,6 +2516,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     };
     let mut pane = col()
         .key("memory-pane")
+        .focusable(true)
+        .tab_index(-1)
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
@@ -2547,7 +2534,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .px(16.0);
         pane = pane.child(state_message(loading, "memory-loading"));
     }
-    if let Some(note) = m.notice.as_ref().or(s.notice.as_ref()) {
+    if let Some(note) = &m.notice {
+        let dismiss = super::widgets::action("Dismiss", p)
+            .key("memory-notice-dismiss")
+            .on_press(|s: &mut State| s.memory.notice = None);
+        pane = pane.child(
+            super::widgets::status_notice(note, &super::icons::FLAG, p)
+                .key("memory-notice")
+                .child(dismiss),
+        );
+    } else if let Some(note) = &s.notice {
         pane = pane.child(notice_bar(note, p));
     }
     if let Some(result) = &m.result {
@@ -3483,7 +3479,7 @@ mod refresh_tests {
     #[test]
     fn proposal_comment_blocks_view_and_decision_until_cancel_and_clears_on_refresh() {
         let root = tempfile::tempdir().unwrap();
-        let ids = ["guard-draft-a", "guard-draft-b", "guard-draft-c"];
+        let ids = ["draft-a", "draft-b", "draft-c", "draft-d"];
         let mut file = migrated_snapshot().file.file;
         for id in ids {
             let mut proposal = sample_proposal();
@@ -3501,11 +3497,13 @@ mod refresh_tests {
         assert_eq!(rt.state.memory.comment.text, "Use the east entrance");
         press_memory_button(&mut rt, "prop-accept");
         assert!(has_text(&rt, "Save or cancel your comment first"));
-        assert_eq!(store.list_pending_proposals().unwrap().len(), 3);
+        let mut alerts = rt.elements().into_iter().filter(|el| el.role == "alert");
+        assert!(alerts.any(|el| el.key.as_deref() == Some("memory-notice")));
+        assert_eq!(store.list_pending_proposals().unwrap().len(), 4);
         press_memory_button(&mut rt, "memory-comment-cancel");
         press_memory_button(&mut rt, "prop-accept");
         wait_memory(&mut rt);
-        assert_eq!(store.list_pending_proposals().unwrap().len(), 2);
+        assert_eq!(store.list_pending_proposals().unwrap().len(), 3);
 
         type_proposal_comment(&mut rt, ids[1], "A second draft");
         assert!(rt.state.memory.comment.focused);
@@ -3513,37 +3511,104 @@ mod refresh_tests {
         rt.update(|s, _| s.refresh_memory(false));
         wait_memory(&mut rt);
         assert!(rt.state.memory.comment_for.is_none() && !rt.state.memory.comment.focused);
-        for key in [Key::Down, Key::Up] {
-            rt.update(|s, _| s.memory.cursor = None);
+        assert!(rt.state.memory.cursor.is_none());
+        for (key, id) in [(Key::Down, ids[2]), (Key::Down, ids[3]), (Key::Up, ids[2])] {
             memory_key(&mut rt, key);
-            assert_eq!(rt.state.memory.cursor.as_deref(), Some(ids[2]));
+            assert_eq!(rt.state.memory.cursor.as_deref(), Some(id));
         }
     }
 
     #[test]
-    fn diary_proposal_link_before_migration_keeps_the_card_editor() {
+    fn diary_review_keeps_a_draft_beyond_the_first_five_cards() {
         let root = tempfile::tempdir().unwrap();
         let mut file = MemoryFile::default();
-        let mut proposal = sample_proposal();
-        proposal.proposal.id = "guard-diary-proposal".into();
-        file.proposals.push(proposal);
+        for i in 0..6 {
+            let mut proposal = sample_proposal();
+            proposal.proposal.id = format!("arrangement-{i}");
+            proposal.proposal.text = format!("Workshop arrangement {i}");
+            file.proposals.push(proposal);
+        }
         let store = seed_memory(root.path(), &file);
-        let prepared = serde_json::json!({
-            "version": 1,
-            "source_fingerprint": store.preview_migration().unwrap().source_fingerprint,
-            "runtime_ms": 0
-        });
+        let fingerprint = store.preview_migration().unwrap().source_fingerprint;
         fixture_file(
             &root.path().join("local/memory/migration-preview.json"),
-            prepared.to_string(),
+            format!(r#"{{"version":1,"source_fingerprint":"{fingerprint}","runtime_ms":0}}"#),
         );
         let mut rt = open_memory_fixture(root.path());
         click_memory_key(&mut rt, "view-check");
         click_memory_key(&mut rt, "diary-proposal-0");
         wait_memory(&mut rt);
         assert!(!rt.state.memory.migrated && rt.find("memory-panel").is_none());
-        press_memory_button(&mut rt, "memory-comment-guard-diary-proposal");
+        press_memory_button(&mut rt, "memory-comment-arrangement-0");
         assert!(rt.find("memory-comment-input").is_some());
+        press_memory_button(&mut rt, "memory-comment-cancel");
+        assert!(rt.find("memory-need-arrangement-5").is_none());
+
+        click_memory_key(&mut rt, "mem-search");
+        memory_key(&mut rt, Key::Text("arrangement 5".into()));
+        press_memory_button(&mut rt, "memory-comment-arrangement-5");
+        click_memory_key(&mut rt, "memory-comment-input");
+        memory_key(&mut rt, Key::Text("Keep the late arrival note".into()));
+        click_memory_key(&mut rt, "view-check");
+        click_memory_key(&mut rt, "diary-memory-all");
+        wait_memory(&mut rt);
+        assert!(rt.state.memory.search.text.is_empty());
+        assert!(rt.find("memory-comment-input").is_some());
+        assert_eq!(rt.state.memory.comment.text, "Keep the late arrival note");
+    }
+
+    #[test]
+    fn proposal_comment_stays_reachable_after_sidebar_home() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals.push(sample_proposal());
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        type_proposal_comment(&mut rt, "sample", "Keep the south entrance");
+        click_memory_key(&mut rt, "nav-home");
+        assert!(rt.state.page() == super::super::Page::Home);
+        click_memory_key(&mut rt, "view-memory");
+        wait_memory(&mut rt);
+        assert!(rt.find("memory-comment-input").is_some());
+        assert_eq!(rt.state.memory.comment.text, "Keep the south entrance");
+    }
+
+    #[test]
+    fn proposal_comment_stays_reachable_from_settled_meeting_memory() {
+        const MEETING: &str = "1883040002000-1";
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let meetings = root.join("meetings");
+        let folder = meetings.join(MEETING);
+        fixture_file(&folder.join("manifest.json"), "{}");
+        fixture_file(
+            &folder.join("english-summary.json"),
+            r#"{"title":"Workshop notes"}"#,
+        );
+        let receipt = root.join(format!("local/recording-guard/{MEETING}.json"));
+        fixture_file(&receipt, r#"{"short":false,"kept":true}"#);
+        core::settle::Store::new(root.to_owned(), meetings)
+            .publish_projects(
+                MEETING,
+                "Workshop notes",
+                &serde_json::json!({"meeting_project":"Atlas","tasks":[]}),
+            )
+            .unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals.push(sample_proposal());
+        seed_memory(root, &file);
+        let mut rt = open_memory_fixture(root);
+        type_proposal_comment(&mut rt, "sample", "Keep the workshop address");
+        rt.update(|s, tx| {
+            s.meeting_ui.tabs = true;
+            s.select(MEETING, tx);
+        });
+        press_memory_button(&mut rt, "meeting-memory-toggle");
+        click_memory_key(&mut rt, "meeting-settle-memory");
+        wait_memory(&mut rt);
+        assert!(rt.state.memory.settle_all);
+        assert!(rt.find("memory-comment-input").is_some());
+        assert_eq!(rt.state.memory.comment.text, "Keep the workshop address");
     }
 
     #[test]
@@ -3556,16 +3621,12 @@ mod refresh_tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         for (id, title) in [(A, "Meeting A"), (B, "Meeting B")] {
-            let meeting = root.join("meetings").join(id);
-            fixture_file(&meeting.join("notes.md"), "Synthetic evidence");
             fixture_file(
-                &meeting.join("quick-title.json"),
+                &root.join("meetings").join(id).join("english-summary.json"),
                 serde_json::json!({"title": title}).to_string(),
             );
-            let receipt = root
-                .join("local/recording-guard")
-                .join(format!("{id}.json"));
-            fixture_file(&receipt, r#"{"short":false,"kept":true}"#);
+            let receipt = format!("local/recording-guard/{id}.json");
+            fixture_file(&root.join(receipt), r#"{"short":false,"kept":true}"#);
         }
         let source = |id| MemorySource::Meeting {
             reference: format!("[[{id}]]"),
