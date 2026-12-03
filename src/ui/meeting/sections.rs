@@ -67,11 +67,15 @@ impl Visit {
             .key(section.key.clone())
             .selectable(true);
         let heading = if let Some(count) = count {
-            row().gap(6.0).items_center().child(heading).child(
-                roles::COUNT
-                    .line(count.to_string(), p.soft)
-                    .key("next-steps-count"),
-            )
+            row()
+                .gap(6.0)
+                .items_center()
+                .child(heading.role("heading").level(3))
+                .child(
+                    roles::COUNT
+                        .line(count.to_string(), p.soft)
+                        .key("next-steps-count"),
+                )
         } else {
             heading
         };

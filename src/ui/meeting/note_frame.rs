@@ -178,7 +178,7 @@ mod tests {
                     (left, pane[2] - 32.0, 48.0, left, left + 38.0)
                 };
                 let more_x = left + content_width - 28.0;
-                let view_y = title_y + 32.0 + 4.0 + 16.0 + 8.0;
+                let view_y = title_y + 32.0 + 4.0 + 20.0 + 8.0;
                 let status_y = view_y + 28.0;
                 let status = [left, status_y, content_width, status_height];
                 let (header_x, header_width) = if desktop {
@@ -205,7 +205,7 @@ mod tests {
                     ),
                     (
                         "meeting-facts-row",
-                        [left, title_y + 36.0, content_width, 16.0],
+                        [left, title_y + 36.0, content_width, 20.0],
                     ),
                     ("meeting-view-row", [left, view_y, content_width, 28.0]),
                     ("meeting-status-slot", status),
