@@ -1257,8 +1257,8 @@ fn undo_holds_the_recycle_claim_before_owner_lookup() {
     use crate::core::meeting_delete::{Eligibility, MoveEvent, Storage, busy};
 
     let root = tempfile::tempdir().unwrap();
-    let state = root.path();
-    let hex = state.join("hex");
+    let state = &root.path().join("state");
+    let hex = root.path().join("hex");
     part(&hex, "200-2", 1_000, "complete");
     let mut original = Meeting::pending(state, 100).unwrap();
     original.resume(state, "200-2", 200).unwrap();
