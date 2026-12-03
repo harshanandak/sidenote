@@ -3,16 +3,18 @@
 //! reader and personal-note writer remain independent of the notes engine.
 use super::{
     State,
-    ask::{self, raised, rise},
-    hex,
-    list::text_title,
-    roles,
+    ask::{self, raised},
+    hex, icons, roles,
     theme::Palette,
-    widgets::{dot, hairline, label, link, quiet_button},
+    widgets::{
+        dot, hairline, label, link, page_shell, quiet_button, screen_header,
+        state::{empty_state, error_state, loading_state},
+    },
 };
 use chrono::{DateTime, Local, TimeZone};
-use rune::{El, ScrollSpec, TextEdit, col, el, row};
+use rune::{El, ScrollSpec, TextEdit, Transition, col, el, row, text};
 use rune_kit::Kit;
+use rune_motion::tokens::pair;
 use sidenote::core::live::{self as feed_io, LiveLine, Read};
 use sidenote::core::{Meeting as CatalogMeeting, meeting_delete};
 use std::{
@@ -1543,36 +1545,57 @@ fn transcript_panel(s: &State, p: Palette, cap: f32) -> El {
                     tx.focus("meeting-transcript", true);
                 }),
         );
-    let note = |text: &str| {
-        roles::SMALL
-            .wrap(text, p.soft)
-            .key("live-panel-note")
-            .role("status")
+    let body = if let Some(error) = &feed.error {
+        // Keep the content-based flex size so the auto-height panel can size this viewport.
+        col()
+            .key("live-tx-error-scroll")
+            .w_full()
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .role("region")
+            .label("Transcript error")
+            .focusable(true)
+            .focus_ring(2.0, -2.0, p.accent)
+            .child(
+                error_state(
+                    error,
+                    "Your notes are still saved, and the full transcript appears after you stop.",
+                    None,
+                    p,
+                )
+                .label(error.as_str())
+                .key("live-panel-note"),
+            )
+    } else if feed.lines.is_empty() {
+        let message = if live.phase == Phase::Paused {
+            empty_state(
+                "No transcript yet",
+                "Words appear here while recording.",
+                None,
+                p,
+            )
+            .pt(0.0)
+        } else {
+            loading_state(
+                "Listening\u{2026} words appear a few seconds after they are said",
+                s,
+                p,
+            )
+        };
+        col()
+            .w_full()
             .px(16.0)
             .py(18.0)
-    };
-    let body = if let Some(error) = &feed.error {
-        col().w_full().child(note(&format!(
-            "{error}. Your notes are still saved, and the full transcript appears after you stop."
-        )))
-    } else if feed.lines.is_empty() {
-        let mut c = col().w_full().child(note(if live.phase == Phase::Paused {
-            "No transcript yet."
-        } else {
-            "Listening\u{2026} words appear a few seconds after they are said"
-        }));
-        if live.began.elapsed() > NO_FEED_AFTER && !live.scene {
-            c = c.child(
+            .gap(8.0)
+            .child(message.key("live-panel-note").role("status"))
+            .children((live.began.elapsed() > NO_FEED_AFTER && !live.scene).then(|| {
                 roles::META
                     .wrap(
                         "Nothing has come from Hex yet. The full transcript still appears after you stop.",
                         p.faint,
                     )
-                    .px(16.0)
-                .pb(16.0),
-            );
-        }
-        c
+            }))
     } else {
         let time_width = if feed.lines.iter().any(|line| line.seconds >= 3600) {
             62.0
@@ -1625,6 +1648,13 @@ fn transcript_panel(s: &State, p: Palette, cap: f32) -> El {
                 .child(rows),
         )
     };
+    let transition = if s.ask_settings.reduced_motion.get() {
+        Transition::none()
+    } else {
+        Transition::offset(0.0, 10.0)
+            .combined(Transition::opacity())
+            .springs(pair::SNAP)
+    };
     raised(
         col()
             .key("live-panel")
@@ -1634,7 +1664,7 @@ fn transcript_panel(s: &State, p: Palette, cap: f32) -> El {
             .min_h(0.0)
             .shrink()
             .clip_rounded(16.0)
-            .transition(rise(10.0))
+            .transition(transition)
             .child(header)
             .child(hairline(p))
             .child(body.min_h(0.0).shrink()),
@@ -1669,22 +1699,18 @@ fn notes_view(
         Some(Saving::Saved) if !close_failed => Some(("Saved", p.faint)),
         _ => None,
     };
-    let mut head = row()
-        .w_full()
-        .gap(12.0)
-        .items_end()
-        .justify_between()
-        .child(text_title(&heading(s), if narrow { 28.0 } else { 36.0 }, p).key("live-title"));
-    if let Some((words, ink)) = status {
-        head = head.child(
-            roles::META
-                .wrap(words, ink)
-                .key("live-saved")
-                .role("status")
-                .pb(6.0),
-        );
-    }
-    head = head.children(more);
+    let status = status.map(|(words, ink)| {
+        roles::META
+            .wrap(words, ink)
+            .key("live-saved")
+            .role("status")
+    });
+    let head = screen_header(
+        text(heading(s)).key("live-title"),
+        status,
+        more.into_iter().collect(),
+        p,
+    );
     let hint = if s.live.as_ref().is_some_and(|live| live.start_failed) {
         "Your draft notes save as you type."
     } else if starting {
@@ -1740,7 +1766,7 @@ fn notes_view(
                     row()
                         .gap(8.0)
                         .items_center()
-                        .child(super::icons::draw(&super::icons::WARNING, 16.0, p.warn))
+                        .child(icons::draw(&icons::WARNING, icons::ROW, p.warn))
                         .child(roles::NAME.wrap("Your notes need saving", p.warn)),
                 )
                 .child(roles::SMALL.wrap(warning, p.ink))
@@ -1815,11 +1841,12 @@ fn heading(s: &State) -> String {
 }
 
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
+    let header = || screen_header(text(heading(s)), None, Vec::new(), p);
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
         return col()
             .w_full()
             .gap(16.0)
-            .child(text_title(&heading(s), if narrow { 28.0 } else { 36.0 }, p))
+            .child(header())
             .children(super::notes_status::multipart_banner(s, session, p))
             .children((!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)));
     }
@@ -1833,7 +1860,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
             .w_full()
             .items_start()
             .gap(16.0)
-            .child(text_title(&heading(s), if narrow { 28.0 } else { 36.0 }, p))
+            .child(header())
             .child(roles::SECTION.wrap(NO_ID_COPY, p.ink).role("status"))
             .children((!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)))
             .child(
@@ -1847,7 +1874,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
             .key("live-summary-skipped")
             .w_full()
             .gap(16.0)
-            .child(text_title(&heading(s), if narrow { 28.0 } else { 36.0 }, p))
+            .child(header())
             .child(roles::SECTION.wrap(skipped.heading(), p.ink).role("status"))
             .child(roles::SMALL.wrap(skipped.detail(), p.soft))
             .children(
@@ -1891,7 +1918,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                 .key("live-notes-state")
                 .w_full()
                 .gap(16.0)
-                .child(text_title(&heading(s), if narrow { 28.0 } else { 36.0 }, p))
+                .child(header())
                 .child(banner)
                 .children(
                     (!s.live_notes.text.trim().is_empty())
@@ -1926,7 +1953,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     });
     if let Some(problem) = problem {
         return col().key("live-notes-problem").w_full().gap(16.0)
-            .child(text_title(&heading(s), if narrow { 28.0 } else { 36.0 }, p))
+            .child(header())
             .child(roles::READ.wrap(problem, p.ink).role("status"))
             .child(roles::SMALL.wrap("Your recording is saved in Hex. Your own notes appear in saved meetings once they are saved.", p.soft))
             .children((!s.live_notes.text.trim().is_empty()).then(|| your_notes(s.live_notes.text.trim(), p)))
@@ -1960,20 +1987,17 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         .w_full()
         .items_start()
         .gap(14.0)
-        .child(
-            text_title(
-                quick.as_deref().unwrap_or(&heading(s)),
-                if narrow { 28.0 } else { 36.0 },
-                p,
-            )
-            .key("live-name"),
-        )
-        .children((quick.is_none() && !finishing).then(|| {
-            roles::META
-                .wrap("Naming\u{2026}", p.faint)
-                .key("live-naming")
-                .role("status")
-        }))
+        .child(screen_header(
+            text(quick.as_deref().unwrap_or(&heading(s))).key("live-name"),
+            (quick.is_none() && !finishing).then(|| {
+                roles::META
+                    .wrap("Naming\u{2026}", p.faint)
+                    .key("live-naming")
+                    .role("status")
+            }),
+            Vec::new(),
+            p,
+        ))
         .child(
             roles::SECTION
                 .wrap(transcript.heading(slow), p.ink)
@@ -2046,7 +2070,7 @@ pub fn your_notes(notes: &str, p: Palette) -> El {
         .child(body)
 }
 
-fn stopping_view(s: &State, p: Palette, narrow: bool, timed_out: bool) -> El {
+fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
     let status = if timed_out {
         hex::stop::UNCONFIRMED
     } else {
@@ -2056,7 +2080,7 @@ fn stopping_view(s: &State, p: Palette, narrow: bool, timed_out: bool) -> El {
         .key("live-stop-progress")
         .w_full()
         .gap(16.0)
-        .child(text_title(&heading(s), if narrow { 28.0 } else { 36.0 }, p))
+        .child(screen_header(text(heading(s)), None, Vec::new(), p))
         .child(roles::SECTION.wrap(status, p.ink).role("status"))
         .child(roles::SMALL.wrap("You can leave this page", p.soft))
         .children(timed_out.then(|| {
@@ -2075,7 +2099,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let body = if s.live.as_ref().is_some_and(|l| l.close_failed) {
         notes_view(s, k, p, narrow, phase == Phase::Starting, None)
     } else if stopping {
-        stopping_view(s, p, narrow, s.hex_stop_unconfirmed())
+        stopping_view(s, p, s.hex_stop_unconfirmed())
     } else if phase == Phase::Making {
         making_view(s, p, narrow)
     } else {
@@ -2090,8 +2114,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let mut doc = col()
         .key("live")
         .w_full()
-        .max_w(super::meeting::COLUMN + 2.0 * gutter(s))
-        .px(gutter(s))
         .pt(if narrow { 20.0 } else { 40.0 })
         .pb(if phase == Phase::Making { 56.0 } else { 12.0 })
         .items_start()
@@ -2122,7 +2144,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .w_full()
         .fill(p.bg)
         .child(
-            ask::page_scroll(s, col().w_full().items_center().child(doc), "live-scroll").min_h(
+            ask::page_scroll(s, page_shell(doc, None, p), "live-scroll").min_h(
                 if phase == Phase::Making || stopping {
                     0.0
                 } else {

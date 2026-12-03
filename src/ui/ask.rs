@@ -9,9 +9,10 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ASK_HEIGHT, ButtonDisabled, ButtonRole, ORDINARY_ASK_WIDTH, button, hairline, menu_row,
-        menu_row_base, menu_separator, pane_layout, pane_open, pressable, quiet_button,
-        state::loading_state,
+        ASK_HEIGHT, ButtonDisabled, ButtonRole, COLUMN as READING_COLUMN, ORDINARY_ASK_WIDTH,
+        button, hairline, menu_row, menu_row_base, menu_separator, pane_layout, pane_open,
+        pressable, quiet_button,
+        state::{error_state, loading_state},
     },
 };
 use regex::{Captures, Regex};
@@ -455,7 +456,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         );
     }
     if let Some(e) = error {
-        messages = messages.child(error_controls(s, id, e, p));
+        messages = messages.child(answer_error(s, id, e, p));
     }
     messages = messages.children(endpoint_details(s, id, p));
     // Leave room for the document and any open transcript above the dock.
@@ -490,53 +491,69 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     )
 }
 
-fn error_controls(s: &State, id: &str, error: &str, p: Palette) -> El {
-    let mut row = row().w_full().flex_wrap().gaps(8.0, 6.0);
-    let connection = &s.ask_settings.connection;
-    if !connection.labels.contains_key(id) {
-        if let Some(question) = s.ask_settings.retry_questions.get(id) {
+fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
+    const TITLE: &str = "Could not answer.";
+    const KEY: &str = "ask-answer-error";
+    let local_actions = !s.ask_settings.connection.labels.contains_key(id);
+    let retry = s
+        .ask_settings
+        .retry_questions
+        .get(id)
+        .filter(|_| local_actions)
+        .map(|question| {
             let question = question.clone();
-            row = row.child(
-                button("Try again", "ask-retry", ButtonRole::Secondary, p)
-                    .button_disabled(
-                        !s.question.text.is_empty() && s.question.text != question.text,
-                    )
-                    .on_press_tx(move |s: &mut State, tx| {
-                        s.send_question(&question.text, question.id.as_deref());
-                        keep_question_focus(s, tx);
-                    }),
-            );
-        }
-        if s.has_agent() {
-            row = row.child(
-                button(
-                    "Choose a model",
-                    "ask-error-model",
-                    ButtonRole::Secondary,
-                    p,
-                )
-                .on_press_tx(|s: &mut State, tx| {
-                    if s.ask_settings.connection.settings.enabled {
-                        s.open_connection_settings();
-                    } else {
-                        open_model_picker(s, tx);
-                    }
-                }),
-            );
-        }
-    }
-    col()
-        .w_full()
-        .px(8.0)
-        .pb(8.0)
-        .gap(6.0)
-        .child(
-            roles::META
-                .medium()
-                .wrap(format!("Could not answer. {error}"), p.warn)
-                .role("alert"),
+            button("Try again", "ask-retry", ButtonRole::Secondary, p)
+                .button_disabled(!s.question.text.is_empty() && s.question.text != question.text)
+                .on_press_tx(move |s: &mut State, tx| {
+                    s.send_question(&question.text, question.id.as_deref());
+                    keep_question_focus(s, tx);
+                })
+        });
+    let choose_model = (local_actions && s.has_agent()).then(|| {
+        button(
+            "Choose a model",
+            "ask-error-model",
+            ButtonRole::Secondary,
+            p,
         )
-        .child(row)
+        .on_press_tx(|s: &mut State, tx| {
+            if s.ask_settings.connection.settings.enabled {
+                s.open_connection_settings();
+            } else {
+                open_model_picker(s, tx);
+            }
+        })
+    });
+    let actions = (retry.is_some() || choose_model.is_some()).then(|| {
+        row()
+            .w_full()
+            .flex_wrap()
+            .gaps(8.0, 6.0)
+            .children(retry)
+            .children(choose_model)
+    });
+    let label = format!("{TITLE} {error}");
+    let frame = col().w_full().px(8.0);
+    if s.selected.is_some() && s.transcript_open && !s.meeting_ui.tabs && !s.on_live() {
+        // The transcript and thread share the dock's height budget.
+        return frame
+            .py(4.0)
+            .gap(6.0)
+            .radius(10.0)
+            .fill(p.warnbg)
+            .child(
+                roles::META
+                    .medium()
+                    .wrap(&label, p.warn)
+                    .key(KEY)
+                    .role("alert")
+                    .label(label),
+            )
+            .children(actions);
+    }
+    frame
+        .pb(8.0)
+        .child(error_state(TITLE, error, actions, p).key(KEY).label(label))
 }
 
 fn endpoint_details(s: &State, id: &str, p: Palette) -> Option<El> {
@@ -926,7 +943,7 @@ fn open_model_picker(s: &mut State, tx: &mut Tx) {
 
 fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut Vec<El>) -> El {
     let scope = scope_text(s);
-    let label = roles::MEETING_META.line(scope, p.soft).key("ask-scope");
+    let label = roles::CONTROL.line(scope, p.soft).key("ask-scope");
     let hint = super::widgets::HelpHint::Model.build(k, p, layer);
     let toggle = |s: &mut State, tx: &mut Tx| {
         let settings = &mut s.ask_settings;
@@ -1425,7 +1442,7 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
         if shown { e } else { e.w(0.0).px(0.0).inert().a11y_hidden() }
     };
     let chips = prompt_list(s).into_iter().take(quick_chip_count(s, reading)).enumerate().map(|(index, prompt)| {
-        chip(row().items_center().child(roles::MEETING_CONTROL.line(prompt, p.ink)))
+        chip(row().items_center().child(roles::CONTROL.line(prompt, p.ink)))
             .key(format!("ask-quick-{index}")).label(format!("Ask: {prompt}"))
             .fill(p.chip).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
     });
@@ -1568,7 +1585,7 @@ pub fn overlay_with(
 }
 
 pub(super) struct ReadingPlacement {
-    pub center_offset: f32,
+    pub gutter: f32,
     pub yield_thread: bool,
     pub scroll: &'static str,
 }
@@ -1606,12 +1623,16 @@ fn overlay_at(
         compact,
         matches!(page, Page::Check | Page::Memory) && pane_open(s),
     );
-    let ask_width = if reading.is_some() || page == Page::Home {
+    let ask_width = if reading.is_some() {
+        READING_COLUMN
+    } else if page == Page::Home {
         ORDINARY_ASK_WIDTH.min((pane_width - 2.0 * super::meeting::PHONE_SIDE).max(0.0))
     } else {
         pane.ask.width
     };
-    let gutter = if s.companies.open {
+    let gutter = if let Some(placement) = &reading {
+        placement.gutter
+    } else if s.companies.open {
         0.0
     } else if s.selected.is_some() && !s.meeting_ui.tabs {
         super::meeting::gutter(s)
@@ -1657,6 +1678,9 @@ fn overlay_at(
         stack = stack.child(panel.max_w(ask_width).self_center());
     }
     if let Some(mut panel) = thread(s, k, &id, p) {
+        if reading.is_some() {
+            panel = panel.max_w(READING_COLUMN);
+        }
         if s.selected.is_some() && !s.meeting_ui.tabs && !s.on_live() {
             let mut slot = col().key("ask-thread-slot").w_full();
             if reading
@@ -1691,7 +1715,7 @@ fn overlay_at(
     let no_agent = !s.has_agent() && !pending && s.runner_error.is_none();
     let open = !no_agent && card_open(s);
     let empty = s.question.text.trim().is_empty();
-    let reading_dock = reading.is_some();
+    let reading_dock = reading.is_some() && !s.meeting_ui.tabs;
     let paused_live = s.on_live()
         && s.live
             .as_ref()
@@ -1759,19 +1783,14 @@ fn overlay_at(
         .child(top_slot);
     let pill = col().key("ask-pill").w_full().radius(ASK_HEIGHT / 2.0);
     let dock = col().key("ask-controls").w_full();
-    let (dock, bottom_inset) = if let Some(placement) = reading {
-        // Center alignment divides the difference between the two side margins in half.
-        let bias = placement.center_offset;
-        (dock.self_center().ml(bias).mr(-bias), 16.0)
+    let bottom_inset = if reading_dock {
+        16.0
+    } else if s.companies.open {
+        0.0
+    } else if s.on_live() || s.selected.is_some() {
+        8.0
     } else {
-        let inset = if s.companies.open {
-            0.0
-        } else if s.on_live() || s.selected.is_some() {
-            8.0
-        } else {
-            14.0
-        };
-        (dock, inset)
+        14.0
     };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {

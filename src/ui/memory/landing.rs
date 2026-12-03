@@ -1,4 +1,4 @@
-//! Memory search, filters, proposal cards and recent activity.
+//! Needs you and Browse use the same pending proposal snapshot.
 use super::*;
 use crate::ui::widgets::ButtonDisabled;
 use crate::ui::{cards, icons};
@@ -79,51 +79,55 @@ fn filter_chip(
         menu = menu.on_close(|s: &mut State| s.memory.filter_menu = None);
         match kind {
             FilterMenu::Type => {
-                for (name, tab) in [("All types", Tab::All), ("Pending proposals", Tab::Review)]
+                for (name, kind) in [("All types", None)]
                     .into_iter()
-                    .chain(KINDS.into_iter().map(|t| (kind_label(t), Tab::Kind(t))))
+                    .chain(KINDS.into_iter().map(|t| (kind_label(t), Some(t))))
                 {
-                    let count = match tab {
-                        Tab::Review => m.proposals.len(),
-                        Tab::All | Tab::Accepted | Tab::Conflicts => m
-                            .records
-                            .iter()
-                            .filter(|r| r.status != RecordStatus::Forgotten)
-                            .count(),
-                        Tab::Kind(kind) => m
-                            .records
+                    let count = if m.tab == Tab::Review {
+                        m.shown_proposals(kind).count()
+                    } else {
+                        m.records
                             .iter()
                             .filter(|r| {
-                                r.record_type == kind && r.status != RecordStatus::Forgotten
+                                r.status != RecordStatus::Forgotten
+                                    && kind.is_none_or(|t| r.record_type == t)
                             })
-                            .count(),
+                            .count()
                     };
                     menu = menu.item(
                         MenuItem::new(format!("{name} ({count})"))
-                            .checked(m.tab == tab)
-                            .on_select(move |s: &mut State| {
-                                s.close_record();
-                                s.memory.tab = tab;
-                                s.memory.filter_menu = None;
-                                s.save_memory_filters();
-                            }),
+                            .checked(m.kind == kind)
+                            .on_select(move |s: &mut State| s.set_memory_kind(kind)),
                     );
                 }
             }
             FilterMenu::State => {
+                menu = menu.item(
+                    MenuItem::new("Pending proposals")
+                        .checked(m.tab == Tab::Review)
+                        .on_select(|s: &mut State| {
+                            s.close_record();
+                            s.memory.tab = Tab::Review;
+                            s.memory.filter_menu = None;
+                            s.save_memory_filters();
+                        }),
+                );
                 for (name, scope) in [
                     ("Active", Scope::Active),
                     ("Not recently confirmed", Scope::NeedsReview),
                     ("Retired and superseded", Scope::Retired),
                 ] {
-                    menu = menu.item(MenuItem::new(name).checked(m.scope == scope).on_select(
-                        move |s: &mut State| {
-                            s.close_record();
-                            s.memory.scope = scope;
-                            s.memory.filter_menu = None;
-                            s.save_memory_filters();
-                        },
-                    ));
+                    menu = menu.item(
+                        MenuItem::new(name)
+                            .checked(m.tab == Tab::All && m.scope == scope)
+                            .on_select(move |s: &mut State| {
+                                s.close_record();
+                                s.memory.tab = Tab::All;
+                                s.memory.scope = scope;
+                                s.memory.filter_menu = None;
+                                s.save_memory_filters();
+                            }),
+                    );
                 }
             }
             FilterMenu::Project => {
@@ -158,25 +162,6 @@ fn filter_chip(
                     );
                 }
             }
-            FilterMenu::Person => {
-                let people = m
-                    .records
-                    .iter()
-                    .filter(|r| r.status != RecordStatus::Forgotten)
-                    .flat_map(|r| &r.people)
-                    .chain(m.proposals.iter().flat_map(|pp| &pp.proposal.people))
-                    .collect::<std::collections::BTreeSet<_>>();
-                for person in std::iter::once(None).chain(people.into_iter().cloned().map(Some)) {
-                    menu = menu.item(
-                        MenuItem::new(person.as_deref().unwrap_or("All people"))
-                            .checked(m.person == person)
-                            .on_select(move |s: &mut State| {
-                                s.memory.person = person.clone();
-                                s.memory.filter_menu = None;
-                            }),
-                    );
-                }
-            }
         }
     }
     menu.build(k, layer)
@@ -184,7 +169,6 @@ fn filter_chip(
 
 pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
-    let person = m.person.as_deref().unwrap_or("Person");
     let filters = row()
         .flex_wrap()
         .gap(8.0)
@@ -215,15 +199,6 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             FilterMenu::Project,
             "Project",
             "memory-filter-project",
-        ))
-        .child(filter_chip(
-            s,
-            k,
-            p,
-            layer,
-            FilterMenu::Person,
-            person,
-            "memory-person",
         ));
     let mut toolbar = col().w_full().gap(8.0).child(
         row()
@@ -236,7 +211,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
     );
     let mut active = row().w_full().flex_wrap().gap(8.0).items_center();
     let mut any = false;
-    if let Tab::Kind(kind) = m.tab {
+    if let Some(kind) = m.kind {
         any = true;
         let label = kind_label(kind);
         active = active.child(
@@ -248,11 +223,21 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             )
             .h(28.0)
             .label(format!("Remove type filter: {label}"))
-            .on_press(|s: &mut State| {
-                s.close_record();
-                s.memory.tab = Tab::All;
-                s.save_memory_filters();
-            }),
+            .on_press(|s: &mut State| s.set_memory_kind(None)),
+        );
+    }
+    if m.tab == Tab::Review {
+        any = true;
+        active = active.child(
+            crate::ui::widgets::button(
+                "Pending proposals ×",
+                "memory-clear-pending",
+                crate::ui::widgets::ButtonRole::Secondary,
+                p,
+            )
+            .h(28.0)
+            .label("Show saved memory")
+            .on_press(State::clear_memory_pending),
         );
     }
     if m.scope != Scope::Active {
@@ -314,18 +299,18 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             }),
         );
     }
-    if any || m.person.is_some() {
+    if any {
         toolbar = toolbar.child(active.child(
             crate::ui::widgets::quiet_button("Clear all", "memory-clear-all", p).on_press(
                 |s: &mut State| {
                     s.close_record();
                     s.memory.tab = Tab::All;
+                    let clear_kind = s.memory.kind.take().is_some();
                     s.memory.scope = Scope::Active;
                     s.memory.project = None;
-                    s.memory.person = None;
                     s.memory.meeting = None;
                     s.memory.filter_menu = None;
-                    s.save_memory_filters();
+                    s.write_memory_filters(clear_kind);
                 },
             ),
         ));
@@ -346,7 +331,7 @@ fn sources(s: &State, values: &[MemorySource], prefix: &str, p: Palette) -> El {
     out
 }
 
-pub(super) fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
+fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
     let pr = &pp.proposal;
     let target = pr.target_id.as_deref().and_then(|id| s.memory.record(id));
     let id = pr.id.clone();
@@ -428,12 +413,7 @@ pub(super) fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> 
                 )
                 .border(1.0, p.line)
                 .on_press(move |s: &mut State| s.proposal_reject(&reject_id)),
-            )
-            .children(s.memory.migrated.then(|| {
-                let id = id.clone();
-                button("Open", format!("memory-proposal-open-{id}"), false, p)
-                    .on_press(move |s: &mut State| s.open_record(&id))
-            })),
+            ),
     );
     if s.memory.comment_for.as_deref() == Some(&id) {
         let save_id = id.clone();
@@ -480,7 +460,7 @@ pub(super) fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> 
     }
     if !s.memory.migrated {
         body = body.child(roles::META.wrap(
-            "Review and import the old memory before accepting proposals.",
+            "Browse all to review the existing memory format before accepting changes.",
             p.soft,
         ));
     }
@@ -611,11 +591,71 @@ fn legacy_comments(s: &State, p: Palette) -> Option<El> {
     Some(list)
 }
 
-pub(super) fn results(s: &State, p: Palette) -> El {
+pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
     let m = &s.memory;
-    let mut content = col().w_full().gap(12.0);
-    if !m.search.text.trim().is_empty() {
-        let mut records = m.sorted_records().into_iter().peekable();
+    let total = m.count_kind(None);
+    let actions = (total > 0 || !m.proposals.is_empty())
+        .then(|| {
+            button(
+                if total == 0 {
+                    "Browse all".into()
+                } else {
+                    format!("Browse all {total}")
+                },
+                "memory-browse",
+                false,
+                p,
+            )
+            .on_press(|s: &mut State| {
+                s.close_record();
+                s.memory.browse = true;
+            })
+        })
+        .into_iter()
+        .collect();
+    let meta = (!m.records.is_empty() || !m.proposals.is_empty()).then(|| count(s, p));
+    let header = screen_header(text("Memory").key("memory-title"), meta, actions, p);
+    let mut content = col()
+        .w_full()
+        .gap(12.0)
+        .child(search(s, k, p).w_full().mb(6.0));
+    let query = m.search.text.trim().to_lowercase();
+    if m.can_show_empty() && query.is_empty() && m.records.is_empty() && m.proposals.is_empty() {
+        content = content.child(memory_empty(
+            "No saved memory yet",
+            "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
+            p,
+        ));
+    }
+    let pending: Vec<_> = m
+        .proposals
+        .iter()
+        .filter(|pp| {
+            query.is_empty()
+                || format!("{} {}", pp.proposal.text, pp.proposal.rationale)
+                    .to_lowercase()
+                    .contains(&query)
+        })
+        .collect();
+    if !pending.is_empty() || (!query.is_empty() && m.can_show_empty()) {
+        content = content.child(roles::GROUP.wrap(
+            format!("Needs you · {} of at most 5", pending.len().min(5)),
+            p.soft,
+        ));
+        for pp in pending.into_iter().take(5) {
+            content = content.child(proposal(s, k, pp, p));
+        }
+        if m.proposals.len() > 5 {
+            content = content
+                .child(roles::META.wrap("Browse all to see the remaining proposals.", p.soft));
+        }
+    }
+    if !query.is_empty() {
+        let mut records = m
+            .records
+            .iter()
+            .filter(|r| r.status == RecordStatus::Active && m.matches_query(r))
+            .peekable();
         let no_matches = records.peek().is_none();
         if !no_matches || m.can_show_empty() {
             content = content.child(roles::GROUP.wrap("Saved memory results", p.soft));
@@ -632,7 +672,7 @@ pub(super) fn results(s: &State, p: Palette) -> El {
                             p,
                         ))
                         .child(
-                            button("Open", format!("mrow-{}", record.id), false, p)
+                            button("Open", format!("memory-search-{}", record.id), false, p)
                                 .on_press(move |s: &mut State| s.open_record(&id)),
                         ),
                 ),
@@ -653,5 +693,13 @@ pub(super) fn results(s: &State, p: Palette) -> El {
             .children(super::settled::section(s, p))
             .child(recent(s, p));
     }
-    content
+    let doc = col()
+        .key("memory-top")
+        .pt(22.0)
+        .pb(56.0)
+        .child(header)
+        .child(content);
+    let viewport = crate::ui::ask::page_scroll(s, page_shell(doc, None, p), "memory-scroll");
+    let pane = col().key("memory-landing");
+    pane.grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }

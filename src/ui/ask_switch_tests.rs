@@ -1571,9 +1571,10 @@ fn assert_no_ask_alert(rt: &Runtime<State>) {
     assert!(!rt.state.ask_errors.contains_key(MEETING));
     assert!(!rt.elements().iter().any(|e| {
         e.role == "alert"
-            && e.text
-                .as_deref()
-                .is_some_and(|text| text.starts_with("Could not answer."))
+            && (e.key.as_deref() == Some("ask-answer-error")
+                || e.text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("Could not answer.")))
     }));
 }
 
@@ -2139,7 +2140,12 @@ fn first_model(s: &State, agent: &str) -> (String, Option<String>) {
 /// Applies events until the answer for the open meeting has been saved.
 #[cfg(debug_assertions)]
 fn finish_answer(rt: &mut Runtime<State>) {
-    while rt.state.asks.contains_key(MEETING) {
+    finish_answer_in_scope(rt, MEETING);
+}
+
+#[cfg(debug_assertions)]
+fn finish_answer_in_scope(rt: &mut Runtime<State>, scope: &str) {
+    while rt.state.asks.contains_key(scope) {
         let event = rt
             .state
             .events_rx
@@ -2581,10 +2587,8 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
         (16.0, 16.0, 358.0)
     };
     assert_eq!(pill[2], width);
-    assert_eq!(
-        pill[0] + pill[2] / 2.0,
-        pane[0] + (pane[2] + left - right) / 2.0
-    );
+    let notes = rect("sec-context");
+    assert_eq!((pill[0], pill[2]), (notes[0], notes[2]));
     assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0);
     assert!(pill[0] >= pane[0] + left);
     assert!(pill[0] + pill[2] <= pane[0] + pane[2] - right);
@@ -2622,6 +2626,107 @@ fn the_ask_bar_is_centered_at_390_wide() {
 #[test]
 fn the_ask_bar_is_centered_at_the_default_width() {
     the_bar_is_centered("the_ask_bar_is_centered_at_the_default_width", DEFAULT_SIZE);
+}
+
+#[test]
+fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
+    if in_parent("the_ask_bar_is_centered_at_each_meeting_reading_width") {
+        return;
+    }
+    let mut rt = page_with_cited_point_at((1320.0, 900.0));
+    wait_for_memory_startup(&mut rt);
+    rt.set_system_reduced_motion(true);
+    rt.update(|s, _| {
+        scene_agents(s, ALL_AGENTS);
+        s.sidebar_sized.set(true);
+        s.thread_hidden = false;
+        s.saved.messages.push(Message {
+            role: "assistant".into(),
+            text: "The team decided to ship on Friday.".into(),
+            ..Default::default()
+        });
+    });
+    let short_height = 560.0;
+    let sizes = [
+        (1320.0, 900.0),
+        (900.0, 900.0),
+        (820.0, 900.0),
+        (640.0, 900.0),
+        (360.0, 900.0),
+        (640.0, short_height),
+    ];
+    for (tabs, open, close, inset) in [
+        (false, "meeting-transcript", "segment0", 16.0),
+        (true, "tab-transcript", "tab-transcript", 8.0),
+    ] {
+        for (width, height) in sizes {
+            rt.set_viewport((width, height), 1.0);
+            for sidebar in [true, false] {
+                rt.update(|s, _| {
+                    s.sidebar_open.set(sidebar);
+                    s.meeting_ui.tabs = tabs;
+                });
+                settle_ask_bar(&mut rt);
+                assert_eq!(rt.state.sidebar_docked(), sidebar && width >= NARROW);
+                for (transcript, control) in
+                    [(false, None), (true, Some(open)), (false, Some(close))]
+                {
+                    if let Some(control) = control {
+                        tap(&mut rt, control);
+                        settle_ask_bar(&mut rt);
+                    }
+                    assert_eq!(rt.state.transcript_open, transcript);
+                    let column = match (tabs, transcript) {
+                        (false, false) => "meeting-point-pt-0-0",
+                        (false, true) => "meeting-transcript-surface",
+                        (true, true) if rt.state.transcript_covers() => "meeting-transcript-column",
+                        (true, _) => "summary-top",
+                    };
+                    let [column_x, _, column_w, _] = rect_of(&rt, column);
+                    for key in ["ask-pill", "ask-thread"] {
+                        let [x, _, w, _] = rect_of(&rt, key);
+                        assert_eq!(
+                            (x, w),
+                            (column_x, column_w),
+                            "{key} at {width}x{height}, sidebar={sidebar}, tabs={tabs}, transcript={transcript}"
+                        );
+                    }
+                    if height == short_height {
+                        assert_short_meeting_ask_clearance(&rt, open, inset);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str, inset: f32) {
+    let thread = element(rt, "ask-thread");
+    let pill = element(rt, "ask-pill");
+    assert!(!thread.inert && thread.opacity > 0.0);
+    assert!(element(rt, "thread-scroll").visible[3] > 0.0);
+    assert_eq!(thread.visible, thread.rect, "clipped answer thread");
+    assert_eq!(pill.visible, pill.rect, "clipped Ask pill");
+    assert!(bottom(thread.rect) <= pill.rect[1]);
+    assert_eq!(
+        bottom(rect_of(rt, "meeting-pane")) - bottom(pill.rect),
+        inset
+    );
+
+    let controls: &[_] = if rt.state.transcript_open {
+        &[transcript_tab, "transcript-toolbar", "transcript-footer"]
+    } else {
+        &[transcript_tab]
+    };
+    for key in controls {
+        let control = element(rt, key);
+        assert!(control.visible[3] > 0.0, "{key} is hidden");
+        assert_eq!(control.visible, control.rect, "{key} is clipped");
+        assert!(
+            bottom(control.rect) <= thread.rect[1] + 0.5,
+            "{key} overlaps Ask"
+        );
+    }
 }
 
 type AskPage = (fn(&mut State), &'static str, &'static str);
@@ -4261,9 +4366,170 @@ fn ask_bar_error_rings_the_pill_in_warn() {
             },
         );
         assert!(rt.state.ask_open);
-        assert_rendered(rt, &format!("Could not answer. {message}"), true);
+        assert_rendered(rt, "Could not answer.", true);
+        assert_rendered(rt, message, true);
+        let banner = element(rt, "ask-answer-error");
+        assert_eq!(banner.role, "alert");
+        assert_eq!(banner.fill, p.warnbg);
+        assert_ask_error_name(rt, message);
         assert_ask_bar_edge(rt, p.warn, (12.0, 32.0), p);
     });
+}
+
+fn assert_ask_error_name(rt: &Runtime<State>, detail: &str) {
+    let tree = rt.accessibility_tree();
+    let alert = tree
+        .nodes
+        .iter()
+        .map(|(_, node)| node)
+        .find(|node| node.author_id() == Some("ask-answer-error"))
+        .unwrap();
+    assert_eq!(alert.role(), rune::accesskit::Role::Alert);
+    assert_eq!(
+        alert.label(),
+        Some(format!("Could not answer. {detail}").as_str())
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn ask_error_actions_fit_beside_the_transcript_and_the_tasks_pane() {
+    if in_parent("ask_error_actions_fit_beside_the_transcript_and_the_tasks_pane") {
+        return;
+    }
+    *core::ask_session::STAND_IN.lock().unwrap() = Some(fake_helper);
+    GATE.store(true, SeqCst);
+    let size = (1320.0, 900.0);
+    for reading in [true, false] {
+        let mut rt = if reading {
+            page_with_cited_point_at(size)
+        } else {
+            ask_page_fixture(size)
+        };
+        wait_for_memory_startup(&mut rt);
+        rt.set_system_reduced_motion(true);
+        CODEX_FAILS.store(true, SeqCst);
+        rt.update(|s, _| {
+            scene_agents(s, ALL_AGENTS);
+            s.runner = Some("Codex".into());
+            if reading {
+                s.meeting_ui.tabs = false;
+                s.toggle_transcript();
+            } else {
+                s.set_view(tasks::View::Tasks);
+                s.tasks.layout = core::TasksLayout::List;
+                s.open_add();
+            }
+            s.ask_open = true;
+            s.send(STOP_QUESTION);
+        });
+        let scope = rt.state.ask_key();
+        finish_answer_in_scope(&mut rt, &scope);
+        settle_ask_bar(&mut rt);
+        let error = rt.state.ask_errors[&scope].clone();
+        assert!(error.contains("Codex is not available"), "{error}");
+        assert!(rt.state.saved.messages.is_empty());
+
+        if reading {
+            assert!(rt.state.transcript_open);
+            let thread = rect_of(&rt, "ask-thread");
+            let scroll = rect_of(&rt, "thread-scroll");
+            let transcript = rect_of(&rt, "transcript-scroll");
+            // Remove the measured error height, then budget for main's one-line error,
+            // the action row, spacing and the transcript's 56 px minimum, with 4 px to spare.
+            let main_error = 16.0 + rect_of(&rt, "ask-retry")[3] + 6.0 + 8.0 + 4.0;
+            let chrome = scroll[1] - thread[1];
+            let short = (size.1 - transcript[3] - thread[3] + chrome + main_error + 60.0).ceil();
+            assert!(
+                short < 600.0,
+                "expected a short Reading viewport, got {short}"
+            );
+            rt.set_viewport((size.0, short), 1.0);
+            settle_ask_bar(&mut rt);
+            assert!(rect_of(&rt, "transcript-scroll")[3] >= 56.0);
+        } else {
+            assert_eq!(rect_of(&rt, "tasks-panel")[2], 372.0);
+        }
+
+        let thread = element(&rt, "ask-thread");
+        assert!(thread.opacity > 0.99 && !thread.inert, "{thread:?}");
+        for key in ["ask-answer-error", "ask-retry", "ask-error-model"] {
+            let control = element(&rt, key);
+            assert!(control.opacity > 0.99 && !control.inert, "{control:?}");
+            assert!(
+                control.visible[2] > 0.0 && control.visible[3] > 0.0,
+                "{control:?}"
+            );
+            assert_eq!(control.visible, control.rect, "{key} is clipped");
+            assert!(inside(control.rect, thread.rect), "{key} is outside Ask");
+        }
+        assert_ask_error_name(&rt, &error);
+        let tree = rt.accessibility_tree();
+        for (key, name) in [
+            ("ask-retry", "Try again"),
+            ("ask-error-model", "Choose a model"),
+        ] {
+            assert!(tree.nodes.iter().any(|(_, node)| {
+                node.author_id() == Some(key)
+                    && node.role() == rune::accesskit::Role::Button
+                    && node.label() == Some(name)
+            }));
+        }
+
+        CODEX_FAILS.store(false, SeqCst);
+        tap(&mut rt, "ask-retry");
+        assert!(rt.state.asks.contains_key(&scope));
+        finish_answer_in_scope(&mut rt, &scope);
+        let [question, answer] = rt.state.saved.messages.as_slice() else {
+            panic!("expected one question and one answer");
+        };
+        assert_eq!(question.text, STOP_QUESTION);
+        assert_eq!(answer.text, "answer from Codex");
+    }
+}
+
+#[test]
+fn ask_answer_states_fit_with_the_sidebar_docked_and_folded() {
+    if in_parent("ask_answer_states_fit_with_the_sidebar_docked_and_folded") {
+        return;
+    }
+    let mut rt = ask_page_fixture((1320.0, 900.0));
+    rt.update(|s, _| s.go_home());
+
+    let check_widths = |rt: &mut Runtime<State>, key| {
+        for width in [1320.0, 900.0, 820.0, 640.0, 360.0] {
+            rt.set_viewport((width, 900.0), 1.0);
+            for open in [true, false] {
+                rt.update(|s, _| s.sidebar_open.set(open));
+                settle_ask_bar(rt);
+                assert_eq!(rt.state.sidebar_docked(), open && width >= NARROW);
+                let state = presented_rect(rt, key);
+                assert!(
+                    state[2] > 0.0
+                        && state[3] > 0.0
+                        && inside(state, presented_rect(rt, "ask-thread")),
+                    "{key} must fit in Ask at {width} px with sidebar open = {open}"
+                );
+            }
+        }
+    };
+
+    begin_ask_bar_run(&mut rt);
+    assert!(rt.find("loading-spinner").is_some());
+    check_widths(&mut rt, "ask-progress");
+    rt.set_system_reduced_motion(true);
+    settle_ask_bar(&mut rt);
+    assert!(rt.find("loading-spinner").is_none());
+    assert!(rt.find("ask-stop").is_some());
+
+    progress_ask_bar(
+        &mut rt,
+        AskProgress::Failed {
+            message: "The selected model could not read the notes. Choose a model and try again."
+                .into(),
+        },
+    );
+    check_widths(&mut rt, "ask-answer-error");
 }
 
 const QUIET_ASK_SIZES: [(f32, f32); 2] = [DEFAULT_SIZE, (390.0, 844.0)];
@@ -5039,10 +5305,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     assert_eq!(head[0], main[0], "title and notes align");
     let pill = rect(&rt, "ask-pill");
     assert_eq!(pill[2], 640.0, "Ask bar width");
-    assert_eq!(
-        pill[0] + pill[2] / 2.0,
-        pane[0] + (pane[2] + 32.0 - 358.0) / 2.0
-    );
+    assert_eq!((pill[0], pill[2]), (main[0], main[2]), "Ask bar edges");
     assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0, "Ask bar inset");
     assert!(rt.find("meeting-scroll-fade").is_none());
     rt.update(|_, tx| tx.scroll_to_bottom_instant("meeting-rail-scroll"));
@@ -5281,18 +5544,15 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         settle_ask_bar(&mut rt);
         assert!(rt.state.question.focused);
         assert_eq!(rt.state.question.text, "Recentre check 336");
-        let pill_centre = |rt: &Runtime<State>| {
+        let assert_pill_alignment = |rt: &Runtime<State>| {
             let pill = presented_rect(rt, "ask-pill");
             let pane = presented_rect(rt, "meeting-pane");
+            let notes = presented_rect(rt, "meeting-main");
             assert_eq!(pill[2], 640.0, "Ask bar width");
-            assert_eq!(
-                pill[0] + pill[2] / 2.0,
-                pane[0] + (pane[2] + 32.0 - 358.0) / 2.0,
-                "Ask bar centre"
-            );
+            assert_eq!((pill[0], pill[2]), (notes[0], notes[2]), "Ask bar edges");
             assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0, "Ask bar inset");
         };
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
         // A pointer tap folds the sidebar: the scroll offsets and the text survive, and
         // focus follows the toggle that appears, by design (`nav::press_toggle`).
         tap(&mut rt, "nav-collapse");
@@ -5313,7 +5573,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
             "text survives"
         );
         rt.update(|_, tx| assert_eq!(tx.focused(), Some("sidebar-toggle")));
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
         // Back open by pointer: same survivals.
         tap(&mut rt, "sidebar-toggle");
         rt.settle_all();
@@ -5322,7 +5582,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         assert_eq!(element(&rt, "meeting-task-0").scrolled[1], rail_scrolled);
         assert_eq!(rt.state.question.text, "Recentre check 336");
         rt.update(|_, tx| assert_eq!(tx.focused(), Some("nav-collapse")));
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
         // Twice by keyboard: Ctrl+\ never moves focus, so the editor keeps it.
         rt.update(|_, tx| tx.focus("ask-input", true));
         rt.frame(0.0);
@@ -5336,7 +5596,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         assert_eq!(element(&rt, "sec-context").scrolled[1], 96.0);
         assert_eq!(element(&rt, "meeting-task-0").scrolled[1], rail_scrolled);
         assert_eq!(rt.state.question.text, "Recentre check 336");
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
         ctrl_backslash(&mut rt);
         assert!(rt.state.sidebar_is_open(), "second Ctrl+\\ opens");
         assert!(
@@ -5347,7 +5607,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
         assert_eq!(element(&rt, "sec-context").scrolled[1], 96.0);
         assert_eq!(element(&rt, "meeting-task-0").scrolled[1], rail_scrolled);
         assert_eq!(rt.state.question.text, "Recentre check 336");
-        pill_centre(&rt);
+        assert_pill_alignment(&rt);
     }
 }
 
@@ -7323,8 +7583,7 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
     });
 }
 
-fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
-    let mut rt = ask_page_fixture(size);
+fn wait_for_memory_startup(rt: &mut Runtime<State>) {
     // Dev starts a Memory refresh at startup whose reply replaces the record list.
     let deadline = Instant::now() + Duration::from_secs(2);
     while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
@@ -7332,6 +7591,11 @@ fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
         std::thread::sleep(Duration::from_millis(1));
         rt.update_if(|s, tx| poll(s, 0.0, tx));
     }
+}
+
+fn ask_memory_fixture(size: (f32, f32)) -> Runtime<State> {
+    let mut rt = ask_page_fixture(size);
+    wait_for_memory_startup(&mut rt);
     rt.update(|s, _| {
         s.go_home();
         s.memory_open = true;

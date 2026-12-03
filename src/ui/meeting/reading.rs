@@ -1125,12 +1125,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 ),
         );
     }
-    // Keep the wide Ask controls at their previous pane-relative centre.
-    let center_offset = if wide {
-        (RAIL_GAP + RAIL) / 2.0 - 163.0
-    } else {
-        0.0
-    };
     let dock = col()
         .key("meeting-bottom-bar")
         .w_full()
@@ -1141,7 +1135,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             layer,
             crate::ui::live::parts_control(s, p),
             ask::ReadingPlacement {
-                center_offset,
+                gutter: side,
                 yield_thread,
                 scroll: if transcript {
                     "transcript-scroll"
@@ -1913,9 +1907,8 @@ mod tests {
                 section_key(&mut rt, Key::Text("Maps".into()));
                 assert_eq!(rt.state.question.text, "Maps");
                 let [x, _, w, _] = element(&rt, "ask-pill").rect;
-                let pane = element(&rt, "meeting-pane").rect;
-                let center = pane[0] + (pane[2] + if wide { 32.0 - 358.0 } else { 0.0 }) / 2.0;
-                assert!((x + w / 2.0 - center).abs() <= 1.0);
+                let [header_x, _, header_w, _] = element(&rt, "screen-header").rect;
+                assert_eq!((x, w), (header_x, header_w));
                 assert!(!wide || x + w <= element(&rt, rail).rect[0]);
                 press_visible(&mut rt, "meeting-transcript");
                 press_visible(&mut rt, "transcript-time-toggle");
