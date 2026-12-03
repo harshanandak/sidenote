@@ -3371,6 +3371,14 @@ mod refresh_tests {
         state.meetings = vec![meeting(A, "Meeting A"), meeting(B, "Meeting B")];
         state.memory.records = vec![claim];
         let mut rt = render_memory_page(state, 1320.0);
+        let in_pane = |el: &rune::ElementInfo| {
+            !el.exiting && el.path.split('/').any(|key| key == "memory-panel")
+        };
+        let pane_has_text = |rt: &Runtime<State>, wording: &str| {
+            rt.elements()
+                .iter()
+                .any(|el| in_pane(el) && el.text.as_deref() == Some(wording))
+        };
         proposal.comment = None;
         for (op, mut pending) in [
             (ProposalOp::Supersede, proposal.clone()),
@@ -3383,20 +3391,20 @@ mod refresh_tests {
             let row = format!("mprop-{}", pending.proposal.id);
             rt.update(|s, _| s.memory.proposals = vec![pending]);
             click_memory_key(&mut rt, &row);
-            assert!(has_text(&rt, CURRENT), "{op:?}");
+            assert!(pane_has_text(&rt, CURRENT), "{op:?}");
             for label in ["Open the meeting: Meeting A", "Open the meeting: Meeting B"] {
                 assert!(
                     rt.elements().iter().any(|el| {
-                        !el.exiting && el.focusable && el.label.as_deref() == Some(label)
+                        in_pane(el) && el.focusable && el.label.as_deref() == Some(label)
                     }),
                     "{op:?} missing {label}"
                 );
             }
             if has_revision {
-                assert!(has_text(&rt, REVISED));
-                assert!(!has_text(&rt, ORIGINAL));
+                assert!(pane_has_text(&rt, REVISED));
+                assert!(!pane_has_text(&rt, ORIGINAL));
                 press_memory_button(&mut rt, "memory-earlier-y3a3-current-source-proposal");
-                assert!(has_text(&rt, CURRENT) && has_text(&rt, ORIGINAL));
+                assert!(pane_has_text(&rt, CURRENT) && pane_has_text(&rt, ORIGINAL));
             }
         }
     }
