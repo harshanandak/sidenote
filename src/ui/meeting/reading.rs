@@ -254,11 +254,13 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
         _ if m.device.is_none() && s.pending_notes_submissions.contains_key(&m.id) => {
             ("Preparing notes…", p.soft, p.ink)
         }
-        (_, Some(job))
-            if notes_status::is_failure(&job.state)
-                && !matches!(job.request, Some(Request::SortAgain | Request::RedoTasks)) =>
-        {
-            ("Notes failed", p.danger, p.ink)
+        (_, Some(job)) if notes_status::is_failure(&job.state) => {
+            let label = if matches!(job.request, Some(Request::SortAgain | Request::RedoTasks)) {
+                notes_status::label(&job.state)
+            } else {
+                "Notes failed"
+            };
+            (label, p.danger, p.ink)
         }
         _ if m.device.is_none() && short() => ("Too short for notes", p.warn, p.ink),
         _ if m.has_summary()
@@ -1807,17 +1809,14 @@ mod tests {
                 "Confirm the delivery window with the courier",
             ),
         ];
-        let summary = serde_json::json!({
+        let summary_path = meetings.join(&ready).join("english-summary.json");
+        let mut summary = serde_json::json!({
             "title": "Library open house",
             "made_by": {"language_passes": "routed"},
             "to_settle": [{"question": "Who will bring extra maps?"}],
             "todo": steps.map(|(owner, task)| serde_json::json!({"owner": owner, "task": task})),
         });
-        std::fs::write(
-            meetings.join(&ready).join("english-summary.json"),
-            summary.to_string(),
-        )
-        .unwrap();
+        std::fs::write(&summary_path, summary.to_string()).unwrap();
         let jobs = root.join("local/notes-jobs");
         std::fs::create_dir_all(&jobs).unwrap();
         std::fs::write(
@@ -1848,111 +1847,139 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
 
-        for id in [&title_only, &empty, &ready] {
-            press_visible(&mut rt, &format!("meeting-{id}"));
-            if id == &title_only {
-                section_absent(&rt, "meeting-notes-state-text");
-                section_absent(&rt, "meeting-next-steps");
-                element(&rt, "meeting-empty-summary");
-                press_visible(&mut rt, "meeting-back");
-                continue;
-            }
-            let status = element(&rt, "meeting-notes-state-text");
-            assert_eq!(status.text.as_deref(), Some("Notes are ready"));
-            assert!(status.rect[0] + status.rect[2] <= element(&rt, "meeting-date").rect[0]);
-            if id == &ready {
-                let shown = |key: &str, expected: &str| {
-                    assert_eq!(element(&rt, key).text.as_deref(), Some(expected));
-                };
-                shown("sec-next-steps", "Next steps");
-                shown("next-steps-count", "2");
-                for (i, (owner, task)) in steps.iter().enumerate() {
-                    let path = element(&rt, &format!("meeting-next-step-{i}")).path + "/";
-                    let text: Vec<_> = rt
-                        .elements()
-                        .into_iter()
-                        .filter(|element| element.path.starts_with(&path))
-                        .filter_map(|element| element.text)
-                        .collect();
-                    assert_eq!(text, [*owner, *task]);
-                }
-                let rail = [
-                    ("meeting-questions-toggle", "Open questions"),
-                    ("meeting-task-count", "Tasks"),
-                    ("meeting-memory-toggle", "Memory"),
-                ]
-                .map(|(key, label)| {
-                    let item = element(&rt, key);
-                    assert_eq!(item.label.as_deref(), Some(label));
-                    item.rect[1]
-                });
-                assert!(rail[0] < rail[1] && rail[1] < rail[2]);
-                assert_eq!(element(&rt, "sec-next-steps").role, "heading");
-                assert_eq!(
-                    element(&rt, "meeting-next-step-state-0").label.as_deref(),
-                    Some("Open")
-                );
-                for expected in ["Done", "Open"] {
-                    rt.update(|s, _| {
-                        s.toggle_task_at(id, steps[0].1);
-                        let deadline =
-                            std::time::Instant::now() + std::time::Duration::from_secs(2);
-                        while s.edit_busy || s.areas.refresh_pending {
-                            let event = s
-                                .events_rx
-                                .recv_timeout(
-                                    deadline.saturating_duration_since(std::time::Instant::now()),
-                                )
-                                .expect("task update");
-                            s.apply_event(event);
-                        }
-                    });
-                    rt.settle_all();
-                    rt.frame(0.0);
-                    assert_eq!(
-                        element(&rt, "meeting-next-step-state-0").label.as_deref(),
-                        Some(expected)
-                    );
-                }
-                for (record, expected) in [
-                    (r#"{"state":"queued"}"#, "Summary queued"),
-                    (
-                        r#"{"state":"queued","message":"waiting for transcript revision"}"#,
-                        "Waiting for the transcript",
-                    ),
-                    (r#"{"state":"running"}"#, "Writing notes"),
-                    (
-                        r#"{"state":"done","fallback":false,"tasks_failed":false}"#,
-                        "Notes are ready",
-                    ),
-                ] {
-                    std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
-                    rt.update(|s, _| {
-                        let options = s.refresh_options();
-                        let data = Box::new(crate::ui::refresh::Data::read(options));
-                        s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
-                            generation: core::mutation_generation(),
-                            options,
-                            data: Some(data),
-                        }));
-                    });
-                    rt.settle_all();
-                    rt.frame(0.0);
-                    assert_eq!(
-                        element(&rt, "meeting-notes-state-text").text.as_deref(),
-                        Some(expected)
-                    );
-                }
-                rt.set_viewport(HEADER_VIEWPORTS[1], 1.0);
-                rt.settle_all();
-                rt.frame(0.0);
-                assert!(element(&rt, "meeting-next-step-owner-1").rect[2] <= 144.0);
-                assert!(element(&rt, "meeting-next-step-title-1").visible[2] >= 120.0);
-            } else {
-                section_absent(&rt, "meeting-next-steps");
-            }
-            press_visible(&mut rt, "meeting-back");
+        let shown = |rt: &Runtime<State>, key: &str, expected: &str| {
+            assert_eq!(element(rt, key).text.as_deref(), Some(expected));
+        };
+        press_visible(&mut rt, &format!("meeting-{title_only}"));
+        section_absent(&rt, "meeting-notes-state-text");
+        section_absent(&rt, "meeting-next-steps");
+        element(&rt, "meeting-empty-summary");
+        press_visible(&mut rt, "meeting-back");
+        press_visible(&mut rt, &format!("meeting-{empty}"));
+        shown(&rt, "meeting-notes-state-text", "Notes are ready");
+        section_absent(&rt, "meeting-next-steps");
+        press_visible(&mut rt, "meeting-back");
+        let id = &ready;
+        let open = |rt: &mut Runtime<State>| press_visible(rt, &format!("meeting-{id}"));
+        open(&mut rt);
+        let status = element(&rt, "meeting-notes-state-text");
+        shown(&rt, "meeting-notes-state-text", "Notes are ready");
+        assert!(status.rect[0] + status.rect[2] <= element(&rt, "meeting-date").rect[0]);
+        let text_under = |rt: &Runtime<State>, key: &str| {
+            let path = element(rt, key).path + "/";
+            rt.elements()
+                .into_iter()
+                .filter(|item| item.path.starts_with(&path))
+                .filter_map(|item| item.text)
+                .collect::<Vec<_>>()
+        };
+        let task_copy = |rt: &Runtime<State>, i: usize, owner: &str, title: &str| {
+            let steps = text_under(rt, &format!("meeting-next-step-{i}"));
+            let rail = text_under(rt, &format!("meeting-task-{i}"));
+            assert_eq!(steps, [owner, title]);
+            assert_eq!(rail[0], title);
+            assert_eq!(rail[1].split(" · ").next(), Some(owner));
+        };
+        shown(&rt, "sec-next-steps", "Next steps");
+        shown(&rt, "next-steps-count", "2");
+        for (i, (owner, title)) in steps.into_iter().enumerate() {
+            task_copy(&rt, i, owner, title);
         }
+        let rail = [
+            ("meeting-questions-toggle", "Open questions"),
+            ("meeting-task-count", "Tasks"),
+            ("meeting-memory-toggle", "Memory"),
+        ]
+        .map(|(key, label)| {
+            let item = element(&rt, key);
+            assert_eq!(item.label.as_deref(), Some(label));
+            item.rect[1]
+        });
+        assert!(rail[0] < rail[1] && rail[1] < rail[2]);
+        assert_eq!(element(&rt, "sec-next-steps").role, "heading");
+        let marker = "meeting-next-step-state-0";
+        assert_eq!(element(&rt, marker).label.as_deref(), Some("Open"));
+        let save = |rt: &mut Runtime<State>, edit: &dyn Fn(&mut State)| {
+            rt.update(|s, _| {
+                edit(s);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while s.edit_busy || s.areas.refresh_pending {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    let event = s.events_rx.recv_timeout(remaining).expect("task update");
+                    s.apply_event(event);
+                }
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        for expected in ["Done", "Open"] {
+            save(&mut rt, &|s| s.toggle_task_at(id, steps[0].1));
+            assert_eq!(element(&rt, marker).label.as_deref(), Some(expected));
+        }
+        let (owner, title) = ("Jo", "Send the updated sheet");
+        save(&mut rt, &|s| {
+            assert!(s.open_task(id, 0));
+            s.set_task_owner(id, 0, owner);
+        });
+        save(&mut rt, &|s| {
+            s.tasks.inputs.title = rune::TextEdit::new(title);
+            assert!(s.close_panel());
+        });
+        task_copy(&rt, 0, owner, title);
+        press_visible(&mut rt, "meeting-back");
+        open(&mut rt);
+        task_copy(&rt, 0, owner, title);
+
+        let refresh = |rt: &mut Runtime<State>| {
+            rt.update(|s, _| {
+                let options = s.refresh_options();
+                let data = Box::new(crate::ui::refresh::Data::read(options));
+                s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                    generation: core::mutation_generation(),
+                    options,
+                    data: Some(data),
+                }));
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        for (record, expected) in [
+            (r#"{"state":"queued"}"#, "Summary queued"),
+            (
+                r#"{"state":"queued","message":"waiting for transcript revision"}"#,
+                "Waiting for the transcript",
+            ),
+            (r#"{"state":"running"}"#, "Writing notes"),
+            (
+                r#"{"state":"backend_error","request":"redo_tasks"}"#,
+                "Summary failed",
+            ),
+            (
+                r#"{"state":"done","fallback":false,"tasks_failed":false}"#,
+                "Notes are ready",
+            ),
+        ] {
+            std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
+            refresh(&mut rt);
+            shown(&rt, "meeting-notes-state-text", expected);
+            if expected == "Summary failed" {
+                let banner = text_under(&rt, "notes-state-banner");
+                assert!(banner.iter().any(|text| text == expected));
+            }
+        }
+        rt.set_viewport(HEADER_VIEWPORTS[1], 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(element(&rt, "meeting-next-step-owner-1").rect[2] <= 144.0);
+        assert!(element(&rt, "meeting-next-step-title-1").visible[2] >= 120.0);
+        // Meeting-derived tasks have no Delete control. Refresh the summary instead.
+        summary["todo"].as_array_mut().unwrap().truncate(1);
+        std::fs::write(&summary_path, summary.to_string()).unwrap();
+        refresh(&mut rt);
+        shown(&rt, "next-steps-count", "1");
+        section_absent(&rt, "meeting-next-step-1");
+        section_absent(&rt, "meeting-task-1");
+        press_visible(&mut rt, "meeting-back");
         isolated_process::acknowledge_pass();
     }
 
