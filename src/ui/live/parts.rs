@@ -86,6 +86,10 @@ impl State {
                         self.hex.error = Some("Could not clean up an empty meeting.");
                     }
                     if let Some(m) = restored {
+                        if !self.live_close() {
+                            self.hex.parts_restore_checked = false;
+                            return;
+                        }
                         let mut live = Live::new(Phase::Paused, self.known_ids());
                         live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
                         self.live_notes =
