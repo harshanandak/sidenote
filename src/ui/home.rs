@@ -24,10 +24,10 @@ fn greeting(hour: u32, owner: &str) -> String {
 fn recent_meetings(meetings: &[Meeting], now: DateTime<Local>) -> impl Iterator<Item = &Meeting> {
     let today = now.date_naive();
     let yesterday = today.pred_opt().unwrap_or(today);
-    meetings.iter().filter(move |m| {
-        m.started
-            .is_some_and(|at| at <= now && at.date_naive() >= yesterday)
-    })
+    let in_window = move |at: DateTime<Local>| at <= now && at.date_naive() >= yesterday;
+    meetings
+        .iter()
+        .filter(move |m| m.started.is_some_and(in_window))
 }
 
 fn needs_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
@@ -43,6 +43,14 @@ fn your_name(s: &State) -> &str {
         .settings
         .as_ref()
         .map_or("", |n| n.your_name.trim())
+}
+
+#[cfg(test)]
+fn task_counts(s: &State, today: NaiveDate) -> (usize, usize) {
+    let t = &s.tasks;
+    let (needs, _) = task_sections(&t.all, your_name(s), &t.teams, t.cutoff, today);
+    let late = late_tasks(&needs, today).0;
+    (needs.len(), late)
 }
 
 fn late_tasks(needs: &[&TaskItem], today: NaiveDate) -> (usize, String) {
@@ -130,12 +138,8 @@ fn daily_brief(meetings: &[&Meeting], summary: Option<&str>, p: Palette) -> (El,
         .flat_map(|meeting| &meeting.summary.to_settle)
         .map(|item| item.question.as_str());
     let (decided, decisions) = brief_group("Decided", "No decisions", points("decided"), p);
-    let (open, questions) = brief_group(
-        "Still open",
-        "No open questions",
-        points("open").chain(questions),
-        p,
-    );
+    let open_rows = points("open").chain(questions);
+    let (open, questions) = brief_group("Still open", "No open questions", open_rows, p);
     let brief = cards::panel(p).key("home-daily-brief").child(
         col()
             .padding(16.0)
@@ -263,24 +267,16 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
             .filter_map(|name| s.cached_project(name))
             .filter(|name| seen.insert(name.clone()))
             .collect();
-        let (needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+        let (mut needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+        let future = s.meetings.iter().filter(|m| m.started > Some(now));
+        let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
+        needs.retain(|task| !future.contains(task.meeting_id.as_str()));
         let tiles = if wide {
             col().equal_columns(2 + usize::from(on))
         } else {
             col()
         };
         let tasks = on.then(|| {
-            let future: HashSet<_> = s
-                .meetings
-                .iter()
-                .filter(|m| m.started > Some(now))
-                .map(|m| m.id.as_str())
-                .collect();
-            let needs: Vec<_> = needs
-                .iter()
-                .copied()
-                .filter(|task| !future.contains(task.meeting_id.as_str()))
-                .collect();
             let (late, subline) = late_tasks(&needs, today);
             tile(
                 "home-tasks-tile",
@@ -309,14 +305,10 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
             p.faint,
             p,
         );
-        let tiles = tiles
-            .gap(16.0)
-            .children(tasks)
-            .child(projects)
-            .child(meetings);
+        let tiles = tiles.children(tasks).child(projects).child(meetings);
         col()
             .gap(16.0)
-            .child(tiles)
+            .child(tiles.gap(16.0))
             .child(brief)
             .children(on.then(|| task_card("home-needs-you", "Needs you", &needs, today, p)))
             .children(
@@ -347,8 +339,9 @@ pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec
 
 #[cfg(test)]
 mod tests {
-    use super::super::{isolated_process, nav::Page, theme};
+    use super::super::{isolated_process, nav::Page, project, theme};
     use super::*;
+    use sidenote::core::build_tasks;
 
     pub(super) const TEST_MARKER: &str = "SIDENOTE_HOME_TEST";
 
@@ -398,7 +391,8 @@ mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
         );
-        settle(&mut rt);
+        rt.settle_all();
+        rt.frame(0.0);
         let first_run_titles = |rt: &rune::Runtime<State>| {
             rt.elements()
                 .iter()
@@ -445,7 +439,8 @@ mod tests {
                 Env::default(),
                 TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
             );
-            settle(&mut rt);
+            rt.settle_all();
+            rt.frame(0.0);
             if width > 360.0 {
                 assert_eq!(rt.presented("people-title").unwrap().0[2], 640.0);
                 let (x, y) = rt.find("nav-home").unwrap();
@@ -530,15 +525,10 @@ mod tests {
         s.ai_notes.settings = Some(profile("Casey Morgan"));
         s.tasks.all = tasks;
         assert!(s.tasks.items.is_empty());
-        let counts = |s: &State| {
-            let t = &s.tasks;
-            let (needs, _) = task_sections(&t.all, your_name(s), &t.teams, t.cutoff, TODAY);
-            (needs.len(), late_tasks(&needs, TODAY).0)
-        };
-        assert_eq!(counts(&s), (3, 1));
+        assert_eq!(task_counts(&s, TODAY), (3, 1));
         // Clearing tasks from before tomorrow on the Tasks page clears them here too.
         s.tasks.cutoff = TODAY.succ_opt();
-        assert_eq!(counts(&s), (0, 0));
+        assert_eq!(task_counts(&s, TODAY), (0, 0));
         isolated_process::acknowledge_pass();
     }
 
@@ -587,7 +577,7 @@ mod tests {
                 today - chrono::Days::new(2),
                 r#"{"title":"Archive","topics":[{"points":[
                 {"type":"decided","text":"Use the old sample."}
-            ]}]}"#,
+            ]}],"todo":[{"task":"Archive follow-up","owner":"Casey Morgan"}]}"#,
             ),
         ];
         state.meetings[0].summary.todo = serde_json::from_str(
@@ -602,42 +592,34 @@ mod tests {
         )
         .unwrap();
         let future = r#"{"title":"Future","topics":[{"points":[{"type":"decided","text":"Future decision"}]}],
-            "to_settle":[{"question":"Future question"}],"todo":[{"task":"Future item","owner":"Casey Morgan"}]}"#;
+            "to_settle":[{"question":"Future question"}],"todo":[{"task":"Future item","owner":"Casey Morgan","due":"2026-11-24"}]}"#;
         state.meetings.extend(
             [1, 2].map(|days| meeting(root.path(), today + chrono::Days::new(days), future)),
         );
         state.meetings[4].started = Some(now() + chrono::TimeDelta::hours(1));
-        let tasks = &mut state.tasks;
-        tasks.projects.projects = vec!["Vendor pilot".into(), "Future project".into()];
-        let names = [
-            "Vendor pilot",
-            "New project",
-            "",
-            "Future project",
-            "Future project",
-        ];
-        for (m, name) in state.meetings.iter().zip(names) {
+        state
+            .meetings
+            .push(meeting(root.path(), today - chrono::Days::new(3), "{}"));
+        state.meetings[5].started = Some(now());
+        let [vendor, proposal, design, future] =
+            ["Vendor pilot", "New project", "Design", "Future project"];
+        let t = &mut state.tasks;
+        let meetings = &state.meetings;
+        let overrides = Default::default();
+        t.projects.projects = [vendor, design, future].map(String::from).into();
+        let names = [vendor, proposal, "", future, future, design];
+        for (m, name) in meetings.iter().zip(names) {
             let file = sidenote::core::TasksFile {
                 meeting_project: Some(name.into()),
                 ..Default::default()
             };
-            tasks.pipeline.insert(m.id.clone(), file);
+            t.pipeline.insert(m.id.clone(), file);
         }
-        tasks.all = sidenote::core::build_tasks(
-            &state.meetings,
-            &tasks.pipeline,
-            &tasks.projects,
-            &Default::default(),
-            &Default::default(),
-        );
-        tasks.names = sidenote::core::project_names(&tasks.projects, &tasks.all);
-        state.areas.meeting_projects = super::super::project::cache(
-            &tasks.projects,
-            &tasks.pipeline,
-            &Default::default(),
-            &tasks.all,
-            &state.meetings,
-        );
+        let checked = Default::default();
+        t.all = build_tasks(meetings, &t.pipeline, &t.projects, &overrides, &checked);
+        t.names = sidenote::core::project_names(&t.projects, &t.all);
+        state.areas.meeting_projects =
+            project::cache(&t.projects, &t.pipeline, &overrides, &t.all, meetings);
         state.rebuild_nav();
         state.tasks.all[2].due_date = Some(today);
         state.tasks.all[3].due_date = today.pred_opt();
@@ -657,16 +639,13 @@ mod tests {
             .filter_map(|el| el.text.as_deref())
             .collect();
         for row in [
-            "4",
-            "tasks need you",
-            "1 is 1 day late",
             "Which room hosts it?",
             "Decided",
             "Ship the sample.",
             "Still open",
             "Who reviews the sample?",
             "What changed since yesterday",
-            "From 2 meetings since yesterday",
+            "From 3 meetings since yesterday",
         ] {
             assert_eq!(
                 text.iter().filter(|&&value| value == row).count(),
@@ -674,22 +653,10 @@ mod tests {
                 "{row}"
             );
         }
-        let tree = rt.accessibility_tree();
-        let tiles = elements
-            .iter()
-            .filter_map(|e| e.key.as_deref())
-            .filter(|key| key.starts_with("home-") && key.ends_with("-tile"));
-        assert_eq!(tiles.count(), 3);
-        for label in [
-            "4 tasks need you. 1 is 1 day late",
-            "1 project moved. Vendor pilot",
-            "2 meetings since yesterday. 1 decision · 2 open questions",
-        ] {
-            let mut nodes = tree.nodes.iter().filter(|(_, n)| n.label() == Some(label));
-            assert!(nodes.next().unwrap().1.children().is_empty(), "{label}");
-            assert!(nodes.next().is_none(), "{label}");
-        }
-        for excluded in ["Changed", "Conflict", "Use the old sample."] {
+        let keys = elements.iter().filter_map(|e| e.key.as_deref());
+        let is_tile = |key: &&str| key.starts_with("home-") && key.ends_with("-tile");
+        assert_eq!(keys.filter(is_tile).count(), 3);
+        for excluded in ["Changed", "Conflict", "Use the old sample.", "Future item"] {
             assert!(!text.contains(&excluded), "{excluded}");
         }
         let position = |value| text.iter().position(|&text| text == value).unwrap();
@@ -699,6 +666,7 @@ mod tests {
             "Today sample task",
             "Future sample task",
             "Released sample task",
+            "Archive follow-up",
             "Waiting on others",
             "External sample task",
             "Waiting sample task",
@@ -709,6 +677,44 @@ mod tests {
                 .all(|pair| position(pair[0]) < position(pair[1]))
         );
 
+        let keys = [
+            "home-tasks-tile",
+            "home-projects-tile",
+            "home-meetings-tile",
+        ];
+        let brief_counts = "1 decision · 2 open questions";
+        let expectations = [
+            ["5", "tasks need you", "1 is 1 day late"],
+            ["2", "projects moved", "Vendor pilot, Design"],
+            ["3", "meetings since yesterday", brief_counts],
+        ];
+        for width in [1500.0, 360.0] {
+            rt.set_viewport((width, 1200.0), 1.0);
+            settle(&mut rt);
+            let elements = rt.elements();
+            let tree = rt.accessibility_tree();
+            for (key, expected) in keys.into_iter().zip(expectations) {
+                let [left, top, w, h] = rt.presented(key).unwrap().0;
+                let visible: Vec<_> = elements
+                    .iter()
+                    .filter(|e| {
+                        let [x, y, ew, eh] = e.visible;
+                        let inside =
+                            x >= left && x + ew <= left + w && y >= top && y + eh <= top + h;
+                        ew > 0.0 && eh > 0.0 && inside
+                    })
+                    .filter_map(|e| e.text.as_deref())
+                    .collect();
+                assert_eq!(visible, expected, "{key} at {width}");
+                let label = format!("{} {}. {}", expected[0], expected[1], expected[2]);
+                let nodes = &tree.nodes;
+                let mut nodes = nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some(label.as_str()));
+                assert!(nodes.next().unwrap().1.children().is_empty(), "{label}");
+                assert!(nodes.next().is_none(), "{label}");
+            }
+        }
         rt.update(|state, _| {
             state
                 .check
