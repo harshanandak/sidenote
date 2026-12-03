@@ -772,6 +772,7 @@ pub fn recovery_pending(state: &Path) -> io::Result<bool> {
     let mut pending = false;
     let dir = state.join("local/deleted-meetings");
     let mut remaining = 2 * 1024 * 1024;
+    // Records are opened by pathname, so a directory swap-and-restore goes undetected (#929).
     recovery_scan(&dir, RECOVERY_LIMIT, |entry| {
         let name = entry.file_name();
         let id = name

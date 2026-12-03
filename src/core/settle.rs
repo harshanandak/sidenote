@@ -175,6 +175,7 @@ pub fn recovery_pending(root: &Path) -> io::Result<bool> {
     let dir = root.join("memory/settle-log");
     let mut intents = BTreeSet::new();
     let mut outcomes = BTreeSet::new();
+    // Records are opened by pathname, so a directory swap-and-restore goes undetected (#929).
     recovery_scan(&dir, 2 * RECOVERY_LIMIT, |entry| {
         let name = entry.file_name();
         let name = name
