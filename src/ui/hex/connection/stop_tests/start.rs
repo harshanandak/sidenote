@@ -1720,11 +1720,11 @@ restore_test!(restart_keeps_pending_resume_until_one_fresh_candidate, {
     let mut pending = session(&rt);
     let since = chrono::Utc::now().timestamp_millis() - 2_000;
     pending.pending_start_ms = Some(since);
-    pending.save(&core::state_dir()).unwrap();
+    pending.save(&sidenote::core::state_dir()).unwrap();
     rt.state.live = None;
     scan_restore(&mut rt);
     let waiting = |rt: &Runtime<State>| {
-        let m = meeting_parts::read(&core::state_dir(), &id)
+        let m = meeting_parts::read(&sidenote::core::state_dir(), &id)
             .unwrap()
             .unwrap();
         assert_eq!(m.pending_start_ms, Some(since));
@@ -1739,13 +1739,13 @@ restore_test!(restart_keeps_pending_resume_until_one_fresh_candidate, {
     deliver_status(&mut rt);
     waiting(&rt);
     assert!(
-        meeting_parts::owner(&core::state_dir(), "500-5")
+        meeting_parts::owner(&sidenote::core::state_dir(), "500-5")
             .unwrap()
             .is_none()
     );
     start_fixture(&api, "recording", Some("300-3"));
     hex_complete("300-3", since + 1000, 1000);
-    let hex = core::meetings_dir();
+    let hex = sidenote::core::meetings_dir();
     let bad = hex.join("400-4/manifest.json");
     std::fs::create_dir_all(&bad).unwrap();
     deliver_status(&mut rt);
