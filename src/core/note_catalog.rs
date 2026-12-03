@@ -55,7 +55,7 @@ pub fn catalog(
             .and_then(DateTime::from_timestamp_millis)
             .map(|at| at.with_timezone(&Local)),
         minutes: Some(u32::try_from(capture.data.duration_ms.div_ceil(60_000)).unwrap_or(u32::MAX)),
-        steps: Some(u32::try_from(capture.data.marks.len()).unwrap_or(u32::MAX)),
+        steps: Some(u32::try_from(capture.data.keyframes.len()).unwrap_or(u32::MAX)),
         annotations: None,
     });
     let notebook_rows = notebooks.into_iter().map(|notebook| NoteRow {
@@ -185,7 +185,8 @@ mod tests {
             folder.join("scrawl.json"),
             json!({
                 "id": id, "createdAtMs": at, "durationMs": 90_000,
-                "target": {"windowTitle": name}, "marks": [{"id": 1}, {"id": 2}]
+                "target": {"windowTitle": name}, "marks": [{"id": 1}, {"id": 2}],
+                "keyframes": [{"index": 0}]
             })
             .to_string(),
         )
@@ -230,7 +231,7 @@ mod tests {
         assert_eq!(row.note_type, NoteType::Annotation);
         assert_eq!(row.title, "Review");
         assert_eq!(row.minutes, Some(2));
-        assert_eq!(row.steps, Some(2));
+        assert_eq!(row.steps, Some(1));
         assert_eq!(row.annotations, None);
         let row = &result.rows[2];
         assert_eq!(row.title, "Workshop planning");
