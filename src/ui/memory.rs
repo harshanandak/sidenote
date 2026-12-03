@@ -3491,6 +3491,22 @@ mod refresh_tests {
     }
 
     #[test]
+    fn proposal_comment_stays_reachable_after_sidebar_home() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals.push(sample_proposal());
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        type_proposal_comment(&mut rt, "sample", "Keep the south entrance");
+        click_memory_key(&mut rt, "nav-home");
+        assert!(rt.state.page() == super::super::nav::Page::Home);
+        click_memory_key(&mut rt, "view-memory");
+        wait_memory(&mut rt);
+        assert!(rt.find("memory-comment-input").is_some());
+        assert_eq!(rt.state.memory.comment.text, "Keep the south entrance");
+    }
+
+    #[test]
     fn proposal_pane_shows_current_claim_and_both_meeting_links() {
         const CURRENT: &str = "The saved wording from meeting A.";
         const ORIGINAL: &str = "The first suggestion from meeting B.";
