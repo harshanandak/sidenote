@@ -715,6 +715,8 @@ mod tests {
         rt.update(|_, tx| tx.focus("meeting-pause", true));
         rt.frame(0.0);
         rt.update(|s, _| s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(error.clone()));
+        // Deliver the shared viewport's layout-driven scroll reset before measuring.
+        rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
         let element = |rt: &Runtime<State>, key| {
