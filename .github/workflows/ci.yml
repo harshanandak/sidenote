@@ -10,7 +10,7 @@ permissions:
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-  queue: ${{ github.event_name == 'push' && 'max' || 'single' }}
+  queue: single
 
 env:
   CARGO_PROFILE_DEV_DEBUG: '0'
