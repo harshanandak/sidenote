@@ -792,8 +792,9 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let today = TODAY;
         let mut state = State::new();
-        wait_for_areas(&mut state);
         state.config.features.projects = true;
+        state.refresh_areas();
+        wait_for_areas(&mut state);
         state.ai_notes.settings = Some(profile("Casey Morgan"));
         state.meetings = vec![
             meeting(
