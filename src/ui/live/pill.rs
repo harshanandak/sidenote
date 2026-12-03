@@ -1,4 +1,4 @@
-use super::{El, Palette, roles};
+use super::{El, Palette, State, roles};
 use crate::ui::widgets::{ButtonRole, button};
 use rune::{Icon, el, icon, row, text};
 
@@ -94,6 +94,8 @@ pub(super) fn view(p: Palette, active: bool, elapsed: String, logo: El) -> El {
             text(elapsed)
                 .key("recording-pill-time")
                 .font(style)
-                .color(if active { p.ink } else { p.soft }),
+                .color(if active { p.ink } else { p.soft })
+                .on_press(|_: &mut State| {})
+                .preserve_focus_on_press(true),
         )
 }

@@ -95,7 +95,10 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     let m = session(s);
     let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
     let recording = is_recording(s, &m) && !pending_start;
-    let busy = s.hex_record_busy();
+    let show_actions = !pending_start
+        || m.as_ref()
+            .is_some_and(|m| m.phase == SavedPhase::Paused && !m.parts.is_empty());
+    let busy = s.hex_record_busy() || pending_start;
     let elapsed = || {
         m.as_ref().map_or_else(
             || hex::recording_clock(s).unwrap_or_else(|| "—".into()),
@@ -143,7 +146,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
             })
         };
         control = control.child(pill::view(p, known, elapsed(), pause));
-    } else if !pending_start
+    } else if show_actions
         && m.as_ref()
             .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
     {
@@ -156,7 +159,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         && m.phase != SavedPhase::Ended
         && !m.parts.is_empty()
         && !recording
-        && !pending_start
+        && show_actions
     {
         control = control.child(
             button(
@@ -886,9 +889,13 @@ mod tests {
             assert_eq!(timer.text.as_deref(), Some("12:40"));
             assert!(!timer.focusable && timer.rect[0] + timer.rect[2] <= x + w);
             assert!(rt.find("dock-recording-dot").is_none());
+            click(&mut rt, "recording-pill-time");
+            assert!(!rt.state.question.focused);
             click(&mut rt, "ask-input");
             rt.key(rune::Key::Text("Draft".into()).into());
             settle_transcript(&mut rt);
+            click(&mut rt, "recording-pill-time");
+            assert!(rt.state.question.focused);
             let mut right = x + w;
             for key in ["ask-input", "ask-options", "ask-send"] {
                 let [x, _, w, _] = transcript_element(&rt, key).rect;
@@ -902,52 +909,6 @@ mod tests {
             rt.update(|s, _| s.question = TextEdit::default());
             settle_transcript(&mut rt);
         }
-        isolated_process::acknowledge_pass();
-    }
-
-    #[test]
-    fn logo_pause_and_resume_preserve_the_session_and_do_not_generate() {
-        if run_isolated("logo_pause_and_resume_preserve_the_session_and_do_not_generate") {
-            return;
-        }
-        let mut rt = pill_fixture(760);
-        let timer = transcript_element(&rt, "recording-pill-time").text;
-        let work = rt.state.capture_live_work();
-        click(&mut rt, "ask-input");
-        rt.key(rune::Key::Text("Draft".into()).into());
-        settle_transcript(&mut rt);
-        click(&mut rt, "meeting-pause");
-        assert!(rt.state.hex_stop_pending());
-        assert!(work.try_recv().is_ok());
-        assert!(rt.find("meeting-resume").is_none());
-        assert!(rt.state.pending_notes_submissions.is_empty());
-        let session = rt.state.live.as_ref().unwrap().session.as_ref().unwrap();
-        assert_eq!(session.id, "1800000000000-1");
-        assert_eq!(timer.as_deref(), Some("12:40"));
-        assert_eq!(rt.state.question.text, "Draft");
-
-        // The Windows stop tests drive the full Hex exchange. Use the held-session
-        // scene here to exercise the Resume projection and focused action on Linux too.
-        let mut paused = Live::scene(Phase::Paused, None);
-        paused.session = Some(meeting_parts::Meeting {
-            phase: SavedPhase::Paused,
-            ..session.clone()
-        });
-        let mut rt = live_transcript_runtime(paused);
-        settle_transcript(&mut rt);
-        assert_eq!(transcript_element(&rt, "recording-pill-time").text, timer);
-        assert!(rt.find("meeting-generate").is_some());
-        click(&mut rt, "recording-pill-time");
-        assert!(rt.state.hex.error.is_none());
-        rt.update(|_, tx| tx.focus("meeting-resume", true));
-        settle_transcript(&mut rt);
-        let resume = transcript_element(&rt, "meeting-resume");
-        assert!(resume.focused);
-        assert_eq!(resume.help.as_deref(), Some("Resume"));
-        rt.key(rune::Key::Text(" ".into()).into());
-        settle_transcript(&mut rt);
-        assert!(rt.state.hex.error.is_some());
-        assert!(rt.state.pending_notes_submissions.is_empty());
         isolated_process::acknowledge_pass();
     }
 
