@@ -33,7 +33,6 @@ const REVIEW_DAYS: i64 = 90;
 pub enum Tab {
     Review,
     All,
-    Kind(RecordType),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,6 +99,7 @@ pub struct MemState {
     pub preview_running: bool,
     pub legacy: String,
     pub tab: Tab,
+    pub(super) kind: Option<RecordType>,
     pub scope: Scope,
     pub before: Before,
     pub search: TextEdit,
@@ -163,6 +163,7 @@ impl Default for MemState {
             preview_running: false,
             legacy: String::new(),
             tab: Tab::All,
+            kind: None,
             scope: Scope::Active,
             before: Before::Text,
             search: TextEdit::default(),
@@ -474,10 +475,7 @@ impl MemState {
         let text = r.text.as_deref().unwrap_or_default();
         r.status != RecordStatus::Forgotten
             && !text.is_empty()
-            && match self.tab {
-                Tab::Kind(t) => r.record_type == t,
-                _ => true,
-            }
+            && self.kind.is_none_or(|kind| r.record_type == kind)
             && match self.scope {
                 Scope::Active => r.status == RecordStatus::Active,
                 Scope::NeedsReview => needs_review(r, self.today),
@@ -492,6 +490,13 @@ impl MemState {
             && self.matches_query(r)
             && self.matches_meeting(&r.sources)
     }
+    fn shown_proposals(&self, kind: Option<RecordType>) -> impl Iterator<Item = &PendingProposal> {
+        self.proposals.iter().filter(move |pp| {
+            kind.is_none_or(|kind| pp.proposal.record_type == kind)
+                && self.matches_meeting(&pp.proposal.sources)
+        })
+    }
+
     fn matches_meeting(&self, sources: &[MemorySource]) -> bool {
         self.meeting.as_ref().is_none_or(|id| sources.iter().any(|s| matches!(s,MemorySource::Meeting{reference} if reference == &format!("[[{id}]]") || reference.starts_with(&format!("[[{id}@")))))
     }
@@ -519,9 +524,7 @@ impl MemState {
         }
         if self.tab == Tab::Review {
             return self
-                .proposals
-                .iter()
-                .filter(|p| self.matches_meeting(&p.proposal.sources))
+                .shown_proposals(self.kind)
                 .map(|p| p.proposal.id.clone())
                 .collect();
         }
@@ -643,8 +646,9 @@ impl State {
             self.memory.tab = if prefs.memory_pending {
                 Tab::Review
             } else {
-                prefs.memory_kind.map_or(Tab::All, Tab::Kind)
+                Tab::All
             };
+            self.memory.kind = prefs.memory_kind;
             self.memory.scope = match prefs.memory_scope.as_str() {
                 "review" => Scope::NeedsReview,
                 "retired" => Scope::Retired,
@@ -663,11 +667,14 @@ impl State {
     }
 
     fn save_memory_filters(&mut self) {
+        self.write_memory_filters(false);
+    }
+
+    fn write_memory_filters(&mut self, save_kind: bool) {
         let mut prefs = sidenote::core::UiPrefs::load(&self.store.root);
-        prefs.memory_kind = match self.memory.tab {
-            Tab::Kind(kind) => Some(kind),
-            _ => None,
-        };
+        if save_kind {
+            prefs.memory_kind = self.memory.kind;
+        }
         prefs.memory_pending = self.memory.tab == Tab::Review;
         prefs.memory_scope = match self.memory.scope {
             Scope::Active => "active",
@@ -680,6 +687,30 @@ impl State {
         if prefs.save(&self.store.root).is_err() {
             self.memory.notice = Some("Could not remember filters on this PC.".into());
         }
+    }
+
+    fn set_memory_kind(&mut self, kind: Option<RecordType>) {
+        self.memory.filter_menu = None;
+        self.close_record();
+        if self.memory.editing {
+            return;
+        }
+        self.memory.kind = kind;
+        let m = &mut self.memory;
+        if m.cursor
+            .as_ref()
+            .is_some_and(|id| !m.shown_ids().contains(id))
+        {
+            m.cursor = None;
+            m.keyboard = false;
+        }
+        self.write_memory_filters(true);
+    }
+
+    pub(super) fn clear_memory_pending(&mut self) {
+        self.close_record();
+        self.memory.tab = Tab::All;
+        self.save_memory_filters();
     }
 
     pub fn open_record(&mut self, id: &str) {
@@ -1452,14 +1483,17 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
 
 fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
     let m = &s.memory;
-    let proposals: Vec<_> = m
-        .proposals
-        .iter()
-        .filter(|p| m.matches_meeting(&p.proposal.sources))
-        .collect();
+    let proposals: Vec<_> = m.shown_proposals(m.kind).collect();
     if proposals.is_empty() {
         if !m.can_show_empty() {
             return el();
+        }
+        if !m.proposals.is_empty() {
+            return memory_empty(
+                "No proposals match these filters",
+                "Clear a filter to see other pending proposals.",
+                p,
+            );
         }
         return memory_empty(
             "No proposals waiting",
@@ -2445,7 +2479,12 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => move_cursor(s, 1, tx),
         Key::Up => move_cursor(s, -1, tx),
         Key::Enter => match s.memory.cursor.clone() {
-            Some(id) if s.memory.keyboard => s.open_record(&id),
+            Some(id)
+                if s.memory.keyboard
+                    && (!s.memory.browse || s.memory.shown_ids().contains(&id)) =>
+            {
+                s.open_record(&id);
+            }
             _ => return false,
         },
         Key::Escape => {
@@ -2481,7 +2520,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 pub(super) fn sample_proposal() -> PendingProposal {
     serde_json::from_value(serde_json::json!({
-        "id": "sample", "op": "add", "type": "decision",
+        "id": "sample", "op": "add", "record_type": "decision",
         "text": "The synthetic workshop will use the library entrance.",
         "project": "Workshop", "sources": [], "rationale": "Synthetic proposal.",
         "status": "pending", "created_at": "2026-11-01T00:00:00Z"
@@ -2531,6 +2570,46 @@ mod refresh_tests {
         rt.elements()
             .iter()
             .any(|el| el.text.as_deref() == Some(text))
+    }
+
+    fn click_memory_key(rt: &mut Runtime<State>, key: &str) {
+        rt.settle_all();
+        rt.frame(0.0);
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn select_memory_item(rt: &mut Runtime<State>, label: &str) {
+        let item = rt
+            .elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.text.as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("Missing Memory menu item {label}"));
+        let key = item
+            .path
+            .split('/')
+            .find(|key| key.contains("-menu-item"))
+            .unwrap();
+        rt.update(|_, tx| tx.focus(key, true));
+        rt.frame(0.0);
+        rt.key(Key::Text(" ".into()).into());
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn assert_checked_state(rt: &Runtime<State>, label: &str) {
+        let selected: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|el| !el.exiting && el.role == "menuitemcheckbox" && el.item_selected)
+            .filter_map(|el| el.label)
+            .collect();
+        assert_eq!(selected, [label]);
     }
 
     fn migrated_snapshot() -> Snapshot {
@@ -2947,10 +3026,10 @@ mod refresh_tests {
     }
 
     #[test]
-    fn combined_filters_and_collapsed_groups_keep_keyboard_rows_in_sync() {
+    fn memory_type_filter_survives_switching_pending_on_and_off() {
         let mut memory = MemState {
             migrated: true,
-            tab: Tab::Kind(RecordType::Person),
+            kind: Some(RecordType::Person),
             project: Some("Synthetic workshop".into()),
             records: vec![
                 synthetic_record("person", RecordType::Person, "Synthetic workshop"),
@@ -2968,9 +3047,120 @@ mod refresh_tests {
         assert!(memory.shown_ids().is_empty());
         assert_eq!(memory.sorted_records().len(), 1);
         memory.collapsed.clear();
-        memory.tab = Tab::All;
+        memory.kind = None;
         memory.project = None;
         assert_eq!(memory.shown_ids().len(), 3);
+
+        let mut person = sample_proposal();
+        person.proposal.id = "person-proposal".into();
+        person.proposal.record_type = RecordType::Person;
+        memory.proposals = vec![sample_proposal(), person];
+        let mut retired = synthetic_record("retired", RecordType::Decision, "Workshop");
+        retired.status = RecordStatus::Retired;
+        memory.records.push(retired);
+        let root = tempfile::tempdir().unwrap();
+        let mut state = memory_page_state(false);
+        state.store.root = root.path().to_owned();
+        state.memory = memory;
+        let mut rt = render_memory_page(state, 1320.0);
+        click_memory_key(&mut rt, "memory-browse");
+        click_memory_key(&mut rt, "memory-filter-type");
+        select_memory_item(&mut rt, "Decisions (2)");
+        assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
+        click_memory_key(&mut rt, "memory-filter-state");
+        select_memory_item(&mut rt, "Pending proposals");
+        assert_eq!(rt.state.memory.tab, Tab::Review);
+        assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
+        assert!(rt.find("mprop-sample").is_some());
+        assert!(rt.find("mprop-person-proposal").is_none());
+        let assert_reopens = |tab| {
+            let prefs = sidenote::core::UiPrefs::load(root.path());
+            assert_eq!(prefs.memory_pending, tab == Tab::Review);
+            assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
+            let mut state = memory_page_state(false);
+            state.store.root = root.path().to_owned();
+            state.open_memory();
+            assert_eq!(
+                (state.memory.tab, state.memory.kind),
+                (tab, Some(RecordType::Decision))
+            );
+        };
+        assert_reopens(Tab::Review);
+        click_memory_key(&mut rt, "memory-clear-pending");
+        assert_eq!(rt.state.memory.shown_ids(), ["decision"]);
+        assert_reopens(Tab::All);
+        for (label, id) in [
+            ("Active", "decision"),
+            ("Not recently confirmed", "decision"),
+            ("Retired and superseded", "retired"),
+        ] {
+            click_memory_key(&mut rt, "memory-filter-state");
+            select_memory_item(&mut rt, "Pending proposals");
+            click_memory_key(&mut rt, "memory-filter-state");
+            assert_checked_state(&rt, "Pending proposals");
+            select_memory_item(&mut rt, label);
+            assert_eq!(rt.state.memory.shown_ids(), [id]);
+            let prefs = sidenote::core::UiPrefs::load(root.path());
+            assert!(!prefs.memory_pending);
+            assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
+            click_memory_key(&mut rt, "memory-filter-state");
+            assert_checked_state(&rt, label);
+            click_memory_key(&mut rt, "memory-filter-state");
+        }
+    }
+
+    #[test]
+    fn pending_type_counts_empty_copy_and_keyboard_use_the_filtered_queue() {
+        let source = MemorySource::Meeting {
+            reference: "[[synthetic-workshop]]".into(),
+        };
+        let mut decision = sample_proposal();
+        decision.proposal.sources.push(source);
+        let mut person = decision.clone();
+        person.proposal.id = "people-proposal".into();
+        person.proposal.record_type = RecordType::Person;
+        let mut excluded = person.clone();
+        excluded.proposal.id = "other-meeting".into();
+        excluded.proposal.sources.clear();
+        let root = tempfile::tempdir().unwrap();
+        let mut state = memory_page_state(true);
+        state.store.root = root.path().to_owned();
+        state.memory.tab = Tab::Review;
+        state.memory.snapshot_loaded = true;
+        state.memory.meeting = Some("synthetic-workshop".into());
+        state.memory.proposals = vec![person, decision, excluded];
+        let mut rt = render_memory_page(state, 1320.0);
+        rt.update(|s, tx| {
+            assert!(on_key(s, &Key::Down.into(), tx));
+        });
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("people-proposal"));
+        click_memory_key(&mut rt, "memory-filter-type");
+        assert!(has_text(&rt, "People (1)") && has_text(&rt, "All types (2)"));
+        select_memory_item(&mut rt, "Decisions (1)");
+        assert!(rt.state.memory.cursor.is_none() && !rt.state.memory.keyboard);
+        rt.update(|s, tx| {
+            s.memory.cursor = Some("people-proposal".into());
+            s.memory.keyboard = true;
+            assert!(!on_key(s, &Key::Enter.into(), tx));
+            assert!(!s.memory.panel);
+            assert!(on_key(s, &Key::Down.into(), tx));
+            assert!(on_key(s, &Key::Enter.into(), tx));
+        });
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
+        assert!(rt.state.memory.panel);
+        rt.update(|s, _| {
+            s.close_record();
+            s.memory.proposals.retain(|pp| pp.proposal.id != "sample");
+        });
+        rt.frame(0.0);
+        assert!(has_text(&rt, "No proposals match these filters"));
+        assert!(!has_text(&rt, "No proposals waiting"));
+        click_memory_key(&mut rt, "memory-clear-type");
+        assert_eq!(rt.state.memory.shown_ids(), ["people-proposal"]);
+        assert!(rt.find("mprop-people-proposal").is_some());
+        rt.update(|s, _| s.memory.proposals.clear());
+        rt.frame(0.0);
+        assert!(has_text(&rt, "No proposals waiting"));
     }
 
     #[test]
