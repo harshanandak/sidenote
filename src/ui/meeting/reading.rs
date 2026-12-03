@@ -1932,7 +1932,7 @@ mod tests {
         task_copy(&rt, 0, owner, title);
 
         let refresh = |rt: &mut Runtime<State>| {
-            rt.update(|s, _| {
+            save(rt, &|s| {
                 let options = s.refresh_options();
                 let data = Box::new(crate::ui::refresh::Data::read(options));
                 s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
@@ -1941,8 +1941,6 @@ mod tests {
                     data: Some(data),
                 }));
             });
-            rt.settle_all();
-            rt.frame(0.0);
         };
         for (record, expected) in [
             (r#"{"state":"queued"}"#, "Summary queued"),
