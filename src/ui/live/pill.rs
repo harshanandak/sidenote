@@ -1,0 +1,91 @@
+use super::{El, Palette, roles};
+use crate::ui::widgets::{ButtonRole, button};
+use rune::{Icon, el, icon, row, text};
+
+const HEIGHT: f32 = 32.0;
+const MARK_SIZE: f32 = 22.0;
+const LEADING: f32 = 8.0;
+const GAP: f32 = 6.0;
+const TRAILING: f32 = 10.0;
+const TIMER_START: f32 = LEADING + MARK_SIZE + GAP;
+const SAMPLE_WIDTH: f32 = 77.0;
+
+static WAVE: Icon = Icon {
+    name: "recording-pill-wave",
+    view: 15.0,
+    body: r#"<path transform="translate(-0.796 -2.5)"
+        d="M2.438 10.883 C2.749 10.883 3 10.632 3 10.321 L3 10 L3.42 9.89 L3.83 9.49
+        L4.25 8.99 L4.66 8.72 L5.08 8.88 L5.50 9.44 L5.91 10.13 L6.33 10.79 L6.74 11.39
+        L7.16 11.84 L7.58 12.05 L7.99 11.90 L8.41 11.28 L8.82 10.20 L9.24 8.91 L9.66 7.89
+        L10.07 7.65 L10.49 8.21 L10.91 9.15 L11.32 9.87 L11.74 10.06 L12.153 10"
+        fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static LINE: Icon = Icon {
+    name: "recording-pill-line",
+    view: 15.0,
+    body: r#"<path transform="translate(-0.796 -2.5)"
+        d="M2.438 10.883 C2.749 10.883 3 10.632 3 10.321 L3 10 L12.153 10"
+        fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+static TIP: Icon = Icon {
+    name: "recording-pill-tip",
+    view: 15.0,
+    body: r#"<path transform="translate(-0.796 -2.5)" d="M12.153 10 H14.153"
+        fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
+};
+
+pub(super) fn logo(p: Palette, paused: bool, active: bool) -> El {
+    let (key, label, help) = if paused {
+        ("meeting-resume", "Resume recording", "Resume")
+    } else {
+        ("meeting-pause", "Pause recording", "Pause")
+    };
+    let mark = el()
+        .key("recording-pill-mark")
+        .size(MARK_SIZE, MARK_SIZE)
+        .a11y_hidden()
+        .inert()
+        .child(
+            icon(if active { &WAVE } else { &LINE }, MARK_SIZE)
+                .color(p.ink)
+                .absolute(0.0, 0.0),
+        )
+        .child(
+            icon(&TIP, MARK_SIZE)
+                .color(p.warn.alpha(if active { 1.0 } else { 0.6 }))
+                .absolute(0.0, 0.0),
+        );
+    button("", key, ButtonRole::Ghost, p)
+        .size(HEIGHT, HEIGHT)
+        .radius(HEIGHT / 2.0)
+        .px(0.0)
+        .label(label)
+        .help(help)
+        .help_above()
+        .child(mark.absolute(LEADING, (HEIGHT - MARK_SIZE) / 2.0))
+}
+
+pub(super) fn view(p: Palette, active: bool, elapsed: String, logo: El) -> El {
+    let style = roles::Role {
+        lh: 16.0,
+        tracking: 0.0,
+        ..roles::CONTROL.bold()
+    }
+    .style();
+    let (width, _) = rune::text::measure(&elapsed, &[], style, None);
+    row()
+        .key("recording-logo-pill")
+        .h(HEIGHT)
+        .w((TIMER_START + width + TRAILING).max(SAMPLE_WIDTH))
+        .radius(HEIGHT / 2.0)
+        .fill(p.chip)
+        .items_center()
+        .gap(TIMER_START - HEIGHT)
+        .child(logo)
+        .child(
+            text(elapsed)
+                .key("recording-pill-time")
+                .font(style)
+                .color(if active { p.ink } else { p.soft }),
+        )
+}
