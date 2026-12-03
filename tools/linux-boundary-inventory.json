@@ -79,7 +79,7 @@
 
   "src/core/companies_tests.rs": "c6141791bb502b82e5386451c7a1ebfcdbbb3b45f8f81f66570b228b09a18a7e",
 
-  "src/core/config.rs": "2300eb3ca6d062b4d90b53f6c66c1654b42fbe26aaee8df9b755aff01a6c0a38",
+  "src/core/config.rs": "76d07ac7bcc9def4bd026d9e63318e2c226a3c6ece30f2c9cd16b2e587db8402",
 
   "src/core/daily_check.rs": "e830634ca87819e57167cbf8bc37c72ca7389f4c0f8ca0e1d3a2c9ceb49a6b87",
 
@@ -209,7 +209,7 @@
 
   "src/core/meeting_watch.rs": "ebbc5f6e1098ccd9a234f67fcd468ace7f0b04b42ce693cc52a8f91b38ae7e65",
 
-  "src/core/meetings.rs": "25b3b5c363de923985206f6e1cb3f3a5353a1e7ab654a924920a844e68dea097",
+  "src/core/meetings.rs": "3a9d30c2309b2c533fd1abd6343f35fdb35c37a176874dbbd6aae639551ca740",
 
   "src/core/meetings/paused_delete_tests.rs": "042150a0ac662b1b349a1c0fd1f239b11fe83c785377b4e693715970d9724a9a",
 

@@ -412,12 +412,18 @@ impl Config {
     }
 
     pub fn load_in(root: &Path) -> io::Result<Self> {
-        Self::load_with_scan(root, super::scan)
+        Self::load_with_scan(root, || {
+            operation(
+                super::meetings::scan_migration(root, &super::meetings_dir(), &super::peers_dir()),
+                "migration_read",
+                "legacy_settings",
+            )
+        })
     }
 
     fn load_with_scan(
         root: &Path,
-        scan: impl FnOnce() -> (Vec<super::Meeting>, Vec<String>),
+        scan: impl FnOnce() -> io::Result<Vec<super::Meeting>>,
     ) -> io::Result<Self> {
         let mut config = Self::read_config(root)?;
         if config.as_ref().is_none_or(|c| c.notes.is_none()) {
@@ -430,7 +436,7 @@ impl Config {
                 let mut migrated = match config {
                     Some(config) => config,
                     None => operation(
-                        Self::migrate(root, scan()),
+                        Self::migrate(root, scan()?),
                         "migration_read",
                         "legacy_settings",
                     )?,
@@ -611,15 +617,7 @@ impl Config {
         Ok(())
     }
 
-    fn migrate(
-        root: &Path,
-        (meetings, errors): (Vec<super::Meeting>, Vec<String>),
-    ) -> io::Result<Self> {
-        if !errors.is_empty() {
-            return Err(store_io::invalid(
-                "Could not inspect meetings for feature migration",
-            ));
-        }
+    fn migrate(root: &Path, meetings: Vec<super::Meeting>) -> io::Result<Self> {
         let store = TaskStore {
             root: root.to_owned(),
         };
@@ -783,14 +781,124 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn load_fixture(root: &Path) -> io::Result<Config> {
+        Config::load_with_scan(root, || {
+            super::super::meetings::scan_migration(
+                root,
+                &root.join("meetings"),
+                &root.join("peers"),
+            )
+        })
+    }
+
+    fn summary_fixture(root: &Path, folder: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let folder = root.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let summary = folder.join("english-summary.json");
+        std::fs::write(&summary, bytes).unwrap();
+        summary
+    }
+
+    #[test]
+    fn first_run_migrates_valid_meetings_with_damaged_summaries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        summary_fixture(root, "meetings/82701 Private fixture title", b"{");
+        summary_fixture(root, "meetings/82701-2", b"");
+        summary_fixture(root, "meetings/82701-3", b"{\"title\":\"\xc3");
+        summary_fixture(root, "peers/synthetic/82701-4", b"{}");
+        let config = load_fixture(root).unwrap();
+        assert!(config.notes.is_some());
+        assert!(config.features.other_devices);
+        assert!(Config::load_existing(root).unwrap().features.other_devices);
+        let log = std::fs::read_to_string(root.join("sidenote.log")).unwrap();
+        let mut messages = log
+            .lines()
+            .map(|line| line.split_once("listener: ").unwrap().1);
+        assert_eq!(
+            messages.next(),
+            Some("config migration skipped 3 malformed meeting summaries")
+        );
+        assert_eq!(messages.next(), None);
+    }
+
+    fn assert_migration_scan_fails(root: &Path) {
+        let error = load_fixture(root).err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(Config::read_config(root).unwrap().is_none());
+    }
+
+    #[test]
+    fn first_run_fails_on_meeting_listing_and_file_read_errors() {
+        use super::super::meeting_parts;
+
+        let listing = tempfile::tempdir().unwrap();
+        std::fs::write(listing.path().join("meetings"), b"not a directory").unwrap();
+        assert_migration_scan_fails(listing.path());
+
+        let saved = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(saved.path().join("meetings/82703-1/english-summary.json"))
+            .unwrap();
+        assert_migration_scan_fails(saved.path());
+
+        for (id, file) in [
+            ("82703-2", "english-summary.json"),
+            ("82703-3", "previous-summary.json"),
+            ("82703-4", "english-transcript.md"),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let session = meeting_parts::Meeting {
+                id: id.into(),
+                parts: vec![meeting_parts::Part {
+                    id: id.into(),
+                    started_ms: 82703,
+                    duration_ms: 60_000,
+                }],
+                ..Default::default()
+            };
+            session.save(root).unwrap();
+            session.write_view(root).unwrap();
+            std::fs::create_dir_all(meeting_parts::inputs(root).join(id).join(file)).unwrap();
+            assert_migration_scan_fails(root);
+        }
+
+        let pending = tempfile::tempdir().unwrap();
+        let root = pending.path();
+        let folder = root.join("meetings/82703-5");
+        std::fs::create_dir_all(folder.join("english-transcript.md")).unwrap();
+        std::fs::write(folder.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        super::super::recording_guard::keep_in(root, "82703-5").unwrap();
+        assert_migration_scan_fails(root);
+    }
+
+    #[test]
+    fn published_notes_skip_the_scan_and_preserve_config_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let summary = summary_fixture(root, "peers/synthetic/82704-1", b"{");
+        let first = load_fixture(root).unwrap();
+        assert!(first.notes.is_some());
+        assert!(!first.features.other_devices);
+
+        let mut raw: serde_json::Value = serde_json::from_slice(&read(root).unwrap()).unwrap();
+        raw["notes"]["future_notes_field"] = json!("keep this setting");
+        store_io::write(&root.join("config.json"), &raw).unwrap();
+        let before = read(root).unwrap();
+        std::fs::write(summary, b"{}").unwrap();
+
+        let reopened =
+            Config::load_with_scan(root, || panic!("published config rescanned meetings")).unwrap();
+        assert!(reopened.notes.is_some());
+        assert!(!reopened.features.other_devices);
+        assert_eq!(read(root).unwrap(), before);
+    }
+
     #[test]
     fn fresh_install_persists_its_channel_defaults() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        let installed = Config::load_with_scan(root, || {
-            super::super::scan_catalog(root, &root.join("meetings"), &root.join("peers"))
-        })
-        .unwrap();
+        let installed = load_fixture(root).unwrap();
         let reopened = Config::load_in(root).unwrap();
         for config in [installed, reopened] {
             assert!(config.features.tasks);
