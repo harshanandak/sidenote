@@ -958,7 +958,7 @@ mod tests {
 
     #[test]
     fn external_stop_preserves_focused_drafts() {
-        use hex::Msg::ObservedStatus;
+        use crate::ui::hex::Msg::ObservedStatus;
         if run_isolated("external_stop_preserves_focused_drafts") {
             return;
         }
