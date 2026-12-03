@@ -1,0 +1,184 @@
+use super::super::fixture::{fixture, tap};
+use crate::ui::{self, State, isolated_process};
+use rune::{ElementInfo, Key, Runtime};
+use serde_json::json;
+use sidenote::core::{self, companies::Companies};
+
+fn date(day: i64) -> chrono::DateTime<chrono::Local> {
+    chrono::DateTime::from_timestamp_millis(1_795_953_600_000 - day * 86_400_000)
+        .unwrap()
+        .into()
+}
+
+fn seed(s: &mut State, name: &str, label: &str, titles: &[&str], email: &str) {
+    let prototype = s.meetings[0].clone();
+    s.meetings.clear();
+    let tasks = json!([
+        {"id":"draft","task":"Draft copy","owner":"P Nair","status":"review","due":"2026-12-01"},
+        {"id":"invite","task":"Send agenda","owner":name,"status":"waiting"},
+        {"id":"notes","task":"Share notes","owner":name},
+        {"id":"closed","task":"Finish sketch","owner":name,"status":"done"},
+        {"id":"other","task":"Confirm venue","owner":"Meetings-4"}
+    ]);
+    for day in [3, -1, 0, 4, 1, 2] {
+        let summary = if day < 0 {
+            json!({"title":"Unrelated","people":["Meetings-4"]})
+        } else {
+            let todo = if day == 0 { tasks.clone() } else { json!([]) };
+            json!({"title":titles[day as usize],"people":[name,"P Nair"],"todo":todo})
+        };
+        let mut meeting = prototype.clone();
+        meeting.id = format!("{}-1", date(day).timestamp_millis());
+        meeting.started = Some(date(day));
+        meeting.summary = serde_json::from_value(summary).unwrap();
+        meeting.title = meeting.summary.title.clone();
+        meeting.diary_title = meeting.title.clone();
+        s.meetings.push(meeting);
+    }
+    s.people.prefs.people_existing_meetings = Some(Default::default());
+    s.people.prefs.people_since_ms = Some(0);
+    s.tasks.teams = serde_json::from_value(json!({"teams":[
+        {"id":"design","name":label,"members":[name,"Meetings-4"],"aliases":{"P Nair":name}}
+    ]}))
+    .unwrap();
+    let meetings = &s.meetings;
+    let t = &mut s.tasks;
+    t.all = core::build_tasks(meetings, &t.pipeline, &t.projects, &t.overrides, &t.checked);
+    s.companies.data = Companies::link(&s.store.root, "P Nair", None, Some(email.into())).unwrap();
+    s.go_home();
+}
+
+fn settle(rt: &mut Runtime<State>) {
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+}
+
+fn pane(rt: &Runtime<State>) -> Vec<ElementInfo> {
+    rt.elements()
+        .into_iter()
+        .filter(|el| el.path.contains("/person-card/"))
+        .collect()
+}
+
+fn rows(pane: &[ElementInfo], section: &str) -> Vec<String> {
+    let prefix = format!("person-more-{section}-");
+    pane.iter()
+        .filter(|el| el.key.as_ref().is_some_and(|key| key.starts_with(&prefix)))
+        .map(|row| {
+            let prefix = format!("{}/", row.path);
+            pane.iter()
+                .filter(|el| el.path.starts_with(&prefix))
+                .filter_map(|el| el.text.as_deref())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
+#[test]
+fn person_history() {
+    let name = "ui::people::pane::tests::person_history";
+    if isolated_process::run("SIDENOTE_PEOPLE_HISTORY_TEST", name, |_| {}) {
+        return;
+    }
+    let name = format!("Priya {}", "N".repeat(100));
+    let team = "D".repeat(100);
+    let review = "R".repeat(100);
+    let email = format!("{}@brightside.example", "e".repeat(64));
+    let r = review.as_str();
+    let titles = [r, r, "Usability study", r, &"W".repeat(5000)];
+    let mut rt = fixture(1320.0, 820.0);
+    rt.update(|s, _| seed(s, &name, &team, &titles, &email));
+    rt.on_key = Some(ui::on_key);
+    let meetings: Vec<_> = titles
+        .iter()
+        .enumerate()
+        .map(|(day, title)| format!("{} {title}", date(day as i64).format("%a %-d")))
+        .collect();
+    let tasks = [
+        format!("Draft copy In review · Due Tue 1 Dec · {review}"),
+        format!("Send agenda Waiting on · {review}"),
+        format!("Share notes To do · {review}"),
+    ];
+    for (width, height) in [(1320.0, 820.0), (390.0, 844.0)] {
+        rt.set_viewport((width, height), 1.0);
+        settle(&mut rt);
+        if !rt.state.sidebar_is_open() {
+            tap(&mut rt, "sidebar-toggle");
+        }
+        tap(&mut rt, "nav-people");
+        if width == 390.0 {
+            rt.set_full_keyboard_access(false);
+            rt.set_tab_visits_controls(false);
+            tap(&mut rt, "people-search");
+            for key in [Key::Text("Priya".into()), Key::Tab, Key::Enter] {
+                rt.key(key.into());
+                settle(&mut rt);
+            }
+        } else {
+            assert!(rt.find("person-more-meetings-4").is_some());
+            tap(&mut rt, &format!("person-open-{}", name.to_lowercase()));
+        }
+        let [x, y, w, h] = rt.presented("people-panel").unwrap().0;
+        let [ax, ay, aw, _] = rt.presented("ask-wrap").unwrap().0;
+        assert_eq!(w, if width == 390.0 { width } else { 372.0 });
+        assert!(y + h <= ay + 0.5 || ax + aw <= x + 0.5);
+        let initial = pane(&rt);
+        let last = format!("5, last on {}", date(0).format("%a %-d"));
+        let chip = format!("{review} +2");
+        let texts: Vec<_> = initial.iter().filter_map(|el| el.text.as_deref()).collect();
+        for text in [
+            &name,
+            &email,
+            &team,
+            "Our team",
+            &chip,
+            &last,
+            "Open tasks 3",
+            "Recent meetings 5",
+        ] {
+            assert!(texts.contains(&text), "{text}");
+        }
+        for el in initial.iter().filter(|el| el.text.is_some()) {
+            let [left, _, width, _] = el.rect;
+            assert!(left >= x && left + width <= x + w + 0.5, "{:?}", el.text);
+        }
+        for (section, expected, batch) in [
+            ("tasks", tasks.as_slice(), 2),
+            ("meetings", meetings.as_slice(), 4),
+        ] {
+            assert_eq!(rows(&pane(&rt), section), expected[..batch]);
+            let control = format!("person-more-{section}");
+            rt.update(|_, tx| tx.scroll_into_view_in("people-detail-scroll", &control));
+            settle(&mut rt);
+            tap(&mut rt, &control);
+            settle(&mut rt);
+            let expanded = pane(&rt);
+            assert_eq!(rows(&expanded, section), expected);
+            let focused = |el: &ElementInfo| el.focused && el.key.as_ref() == Some(&control);
+            assert!(expanded.iter().any(focused));
+        }
+        let viewport = rt.presented("people-detail-scroll").unwrap().0;
+        let is_row = |el: &ElementInfo| el.key.as_deref() == Some("person-more-meetings-4");
+        let row = pane(&rt).into_iter().find(is_row).unwrap().rect;
+        assert!(row[3] > viewport[3], "fixture row must exceed the viewport");
+        let offset = row[1] - viewport[1];
+        assert!(offset.abs() <= 0.5, "row top offset {offset}");
+    }
+    rt.update(|s, _| {
+        s.companies.data = Companies::link(&s.store.root, &name, None, Some("".into())).unwrap();
+        s.tasks.all.clear();
+    });
+    settle(&mut rt);
+    let empty = pane(&rt);
+    let extra = |el: &ElementInfo| {
+        let text = el.text.as_deref().unwrap_or_default();
+        el.key.as_deref() == Some("person-email-address") || text.starts_with("Open tasks ")
+    };
+    assert!(rows(&empty, "tasks").is_empty() && !empty.iter().any(extra));
+    rt.update(|s, _| s.meetings.clear());
+    settle(&mut rt);
+    assert!(rt.presented("people-panel").is_none());
+    isolated_process::acknowledge_pass();
+}

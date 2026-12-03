@@ -54,6 +54,7 @@ pub struct TeamEditor {
     pub member_search: TextEdit,
 }
 pub struct PeopleUi {
+    history_pages: std::cell::RefCell<pane::HistoryPages>,
     pub affiliations: core::people::Affiliations,
     pub tab: usize,
     pub search: TextEdit,
@@ -86,6 +87,7 @@ impl PeopleUi {
             None
         };
         Self {
+            history_pages: Default::default(),
             affiliations: core::people::Affiliations::identity(config),
             tab: prefs
                 .settings_tabs
