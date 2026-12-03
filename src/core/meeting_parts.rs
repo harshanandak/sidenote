@@ -311,47 +311,31 @@ fn discard_empty_record(
     draft: Draft,
 ) -> io::Result<()> {
     let folder = inputs(root).join(&m.id);
-    match (
-        &draft,
-        std::fs::metadata(folder.join(super::live::NOTES_FILE)),
-    ) {
-        (_, Ok(meta)) if meta.is_file() => {
-            if m.pending_start_ms.take().is_some() || m.phase != Phase::Ended {
-                m.phase = Phase::Ended;
-                store_io::write(record, &m)?;
-            }
-            return Ok(());
-        }
-        (_, Err(error)) if error.kind() != io::ErrorKind::NotFound => return Err(error),
-        (Draft::Primary, _) => {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "The primary notes file is missing",
-            ));
-        }
-        // Remove the record first so a blocked inputs directory cannot restore this draft.
-        (Draft::Recovery, _) => std::fs::remove_file(record)?,
-        _ => {}
-    }
-    if let Err(error) = std::fs::remove_dir_all(folder)
-        && error.kind() != io::ErrorKind::NotFound
+    if matches!(draft, Draft::Primary)
+        && !std::fs::metadata(folder.join(super::live::NOTES_FILE))?.is_file()
     {
-        return Err(error);
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "The primary notes file is missing",
+        ));
     }
-    if !matches!(draft, Draft::Recovery) {
-        std::fs::remove_file(record)?;
+    if remove_empty_inputs(&folder, &m.view_manifest()).unwrap_or(false) {
+        return std::fs::remove_file(record);
+    }
+    if m.pending_start_ms.take().is_some() || m.phase != Phase::Ended {
+        m.phase = Phase::Ended;
+        store_io::write(record, &m)?;
     }
     Ok(())
 }
 
-fn generated_empty_manifest(path: &Path) -> io::Result<bool> {
+fn generated_empty_manifest(path: &Path, expected: &serde_json::Value) -> io::Result<bool> {
     if !file_reads::regular(&std::fs::symlink_metadata(path)?) {
         return Ok(false);
     }
     let raw = file_reads::read(path, file_reads::SUMMARY_MAX)?;
-    Ok(serde_json::from_slice::<serde_json::Value>(raw.as_ref()).is_ok_and(|value| {
-        value == serde_json::json!({"schema_version":1,"status":"complete","created_at_ms":null,"duration_ms":0})
-    }))
+    Ok(serde_json::from_slice::<serde_json::Value>(raw.as_ref())
+        .is_ok_and(|value| &value == expected))
 }
 
 #[cfg(test)]
@@ -379,40 +363,7 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     if !m.is_empty() {
         return Ok(Some(m));
     }
-    let folder = inputs(root).join(id);
-    let removal = match std::fs::symlink_metadata(&folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Some((None, false)),
-        Err(error) => return Err(error),
-        Ok(meta) if meta.is_dir() && !crate::platform::linked(&meta) => {
-            let entries = std::fs::read_dir(&folder)?
-                .take(2)
-                .collect::<io::Result<Vec<_>>>()?;
-            match entries.as_slice() {
-                [] => Some((None, true)),
-                [entry] => {
-                    let manifest = entry.path();
-                    if manifest
-                        .file_name()
-                        .is_some_and(|name| name == "manifest.json")
-                        && generated_empty_manifest(&manifest)?
-                    {
-                        Some((Some(manifest), true))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
-        }
-        Ok(_) => None,
-    };
-    if let Some((manifest, folder_exists)) = removal {
-        if let Some(manifest) = manifest {
-            std::fs::remove_file(manifest)?;
-        }
-        if folder_exists {
-            std::fs::remove_dir(&folder)?;
-        }
+    if remove_empty_inputs(&inputs(root).join(id), &m.view_manifest())? {
         std::fs::remove_file(&record)?;
     } else {
         m.phase = Phase::Ended;
@@ -420,6 +371,43 @@ pub fn restore_empty(root: &Path, id: &str) -> io::Result<Option<Meeting>> {
     }
     Ok(None)
 }
+
+/// Only a generated view can be removed from an otherwise empty inputs directory.
+fn remove_empty_inputs(folder: &Path, expected: &serde_json::Value) -> io::Result<bool> {
+    match std::fs::symlink_metadata(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+        Ok(meta) if !meta.is_dir() || crate::platform::linked(&meta) => return Ok(false),
+        Ok(_) => {}
+    }
+    let entries = std::fs::read_dir(folder)?
+        .take(2)
+        .collect::<io::Result<Vec<_>>>()?;
+    let manifest = match entries.as_slice() {
+        [] => None,
+        [entry] if entry.file_name() == "manifest.json" => {
+            let manifest = entry.path();
+            if !generated_empty_manifest(&manifest, expected)? {
+                return Ok(false);
+            }
+            std::fs::remove_file(&manifest)?;
+            Some(manifest)
+        }
+        _ => return Ok(false),
+    };
+    if let Err(error) = std::fs::remove_dir(folder) {
+        if error.kind() == io::ErrorKind::NotFound {
+            return Ok(true);
+        }
+        if let Some(manifest) = manifest {
+            // Another file or a lock can stop removal. Restore only our view, without replacing anything.
+            let _ = store_io::publish(&manifest, &serde_json::to_vec_pretty(expected)?);
+        }
+        return Err(error);
+    }
+    Ok(true)
+}
+
 pub fn inputs(root: &Path) -> PathBuf {
     root.join("local/meeting-inputs")
 }

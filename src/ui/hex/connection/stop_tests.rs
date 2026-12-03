@@ -138,6 +138,29 @@ fn restored_initial_start_retires_and_preserves_draft() {
         draft
     );
     assert_eq!(api.data.lock().unwrap().starts, 0);
+}
+
+#[test]
+fn restored_empty_start_is_removed_and_admits_new_meeting() {
+    if isolated_api_test("restored_empty_start_is_removed_and_admits_new_meeting") {
+        return;
+    }
+    use sidenote::core::{self, meeting_parts};
+    let (api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let pending =
+        meeting_parts::Meeting::pending(&root, chrono::Utc::now().timestamp_millis() - 26_000)
+            .unwrap();
+    let folder = meeting_parts::inputs(&root).join(&pending.id);
+    assert!(folder.join("manifest.json").is_file());
+    state.hex.parts_restore_checked = false;
+
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(state.live.is_none());
+    assert!(!state.pending_recording_start());
+    assert!(meeting_parts::read(&root, &pending.id).unwrap().is_none());
+    assert!(!folder.exists());
+    assert_eq!(api.data.lock().unwrap().starts, 0);
 
     #[cfg(windows)]
     {

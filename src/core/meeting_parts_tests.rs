@@ -1505,11 +1505,6 @@ fn failed_first_start_drops_the_pending_record_but_keeps_a_meeting_with_parts() 
     let hex = root.path().join("hex");
     let pending = Meeting::pending(root.path(), 100).unwrap();
     assert!(inputs(root.path()).join(&pending.id).exists());
-    std::fs::write(
-        inputs(root.path()).join(&pending.id).join("stray"),
-        b"fixture",
-    )
-    .unwrap();
     assert!(discard_pending(root.path(), &pending.id, Draft::Empty).unwrap());
     assert!(read(root.path(), &pending.id).unwrap().is_none());
     assert!(!inputs(root.path()).join(&pending.id).exists());
@@ -1518,6 +1513,36 @@ fn failed_first_start_drops_the_pending_record_but_keeps_a_meeting_with_parts() 
     Meeting::begin(root.path(), "200-2", 200).unwrap();
     discard_pending(root.path(), "200-2", Draft::Empty).unwrap();
     assert_eq!(read(root.path(), "200-2").unwrap().unwrap().parts.len(), 1);
+}
+
+#[test]
+fn retiring_a_zero_part_start_keeps_unrecognized_inputs() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for (since, name) in [(100, ".notes.md.fixture.tmp"), (200, "attachment.txt")] {
+        let pending = Meeting::pending(root, since).unwrap();
+        let folder = inputs(root).join(&pending.id);
+        let manifest = folder.join("manifest.json");
+        let original_view = std::fs::read(&manifest).unwrap();
+        if since == 100 {
+            std::fs::remove_file(&manifest).unwrap();
+        }
+        let content = folder.join(name);
+        std::fs::write(&content, b"Synthetic draft content").unwrap();
+
+        assert!(
+            retire_start(root, &pending.id, since, Some(Draft::Empty))
+                .unwrap()
+                .is_none()
+        );
+        let saved = read(root, &pending.id).unwrap().unwrap();
+        assert_eq!(saved.pending_start_ms, None);
+        assert_eq!(saved.phase, Phase::Ended);
+        assert_eq!(std::fs::read(&content).unwrap(), b"Synthetic draft content");
+        if since == 200 {
+            assert_eq!(std::fs::read(&manifest).unwrap(), original_view);
+        }
+    }
 }
 
 #[test]
