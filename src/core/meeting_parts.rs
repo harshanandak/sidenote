@@ -861,12 +861,16 @@ impl Meeting {
     }
 
     pub fn restore_view(mut self, root: &Path, hex: &Path) -> io::Result<Self> {
+        let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        self = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         self.refresh(hex)?;
         if self.phase == Phase::Recording {
             self.phase = Phase::Paused;
         }
-        self.save(root)?;
-        self.write_view(root)?;
+        store_io::write(&record, &self)?;
+        self.write_view_claimed(root)?;
         Ok(self)
     }
 }

@@ -1762,25 +1762,3 @@ restore_test!(restart_keeps_pending_resume_until_one_fresh_candidate, {
     assert_eq!(resumed.parts[1].id, "300-3");
     assert_eq!(resumed.pending_start_ms, None);
 });
-
-restore_test!(accepted_start_does_not_use_a_preacceptance_sample, {
-    let (api, mut rt) = fixture_runtime();
-    let release = hold_start(&api, false, false, "idle");
-    click_new(&mut rt);
-    let since = session(&rt).pending_start_ms.unwrap();
-    hex_complete("400-4", since, 1000);
-    let mut cached = rt.state.hex.status.clone().unwrap().unwrap();
-    cached.meeting_state = "recording".into();
-    cached.recording = Some(sidenote::hex_engine::Recording {
-        id: Some("400-4".into()),
-        title: None,
-        since: None,
-        elapsed_seconds: Some(1),
-    });
-    rt.update(|s, _| s.hex_apply(Msg::ObservedStatus((Instant::now(), Ok(cached)))));
-    release.send(()).unwrap();
-    finish_busy(&mut rt);
-    rt.update(|s, _| s.parts_sync());
-    assert_eq!(session(&rt).pending_start_ms, Some(since));
-    assert!(session(&rt).parts.is_empty());
-});

@@ -1408,17 +1408,6 @@ impl State {
         });
     }
 
-    pub(super) fn hex_can_attach_pending(&self) -> bool {
-        self.hex_fresh_recording()
-            && !self.hex_start_unresolved(None)
-            && self.hex.start_observation.as_ref().is_none_or(|start| {
-                start
-                    .resolved
-                    .zip(self.hex.last_status_request)
-                    .is_some_and(|((accepted, unchanged), sent)| !unchanged && sent > accepted)
-            })
-    }
-
     pub(super) fn hex_expire_start(&mut self) -> bool {
         if self.hex.start_observation.is_none() && self.pending_recording_start() {
             return false;

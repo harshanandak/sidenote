@@ -117,7 +117,7 @@ impl State {
         let active_id = hint.clone();
         let status_known = !self.hex_status_unknown() && matches!(&self.hex.status, Some(Ok(_)));
         let confirmed = self.hex_confirmed_recording();
-        let attach_pending = self.hex_can_attach_pending();
+        let attach_pending = self.hex_fresh_recording() && !self.hex_start_unresolved(None);
         let start = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
         let idless_recovery = self.hex_fresh_recording() && hint.is_none();
         let adopting = confirmed

@@ -1229,6 +1229,32 @@ fn restart_joins_resume_completed_before_status_arrived() {
 }
 
 #[test]
+fn restore_does_not_revive_a_pending_marker_consumed_by_the_listener() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut candidate = Meeting::begin(root, "100-1", 100).unwrap();
+    candidate.phase = Phase::Paused;
+    candidate.pending_start_ms = Some(200);
+    candidate.save(root).unwrap();
+    let candidate = read(root, &candidate.id).unwrap().unwrap();
+    part(&hex, "200-2", 2000, "complete");
+    assert!(held_in(root, &hex, "200-2").unwrap());
+
+    let restored = candidate.restore_view(root, &hex).unwrap();
+    let mut saved = read(root, &restored.id).unwrap().unwrap();
+    assert_eq!(restored.pending_start_ms, None);
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(restored.parts, saved.parts);
+    assert_eq!(saved.parts[1].id, "200-2");
+    part(&hex, "210-3", 1000, "recording");
+    let attached = saved.adopt_part(root, &hex, Some("210-3"), true).unwrap();
+    assert!(!attached);
+    assert!(owner(root, "210-3").unwrap().is_none());
+}
+
+#[test]
 fn completion_waits_when_another_part_is_inside_the_resume_window() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
