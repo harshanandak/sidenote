@@ -1758,21 +1758,21 @@ restore_test!(restart_keeps_pending_resume_until_one_fresh_candidate, {
     pending.save(&sidenote::core::state_dir()).unwrap();
     rt.state.live = None;
     scan_restore(&mut rt);
-    let waiting = |rt: &Runtime<State>| {
+    let waiting = || {
         let m = meeting_parts::read(&sidenote::core::state_dir(), &id)
             .unwrap()
             .unwrap();
         assert_eq!(m.pending_start_ms, Some(since));
         assert_eq!(m.parts.len(), 1);
     };
-    waiting(&rt); // startup idle is an observation, not retirement
+    waiting(); // startup idle is an observation, not retirement
     start_fixture(&api, "recording", Some("300-3"));
     deliver_status(&mut rt); // ID precedes its manifest
-    waiting(&rt);
+    waiting();
     hex_complete("500-5", since + 60_000, 1000);
     start_fixture(&api, "recording", Some("500-5"));
     deliver_status(&mut rt);
-    waiting(&rt);
+    waiting();
     assert!(
         meeting_parts::owner(&sidenote::core::state_dir(), "500-5")
             .unwrap()
@@ -1784,7 +1784,7 @@ restore_test!(restart_keeps_pending_resume_until_one_fresh_candidate, {
     let bad = hex.join("400-4/manifest.json");
     std::fs::create_dir_all(&bad).unwrap();
     deliver_status(&mut rt);
-    waiting(&rt); // an unreadable candidate must not make the scan look unique
+    waiting(); // an unreadable candidate must not make the scan look unique
     meetings_pointer(&mut rt);
     tap(&mut rt, "recording-open");
     assert_eq!(session(&rt).id, id);
