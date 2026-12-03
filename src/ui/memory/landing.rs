@@ -26,6 +26,11 @@ fn search(s: &State, k: &Kit, p: Palette) -> El {
         .leading_icon_size(icons::ROW)
         .placeholder("Ask or search what Sidenote remembers")
         .on_edit(|s: &mut State| &mut s.memory.search)
+        .on_change(|s: &mut State, _| {
+            if s.memory.browse {
+                s.reconcile_memory_selection();
+            }
+        })
         .on_key(search_key)
         .on_submit(|s: &mut State, _| {
             let q = s.memory.search.text.clone();
@@ -310,7 +315,7 @@ fn sources(s: &State, values: &[MemorySource], prefix: &str, p: Palette) -> El {
     out
 }
 
-pub(super) fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
+fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
     let pr = &pp.proposal;
     let target = pr.target_id.as_deref().and_then(|id| s.memory.record(id));
     let id = pr.id.clone();
@@ -392,12 +397,7 @@ pub(super) fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> 
                 )
                 .border(1.0, p.line)
                 .on_press(move |s: &mut State| s.proposal_reject(&reject_id)),
-            )
-            .children(s.memory.browse.then(|| {
-                let id = id.clone();
-                button("Open", format!("memory-proposal-open-{id}"), false, p)
-                    .on_press(move |s: &mut State| s.open_record(&id))
-            })),
+            ),
     );
     if s.memory.comment_for.as_deref() == Some(&id) {
         let save_id = id.clone();

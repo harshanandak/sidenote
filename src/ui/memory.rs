@@ -701,27 +701,22 @@ impl State {
         .into();
         prefs.memory_project = self.memory.project.clone();
         prefs.memory_meeting = self.memory.meeting.clone();
+        self.save_memory_prefs(prefs);
+    }
+
+    fn save_memory_prefs(&mut self, prefs: sidenote::core::UiPrefs) {
         if prefs.save(&self.store.root).is_err() {
             self.memory.notice = Some("Could not remember filters on this PC.".into());
         }
     }
 
     fn set_memory_kind(&mut self, kind: Option<RecordType>) {
-        self.memory.filter_menu = None;
-        self.close_record();
-        if self.memory.editing {
-            return;
+        if self.change_memory_filters(|m| m.kind = kind) {
+            self.close_record();
+            let mut prefs = sidenote::core::UiPrefs::load(&self.store.root);
+            prefs.memory_kind = kind;
+            self.save_memory_prefs(prefs);
         }
-        self.memory.kind = kind;
-        let m = &mut self.memory;
-        if m.cursor
-            .as_ref()
-            .is_some_and(|id| !m.shown_ids().contains(id))
-        {
-            m.cursor = None;
-            m.keyboard = false;
-        }
-        self.write_memory_filters(true);
     }
 
     pub(super) fn clear_memory_pending(&mut self) {
@@ -729,8 +724,7 @@ impl State {
     }
 
     pub(super) fn set_memory_view(&mut self, tab: Tab) {
-        if self.memory.tab != tab
-            && self.change_memory_filters(|m| m.tab = tab)
+        if (self.memory.tab == tab || self.change_memory_filters(|m| m.tab = tab))
             && matches!(tab, Tab::All | Tab::Review)
         {
             self.save_memory_filters();
@@ -750,6 +744,14 @@ impl State {
             return false;
         }
         change(&mut self.memory);
+        self.reconcile_memory_selection();
+        true
+    }
+
+    fn reconcile_memory_selection(&mut self) {
+        if self.memory.editing {
+            return;
+        }
         if self
             .memory
             .cursor
@@ -760,7 +762,6 @@ impl State {
             self.memory.cursor = None;
             self.memory.keyboard = false;
         }
-        true
     }
 
     pub fn open_record(&mut self, id: &str) {
@@ -1531,7 +1532,7 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
     out
 }
 
-fn proposal_list(s: &State, k: &Kit, lay: Lay, p: Palette) -> El {
+fn proposal_list(s: &State, lay: Lay, p: Palette) -> El {
     let m = &s.memory;
     let proposals: Vec<_> = layout::proposals(m, m.kind).collect();
     if proposals.is_empty() {
@@ -1549,13 +1550,6 @@ fn proposal_list(s: &State, k: &Kit, lay: Lay, p: Palette) -> El {
             "No proposals waiting",
             "When the daily check suggests a change to memory, it waits here for you to accept or reject it.",
             p,
-        );
-    }
-    if layout::pending_only(m.tab) {
-        return col().w_full().gap(8.0).children(
-            proposals
-                .into_iter()
-                .map(|pp| landing::proposal(s, k, pp, p).key(format!("mprop-{}", pp.proposal.id))),
         );
     }
     let mut g = col().w_full().mt(10.0).gap(1.0);
@@ -1680,7 +1674,7 @@ fn list_column(
         }
     } else {
         doc = doc.child(layout::toolbar(s, k, p, layer).mb(6.0));
-        doc = doc.child(proposal_list(s, k, lay, p));
+        doc = doc.child(proposal_list(s, lay, p));
         if !layout::pending_only(m.tab) {
             doc = doc.child(record_list(s, width, p));
         }
@@ -2621,6 +2615,19 @@ mod refresh_tests {
             .0
     }
 
+    fn memory_key(rt: &mut Runtime<State>, key: Key) {
+        rt.key(key.into());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn press_memory_button(rt: &mut Runtime<State>, key: &str) {
+        rt.update(|_, tx| tx.focus(key, true));
+        rt.frame(0.0);
+        memory_key(rt, Key::Text(" ".into()));
+    }
+
     fn has_text(rt: &Runtime<State>, text: &str) -> bool {
         rt.elements()
             .iter()
@@ -2943,6 +2950,7 @@ mod refresh_tests {
         .map(|(width, sidebar_open, panel_open)| {
             let mut state = memory_page_state(true);
             state.sidebar_open.set(sidebar_open);
+            state.memory.tab = Tab::Review;
             state.memory.proposals = vec![sample_proposal()];
             if panel_open {
                 state.open_record("sample");
@@ -3139,7 +3147,7 @@ mod refresh_tests {
             );
         };
         assert_reopens(Tab::Review);
-        click_memory_key(&mut rt, "memory-proposal-open-sample");
+        click_memory_key(&mut rt, "mprop-sample");
         assert!(rt.find("memory-panel").is_some());
         click_memory_key(&mut rt, "memory-view-Accepted");
         assert_eq!(rt.state.memory.shown_ids(), ["decision"]);
@@ -3215,13 +3223,28 @@ mod refresh_tests {
             click_memory_key(&mut rt, "memory-browse");
             rt
         };
-        for (name, tab, layout) in [
-            ("Pending", Tab::Review, "Auto · Deck"),
-            ("All", Tab::All, "Auto · Matrix"),
-        ] {
+        let mut rt = launch();
+        let saved_all = sidenote::core::UiPrefs::load(root.path());
+        rt.update(|s, _| {
+            s.go_home();
+            s.check_open = true;
+        });
+        click_memory_key(&mut rt, "diary-memory-all");
+        click_memory_key(&mut rt, "memory-browse");
+        assert_eq!(rt.state.memory.tab, Tab::Review);
+        press_memory_button(&mut rt, "memory-view-Pending");
+        assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);
+        assert_eq!(launch().state.memory.tab, Tab::Review);
+        saved_all.save(root.path()).unwrap();
+        press_memory_button(&mut rt, "memory-filter-type");
+        select_memory_item(&mut rt, "Decisions (2)");
+        let prefs = sidenote::core::UiPrefs::load(root.path());
+        assert!(!prefs.memory_pending);
+        assert_eq!(prefs.memory_kind, Some(RecordType::Decision));
+        for (name, tab) in [("Pending", Tab::Review), ("All", Tab::All)] {
             let mut rt = launch();
-            click_memory_key(&mut rt, &format!("memory-view-{name}"));
-            assert!(has_text(&rt, layout));
+            press_memory_button(&mut rt, &format!("memory-view-{name}"));
+            assert!(has_text(&rt, "Auto · List"));
             assert_eq!(
                 sidenote::core::UiPrefs::load(root.path()).memory_pending,
                 tab == Tab::Review,
@@ -3229,10 +3252,40 @@ mod refresh_tests {
             assert_eq!(launch().state.memory.tab, tab);
         }
         let mut rt = launch();
-        click_memory_key(&mut rt, "memory-view-Review");
-        assert!(has_text(&rt, "Auto · Deck"));
+        press_memory_button(&mut rt, "memory-view-Review");
+        assert!(has_text(&rt, "Auto · List"));
         assert_eq!(rt.state.memory.shown_ids(), ["conflict"]);
         assert_eq!(launch().state.memory.tab, Tab::All);
+    }
+
+    fn pending_page() -> Runtime<State> {
+        let mut state = memory_page_state(true);
+        let mut other = sample_proposal();
+        other.proposal.id = "other".into();
+        other.proposal.text = "Alternate synthetic proposal".into();
+        state.memory.tab = Tab::Review;
+        state.memory.proposals = vec![sample_proposal(), other];
+        render_memory_page(state, 1320.0)
+    }
+
+    #[test]
+    fn memory_search_hides_the_filtered_proposal_and_its_actions() {
+        let mut rt = pending_page();
+        rt.on_key = Some(super::super::on_key);
+        memory_key(&mut rt, Key::Down);
+        let palette = theme::palette(rt.state.theme_mode.is_dark(Env::default().system_dark));
+        let highlighted = rt
+            .elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some("mprop-sample") && el.fill == palette.chip);
+        memory_key(&mut rt, Key::Enter);
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
+        assert!(rt.find("prop-accept").is_some() && rt.find("prop-reject").is_some());
+        click_memory_key(&mut rt, "mem-search");
+        memory_key(&mut rt, Key::Text("Alternate".into()));
+        assert!(rt.find("mprop-other").is_some() && rt.find("mprop-sample").is_none());
+        assert!(rt.find("prop-accept").is_none() && rt.find("prop-reject").is_none());
+        assert!(highlighted);
     }
 
     #[test]

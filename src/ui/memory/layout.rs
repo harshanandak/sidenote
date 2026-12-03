@@ -25,11 +25,6 @@ pub(super) fn proposals(
 
 pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let tab = s.memory.tab;
-    let layout = if pending_only(tab) {
-        "Auto · Deck"
-    } else {
-        "Auto · Matrix"
-    };
     let filters = row().w_full().flex_wrap().gap(8.0).items_center().children(
         [
             ("Pending", Tab::Review),
@@ -44,6 +39,6 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
         }),
     );
     landing::toolbar(s, k, p, layer)
-        .child(roles::CONTROL.wrap(layout, p.soft))
+        .child(roles::CONTROL.wrap("Auto · List", p.soft))
         .child(filters)
 }
