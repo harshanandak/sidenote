@@ -220,6 +220,70 @@ fn fact(icon: &'static rune::Icon, p: Palette) -> El {
         .child(icons::draw(icon, 15.0, p.faint).a11y_hidden())
 }
 
+fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
+    use core::{
+        meeting_parts::Phase,
+        notes::{JobState, Request},
+        recording_guard::Eligibility,
+    };
+
+    let session = if m.device.is_none() {
+        core::meeting_parts::read(&s.store.root, &m.id)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let job = s.ai_notes.jobs.get(&m.id).filter(|_| m.device.is_none());
+    let short = || {
+        let receipt = |id: &str| core::recording_guard::receipt(&s.store.root, id);
+        match receipt(&m.id) {
+            Eligibility::Short => true,
+            Eligibility::Unknown => session.as_ref().is_some_and(|session| {
+                matches!(session.parts.as_slice(), [part] if receipt(&part.id) == Eligibility::Short)
+            }),
+            _ => false,
+        }
+    };
+    let (label, dot, ink) = match (session.as_ref().map(|session| session.phase), job) {
+        (Some(Phase::Recording), _) => return None,
+        (Some(Phase::Paused), _) => ("Paused", p.warn, p.ink),
+        (_, Some(job)) if matches!(job.state, JobState::Queued | JobState::Running) => {
+            (notes_status::list_label(job)?, p.soft, p.ink)
+        }
+        _ if m.device.is_none() && s.pending_notes_submissions.contains_key(&m.id) => {
+            ("Preparing notes…", p.soft, p.ink)
+        }
+        (_, Some(job)) if notes_status::is_failure(&job.state) => {
+            let label = if matches!(job.request, Some(Request::SortAgain | Request::RedoTasks)) {
+                notes_status::label(&job.state)
+            } else {
+                "Notes failed"
+            };
+            (label, p.danger, p.ink)
+        }
+        _ if m.device.is_none() && short() => ("Too short for notes", p.warn, p.ink),
+        _ if m.has_summary()
+            && summary_has_content(&m.summary, next_steps(s, m).next().is_some()) =>
+        {
+            ("Notes are ready", p.ok, p.ok)
+        }
+        _ => return None,
+    };
+    let status = roles::Role {
+        lh: roles::TITLE.lh,
+        ..CONTROL.medium()
+    };
+    Some(
+        row()
+            .key("meeting-notes-state")
+            .gap(6.0)
+            .items_center()
+            .child(widgets::dot(8.0, dot).a11y_hidden())
+            .child(status.line(label, ink).key("meeting-notes-state-text")),
+    )
+}
+
 fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
     let date = m.started.map(|d| d.format("%a %-d %b, %H:%M").to_string());
     let duration = m.minutes.map(|n| format!("{n} min"));
@@ -459,7 +523,7 @@ fn header(
             }
             true
         });
-    let mut facts_items = Vec::new();
+    let mut facts_items: Vec<_> = notes_fact(s, m, p).into_iter().collect();
     facts_items.extend(meeting_facts(m, p));
     let mut people = Vec::new();
     for name in &m.summary.people {
@@ -599,6 +663,7 @@ fn narrative(
     body = body.children(crate::ui::live::recording_note(s, p));
     let draft = draft_summary(m);
     let summary = draft.as_ref().unwrap_or(&m.summary);
+    let steps: Vec<_> = next_steps(s, m).collect();
     if draft.is_some() {
         body = body.child(
             roles::META
@@ -607,9 +672,7 @@ fn narrative(
                 .mb(12.0),
         );
     }
-    if (!m.has_summary() && draft.is_none())
-        || (summary.context.is_empty() && summary.topics.is_empty() && summary.verify.is_empty())
-    {
+    if (!m.has_summary() && draft.is_none()) || !summary_has_content(summary, !steps.is_empty()) {
         return body.child(notes_status::meeting_banner(s, m, p).unwrap_or_else(|| {
             roles::READ
                 .wrap("No summary is available for this meeting.", p.soft)
@@ -617,10 +680,11 @@ fn narrative(
         }));
     }
     let mut first = true;
-    let mut heading = |label: &str, key, first, p| visit.heading(sections, label, key, first, p);
+    let mut heading =
+        |label: &str, key, first, count| visit.heading(sections, label, key, first, count, p);
     if !summary.context.is_empty() {
         body = body
-            .child(heading("Context", "sec-context".into(), first, p))
+            .child(heading("Context", "sec-context".into(), first, None))
             .child(
                 READ.wrap(summary.context.join(" "), p.body)
                     .key("ctx-0")
@@ -630,7 +694,12 @@ fn narrative(
     }
     let timed = m.timed();
     for (ti, topic) in summary.topics.iter().enumerate() {
-        body = body.child(heading(&topic.title, format!("topic-{}", ti + 1), first, p));
+        body = body.child(heading(
+            &topic.title,
+            format!("topic-{}", ti + 1),
+            first,
+            None,
+        ));
         first = false;
         for (i, (pi, pt)) in decisions_first(&topic.points).into_iter().enumerate() {
             body = body.child(
@@ -643,8 +712,9 @@ fn narrative(
             "Check before acting",
             "sec-verify".into(),
             first,
-            p,
+            None,
         ));
+        first = false;
         for (i, line) in summary.verify.iter().enumerate() {
             body = body.child(
                 READ.wrap(line, p.soft)
@@ -654,10 +724,92 @@ fn narrative(
             );
         }
     }
+    if !steps.is_empty() {
+        body = body.child(
+            col()
+                .w_full()
+                .key("meeting-next-steps")
+                .child(heading(
+                    "Next steps",
+                    "sec-next-steps".into(),
+                    first,
+                    Some(steps.len()),
+                ))
+                .children(steps.into_iter().map(|(task, todo)| {
+                    let done = core::todo_done(todo, s.tasks.checked.get(&m.id));
+                    let (mark, ink) = if done {
+                        (&*icons::DONE, p.faint)
+                    } else {
+                        (&*icons::CIRCLE, p.soft)
+                    };
+                    let owner = if task.mine == Some(true) {
+                        Some("You")
+                    } else {
+                        task.owner.as_deref()
+                    };
+                    row()
+                        .key(format!("meeting-next-step-{}", task.index))
+                        .w_full()
+                        .items_start()
+                        .gap(POINT_GAP)
+                        .py(2.0)
+                        .child(
+                            icons::draw(mark, icons::ROW, ink)
+                                .mt(3.0)
+                                .key(format!("meeting-next-step-state-{}", task.index))
+                                .role("img")
+                                .label(if done { "Done" } else { "Open" }),
+                        )
+                        .children(owner.map(|name| {
+                            roles::Role {
+                                lh: roles::TITLE.lh,
+                                ..CONTROL.medium()
+                            }
+                            .line(name, p.ink)
+                            .max_w(144.0)
+                            .shrink()
+                            .help_when_truncated(name)
+                            .px(6.0)
+                            .radius(6.0)
+                            .fill(p.chip)
+                            .key(format!("meeting-next-step-owner-{}", task.index))
+                        }))
+                        .child(
+                            READ.wrap(tasks::shown_title(s, task), p.body)
+                                .wrap_anywhere()
+                                .min_w(120.0)
+                                .grow(1.0)
+                                .selectable(true)
+                                .key(format!("meeting-next-step-title-{}", task.index)),
+                        )
+                })),
+        );
+    }
     body
         // The rows have no gap of their own (column gap 0), so a bordered banner needs its own room.
         .children(notes_status::meeting_banner(s, m, p).map(|banner| banner.mt(16.0)))
         .children(crate::ui::notes_status::provenance(m, p))
+}
+
+fn next_steps<'a>(
+    s: &'a State,
+    m: &'a Meeting,
+) -> impl Iterator<Item = (&'a TaskItem, &'a core::Todo)> {
+    s.tasks
+        .all
+        .iter()
+        .filter(|task| task.meeting_id == m.id && !task.manual)
+        .filter_map(|task| {
+            let todo = m.summary.todo.get(task.index)?;
+            (task.stable_id == todo.id && task.task == todo.text()).then_some((task, todo))
+        })
+}
+
+fn summary_has_content(summary: &core::Summary, has_steps: bool) -> bool {
+    has_steps
+        || !summary.context.is_empty()
+        || !summary.topics.is_empty()
+        || !summary.verify.is_empty()
 }
 
 fn rail_card(p: Palette) -> El {
@@ -1608,7 +1760,7 @@ mod tests {
                             assert_eq!(rail[2], 304.0);
                             assert_eq!(rail[1], 54.0);
                             if id == &short {
-                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 16.0, 152.0));
+                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 156.0));
                             }
                         } else {
                             section_absent(&rt, "meeting-rail-scroll");
@@ -1637,6 +1789,196 @@ mod tests {
                 }
             }
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn saved_meeting_facts_next_steps_and_rail_match_the_mock() {
+        if reading_test_in_parent("saved_meeting_facts_next_steps_and_rail_match_the_mock") {
+            return;
+        }
+        let ready = header_fixture(40, false, false, None);
+        let empty = header_fixture(41, false, true, Some("routed"));
+        let title_only = header_fixture(42, false, false, None);
+        let root = core::state_dir();
+        let meetings = core::meetings_dir();
+        let steps = [
+            ("Sam", "Send the revised pricing sheet today"),
+            (
+                "Ravi, volunteer coordinator for the city library open house planning and visitor welcome team",
+                "Confirm the delivery window with the courier",
+            ),
+        ];
+        let summary_path = meetings.join(&ready).join("english-summary.json");
+        let mut summary = serde_json::json!({
+            "title": "Library open house",
+            "made_by": {"language_passes": "routed"},
+            "to_settle": [{"question": "Who will bring extra maps?"}],
+            "todo": steps.map(|(owner, task)| serde_json::json!({"owner": owner, "task": task})),
+        });
+        std::fs::write(&summary_path, summary.to_string()).unwrap();
+        let jobs = root.join("local/notes-jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        std::fs::write(
+            meetings.join(&title_only).join("english-summary.json"),
+            r#"{"title":"Library open house"}"#,
+        )
+        .unwrap();
+        let store = core::settle::Store::new(root, meetings);
+        store
+            .publish_projects(
+                &ready,
+                "Library open house",
+                &serde_json::json!({"meeting_project":"Library","tasks":[]}),
+            )
+            .unwrap();
+
+        let mut rt = header_list(
+            HEADER_VIEWPORTS[0],
+            false,
+            &[&ready, &empty, &title_only],
+            None,
+        );
+        rt.update(|s, _| {
+            s.config.features.memory = true;
+            s.memory.settled = store.history().unwrap();
+            s.tasks.show_full_titles = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let shown = |rt: &Runtime<State>, key: &str, expected: &str| {
+            assert_eq!(element(rt, key).text.as_deref(), Some(expected));
+        };
+        press_visible(&mut rt, &format!("meeting-{title_only}"));
+        section_absent(&rt, "meeting-notes-state-text");
+        section_absent(&rt, "meeting-next-steps");
+        element(&rt, "meeting-empty-summary");
+        press_visible(&mut rt, "meeting-back");
+        let open = |rt: &mut Runtime<State>, id: &str| {
+            press_visible(rt, &format!("meeting-{id}"));
+            let status = element(rt, "meeting-notes-state-text");
+            assert_eq!(status.text.as_deref(), Some("Notes are ready"));
+            assert!(status.rect[0] + status.rect[2] <= element(rt, "meeting-date").rect[0]);
+        };
+        open(&mut rt, &empty);
+        section_absent(&rt, "meeting-next-steps");
+        press_visible(&mut rt, "meeting-back");
+        let id = &ready;
+        open(&mut rt, id);
+        let text_under = |rt: &Runtime<State>, key: &str| {
+            let path = element(rt, key).path + "/";
+            rt.elements()
+                .into_iter()
+                .filter(|item| item.path.starts_with(&path))
+                .filter_map(|item| item.text)
+                .collect::<Vec<_>>()
+        };
+        let task_copy = |rt: &Runtime<State>, i: usize, owner: &str, title: &str| {
+            let steps = text_under(rt, &format!("meeting-next-step-{i}"));
+            let rail = text_under(rt, &format!("meeting-task-{i}"));
+            assert_eq!(steps, [owner, title]);
+            assert_eq!(rail[0], title);
+            assert_eq!(rail[1].split(" · ").next(), Some(owner));
+        };
+        shown(&rt, "sec-next-steps", "Next steps");
+        shown(&rt, "next-steps-count", "2");
+        for (i, (owner, title)) in steps.into_iter().enumerate() {
+            task_copy(&rt, i, owner, title);
+        }
+        let rail = [
+            ("meeting-questions-toggle", "Open questions"),
+            ("meeting-task-count", "Tasks"),
+            ("meeting-memory-toggle", "Memory"),
+        ]
+        .map(|(key, label)| {
+            let item = element(&rt, key);
+            assert_eq!(item.label.as_deref(), Some(label));
+            item.rect[1]
+        });
+        assert!(rail[0] < rail[1] && rail[1] < rail[2]);
+        assert_eq!(element(&rt, "sec-next-steps").role, "heading");
+        let marker = "meeting-next-step-state-0";
+        assert_eq!(element(&rt, marker).label.as_deref(), Some("Open"));
+        let save = |rt: &mut Runtime<State>, edit: &dyn Fn(&mut State)| {
+            rt.update(|s, _| {
+                edit(s);
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while s.edit_busy || s.areas.refresh_pending {
+                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                    let event = s.events_rx.recv_timeout(remaining).expect("task update");
+                    s.apply_event(event);
+                }
+            });
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        for expected in ["Done", "Open"] {
+            save(&mut rt, &|s| s.toggle_task_at(id, steps[0].1));
+            assert_eq!(element(&rt, marker).label.as_deref(), Some(expected));
+        }
+        let (owner, title) = ("Jo", "Send the updated sheet");
+        save(&mut rt, &|s| {
+            assert!(s.open_task(id, 0));
+            s.set_task_owner(id, 0, owner);
+        });
+        save(&mut rt, &|s| {
+            s.tasks.inputs.title = rune::TextEdit::new(title);
+            s.close_panel();
+        });
+        assert!(rt.state.tasks.panel.is_none());
+        task_copy(&rt, 0, owner, title);
+        press_visible(&mut rt, "meeting-back");
+        open(&mut rt, id);
+        task_copy(&rt, 0, owner, title);
+
+        let refresh = |rt: &mut Runtime<State>| {
+            save(rt, &|s| {
+                let options = s.refresh_options();
+                let data = Box::new(crate::ui::refresh::Data::read(options));
+                s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                    generation: core::mutation_generation(),
+                    options,
+                    data: Some(data),
+                }));
+            });
+        };
+        for (record, expected) in [
+            (r#"{"state":"queued"}"#, "Summary queued"),
+            (
+                r#"{"state":"queued","message":"waiting for transcript revision"}"#,
+                "Waiting for the transcript",
+            ),
+            (r#"{"state":"running"}"#, "Writing notes"),
+            (
+                r#"{"state":"backend_error","request":"redo_tasks"}"#,
+                "Summary failed",
+            ),
+            (
+                r#"{"state":"done","fallback":false,"tasks_failed":false}"#,
+                "Notes are ready",
+            ),
+        ] {
+            std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
+            refresh(&mut rt);
+            shown(&rt, "meeting-notes-state-text", expected);
+            if expected == "Summary failed" {
+                let banner = text_under(&rt, "notes-state-banner");
+                assert!(banner.iter().any(|text| text == expected));
+            }
+        }
+        rt.set_viewport(HEADER_VIEWPORTS[1], 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(element(&rt, "meeting-next-step-owner-1").rect[2] <= 144.0);
+        assert!(element(&rt, "meeting-next-step-title-1").visible[2] >= 120.0);
+        // Meeting-derived tasks have no Delete control. Refresh the summary instead.
+        summary["todo"].as_array_mut().unwrap().truncate(1);
+        std::fs::write(&summary_path, summary.to_string()).unwrap();
+        refresh(&mut rt);
+        shown(&rt, "next-steps-count", "1");
+        section_absent(&rt, "meeting-next-step-1");
+        section_absent(&rt, "meeting-task-1");
+        press_visible(&mut rt, "meeting-back");
         isolated_process::acknowledge_pass();
     }
 
