@@ -2240,7 +2240,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         notes_view(s, k, p, narrow, phase == Phase::Starting, None)
     } else if stopping {
         stopping_view(s, p, s.hex_stop_unconfirmed())
-    } else if phase == Phase::Making {
+    } else if phase == Phase::Making && !s.live_notes.focused {
         making_view(s, p, narrow)
     } else {
         let more = s
@@ -2294,7 +2294,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 },
             ),
         );
-    if !stopping && (phase != Phase::Making || s.live.as_ref().is_some_and(|l| l.session.is_some()))
+    // An external stop can arrive while the user is typing in Ask.
+    if !stopping
+        && (phase != Phase::Making
+            || s.question.focused
+            || s.live.as_ref().is_some_and(|l| l.session.is_some()))
     {
         pane = pane.child(bar(s, k, p, layer));
     }

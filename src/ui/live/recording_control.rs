@@ -616,6 +616,7 @@ mod tests {
         let mut rt = live_transcript_runtime(Live::new(Phase::Recording, Default::default()));
         let work = rt.state.capture_live_work();
         let notes = rt.state.live_notes.text.clone();
+        rt.state.live.as_mut().unwrap().saved = notes.clone();
         let press_space = |rt: &mut Runtime<State>| {
             rt.key(rune::Key::Text(" ".into()).into());
             settle_transcript(rt);
@@ -654,7 +655,7 @@ mod tests {
                 feed.error = error.map(str::to_owned);
                 feed.version += 1;
                 drop(feed);
-                s.publish_transcript_error(tx);
+                crate::ui::poll(s, 0.0, tx);
             });
             settle_transcript(&mut rt);
             let after = focused(&rt);
@@ -718,7 +719,8 @@ mod tests {
         rt.frame(0.0);
         rt.update(|s, tx| {
             s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(error.clone());
-            s.publish_transcript_error(tx);
+            s.ask_settings.loaded_scope = s.ask_key();
+            crate::ui::poll(s, 0.0, tx);
         });
         rt.frame(0.0);
         rt.settle_all();
@@ -815,7 +817,14 @@ mod tests {
     }
 
     fn navigate_to_live(live: Live) -> Runtime<State> {
+        use sidenote::hex_engine::{Feature, Support};
         let mut rt = live_transcript_runtime(live);
+        rt.state.hex_apply(hex::Msg::Caps(
+            "test".into(),
+            Ok([(Feature::RecordStop, Support::Supported)]
+                .into_iter()
+                .collect()),
+        ));
         rt.state.go_home();
         rt.set_viewport((360.0, 835.0), 1.0);
         settle_transcript(&mut rt);
@@ -888,13 +897,20 @@ mod tests {
         settle_transcript(&mut rt);
         assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
 
-        rt.update(|s, _| hex::stop::scene(s, false));
+        let _work = rt.state.capture_live_work();
+        rt.update(|_, tx| tx.focus("hex-stop", true));
         settle_transcript(&mut rt);
+        assert!(transcript_element(&rt, "hex-stop").focused);
+        rt.key(rune::Key::Text(" ".into()).into());
+        settle_transcript(&mut rt);
+        assert!(rt.state.hex_stop_pending());
         let stop_title = transcript_element(&rt, "live-title");
         assert!(stop_title.focused && stop_title.path.contains("live-stop-progress"));
 
         rt.update(|s, _| {
             s.hex = Default::default();
+            s.live_writer = None;
+            scene_making(s, "transcribing");
             s.live.as_mut().unwrap().saved = s.live_notes.text.clone();
         });
         settle_transcript(&mut rt);
@@ -904,7 +920,7 @@ mod tests {
         rt.update(|_, tx| tx.focus("live-back", true));
         settle_transcript(&mut rt);
         assert!(transcript_element(&rt, "live-back").focused);
-        rt.key(rune::Key::Enter.into());
+        rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         assert!(rt.state.page() == nav::Page::Meetings);
         assert!(transcript_element(&rt, "meetings-title-more").focused);
@@ -929,7 +945,7 @@ mod tests {
             feed.error = Some("The synthetic transcript is temporarily unavailable. ".repeat(25));
             feed.version += 1;
             drop(feed);
-            assert!(s.live_tick_tx(tx));
+            assert!(crate::ui::poll(s, 0.0, tx));
         });
         rt.frame(0.0);
         let error = transcript_element(&rt, "live-panel-note");
@@ -937,6 +953,37 @@ mod tests {
         assert_eq!(error.scrolled[1], 0.0);
         settle_transcript(&mut rt);
         assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn external_stop_preserves_a_focused_ask_draft() {
+        if run_isolated("external_stop_preserves_a_focused_ask_draft") {
+            return;
+        }
+        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&[], true));
+        rt.update(|_, tx| tx.focus("ask-input", true));
+        settle_transcript(&mut rt);
+        rt.key(rune::Key::Text("An invented question".into()).into());
+        settle_transcript(&mut rt);
+        assert!(transcript_element(&rt, "ask-input").focused);
+        assert_eq!(rt.state.question.text, "An invented question");
+        rt.update(|s, tx| {
+            let mut stopped = crate::ui::ask_switch_tests::hex_engine_recording();
+            stopped.recording = None;
+            stopped.meeting_state = "transcribing".into();
+            s.events_tx
+                .send(crate::ui::Event::Hex(hex::Msg::ObservedStatus((
+                    Instant::now(),
+                    Ok(stopped),
+                ))))
+                .unwrap();
+            crate::ui::poll(s, 0.0, tx);
+        });
+        settle_transcript(&mut rt);
+        assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Making);
+        assert!(transcript_element(&rt, "ask-input").focused);
+        assert_eq!(rt.state.question.text, "An invented question");
         isolated_process::acknowledge_pass();
     }
 
