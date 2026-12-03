@@ -107,6 +107,7 @@ pub const META: Role = Role::new(11.5, 400.0, 16.0).tabular(0.1);
 pub const TIME: Role = META;
 /// Counts accompanying a label.
 pub const COUNT: Role = FACT;
+pub const METRIC: Role = Role::new(24.0, 600.0, 30.0);
 /// Group labels inside a section (Today, This week, Medium) and field labels.
 pub const GROUP: Role = Role {
     tracking: 0.05,

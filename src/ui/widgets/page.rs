@@ -36,6 +36,25 @@ pub(in crate::ui) fn page_shell(body: El, rail: Option<El>, p: Palette) -> El {
             .child(body.w_full())
             .children(rail.map(El::w_full)),
     };
+    shell(frame, p)
+}
+
+/// Home uses the dashboard width and stacks the tiles when the pane is under 780 px.
+pub(in crate::ui) fn home_page_shell(
+    narrow: bool,
+    body: impl FnOnce(bool) -> El,
+    p: Palette,
+) -> El {
+    let wide = rune::memo::layout_with(SHELL_KEY, |rect| rect[2] >= 780.0).unwrap_or(!narrow);
+    let frame = col()
+        .w_full()
+        .max_w(1000.0)
+        .px(if wide { 32.0 } else { SIDE_GUTTER })
+        .child(body(wide).w_full());
+    shell(frame, p)
+}
+
+fn shell(frame: El, p: Palette) -> El {
     col()
         .key(SHELL_KEY)
         .w_full()
@@ -51,13 +70,28 @@ pub(in crate::ui) fn screen_header(
     actions: Vec<El>,
     p: Palette,
 ) -> El {
+    header(title, meta, actions, 4.0, 14.0, p)
+}
+
+pub(in crate::ui) fn home_screen_header(title: El, meta: El, p: Palette) -> El {
+    header(title, Some(meta), Vec::new(), 2.0, 16.0, p)
+}
+
+fn header(
+    title: El,
+    meta: Option<El>,
+    actions: Vec<El>,
+    meta_gap: f32,
+    body_gap: f32,
+    p: Palette,
+) -> El {
     let title = title.font(display(PAGE_TITLE).lh(32.0)).color(p.ink).wrap();
     col()
         .key("screen-header")
         .w_full()
-        .pb(14.0)
+        .pb(body_gap)
         .child(title)
-        .children(meta.map(|meta| meta.mt(4.0)))
+        .children(meta.map(|meta| meta.mt(meta_gap)))
         .children((!actions.is_empty()).then(|| {
             row()
                 .mt(8.0)

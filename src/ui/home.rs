@@ -1,10 +1,10 @@
 use super::{
     State, ask, cards, roles,
     theme::Palette,
-    widgets::{notice_bar, page_shell, screen_header, state::empty_state},
+    widgets::{home_page_shell, home_screen_header, notice_bar, state::empty_state},
 };
-use chrono::{Local, NaiveDate, Timelike};
-use rune::{El, col, row, text};
+use chrono::{DateTime, Local, NaiveDate, Timelike};
+use rune::{Color, El, col, row, text};
 use rune_kit::Kit;
 use sidenote::core::{Meeting, TaskItem, TaskStatus, Teams, is_cleared, people};
 use std::collections::HashSet;
@@ -21,11 +21,13 @@ fn greeting(hour: u32, owner: &str) -> String {
     }
 }
 
-fn recent_meetings(meetings: &[Meeting], today: NaiveDate) -> impl Iterator<Item = &Meeting> {
+fn recent_meetings(meetings: &[Meeting], now: DateTime<Local>) -> impl Iterator<Item = &Meeting> {
+    let today = now.date_naive();
     let yesterday = today.pred_opt().unwrap_or(today);
+    let in_window = move |at: DateTime<Local>| at <= now && at.date_naive() >= yesterday;
     meetings
         .iter()
-        .filter(move |m| m.started.is_some_and(|at| at.date_naive() >= yesterday))
+        .filter(move |m| m.started.is_some_and(in_window))
 }
 
 fn needs_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
@@ -43,25 +45,63 @@ fn your_name(s: &State) -> &str {
         .map_or("", |n| n.your_name.trim())
 }
 
+#[cfg(test)]
 fn task_counts(s: &State, today: NaiveDate) -> (usize, usize) {
     let t = &s.tasks;
     let (needs, _) = task_sections(&t.all, your_name(s), &t.teams, t.cutoff, today);
-    let late = needs.iter().filter(|task| task.is_overdue(today)).count();
+    let late = late_tasks(&needs, today).0;
     (needs.len(), late)
 }
 
-fn meetings_label(n: usize) -> String {
-    format!("{n} meetings since yesterday")
+fn late_tasks(needs: &[&TaskItem], today: NaiveDate) -> (usize, String) {
+    let mut overdue = needs.iter().filter(|task| task.is_overdue(today));
+    let first = overdue.next().and_then(|task| task.due_date);
+    let late = usize::from(first.is_some()) + overdue.count();
+    let label = if let (1, Some(date)) = (late, first) {
+        let days = (today - date).num_days();
+        let unit = if days == 1 { "day" } else { "days" };
+        format!("1 is {days} {unit} late")
+    } else {
+        format!("{late} late")
+    };
+    (late, label)
 }
 
-fn tile(key: &str, title: String, subline: Option<String>, p: Palette) -> El {
-    cards::panel(p).key(key).grow(1.0).child(
-        col()
-            .padding(16.0)
-            .gap(4.0)
-            .child(roles::SECTION.wrap(title, p.ink))
-            .children(subline.map(|line| roles::META.wrap(line, p.soft))),
-    )
+const MEETING_LABELS: [&str; 2] = ["meeting since yesterday", "meetings since yesterday"];
+
+fn counted_label(count: usize, labels: [&str; 2]) -> &str {
+    labels[usize::from(count != 1)]
+}
+
+fn meetings_label(n: usize) -> String {
+    format!("{n} {}", counted_label(n, MEETING_LABELS))
+}
+
+fn tile(
+    key: &str,
+    count: usize,
+    labels: [&str; 2],
+    subline: String,
+    sub_ink: Color,
+    p: Palette,
+) -> El {
+    let label = counted_label(count, labels);
+    let separator = if subline.is_empty() { "" } else { ". " };
+    cards::panel(p)
+        .key(key)
+        .label(format!("{count} {label}{separator}{subline}"))
+        .px(16.0)
+        .py(12.0)
+        .gap(1.0)
+        .child(
+            row()
+                .a11y_hidden()
+                .items_end()
+                .gap(8.0)
+                .child(roles::METRIC.wrap(count.to_string(), p.ink))
+                .child(roles::SMALL.medium().wrap(label, p.ink).mb(roles::META_GAP)),
+        )
+        .child(roles::META.line(subline, sub_ink).a11y_hidden())
 }
 
 fn brief_group<'a>(
@@ -69,21 +109,23 @@ fn brief_group<'a>(
     empty: &str,
     rows: impl Iterator<Item = &'a str>,
     p: Palette,
-) -> El {
+) -> (El, usize) {
     let mut seen = HashSet::new();
     let rows: Vec<_> = rows
         .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|text| !text.is_empty() && seen.insert(text.clone()))
         .map(|text| roles::READ.wrap(text, p.ink))
         .collect();
-    col()
+    let count = rows.len();
+    let group = col()
         .gap(4.0)
         .child(roles::GROUP.wrap(label, p.soft))
         .children(rows.is_empty().then(|| roles::SMALL.wrap(empty, p.soft)))
-        .children(rows)
+        .children(rows);
+    (group, count)
 }
 
-fn daily_brief(meetings: &[&Meeting], summary: Option<&str>, p: Palette) -> El {
+fn daily_brief(meetings: &[&Meeting], summary: Option<&str>, p: Palette) -> (El, usize, usize) {
     let points = |kind: &'static str| {
         meetings
             .iter()
@@ -95,20 +137,19 @@ fn daily_brief(meetings: &[&Meeting], summary: Option<&str>, p: Palette) -> El {
         .iter()
         .flat_map(|meeting| &meeting.summary.to_settle)
         .map(|item| item.question.as_str());
-    cards::panel(p).key("home-daily-brief").child(
+    let (decided, decisions) = brief_group("Decided", "No decisions", points("decided"), p);
+    let open_rows = points("open").chain(questions);
+    let (open, questions) = brief_group("Still open", "No open questions", open_rows, p);
+    let brief = cards::panel(p).key("home-daily-brief").child(
         col()
             .padding(16.0)
             .gap(12.0)
             .child(roles::SECTION.wrap(summary.unwrap_or("What changed since yesterday"), p.ink))
-            .child(brief_group("Decided", "No decisions", points("decided"), p))
-            .child(brief_group(
-                "Still open",
-                "No open questions",
-                points("open").chain(questions),
-                p,
-            ))
+            .child(decided)
+            .child(open)
             .child(roles::META.wrap(format!("From {}", meetings_label(meetings.len())), p.soft)),
-    )
+    );
+    (brief, decisions, questions)
 }
 
 fn task_sections<'a>(
@@ -191,17 +232,17 @@ fn task_card(key: &str, title: &str, tasks: &[&TaskItem], today: NaiveDate, p: P
     )
 }
 
-fn document(s: &State, p: Palette, narrow: bool, today: NaiveDate, hour: u32) -> El {
+fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
+    let today = now.date_naive();
     let owner = your_name(s);
     let summary = s.check.day_summaries.get(&today).or_else(|| {
         today
             .pred_opt()
             .and_then(|day| s.check.day_summaries.get(&day))
     });
-    let hello = text(greeting(hour, owner)).key("home-greeting");
-    let date = roles::META
-        .wrap(today.format("%A %-d %B").to_string(), p.soft)
-        .key("home-date");
+    let hello = text(greeting(now.hour(), owner)).key("home-greeting");
+    let date = format!("{} · All teams", today.format("%A, %-d %B"));
+    let date = roles::SMALL.wrap(date, p.soft).key("home-date");
     // Task tiles and cards follow the Tasks feature switch, like the sidebar row.
     let on = s.config.features.tasks;
     let t = &s.tasks;
@@ -217,39 +258,75 @@ fn document(s: &State, p: Palette, narrow: bool, today: NaiveDate, hour: u32) ->
             p,
         )
     } else {
-        let recent: Vec<_> = recent_meetings(&s.meetings, today).collect();
-        let (needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
-        let tiles = if narrow { col() } else { row() };
+        let recent: Vec<_> = recent_meetings(&s.meetings, now).collect();
+        let (brief, decisions, questions) = daily_brief(&recent, summary.map(String::as_str), p);
+        let mut seen = HashSet::new();
+        let projects: Vec<_> = recent
+            .iter()
+            .filter_map(|meeting| s.nav.meeting_project.get(&meeting.id))
+            .filter_map(|name| s.cached_project(name))
+            .filter(|name| seen.insert(name.clone()))
+            .collect();
+        let (mut needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+        let future = s.meetings.iter().filter(|m| m.started > Some(now));
+        let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
+        needs.retain(|task| !future.contains(task.meeting_id.as_str()));
+        let tiles = if wide {
+            col().equal_columns(2 + usize::from(on))
+        } else {
+            col()
+        };
         let tasks = on.then(|| {
-            let (open, late) = task_counts(s, today);
+            let (late, subline) = late_tasks(&needs, today);
             tile(
                 "home-tasks-tile",
-                format!("{open} tasks need you"),
-                Some(format!("{late} late")),
+                needs.len(),
+                ["task needs you", "tasks need you"],
+                subline,
+                if late == 0 { p.faint } else { p.warn },
                 p,
             )
         });
-        let meetings = tile("home-meetings-tile", meetings_label(recent.len()), None, p);
+        let ds = if decisions == 1 { "" } else { "s" };
+        let qs = if questions == 1 { "" } else { "s" };
+        let projects = tile(
+            "home-projects-tile",
+            projects.len(),
+            ["project moved", "projects moved"],
+            projects.join(", "),
+            p.faint,
+            p,
+        );
+        let meetings = tile(
+            "home-meetings-tile",
+            recent.len(),
+            MEETING_LABELS,
+            format!("{decisions} decision{ds} · {questions} open question{qs}"),
+            p.faint,
+            p,
+        );
+        let tiles = tiles.children(tasks).child(projects).child(meetings);
         col()
             .gap(16.0)
-            .child(tiles.gap(12.0).children(tasks).child(meetings))
-            .child(daily_brief(&recent, summary.map(String::as_str), p))
+            .child(tiles.gap(16.0))
+            .child(brief)
             .children(on.then(|| task_card("home-needs-you", "Needs you", &needs, today, p)))
             .children(
                 on.then(|| task_card("home-waiting", "Waiting on others", &waiting, today, p)),
             )
     };
-    let body = col()
+    col()
         .pt(24.0)
         .pb(ask::FADE_CLEAR)
-        .child(screen_header(hello, Some(date), Vec::new(), p))
-        .child(cards);
-    page_shell(body, None, p)
+        .child(home_screen_header(hello, date, p))
+        .child(cards)
 }
 
 pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let now = Local::now();
-    let body = document(s, p, narrow, now.date_naive(), now.hour());
+    #[cfg(test)]
+    let now = std::env::var_os(tests::TEST_MARKER).map_or(now, |_| tests::now());
+    let body = home_page_shell(narrow, |wide| content(s, p, wide, now), p);
     col()
         .key("meeting-pane")
         .grow(1.0)
@@ -262,8 +339,25 @@ pub(super) fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec
 
 #[cfg(test)]
 mod tests {
-    use super::super::{nav::Page, theme};
+    use super::super::{isolated_process, nav::Page, project, theme};
     use super::*;
+    use sidenote::core::build_tasks;
+
+    pub(super) const TEST_MARKER: &str = "SIDENOTE_HOME_TEST";
+
+    fn in_parent(name: &str) -> bool {
+        let name = format!("ui::home::tests::{name}");
+        if isolated_process::run(TEST_MARKER, &name, |_| {}) {
+            return true;
+        }
+        crate::test_paths::isolate();
+        false
+    }
+
+    fn settle(rt: &mut rune::Runtime<State>) {
+        rt.settle_all();
+        rt.frame(0.0);
+    }
 
     fn profile(name: &str) -> sidenote::core::notes::NotesSettings {
         sidenote::core::notes::NotesSettings {
@@ -274,8 +368,16 @@ mod tests {
 
     const TODAY: NaiveDate = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
 
+    pub(super) fn now() -> DateTime<Local> {
+        let time = TODAY.and_hms_opt(18, 0, 0).unwrap();
+        time.and_local_timezone(Local).unwrap()
+    }
+
     #[test]
     fn first_run_shows_one_empty_state() {
+        if in_parent("first_run_shows_one_empty_state") {
+            return;
+        }
         let mut state = State::new();
         state.go_home();
         state.meetings.clear();
@@ -300,7 +402,7 @@ mod tests {
         assert!(rt.find("refresh-notice").is_some());
         assert_eq!(first_run_titles(&rt), 0);
         rt.update(|s, _| s.scan_errors.clear());
-        rt.frame(0.0);
+        settle(&mut rt);
         assert!(rt.find("refresh-notice").is_none());
         assert_eq!(first_run_titles(&rt), 1);
         for key in [
@@ -312,16 +414,21 @@ mod tests {
         ] {
             assert!(rt.find(key).is_none(), "{key} shown on first run");
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn home_uses_the_page_shell() {
         use rune::{Env, Runtime, text::TextSystem};
 
-        for (width, column_width) in [(1320.0, 640.0), (360.0, 328.0)] {
+        if in_parent("home_uses_the_page_shell") {
+            return;
+        }
+        for (width, frame_width, column_width) in [(1500.0, 1000.0, 936.0), (360.0, 360.0, 328.0)] {
             let root = tempfile::tempdir().unwrap();
             let mut state = State::new();
-            state.go_home();
+            state.config.features.people = true;
+            state.open_people();
             state.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Workshop"}"#)];
             state.sidebar_open.set(true);
             state.config.features.tasks = true;
@@ -334,18 +441,44 @@ mod tests {
             );
             rt.settle_all();
             rt.frame(0.0);
+            if width > 360.0 {
+                assert_eq!(rt.presented("people-title").unwrap().0[2], 640.0);
+                let (x, y) = rt.find("nav-home").unwrap();
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            } else {
+                rt.update(|state, _| state.go_home());
+            }
+            settle(&mut rt);
             let rect = |key| rt.presented(key).unwrap().0;
             let shell = rect("page-shell");
             let header = rect("screen-header");
             let greeting = rect("home-greeting");
             let date = rect("home-date");
             let tile = rect("home-tasks-tile");
+            let projects = rect("home-projects-tile");
+            let meetings = rect("home-meetings-tile");
             assert_eq!(header[0], shell[0] + (shell[2] - column_width) / 2.0);
             assert_eq!((header[0], header[2]), (greeting[0], column_width));
             assert_eq!(greeting[2], column_width);
-            assert_eq!(date[1] - (greeting[1] + greeting[3]), 4.0);
-            assert_eq!(tile[1] - (date[1] + date[3]), 14.0);
+            assert_eq!(date[1] - (greeting[1] + greeting[3]), 2.0);
+            assert_eq!(tile[1] - (date[1] + date[3]), 16.0);
+            assert_eq!(rect("page-frame")[2], frame_width);
+            if width == 360.0 {
+                assert_eq!([tile[2], projects[2], meetings[2]], [column_width; 3]);
+                assert_eq!(projects[1], tile[1] + tile[3] + 16.0);
+                assert_eq!(meetings[1], projects[1] + projects[3] + 16.0);
+            } else {
+                assert_eq!([tile[1], projects[1], meetings[1]], [tile[1]; 3]);
+                assert!((meetings[0] + meetings[2] - tile[0] - column_width).abs() <= 1.0);
+            }
+            let elements = rt.elements();
+            let shown = |text| elements.iter().any(|e| e.text.as_deref() == Some(text));
+            assert!(shown("Wednesday, 25 November · All teams"));
+            assert!(shown("From 1 meeting since yesterday"));
         }
+        isolated_process::acknowledge_pass();
     }
 
     fn meeting(root: &std::path::Path, date: NaiveDate, summary: &str) -> Meeting {
@@ -361,6 +494,9 @@ mod tests {
 
     #[test]
     fn tiles_count_recent_meetings_and_open_tasks_that_need_you() {
+        if in_parent("tiles_count_recent_meetings_and_open_tasks_that_need_you") {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let summary = r#"{"title":"Workshop","todo":[
             {"task":"Draft notes","due":"2026-11-24"},
@@ -372,7 +508,7 @@ mod tests {
         let meetings =
             [0, 1, 2].map(|days| meeting(root.path(), TODAY - chrono::Days::new(days), summary));
         assert_eq!(
-            meetings_label(recent_meetings(&meetings, TODAY).count()),
+            meetings_label(recent_meetings(&meetings, now()).count()),
             "2 meetings since yesterday"
         );
         let mut tasks = sidenote::core::build_tasks(
@@ -393,21 +529,29 @@ mod tests {
         // Clearing tasks from before tomorrow on the Tasks page clears them here too.
         s.tasks.cutoff = TODAY.succ_opt();
         assert_eq!(task_counts(&s, TODAY), (0, 0));
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn helpers_opened_from_home_offer_summary_setup() {
+        if in_parent("helpers_opened_from_home_offer_summary_setup") {
+            return;
+        }
         let mut s = State::new();
         s.ai_notes.scene = true;
         s.ai_notes.settings = Some(Default::default());
         s.open_ai_notes();
         assert!(super::super::ai_notes::setup_card(&s, theme::palette(false)).is_some());
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn brief_and_tasks_use_recent_meetings_and_order_work_that_needs_you() {
         use rune::{Env, Runtime, text::TextSystem};
 
+        if in_parent("brief_and_tasks_use_recent_meetings_and_order_work_that_needs_you") {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let today = TODAY;
         let mut state = State::new();
@@ -433,7 +577,7 @@ mod tests {
                 today - chrono::Days::new(2),
                 r#"{"title":"Archive","topics":[{"points":[
                 {"type":"decided","text":"Use the old sample."}
-            ]}]}"#,
+            ]}],"todo":[{"task":"Archive follow-up","owner":"Casey Morgan"}]}"#,
             ),
         ];
         state.meetings[0].summary.todo = serde_json::from_str(
@@ -447,39 +591,61 @@ mod tests {
         ]"#,
         )
         .unwrap();
-        state.tasks.all = sidenote::core::build_tasks(
-            &state.meetings,
-            &Default::default(),
-            &Default::default(),
-            &Default::default(),
-            &Default::default(),
+        let future = r#"{"title":"Future","topics":[{"points":[{"type":"decided","text":"Future decision"}]}],
+            "to_settle":[{"question":"Future question"}],"todo":[{"task":"Future item","owner":"Casey Morgan","due":"2026-11-24"}]}"#;
+        state.meetings.extend(
+            [1, 2].map(|days| meeting(root.path(), today + chrono::Days::new(days), future)),
         );
+        state.meetings[4].started = Some(now() + chrono::TimeDelta::hours(1));
+        state
+            .meetings
+            .push(meeting(root.path(), today - chrono::Days::new(3), "{}"));
+        state.meetings[5].started = Some(now());
+        let [vendor, proposal, design, future] =
+            ["Vendor pilot", "New project", "Design", "Future project"];
+        let t = &mut state.tasks;
+        let meetings = &state.meetings;
+        let overrides = Default::default();
+        t.projects.projects = [vendor, design, future].map(String::from).into();
+        let names = [vendor, proposal, "", future, future, design];
+        for (m, name) in meetings.iter().zip(names) {
+            let file = sidenote::core::TasksFile {
+                meeting_project: Some(name.into()),
+                ..Default::default()
+            };
+            t.pipeline.insert(m.id.clone(), file);
+        }
+        let checked = Default::default();
+        t.all = build_tasks(meetings, &t.pipeline, &t.projects, &overrides, &checked);
+        t.names = sidenote::core::project_names(&t.projects, &t.all);
+        state.areas.meeting_projects =
+            project::cache(&t.projects, &t.pipeline, &overrides, &t.all, meetings);
+        state.rebuild_nav();
         state.tasks.all[2].due_date = Some(today);
         state.tasks.all[3].due_date = today.pred_opt();
 
+        state.go_home();
         let mut rt = Runtime::with_text(
             state,
-            |s, _| document(s, theme::palette(false), false, TODAY, 9),
+            super::super::view,
             (1200.0, 1200.0),
             Env::default(),
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
         );
-        rt.frame(0.0);
+        settle(&mut rt);
         let elements = rt.elements();
         let text: Vec<_> = elements
             .iter()
             .filter_map(|el| el.text.as_deref())
             .collect();
         for row in [
-            "4 tasks need you",
-            "1 late",
             "Which room hosts it?",
             "Decided",
             "Ship the sample.",
             "Still open",
             "Who reviews the sample?",
             "What changed since yesterday",
-            "From 2 meetings since yesterday",
+            "From 3 meetings since yesterday",
         ] {
             assert_eq!(
                 text.iter().filter(|&&value| value == row).count(),
@@ -487,7 +653,10 @@ mod tests {
                 "{row}"
             );
         }
-        for excluded in ["Changed", "Conflict", "Use the old sample."] {
+        let keys = elements.iter().filter_map(|e| e.key.as_deref());
+        let is_tile = |key: &&str| key.starts_with("home-") && key.ends_with("-tile");
+        assert_eq!(keys.filter(is_tile).count(), 3);
+        for excluded in ["Changed", "Conflict", "Use the old sample.", "Future item"] {
             assert!(!text.contains(&excluded), "{excluded}");
         }
         let position = |value| text.iter().position(|&text| text == value).unwrap();
@@ -497,6 +666,7 @@ mod tests {
             "Today sample task",
             "Future sample task",
             "Released sample task",
+            "Archive follow-up",
             "Waiting on others",
             "External sample task",
             "Waiting sample task",
@@ -507,25 +677,66 @@ mod tests {
                 .all(|pair| position(pair[0]) < position(pair[1]))
         );
 
+        let keys = [
+            "home-tasks-tile",
+            "home-projects-tile",
+            "home-meetings-tile",
+        ];
+        let brief_counts = "1 decision · 2 open questions";
+        let expectations = [
+            ["5", "tasks need you", "1 is 1 day late"],
+            ["2", "projects moved", "Vendor pilot, Design"],
+            ["3", "meetings since yesterday", brief_counts],
+        ];
+        for width in [1500.0, 360.0] {
+            rt.set_viewport((width, 1200.0), 1.0);
+            settle(&mut rt);
+            let elements = rt.elements();
+            let tree = rt.accessibility_tree();
+            for (key, expected) in keys.into_iter().zip(expectations) {
+                let [left, top, w, h] = rt.presented(key).unwrap().0;
+                let visible: Vec<_> = elements
+                    .iter()
+                    .filter(|e| {
+                        let [x, y, ew, eh] = e.visible;
+                        let inside =
+                            x >= left && x + ew <= left + w && y >= top && y + eh <= top + h;
+                        ew > 0.0 && eh > 0.0 && inside
+                    })
+                    .filter_map(|e| e.text.as_deref())
+                    .collect();
+                assert_eq!(visible, expected, "{key} at {width}");
+                let label = format!("{} {}. {}", expected[0], expected[1], expected[2]);
+                let nodes = &tree.nodes;
+                let mut nodes = nodes
+                    .iter()
+                    .filter(|(_, n)| n.label() == Some(label.as_str()));
+                assert!(nodes.next().unwrap().1.children().is_empty(), "{label}");
+                assert!(nodes.next().is_none(), "{label}");
+            }
+        }
         rt.update(|state, _| {
             state
                 .check
                 .day_summaries
                 .insert(today.pred_opt().unwrap(), "Saved sample brief".into());
         });
-        rt.frame(0.0);
+        settle(&mut rt);
         assert!(
             rt.elements()
                 .iter()
                 .any(|el| el.text.as_deref() == Some("Saved sample brief"))
         );
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn startup_home_and_meeting_breadcrumb_route() {
         use super::super::{nav::Filter, tasks::View, view};
         use rune::{Env, Runtime, text::TextSystem};
-        crate::test_paths::isolate();
+        if in_parent("startup_home_and_meeting_breadcrumb_route") {
+            return;
+        }
         let mut s = State::new();
         // Without Hex (as on Windows CI) startup opens Hex setup over the Home default.
         s.hex_open = false;
@@ -592,5 +803,6 @@ mod tests {
         assert!(rt.state.filter == Filter::Peers);
         assert!(rt.state.page() == Page::Meetings);
         assert!(rt.state.selected.is_none());
+        isolated_process::acknowledge_pass();
     }
 }
