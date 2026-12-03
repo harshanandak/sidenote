@@ -82,10 +82,12 @@ pub struct MemState {
     pub settle_toast_action: Option<(String, bool)>,
     pub settle_pending_toast: Option<(String, String, bool)>,
     pub browse: bool,
+    diary_claim_only: bool,
     pub filter_menu: Option<FilterMenu>,
     filters_loaded: bool,
     collapsed: Vec<RecordType>,
-    comment_drafts: HashMap<String, TextEdit>,
+    comment_for: Option<String>,
+    comment: TextEdit,
     rewrites: HashMap<String, Rewrite>,
     earlier_wording: Option<String>,
     pub result: Option<String>,
@@ -145,10 +147,12 @@ impl Default for MemState {
             settle_toast_action: None,
             settle_pending_toast: None,
             browse: false,
+            diary_claim_only: false,
             filter_menu: None,
             filters_loaded: false,
             collapsed: vec![],
-            comment_drafts: HashMap::new(),
+            comment_for: None,
+            comment: TextEdit::default(),
             rewrites: HashMap::new(),
             earlier_wording: None,
             result: None,
@@ -444,7 +448,31 @@ impl MemState {
             .into_iter()
             .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
             .collect();
+        if self
+            .comment_for
+            .as_ref()
+            .is_some_and(|id| !self.proposals.iter().any(|p| p.proposal.id == *id))
+        {
+            self.cancel_comment();
+            return true;
+        }
         changed
+    }
+
+    fn comment_dirty(&self) -> bool {
+        let Some(id) = &self.comment_for else {
+            return false;
+        };
+        self.proposals
+            .iter()
+            .find(|p| p.proposal.id == *id)
+            .is_some_and(|p| self.comment.text != p.comment.as_deref().unwrap_or_default())
+    }
+
+    fn cancel_comment(&mut self) {
+        self.comment_for = None;
+        self.comment = TextEdit::default();
+        self.notice = None;
     }
 
     fn can_show_empty(&self) -> bool {
@@ -452,9 +480,7 @@ impl MemState {
     }
 
     pub fn typing(&self) -> bool {
-        self.search.focused
-            || self.edit.focused
-            || self.comment_drafts.values().any(|draft| draft.focused)
+        self.edit.focused || self.comment.focused || (self.search.focused && !self.comment_dirty())
     }
 
     fn has_target(&self, id: &str) -> bool {
@@ -568,6 +594,19 @@ impl MemState {
 }
 
 impl State {
+    fn memory_store(&self) -> MemoryStore {
+        MemoryStore::new(self.store.root.clone())
+    }
+
+    fn block_comment_change(&mut self, proposal: Option<&str>) -> bool {
+        let blocked = proposal.is_none_or(|id| self.memory.comment_for.as_deref() == Some(id))
+            && self.memory.comment_dirty();
+        if blocked {
+            self.memory.notice = Some("Save or cancel your comment first".into());
+        }
+        blocked
+    }
+
     /// One reconcile-and-load worker, with at most one coalesced follow-up request.
     pub fn refresh_memory(&mut self, full: bool) {
         let Some(generation) = self.memory.begin_refresh(full) else {
@@ -575,7 +614,7 @@ impl State {
         };
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
-        let store = MemoryStore::new(self.store.root.clone());
+        let store = self.memory_store();
         let result = std::thread::Builder::new()
             .name("memory-refresh".into())
             .spawn(move || {
@@ -635,6 +674,13 @@ impl State {
         if !self.config.features.memory {
             return;
         }
+        if self.block_comment_change(None) {
+            if !self.on_memory() {
+                self.go_home();
+                self.memory_open = true;
+            }
+            return;
+        }
         self.go_home();
         self.memory_open = true;
         if !self.memory.filters_loaded {
@@ -655,6 +701,7 @@ impl State {
             self.memory.filters_loaded = true;
         }
         self.memory.browse = false;
+        self.memory.diary_claim_only = false;
         self.memory.settle_all = false;
         self.memory.settle_meeting = None;
         self.memory.panel = self.memory.editing;
@@ -705,7 +752,8 @@ impl State {
     }
 
     pub(super) fn set_memory_view(&mut self, tab: Tab) {
-        if (self.memory.tab == tab || self.change_memory_filters(|m| m.tab = tab))
+        let unchanged = self.memory.tab == tab && !self.memory.diary_claim_only;
+        if (unchanged || self.change_memory_filters(|m| m.tab = tab))
             && matches!(tab, Tab::All | Tab::Review)
         {
             self.save_memory_filters();
@@ -719,11 +767,15 @@ impl State {
     }
 
     fn change_memory_filters(&mut self, change: impl FnOnce(&mut MemState)) -> bool {
+        if self.block_comment_change(None) {
+            return false;
+        }
         self.memory.filter_menu = None;
         if self.memory.editing {
             self.close_record();
             return false;
         }
+        self.memory.diary_claim_only = false;
         change(&mut self.memory);
         self.reconcile_memory_selection();
         true
@@ -746,12 +798,23 @@ impl State {
     }
 
     pub fn open_record(&mut self, id: &str) {
+        let diary_claim = self.check.diary_return.is_some()
+            && self.memory.tab == Tab::All
+            && self.memory.record(id).is_some();
+        self.open_memory_detail(id, diary_claim);
+    }
+
+    fn open_memory_detail(&mut self, id: &str, diary_claim: bool) {
+        if self.block_comment_change(None) {
+            return;
+        }
         if self.memory.editing {
             self.memory.notice =
                 Some("Your draft is kept. Save or cancel it before opening another claim.".into());
             return;
         }
         self.memory.editor_generation += 1;
+        self.memory.diary_claim_only = diary_claim;
         self.memory.cursor = Some(id.to_string());
         self.memory.panel = true;
         self.memory.editing = false;
@@ -760,16 +823,15 @@ impl State {
     }
 
     pub fn close_record(&mut self) {
+        if self.block_comment_change(None) {
+            return;
+        }
         if self.memory.editing {
             self.memory.notice =
                 Some("Your draft is kept. Save or cancel it before closing.".into());
             return;
         }
-        if let Some(id) = &self.memory.cursor
-            && let Some(draft) = self.memory.comment_drafts.get_mut(id)
-        {
-            draft.focused = false;
-        }
+        self.memory.comment.focused = false;
         self.memory.editor_generation += 1;
         self.memory.panel = false;
         self.memory.editing = false;
@@ -915,18 +977,22 @@ impl State {
     }
 
     pub fn proposal_accept(&mut self, shown: &PendingProposal, choice: AcceptChoice) {
-        let id = &shown.proposal.id;
-        self.cancel_rewrite(id);
-        let result = MemoryStore::default().accept_shown(shown, choice);
-        if !self.memory_done(id, result) {
-            self.refresh_memory(false);
-        }
+        self.decide_proposal(&shown.proposal.id, |store| {
+            store.accept_shown(shown, choice)
+        });
     }
 
     pub fn proposal_reject(&mut self, id: &str) {
+        self.decide_proposal(id, |store| store.reject_proposal(id));
+    }
+
+    fn decide_proposal(&mut self, id: &str, decide: impl FnOnce(&MemoryStore) -> io::Result<()>) {
+        if self.block_comment_change(Some(id)) {
+            return;
+        }
         self.cancel_rewrite(id);
-        let r = MemoryStore::default().reject_proposal(id);
-        if !self.memory_done(id, r) {
+        let result = decide(&self.memory_store());
+        if !self.memory_done(id, result) {
             self.refresh_memory(false);
         }
     }
@@ -947,15 +1013,17 @@ impl State {
         }
     }
     pub fn memory_comment_save(&mut self, id: &str) {
-        let Some(draft) = self.memory.comment_drafts.get(id) else {
+        if self.memory.comment_for.as_deref() != Some(id) {
             return;
-        };
-        let text = draft.text.clone();
+        }
         self.cancel_rewrite(id);
-        match MemoryStore::default().comment_proposal(id, &text) {
+        match self
+            .memory_store()
+            .comment_proposal(id, &self.memory.comment.text)
+        {
             Ok(request) => {
                 self.memory_done(id, Ok(()));
-                self.memory.comment_drafts.remove(id);
+                self.memory.cancel_comment();
                 if let Some(request) = request {
                     self.start_rewrite(id, request);
                 }
@@ -1022,7 +1090,10 @@ impl State {
     }
 
     pub fn migration_accept(&mut self) {
-        if !self.config.features.memory || self.memory.preview_running {
+        if !self.config.features.memory
+            || self.memory.preview_running
+            || self.block_comment_change(None)
+        {
             return;
         }
         let Some(fingerprint) = self
@@ -1054,8 +1125,9 @@ impl State {
         self.memory.errors.remove("migration");
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
+        let store = self.memory_store();
         std::thread::spawn(move || {
-            let result = MemoryStore::default()
+            let result = store
                 .prepare_migration(force)
                 .map(|_| ())
                 .map_err(|e| super::edit_worker::SaveError::from(&e).message().into());
@@ -1101,7 +1173,7 @@ fn row_shell(
         .px(8.0)
         .radius(6.0)
         .hover(p.chip)
-        .on_press(move |s: &mut State| s.open_record(&id));
+        .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only));
     if selected {
         line = line
             .fill(p.sel)
@@ -1160,7 +1232,7 @@ fn record_row(m: &MemState, r: &MemoryRecord, width: f32, edit_busy: bool, p: Pa
     rows::record_row(data, &details.join(" · "), kind, width, p)
         .key(format!("mrow-{id}"))
         .label(format!("Open the claim: {claim}"))
-        .on_press(move |s: &mut State| s.open_record(&id))
+        .on_press(move |s: &mut State| s.open_memory_detail(&id, s.memory.diary_claim_only))
 }
 
 fn proposal_row(s: &State, pp: &PendingProposal, lay: Lay, p: Palette) -> El {
@@ -1361,6 +1433,9 @@ fn migration_banner(s: &State, narrow: bool, p: Palette) -> El {
     )
     .label("Switch between the old text and the claims that would be imported")
     .on_press(|s: &mut State| {
+        if s.block_comment_change(None) {
+            return;
+        }
         s.memory.before = if s.memory.before == Before::Candidates {
             Before::Text
         } else {
@@ -2079,16 +2154,10 @@ fn record_panel(s: &State, k: &Kit, r: &MemoryRecord, overlay: bool, p: Palette)
     )
 }
 
-fn proposal_comparison(
-    s: &State,
-    target: Option<&MemoryRecord>,
-    after: Option<(&str, String)>,
-    p: Palette,
-) -> El {
-    col()
-        .w_full()
-        .gap(8.0)
-        .children(target.map(|claim| {
+fn before_after_block(before: Option<(&str, String)>, after: (&str, String), p: Palette) -> El {
+    let mut c = col().w_full().gap(8.0);
+    if let Some((name, text_)) = before {
+        c = c.child(
             col()
                 .w_full()
                 .gap(4.0)
@@ -2096,25 +2165,21 @@ fn proposal_comparison(
                 .py(10.0)
                 .radius(10.0)
                 .fill(p.side)
-                .child(spaced_caps("Claim now", p))
-                .child(
-                    roles::SMALL
-                        .wrap(claim.text.as_deref().unwrap_or_default(), p.soft)
-                        .selectable(true),
-                )
-                .child(source_block(s, &claim.sources, "proposal-current", p))
-        }))
-        .children(after.map(|(label, wording)| {
-            col()
-                .w_full()
-                .gap(4.0)
-                .px(12.0)
-                .py(10.0)
-                .radius(10.0)
-                .fill(p.okbg)
-                .child(spaced_caps(label, p))
-                .child(roles::CONTROL.wrap(wording, p.ink).selectable(true))
-        }))
+                .child(spaced_caps(name, p))
+                .child(roles::SMALL.wrap(text_, p.soft).selectable(true)),
+        );
+    }
+    c.child(
+        col()
+            .w_full()
+            .gap(4.0)
+            .px(12.0)
+            .py(10.0)
+            .radius(10.0)
+            .fill(p.okbg)
+            .child(spaced_caps(after.0, p))
+            .child(roles::CONTROL.wrap(after.1, p.ink).selectable(true)),
+    )
 }
 
 fn unapplied_comment(pp: &PendingProposal) -> bool {
@@ -2204,25 +2269,49 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
     let m = &s.memory;
     let pr = &pp.proposal;
     let target = pr.target_id.as_deref().and_then(|id| m.record(id));
+    let target_text = target.and_then(|t| t.text.clone()).unwrap_or_default();
     let title = match pr.op {
         ProposalOp::Add => "Add a new claim",
         ProposalOp::Confirm => "Confirm an existing claim",
         ProposalOp::Supersede => "Replace a claim",
         ProposalOp::Retire => "Retire a claim",
     };
-    let after = match (pr.op, pp.revision_text()) {
-        (ProposalOp::Add | ProposalOp::Supersede, Some(_)) => None,
-        (ProposalOp::Add, _) => Some(("New claim", pr.text.clone())),
-        (ProposalOp::Confirm, _) => Some((
-            "After",
-            format!(
-                "Same claim, confirmed {}, with the new source below.",
-                m.today.format("%-d %b %Y")
+    let diff = match (pr.op, pp.revision_text()) {
+        (ProposalOp::Add | ProposalOp::Supersede, Some(_)) => el(),
+        (ProposalOp::Add, _) => before_after_block(None, ("New claim", pr.text.clone()), p),
+        (ProposalOp::Confirm, _) => before_after_block(
+            Some(("Claim now", target_text.clone())),
+            (
+                "After",
+                format!(
+                    "Same claim, confirmed {}, with the new source below.",
+                    m.today.format("%-d %b %Y")
+                ),
             ),
-        )),
-        (ProposalOp::Supersede, _) => Some(("Replaced by", pr.text.clone())),
-        (ProposalOp::Retire, _) => Some(("After", "Retired. The text stays in history.".into())),
+            p,
+        ),
+        (ProposalOp::Supersede, _) => before_after_block(
+            Some(("Claim now", target_text.clone())),
+            ("Replaced by", pr.text.clone()),
+            p,
+        ),
+        (ProposalOp::Retire, _) => before_after_block(
+            Some(("Claim now", target_text.clone())),
+            ("After", "Retired. The text stays in history.".to_string()),
+            p,
+        ),
     };
+    let current_sources = target.map(|claim| {
+        col()
+            .w_full()
+            .gap(4.0)
+            .child(spaced_caps("Current claim", p))
+            .children(
+                pp.revision_text()
+                    .map(|_| roles::SMALL.wrap(&target_text, p.soft).selectable(true)),
+            )
+            .child(source_block(s, &claim.sources, "proposal-current", p))
+    });
     let mut body = col()
         .w_full()
         .gap(16.0)
@@ -2241,7 +2330,8 @@ fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Pa
                     None => el(),
                 }),
         )
-        .child(proposal_comparison(s, target, after, p))
+        .child(diff)
+        .children(current_sources)
         .children(proposal_comment(s, pp, p))
         .child(
             col()
@@ -2491,6 +2581,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
 // ---- the keyboard --------------------------------------------------------------------------
 
 fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
+    if s.block_comment_change(None) {
+        return;
+    }
     let ids = s.memory.shown_ids();
     if ids.is_empty() {
         return;
@@ -2519,7 +2612,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
     };
     tx.scroll_into_view(format!("{prefix}-{id}"));
     if s.memory.panel {
-        s.open_record(&id);
+        s.open_memory_detail(&id, s.memory.diary_claim_only);
     } else {
         s.memory.cursor = Some(id);
     }
@@ -2532,11 +2625,14 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Up => move_cursor(s, -1, tx),
         Key::Enter => match s.memory.cursor.clone() {
             Some(id) if s.memory.keyboard && s.memory.shown_ids().contains(&id) => {
-                s.open_record(&id);
+                s.open_memory_detail(&id, s.memory.diary_claim_only);
             }
             _ => return false,
         },
         Key::Escape => {
+            if s.block_comment_change(None) {
+                return true;
+            }
             if s.memory.ask.is_some() {
                 s.memory.ask = None;
             } else if s.memory.panel {
@@ -2580,7 +2676,12 @@ mod refresh_tests {
     use super::*;
     use crate::ui::theme;
     use rune::{Env, Runtime, text::TextSystem};
-    use std::time::{Duration, Instant};
+    use sidenote::core::{self, memory::MemoryFile};
+    use std::{
+        fs,
+        path::Path,
+        time::{Duration, Instant},
+    };
 
     fn memory_page_state(migrated: bool) -> State {
         let mut state = State::new();
@@ -3327,38 +3428,122 @@ mod refresh_tests {
         render_memory_page(state, 1320.0)
     }
 
-    #[test]
-    fn proposal_comment_survives_view_switch_and_escape() {
-        const ID: &str = "y3a3-comment-draft";
-        const DRAFT: &str = "Save the footpath detail";
-        let root = tempfile::tempdir().unwrap();
-        let mut state = memory_page_state(true);
-        state.store.root = root.path().to_owned();
-        state.memory.tab = Tab::Review;
-        let mut proposal = sample_proposal();
-        proposal.proposal.id = ID.into();
-        state.memory.proposals = vec![proposal];
+    fn fixture_file(path: &Path, contents: impl AsRef<[u8]>) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    fn seed_memory(root: &Path, file: &MemoryFile) -> MemoryStore {
+        fixture_file(
+            &root.join("memory/records.json"),
+            serde_json::to_vec(file).unwrap(),
+        );
+        MemoryStore::new(root.to_owned())
+    }
+
+    fn wait_memory(rt: &mut Runtime<State>) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
+            assert!(Instant::now() < deadline, "Memory refresh timed out");
+            rt.frame(0.0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn open_memory_fixture(root: &Path) -> Runtime<State> {
+        let mut state = State::new_in(Some(core::StateStore::new(root.to_owned())), false);
+        state.go_home();
+        state.config.features.memory = true;
+        state.config.features.daily_check = true;
+        state.meetings = core::scan_catalog(root, &root.join("meetings"), &root.join("peers")).0;
+        super::super::scene_sidebar(&mut state, true);
         let mut rt = render_memory_page(state, 1320.0);
         rt.on_key = Some(super::super::on_key);
+        rt.poll = Some(super::super::poll);
+        click_memory_key(&mut rt, "view-memory");
+        wait_memory(&mut rt);
+        if rt.state.memory.migrated {
+            if rt.find("memory-browse").is_some() {
+                click_memory_key(&mut rt, "memory-browse");
+            }
+            press_memory_button(&mut rt, "memory-view-Pending");
+        }
+        rt
+    }
 
-        click_memory_key(&mut rt, "mem-search");
-        memory_key(&mut rt, Key::Text("library".into()));
-        let row = format!("mprop-{ID}");
-        click_memory_key(&mut rt, &row);
-        press_memory_button(&mut rt, &format!("memory-comment-{ID}"));
-        let input = format!("memory-comment-input-{ID}");
-        click_memory_key(&mut rt, &input);
-        memory_key(&mut rt, Key::Text(DRAFT.into()));
-        assert_eq!(rt.state.memory.comment_drafts[ID].text, DRAFT);
+    fn type_proposal_comment(rt: &mut Runtime<State>, id: &str, text: &str) {
+        click_memory_key(rt, &format!("mprop-{id}"));
+        press_memory_button(rt, &format!("memory-comment-{id}"));
+        click_memory_key(rt, "memory-comment-input");
+        memory_key(rt, Key::Text(text.into()));
+    }
 
-        press_memory_button(&mut rt, "memory-view-Accepted");
-        assert!(rt.find(&input).is_none());
+    #[test]
+    fn proposal_comment_blocks_view_and_decision_until_cancel_and_clears_on_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let ids = ["guard-draft-a", "guard-draft-b", "guard-draft-c"];
+        let mut file = migrated_snapshot().file.file;
+        for id in ids {
+            let mut proposal = sample_proposal();
+            proposal.proposal.id = id.into();
+            proposal.proposal.text = format!("Workshop plan {id}");
+            file.proposals.push(proposal);
+        }
+        let store = seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        type_proposal_comment(&mut rt, ids[0], "Use the east entrance");
         memory_key(&mut rt, Key::Escape);
-        assert!(rt.state.memory.search.text.is_empty());
-        press_memory_button(&mut rt, "memory-view-Pending");
-        click_memory_key(&mut rt, &row);
-        assert!(rt.find(&input).is_some());
-        assert_eq!(rt.state.memory.comment_drafts[ID].text, DRAFT);
+        assert!(!rt.state.memory.comment.focused);
+        press_memory_button(&mut rt, "memory-view-Accepted");
+        assert_eq!(rt.state.memory.tab, Tab::Review);
+        assert_eq!(rt.state.memory.comment.text, "Use the east entrance");
+        press_memory_button(&mut rt, "prop-accept");
+        assert!(has_text(&rt, "Save or cancel your comment first"));
+        assert_eq!(store.list_pending_proposals().unwrap().len(), 3);
+        press_memory_button(&mut rt, "memory-comment-cancel");
+        press_memory_button(&mut rt, "prop-accept");
+        wait_memory(&mut rt);
+        assert_eq!(store.list_pending_proposals().unwrap().len(), 2);
+
+        type_proposal_comment(&mut rt, ids[1], "A second draft");
+        assert!(rt.state.memory.comment.focused);
+        store.reject_proposal(ids[1]).unwrap();
+        rt.update(|s, _| s.refresh_memory(false));
+        wait_memory(&mut rt);
+        assert!(rt.state.memory.comment_for.is_none() && !rt.state.memory.comment.focused);
+        for key in [Key::Down, Key::Up] {
+            rt.update(|s, _| s.memory.cursor = None);
+            memory_key(&mut rt, key);
+            assert_eq!(rt.state.memory.cursor.as_deref(), Some(ids[2]));
+        }
+    }
+
+    #[test]
+    fn diary_proposal_link_before_migration_keeps_the_card_editor() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = MemoryFile::default();
+        let mut proposal = sample_proposal();
+        proposal.proposal.id = "guard-diary-proposal".into();
+        file.proposals.push(proposal);
+        let store = seed_memory(root.path(), &file);
+        let prepared = serde_json::json!({
+            "version": 1,
+            "source_fingerprint": store.preview_migration().unwrap().source_fingerprint,
+            "runtime_ms": 0
+        });
+        fixture_file(
+            &root.path().join("local/memory/migration-preview.json"),
+            prepared.to_string(),
+        );
+        let mut rt = open_memory_fixture(root.path());
+        click_memory_key(&mut rt, "view-check");
+        click_memory_key(&mut rt, "diary-proposal-0");
+        wait_memory(&mut rt);
+        assert!(!rt.state.memory.migrated && rt.find("memory-panel").is_none());
+        press_memory_button(&mut rt, "memory-comment-guard-diary-proposal");
+        assert!(rt.find("memory-comment-input").is_some());
     }
 
     #[test]
@@ -3366,98 +3551,76 @@ mod refresh_tests {
         const CURRENT: &str = "The saved wording from meeting A.";
         const ORIGINAL: &str = "The first suggestion from meeting B.";
         const REVISED: &str = "The revised suggestion from meeting B.";
-        const A: &str = "y3a3-claim-meeting";
-        const B: &str = "y3a3-suggestion-meeting";
-        let meeting = |id: &str, title: &str| sidenote::core::Meeting {
-            folder: Default::default(),
-            device: None,
-            id: id.into(),
-            title: title.into(),
-            diary_title: String::new(),
-            summary: Default::default(),
-            summary_raw: String::new(),
-            draft_raw: String::new(),
-            transcript_raw: String::new(),
-            routed: None,
-            routed_revision: String::new(),
-            summary_language: None,
-            notes: String::new(),
-            lines: Vec::new(),
-            started: None,
-            minutes: None,
-            export_path: None,
-            search: String::new(),
-        };
-        let source = |id: &str| MemorySource::Meeting {
+        const A: &str = "1883040000000-1";
+        const B: &str = "1883040001000-1";
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (id, title) in [(A, "Meeting A"), (B, "Meeting B")] {
+            let meeting = root.join("meetings").join(id);
+            fixture_file(&meeting.join("notes.md"), "Synthetic evidence");
+            fixture_file(
+                &meeting.join("quick-title.json"),
+                serde_json::json!({"title": title}).to_string(),
+            );
+            let receipt = root
+                .join("local/recording-guard")
+                .join(format!("{id}.json"));
+            fixture_file(&receipt, r#"{"short":false,"kept":true}"#);
+        }
+        let source = |id| MemorySource::Meeting {
             reference: format!("[[{id}]]"),
         };
-        let root = tempfile::tempdir().unwrap();
-        let mut claim = synthetic_record("y3a3-current-claim", RecordType::Decision, "Workshop");
+        let mut claim = synthetic_record("guard-current-claim", RecordType::Decision, "Workshop");
         claim.text = Some(CURRENT.into());
         claim.sources = vec![source(A)];
-        let mut proposal = sample_proposal();
-        proposal.proposal.id = "y3a3-current-source-proposal".into();
-        proposal.proposal.op = ProposalOp::Supersede;
-        proposal.proposal.target_id = Some(claim.id.clone());
-        proposal.proposal.target_updated_at = Some(claim.updated_at.clone());
-        proposal.proposal.text = ORIGINAL.into();
-        proposal.proposal.sources = vec![source(B)];
-        proposal.comment = Some("Keep the timing clear".into());
-
         let mut file = migrated_snapshot().file.file;
-        file.records = vec![claim.clone()];
-        file.proposals = vec![proposal.clone()];
-        let dir = root.path().join("memory");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("records.json"), serde_json::to_vec(&file).unwrap()).unwrap();
-        let store = MemoryStore::new(root.path().to_owned());
-        assert!(
-            store
-                .save_revision(&proposal.revision_request().unwrap(), REVISED)
-                .unwrap()
-        );
-        let revised = store.load().unwrap().proposals.pop().unwrap();
-        assert_eq!(revised.revision_text(), Some(REVISED));
-
-        let mut state = memory_page_state(true);
-        state.store.root = root.path().to_owned();
-        state.memory.tab = Tab::Review;
-        state.meetings = vec![meeting(A, "Meeting A"), meeting(B, "Meeting B")];
-        state.memory.records = vec![claim];
-        let mut rt = render_memory_page(state, 1320.0);
+        for (id, op) in [
+            ("plain", ProposalOp::Supersede),
+            ("revised", ProposalOp::Supersede),
+            ("confirm", ProposalOp::Confirm),
+            ("retire", ProposalOp::Retire),
+        ] {
+            let mut pending = sample_proposal();
+            pending.proposal.id = format!("guard-source-{id}");
+            pending.proposal.op = op;
+            pending.proposal.target_id = Some(claim.id.clone());
+            pending.proposal.target_updated_at = Some(claim.updated_at.clone());
+            pending.proposal.text = ORIGINAL.into();
+            pending.proposal.sources = vec![source(B)];
+            pending.comment = (id == "revised").then(|| "Keep the timing clear".into());
+            file.proposals.push(pending);
+        }
+        file.records.push(claim);
+        let store = seed_memory(root, &file);
+        let request = file.proposals[1].revision_request().unwrap();
+        assert!(store.save_revision(&request, REVISED).unwrap());
+        let mut rt = open_memory_fixture(root);
         let in_pane = |el: &rune::ElementInfo| {
             !el.exiting && el.path.split('/').any(|key| key == "memory-panel")
         };
-        let pane_has_text = |rt: &Runtime<State>, wording: &str| {
+        let pane_has_text = |rt: &Runtime<State>, text: &str| {
             rt.elements()
                 .iter()
-                .any(|el| in_pane(el) && el.text.as_deref() == Some(wording))
+                .any(|el| in_pane(el) && el.text.as_deref() == Some(text))
         };
-        proposal.comment = None;
-        for (op, mut pending) in [
-            (ProposalOp::Supersede, proposal.clone()),
-            (ProposalOp::Supersede, revised),
-            (ProposalOp::Confirm, proposal.clone()),
-            (ProposalOp::Retire, proposal),
-        ] {
-            pending.proposal.op = op;
-            let has_revision = pending.revision_text().is_some();
-            let row = format!("mprop-{}", pending.proposal.id);
-            rt.update(|s, _| s.memory.proposals = vec![pending]);
-            click_memory_key(&mut rt, &row);
-            assert!(pane_has_text(&rt, CURRENT), "{op:?}");
-            for label in ["Open the meeting: Meeting A", "Open the meeting: Meeting B"] {
-                assert!(
-                    rt.elements().iter().any(|el| {
-                        in_pane(el) && el.focusable && el.label.as_deref() == Some(label)
-                    }),
-                    "{op:?} missing {label}"
-                );
-            }
-            if has_revision {
+        for id in ["plain", "revised", "confirm", "retire"] {
+            click_memory_key(&mut rt, &format!("mprop-guard-source-{id}"));
+            assert!(pane_has_text(&rt, CURRENT));
+            let links: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|el| in_pane(el) && el.focusable)
+                .filter_map(|el| el.label)
+                .filter(|label| label.starts_with("Open the meeting:"))
+                .collect();
+            assert_eq!(
+                links,
+                ["Open the meeting: Meeting A", "Open the meeting: Meeting B"]
+            );
+            if id == "revised" {
                 assert!(pane_has_text(&rt, REVISED));
                 assert!(!pane_has_text(&rt, ORIGINAL));
-                press_memory_button(&mut rt, "memory-earlier-y3a3-current-source-proposal");
+                press_memory_button(&mut rt, "memory-earlier-guard-source-revised");
                 assert!(pane_has_text(&rt, CURRENT) && pane_has_text(&rt, ORIGINAL));
             }
         }

@@ -21,6 +21,7 @@ pub(super) fn count(s: &State, p: Palette) -> El {
 
 pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
     TextInput::new(&s.memory.search)
+        .disabled(s.memory.comment_dirty())
         .plain()
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::ROW)
@@ -394,24 +395,11 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
                 .on_press(move |s: &mut State| s.proposal_reject(&reject_id)),
             ),
     );
-    if !(s.memory.panel && s.memory.cursor.as_deref() == Some(id.as_str())) {
+    if !matches!(s.memory.panel_target(), Some(PanelTarget::Proposal(current)) if current.proposal.id == id)
+    {
         body = comment_editor(body, s, k, pp, p);
     }
-    if let Some(error) = s.memory.errors.get(&id) {
-        body = body.child(roles::SMALL.wrap(error, p.warn).role("alert"));
-    }
-    if !s.memory.migrated {
-        body = body.child(roles::META.wrap(
-            "Accept the migration above before accepting this proposal.",
-            p.soft,
-        ));
-    }
-    cards::panel(p).key(format!("memory-need-{id}")).child(
-        cards::row_shell()
-            .items_start()
-            .child(cards::icon_tile(&icons::HELP, p))
-            .child(body),
-    )
+    proposal_card(s, body, &id, p)
 }
 
 pub(super) fn comment_editor(
@@ -422,25 +410,18 @@ pub(super) fn comment_editor(
     p: Palette,
 ) -> El {
     let id = &pp.proposal.id;
-    if let Some(draft) = s.memory.comment_drafts.get(id) {
-        let edit_id = id.clone();
+    if s.memory.comment_for.as_deref() == Some(id) {
         let submit_id = id.clone();
         let save_id = id.clone();
-        let cancel_id = id.clone();
         body = body
             .child(
-                TextInput::new(draft)
+                TextInput::new(&s.memory.comment)
                     .placeholder(if pp.can_rewrite() {
                         "Add a correction or context"
                     } else {
                         "Add a note to this decision"
                     })
-                    .on_edit(move |s: &mut State| {
-                        s.memory
-                            .comment_drafts
-                            .get_mut(&edit_id)
-                            .expect("mounted draft")
-                    })
+                    .on_edit(|s: &mut State| &mut s.memory.comment)
                     .on_key(|_: &mut State, e, tx| {
                         if e.key != Key::Escape {
                             return false;
@@ -451,28 +432,16 @@ pub(super) fn comment_editor(
                     .on_submit(move |s: &mut State, _| s.memory_comment_save(&submit_id))
                     .height(36.0)
                     .build(k)
-                    .key(format!("memory-comment-input-{id}"))
+                    .key("memory-comment-input")
                     .w_full(),
             )
             .child(
-                row()
-                    .flex_wrap()
-                    .gap(8.0)
-                    .child(
-                        button("Save comment", format!("memory-comment-save-{id}"), true, p)
-                            .on_press(move |s: &mut State| s.memory_comment_save(&save_id)),
-                    )
-                    .child(
-                        button(
-                            "Cancel comment",
-                            format!("memory-comment-cancel-{id}"),
-                            false,
-                            p,
-                        )
-                        .on_press(move |s: &mut State| {
-                            s.memory.comment_drafts.remove(&cancel_id);
-                        }),
-                    ),
+                button("Save comment", "memory-comment-save", true, p)
+                    .on_press(move |s: &mut State| s.memory_comment_save(&save_id)),
+            )
+            .child(
+                button("Cancel comment", "memory-comment-cancel", false, p)
+                    .on_press(|s: &mut State| s.memory.cancel_comment()),
             );
     } else {
         let initial = pp.comment.clone().unwrap_or_default();
@@ -489,16 +458,37 @@ pub(super) fn comment_editor(
                 p,
             )
             .on_press(move |s: &mut State| {
-                s.memory
-                    .comment_drafts
-                    .entry(comment_id.clone())
-                    .or_insert_with(|| TextEdit::new(&initial));
+                if s.block_comment_change(None) || s.memory.editing {
+                    return;
+                }
+                if s.memory.cursor.as_ref() != Some(&comment_id) {
+                    s.close_record();
+                }
+                s.memory.comment_for = Some(comment_id.clone());
+                s.memory.comment = TextEdit::new(&initial);
             }),
         );
     }
     body
 }
 
+fn proposal_card(s: &State, mut body: El, id: &str, p: Palette) -> El {
+    if let Some(error) = s.memory.errors.get(id) {
+        body = body.child(roles::SMALL.wrap(error, p.warn).role("alert"));
+    }
+    if !s.memory.migrated {
+        body = body.child(roles::META.wrap(
+            "Accept the migration above before accepting this proposal.",
+            p.soft,
+        ));
+    }
+    cards::panel(p).key(format!("memory-need-{id}")).child(
+        cards::row_shell()
+            .items_start()
+            .child(cards::icon_tile(&icons::HELP, p))
+            .child(body),
+    )
+}
 fn recent(s: &State, p: Palette) -> El {
     let mut out = col().w_full().gap(8.0);
     let mut events: Vec<_> = s
@@ -600,8 +590,11 @@ fn legacy_comments(s: &State, p: Palette) -> Option<El> {
                     .child(
                         button("Edit", format!("memory-legacy-edit-{id}"), false, p).on_press(
                             move |s: &mut State| {
+                                if s.block_comment_change(None) {
+                                    return;
+                                }
                                 s.memory.tab = Tab::All;
-                                s.open_record(&edit);
+                                s.open_memory_detail(&edit, false);
                                 s.memory_edit_start(&edit);
                             },
                         ),

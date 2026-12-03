@@ -12,6 +12,7 @@ pub(super) fn proposals(
     m.shown_proposals(kind).filter(move |pp| {
         let pr = &pp.proposal;
         m.tab != Tab::Accepted
+            && (m.tab != Tab::All || !m.diary_claim_only)
             && (m.tab != Tab::Conflicts || pr.op == ProposalOp::Supersede)
             && (pending_only(m.tab) || m.scope == Scope::Active)
             && m.project
