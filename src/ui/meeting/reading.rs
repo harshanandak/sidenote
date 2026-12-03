@@ -1846,7 +1846,6 @@ mod tests {
         });
         rt.settle_all();
         rt.frame(0.0);
-
         let shown = |rt: &Runtime<State>, key: &str, expected: &str| {
             assert_eq!(element(rt, key).text.as_deref(), Some(expected));
         };
@@ -1855,16 +1854,17 @@ mod tests {
         section_absent(&rt, "meeting-next-steps");
         element(&rt, "meeting-empty-summary");
         press_visible(&mut rt, "meeting-back");
-        press_visible(&mut rt, &format!("meeting-{empty}"));
-        shown(&rt, "meeting-notes-state-text", "Notes are ready");
+        let open = |rt: &mut Runtime<State>, id: &str| {
+            press_visible(rt, &format!("meeting-{id}"));
+            let status = element(rt, "meeting-notes-state-text");
+            assert_eq!(status.text.as_deref(), Some("Notes are ready"));
+            assert!(status.rect[0] + status.rect[2] <= element(rt, "meeting-date").rect[0]);
+        };
+        open(&mut rt, &empty);
         section_absent(&rt, "meeting-next-steps");
         press_visible(&mut rt, "meeting-back");
         let id = &ready;
-        let open = |rt: &mut Runtime<State>| press_visible(rt, &format!("meeting-{id}"));
-        open(&mut rt);
-        let status = element(&rt, "meeting-notes-state-text");
-        shown(&rt, "meeting-notes-state-text", "Notes are ready");
-        assert!(status.rect[0] + status.rect[2] <= element(&rt, "meeting-date").rect[0]);
+        open(&mut rt, id);
         let text_under = |rt: &Runtime<State>, key: &str| {
             let path = element(rt, key).path + "/";
             rt.elements()
@@ -1923,11 +1923,12 @@ mod tests {
         });
         save(&mut rt, &|s| {
             s.tasks.inputs.title = rune::TextEdit::new(title);
-            assert!(s.close_panel());
+            s.close_panel();
         });
+        assert!(rt.state.tasks.panel.is_none());
         task_copy(&rt, 0, owner, title);
         press_visible(&mut rt, "meeting-back");
-        open(&mut rt);
+        open(&mut rt, id);
         task_copy(&rt, 0, owner, title);
 
         let refresh = |rt: &mut Runtime<State>| {
