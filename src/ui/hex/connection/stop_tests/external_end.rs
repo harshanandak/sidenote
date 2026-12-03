@@ -46,15 +46,15 @@ fn report(api: &Fixture, state: &mut State, phase: &'static str, id: Option<&'st
     observe(state, sample);
 }
 
-fn manifest(id: &str) {
+fn manifest(id: &str, at: i64) {
     let folder = core::meetings_dir().join(id);
     fs::create_dir_all(&folder).unwrap();
-    let body = r#"{"status":"recording","duration_ms":1000}"#;
-    fs::write(folder.join("manifest.json"), body).unwrap();
+    let body = json!({"status":"recording","duration_ms":1000,"created_at_ms":at});
+    fs::write(folder.join("manifest.json"), body.to_string()).unwrap();
 }
 
 fn confirm(api: &Fixture, state: &mut State, id: &'static str) {
-    manifest(id);
+    manifest(id, 100);
     for _ in 0..2 {
         report(api, state, "recording", Some(id));
     }
@@ -107,10 +107,11 @@ fn terminal_status_saves_end_and_preserves_linked_parts_and_notes() {
         confirm(&api, &mut state, id);
         let root = core::state_dir();
         let mut pending = saved(id);
-        pending.pending_start_ms = Some(chrono::Utc::now().timestamp_millis());
+        let since = chrono::Utc::now().timestamp_millis();
+        pending.pending_start_ms = Some(since);
         pending.save(&root).unwrap();
         state.live.as_mut().unwrap().session = Some(pending);
-        manifest(next);
+        manifest(next, since);
         report(&api, &mut state, "recording", Some(next));
         let before = saved(id);
         assert_eq!(before.parts.len(), 2);
@@ -211,7 +212,8 @@ fn local_pause_and_in_flight_resume_keep_their_own_outcomes() {
     let mut paused = saved(FIRST);
     assert_eq!(paused.phase, SavedPhase::Paused);
     assert_eq!(paused.terminal_reason, None);
-    paused.pending_start_ms = Some(chrono::Utc::now().timestamp_millis());
+    let since = chrono::Utc::now().timestamp_millis();
+    paused.pending_start_ms = Some(since);
     paused.save(&core::state_dir()).unwrap();
     state.live.as_mut().unwrap().session = Some(paused);
     state.hex.start_observation = Some(StartObservation {
@@ -230,7 +232,7 @@ fn local_pause_and_in_flight_resume_keep_their_own_outcomes() {
     report(&api, &mut state, "idle", None);
     assert!(saved(FIRST).pending_start_ms.is_some());
     assert_eq!(saved(FIRST).terminal_reason, None);
-    manifest(NEXT);
+    manifest(NEXT, since);
     report(&api, &mut state, "recording", Some(NEXT));
     report(&api, &mut state, "idle", None);
     let pending = saved(FIRST);
