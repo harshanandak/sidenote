@@ -426,13 +426,6 @@ pub(super) fn comment_editor(
                         "Add a note to this decision"
                     })
                     .on_edit(|s: &mut State| &mut s.memory.comment)
-                    .on_key(|_: &mut State, e, tx| {
-                        if e.key != Key::Escape {
-                            return false;
-                        }
-                        tx.blur();
-                        true
-                    })
                     .on_change(|_: &mut State, tx| {
                         tx.focus_when_shown("memory-comment-input", tx.focus_visible())
                     })
@@ -440,6 +433,7 @@ pub(super) fn comment_editor(
                     .height(36.0)
                     .build(k)
                     .key("memory-comment-input")
+                    .focus_return("memory-pane")
                     .w_full(),
             )
             .child(
