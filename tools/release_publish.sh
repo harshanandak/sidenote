@@ -541,7 +541,7 @@ restore_latest_baseline() {
 
 finish_latest_release() {
     local latest_failure_http=
-    if [[ $latest_tag_exists == true && $latest_status != identical ]]; then
+    if [[ $latest_tag_exists == true ]]; then
         if ! latest_write 'Update Latest tag ref' gh api -X PATCH "repos/$repo/git/refs/tags/latest-main" -f "sha=$sha" -F force=true --silent --include; then
             if [[ $latest_failure_http == 403 ]]; then
                 if restore_latest_baseline; then echo 'Previous Latest generation restored and verified.' >&2
@@ -593,7 +593,7 @@ cleanup_latest_assets() {
 }
 
 refresh_latest_release() {
-    local asset name digest inventory obsolete published_version published_cmp= published_notes
+    local asset name digest inventory obsolete published_version published_cmp=
     local feed_missing=false repair_feed=false repair_shared=false feed="$asset_dir/releases.latest.json"
     local full="$asset_dir/sidenote-${tag#v}-latest-full.nupkg"
     local -A existing=()
@@ -630,9 +630,9 @@ refresh_latest_release() {
             fi
         fi
     fi
-    if [[ $latest_status == identical || $published_cmp == 0 ]]; then
+    if [[ $published_cmp == 0 ]]; then
         local interrupted=false
-        if [[ $published_cmp == 0 && $latest_status == ahead && $rolling_name == 'Sidenote latest v'* &&
+        if [[ $latest_tag_exists == true && $rolling_name == 'Sidenote latest v'* &&
             $(version_cmp "$tag" "${rolling_name#Sidenote latest }" 5 "$latest") == 1 ]]; then interrupted=true; fi
         for asset in "${assets[@]}"; do
             if [[ $repair_feed == true && $asset == "$feed" ]]; then continue; fi
@@ -649,15 +649,6 @@ refresh_latest_release() {
         if [[ $repair_shared == true ]]; then latest_write 'Repair Latest shared assets' "${shared_upload[@]}"; fi
         if [[ $repair_feed == true ]]; then
             latest_write 'Repair Latest feed' gh release upload latest-main "$feed" --repo "$repo"
-        elif [[ $latest_status == identical && $rolling_draft == false && $rolling_name == "Sidenote latest $tag" ]]; then
-            published_notes=$(read_or_fail 'Failed to read Latest release notes.' gh release view latest-main \
-                --repo "$repo" --json isPrerelease,body --jq 'select(.isPrerelease == true) | .body') || exit 1
-            if [[ $published_notes == "$(<"$notes_file")" ]]; then
-                verify_latest_candidate
-                echo "Latest already publishes the proved package $tag; skipping Latest publish."
-                cleanup_latest_assets "$obsolete" "${!existing[@]}"
-                return
-            fi
         fi
         finish_latest_release
         cleanup_latest_assets "$obsolete" "${!existing[@]}"
@@ -767,13 +758,12 @@ if [[ $channel == latest ]]; then
             else false end;
             if valid_refs then any(.[]; .ref == "refs/tags/latest-main")
             else error("Malformed latest-main tag lookup response") end') || exit 1
-    latest_status=missing
     case $latest_tag_exists in
         true)
             latest_status=$(compare_status tags/latest-main "$sha") || exit 1
             case $latest_status in
-                ahead|identical) ;;
-                behind|diverged)
+                ahead) ;;
+                identical|behind|diverged)
                     echo "Commit $sha is $latest_status relative to latest-main; skipping Latest publish."
                     exit 0
                     ;;
@@ -860,10 +850,6 @@ if [[ $channel == dev || $channel == latest ]]; then
             exit 1
         fi
         if [[ $rolling_state == missing ]]; then
-            if [[ $latest_status == identical ]]; then
-                echo 'The latest-main tag matches the proved commit, but its release is missing.' >&2
-                exit 1
-            fi
             # An existing tag still guards against older runs while the draft is prepared.
             latest_write 'Create Latest release' gh release create latest-main --repo "$repo" --target "$sha" --title "$rolling_prefix$tag" \
                 --notes-file "$notes_file" --draft --prerelease --latest=false

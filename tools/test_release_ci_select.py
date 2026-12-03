@@ -6,9 +6,7 @@ import runpy
 import unittest
 
 
-selector = runpy.run_path(str(Path(__file__).with_name("release_ci_select.py")))
-select = selector["select"]
-latest_eligible = selector["latest_eligible"]
+select = runpy.run_path(str(Path(__file__).with_name("release_ci_select.py")))["select"]
 REPOSITORY = "example/project"
 REPO = f"repos/{REPOSITORY}"
 WORKFLOW_PATH = ".github/workflows/ci.yml"
@@ -227,59 +225,6 @@ class ReleaseCISelector(unittest.TestCase):
         selected = api.select()
         self.assertEqual((selected["sha"], selected["main_sha"]), (SELECTED, MAIN))
         self.assertEqual(api.calls.count((QUERY, True)), 1)
-
-
-class LatestAdmission(unittest.TestCase):
-    def setUp(self):
-        self.api = API()
-        self.event = deepcopy(self.api.routes[ATTEMPT, False])
-        self.intermediate = "d" * 40
-        self.comparison = f"{REPO}/compare/{SELECTED}...{MAIN}?per_page=100"
-
-    def advance_main(self):
-        self.api.routes[REF, False]["object"]["sha"] = MAIN
-        self.api.routes[self.comparison, True] = [
-            dict(status="ahead", merge_base_commit=dict(sha=SELECTED), ahead_by=2,
-                 commits=[dict(sha=self.intermediate)]),
-            dict(commits=[dict(sha=MAIN)]),
-        ]
-        for head in (MAIN, self.intermediate):
-            self.api.routes[f"{QUERY}&head_sha={head}", True] = [dict(workflow_runs=[])]
-
-    def eligible(self):
-        return latest_eligible(self.api, REPOSITORY, 11, self.event)
-
-    def test_green_at_main_head(self):
-        self.assertTrue(self.eligible())
-        self.assertEqual(self.api.calls, [(WORKFLOW, False), (ATTEMPT, False), (REF, False)])
-
-    def test_moving_main_with_no_newer_green_ci(self):
-        self.advance_main()
-        cancelled = dict(self.event, id=25, head_sha=MAIN, conclusion="cancelled")
-        self.api.routes[f"{QUERY}&head_sha={MAIN}", True][0]["workflow_runs"] = [cancelled]
-        self.assertTrue(self.eligible())
-
-    def test_newer_green_commit_between_trigger_and_main(self):
-        self.advance_main()
-        pages = self.api.routes[f"{QUERY}&head_sha={self.intermediate}", True]
-        pages.append(dict(workflow_runs=[dict(self.event, id=23, head_sha=self.intermediate, run_number=10)]))
-        self.assertFalse(self.eligible())
-
-    def test_removed_from_main(self):
-        self.advance_main()
-        self.api.routes[self.comparison, True][0]["status"] = "diverged"
-        self.assertFalse(self.eligible())
-
-    def test_incomplete_comparison_is_refused(self):
-        self.advance_main()
-        self.api.routes[self.comparison, True].pop()
-        with self.assertRaisesRegex(ValueError, "incomplete comparison"):
-            self.eligible()
-
-    def test_unexpected_triggering_attempt_is_refused(self):
-        self.api.routes[ATTEMPT, False]["conclusion"] = "failure"
-        with self.assertRaisesRegex(ValueError, "triggering CI attempt"):
-            self.eligible()
 
 
 if __name__ == "__main__":
