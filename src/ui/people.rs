@@ -1,13 +1,10 @@
 //! People is a projection of the meeting roster, with device-local side corrections.
 use super::widgets::{
-    ButtonRole, COLUMN, SIDE_GUTTER, button, page_shell, screen_header,
+    ButtonRole, COLUMN, SIDE_GUTTER, button, page_shell, pressable, row_button, screen_header,
     state::{empty_state, error_state, loading_state},
 };
 use super::{
-    State, cards,
-    hex::settings::{self, Page},
-    icons, nav, roles, tasks, teams,
-    theme::Palette,
+    State, cards, hex::settings::Page, icons, nav, roles, tasks, teams, theme::Palette,
     widgets::hairline,
 };
 use crate::ui::widgets::{ButtonDisabled, menu_row, menu_separator, menu_surface, menu_trigger};
@@ -35,6 +32,12 @@ const PERSON_MIN: f32 = 138.0;
 const COMPANY_CELL: f32 = 88.0;
 const LAST_SEEN_CELL: f32 = 56.0;
 const OPEN_CELL: f32 = 30.0;
+// The saved Our team and External tabs are 0 and 1. The retired import tab was 2.
+const EVERYONE: usize = 3;
+
+fn on_tab(person: &Person, tab: usize) -> bool {
+    tab == EVERYONE || (person.side == Some(Side::OurTeam)) == (tab == 0)
+}
 
 fn team_group_key(id: &str, name: &str) -> String {
     if id.is_empty() {
@@ -63,6 +66,7 @@ pub struct PeopleUi {
     covering: Cell<bool>,
     opener_visible: Cell<bool>,
     pub(super) teams_open: bool,
+    ungrouped: bool,
     visible_per_team: BTreeMap<String, usize>,
 }
 impl PeopleUi {
@@ -87,8 +91,8 @@ impl PeopleUi {
                 .settings_tabs
                 .get("People")
                 .copied()
-                .unwrap_or(0)
-                .min(2),
+                .filter(|&tab| tab < Page::People.tabs().len())
+                .unwrap_or(EVERYONE),
             search: TextEdit::default(),
             prefs: prefs.clone(),
             team_editor: None,
@@ -99,6 +103,7 @@ impl PeopleUi {
             covering: Cell::new(false),
             opener_visible: Cell::new(false),
             teams_open: false,
+            ungrouped: false,
             visible_per_team: BTreeMap::new(),
         }
     }
@@ -124,7 +129,7 @@ impl PeopleUi {
             self.visible_per_team
                 .insert(team_group_key(&team.id, &team.name), limit);
         }
-        let mut live = BTreeSet::from([UNASSIGNED_KEY.to_owned()]);
+        let mut live = BTreeSet::from([UNASSIGNED_KEY.to_owned(), String::new()]);
         live.extend(teams.teams.iter().map(|t| team_group_key(&t.id, &t.name)));
         self.visible_per_team.retain(|key, _| live.contains(key));
     }
@@ -148,11 +153,16 @@ impl State {
         if !self.config.features.people {
             return;
         }
+        // Companies' return actions pass the legacy External index.
+        if self.companies.open && tab == 1 {
+            self.open_people();
+            return;
+        }
         if self.view != tasks::View::People {
             self.open_people();
         }
         self.people.detail = None;
-        self.people.tab = tab.min(Page::People.tabs().len() - 1);
+        self.people.tab = if tab == EVERYONE { tab } else { tab.min(1) };
         if rune::tooling::headless_run().is_none() || super::isolated() {
             let mut prefs = core::UiPrefs::load(&self.store.root);
             prefs.settings_tabs.insert("People".into(), self.people.tab);
@@ -223,7 +233,7 @@ fn person_menu(s: &State, person: &Person, k: &Kit, p: Palette, layer: &mut Vec<
     let toggle = key.clone();
     let open = s.more_menu.as_deref() == Some(key.as_str());
     let trigger_key = format!("person-more-{id}");
-    let trigger = super::widgets::pressable(icons::draw(&icons::MORE, 16.0, p.soft).padding(8.0))
+    let trigger = pressable(icons::draw(&icons::MORE, icons::ROW, p.soft).padding(8.0))
         .key(&trigger_key)
         .label(format!("More actions for {}", person.name))
         .disabled(s.edit_busy)
@@ -264,13 +274,28 @@ fn person_menu(s: &State, person: &Person, k: &Kit, p: Palette, layer: &mut Vec<
         )
         .child(
             item("Edit person")
+                .key(format!("person-edit-{id}"))
                 .button_disabled(s.company_edit_blocked())
                 .on_press(move |s: &mut State| {
                     s.more_menu = None;
                     s.edit_person_company(&edit_name);
                 }),
         );
-    if s.people.tab == 1
+    if s.page() == nav::Page::People {
+        for (label, side) in [
+            ("Set as Our team", Side::OurTeam),
+            ("Set as External", Side::External),
+        ] {
+            let name = person.name.clone();
+            menu = menu.child(item(label).button_disabled(s.edit_busy).on_press(
+                move |s: &mut State| {
+                    s.more_menu = None;
+                    s.set_person_side(&name, Some(side));
+                },
+            ));
+        }
+    }
+    if (s.people.tab == 1 || (s.people.tab == EVERYONE && person.side != Some(Side::OurTeam)))
         && !s.companies.open
         && !(person.manual_side && person.side == Some(Side::External))
         && let Some(company) = s.companies.data.company_for(&person.name)
@@ -308,6 +333,16 @@ fn person_menu(s: &State, person: &Person, k: &Kit, p: Palette, layer: &mut Vec<
         |s| s.more_menu = None,
     );
     trigger
+}
+
+fn roster_line(line: El, person: El, last: El, meetings: El, tasks: El, menu: El) -> El {
+    line.px(10.0)
+        .py(0.0)
+        .child(person.grow(1.0).min_w(0.0))
+        .child(last.w(80.0))
+        .child(row().w(46.0).justify_end().child(meetings))
+        .child(row().w(46.0).justify_end().child(tasks))
+        .child(menu.w(32.0))
 }
 
 pub fn heading(compact: bool, affiliation: Option<bool>, p: Palette) -> El {
@@ -428,32 +463,14 @@ pub fn person_row(
     } else if person.side.is_none() {
         name = name.child(roles::META.line("Relationship not set", p.faint));
     }
+    let size = if on_people_page { 24.0 } else { 34.0 };
     let identity = row()
         .min_w(if compact { 190.0 } else { PERSON_MIN })
         .grow(1.0)
         .gap(12.0)
         .items_center()
-        .child(avatar(&person.name, p))
+        .child(avatar(&person.name, p).size(size, size))
         .child(name);
-    let affiliation = if s.companies.open {
-        None
-    } else if s.people.tab == 1 {
-        let name = person.name.clone();
-        Some(
-            super::widgets::button(
-                company_name.unwrap_or("No company"),
-                &format!("person-company-cell-{id}"),
-                super::widgets::ButtonRole::Ghost,
-                p,
-            )
-            .h(28.0)
-            .label(format!("Choose company for {}", person.name))
-            .button_disabled(s.company_edit_blocked())
-            .on_press(move |s: &mut State| s.edit_person_company(&name)),
-        )
-    } else {
-        None
-    };
     let date = person
         .last_seen
         .map(|d| d.format("%-d %b").to_string())
@@ -463,15 +480,29 @@ pub fn person_row(
     if on_people_page && !s.people.team_editor_visible() {
         line = line.on_press_tx(open_person).focusable(false);
     }
-    if compact {
+    if on_people_page && !compact {
+        let count = person.open;
+        let tasks = if count == 0 {
+            "·".into()
+        } else {
+            count.to_string()
+        };
+        line = roster_line(
+            line.min_h(36.0),
+            identity,
+            roles::TIME
+                .line(date, p.soft)
+                .key(format!("person-last-{id}")),
+            roles::COUNT.line(person.meetings.to_string(), p.ink),
+            roles::COUNT.line(tasks, p.ink),
+            menu,
+        );
+    } else if compact {
         line = line
             .flex_wrap()
             .child(identity)
             .child(menu)
-            .child(side_control(person, k, p));
-        if let Some(cell) = affiliation {
-            line = line.child(cell.w_full().pl(46.0));
-        }
+            .children((!on_people_page).then(|| side_control(person, k, p)));
         line = line.child(
             roles::META
                 .wrap(
@@ -490,7 +521,6 @@ pub fn person_row(
             .px(TABLE_ROW_PADDING)
             .gap(TABLE_ROW_GAP)
             .child(identity)
-            .children(affiliation.map(|cell| cell.w(COMPANY_CELL)))
             .child(
                 roles::META
                     .line(person.meetings.to_string(), p.soft)
@@ -500,6 +530,9 @@ pub fn person_row(
             .child(roles::META.line(open, p.soft).w(OPEN_CELL))
             .child(side_control(person, k, p))
             .child(menu.w(32.0));
+    }
+    if on_people_page && s.people.detail.as_deref() == Some(&id) {
+        line = line.fill(p.sel).radius(8.0);
     }
     let mut out = col().w_full().child(line);
     if s.companies.person.as_deref() == Some(&person.name)
@@ -538,6 +571,33 @@ fn company_name<'a>(s: &'a State, person: &'a Person) -> Option<&'a str> {
     name.filter(|_| !(person.manual_side && person.side == Some(Side::External)))
 }
 
+fn tabs(s: &State, p: Palette, people: &[Person]) -> El {
+    let our_team = people.iter().filter(|person| on_tab(person, 0)).count();
+    let entries = [
+        (EVERYONE, "Everyone", people.len()),
+        (0, "Our team", our_team),
+        (1, "External", people.len() - our_team),
+    ];
+    row()
+        .key("settings-tabs")
+        .role("tablist")
+        .label("People sections")
+        .focus_group()
+        .gap(2.0)
+        .children(entries.map(|(tab, label, count)| {
+            let selected = s.people.tab == tab;
+            let noun = if count == 1 { "person" } else { "people" };
+            row_button(label, &format!("settings-tab-{tab}"), ButtonRole::Ghost, p)
+                .role("tab")
+                .description(format!("{count} {noun}"))
+                .focus_selected(selected)
+                .fill(if selected { p.sel } else { p.bg })
+                .child(roles::COUNT.line(count.to_string(), p.faint))
+                .on_press(move |s: &mut State| s.open_people_tab(tab))
+                .on_key(plain_enter(move |s, _| s.open_people_tab(tab)))
+        }))
+}
+
 fn list(
     s: &State,
     k: &Kit,
@@ -549,16 +609,29 @@ fn list(
 ) -> El {
     let tab = s.people.tab;
     let compact = width < COLUMN + 2.0 * SIDE_GUTTER;
+    let in_tab = || people.iter().filter(|person| on_tab(person, tab));
+    let count = in_tab().count();
+    let teams = in_tab()
+        .filter_map(|person| person.team.as_ref())
+        .map(|team| (&team.id, &team.name))
+        .collect::<BTreeSet<_>>()
+        .len();
+    let grouping = ["grouped by team", "ungrouped"][usize::from(s.people.ungrouped)];
+    let people_label = if count == 1 { "person" } else { "people" };
+    let team_label = if teams == 1 { "team" } else { "teams" };
+    let meta = roles::SMALL.wrap(
+        format!("{count} {people_label} · {teams} {team_label} · {grouping}"),
+        p.soft,
+    );
     let doc = col()
         .pt(22.0)
         .pb(32.0)
         .child(screen_header(
             rune::text("People").key("people-title"),
-            None,
+            Some(meta),
             Vec::new(),
             p,
         ))
-        .child(settings::tab_bar(s, p, false, Page::People, tab))
         .child(section(s, k, p, compact, people, card_edit, layer));
     super::ask::page_scroll(s, page_shell(doc, None, p), "people-scroll")
 }
@@ -589,20 +662,10 @@ fn section(
 ) -> El {
     s.people.opener_visible.set(false);
     let tab = s.people.tab;
-    if tab == 2 {
-        return empty_state(
-            "People import is not available yet",
-            "People come from new meeting summaries. You can add and edit teams on Our team.",
-            None,
-            p,
-        )
-        .key("people-import");
-    }
     let query = s.people.search.text.to_lowercase();
     let filtered: Vec<_> = people
         .iter()
         .filter(|person| {
-            let on_team = person.side == Some(Side::OurTeam);
             let company = s
                 .companies
                 .data
@@ -621,31 +684,36 @@ fn section(
                 person.company.as_deref().unwrap_or(""),
                 company
             );
-            on_team == (tab == 0)
-                && (query.is_empty() || searchable.to_lowercase().contains(&query))
+            on_tab(person, tab) && (query.is_empty() || searchable.to_lowercase().contains(&query))
         })
         .collect();
-    let mut out = col()
-        .key("people-roster")
+    let grouped = !s.people.ungrouped;
+    let label = if grouped {
+        "Group: Team"
+    } else {
+        "Group: None"
+    };
+    let toggle = |s: &mut State, _: &mut rune::Tx| s.people.ungrouped = !s.people.ungrouped;
+    let group = row_button(label, "people-grouping", ButtonRole::Ghost, p)
+        .fill(p.chip)
+        .checked(grouped)
+        .on_press_tx(toggle)
+        .on_key(plain_enter(toggle));
+    let controls = row()
         .w_full()
-        .gap(12.0)
-        .mt(18.0)
-        .child(
-            col().key("people-import").child(
-                roles::META
-                    .wrap(
-                        "People from older meetings appear when you meet them again.",
-                        p.soft,
-                    )
-                    .key("people-history-note"),
-            ),
-        )
+        .gap(6.0)
+        .items_center()
+        .flex_wrap()
+        .child(tabs(s, p, people))
+        .child(rune::el().grow(1.0))
+        .child(group)
         .child(
             TextInput::new(&s.people.search)
                 .leading_icon(&icons::SEARCH)
-                .leading_icon_size(icons::ROW)
+                .leading_icon_size(icons::INLINE)
                 .plain()
-                .placeholder("Find a person")
+                .placeholder("Search people")
+                .label("Search people")
                 .on_edit(|s: &mut State| &mut s.people.search)
                 .on_key(|s: &mut State, e, tx| {
                     if e.key == rune::Key::Escape {
@@ -656,13 +724,27 @@ fn section(
                         false
                     }
                 })
-                .height(36.0)
+                .height(28.0)
                 .build(k)
                 .key("people-search")
-                .border(1.0, p.line)
                 .radius(8.0)
-                .fill(p.card)
-                .w_full(),
+                .fill(p.chip)
+                .w(170.0),
+        );
+    let mut out = col()
+        .key("people-roster")
+        .w_full()
+        .gap(12.0)
+        .child(controls)
+        .child(
+            col().key("people-import").child(
+                roles::META
+                    .wrap(
+                        "People from older meetings appear when you meet them again.",
+                        p.soft,
+                    )
+                    .key("people-history-note"),
+            ),
         );
     if let Some(message) = &s.people.notice {
         out = out.child(error_state("Could not update People", message, None, p));
@@ -686,7 +768,7 @@ fn section(
         .gap(12.0)
         .flex_wrap()
         .child(manage_teams)
-        .children((tab == 1).then(|| {
+        .children((tab != 0).then(|| {
             super::widgets::link("All companies", p)
                 .key("people-companies")
                 .on_press(|s: &mut State| s.open_company(None))
@@ -711,22 +793,40 @@ fn section(
                 "No teammates yet",
                 "People show up here after your first new meetings.",
             )
-        } else {
+        } else if tab == 1 {
             (
                 "No external people yet",
                 "External people appear here after new meetings.",
             )
+        } else {
+            (
+                "No people yet",
+                "People show up here after your first new meetings.",
+            )
         };
         out = out.child(empty_state(title, body, None, p));
     } else {
+        let caption = roles::META.bold();
+        out = out.children((!compact).then(|| {
+            roster_line(
+                cards::row_shell().min_h(26.0),
+                caption.line("Person", p.faint).pl(36.0),
+                caption.line("Last", p.faint),
+                caption.line("Mtgs", p.faint),
+                caption.line("Tasks", p.faint).description("Open tasks"),
+                col(),
+            )
+        }));
         let mut groups = BTreeMap::<_, Vec<_>>::new();
         for person in filtered {
             let (label, key) = match &person.team {
+                _ if !grouped => ("", String::new()),
                 Some(team) => (team.name.as_str(), team_group_key(&team.id, &team.name)),
                 None => (UNASSIGNED_LABEL, UNASSIGNED_KEY.into()),
             };
+            let unassigned = grouped && person.team.is_none();
             groups
-                .entry((person.team.is_none(), label.to_lowercase(), label, key))
+                .entry((unassigned, label.to_lowercase(), label, key))
                 .or_default()
                 .push(person);
         }
@@ -736,10 +836,7 @@ fn section(
             } else {
                 group.len()
             };
-            let mut panel = cards::panel(p)
-                .key(format!("people-card-{key}"))
-                .children((!compact).then(|| heading(false, (tab == 1).then_some(true), p)))
-                .children((!compact).then(|| hairline(p)));
+            let mut panel = cards::panel(p).key(format!("people-card-{key}"));
             for (i, person) in group.iter().take(limit).enumerate() {
                 if i > 0 {
                     panel = panel.child(hairline(p));
@@ -751,12 +848,12 @@ fn section(
             } else {
                 ""
             };
-            out = out.child(
+            out = out.children(grouped.then(|| {
                 roles::GROUP
                     .wrap(format!("{prefix}{label} · {}", group.len()), p.soft)
                     .role("heading")
-                    .key(format!("people-group-{key}")),
-            );
+                    .key(format!("people-group-{key}"))
+            }));
             if limit < group.len() {
                 let next = if limit == 10 { 25 } else { limit + 25 };
                 let button_key = format!("people-more-{key}");
@@ -816,11 +913,7 @@ mod tests {
         };
         assert!(shows(&rt, "Could not read companies"));
         assert!(rt.find("company-read-retry").is_some());
-        let actions = [
-            "person-company-cell-tamsin vale",
-            "person-company-none",
-            "person-company-save",
-        ];
+        let actions = ["person-company-none", "person-company-save"];
         let disabled = |rt: &Runtime<State>, key| {
             rt.elements()
                 .iter()
@@ -829,6 +922,11 @@ mod tests {
                 .inert
         };
         assert!(actions.iter().all(|key| disabled(&rt, key)));
+        let menu = "person-more-tamsin vale";
+        let edit = "person-edit-tamsin vale";
+        tap(&mut rt, menu);
+        assert!(disabled(&rt, edit));
+        step(&mut rt, Key::Escape);
 
         rt.update(|s, _| s.companies.notice = Some("Fixture edit failed".into()));
         rt.settle_all();
@@ -844,6 +942,14 @@ mod tests {
         assert!(rt.find("people-roster").is_some());
         assert_eq!(rt.state.people.tab, 1);
         assert!(actions.iter().all(|key| !disabled(&rt, key)));
+        tap(&mut rt, menu);
+        assert!(!disabled(&rt, edit));
+        rt.update(|s, _| s.companies.person = None);
+        rt.settle_all();
+        rt.frame(0.2);
+        assert!(rt.find("person-company-editor").is_none());
+        tap(&mut rt, edit);
+        assert!(rt.find("person-company-editor").is_some());
     }
 
     #[test]
@@ -874,9 +980,8 @@ mod tests {
                 x + width
             };
             let inner = right("people-card-unassigned") - 1.0;
-            let edges = [right("person-side-jamie"), right("person-more-jamie")];
-            let label = [x + width, rect("person-company-cell-jamie")[0]];
-            eprintln!("{window} px: label/company {label:?}, side/menu {edges:?}, card {inner}");
+            let edges = [right("person-last-jamie"), right("person-more-jamie")];
+            let label = [x + width, rect("person-last-jamie")[0]];
             assert!(height >= line && height % line == 0.0);
             assert!(width + 0.5 >= full_width || height > line);
             assert!(label[0] <= label[1]);
@@ -918,6 +1023,10 @@ mod tests {
     fn press(rt: &mut Runtime<State>, key: &str, action: Key) {
         rt.update(|_, tx| tx.focus(key, true));
         rt.frame(0.2);
+        step(rt, action);
+    }
+
+    fn step(rt: &mut Runtime<State>, action: Key) {
         rt.key(action.into());
         rt.settle_all();
         rt.frame(0.2);
@@ -928,6 +1037,98 @@ mod tests {
             .into_iter()
             .find(|e| e.focused && e.focus_visible && e.visible[3] > 0.0)
             .expect("visible keyboard focus")
+    }
+
+    #[test]
+    fn people_tabs_and_grouping_are_reachable_from_navigation() {
+        use crate::ui::isolated_process;
+        let name = "ui::people::tests::people_tabs_and_grouping_are_reachable_from_navigation";
+        if isolated_process::run("SIDENOTE_PEOPLE_LIST_TEST", name, |_| {}) {
+            return;
+        }
+        let mut rt = fixture(1320.0, 1200.0);
+        rt.on_key = Some(crate::ui::on_key);
+        rt.set_tab_visits_controls(true);
+        rt.update(|s, _| {
+            s.go_meetings();
+            s.sidebar_open.set(true);
+        });
+        rt.settle_all();
+        rt.frame(0.2);
+        tap(&mut rt, "nav-people");
+        let focus = |rt: &Runtime<State>, label| {
+            assert_eq!(visible_focus(rt).label.as_deref(), Some(label));
+        };
+        press(&mut rt, "settings-tab-0", Key::Left);
+        focus(&rt, "Everyone");
+        assert_eq!(rt.state.people.tab, EVERYONE);
+        let tree = rt.accessibility_tree();
+        let descriptions = ["settings-tab-3", "settings-tab-0", "settings-tab-1"].map(|id| {
+            tree.nodes
+                .iter()
+                .find(|(_, n)| n.author_id() == Some(id))
+                .and_then(|(_, n)| n.description())
+        });
+        assert_eq!(
+            descriptions,
+            [Some("42 people"), Some("41 people"), Some("1 person")]
+        );
+        for id in ["person-delivery person 00", "person-tamsin vale"] {
+            assert!(rt.find(id).is_some());
+        }
+        let elements = rt.elements();
+        for text in [
+            "42 people · 6 teams · grouped by team",
+            "Person",
+            "Last",
+            "Mtgs",
+            "Tasks",
+            "Delivery · 2",
+            "Design · 31",
+            "Unassigned (no team) · 1",
+        ] {
+            assert!(
+                elements.iter().any(|e| e.text.as_deref() == Some(text)),
+                "missing {text}"
+            );
+        }
+        step(&mut rt, Key::Right);
+        focus(&rt, "Our team");
+        assert!(rt.find("person-tamsin vale").is_none());
+        step(&mut rt, Key::Right);
+        focus(&rt, "External");
+        assert!(rt.find("person-delivery person 00").is_none());
+        press(&mut rt, "settings-tab-3", Key::Text(" ".into()));
+        assert_eq!(rt.state.people.tab, EVERYONE);
+        step(&mut rt, Key::Tab);
+        focus(&rt, "Group: Team");
+        let checked = |rt: &Runtime<State>| {
+            rt.accessibility_tree()
+                .nodes
+                .iter()
+                .find(|(_, node)| node.author_id() == Some("people-grouping"))
+                .and_then(|(_, node)| node.toggled())
+        };
+        use rune::accesskit::Toggled;
+        assert_eq!(checked(&rt), Some(Toggled::True));
+        step(&mut rt, Key::Enter);
+        focus(&rt, "Group: None");
+        assert_eq!(checked(&rt), Some(Toggled::False));
+        assert!(rt.find("people-group-id-0").is_none());
+        assert!(rt.find("people-more-").is_some());
+        for id in ["person-delivery person 00", "person-design person 00"] {
+            assert!(rt.find(id).is_some());
+        }
+        step(&mut rt, Key::Tab);
+        focus(&rt, "Search people");
+        tap(&mut rt, "people-companies");
+        assert!(rt.state.companies.open);
+        step(&mut rt, Key::Escape);
+        assert!(rt.find("people-roster").is_some());
+        assert_eq!(rt.state.people.tab, EVERYONE);
+        let prefs = core::UiPrefs::load(&rt.state.store.root);
+        assert_eq!(prefs.settings_tabs.get("People"), Some(&EVERYONE));
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
@@ -1014,11 +1215,7 @@ mod tests {
             assert_eq!(button.label.as_deref(), Some(label));
             assert_eq!(button.rect[3], 36.0);
         };
-        for (width, tab, next_segment) in [
-            (1320.0, 0, None),
-            (1320.0, 1, Some("segment1")),
-            (390.0, 0, Some("segment0")),
-        ] {
+        for (width, tab) in [(1320.0, 0), (1320.0, 1), (390.0, 0)] {
             let mut rt = fixture(width, 3000.0);
             rt.set_tab_visits_controls(true);
             if tab == 1 {
@@ -1055,12 +1252,15 @@ mod tests {
                 assert_eq!(first.key.as_deref(), Some(opener.as_str()));
                 rt.key(Key::Tab.into());
                 rt.frame(0.2);
-                rt.key(Key::Tab.into());
-                rt.frame(0.2);
                 let next = visible_focus(rt);
                 let more_key = format!("person-more-design person {index}");
-                assert_eq!(next.key.as_deref(), Some(next_segment.unwrap_or(&more_key)));
+                assert_eq!(next.key.as_deref(), Some(more_key.as_str()));
                 assert!(next.path.starts_with(&prefix));
+                for key in [Key::Enter, Key::Home, Key::Down, Key::Down] {
+                    step(rt, key);
+                }
+                assert_eq!(visible_focus(rt).label.as_deref(), Some("Set as Our team"));
+                step(rt, Key::Escape);
             };
             check(&rt, "Show 15 more");
             assert!(rt.find("person-design person 10").is_none());
