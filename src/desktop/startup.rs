@@ -8,6 +8,8 @@ use std::{
     time::Instant,
 };
 
+pub mod probe;
+
 #[derive(Clone, Copy)]
 pub struct Stage(&'static str, u8);
 pub const PROCESS_START: Stage = Stage("process_start", 1);
@@ -29,7 +31,7 @@ pub fn start(started: Instant) {
     let mut log = LOG.lock().unwrap();
     log.get_or_insert_with(|| {
         let (log, lines) = Log::new(started);
-        let _ = spawn_writer(lines, crate::listener::log_process);
+        let _ = spawn_writer(lines, |line| crate::listener::log_process(line));
         log
     })
     .submit(PROCESS_START, started);
@@ -65,9 +67,9 @@ impl Log {
     }
 }
 
-fn spawn_writer(
-    lines: Receiver<String>,
-    mut append: impl FnMut(&str) + Send + 'static,
+fn spawn_writer<T: Send + 'static>(
+    lines: Receiver<T>,
+    mut append: impl FnMut(&T) + Send + 'static,
 ) -> io::Result<JoinHandle<()>> {
     thread::Builder::new()
         .name("startup-log".into())

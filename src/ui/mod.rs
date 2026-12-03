@@ -692,6 +692,7 @@ impl State {
             s.refresh_memory(true);
         }
         response_time::startup_ready();
+        startup::probe::mark(startup::probe::Stage::ConstructorComplete, Instant::now);
         s
     }
 
@@ -2106,9 +2107,12 @@ fn setup(s: &mut State, waker: Waker) {
         return;
     }
     s.refresh_ai_notes();
-    s.updates_start();
-    s.hex_start(waker.clone());
+    if !startup::probe::active() {
+        s.updates_start();
+        s.hex_start(waker.clone());
+    }
     s.scan_tx = Some(refresh::start(waker, s.refresh_options()));
+    startup::probe::mark(startup::probe::Stage::SetupComplete, Instant::now);
 }
 
 fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
@@ -2856,7 +2860,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     layer.extend(header_layer);
     meeting_delete::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
-    rune_kit::root(app, layer)
+    let root = rune_kit::root(app, layer);
+    startup::probe::mark(startup::probe::Stage::ViewBuilt, Instant::now);
+    root
 }
 
 /// Scenes that tick or edit tasks write files, so they run only against the isolated state
@@ -5033,6 +5039,7 @@ pub fn run() {
     let refresh_handle = app.handle();
     let mut confirmation_drawn = false;
     app = app.on_frame_drawn(move |rt| {
+        startup::probe::first_drawn(rt);
         if !confirmation_drawn {
             confirmation_drawn = updates::acknowledge_drawn_confirmation(rt);
         }
@@ -5044,6 +5051,7 @@ pub fn run() {
         }
         if !first_frame && f.outcome() == rune::FrameOutcome::Drawn {
             first_frame = true;
+            startup::probe::mark(startup::probe::Stage::Encoded, || f.at());
             startup::observe(startup::FIRST_PAINT, f.at());
             refresh::first_frame();
             refresh_handle.update(|s, _| {
