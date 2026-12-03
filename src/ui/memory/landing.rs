@@ -21,6 +21,7 @@ pub(super) fn count(s: &State, p: Palette) -> El {
 
 fn search(s: &State, k: &Kit, p: Palette) -> El {
     TextInput::new(&s.memory.search)
+        .disabled(s.memory.dirty_proposal().is_some())
         .plain()
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::ROW)
@@ -321,7 +322,6 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
     let id = pr.id.clone();
     let shown = pp.clone();
     let reject_id = id.clone();
-    let comment_id = id.clone();
     let (title, yes, no) = match pr.op {
         ProposalOp::Add => ("Add this to memory?", "Add to memory", "Leave out"),
         ProposalOp::Supersede => (
@@ -399,7 +399,23 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
                 .on_press(move |s: &mut State| s.proposal_reject(&reject_id)),
             ),
     );
-    if s.memory.comment_for.as_deref() == Some(&id) {
+    if !matches!(s.memory.panel_target(), Some(PanelTarget::Proposal(current)) if current.proposal.id == id)
+    {
+        body = comment_editor(body, s, k, pp, p);
+    }
+    proposal_card(s, body, &id, p)
+}
+
+pub(super) fn comment_editor(
+    mut body: El,
+    s: &State,
+    k: &Kit,
+    pp: &PendingProposal,
+    p: Palette,
+) -> El {
+    let id = &pp.proposal.id;
+    if s.memory.comment_for.as_deref() == Some(id) {
+        let submit_id = id.clone();
         let save_id = id.clone();
         body = body
             .child(
@@ -410,18 +426,27 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
                         "Add a note to this decision"
                     })
                     .on_edit(|s: &mut State| &mut s.memory.comment)
-                    .on_submit(move |s: &mut State, _| s.memory_comment_save(&save_id))
+                    .on_change(|_: &mut State, tx| {
+                        tx.focus_when_shown("memory-comment-input", tx.focus_visible())
+                    })
+                    .on_submit(move |s: &mut State, _| s.memory_comment_save(&submit_id))
                     .height(36.0)
                     .build(k)
                     .key("memory-comment-input")
+                    .focus_return("memory-pane")
                     .w_full(),
             )
             .child(
                 button("Save comment", "memory-comment-save", true, p)
-                    .on_press(move |s: &mut State| s.memory_comment_save(&comment_id)),
+                    .on_press(move |s: &mut State| s.memory_comment_save(&save_id)),
+            )
+            .child(
+                button("Cancel comment", "memory-comment-cancel", false, p)
+                    .on_press(|s: &mut State| s.memory.cancel_comment()),
             );
     } else {
         let initial = pp.comment.clone().unwrap_or_default();
+        let comment_id = id.clone();
         body = body.child(
             button(
                 if pp.comment.is_some() {
@@ -434,12 +459,22 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
                 p,
             )
             .on_press(move |s: &mut State| {
+                if s.block_comment_change(None) || s.memory.editing {
+                    return;
+                }
+                if s.memory.cursor.as_ref() != Some(&comment_id) {
+                    s.close_record();
+                }
                 s.memory.comment_for = Some(comment_id.clone());
                 s.memory.comment = TextEdit::new(&initial);
             }),
         );
     }
-    if let Some(error) = s.memory.errors.get(&id) {
+    body
+}
+
+fn proposal_card(s: &State, mut body: El, id: &str, p: Palette) -> El {
+    if let Some(error) = s.memory.errors.get(id) {
         body = body.child(roles::SMALL.wrap(error, p.warn).role("alert"));
     }
     if !s.memory.migrated {
@@ -455,7 +490,6 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
             .child(body),
     )
 }
-
 fn recent(s: &State, p: Palette) -> El {
     let mut out = col().w_full().gap(8.0);
     let mut events: Vec<_> = s
@@ -557,6 +591,9 @@ fn legacy_comments(s: &State, p: Palette) -> Option<El> {
                     .child(
                         button("Edit", format!("memory-legacy-edit-{id}"), false, p).on_press(
                             move |s: &mut State| {
+                                if s.block_comment_change(None) {
+                                    return;
+                                }
                                 s.memory.tab = Tab::All;
                                 s.open_record(&edit);
                                 s.memory_edit_start(&edit);
@@ -591,8 +628,10 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
                 p,
             )
             .on_press(|s: &mut State| {
-                s.close_record();
-                s.memory.browse = true;
+                if !s.block_comment_change(None) {
+                    s.close_record();
+                    s.memory.browse = true;
+                }
             })
         })
         .into_iter()

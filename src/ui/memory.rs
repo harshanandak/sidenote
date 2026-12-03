@@ -85,8 +85,8 @@ pub struct MemState {
     pub filter_menu: Option<FilterMenu>,
     filters_loaded: bool,
     collapsed: Vec<RecordType>,
-    pub comment_for: Option<String>,
-    pub comment: TextEdit,
+    comment_for: Option<String>,
+    comment: TextEdit,
     rewrites: HashMap<String, Rewrite>,
     earlier_wording: Option<String>,
     pub result: Option<String>,
@@ -446,7 +446,26 @@ impl MemState {
             .into_iter()
             .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
             .collect();
+        if let Some(id) = &self.comment_for
+            && !self.proposals.iter().any(|p| p.proposal.id == *id)
+        {
+            self.cancel_comment();
+            return true;
+        }
         changed
+    }
+
+    fn dirty_proposal(&self) -> Option<&PendingProposal> {
+        let id = self.comment_for.as_ref()?;
+        self.proposals.iter().find(|p| {
+            p.proposal.id == *id && self.comment.text != p.comment.as_deref().unwrap_or_default()
+        })
+    }
+
+    fn cancel_comment(&mut self) {
+        self.comment_for = None;
+        self.comment = TextEdit::default();
+        self.notice = None;
     }
 
     fn can_show_empty(&self) -> bool {
@@ -454,7 +473,9 @@ impl MemState {
     }
 
     pub fn typing(&self) -> bool {
-        self.search.focused || self.edit.focused || self.comment.focused
+        self.edit.focused
+            || self.comment.focused
+            || (self.search.focused && self.dirty_proposal().is_none())
     }
 
     fn has_target(&self, id: &str) -> bool {
@@ -586,6 +607,19 @@ impl MemState {
 }
 
 impl State {
+    fn memory_store(&self) -> MemoryStore {
+        MemoryStore::new(self.store.root.clone())
+    }
+
+    fn block_comment_change(&mut self, proposal: Option<&str>) -> bool {
+        let blocked = proposal.is_none_or(|id| self.memory.comment_for.as_deref() == Some(id))
+            && self.memory.dirty_proposal().is_some();
+        if blocked {
+            self.memory.notice = Some("Save or cancel your comment first".into());
+        }
+        blocked
+    }
+
     /// One reconcile-and-load worker, with at most one coalesced follow-up request.
     pub fn refresh_memory(&mut self, full: bool) {
         let Some(generation) = self.memory.begin_refresh(full) else {
@@ -593,12 +627,11 @@ impl State {
         };
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
+        let store = self.memory_store();
         let result = std::thread::Builder::new()
             .name("memory-refresh".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(|| {
-                    Snapshot::read(&MemoryStore::default(), full)
-                })
+                let result = std::panic::catch_unwind(|| Snapshot::read(&store, full))
                 .map_err(|_| "The Memory update stopped. Reopen Memory or Diary to try again.".into())
                 .and_then(|r| {
                     r.map_err(|_| {
@@ -738,6 +771,9 @@ impl State {
     }
 
     fn change_memory_filters(&mut self, change: impl FnOnce(&mut MemState)) -> bool {
+        if self.block_comment_change(None) {
+            return false;
+        }
         self.memory.filter_menu = None;
         if self.memory.editing {
             self.close_record();
@@ -765,6 +801,9 @@ impl State {
     }
 
     pub fn open_record(&mut self, id: &str) {
+        if self.block_comment_change(None) {
+            return;
+        }
         if self.memory.editing {
             self.memory.notice =
                 Some("Your draft is kept. Save or cancel it before opening another claim.".into());
@@ -779,11 +818,15 @@ impl State {
     }
 
     pub fn close_record(&mut self) {
+        if self.block_comment_change(None) {
+            return;
+        }
         if self.memory.editing {
             self.memory.notice =
                 Some("Your draft is kept. Save or cancel it before closing.".into());
             return;
         }
+        self.memory.comment.focused = false;
         self.memory.editor_generation += 1;
         self.memory.panel = false;
         self.memory.editing = false;
@@ -929,18 +972,22 @@ impl State {
     }
 
     pub fn proposal_accept(&mut self, shown: &PendingProposal, choice: AcceptChoice) {
-        let id = &shown.proposal.id;
-        self.cancel_rewrite(id);
-        let result = MemoryStore::default().accept_shown(shown, choice);
-        if !self.memory_done(id, result) {
-            self.refresh_memory(false);
-        }
+        self.decide_proposal(&shown.proposal.id, |store| {
+            store.accept_shown(shown, choice)
+        });
     }
 
     pub fn proposal_reject(&mut self, id: &str) {
+        self.decide_proposal(id, |store| store.reject_proposal(id));
+    }
+
+    fn decide_proposal(&mut self, id: &str, decide: impl FnOnce(&MemoryStore) -> io::Result<()>) {
+        if self.block_comment_change(Some(id)) {
+            return;
+        }
         self.cancel_rewrite(id);
-        let r = MemoryStore::default().reject_proposal(id);
-        if !self.memory_done(id, r) {
+        let result = decide(&self.memory_store());
+        if !self.memory_done(id, result) {
             self.refresh_memory(false);
         }
     }
@@ -961,11 +1008,17 @@ impl State {
         }
     }
     pub fn memory_comment_save(&mut self, id: &str) {
+        if self.memory.comment_for.as_deref() != Some(id) {
+            return;
+        }
         self.cancel_rewrite(id);
-        match MemoryStore::default().comment_proposal(id, &self.memory.comment.text) {
+        match self
+            .memory_store()
+            .comment_proposal(id, &self.memory.comment.text)
+        {
             Ok(request) => {
                 self.memory_done(id, Ok(()));
-                self.memory.comment_for = None;
+                self.memory.cancel_comment();
                 if let Some(request) = request {
                     self.start_rewrite(id, request);
                 }
@@ -1064,8 +1117,9 @@ impl State {
         self.memory.errors.remove("migration");
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
+        let store = self.memory_store();
         std::thread::spawn(move || {
-            let result = MemoryStore::default()
+            let result = store
                 .prepare_migration(force)
                 .map(|_| ())
                 .map_err(|e| super::edit_worker::SaveError::from(&e).message().into());
@@ -2185,7 +2239,7 @@ fn proposal_comment(s: &State, pp: &PendingProposal, p: Palette) -> Option<El> {
     Some(copy)
 }
 
-fn proposal_panel(s: &State, pp: &PendingProposal, overlay: bool, p: Palette) -> El {
+fn proposal_panel(s: &State, k: &Kit, pp: &PendingProposal, overlay: bool, p: Palette) -> El {
     let m = &s.memory;
     let pr = &pp.proposal;
     let target = pr.target_id.as_deref().and_then(|id| m.record(id));
@@ -2221,6 +2275,15 @@ fn proposal_panel(s: &State, pp: &PendingProposal, overlay: bool, p: Palette) ->
             p,
         ),
     };
+    let current_sources = target.map(|claim| {
+        col()
+            .child(spaced_caps("Current claim", p))
+            .children(
+                pp.revision_text()
+                    .map(|_| roles::SMALL.wrap(&target_text, p.soft).selectable(true)),
+            )
+            .child(source_block(s, &claim.sources, "proposal-current", p))
+    });
     let mut body = col()
         .w_full()
         .gap(16.0)
@@ -2240,6 +2303,7 @@ fn proposal_panel(s: &State, pp: &PendingProposal, overlay: bool, p: Palette) ->
                 }),
         )
         .child(diff)
+        .children(current_sources)
         .children(proposal_comment(s, pp, p))
         .child(
             col()
@@ -2260,6 +2324,7 @@ fn proposal_panel(s: &State, pp: &PendingProposal, overlay: bool, p: Palette) ->
     body = body
         .child(hairline(p))
         .child(source_block(s, &pr.sources, &format!("pp-{}", pr.id), p));
+    body = landing::comment_editor(body, s, k, pp, p);
     if let Some(e) = m.errors.get(&pr.id) {
         body = body.child(roles::SMALL.medium().wrap(e, p.warn).role("alert"));
     }
@@ -2392,6 +2457,9 @@ pub(super) enum PanelTarget<'a> {
 
 impl MemState {
     pub(super) fn panel_target(&self) -> Option<PanelTarget<'_>> {
+        if let Some(proposal) = self.dirty_proposal() {
+            return Some(PanelTarget::Proposal(proposal));
+        }
         let id = self.cursor.as_deref().filter(|_| self.panel)?;
         if !self.migrated {
             self.preview
@@ -2426,7 +2494,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let (list_w, panel_w, overlay) = split_geometry(s, target.is_some());
     let shown = target.map(|target| match target {
         PanelTarget::Candidate(c) => candidate_panel(s, k, c, overlay, p),
-        PanelTarget::Proposal(proposal) => proposal_panel(s, proposal, overlay, p),
+        PanelTarget::Proposal(proposal) => proposal_panel(s, k, proposal, overlay, p),
         PanelTarget::Record(record) => record_panel(s, k, record, overlay, p),
     });
     let ask_scroll = if overlay && shown.is_some() {
@@ -2438,6 +2506,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     };
     let mut pane = col()
         .key("memory-pane")
+        .focusable(true)
+        .tab_index(-1)
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
@@ -2454,7 +2524,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .px(16.0);
         pane = pane.child(state_message(loading, "memory-loading"));
     }
-    if let Some(note) = m.notice.as_ref().or(s.notice.as_ref()) {
+    if let Some(note) = &m.notice {
+        let dismiss = super::widgets::action("Dismiss", p)
+            .key("memory-notice-dismiss")
+            .on_press(|s: &mut State| s.memory.notice = None);
+        pane = pane.child(
+            super::widgets::status_notice(note, &super::icons::FLAG, p)
+                .key("memory-notice")
+                .child(dismiss),
+        );
+    } else if let Some(note) = &s.notice {
         pane = pane.child(notice_bar(note, p));
     }
     if let Some(result) = &m.result {
@@ -2488,6 +2567,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
 // ---- the keyboard --------------------------------------------------------------------------
 
 fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
+    if s.block_comment_change(None) {
+        return;
+    }
     let ids = s.memory.shown_ids();
     if ids.is_empty() {
         return;
@@ -2537,12 +2619,13 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             _ => return false,
         },
         Key::Escape => {
+            if s.block_comment_change(None) {
+                return true;
+            }
             if s.memory.ask.is_some() {
                 s.memory.ask = None;
             } else if s.memory.panel {
                 s.close_record();
-            } else if s.memory.comment_for.is_some() {
-                s.memory.comment_for = None;
             } else if s.memory.filter_menu.is_some() {
                 s.memory.filter_menu = None;
             } else if s.memory.project_menu {
@@ -2582,6 +2665,12 @@ mod refresh_tests {
     use super::*;
     use crate::ui::theme;
     use rune::{Env, Runtime, text::TextSystem};
+    use sidenote::core::{self, memory::MemoryFile};
+    use std::{
+        fs,
+        path::Path,
+        time::{Duration, Instant},
+    };
 
     fn memory_page_state(browse: bool) -> State {
         let mut state = State::new();
@@ -3266,6 +3355,215 @@ mod refresh_tests {
         state.memory.tab = Tab::Review;
         state.memory.proposals = vec![sample_proposal(), other];
         render_memory_page(state, 1320.0)
+    }
+
+    fn fixture_file(path: &Path, contents: impl AsRef<[u8]>) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    fn seed_memory(root: &Path, file: &MemoryFile) -> MemoryStore {
+        fixture_file(
+            &root.join("memory/records.json"),
+            serde_json::to_vec(file).unwrap(),
+        );
+        MemoryStore::new(root.to_owned())
+    }
+
+    fn wait_memory(rt: &mut Runtime<State>) {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
+            assert!(Instant::now() < deadline, "Memory refresh timed out");
+            rt.frame(0.0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn open_memory_fixture(root: &Path) -> Runtime<State> {
+        let mut state = State::new_in(Some(core::StateStore::new(root.to_owned())), false);
+        state.go_home();
+        state.config.features.memory = true;
+        state.config.features.daily_check = true;
+        state.meetings = core::scan_catalog(root, &root.join("meetings"), &root.join("peers")).0;
+        super::super::scene_sidebar(&mut state, true);
+        let mut rt = render_memory_page(state, 1320.0);
+        rt.on_key = Some(super::super::on_key);
+        rt.poll = Some(super::super::poll);
+        click_memory_key(&mut rt, "view-memory");
+        wait_memory(&mut rt);
+        if rt.state.memory.migrated {
+            if rt.find("memory-browse").is_some() {
+                click_memory_key(&mut rt, "memory-browse");
+            }
+            press_memory_button(&mut rt, "memory-view-Pending");
+        }
+        rt
+    }
+
+    fn type_proposal_comment(rt: &mut Runtime<State>, id: &str, text: &str) {
+        click_memory_key(rt, &format!("mprop-{id}"));
+        press_memory_button(rt, &format!("memory-comment-{id}"));
+        click_memory_key(rt, "memory-comment-input");
+        memory_key(rt, Key::Text(text.into()));
+    }
+
+    #[test]
+    fn proposal_comment_blocks_view_and_decision_until_cancel_and_clears_on_refresh() {
+        let root = tempfile::tempdir().unwrap();
+        let ids = ["draft-a", "draft-b", "draft-c", "draft-d"];
+        let mut file = migrated_snapshot().file.file;
+        for id in ids {
+            let mut proposal = sample_proposal();
+            proposal.proposal.id = id.into();
+            proposal.proposal.text = format!("Workshop plan {id}");
+            file.proposals.push(proposal);
+        }
+        let store = seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        type_proposal_comment(&mut rt, ids[0], "Use the east entrance");
+        memory_key(&mut rt, Key::Escape);
+        assert!(!rt.state.memory.comment.focused);
+        press_memory_button(&mut rt, "memory-view-Accepted");
+        assert_eq!(rt.state.memory.tab, Tab::Review);
+        assert_eq!(rt.state.memory.comment.text, "Use the east entrance");
+        press_memory_button(&mut rt, "prop-accept");
+        assert!(has_text(&rt, "Save or cancel your comment first"));
+        let mut alerts = rt.elements().into_iter().filter(|el| el.role == "alert");
+        assert!(alerts.any(|el| el.key.as_deref() == Some("memory-notice")));
+        assert_eq!(store.list_pending_proposals().unwrap().len(), 4);
+        press_memory_button(&mut rt, "memory-comment-cancel");
+        press_memory_button(&mut rt, "prop-accept");
+        wait_memory(&mut rt);
+        assert_eq!(store.list_pending_proposals().unwrap().len(), 3);
+
+        type_proposal_comment(&mut rt, ids[1], "A second draft");
+        assert!(rt.state.memory.comment.focused);
+        store.reject_proposal(ids[1]).unwrap();
+        rt.update(|s, _| s.refresh_memory(false));
+        wait_memory(&mut rt);
+        assert!(rt.state.memory.comment_for.is_none() && !rt.state.memory.comment.focused);
+        assert!(rt.state.memory.cursor.is_none());
+        for (key, id) in [(Key::Down, ids[2]), (Key::Down, ids[3]), (Key::Up, ids[2])] {
+            memory_key(&mut rt, key);
+            assert_eq!(rt.state.memory.cursor.as_deref(), Some(id));
+        }
+    }
+
+    #[test]
+    fn diary_review_keeps_a_draft_beyond_the_first_five_cards() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = MemoryFile::default();
+        for i in 0..6 {
+            let mut proposal = sample_proposal();
+            proposal.proposal.id = format!("arrangement-{i}");
+            proposal.proposal.text = format!("Workshop arrangement {i}");
+            file.proposals.push(proposal);
+        }
+        let store = seed_memory(root.path(), &file);
+        let fingerprint = store.preview_migration().unwrap().source_fingerprint;
+        fixture_file(
+            &root.path().join("local/memory/migration-preview.json"),
+            format!(r#"{{"version":1,"source_fingerprint":"{fingerprint}","runtime_ms":0}}"#),
+        );
+        let mut rt = open_memory_fixture(root.path());
+        click_memory_key(&mut rt, "view-check");
+        click_memory_key(&mut rt, "diary-proposal-0");
+        wait_memory(&mut rt);
+        assert!(!rt.state.memory.migrated && rt.find("memory-panel").is_none());
+        press_memory_button(&mut rt, "memory-comment-arrangement-0");
+        assert!(rt.find("memory-comment-input").is_some());
+        press_memory_button(&mut rt, "memory-comment-cancel");
+        assert!(rt.find("memory-need-arrangement-5").is_none());
+
+        click_memory_key(&mut rt, "mem-search");
+        memory_key(&mut rt, Key::Text("arrangement 5".into()));
+        press_memory_button(&mut rt, "memory-comment-arrangement-5");
+        click_memory_key(&mut rt, "memory-comment-input");
+        memory_key(&mut rt, Key::Text("Keep the late arrival note".into()));
+        click_memory_key(&mut rt, "view-check");
+        click_memory_key(&mut rt, "diary-memory-all");
+        wait_memory(&mut rt);
+        assert!(rt.state.memory.search.text.is_empty());
+        assert!(rt.find("memory-comment-input").is_some());
+        assert_eq!(rt.state.memory.comment.text, "Keep the late arrival note");
+    }
+
+    #[test]
+    fn proposal_pane_shows_current_claim_and_both_meeting_links() {
+        const CURRENT: &str = "The saved wording from meeting A.";
+        const ORIGINAL: &str = "The first suggestion from meeting B.";
+        const REVISED: &str = "The revised suggestion from meeting B.";
+        const A: &str = "1883040000000-1";
+        const B: &str = "1883040001000-1";
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for (id, title) in [(A, "Meeting A"), (B, "Meeting B")] {
+            fixture_file(
+                &root.join("meetings").join(id).join("english-summary.json"),
+                serde_json::json!({"title": title}).to_string(),
+            );
+            let receipt = format!("local/recording-guard/{id}.json");
+            fixture_file(&root.join(receipt), r#"{"short":false,"kept":true}"#);
+        }
+        let source = |id| MemorySource::Meeting {
+            reference: format!("[[{id}]]"),
+        };
+        let mut claim = synthetic_record("guard-current-claim", RecordType::Decision, "Workshop");
+        claim.text = Some(CURRENT.into());
+        claim.sources = vec![source(A)];
+        let mut file = migrated_snapshot().file.file;
+        for (id, op) in [
+            ("plain", ProposalOp::Supersede),
+            ("revised", ProposalOp::Supersede),
+            ("confirm", ProposalOp::Confirm),
+            ("retire", ProposalOp::Retire),
+        ] {
+            let mut pending = sample_proposal();
+            pending.proposal.id = format!("guard-source-{id}");
+            pending.proposal.op = op;
+            pending.proposal.target_id = Some(claim.id.clone());
+            pending.proposal.target_updated_at = Some(claim.updated_at.clone());
+            pending.proposal.text = ORIGINAL.into();
+            pending.proposal.sources = vec![source(B)];
+            pending.comment = (id == "revised").then(|| "Keep the timing clear".into());
+            file.proposals.push(pending);
+        }
+        file.records.push(claim);
+        let store = seed_memory(root, &file);
+        let request = file.proposals[1].revision_request().unwrap();
+        assert!(store.save_revision(&request, REVISED).unwrap());
+        let mut rt = open_memory_fixture(root);
+        let in_pane = |el: &rune::ElementInfo| {
+            !el.exiting && el.path.split('/').any(|key| key == "memory-panel")
+        };
+        let pane_has_text = |rt: &Runtime<State>, text: &str| {
+            rt.elements()
+                .iter()
+                .any(|el| in_pane(el) && el.text.as_deref() == Some(text))
+        };
+        for id in ["plain", "revised", "confirm", "retire"] {
+            click_memory_key(&mut rt, &format!("mprop-guard-source-{id}"));
+            assert!(pane_has_text(&rt, CURRENT));
+            let links: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|el| in_pane(el) && el.focusable)
+                .filter_map(|el| el.label)
+                .filter(|label| label.starts_with("Open the meeting:"))
+                .collect();
+            assert_eq!(
+                links,
+                ["Open the meeting: Meeting A", "Open the meeting: Meeting B"]
+            );
+            if id == "revised" {
+                assert!(pane_has_text(&rt, REVISED));
+                assert!(!pane_has_text(&rt, ORIGINAL));
+                press_memory_button(&mut rt, "memory-earlier-guard-source-revised");
+                assert!(pane_has_text(&rt, CURRENT) && pane_has_text(&rt, ORIGINAL));
+            }
+        }
     }
 
     #[test]
