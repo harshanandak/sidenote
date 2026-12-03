@@ -54,7 +54,8 @@ impl State {
         self.hex_finish_stops();
         let root = core::state_dir();
         let hex = core::meetings_dir();
-        if self.live.is_none() && !self.hex.parts_restore_checked {
+        if self.live.as_ref().is_none_or(|l| l.session.is_none()) && !self.hex.parts_restore_checked
+        {
             self.hex.parts_restore_checked = true;
             match restore_candidates(&root) {
                 Ok((mut all, mut cleanup_failed)) => {
@@ -62,7 +63,7 @@ impl State {
                     all.reverse();
                     let mut restored = None;
                     for candidate in all {
-                        let Ok(m) = candidate.restore(&root, &hex) else {
+                        let Ok(m) = candidate.restore_view(&root, &hex) else {
                             self.hex.parts_restore_checked = false;
                             self.hex.error = Some("Could not restore the paused meeting.");
                             return;
@@ -112,7 +113,9 @@ impl State {
         let active_id = hint.clone();
         let status_known = !self.hex_status_unknown() && matches!(&self.hex.status, Some(Ok(_)));
         let confirmed = self.hex_confirmed_recording();
+        let attach_pending = self.hex_can_attach_pending();
         let start = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
+        let idless_recovery = self.hex_fresh_recording() && hint.is_none();
         let adopting = confirmed
             && self.live.as_ref().is_some_and(|live| {
                 live.session.is_none() && matches!(live.phase, Phase::Starting | Phase::Recording)
@@ -150,32 +153,32 @@ impl State {
                 && hex.join(&id).join("manifest.json").is_file()
                 && matches!(live.phase, Phase::Starting | Phase::Recording)
             {
-                match Meeting::begin(&root, &id, start) {
-                    Ok(m) => {
+                match Meeting::begin_from_hex(&root, &hex, &id, start) {
+                    Ok(Some(m)) => {
                         live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
                         live.session = Some(m);
                         live.notes_loaded = true;
                         live.saved.clear();
                     }
+                    Ok(None) => {}
                     Err(_) => {
                         self.hex.error =
                             Some("Could not save meeting parts. Pause is unavailable.");
                     }
                 }
-            } else if confirmed
-                && !live.start_failed
-                && let Some(m) = &mut live.session
-                && m.pending_start_ms.is_some()
-                && !m.parts.iter().any(|p| p.id == id)
-            {
-                let mut resumed = m.clone();
-                if matches!(resumed.confirm_pending(&root, &id, start), Ok(true)) {
-                    *m = resumed;
-                    live.generate_after_pause = false;
-                    live.pause_save_pending = false;
-                    live.phase = Phase::Recording;
-                }
             }
+        }
+        if attach_pending
+            && !live.start_failed
+            && let Some(m) = &mut live.session
+            && matches!(
+                m.adopt_part(&root, &hex, active_id.as_deref(), true),
+                Ok(true)
+            )
+        {
+            live.generate_after_pause = false;
+            live.pause_save_pending = false;
+            live.phase = Phase::Recording;
         }
         live.parts_checked = Some(Instant::now());
         if let Some(m) = &mut live.session {
@@ -214,7 +217,17 @@ impl State {
             feed.lines = lines;
             feed.version += 1;
         }
-        if live.recovering_part && status_known {
+        if live.recovering_part
+            && idless_recovery
+            && let Some(m) = live.session.as_mut()
+            && let Some(folder) = feed_io::find_folder(&hex, None, start)
+            && let Some(id) = folder.file_name().and_then(|id| id.to_str())
+            && m.recover_recording(&root, &hex, id).unwrap_or(false)
+        {
+            live.recovering_part = false;
+            live.phase = Phase::Recording;
+        }
+        if live.recovering_part && status_known && !idless_recovery {
             live.recovering_part = false;
             if active_id.is_some()
                 && live

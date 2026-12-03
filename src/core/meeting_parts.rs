@@ -621,9 +621,23 @@ impl Meeting {
         Ok(m)
     }
     pub fn begin(root: &Path, id: &str, started_ms: i64) -> io::Result<Self> {
+        Self::begin_with_window(root, id, started_ms, None)?.ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    fn begin_with_window(
+        root: &Path,
+        id: &str,
+        started_ms: i64,
+        external_start: Option<i64>,
+    ) -> io::Result<Option<Self>> {
         let meeting = with_part_owner(root, id, |owner| {
-            if let Some(owner) = owner {
+            if owner.is_some() {
                 return Ok(owner);
+            }
+            if let Some(at) = external_start
+                && pending_at(root, at)?.next().is_some()
+            {
+                return Ok(None);
             }
             if read_locked(&path(root, id)?, id)?.is_some() {
                 return Err(io::ErrorKind::AlreadyExists.into());
@@ -642,9 +656,11 @@ impl Meeting {
                 requested_parts: 0,
             };
             m.save(root)?;
-            Ok(m)
+            Ok(Some(m))
         })?;
-        meeting.repair_missing_view(root)
+        meeting
+            .map(|meeting| meeting.repair_missing_view(root))
+            .transpose()
     }
     pub fn resume(&mut self, root: &Path, id: &str, started_ms: i64) -> io::Result<()> {
         with_part_owner(root, id, |owner| {
@@ -764,6 +780,71 @@ impl Meeting {
         }
         Ok(())
     }
+    /// A wire ID narrows authority only after checking every candidate in the window.
+    pub fn adopt_part(
+        &mut self,
+        root: &Path,
+        hex: &Path,
+        wire: Option<&str>,
+        active: bool,
+    ) -> io::Result<bool> {
+        let Some(since) = self.pending_start_ms else {
+            return Ok(false);
+        };
+        let Some((id, at, manifest)) = adoption_candidate(hex, since, &self.parts) else {
+            return Ok(false);
+        };
+        if wire.is_some_and(|wire| wire != id)
+            || (!active && manifest["status"] != "complete")
+            || (active
+                && wire.is_none()
+                && (manifest["status"] != "recording"
+                    || manifest["id"].as_str() != Some(id.as_str())))
+        {
+            return Ok(false);
+        }
+        with_part_owner(root, &id, |owner| {
+            if owner.is_some_and(|m| m.id != self.id)
+                || pending_at(root, at)?.any(|m| m.id != self.id)
+            {
+                return Ok(false);
+            }
+            self.confirm_pending_owned(root, &id, at)
+        })
+    }
+
+    pub fn recover_recording(&mut self, root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
+        let Some((part, earlier)) = self.parts.split_last().filter(|(part, _)| {
+            part.id == id && self.pending_start_ms.is_none() && self.terminal_reason.is_none()
+        }) else {
+            return Ok(false);
+        };
+        if !adoption_candidate(hex, part.started_ms, earlier).is_some_and(
+            |(candidate, _, manifest)| {
+                candidate == id
+                    && manifest["status"] == "recording"
+                    && manifest["id"].as_str() == Some(id)
+            },
+        ) {
+            return Ok(false);
+        }
+        self.phase = Phase::Recording;
+        *self = self.save_with_claim(root, None)?;
+        Ok(self.phase == Phase::Recording)
+    }
+
+    pub fn begin_from_hex(root: &Path, hex: &Path, id: &str, at: i64) -> io::Result<Option<Self>> {
+        path(root, id)?;
+        let manifest = file_reads::read(&hex.join(id).join("manifest.json"), 1024 * 1024)?;
+        let v: serde_json::Value = serde_json::from_slice(&manifest)?;
+        Self::begin_with_window(
+            root,
+            id,
+            at,
+            Some(v["created_at_ms"].as_i64().unwrap_or(at)),
+        )
+    }
+
     /// Recovery never sends a recorder command or starts notes.
     pub fn restore(mut self, root: &Path, hex: &Path) -> io::Result<Self> {
         if self.parts.is_empty()
@@ -775,45 +856,12 @@ impl Meeting {
         {
             return Ok(self);
         }
-        if let Some(since) = self.pending_start_ms {
-            let mut found = Vec::new();
-            for entry in file_reads::dir_iter(hex)?.take(file_reads::ENTRIES_MAX) {
-                let entry = entry?;
-                if !file_reads::directory(&entry.path()) {
-                    continue;
-                }
-                let id = entry.file_name().to_string_lossy().into_owned();
-                if !valid(&id) || self.parts.iter().any(|p| p.id == id) {
-                    continue;
-                }
-                let raw = file_reads::read(&entry.path().join("manifest.json"), 1024 * 1024)?;
-                let m: serde_json::Value = serde_json::from_slice(&raw)?;
-                if m["created_at_ms"]
-                    .as_i64()
-                    .is_some_and(|at| at >= since && at <= since.saturating_add(25_000))
-                {
-                    found.push((id, m["created_at_ms"].as_i64().unwrap()));
-                }
-            }
-            if found.len() == 1 {
-                if !self.confirm_pending(root, &found[0].0, found[0].1)? {
-                    return read(root, &self.id)?.ok_or_else(|| io::ErrorKind::NotFound.into());
-                }
-            } else if found.len() > 1 {
-                return Err(store_io::invalid(
-                    "Could not identify the resumed recording",
-                ));
-            } else if self.terminal_reason.is_some() {
-                let mut saved =
-                    retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
-                saved.refresh(hex)?;
-                saved.save(root)?;
-                saved.write_view(root)?;
-                return Ok(saved);
-            }
-        }
+        self.adopt_part(root, hex, None, false)?;
+        self.restore_view(root, hex)
+    }
+
+    pub fn restore_view(mut self, root: &Path, hex: &Path) -> io::Result<Self> {
         self.refresh(hex)?;
-        self.pending_start_ms = None;
         if self.phase == Phase::Recording {
             self.phase = Phase::Paused;
         }
@@ -841,27 +889,63 @@ fn manifest_matches_part(manifest: &serde_json::Value, id: &str) -> bool {
         .is_none_or(|value| value.as_str() == Some(id))
 }
 
+fn in_window(since: i64, at: i64) -> bool {
+    (since..=since.saturating_add(25_000)).contains(&at)
+}
+
+fn pending_at(root: &Path, at: i64) -> io::Result<impl Iterator<Item = Meeting>> {
+    Ok(list(root)?
+        .into_iter()
+        .filter(move |m| m.pending_start_ms.is_some_and(|since| in_window(since, at))))
+}
+
+fn adoption_candidate(
+    hex: &Path,
+    since: i64,
+    owned: &[Part],
+) -> Option<(String, i64, serde_json::Value)> {
+    let mut entries = file_reads::dir_iter(hex).ok()?;
+    let mut found = None;
+    for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
+        let entry = entry.ok()?;
+        if !file_reads::directory(&entry.path()) {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if !valid(&id) || owned.iter().any(|p| p.id == id) {
+            continue;
+        }
+        let raw = file_reads::read(&entry.path().join("manifest.json"), 1024 * 1024).ok()?;
+        let manifest: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+        let at = manifest["created_at_ms"].as_i64()?;
+        if in_window(since, at)
+            && (!manifest_matches_part(&manifest, &id)
+                || found.replace((id, at, manifest)).is_some())
+        {
+            return None;
+        }
+    }
+    entries.next().is_none().then_some(found).flatten()
+}
+
 /// A finished notification can beat the UI's first status reply after Start.
 pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
     path(root, id)?;
     if held(root, id)? {
         return Ok(true);
     }
-    for mut m in list(root)? {
-        let Some(since) = m.pending_start_ms else {
-            continue;
-        };
-        let raw = file_reads::read(&hex.join(id).join("manifest.json"), 1024 * 1024)?;
-        let v: serde_json::Value = serde_json::from_slice(&raw)?;
-        if !manifest_matches_part(&v, id) {
-            return Ok(false);
-        }
-        if let Some(at) = v["created_at_ms"]
-            .as_i64()
-            .filter(|at| *at >= since && *at <= since.saturating_add(25_000))
-            && m.confirm_pending(root, id, at)?
-        {
-            return Ok(true);
+    if !list(root)?.iter().any(|m| m.pending_start_ms.is_some()) {
+        return held(root, id);
+    }
+    let raw = file_reads::read(&hex.join(id).join("manifest.json"), 1024 * 1024)?;
+    let manifest: serde_json::Value = serde_json::from_slice(&raw)?;
+    if let Some(at) = manifest["created_at_ms"].as_i64() {
+        let mut contenders = pending_at(root, at)?;
+        if let Some(mut meeting) = contenders.next() {
+            if contenders.next().is_none() && meeting.adopt_part(root, hex, Some(id), false)? {
+                return Ok(true);
+            }
+            return Err(io::ErrorKind::WouldBlock.into());
         }
     }
     held(root, id)

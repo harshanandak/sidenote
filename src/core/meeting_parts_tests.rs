@@ -1229,6 +1229,23 @@ fn restart_joins_resume_completed_before_status_arrived() {
 }
 
 #[test]
+fn completion_waits_when_another_part_is_inside_the_resume_window() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let pending = Meeting::pending(state, 200).unwrap();
+    part(&hex, "200-2", 1000, "complete");
+    part(&hex, "210-3", 1000, "recording");
+    let blocked = held_in(state, &hex, "200-2").unwrap_err();
+    assert_eq!(blocked.kind(), io::ErrorKind::WouldBlock);
+    assert!(owner(state, "200-2").unwrap().is_none());
+    assert_eq!(
+        read(state, &pending.id).unwrap().unwrap().pending_start_ms,
+        Some(200)
+    );
+}
+
+#[test]
 fn listener_claim_wins_against_a_stale_external_adoption() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
@@ -1306,7 +1323,10 @@ fn listener_requires_a_matching_manifest_id_when_present() {
             &serde_json::json!({"id": id, "status": "complete", "created_at_ms": 200}),
         )
         .unwrap();
-        assert!(!held_in(state, &hex, "200-2").unwrap());
+        assert_eq!(
+            held_in(state, &hex, "200-2").unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         assert_eq!(
             read(state, &pending.id).unwrap().unwrap().pending_start_ms,
             Some(200)
