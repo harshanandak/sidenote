@@ -90,7 +90,7 @@ fn reopen() -> Runtime<State> {
     runtime(state, WIDE, false)
 }
 
-fn assert_restored(rt: &Runtime<State>, saved: &meeting_parts::Meeting) {
+fn assert_restored(rt: &Runtime<State>, saved: &meeting_parts::Meeting, marker: Option<i64>) {
     let live = rt.state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Paused);
     assert_eq!(rt.state.live_notes.text, NOTES);
@@ -98,7 +98,7 @@ fn assert_restored(rt: &Runtime<State>, saved: &meeting_parts::Meeting) {
     assert_eq!(session(rt).parts.len(), 1);
     assert_eq!(session(rt).parts[0].id, PART);
     assert_eq!(session(rt).start_ms(), saved.start_ms());
-    assert_eq!(session(rt).pending_start_ms, None);
+    assert_eq!(session(rt).pending_start_ms, marker);
     assert_eq!(session(rt).requested_parts, 0);
     assert_eq!(
         element(rt, "live-title").text.unwrap(),
@@ -116,7 +116,7 @@ paused_test!(paused_close_reopens_with_notes_and_admits_manual_install, {
     let root = core::state_dir();
     let empty = empty_paused(&root, paused.start_ms().unwrap() - 60_000);
     let mut rt = reopen();
-    assert_restored(&rt, &paused);
+    assert_restored(&rt, &paused, None);
     assert!(meeting_parts::read(&root, &empty.id).unwrap().is_none());
     assert!(!meeting_parts::inputs(&root).join(&empty.id).exists());
 
@@ -153,9 +153,9 @@ paused_test!(interrupted_resume_reopens_the_original_pause, {
     drop(rt);
 
     let reopened = reopen();
-    assert_restored(&reopened, &paused);
+    assert_restored(&reopened, &paused, pending.pending_start_ms);
     let saved = meeting_parts::read(&root, &paused.id).unwrap().unwrap();
-    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.pending_start_ms, pending.pending_start_ms);
     assert_eq!(api.data.lock().unwrap().starts, 2);
     api.assert_stops(1);
 });
