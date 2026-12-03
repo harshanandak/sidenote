@@ -1443,6 +1443,10 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/common/isolated_process.rs"]
+mod isolated_process;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1563,21 +1567,33 @@ mod tests {
         enqueues.extend(a.saved_recovery_request());
         assert_eq!(enqueues, [(id, Request::UseCodex)]);
     }
-    // Both tests write to the same isolated config.
-    static MODEL_SAVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    const SAVED_MODEL: &str = "synthetic-saved";
+
+    // The save worker resolves its write path from the process-wide state directory.
+    fn model_save_in_parent(name: &str) -> bool {
+        isolated_process::run("SIDENOTE_MODEL_SAVE_TEST", name, |state| {
+            let mut config = sidenote::core::Config::default();
+            config.notes = Some(NotesSettings {
+                engine: "app".into(),
+                helper: Some(Helper::Claude),
+                model: SAVED_MODEL.into(),
+                ..NotesSettings::default()
+            });
+            std::fs::write(
+                state.join("config.json"),
+                serde_json::to_vec(&config).unwrap(),
+            )
+            .unwrap();
+        })
+    }
 
     fn other_model_editor(draft: &str) -> (rune::Runtime<State>, usize) {
-        crate::test_paths::isolate();
         let mut s = State::new();
+        let expected_root = std::env::var_os("SIDENOTE_DATA_DIR").unwrap();
+        assert_eq!(s.store.root, Path::new(&expected_root));
+        assert_eq!(s.config.notes.as_ref().unwrap().model, SAVED_MODEL);
         let index = HELPERS.iter().position(|h| *h == Helper::Claude).unwrap();
         s.ai_notes.found = vec![(Helper::Claude, true)];
-        let settings = NotesSettings {
-            engine: "app".into(),
-            helper: Some(Helper::Claude),
-            model: "synthetic-saved".into(),
-            ..NotesSettings::default()
-        };
-        notes::save_settings(s.config.notes.as_ref().unwrap(), &settings).unwrap();
         s.ai_notes.settings = Some(notes::settings().unwrap());
         s.ai_notes.models[index] = TextEdit::new(draft);
         s.ai_notes.other_model = true;
@@ -1608,9 +1624,11 @@ mod tests {
 
     #[test]
     fn a_failed_model_save_keeps_what_was_typed_and_shows_the_error() {
-        let _guard = MODEL_SAVES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if model_save_in_parent(
+            "ui::ai_notes::tests::a_failed_model_save_keeps_what_was_typed_and_shows_the_error",
+        ) {
+            return;
+        }
         let invalid = "synthetic-\tmodel";
         let failure = "Could not save Meeting summary settings. Your previous choice was kept.";
         let (mut rt, index) = other_model_editor(invalid);
@@ -1641,13 +1659,16 @@ mod tests {
         assert!(a.error.is_none());
         assert_eq!(a.settings.as_ref().unwrap().model, "synthetic-typed");
         assert!(rt.find("notes-model-other").is_none());
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn a_model_save_keeps_edits_typed_before_completion() {
-        let _guard = MODEL_SAVES
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if model_save_in_parent(
+            "ui::ai_notes::tests::a_model_save_keeps_edits_typed_before_completion",
+        ) {
+            return;
+        }
         let (mut rt, index) = other_model_editor("");
         let click = |rt: &mut rune::Runtime<State>, key, t| {
             let (x, y) = rt.find(key).unwrap();
@@ -1684,6 +1705,7 @@ mod tests {
         assert!(a.error.is_none() && a.notice.is_none());
         assert!(rt.state.hex.shell.saved.is_none());
         assert!(rt.find("notes-model-other").is_some());
+        isolated_process::acknowledge_pass();
     }
     #[test]
     fn sign_in_is_only_offered_for_a_detected_helper_without_a_known_reply() {
