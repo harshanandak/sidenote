@@ -1244,6 +1244,10 @@ mod tests {
     use crate::ui::{live, theme, view};
     use rune::{Env, Runtime, text::TextSystem};
     use sidenote::core::meeting_parts;
+    use std::{
+        collections::HashMap,
+        sync::{LazyLock, Mutex},
+    };
 
     #[test]
     fn meeting_typography_matches_design_sizes() {
@@ -1438,6 +1442,14 @@ mod tests {
     const HEADER_VIEWPORTS: [(f32, f32); 2] = [(1334.0, 900.0), (390.0, 844.0)];
 
     fn header_fixture(index: u64, long: bool, summary: bool, stamp: Option<&str>) -> String {
+        static CLAIMED: LazyLock<Mutex<HashMap<u64, String>>> = LazyLock::new(Mutex::default);
+        let thread = std::thread::current();
+        let test = thread.name().unwrap_or("<unnamed test>");
+        let previous = CLAIMED.lock().unwrap().insert(index, test.to_owned());
+        if let Some(previous) = previous {
+            panic!("header_fixture index {index} reused by {test}, already claimed by {previous}");
+        }
+
         let start = 1_800_001_000_000 + 60_000 * index;
         let id = format!("{start}-337");
         let folder = core::meetings_dir().join(&id);
@@ -1736,7 +1748,7 @@ mod tests {
     #[test]
     fn transcript_tab_uses_the_reading_column_and_points_search_to_ask() {
         crate::test_paths::isolate();
-        let id = header_fixture(96, false, true, Some("routed"));
+        let id = header_fixture(99, false, true, Some("routed"));
         for (width, _) in HEADER_VIEWPORTS {
             let mut rt = reading_page(&id, width, None);
             let viewport = element(&rt, "meeting-scroll").rect;
@@ -1761,7 +1773,7 @@ mod tests {
     #[test]
     fn stacked_actions_are_reachable_from_both_reading_views_and_a_source_jump() {
         crate::test_paths::isolate();
-        let id = header_fixture(97, false, true, Some("routed"));
+        let id = header_fixture(100, false, true, Some("routed"));
         let folder = core::meetings_dir().join(&id);
         std::fs::write(
             folder.join("english-summary.json"),
