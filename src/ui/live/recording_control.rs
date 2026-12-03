@@ -227,7 +227,7 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{nav, theme, view};
+    use crate::ui::{isolated_process, nav, theme, view};
     use rune::{Env, Runtime, text::TextSystem};
 
     #[test]
@@ -642,7 +642,7 @@ mod tests {
             ),
             (None, "Live transcript"),
         ] {
-            rt.update(|s, _| {
+            rt.update(|s, tx| {
                 let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
                 if feed.lines.is_empty() {
                     feed.lines.push(LiveLine {
@@ -653,6 +653,8 @@ mod tests {
                 }
                 feed.error = error.map(str::to_owned);
                 feed.version += 1;
+                drop(feed);
+                s.publish_transcript_error(tx);
             });
             settle_transcript(&mut rt);
             let after = focused(&rt);
@@ -714,8 +716,10 @@ mod tests {
         rt.frame(0.0);
         rt.update(|_, tx| tx.focus("meeting-pause", true));
         rt.frame(0.0);
-        rt.update(|s, _| s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(error.clone()));
-        // Deliver the shared viewport's layout-driven scroll reset before measuring.
+        rt.update(|s, tx| {
+            s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(error.clone());
+            s.publish_transcript_error(tx);
+        });
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
@@ -800,6 +804,140 @@ mod tests {
         rt.key(rune::Key::Tab.into());
         rt.frame(0.0);
         assert!(element(&rt, SCROLL).focused);
+    }
+
+    fn run_isolated(name: &str) -> bool {
+        isolated_process::run(
+            "SIDENOTE_LIVE_TRANSCRIPT_TEST",
+            &format!("ui::live::recording_control::tests::{name}"),
+            |_| {},
+        )
+    }
+
+    fn navigate_to_live(live: Live) -> Runtime<State> {
+        let mut rt = live_transcript_runtime(live);
+        rt.state.go_home();
+        rt.set_viewport((360.0, 835.0), 1.0);
+        settle_transcript(&mut rt);
+        assert!(!rt.state.on_live());
+        let (x, y) = rt.find("recording-open").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_transcript(&mut rt);
+        assert!(rt.state.on_live());
+        rt
+    }
+
+    fn transcript_element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+        rt.elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    #[test]
+    fn transcript_rows_keep_identity_when_an_earlier_row_arrives() {
+        if run_isolated("transcript_rows_keep_identity_when_an_earlier_row_arrives") {
+            return;
+        }
+        let mut lines = vec![
+            (3, true, "First retained line"),
+            (4, false, "Second retained line"),
+        ];
+        lines.extend((5..517).map(|i| (i, true, "An invented transcript line")));
+        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines, true));
+        let paths = |rt: &Runtime<State>| {
+            ["First retained line", "Second retained line"].map(|text| {
+                rt.elements()
+                    .into_iter()
+                    .find(|el| el.text.as_deref() == Some(text))
+                    .unwrap()
+                    .path
+            })
+        };
+        let before = paths(&rt);
+        rt.update(|s, _| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.lines.insert(
+                0,
+                LiveLine {
+                    seconds: 1,
+                    you: true,
+                    text: "An earlier line".into(),
+                },
+            );
+            feed.version += 1;
+        });
+        settle_transcript(&mut rt);
+        assert_eq!(paths(&rt), before);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some("An earlier line"))
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn whole_live_page_transitions_focus_the_destination() {
+        if run_isolated("whole_live_page_transitions_focus_the_destination") {
+            return;
+        }
+        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&[], true));
+        rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
+        settle_transcript(&mut rt);
+        assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
+
+        rt.update(|s, _| hex::stop::scene(s, false));
+        settle_transcript(&mut rt);
+        let stop_title = transcript_element(&rt, "live-title");
+        assert!(stop_title.focused && stop_title.path.contains("live-stop-progress"));
+
+        rt.update(|s, _| {
+            s.hex = Default::default();
+            s.live.as_mut().unwrap().saved = s.live_notes.text.clone();
+        });
+        settle_transcript(&mut rt);
+        let making_title = transcript_element(&rt, "live-title");
+        assert!(making_title.focused && making_title.path.contains("live-making"));
+
+        rt.update(|_, tx| tx.focus("live-back", true));
+        settle_transcript(&mut rt);
+        assert!(transcript_element(&rt, "live-back").focused);
+        rt.key(rune::Key::Enter.into());
+        settle_transcript(&mut rt);
+        assert_eq!(rt.state.page(), nav::Page::Meetings);
+        assert!(transcript_element(&rt, "meetings-title-more").focused);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn transcript_error_starts_at_top_on_its_first_frame() {
+        if run_isolated("transcript_error_starts_at_top_on_its_first_frame") {
+            return;
+        }
+        let lines = (0..40)
+            .map(|i| (i, true, "An invented transcript line"))
+            .collect::<Vec<_>>();
+        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines, true));
+        rt.update(|_, tx| tx.scroll_to_bottom_instant(TRANSCRIPT_SCROLL));
+        settle_transcript(&mut rt);
+        assert!(transcript_element(&rt, "live-tx-rows").scrolled[1] > 1.0);
+
+        rt.update(|s, tx| {
+            let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+            feed.error = Some("The synthetic transcript is temporarily unavailable. ".repeat(25));
+            feed.version += 1;
+            drop(feed);
+            assert!(s.live_tick_tx(tx));
+        });
+        rt.frame(0.0);
+        let error = transcript_element(&rt, "live-panel-note");
+        assert_eq!(error.role, "alert");
+        assert_eq!(error.scrolled[1], 0.0);
+        settle_transcript(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(false));
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
