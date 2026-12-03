@@ -1227,6 +1227,151 @@ fn restart_joins_resume_completed_before_status_arrived() {
     assert_eq!(m.phase, Phase::Paused);
     assert_eq!(m.elapsed_ms(), 42000);
 }
+
+#[test]
+fn listener_claim_wins_against_a_stale_external_adoption() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let pending = Meeting::pending(state, 200).unwrap();
+    part(&hex, "200-2", 1000, "complete");
+    let scope = file_reads::Scope::begin();
+    assert!(list(state).unwrap()[0].parts.is_empty());
+    assert!(held_in(state, &hex, "200-2").unwrap());
+    assert_eq!(Meeting::begin(state, "200-2", 200).unwrap().id, pending.id);
+    drop(scope);
+    let meetings = list(state).unwrap();
+    assert_eq!(meetings.len(), 1);
+    assert_eq!(meetings[0].parts[0].id, "200-2");
+    let mut other = Meeting::pending(state, 201).unwrap();
+    assert!(!other.confirm_pending(state, "200-2", 200).unwrap());
+    assert_eq!(
+        other.resume(state, "200-2", 200).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(read(state, &other.id).unwrap().unwrap().parts.is_empty());
+}
+
+#[test]
+fn undo_holds_the_recycle_claim_before_owner_lookup() {
+    use crate::core::meeting_delete::{Eligibility, MoveEvent, Storage, busy};
+
+    let root = tempfile::tempdir().unwrap();
+    let state = &root.path().join("state");
+    let hex = root.path().join("hex");
+    part(&hex, "200-2", 1_000, "complete");
+    let mut original = Meeting::pending(state, 100).unwrap();
+    original.resume(state, "200-2", 200).unwrap();
+    original.pause(state).unwrap();
+    let mut competing = Meeting::pending(state, 200).unwrap();
+    let store = Storage::new(&hex, state).unwrap();
+    let undo = store
+        .delete(
+            &original.id,
+            String::new(),
+            300,
+            |_| Ok(Eligibility::Ready),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(owner(state, "200-2").unwrap().is_none());
+    store
+        .restore_checked(&undo, |event| {
+            if matches!(event, MoveEvent::Receipt) {
+                // A scan before the recycle claim would hit this unreadable record.
+                let unreadable = path(state, "300-3").unwrap();
+                std::fs::write(&unreadable, b"invalid").unwrap();
+                let attempt = competing.confirm_pending(state, "200-2", 200);
+                std::fs::remove_file(unreadable).unwrap();
+                assert!(attempt.as_ref().is_err_and(busy));
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert!(!competing.confirm_pending(state, "200-2", 200).unwrap());
+    assert_eq!(owner(state, "200-2").unwrap().unwrap().id, original.id);
+}
+
+#[test]
+fn listener_requires_a_matching_manifest_id_when_present() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let pending = Meeting::pending(state, 200).unwrap();
+    part(&hex, "200-2", 1_000, "complete");
+    let manifest = hex.join("200-2/manifest.json");
+    for id in [serde_json::json!("300-3"), serde_json::json!(3003)] {
+        store_io::write(
+            &manifest,
+            &serde_json::json!({"id": id, "status": "complete", "created_at_ms": 200}),
+        )
+        .unwrap();
+        assert!(!held_in(state, &hex, "200-2").unwrap());
+        assert_eq!(
+            read(state, &pending.id).unwrap().unwrap().pending_start_ms,
+            Some(200)
+        );
+    }
+    part(&hex, "200-2", 1_000, "complete");
+    assert!(held_in(state, &hex, "200-2").unwrap());
+    assert_eq!(owner(state, "200-2").unwrap().unwrap().id, pending.id);
+}
+
+#[test]
+fn duplicate_legacy_owners_withhold_only_their_part_from_completion() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    Meeting::begin(state, "200-2", 200).unwrap();
+    let mut duplicate = Meeting::pending(state, 200).unwrap();
+    duplicate.resume_part("200-2", 200);
+    duplicate.save(state).unwrap();
+    assert!(held_in(state, &hex, "200-2").unwrap());
+    assert!(!held_in(state, &hex, "300-3").unwrap());
+    assert_eq!(
+        Meeting::begin(state, "200-2", 200).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}
+
+#[test]
+fn part_lock_does_not_use_a_record_directory_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let mut legacy = Meeting {
+        id: "200-2".into(),
+        ..Default::default()
+    };
+    legacy.resume_part("200-2", 200);
+    legacy.save(state).unwrap();
+    let record = path(state, "200-2").unwrap();
+    for index in 0..file_reads::ENTRIES_MAX - 2 {
+        std::fs::File::create(record.with_file_name(format!("fixture-{index}.lock"))).unwrap();
+    }
+    assert_eq!(Meeting::begin(state, "200-2", 200).unwrap().id, legacy.id);
+    assert_eq!(
+        std::fs::read_dir(record.parent().unwrap()).unwrap().count(),
+        file_reads::ENTRIES_MAX
+    );
+}
+
+#[test]
+fn begin_retries_a_missing_view_without_creating_a_new_owner() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let manifest = inputs(state).join("200-2/manifest.json");
+    std::fs::create_dir_all(&manifest).unwrap();
+    Meeting::begin(state, "200-2", 200).unwrap_err();
+    assert!(held(state, "200-2").unwrap());
+    std::fs::remove_dir(&manifest).unwrap();
+    assert_eq!(Meeting::begin(state, "200-2", 200).unwrap().id, "200-2");
+    assert_eq!(list(state).unwrap().len(), 1);
+    assert!(manifest.is_file());
+    let published = br#"{"status":"complete","duration_ms":45000}"#;
+    std::fs::write(&manifest, published).unwrap();
+    assert_eq!(Meeting::begin(state, "200-2", 500).unwrap().id, "200-2");
+    assert_saved_bytes(&manifest, published);
+}
 #[test]
 fn notes_wait_for_all_parts_and_resume_marks_previous_notes_stale() {
     let root = tempfile::tempdir().unwrap();
