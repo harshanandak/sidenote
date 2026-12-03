@@ -431,12 +431,10 @@ fn late_start_error_preserves_attached_recording_and_notes() {
         return;
     }
     let (api, mut rt) = fixture_runtime();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let release = hold_start(&api, false, false, "starting");
     {
         let mut data = api.data.lock().unwrap();
-        data.start_failure = true;
-        data.start_release = Some(release_rx);
-        data.meeting_state = Some("starting");
+        data.start_reply = Some((504, String::new()));
         data.id = Some("300-3");
     }
     click_new(&mut rt);
@@ -445,8 +443,9 @@ fn late_start_error_preserves_attached_recording_and_notes() {
     let before = session(&rt).id;
     api.data.lock().unwrap().meeting_state = Some("recording");
     deliver_status(&mut rt);
-    release_tx.send(()).unwrap();
+    release.send(()).unwrap();
     finish_busy(&mut rt);
+    assert_eq!(rt.state.hex.error, Some("Hex did not answer in time."));
     deliver_status(&mut rt);
     let after = session(&rt);
     assert_eq!(after.id, before);
@@ -932,6 +931,12 @@ fn resume_attaches_new_part(api: &Fixture, rt: &mut Runtime<State>) {
     start_fixture(api, "recording", Some("300-3"));
     deliver_status(rt);
     assert!(rt.state.hex.record_busy);
+    assert!(session(rt).pending_start_ms.is_some());
+    assert_eq!(session(rt).parts.len(), 1);
+
+    release.send(()).unwrap();
+    finish_busy(rt);
+    observed(rt);
     let attached = session(rt);
     assert_eq!(attached.id, meeting_id);
     assert_eq!(attached.pending_start_ms, None);
@@ -939,9 +944,6 @@ fn resume_attaches_new_part(api: &Fixture, rt: &mut Runtime<State>) {
     assert_eq!(attached.parts[0].id, "100-1");
     assert_eq!(attached.parts[1].id, "300-3");
 
-    release.send(()).unwrap();
-    finish_busy(rt);
-    observed(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
     assert_editor_notes(rt, "matrix old notes");
@@ -953,7 +955,13 @@ fn resume_attaches_new_part(api: &Fixture, rt: &mut Runtime<State>) {
 
 fn late_error_matrix(api: &Fixture, rt: &mut Runtime<State>, recording_before_error: bool) {
     let release_tx = hold_start(api, true, true, "starting");
-    api.data.lock().unwrap().id = Some("300-3");
+    {
+        let mut data = api.data.lock().unwrap();
+        data.id = Some("300-3");
+        if recording_before_error {
+            data.start_reply = Some((504, String::new()));
+        }
+    }
     click_new(rt);
     wait_starts(api, 1);
     deliver_status(rt);
@@ -1490,11 +1498,8 @@ restore_test!(
 
 restore_test!(unchanged_start_outcome_cannot_retire_a_later_resume, {
     let (api, mut rt) = fixture_runtime();
-    api.data.lock().unwrap().start_reply = Some((
-        200,
-        json!({"version":6,"status":"done","changed":false}).to_string(),
-    ));
     click_new(&mut rt);
+    let first_sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
     start_fixture(&api, "recording", Some("300-3"));
     finish_busy(&mut rt);
     observed(&mut rt);
@@ -1506,6 +1511,7 @@ restore_test!(unchanged_start_outcome_cannot_retire_a_later_resume, {
     let resume = hold_start(&api, false, false, "idle");
     tap(&mut rt, "meeting-resume");
     wait_starts(&api, 2);
+    rt.update(|s, _| s.hex_apply(Msg::StartDone(first_sequence, StartOutcome::Unchanged)));
     deliver_status(&mut rt);
     let pending = session(&rt);
     assert_eq!(pending.id, first.id);
@@ -1513,6 +1519,25 @@ restore_test!(unchanged_start_outcome_cannot_retire_a_later_resume, {
     assert!(rt.state.hex_owns_live_start());
     resume.send(()).unwrap();
     finish_busy(&mut rt);
+});
+
+restore_test!(unchanged_start_does_not_attach_after_a_fresh_status, {
+    let (api, mut rt) = fixture_runtime();
+    api.data.lock().unwrap().start_reply = Some((
+        200,
+        json!({"version":6,"status":"done","changed":false}).to_string(),
+    ));
+    click_new(&mut rt);
+    let pending = session(&rt);
+    start_fixture(&api, "recording", Some("300-3"));
+    finish_busy(&mut rt);
+    deliver_status(&mut rt);
+    assert!(rt.state.hex_fresh_recording());
+    let after = session(&rt);
+    assert_eq!(after.id, pending.id);
+    assert_eq!(after.pending_start_ms, pending.pending_start_ms);
+    assert!(after.pending_start_ms.is_some());
+    assert!(after.parts.is_empty());
 });
 
 #[test]
@@ -1761,4 +1786,196 @@ restore_test!(restart_keeps_pending_resume_until_one_fresh_candidate, {
     assert_eq!(resumed.id, id);
     assert_eq!(resumed.parts[1].id, "300-3");
     assert_eq!(resumed.pending_start_ms, None);
+});
+
+restore_test!(accepted_start_does_not_use_a_preacceptance_sample, {
+    let (api, mut rt) = fixture_runtime();
+    let release = hold_start(&api, false, false, "idle");
+    click_new(&mut rt);
+    let since = session(&rt).pending_start_ms.unwrap();
+    hex_complete("400-4", since, 1000);
+    let mut cached = rt.state.hex.status.clone().unwrap().unwrap();
+    cached.meeting_state = "recording".into();
+    cached.recording = Some(sidenote::hex_engine::Recording {
+        id: Some("400-4".into()),
+        title: None,
+        since: None,
+        elapsed_seconds: Some(1),
+    });
+    rt.update(|s, _| s.hex_apply(Msg::ObservedStatus((Instant::now(), Ok(cached)))));
+    release.send(()).unwrap();
+    finish_busy(&mut rt);
+    rt.update(|s, _| s.parts_sync());
+    assert_eq!(session(&rt).pending_start_ms, Some(since));
+    assert!(session(&rt).parts.is_empty());
+
+    start_fixture(&api, "recording", Some("400-4"));
+    deliver_status(&mut rt);
+    rt.update(|s, _| s.parts_sync());
+    let attached = session(&rt);
+    assert_eq!(attached.pending_start_ms, None);
+    assert_eq!(attached.parts.len(), 1);
+    assert_eq!(attached.parts[0].id, "400-4");
+});
+
+restore_test!(timed_out_start_attaches_only_after_a_fresh_status, {
+    let (api, mut rt) = fixture_runtime();
+    api.data.lock().unwrap().start_reply = Some((504, String::new()));
+    click_new(&mut rt);
+    let pending = session(&rt);
+    let since = pending.pending_start_ms.unwrap();
+    hex_complete("400-4", since, 1000);
+    start_fixture(&api, "recording", Some("400-4"));
+    deliver_status(&mut rt);
+    assert!(rt.state.hex_fresh_recording());
+    finish_busy(&mut rt);
+    assert_eq!(rt.state.hex.error, Some("Hex did not answer in time."));
+    rt.update(|s, _| s.parts_sync());
+    assert_eq!(session(&rt).pending_start_ms, Some(since));
+    assert!(session(&rt).parts.is_empty());
+
+    deliver_status(&mut rt);
+    rt.update(|s, _| s.parts_sync());
+    let attached = session(&rt);
+    assert_eq!(attached.id, pending.id);
+    assert_eq!(attached.pending_start_ms, None);
+    assert_eq!(attached.parts.len(), 1);
+    assert_eq!(attached.parts[0].id, "400-4");
+});
+
+fn pause_manifest(elapsed_seconds: i64, pid: u32) -> &'static str {
+    let at = chrono::Utc::now().timestamp_millis() - elapsed_seconds * 1000;
+    let id = format!("{at}-{pid}").leak();
+    write_pause_manifest(id, at);
+    id
+}
+
+fn write_pause_manifest(id: &str, at: i64) {
+    let folder = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        json!({"id":id,"status":"recording","created_at_ms":at}).to_string(),
+    )
+    .unwrap();
+}
+
+restore_test!(
+    saved_meeting_pause_cannot_stop_the_different_live_meeting,
+    {
+        let (api, mut rt) = fixture_runtime();
+        let root = sidenote::core::state_dir();
+        let saved = meeting_parts::Meeting::begin(&root, "100-1", 100).unwrap();
+        let active = meeting_parts::Meeting::begin(&root, "200-2", 200).unwrap();
+        let active_id = active.id.clone();
+        rt.update(|s, _| {
+            let mut live = crate::ui::live::Live::scene(Phase::Recording, None);
+            live.session = Some(active);
+            s.live = Some(live);
+            s.meetings = crate::ui::refresh::Data::read(s.refresh_options()).meetings;
+            s.selected = Some(saved.id);
+        });
+        start_fixture(&api, "recording", Some("200-2"));
+        deliver_status(&mut rt);
+        tap(&mut rt, "meeting-pause");
+        if rt.state.hex.record_busy {
+            finish_busy(&mut rt);
+        }
+        api.assert_stops(0);
+        assert_eq!(session(&rt).id, active_id);
+        assert_eq!(
+            rt.state.hex.error,
+            Some("This meeting is not the live recording.")
+        );
+    }
+);
+
+restore_test!(scoped_pause_checks_an_unchanged_idless_recording, {
+    let (api, mut rt) = fixture_runtime();
+    let part = pause_manifest(1, 3);
+    start_fixture(&api, "recording", Some(part));
+    deliver_status(&mut rt);
+    deliver_status(&mut rt);
+    assert_eq!(session(&rt).parts[0].id, part);
+    std::fs::create_dir_all(sidenote::core::meetings_dir().join("100-1")).unwrap();
+    start_fixture(&api, "recording", None);
+    deliver_status(&mut rt);
+    let status_checks = |api: &Fixture| {
+        api.data
+            .lock()
+            .unwrap()
+            .commands
+            .iter()
+            .filter(|command| command.as_str() == "status")
+            .count()
+    };
+    let before = status_checks(&api);
+    tap(&mut rt, "recording-open");
+    tap(&mut rt, "meeting-pause");
+    finish_busy(&mut rt);
+    assert!(status_checks(&api) > before);
+    api.assert_stops(1);
+});
+
+restore_test!(pause_checks_ownership_acquired_during_the_click, {
+    let (api, mut rt) = fixture_runtime();
+    let part = pause_manifest(1, 3);
+    std::fs::remove_dir_all(sidenote::core::meetings_dir().join(part)).unwrap();
+    start_fixture(&api, "recording", Some(part));
+    deliver_status(&mut rt);
+    tap(&mut rt, "recording-open");
+    assert!(rt.state.live.as_ref().unwrap().session.is_none());
+    let (at, _) = part.split_once('-').unwrap();
+    write_pause_manifest(part, at.parse().unwrap());
+    pause_manifest(1, 4);
+    start_fixture(&api, "recording", None);
+    tap(&mut rt, "meeting-pause");
+    finish_busy(&mut rt);
+    assert_eq!(session(&rt).parts[0].id, part);
+    api.assert_stops(0);
+});
+
+restore_test!(
+    scoped_pause_refuses_an_idless_replacement_without_a_folder,
+    {
+        let (api, mut rt) = fixture_runtime();
+        let part = pause_manifest(31, 3);
+        start_fixture(&api, "recording", Some(part));
+        api.data.lock().unwrap().elapsed_seconds = 31;
+        deliver_status(&mut rt);
+        tap(&mut rt, "recording-open");
+        deliver_status(&mut rt);
+        assert_eq!(session(&rt).parts[0].id, part);
+        start_fixture(&api, "recording", None);
+        api.data.lock().unwrap().elapsed_seconds = 1;
+        tap(&mut rt, "meeting-pause");
+        finish_busy(&mut rt);
+        api.assert_stops(0);
+    }
+);
+
+fn titlebar_stop_after_id_disappears(elapsed_before_click: u64, stops: usize) {
+    let (api, mut rt) = fixture_runtime();
+    start_fixture(&api, "recording", Some("300-3"));
+    api.data.lock().unwrap().elapsed_seconds = elapsed_before_click;
+    deliver_status(&mut rt);
+    assert!(
+        rt.state
+            .live
+            .as_ref()
+            .is_none_or(|live| live.session.is_none())
+    );
+    start_fixture(&api, "recording", None);
+    api.data.lock().unwrap().elapsed_seconds = 1;
+    tap(&mut rt, "hex-stop");
+    finish_busy(&mut rt);
+    api.assert_stops(stops);
+}
+
+restore_test!(titlebar_stop_refuses_an_idless_replacement, {
+    titlebar_stop_after_id_disappears(31, 0);
+});
+
+restore_test!(titlebar_stop_accepts_the_same_start_without_an_id, {
+    titlebar_stop_after_id_disappears(1, 1);
 });

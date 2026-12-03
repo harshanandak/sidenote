@@ -2395,8 +2395,8 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
     );
     state.meeting_resume();
     Fixture::finish(&mut state);
-    let recording = state.hex.engine.status_for_command().unwrap();
-    state.hex_status_at(Ok(recording), Instant::now());
+    let recording = command_status_sample(&state);
+    state.hex_apply(Msg::ObservedStatus(recording));
     let session = state.live.as_ref().unwrap().session.as_ref().unwrap();
     assert_eq!(session.id, "100-1");
     assert!(session.stale());

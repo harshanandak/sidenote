@@ -906,6 +906,7 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
         .help("Open the live meeting")
         .on_press(|s: &mut State| s.open_live());
     let expected_id = hex::recording_id(s);
+    let start_ms = hex::recording_start_ms(s);
     let pause = expected_id
         .as_deref()
         .is_some_and(|id| owns_live_recording(s, id));
@@ -950,7 +951,7 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
             }
         }),
         None => action.on_press_tx(move |s: &mut State, tx| {
-            s.hex_record_stop(expected_id.clone());
+            s.hex_stop_observed(expected_id.clone(), start_ms);
             if s.on_live() && s.hex_stop_pending() && tx.focused() == Some("hex-stop") {
                 tx.focus("live-title", tx.focus_visible());
             }

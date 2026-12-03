@@ -1440,6 +1440,18 @@ impl State {
             self.ask_settings.connection.labels.remove(&id);
             self.ask_settings.connection.metrics.remove(&id);
         }
+        let current_live = self.ask_current_live();
+        let live_aggregate = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .filter(|meeting| {
+                let target = self
+                    .ask_meeting_id()
+                    .or_else(|| current_live.then_some(meeting.id.as_str()));
+                target == Some(meeting.id.as_str())
+            })
+            .map(|meeting| meeting.id.clone());
         let options = core::ask_options::Options {
             connection,
             thinking: self.ask_thinking(),
@@ -1463,21 +1475,10 @@ impl State {
             } else {
                 None
             },
-            live: if self.ask_settings.recording {
-                self.ask_settings.recording_source.clone()
-            } else if self.hex_recording() {
-                Some(core::ask_options::LiveSource {
-                    hint: hex::recording_id(self),
-                    start_ms: hex::recording_start(self).map(|(at, _)| at.timestamp_millis()),
-                })
-            } else if self.ask_in_meeting() {
-                self.ask_settings.last_live.clone()
-            } else {
-                None
-            },
-            live_notes: (self.ask_live_meeting()
-                || (self.on_live() && self.ask_meeting_id().is_some()))
-            .then(|| self.live_notes.text.clone()),
+            live: None,
+            live_notes: (current_live || live_aggregate.is_some())
+                .then(|| self.live_notes.text.clone()),
+            live_aggregate,
         };
         let used_model = options.model.clone();
         let requested_model = match &options.connection {
@@ -1510,7 +1511,7 @@ impl State {
             }
         };
         let cancel = core::ask::Cancel::new();
-        let (rx, first_step) = if self.ask_current_live() {
+        let (rx, first_step) = if current_live {
             (
                 core::ask::spawn_live(
                     id.clone(),
