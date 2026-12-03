@@ -6,6 +6,9 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Package')][string]$ExpectedTag,
     [Parameter(ParameterSetName = 'Source')]
     [Parameter(ParameterSetName = 'Package')]
+    [string]$CpuRuntimeArchiveDirectory,
+    [Parameter(ParameterSetName = 'Source')]
+    [Parameter(ParameterSetName = 'Package')]
     [string]$FailureEvidenceDirectory
 )
 
@@ -756,7 +759,8 @@ try {
         foreach ($version in $versions) {
             [IO.File]::WriteAllText($taskSource, $(if ($version -ceq $n) { $baselineChecker } else { $taskChecker }))
             Set-SourceVersion $source $version
-            & (Join-Path $source 'tools/pack_release.ps1') -Feed $buildFeed -Channel $channel
+            & (Join-Path $source 'tools/pack_release.ps1') -Feed $buildFeed -Channel $channel `
+                -CpuRuntimeArchiveDirectory $CpuRuntimeArchiveDirectory
             if ($version -ceq $n) { Copy-Item -LiteralPath $feedSetup -Destination $baselineSetup }
         }
     } finally {
