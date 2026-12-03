@@ -328,7 +328,11 @@ jobs:
   update-proof:
     name: Prove clean Windows install and update
     needs: package
-    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'release-proof') && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof')
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      github.event_name == 'pull_request' &&
+      contains(github.event.pull_request.labels.*.name, 'release-proof') &&
+      !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof')
     runs-on: windows-latest
     timeout-minutes: 60
     env: *release-env

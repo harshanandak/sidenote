@@ -139,8 +139,11 @@ Assert-JobGuard 'package' @'
 (github.event_name != 'workflow_run' ||
 (needs.latest-candidate.result == 'success' && needs.latest-candidate.outputs.eligible == 'true'))
 '@
+Assert-Route ($jobs['update-proof'] -cmatch '(?m)^    needs: package$') 'update_proof_package_dependency'
 Assert-JobGuard 'update-proof' @'
-github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'release-proof') &&
+!cancelled() && needs.package.result == 'success' &&
+github.event_name == 'pull_request' &&
+contains(github.event.pull_request.labels.*.name, 'release-proof') &&
 !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof')
 '@
 Assert-JobGuard 'exact-package-proof' @'
