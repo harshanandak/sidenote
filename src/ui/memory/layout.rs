@@ -8,50 +8,79 @@ pub(super) fn proposals(
     m: &MemState,
     kind: Option<RecordType>,
 ) -> impl Iterator<Item = &PendingProposal> {
-    proposals_in(m, kind, m.tab)
+    matching_proposals(m, kind, Some(m.tab))
 }
 
-fn proposals_in(
+fn proposal_tab(pp: &PendingProposal) -> Tab {
+    if pp.proposal.op == ProposalOp::Supersede {
+        Tab::Conflicts
+    } else {
+        Tab::Review
+    }
+}
+
+fn all_includes_proposals(m: &MemState) -> bool {
+    m.scope == Scope::Active
+}
+
+fn matching_proposals(
     m: &MemState,
     kind: Option<RecordType>,
-    tab: Tab,
+    tab: Option<Tab>,
 ) -> impl Iterator<Item = &PendingProposal> {
     let query = m.search.text.trim().to_lowercase();
     m.shown_proposals(kind).filter(move |pp| {
         let pr = &pp.proposal;
-        tab != Tab::Accepted
-            && (tab != Tab::All || !m.diary_claim_only)
-            && (tab != Tab::Conflicts || pr.op == ProposalOp::Supersede)
-            && (pending_only(tab) || m.scope == Scope::Active)
-            && m.project
-                .as_ref()
-                .is_none_or(|p| pr.project.as_ref() == Some(p))
+        tab.is_none_or(|tab| match tab {
+            Tab::All => all_includes_proposals(m) && !m.diary_claim_only,
+            Tab::Review | Tab::Conflicts => tab == proposal_tab(pp),
+            Tab::Accepted => false,
+        }) && m
+            .project
+            .as_ref()
+            .is_none_or(|p| pr.project.as_ref() == Some(p))
             && (query.is_empty()
                 || pr.text.to_lowercase().contains(&query)
                 || pr.rationale.to_lowercase().contains(&query))
     })
 }
 
+fn filter_counts(m: &MemState) -> [(Tab, &'static str, usize); 4] {
+    let (mut pending, mut review) = (0, 0);
+    for pp in matching_proposals(m, m.kind, None) {
+        if proposal_tab(pp) == Tab::Conflicts {
+            review += 1;
+        } else {
+            pending += 1;
+        }
+    }
+    let mut all = if all_includes_proposals(m) {
+        pending + review
+    } else {
+        0
+    };
+    let mut accepted = 0;
+    let query = m.search.text.trim().to_lowercase();
+    for record in &m.records {
+        let in_all = m.record_matches_tab(record, Tab::All);
+        let in_accepted = m.record_matches_tab(record, Tab::Accepted);
+        if (in_all || in_accepted) && m.record_matches_filters(record, &query) {
+            all += usize::from(in_all);
+            accepted += usize::from(in_accepted);
+        }
+    }
+    [
+        (Tab::Review, "Pending", pending),
+        (Tab::Conflicts, "Review", review),
+        (Tab::All, "All", all),
+        (Tab::Accepted, "Accepted", accepted),
+    ]
+}
+
 pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
     let filters = row().w_full().flex_wrap().gap(8.0).items_center().children(
-        [
-            ("Pending", Tab::Review),
-            ("Review", Tab::Conflicts),
-            ("All", Tab::All),
-            ("Accepted", Tab::Accepted),
-        ]
-        .into_iter()
-        .map(|(name, choice)| {
-            let count = proposals_in(m, m.kind, choice).count()
-                + if pending_only(choice) {
-                    0
-                } else {
-                    m.records
-                        .iter()
-                        .filter(|r| m.shown_record(r, choice))
-                        .count()
-                };
+        filter_counts(m).into_iter().map(|(choice, name, count)| {
             button(
                 format!("{name} {count}"),
                 format!("memory-view-{name}"),
@@ -78,7 +107,7 @@ mod tests {
     use rune::{Env, Runtime, text::TextSystem};
     use sidenote::core::{
         self,
-        memory::{MemoryFile, MigrationInfo},
+        memory::{MemoryEvent, MemoryFile, MigrationInfo},
     };
     use std::{
         fs,
@@ -87,28 +116,42 @@ mod tests {
 
     #[test]
     fn memory_view_counts_follow_the_filtered_rows() {
+        const SAVED_AT: &str = "2026-11-01T00:00:00Z";
         if isolated_process::run(
             "SIDENOTE_MEMORY_COUNTS_TEST",
             "ui::memory::layout::tests::memory_view_counts_follow_the_filtered_rows",
             |root| {
-                let proposal = sample_proposal();
-                let mut conflict = proposal.clone();
+                let mut proposal = sample_proposal();
+                proposal.proposal.rationale = "The side door is accessible.".into();
+                let mut conflict = sample_proposal();
                 conflict.proposal.id = "conflict".into();
                 conflict.proposal.op = ProposalOp::Supersede;
+                conflict.proposal.target_id = Some("saved".into());
+                conflict.proposal.target_updated_at = Some(SAVED_AT.into());
+                conflict.proposal.text = "Move the synthetic lunch break.".into();
                 let saved = serde_json::from_value(serde_json::json!({
                     "id": "saved", "type": "decision", "text": "Synthetic lunch break",
                     "sources": [], "status": "active", "basis": "source_supported",
-                    "updated_at": "2026-11-01T00:00:00Z", "source_fingerprint": "saved"
+                    "updated_at": SAVED_AT, "source_fingerprint": "saved"
                 }))
                 .unwrap();
                 let file = MemoryFile {
                     records: vec![saved],
                     proposals: vec![proposal, conflict],
+                    events: vec![MemoryEvent {
+                        record_id: "saved".into(),
+                        operation: "accept_proposal".into(),
+                        at: SAVED_AT.into(),
+                        proposal_id: None,
+                        undo: None,
+                        undone_at: None,
+                        decision: None,
+                    }],
                     migration: Some(MigrationInfo {
                         version: 1,
                         source_path: "synthetic".into(),
                         fingerprint: "fixture".into(),
-                        accepted_at: "2026-11-01T00:00:00Z".into(),
+                        accepted_at: SAVED_AT.into(),
                     }),
                     ..Default::default()
                 };
@@ -125,6 +168,7 @@ mod tests {
         let mut state = State::new_in(Some(core::StateStore::new(core::state_dir())), false);
         state.go_home();
         state.config.features.memory = true;
+        state.config.features.daily_check = true;
         state.app_w.set(1320.0);
         ui::scene_sidebar(&mut state, true);
         let mut rt = Runtime::with_text(
@@ -136,26 +180,34 @@ mod tests {
         );
         rt.on_key = Some(ui::on_key);
         rt.poll = Some(ui::poll);
-        let press = |rt: &mut Runtime<State>, id: &str| {
-            rt.update(|_, tx| tx.focus(id, true));
-            rt.frame(0.0);
-            rt.key(Key::Text(" ".into()).into());
+        let settle = |rt: &mut Runtime<State>| {
             rt.frame(0.0);
             rt.settle_all();
             rt.frame(0.0);
         };
-        rt.frame(0.0);
-        press(&mut rt, "view-memory");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while rt.state.memory.refresh_pending {
-            assert!(Instant::now() < deadline, "Memory refresh timed out");
-            std::thread::sleep(Duration::from_millis(1));
+        let press = |rt: &mut Runtime<State>, id: &str| {
+            rt.update(|_, tx| tx.focus(id, true));
             rt.frame(0.0);
-        }
-        rt.settle_all();
-        rt.frame(0.0);
-        assert!(rt.state.on_memory());
-        for (filter, count) in [("Pending", 2), ("Review", 1), ("All", 3), ("Accepted", 1)] {
+            rt.key(Key::Text(" ".into()).into());
+            settle(rt);
+        };
+        let click = |rt: &mut Runtime<State>, id: &str| {
+            let (x, y) = rt.find(id).unwrap_or_else(|| panic!("Missing {id}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(rt);
+        };
+        let wait_for_refresh = |rt: &mut Runtime<State>| {
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while rt.state.memory.refresh_pending {
+                assert!(Instant::now() < deadline, "Memory refresh timed out");
+                std::thread::sleep(Duration::from_millis(1));
+                rt.frame(0.0);
+            }
+            settle(rt);
+        };
+        let assert_count = |rt: &Runtime<State>, filter: &str, count: usize| {
             let label = format!("{filter} {count}");
             assert!(
                 rt.elements()
@@ -163,9 +215,50 @@ mod tests {
                     .any(|el| !el.exiting && el.text.as_deref() == Some(&label)),
                 "Missing {label}"
             );
-            press(&mut rt, &format!("memory-view-{filter}"));
-            assert_eq!(rt.state.memory.shown_ids().len(), count);
-        }
+        };
+        let check_view = |rt: &mut Runtime<State>, filter: &str, ids: &[&str]| {
+            assert_count(rt, filter, ids.len());
+            press(rt, &format!("memory-view-{filter}"));
+            assert_eq!(rt.state.memory.shown_ids(), ids, "{filter} rows");
+        };
+
+        rt.frame(0.0);
+        press(&mut rt, "view-memory");
+        wait_for_refresh(&mut rt);
+        assert!(rt.state.on_memory());
+        check_view(&mut rt, "Pending", &["sample"]);
+        check_view(&mut rt, "Review", &["conflict"]);
+        check_view(&mut rt, "Accepted", &["saved"]);
+        check_view(&mut rt, "All", &["sample", "conflict", "saved"]);
+
+        press(&mut rt, "memory-collapse-Decision");
+        assert_eq!(rt.state.memory.shown_ids(), ["sample", "conflict"]);
+        assert_count(&rt, "All", 3);
+        assert_count(&rt, "Accepted", 1);
+        press(&mut rt, "memory-collapse-Decision");
+
+        click(&mut rt, "mem-search");
+        rt.key(Key::Text("SIDE DOOR".into()).into());
+        settle(&mut rt);
+        check_view(&mut rt, "Pending", &["sample"]);
+        check_view(&mut rt, "Review", &[]);
+        check_view(&mut rt, "Accepted", &[]);
+        check_view(&mut rt, "All", &["sample"]);
+
+        click(&mut rt, "view-check");
+        let date = parse_day(SAVED_AT).unwrap();
+        click(&mut rt, &format!("diary-fold-{date}:outcomes"));
+        press(&mut rt, &format!("diary-memory-{date}-saved"));
+        wait_for_refresh(&mut rt);
+        assert_eq!(rt.state.memory.shown_ids(), ["saved"]);
+        check_view(&mut rt, "All", &["sample", "conflict", "saved"]);
+
+        check_view(&mut rt, "Pending", &["sample"]);
+        press(&mut rt, "mprop-sample");
+        press(&mut rt, "prop-accept");
+        wait_for_refresh(&mut rt);
+        check_view(&mut rt, "Pending", &[]);
+        check_view(&mut rt, "Accepted", &["saved", "memory-sample"]);
         isolated_process::acknowledge_pass();
     }
 }
