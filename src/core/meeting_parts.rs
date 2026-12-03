@@ -184,9 +184,48 @@ pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
     Ok(result)
 }
 pub fn owner(root: &Path, part: &str) -> io::Result<Option<Meeting>> {
-    Ok(list(root)?
-        .into_iter()
-        .find(|m| m.parts.iter().any(|p| p.id == part)))
+    let directory = root.join("local/meeting-parts");
+    if !file_reads::directory(&directory) {
+        return if directory.try_exists()? {
+            Err(store_io::invalid("Unsafe meeting parts folder"))
+        } else {
+            Ok(None)
+        };
+    }
+    // Ownership is read directly from disk, even inside a catalog refresh scope.
+    let mut entries = std::fs::read_dir(&directory)?;
+    let mut owner = None;
+    for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let id = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+            if let Some(meeting) = read_locked(&path, id)?
+                && meeting.parts.iter().any(|p| p.id == part)
+                && owner.replace(meeting).is_some()
+            {
+                return Err(store_io::invalid("Recording part has multiple owners"));
+            }
+        }
+    }
+    if entries.next().is_some() {
+        return Err(store_io::invalid(
+            "Meeting parts folder entry limit exceeded",
+        ));
+    }
+    Ok(owner)
+}
+
+fn with_part_owner<T>(
+    root: &Path,
+    part: &str,
+    write: impl FnOnce(Option<Meeting>) -> io::Result<T>,
+) -> io::Result<T> {
+    path(root, part)?;
+    let lock = root
+        .join("local/meeting-parts/owners")
+        .join(format!("{part}.lock"));
+    let _part = store_io::lock(&lock).map_err(record_busy)?;
+    write(owner(root, part)?)
 }
 pub enum Draft {
     Empty,
@@ -556,36 +595,59 @@ impl Meeting {
         Ok(m)
     }
     pub fn begin(root: &Path, id: &str, started_ms: i64) -> io::Result<Self> {
-        if let Some(m) = read(root, id)? {
-            return Ok(m);
-        }
-        let m = Self {
-            id: id.into(),
-            parts: vec![Part {
+        let meeting = with_part_owner(root, id, |owner| {
+            if let Some(owner) = owner {
+                return Ok(owner);
+            }
+            if read_locked(&path(root, id)?, id)?.is_some() {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            let m = Self {
                 id: id.into(),
-                started_ms,
-                duration_ms: 0,
-            }],
-            phase: Phase::Recording,
-            terminal_reason: None,
-            notes_parts: 0,
-            pending_start_ms: None,
-            requested_parts: 0,
-        };
-        m.save(root)?;
-        m.write_view(root)?;
-        Ok(m)
+                parts: vec![Part {
+                    id: id.into(),
+                    started_ms,
+                    duration_ms: 0,
+                }],
+                phase: Phase::Recording,
+                terminal_reason: None,
+                notes_parts: 0,
+                pending_start_ms: None,
+                requested_parts: 0,
+            };
+            m.save(root)?;
+            Ok(m)
+        })?;
+        meeting.write_view(root)?;
+        Ok(meeting)
     }
     pub fn resume(&mut self, root: &Path, id: &str, started_ms: i64) -> io::Result<()> {
-        path(root, id)?;
-        let mut next = self.clone();
-        next.resume_part(id, started_ms);
-        *self = next.save_with_claim(root, Some(id))?;
-        Ok(())
+        with_part_owner(root, id, |owner| {
+            if owner.is_some_and(|m| m.id != self.id) {
+                return Err(io::ErrorKind::AlreadyExists.into());
+            }
+            let mut next = self.clone();
+            next.resume_part(id, started_ms);
+            *self = next.save_with_claim(root, Some(id))?;
+            Ok(())
+        })
     }
     /// A status or listener notification cannot attach a part to a retired attempt.
     pub fn confirm_pending(&mut self, root: &Path, id: &str, started_ms: i64) -> io::Result<bool> {
-        path(root, id)?;
+        with_part_owner(root, id, |owner| {
+            if owner.is_some_and(|m| m.id != self.id) {
+                return Ok(false);
+            }
+            self.confirm_pending_owned(root, id, started_ms)
+        })
+    }
+
+    fn confirm_pending_owned(
+        &mut self,
+        root: &Path,
+        id: &str,
+        started_ms: i64,
+    ) -> io::Result<bool> {
         let Some(expected) = self.pending_start_ms else {
             return Ok(false);
         };
@@ -594,7 +656,7 @@ impl Meeting {
         let _claim = next.claim(root)?;
         let record = path(root, &self.id)?;
         let _lock = store_io::lock(&record.with_extension("lock"))?;
-        let Some(mut saved) = read(root, &self.id)? else {
+        let Some(mut saved) = read_locked(&record, &self.id)? else {
             return Ok(false);
         };
         let attached = saved.parts.iter().any(|part| part.id == id);
@@ -701,12 +763,21 @@ impl Meeting {
                 }
                 let raw = file_reads::read(&entry.path().join("manifest.json"), 1024 * 1024)?;
                 let m: serde_json::Value = serde_json::from_slice(&raw)?;
-                if m["created_at_ms"]
+                let Some(at) = m["created_at_ms"]
                     .as_i64()
-                    .is_some_and(|at| at >= since && at <= since.saturating_add(25_000))
+                    .filter(|at| *at >= since && *at <= since.saturating_add(25_000))
+                else {
+                    continue;
+                };
+                if m["status"] != "complete"
+                    || m["id"]
+                        .as_str()
+                        .is_some_and(|manifest_id| manifest_id != id)
+                    || owner(root, &id)?.is_some_and(|meeting| meeting.id != self.id)
                 {
-                    found.push((id, m["created_at_ms"].as_i64().unwrap()));
+                    continue;
                 }
+                found.push((id, at));
             }
             if found.len() == 1 {
                 if !self.confirm_pending(root, &found[0].0, found[0].1)? {
@@ -768,7 +839,7 @@ pub fn held_in(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
             return Ok(true);
         }
     }
-    Ok(false)
+    held(root, id)
 }
 
 /// Preserve the old notes while the script writes the replacement for a joined input.

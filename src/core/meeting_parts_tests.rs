@@ -1227,6 +1227,74 @@ fn restart_joins_resume_completed_before_status_arrived() {
     assert_eq!(m.phase, Phase::Paused);
     assert_eq!(m.elapsed_ms(), 42000);
 }
+
+#[test]
+fn listener_claim_wins_against_a_stale_external_adoption() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let pending = Meeting::pending(state, 200).unwrap();
+    part(&hex, "200-2", 1000, "complete");
+    let scope = file_reads::Scope::begin();
+    assert!(list(state).unwrap()[0].parts.is_empty());
+    assert!(held_in(state, &hex, "200-2").unwrap());
+    assert_eq!(Meeting::begin(state, "200-2", 200).unwrap().id, pending.id);
+    drop(scope);
+    let meetings = list(state).unwrap();
+    assert_eq!(meetings.len(), 1);
+    assert_eq!(meetings[0].parts[0].id, "200-2");
+    let mut other = Meeting::pending(state, 201).unwrap();
+    assert!(!other.confirm_pending(state, "200-2", 200).unwrap());
+    assert_eq!(
+        other.resume(state, "200-2", 200).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(read(state, &other.id).unwrap().unwrap().parts.is_empty());
+}
+
+#[test]
+fn restart_does_not_claim_an_unconfirmed_or_previously_owned_part() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let pending = Meeting::pending(state, 200).unwrap();
+    part(&hex, "200-2", 1000, "recording");
+    std::fs::write(
+        hex.join("200-2/manifest.json"),
+        br#"{"id":"400-4","status":"recording","created_at_ms":200}"#,
+    )
+    .unwrap();
+    assert!(
+        pending
+            .clone()
+            .restore(state, &hex)
+            .unwrap()
+            .parts
+            .is_empty()
+    );
+    assert!(owner(state, "200-2").unwrap().is_none());
+
+    part(&hex, "200-2", 1000, "complete");
+    Meeting::begin(state, "200-2", 200).unwrap();
+    end_in_hex(state, "200-2", "200-2").unwrap().unwrap();
+    pending.save(state).unwrap();
+    assert!(pending.restore(state, &hex).unwrap().parts.is_empty());
+    assert_eq!(owner(state, "200-2").unwrap().unwrap().phase, Phase::Ended);
+}
+
+#[test]
+fn begin_retries_a_missing_view_without_creating_a_new_owner() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let manifest = inputs(state).join("200-2/manifest.json");
+    std::fs::create_dir_all(&manifest).unwrap();
+    Meeting::begin(state, "200-2", 200).unwrap_err();
+    assert!(held(state, "200-2").unwrap());
+    std::fs::remove_dir(&manifest).unwrap();
+    assert_eq!(Meeting::begin(state, "200-2", 200).unwrap().id, "200-2");
+    assert_eq!(list(state).unwrap().len(), 1);
+    assert!(manifest.is_file());
+}
 #[test]
 fn notes_wait_for_all_parts_and_resume_marks_previous_notes_stale() {
     let root = tempfile::tempdir().unwrap();
