@@ -48,6 +48,30 @@ fn first_part_start(m: &Meeting) -> Option<DateTime<Local>> {
 }
 
 impl State {
+    fn growing_recovery_part(&mut self, hex: &Path) -> Option<String> {
+        let sent = self.hex.last_status_request?;
+        if self
+            .hex
+            .part_recovery_sample
+            .as_ref()
+            .is_some_and(|(last, _, _)| *last >= sent)
+        {
+            return None;
+        }
+        let previous = self.hex.part_recovery_sample.take();
+        let (part, audio) = feed_io::recovery_part(hex, hex::recording_start_ms(self)?)?;
+        let growing = previous.is_some_and(|(_, id, lengths)| {
+            id == part
+                && lengths.into_iter().zip(audio).any(|(before, after)| {
+                    before
+                        .zip(after)
+                        .is_some_and(|(before, after)| after > before)
+                })
+        });
+        self.hex.part_recovery_sample = Some((sent, part.clone(), audio));
+        growing.then_some(part)
+    }
+
     pub(in crate::ui) fn parts_sync(&mut self) {
         if self.hex_stop_pending() || self.live.as_ref().is_some_and(|l| l.scene) {
             return;
@@ -58,11 +82,14 @@ impl State {
         let hint = hex::recording_id(self);
         let restoring = self.live.as_ref().is_none_or(|l| l.session.is_none())
             && !self.hex.parts_restore_checked;
-        let recovery = if (restoring || self.live.as_ref().is_some_and(|l| l.recovering_part))
+        let observing = (restoring || self.live.as_ref().is_some_and(|l| l.recovering_part))
             && self.hex_fresh_recording()
-            && hint.is_none()
-            && let Some(start) = hex::recording_start_ms(self)
-            && let Some(part) = feed_io::recovery_part(&hex, start)
+            && hint.is_none();
+        if !observing {
+            self.hex.part_recovery_sample = None;
+        }
+        let recovery = if observing
+            && let Some(part) = self.growing_recovery_part(&hex)
             && let Ok(Some(owner)) = meeting_parts::owner(&root, &part)
             && owner.can_recover_recording(&part)
         {
