@@ -143,7 +143,7 @@ fn restored_initial_start_retires_and_preserves_draft() {
     {
         crate::ui::updates::settings_fixture(&mut state);
         state.listener_probed(
-            Some(ListenerStatus {
+            Some(sidenote::updates::ListenerStatus {
                 ready: true,
                 ..Default::default()
             }),
