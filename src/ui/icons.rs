@@ -874,12 +874,6 @@ lucide!(
     r#"<path d="M21 4h-7M10 4H3m18 8H10m-4 0H3m18 8h-3m-4 0H3M14 1v6M6 9v6m12 2v6" fill="none" stroke="currentColor" stroke-width="STROKE_WIDTH" stroke-linecap="round"/>"#
 );
 
-pub static PLAY: Icon = Icon {
-    name: solar::PLAY[REGULAR].name,
-    view: solar::PLAY[REGULAR].view,
-    body: solar::PLAY[REGULAR].body,
-};
-
 #[cfg(test)]
 pub(super) fn assert_solar_weights(source: &'static Icon, name: &str) {
     for (weight, stroke) in [(1.5, "1.5"), (1.8, "1.8"), (2.1, "2.1")] {
@@ -955,7 +949,7 @@ mod tests {
             (&*REFRESH_CW, "solar-refresh"),
             (&*PLUS, "solar-add"),
             (&*STOP, "solar-stop"),
-            (&PLAY, "solar-play"),
+            (&solar::PLAY[REGULAR], "solar-play"),
             (&*TRASH, "solar-trash-bin-trash"),
             (&*MORE, "solar-menu-dots"),
             (&*CHEVRON_LEFT, "solar-alt-arrow-left"),

@@ -72,11 +72,19 @@ pub(super) fn view(p: Palette, active: bool, elapsed: String, logo: El) -> El {
         ..roles::CONTROL.bold()
     }
     .style();
-    let (width, _) = rune::text::measure(&elapsed, &[], style, None);
+    let (text_width, _) = rune::text::measure(&elapsed, &[], style, None);
+    let natural_width = TIMER_START + text_width + TRAILING;
+    let (width, style) = if elapsed.len() <= 5 {
+        // Keep the mock's insets when font shaping makes the short clock wider.
+        let tracking = (SAMPLE_WIDTH - natural_width).min(0.0) / elapsed.chars().count() as f32;
+        (SAMPLE_WIDTH, style.tracking(tracking))
+    } else {
+        (natural_width, style)
+    };
     row()
         .key("recording-logo-pill")
         .h(HEIGHT)
-        .w((TIMER_START + width + TRAILING).max(SAMPLE_WIDTH))
+        .w(width)
         .radius(HEIGHT / 2.0)
         .fill(p.chip)
         .items_center()
