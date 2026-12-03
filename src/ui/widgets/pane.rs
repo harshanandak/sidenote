@@ -406,8 +406,15 @@ mod tests {
         assert!(memory.find("memory-panel").is_some() && pane_open(&memory.state));
         memory.update(|s, _| {
             s.memory_edit_start("demo-record");
-            s.close_record();
-            s.memory.tab = memory::Tab::Review;
+            s.set_memory_view(memory::Tab::Review);
+            assert_eq!(s.memory.tab, memory::Tab::All);
+            assert!(s.memory.editing);
+        });
+        memory.frame(0.0);
+        assert!(memory.find("memory-panel").is_some() && pane_open(&memory.state));
+        memory.update(|s, _| {
+            s.cancel_memory_edit();
+            s.memory.records.clear();
         });
         memory.frame(0.0);
         assert!(memory.state.memory.panel && memory.find("memory-panel").is_none());

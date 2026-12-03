@@ -83,8 +83,8 @@ fn filter_chip(
                     .into_iter()
                     .chain(KINDS.into_iter().map(|t| (kind_label(t), Some(t))))
                 {
-                    let count = if m.tab == Tab::Review {
-                        m.shown_proposals(kind).count()
+                    let count = if layout::pending_only(m.tab) {
+                        layout::proposals(m, kind).count()
                     } else {
                         m.records
                             .iter()
@@ -102,16 +102,6 @@ fn filter_chip(
                 }
             }
             FilterMenu::State => {
-                menu = menu.item(
-                    MenuItem::new("Pending proposals")
-                        .checked(m.tab == Tab::Review)
-                        .on_select(|s: &mut State| {
-                            s.close_record();
-                            s.memory.tab = Tab::Review;
-                            s.memory.filter_menu = None;
-                            s.save_memory_filters();
-                        }),
-                );
                 for (name, scope) in [
                     ("Active", Scope::Active),
                     ("Not recently confirmed", Scope::NeedsReview),
@@ -121,11 +111,10 @@ fn filter_chip(
                         MenuItem::new(name)
                             .checked(m.tab == Tab::All && m.scope == scope)
                             .on_select(move |s: &mut State| {
-                                s.close_record();
-                                s.memory.tab = Tab::All;
-                                s.memory.scope = scope;
-                                s.memory.filter_menu = None;
-                                s.save_memory_filters();
+                                s.apply_memory_filter(|m| {
+                                    m.tab = Tab::All;
+                                    m.scope = scope;
+                                });
                             }),
                     );
                 }
@@ -135,10 +124,7 @@ fn filter_chip(
                     MenuItem::new("All projects")
                         .checked(m.project.is_none())
                         .on_select(|s: &mut State| {
-                            s.close_record();
-                            s.memory.project = None;
-                            s.memory.filter_menu = None;
-                            s.save_memory_filters();
+                            s.apply_memory_filter(|m| m.project = None);
                         }),
                 );
                 for project in m.projects() {
@@ -154,10 +140,7 @@ fn filter_chip(
                         MenuItem::new(format!("{project} ({count})"))
                             .checked(m.project.as_ref() == Some(&project))
                             .on_select(move |s: &mut State| {
-                                s.close_record();
-                                s.memory.project = Some(project.clone());
-                                s.memory.filter_menu = None;
-                                s.save_memory_filters();
+                                s.apply_memory_filter(|m| m.project = Some(project.clone()));
                             }),
                     );
                 }
@@ -240,7 +223,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             .on_press(State::clear_memory_pending),
         );
     }
-    if m.scope != Scope::Active {
+    if m.tab == Tab::All && m.scope != Scope::Active {
         any = true;
         let label = if m.scope == Scope::NeedsReview {
             "Needs review"
@@ -257,9 +240,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             .h(28.0)
             .label("Remove state filter")
             .on_press(|s: &mut State| {
-                s.close_record();
-                s.memory.scope = Scope::Active;
-                s.save_memory_filters();
+                s.apply_memory_filter(|m| m.scope = Scope::Active);
             }),
         );
     }
@@ -275,9 +256,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             .h(28.0)
             .label(format!("Remove project filter: {project}"))
             .on_press(|s: &mut State| {
-                s.close_record();
-                s.memory.project = None;
-                s.save_memory_filters();
+                s.apply_memory_filter(|m| m.project = None);
             }),
         );
     }
@@ -293,9 +272,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
             .h(28.0)
             .label("Remove meeting filter")
             .on_press(|s: &mut State| {
-                s.close_record();
-                s.memory.meeting = None;
-                s.save_memory_filters();
+                s.apply_memory_filter(|m| m.meeting = None);
             }),
         );
     }
@@ -303,14 +280,16 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
         toolbar = toolbar.child(active.child(
             crate::ui::widgets::quiet_button("Clear all", "memory-clear-all", p).on_press(
                 |s: &mut State| {
-                    s.close_record();
-                    s.memory.tab = Tab::All;
-                    let clear_kind = s.memory.kind.take().is_some();
-                    s.memory.scope = Scope::Active;
-                    s.memory.project = None;
-                    s.memory.meeting = None;
-                    s.memory.filter_menu = None;
-                    s.write_memory_filters(clear_kind);
+                    let clear_kind = s.memory.kind.is_some();
+                    if s.change_memory_filters(|m| {
+                        m.tab = Tab::All;
+                        m.kind = None;
+                        m.scope = Scope::Active;
+                        m.project = None;
+                        m.meeting = None;
+                    }) {
+                        s.write_memory_filters(clear_kind);
+                    }
                 },
             ),
         ));
@@ -331,7 +310,7 @@ fn sources(s: &State, values: &[MemorySource], prefix: &str, p: Palette) -> El {
     out
 }
 
-fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
+pub(super) fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
     let pr = &pp.proposal;
     let target = pr.target_id.as_deref().and_then(|id| s.memory.record(id));
     let id = pr.id.clone();
@@ -413,7 +392,12 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
                 )
                 .border(1.0, p.line)
                 .on_press(move |s: &mut State| s.proposal_reject(&reject_id)),
-            ),
+            )
+            .children(s.memory.browse.then(|| {
+                let id = id.clone();
+                button("Open", format!("memory-proposal-open-{id}"), false, p)
+                    .on_press(move |s: &mut State| s.open_record(&id))
+            })),
     );
     if s.memory.comment_for.as_deref() == Some(&id) {
         let save_id = id.clone();
