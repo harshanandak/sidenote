@@ -863,7 +863,8 @@ impl Meeting {
         match adoption_candidate(hex, since, &self.parts) {
             Ok(Some(candidate)) => self.adopt_candidate(root, None, false, candidate),
             Ok(None) if retire_unmatched => {
-                *self = retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
+                *self =
+                    retire_start(root, &self.id, since, None)?.ok_or(io::ErrorKind::NotFound)?;
                 Ok(self.pending_start_ms.is_none())
             }
             _ => Ok(false),
