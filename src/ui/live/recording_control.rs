@@ -424,9 +424,266 @@ mod tests {
         }
     }
 
+    fn settle_transcript(rt: &mut Runtime<State>) {
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn assert_empty_transcript_copy(rt: &mut Runtime<State>, copy: &[(&str, f32)], context: &str) {
+        let copy_boxes = |rt: &Runtime<State>| {
+            let elements = rt.elements();
+            let status = elements
+                .iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some("live-panel-note"))
+                .expect("mounted transcript status");
+            assert_eq!(status.role, "status", "{context}");
+            let (content, _) = status.path.rsplit_once('/').unwrap();
+            copy.iter()
+                .map(|&(text, line_height)| {
+                    let el = elements
+                        .iter()
+                        .find(|el| {
+                            !el.exiting
+                                && el.path.starts_with(content)
+                                && el.text.as_deref() == Some(text)
+                        })
+                        .unwrap_or_else(|| panic!("{context}: missing {text}"));
+                    assert!(
+                        el.rect[2] > 0.0 && el.rect[3] >= line_height,
+                        "{context}: {text}"
+                    );
+                    (el.rect, el.visible)
+                })
+                .collect::<Vec<_>>()
+        };
+        if copy_boxes(rt)
+            .iter()
+            .all(|(rect, visible)| visible[2] + 0.5 >= rect[2] && visible[3] + 0.5 >= rect[3])
+        {
+            return;
+        }
+
+        rt.update(|_, tx| tx.focus("live-notes-input", true));
+        settle_transcript(rt);
+        rt.key(rune::Key::Tab.into());
+        settle_transcript(rt);
+        let region = rt
+            .elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(TRANSCRIPT_SCROLL))
+            .unwrap_or_else(|| panic!("{context}: clipped copy has no scroll region"));
+        assert!(
+            region.focusable && region.focused && region.visible[3] > 0.0,
+            "{context}"
+        );
+        assert_eq!(region.role, "region", "{context}");
+        assert_eq!(
+            region.label.as_deref(),
+            Some("Transcript status"),
+            "{context}"
+        );
+
+        rt.key(rune::Key::Home.into());
+        settle_transcript(rt);
+        let title = rt.presented("live-panel-title").unwrap().0;
+        let mut covered = vec![0.0_f32; copy.len()];
+        // A wrapped message can be taller than one viewport. Track the contiguous
+        // part of each text box revealed by successive keyboard pages.
+        for _ in 0..12 {
+            let boxes = copy_boxes(rt);
+            for ((rect, visible), end) in boxes.iter().zip(&mut covered) {
+                let top = visible[1] - rect[1];
+                if visible[2] + 0.5 >= rect[2] && visible[3] > 0.0 && top <= *end + 0.5 {
+                    *end = end.max(top + visible[3]);
+                }
+            }
+            assert_eq!(
+                rt.presented("live-panel-title").unwrap().0,
+                title,
+                "{context}"
+            );
+            if rt.scroll_at_bottom(TRANSCRIPT_SCROLL) == Some(true) {
+                assert!(
+                    boxes
+                        .iter()
+                        .zip(&covered)
+                        .all(|((rect, _), end)| *end + 0.5 >= rect[3]),
+                    "{context}: reached the end without revealing all transcript copy: {boxes:?}, covered {covered:?}"
+                );
+                return;
+            }
+            rt.key(rune::Key::PageDown.into());
+            settle_transcript(rt);
+        }
+        panic!("{context}: keyboard paging did not reach the end of the transcript region");
+    }
+
+    fn live_transcript_runtime(live: Live) -> Runtime<State> {
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        state.hex.status = (live.phase == Phase::Recording)
+            .then(|| Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        state.live = Some(live);
+        state.live_open = true;
+        state.live_notes = TextEdit::new("An invented note.\n".repeat(80));
+        Runtime::with_text(
+            state,
+            view,
+            (360.0, 480.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        )
+    }
+
+    #[test]
+    fn live_transcript_empty_copy_is_reachable_at_the_mount_boundary() {
+        const DELAYED: &str =
+            "Nothing has come from Hex yet. The full transcript still appears after you stop.";
+
+        crate::test_paths::isolate();
+        let listening = [(
+            "Listening\u{2026} words appear a few seconds after they are said",
+            roles::CONTROL.lh,
+        )];
+        let paused = [
+            ("No transcript yet", roles::COMPACT_SECTION.lh),
+            ("Words appear here while recording.", roles::SMALL.lh),
+        ];
+        for (phase, delayed, copy) in [
+            (Phase::Recording, false, listening.as_slice()),
+            (Phase::Recording, true, listening.as_slice()),
+            (Phase::Paused, false, paused.as_slice()),
+            (Phase::Paused, true, paused.as_slice()),
+        ] {
+            let mut copy = copy.to_vec();
+            let live = if delayed {
+                let mut live = Live::new(phase, Default::default());
+                live.began -= NO_FEED_AFTER + Duration::from_secs(1);
+                copy.push((DELAYED, roles::META.lh));
+                live
+            } else {
+                Live::scene(phase, None).scene_feed(&[], true)
+            };
+            let mut rt = live_transcript_runtime(live);
+            settle_transcript(&mut rt);
+            assert!(rt.find("live-panel").is_some(), "{phase:?} at 360x480");
+
+            // Find the first mounted whole-pixel height through the real view.
+            let resize = |rt: &mut Runtime<State>, height| {
+                rt.set_viewport((360.0, height as f32), 1.0);
+                settle_transcript(rt);
+            };
+            let (mut hidden, mut mounted) = (400, 480);
+            resize(&mut rt, hidden);
+            assert!(rt.find("live-panel").is_none(), "{phase:?} at 360x{hidden}");
+            while mounted - hidden > 1 {
+                let height = (mounted + hidden) / 2;
+                resize(&mut rt, height);
+                if rt.find("live-panel").is_some() {
+                    mounted = height;
+                } else {
+                    hidden = height;
+                }
+            }
+            resize(&mut rt, mounted);
+            let panel_height = rt.presented("live-panel").unwrap().0[3];
+            assert!(
+                (73.0..=74.0).contains(&panel_height),
+                "{phase:?}: {panel_height}"
+            );
+            for height in [mounted, 480] {
+                resize(&mut rt, height);
+                let context = format!("{phase:?} delayed={delayed} at 360x{height}");
+                assert_empty_transcript_copy(&mut rt, &copy, &context);
+                assert_eq!(
+                    rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+                        node.label() == Some(DELAYED)
+                            && node.live() == Some(rune::accesskit::Live::Polite)
+                    }),
+                    delayed,
+                    "{context}: delayed copy should have its own polite status"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn live_transcript_focus_stays_safe_across_feed_changes_and_panel_removal() {
+        crate::test_paths::isolate();
+        let mut rt = live_transcript_runtime(Live::new(Phase::Recording, Default::default()));
+        let work = rt.state.capture_live_work();
+        let notes = rt.state.live_notes.text.clone();
+        let press_space = |rt: &mut Runtime<State>| {
+            rt.key(rune::Key::Text(" ".into()).into());
+            settle_transcript(rt);
+            assert!(matches!(work.try_recv(), Err(mpsc::TryRecvError::Empty)));
+            assert!(!rt.state.hex_stop_pending());
+            assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
+            assert_eq!(rt.state.live_notes.text, notes);
+            assert!(rt.state.question.text.is_empty());
+        };
+        settle_transcript(&mut rt);
+        rt.update(|_, tx| tx.focus("live-notes-input", true));
+        settle_transcript(&mut rt);
+        rt.key(rune::Key::Tab.into());
+        settle_transcript(&mut rt);
+
+        let focused = |rt: &Runtime<State>| rt.elements().into_iter().find(|el| el.focused);
+        let status = focused(&rt).expect("focus on the empty transcript");
+        assert_eq!(status.label.as_deref(), Some("Transcript status"));
+        for (error, label) in [
+            (None, "Live transcript"),
+            (
+                Some("Could not read the synthetic transcript"),
+                "Transcript error",
+            ),
+            (None, "Live transcript"),
+        ] {
+            rt.update(|s, _| {
+                let mut feed = s.live.as_ref().unwrap().feed.lock().unwrap();
+                if feed.lines.is_empty() {
+                    feed.lines.push(LiveLine {
+                        seconds: 1,
+                        you: true,
+                        text: "An invented transcript line. ".repeat(12),
+                    });
+                }
+                feed.error = error.map(str::to_owned);
+                feed.version += 1;
+            });
+            settle_transcript(&mut rt);
+            let after = focused(&rt);
+            press_space(&mut rt);
+            for focus in [after, focused(&rt)] {
+                let focus = focus.expect("focus still on the transcript");
+                assert_eq!(focus.path, status.path, "{label}");
+                assert_eq!(focus.label.as_deref(), Some(label));
+            }
+        }
+        rt.set_viewport((360.0, 835.0), 1.0);
+        settle_transcript(&mut rt);
+        rt.update(|s, _| s.ask_settings.fallback_notice = Some("Using another agent.".into()));
+        settle_transcript(&mut rt);
+        assert_eq!(
+            focused(&rt).unwrap().key.as_deref(),
+            Some(TRANSCRIPT_SCROLL)
+        );
+        rt.set_viewport((360.0, 480.0), 1.0);
+        settle_transcript(&mut rt);
+        assert!(rt.find(TRANSCRIPT_SCROLL).is_none());
+        let after = focused(&rt);
+        press_space(&mut rt);
+        for focus in [after, focused(&rt)] {
+            assert_eq!(focus.unwrap().key.as_deref(), Some("live-title"));
+        }
+    }
+
     #[test]
     fn live_transcript_error_scrolls_recovery_copy_beneath_the_title() {
-        const SCROLL: &str = "live-tx-error-scroll";
+        const SCROLL: &str = TRANSCRIPT_SCROLL;
 
         crate::test_paths::isolate();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
@@ -458,6 +715,8 @@ mod tests {
         rt.update(|_, tx| tx.focus("meeting-pause", true));
         rt.frame(0.0);
         rt.update(|s, _| s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(error.clone()));
+        // Deliver the shared viewport's layout-driven scroll reset before measuring.
+        rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
         let element = |rt: &Runtime<State>, key| {
@@ -531,6 +790,7 @@ mod tests {
                 );
             }
         }
+        assert!(element(&rt, "live-title").focused);
         rt.set_viewport((360.0, 600.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
