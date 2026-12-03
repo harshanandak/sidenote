@@ -4423,7 +4423,7 @@ pub(super) mod tests {
         settle_appearance(rt);
         let palette = crate::ui::theme::palette(dark);
         let elements = rt.elements();
-        let element = |key| {
+        let element = |key: &str| {
             elements
                 .iter()
                 .find(|item| item.key.as_deref() == Some(key))
