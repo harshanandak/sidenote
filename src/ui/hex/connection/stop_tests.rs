@@ -6,6 +6,7 @@ mod external_end;
 mod finishing;
 #[cfg(windows)]
 mod recovery;
+mod restart;
 #[cfg(windows)]
 mod start;
 #[cfg(windows)]
