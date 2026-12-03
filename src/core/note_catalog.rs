@@ -2,7 +2,7 @@
 
 use super::{
     Meeting,
-    annotations::{Capture, media, notebook::Notebook},
+    annotations::{Capture, notebook::Notebook, valid_capture_id},
 };
 use chrono::{DateTime, Local};
 use std::{collections::HashSet, io};
@@ -50,7 +50,9 @@ pub fn catalog(
         id: capture_id(capture),
         note_type: NoteType::Annotation,
         title: capture.title().into(),
-        at: DateTime::from_timestamp_millis(capture.data.created_at_ms)
+        at: Some(capture.data.created_at_ms)
+            .filter(|&ms| ms != 0)
+            .and_then(DateTime::from_timestamp_millis)
             .map(|at| at.with_timezone(&Local)),
         minutes: Some(u32::try_from(capture.data.duration_ms.div_ceil(60_000)).unwrap_or(u32::MAX)),
         steps: Some(u32::try_from(capture.data.marks.len()).unwrap_or(u32::MAX)),
@@ -62,8 +64,9 @@ pub fn catalog(
         title: notebook.title,
         at: notebook
             .id
-            .split_once('-')
-            .and_then(|(nanos, _)| nanos.parse().ok())
+            .rsplitn(3, '-')
+            .nth(2)
+            .and_then(|nanos| nanos.parse().ok())
             .map(|nanos| DateTime::from_timestamp_nanos(nanos).with_timezone(&Local)),
         minutes: None,
         steps: None,
@@ -96,11 +99,20 @@ pub fn meeting_id(id: &str) -> String {
 
 pub fn capture_id(c: &Capture) -> String {
     let id = &c.data.id;
-    if !id.is_empty() && id.chars().take(129).count() <= 128 && !id.chars().any(char::is_control) {
-        format!("capture:{id}")
-    } else {
-        format!("capture-path:{}", media::capture_key(c))
+    if valid_capture_id(id) {
+        return format!("capture:{id}");
     }
+    // Catalog IDs use lossless paths. Saved annotation data still uses media::capture_key.
+    let path = c.folder.as_os_str();
+    #[cfg(windows)]
+    let hash = {
+        use std::os::windows::ffi::OsStrExt;
+        let bytes: Vec<_> = path.encode_wide().flat_map(u16::to_le_bytes).collect();
+        blake3::hash(&bytes)
+    };
+    #[cfg(not(windows))]
+    let hash = blake3::hash(path.as_encoded_bytes());
+    format!("capture-path:{}", hash.to_hex())
 }
 
 pub fn notebook_id(id: &str) -> String {
@@ -135,7 +147,7 @@ mod tests {
     use super::{NoteRef, NoteType, capture_id, catalog, meeting_id, notebook_id, parse};
     use crate::core::{
         Meeting,
-        annotations::{Capture, media, notebook::Notebook, read_capture},
+        annotations::{Capture, notebook::Notebook, read_capture, scan_roots},
         scan_catalog,
     };
     use serde_json::json;
@@ -217,16 +229,14 @@ mod tests {
         let row = &result.rows[1];
         assert_eq!(row.note_type, NoteType::Annotation);
         assert_eq!(row.title, "Review");
-        assert_eq!(
-            (row.minutes, row.steps, row.annotations),
-            (Some(2), Some(2), None)
-        );
+        assert_eq!(row.minutes, Some(2));
+        assert_eq!(row.steps, Some(2));
+        assert_eq!(row.annotations, None);
         let row = &result.rows[2];
         assert_eq!(row.title, "Workshop planning");
-        assert_eq!(
-            (row.minutes, row.steps, row.annotations),
-            (None, None, None)
-        );
+        assert_eq!(row.minutes, None);
+        assert_eq!(row.steps, None);
+        assert_eq!(row.annotations, None);
     }
 
     #[test]
@@ -268,16 +278,60 @@ mod tests {
     fn a_capture_with_an_unsafe_data_id_falls_back_to_its_path_key() {
         let root = tempfile::tempdir().unwrap();
         let mut capture = capture(root.path(), "Sketch", "", 1_000);
-        let key = media::capture_key(&capture);
-        let expected = format!("capture-path:{key}");
+        let expected = capture_id(&capture);
+        assert!(matches!(parse(&expected), Some(NoteRef::CapturePath(_))));
         for id in [String::new(), "é".repeat(129), "a\nb".into()] {
             capture.data.id = id;
             let result = catalog(&[], std::slice::from_ref(&capture), Ok(vec![]));
             assert_eq!(result.rows[0].id, expected);
         }
-        assert_eq!(parse(&expected), Some(NoteRef::CapturePath(&key)));
         capture.data.id = "é".repeat(128);
         assert_eq!(capture_id(&capture), format!("capture:{}", capture.data.id));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_unicode_capture_paths_have_distinct_fallback_ids() {
+        use std::os::unix::ffi::OsStrExt;
+        let captures = [b"scan-\x80.scrawl", b"scan-\x81.scrawl"].map(|name| Capture {
+            folder: Path::new(std::ffi::OsStr::from_bytes(name)).into(),
+            data: Default::default(),
+        });
+        assert_eq!(catalog(&[], &captures, Ok(vec![])).annotations, 2);
+    }
+
+    #[test]
+    fn scan_keeps_both_bundles_with_the_same_unsafe_id() {
+        let root = tempfile::tempdir().unwrap();
+        capture(root.path(), "First", "\n", 1_000);
+        capture(root.path(), "Second", "\n", 2_000);
+        let scan = scan_roots(&[root.path().to_owned()]);
+        assert!(scan.errors.is_empty());
+        assert_eq!(scan.captures.len(), 2);
+        assert_eq!(catalog(&[], &scan.captures, Ok(vec![])).annotations, 2);
+    }
+
+    #[test]
+    fn captures_project_zero_and_saturating_durations() {
+        let root = tempfile::tempdir().unwrap();
+        let mut c = capture(root.path(), "Sketch", "sketch", 1_000);
+        for (duration, minutes) in [(0, 0), (u64::MAX, u32::MAX)] {
+            c.data.duration_ms = duration;
+            let result = catalog(&[], std::slice::from_ref(&c), Ok(vec![]));
+            assert_eq!(result.rows[0].minutes, Some(minutes));
+        }
+    }
+
+    #[test]
+    fn signed_notebook_time_sorts_before_an_undated_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let c = capture(root.path(), "Sketch", "sketch", 0);
+        let mut book = Notebook::new("Workshop");
+        book.id = "-1000000000-1-1".into();
+        let result = catalog(&[], &[c], Ok(vec![book]));
+        assert_eq!(result.rows[0].id, "notebook:-1000000000-1-1");
+        assert_eq!(result.rows[0].at.unwrap().timestamp(), -1);
+        assert!(result.rows[1].at.is_none());
     }
 
     #[test]
@@ -330,10 +384,9 @@ mod tests {
         let row = &result.rows[2];
         assert_eq!(row.note_type, NoteType::Annotation);
         assert_eq!(row.title, "Workshop");
-        assert_eq!(
-            (row.minutes, row.steps, row.annotations),
-            (None, None, Some(1))
-        );
+        assert_eq!(row.minutes, None);
+        assert_eq!(row.steps, None);
+        assert_eq!(row.annotations, Some(1));
         assert!(row.at.is_none());
     }
 }
