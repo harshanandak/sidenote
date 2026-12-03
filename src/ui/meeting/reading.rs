@@ -1241,7 +1241,7 @@ pub fn scene_publication(s: &mut State, home: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{live, theme, view};
+    use crate::ui::{isolated_process, live, theme, view};
     use rune::{Env, Runtime, text::TextSystem};
     use sidenote::core::meeting_parts;
     use std::{
@@ -1257,9 +1257,12 @@ mod tests {
 
     #[test]
     fn meeting_header_and_notes_share_the_page_column() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("meeting_header_and_notes_share_the_page_column") {
+            return;
+        }
         let id = header_fixture(97, false, true, Some("routed"));
         let mut rt = reading_page(&id, 640.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
         rt.update(|s, _| s.sidebar_open.set(false));
         rt.settle_all();
         rt.frame(0.0);
@@ -1272,14 +1275,18 @@ mod tests {
             (header, (notes[0], notes[2])),
             (Some((16.0, 608.0)), (16.0, 608.0))
         );
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn meeting_measure_has_equal_margins_with_sidebar_open_closed() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("meeting_measure_has_equal_margins_with_sidebar_open_closed") {
+            return;
+        }
         let id = header_fixture(91, true, true, None);
         for dark in [false, true] {
             let mut rt = reading_page(&id, 1320.0, None);
+            assert_isolated_catalog(&rt, &[&id]);
             rt.set_system_dark(dark);
             for (width, open, margin, measure, rail) in [
                 (1320.0, true, 61.5, 640.0, true),
@@ -1310,11 +1317,14 @@ mod tests {
                 assert_eq!(pane[0] + pane[2] - right, margin, "{width}, sidebar {open}");
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn meeting_sections_use_consistent_24_8_4_spacing() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("meeting_sections_use_consistent_24_8_4_spacing") {
+            return;
+        }
         let id = header_fixture(92, false, false, None);
         let summary = serde_json::json!({
             "title": "Library open house",
@@ -1330,6 +1340,7 @@ mod tests {
         )
         .unwrap();
         let mut rt = reading_page(&id, 1320.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
         let gap = |above, below| {
             let [_, y, _, h] = element(&rt, above).rect;
             element(&rt, below).rect[1] - y - h
@@ -1351,11 +1362,14 @@ mod tests {
         rt.frame(0.0);
         let reply = element(&rt, "meeting-point-text-pt-0-1");
         assert_eq!(reply.rect[3], 44.0);
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn meeting_long_title_and_17kb_summary_fit_at_390() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("meeting_long_title_and_17kb_summary_fit_at_390") {
+            return;
+        }
         let id = header_fixture(93, false, false, None);
         let text = "Bring a copy of the route map to the volunteer table before the doors open. "
             .repeat(4);
@@ -1373,6 +1387,7 @@ mod tests {
         )
         .unwrap();
         let mut rt = reading_page(&id, 390.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
         rt.update(|s, _| {
             let meeting = s.meetings.iter_mut().find(|m| m.id == id).unwrap();
             meeting.title = title.into();
@@ -1401,6 +1416,7 @@ mod tests {
             assert_eq!((last[0], last[2]), (16.0, 358.0));
             assert!(last[1] >= scroll[1] && last[1] + last[3] <= scroll[1] + scroll[3]);
         }
+        isolated_process::acknowledge_pass();
     }
 
     fn element(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
@@ -1486,11 +1502,19 @@ mod tests {
         id
     }
 
-    fn header_list(size: (f32, f32), dark: bool, ids: &[&str]) -> Runtime<State> {
+    fn header_list(
+        size: (f32, f32),
+        dark: bool,
+        catalog_ids: &[&str],
+        listed_id: Option<&str>,
+    ) -> Runtime<State> {
         let mut rt = reading_page_at(None, size, None);
+        assert_isolated_catalog(&rt, catalog_ids);
         rt.set_system_dark(dark);
         rt.update(|s, _| {
-            s.meetings.retain(|m| ids.contains(&m.id.as_str()));
+            if let Some(id) = listed_id {
+                s.meetings.retain(|m| m.id == id);
+            }
             s.config.features.projects = false;
             s.go_meetings();
             s.sidebar_open.set(size.0 > 390.0);
@@ -1540,13 +1564,15 @@ mod tests {
 
     #[test]
     fn meeting_header_matches_design_without_extra_breadcrumb() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("meeting_header_matches_design_without_extra_breadcrumb") {
+            return;
+        }
         let short = header_fixture(1, false, true, Some("routed"));
         let long = header_fixture(2, true, true, Some("routed"));
         for size in HEADER_VIEWPORTS {
             let wide = size.0 == 1334.0;
             for dark in [false, true] {
-                let mut rt = header_list(size, dark, &[&short, &long]);
+                let mut rt = header_list(size, dark, &[&short, &long], None);
                 for id in [&short, &long] {
                     press_visible(&mut rt, &format!("meeting-{id}"));
                     for open in [wide, !wide] {
@@ -1611,11 +1637,14 @@ mod tests {
                 }
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn meeting_header_fits_short_long_and_unicode_titles() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("meeting_header_fits_short_long_and_unicode_titles") {
+            return;
+        }
         let id = header_fixture(95, false, true, Some("routed"));
         let long = "Library open house planning for the volunteer teams and their neighborhood partners and organizers.";
         assert_eq!(long.chars().count(), 99);
@@ -1628,6 +1657,7 @@ mod tests {
             (360.0, false, false),
         ] {
             let mut rt = reading_page(&id, width, None);
+            assert_isolated_catalog(&rt, &[&id]);
             for dark in [false, true] {
                 rt.set_system_dark(dark);
                 for (name, height) in [("Library open house", 32.0), (long, 64.0), (unicode, 64.0)]
@@ -1678,15 +1708,18 @@ mod tests {
                 }
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn phone_meeting_back_works_with_keyboard_and_mouse() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("phone_meeting_back_works_with_keyboard_and_mouse") {
+            return;
+        }
         let id = header_fixture(96, false, true, Some("routed"));
         for width in [390.0, 360.0] {
             for dark in [false, true] {
-                let mut rt = header_list((width, 844.0), dark, &[&id]);
+                let mut rt = header_list((width, 844.0), dark, &[&id], None);
                 let meeting = format!("meeting-{id}");
                 for key in [Key::Enter, Key::Text(" ".into())] {
                     press_visible(&mut rt, &meeting);
@@ -1711,14 +1744,19 @@ mod tests {
                 assert!(rt.state.selected.is_none());
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn desktop_meeting_positions_back_and_rail_in_summary_and_transcript() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent(
+            "desktop_meeting_positions_back_and_rail_in_summary_and_transcript",
+        ) {
+            return;
+        }
         let id = header_fixture(94, true, true, Some("routed"));
         for dark in [false, true] {
-            let mut rt = header_list((1320.0, 820.0), dark, &[&id]);
+            let mut rt = header_list((1320.0, 820.0), dark, &[&id], None);
             for open in [true, false] {
                 assert_eq!(rt.state.sidebar_is_open(), open);
                 press_visible(&mut rt, &format!("meeting-{id}"));
@@ -1743,14 +1781,19 @@ mod tests {
                 }
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn transcript_tab_uses_the_reading_column_and_points_search_to_ask() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("transcript_tab_uses_the_reading_column_and_points_search_to_ask")
+        {
+            return;
+        }
         let id = header_fixture(99, false, true, Some("routed"));
         for (width, _) in HEADER_VIEWPORTS {
             let mut rt = reading_page(&id, width, None);
+            assert_isolated_catalog(&rt, &[&id]);
             let viewport = element(&rt, "meeting-scroll").rect;
             press_visible(&mut rt, "meeting-transcript");
             section_absent(&rt, "transcript-filter");
@@ -1768,11 +1811,16 @@ mod tests {
             press_visible(&mut rt, "meeting-transcript");
             assert!(rt.state.transcript_open);
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn stacked_actions_are_reachable_from_both_reading_views_and_a_source_jump() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent(
+            "stacked_actions_are_reachable_from_both_reading_views_and_a_source_jump",
+        ) {
+            return;
+        }
         let id = header_fixture(100, false, true, Some("routed"));
         let folder = core::meetings_dir().join(&id);
         std::fs::write(
@@ -1782,6 +1830,7 @@ mod tests {
         .unwrap();
         for width in [900.0, 640.0, 390.0] {
             let mut rt = reading_page_at(Some(&id), (width, 844.0), None);
+            assert_isolated_catalog(&rt, &[&id]);
             let check_actions = |rt: &mut Runtime<State>, viewport: &str| {
                 let key = "meeting-questions-toggle";
                 for expanded in [true, false] {
@@ -1806,11 +1855,14 @@ mod tests {
             assert!(rt.state.transcript_open);
             check_actions(&mut rt, "transcript-scroll");
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn english_only_notice_requires_an_explicit_stamp() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("english_only_notice_requires_an_explicit_stamp") {
+            return;
+        }
         let fixtures = [
             (Some("routed"), true),
             (Some("english_only"), true),
@@ -1818,11 +1870,14 @@ mod tests {
             (Some("future_stamp"), true),
             (None, false),
         ];
+        let mut catalog = Vec::new();
         for (i, (stamp, summary)) in fixtures.into_iter().enumerate() {
-            let id = header_fixture(3 + i as u64, false, summary, stamp);
+            catalog.push(header_fixture(3 + i as u64, false, summary, stamp));
+            let ids: Vec<_> = catalog.iter().map(String::as_str).collect();
+            let id = ids[i];
             for size in HEADER_VIEWPORTS {
                 for dark in [false, true] {
-                    let mut rt = header_list(size, dark, &[&id]);
+                    let mut rt = header_list(size, dark, &ids, Some(id));
                     press_visible(&mut rt, &format!("meeting-{id}"));
                     for (tab, shown) in [
                         ("segment0", stamp == Some("english_only")),
@@ -1835,7 +1890,7 @@ mod tests {
                     }
                     if stamp.is_none() && summary {
                         press_visible(&mut rt, "segment0");
-                        header_status_update(&mut rt, &id);
+                        header_status_update(&mut rt, id);
                         section_absent(&rt, "meeting-english-only");
                         element(&rt, "meeting-engine-status");
                         section_focus(&mut rt, "meeting-status");
@@ -1868,6 +1923,7 @@ mod tests {
                 }
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     fn header_wheel(rt: &mut Runtime<State>, viewport: &str, delta: f32) {
@@ -1880,7 +1936,9 @@ mod tests {
 
     #[test]
     fn meeting_header_update_preserves_scroll_focus_and_rail_state() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent("meeting_header_update_preserves_scroll_focus_and_rail_state") {
+            return;
+        }
         let id = header_fixture(8, true, true, Some("routed"));
         for size in HEADER_VIEWPORTS {
             let wide = size.0 == 1334.0;
@@ -1890,7 +1948,7 @@ mod tests {
                 "meeting-scroll"
             };
             for dark in [false, true] {
-                let mut rt = header_list(size, dark, &[&id]);
+                let mut rt = header_list(size, dark, &[&id], None);
                 press_visible(&mut rt, &format!("meeting-{id}"));
                 header_sections(&mut rt, wide);
                 header_wheel(&mut rt, rail, -10_000.0);
@@ -1935,11 +1993,16 @@ mod tests {
                 header_sections(&mut rt, wide);
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn legacy_transcript_search_keeps_focus_and_filters_rows_after_refresh() {
-        crate::test_paths::isolate();
+        if reading_test_in_parent(
+            "legacy_transcript_search_keeps_focus_and_filters_rows_after_refresh",
+        ) {
+            return;
+        }
         let id = header_fixture(98, false, true, Some("routed"));
         std::fs::write(
             core::meetings_dir().join(&id).join("english-transcript.md"),
@@ -1947,6 +2010,7 @@ mod tests {
         )
         .unwrap();
         let mut rt = reading_page_at(Some(&id), (1334.0, 900.0), None);
+        assert_isolated_catalog(&rt, &[&id]);
         rt.update(|s, _| s.meeting_ui.tabs = true);
         rt.settle_all();
         rt.frame(0.0);
@@ -1964,13 +2028,16 @@ mod tests {
         assert_eq!(rt.state.transcript_filter.text, "maps");
         assert!(rt.find("line-0").is_some());
         section_absent(&rt, "line-1");
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn reading_labels_its_views_and_returns_to_notes_from_transcript() {
         const ID: &str = "1800000000142-997";
         const LAST_NOTE: &str = "Review the last question.";
-        crate::test_paths::isolate();
+        if reading_test_in_parent("reading_labels_its_views_and_returns_to_notes_from_transcript") {
+            return;
+        }
         let folder = core::meetings_dir().join(ID);
         std::fs::create_dir_all(&folder).unwrap();
         let summary = serde_json::json!({
@@ -1984,6 +2051,7 @@ mod tests {
         for width in [390.0, 1334.0] {
             let height = if width == 1334.0 { 900.0 } else { 600.0 };
             let mut rt = reading_page_at(Some(ID), (width, height), None);
+            assert_isolated_catalog(&rt, &[ID]);
             assert_eq!(element(&rt, "segment0").label.as_deref(), Some("Summary"));
             assert_eq!(
                 element(&rt, "segment1").label.as_deref(),
@@ -2037,6 +2105,7 @@ mod tests {
             assert!(returned.visible[3] > 0.0, "{width}");
             assert_eq!(returned.scrolled[1], offset);
         }
+        isolated_process::acknowledge_pass();
     }
 
     fn section_fixture() -> serde_json::Value {
@@ -2080,7 +2149,9 @@ mod tests {
     fn section_controls_follow_rendered_headings_and_restore_focus() {
         const THREE: &str = "1800000000144-999";
         const TWO: &str = "1800000000145-999";
-        crate::test_paths::isolate();
+        if reading_test_in_parent("section_controls_follow_rendered_headings_and_restore_focus") {
+            return;
+        }
         for id in [THREE, TWO] {
             let folder = core::meetings_dir().join(id);
             std::fs::create_dir_all(&folder).unwrap();
@@ -2093,6 +2164,7 @@ mod tests {
         }
         for width in [390.0, 1334.0] {
             let mut rt = reading_page(THREE, width, None);
+            assert_isolated_catalog(&rt, &[THREE, TWO]);
             let desktop = width == 1334.0;
             let variant = if desktop { "mark" } else { "item" };
             let context = format!("section-{variant}-sec-context");
@@ -2151,12 +2223,15 @@ mod tests {
             section_absent(&rt, &context);
             section_absent(&rt, "meeting-sections");
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn finished_summary_replaces_the_open_draft_index() {
         const ID: &str = "1800000000146-999";
-        crate::test_paths::isolate();
+        if reading_test_in_parent("finished_summary_replaces_the_open_draft_index") {
+            return;
+        }
         let folder = core::meetings_dir().join(ID);
         let drafts = core::state_dir().join("local/draft-summaries");
         std::fs::create_dir_all(&folder).unwrap();
@@ -2169,6 +2244,7 @@ mod tests {
         .unwrap();
         let key = "section-item-topic-1";
         let mut rt = reading_page(ID, 390.0, None);
+        assert_isolated_catalog(&rt, &[ID]);
         section_focus(&mut rt, "meeting-sections");
         section_key(&mut rt, Key::Enter);
         assert_eq!(element(&rt, key).label.as_deref(), Some("Workshop"));
@@ -2194,12 +2270,15 @@ mod tests {
         section_key(&mut rt, Key::Down);
         section_key(&mut rt, Key::Enter);
         section_landed(&rt, "topic-1");
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn opening_go_to_time_leaves_transcript_room_on_a_short_phone() {
+        if reading_test_in_parent("opening_go_to_time_leaves_transcript_room_on_a_short_phone") {
+            return;
+        }
         const ID: &str = "1800000000144-998";
-        crate::test_paths::isolate();
         let folder = core::meetings_dir().join(ID);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("english-summary.json"), b"{}").unwrap();
@@ -2209,6 +2288,7 @@ mod tests {
         )
         .unwrap();
         let mut rt = reading_page(ID, 360.0, None);
+        assert_isolated_catalog(&rt, &[ID]);
         rt.update(|s, _| s.toggle_transcript());
         rt.settle_all();
         rt.frame(0.0);
@@ -2226,6 +2306,27 @@ mod tests {
         let [_, y, _, h] = element(&rt, "transcript-copy").rect;
         let dock = element(&rt, "meeting-bottom-bar").rect;
         assert!(scroll[1] + scroll[3] <= y && y + h <= dock[1]);
+        isolated_process::acknowledge_pass();
+    }
+
+    fn reading_test_in_parent(name: &str) -> bool {
+        // State::new scans the whole catalog. A sibling fixture being written can add a banner.
+        let name = format!("ui::meeting::reading::tests::{name}");
+        if isolated_process::run("SIDENOTE_READING_TEST", &name, |_| {}) {
+            return true;
+        }
+        crate::test_paths::isolate();
+        false
+    }
+
+    fn assert_isolated_catalog(rt: &Runtime<State>, ids: &[&str]) {
+        let errors = &rt.state.scan_errors;
+        assert!(errors.is_empty(), "Unexpected catalog errors: {errors:?}");
+        let mut actual: Vec<_> = rt.state.meetings.iter().map(|m| m.id.as_str()).collect();
+        let mut expected = ids.to_vec();
+        actual.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(actual, expected);
     }
 
     fn press_visible(rt: &mut Runtime<State>, key: &str) {
@@ -2237,12 +2338,14 @@ mod tests {
         rt.frame(0.0);
     }
 
-    fn citation_on_reading_page(size: (f32, f32), from_ask: bool, with_thread: bool, suffix: u32) {
+    fn citation_on_reading_page(name: &str, size: (f32, f32), from_ask: bool, with_thread: bool) {
         use std::fmt::Write;
 
+        if reading_test_in_parent(name) {
+            return;
+        }
         let (width, height) = size;
-        let id = format!("1800000000147-{suffix}");
-        crate::test_paths::isolate();
+        let id = "1800000000147-1".to_owned();
         let folder = core::meetings_dir().join(&id);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -2305,6 +2408,7 @@ mod tests {
             store.save(&id, &meeting_thread).unwrap();
         }
         let mut rt = reading_page_at((!from_ask).then_some(id.as_str()), size, None);
+        assert_isolated_catalog(&rt, &[&id]);
         let thread_offset = |rt: &Runtime<State>| element(rt, "msg-0").scrolled[1];
         let offset_before = (with_thread && !from_ask).then(|| {
             rt.update(|_, tx| tx.scroll_to_y("thread-scroll", 80.0));
@@ -2426,57 +2530,105 @@ mod tests {
                 assert_eq!(thread_offset(&rt), before, "Restored thread offset");
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn summary_source_keeps_transcript_room_on_short_phone() {
-        citation_on_reading_page((360.0, 480.0), false, false, 1);
+        citation_on_reading_page(
+            "summary_source_keeps_transcript_room_on_short_phone",
+            (360.0, 480.0),
+            false,
+            false,
+        );
     }
 
     #[test]
     fn summary_source_keeps_transcript_room_on_short_desktop() {
-        citation_on_reading_page((1334.0, 480.0), false, false, 2);
+        citation_on_reading_page(
+            "summary_source_keeps_transcript_room_on_short_desktop",
+            (1334.0, 480.0),
+            false,
+            false,
+        );
     }
 
     #[test]
     fn ask_citation_keeps_transcript_room_on_short_phone() {
-        citation_on_reading_page((360.0, 480.0), true, false, 3);
+        citation_on_reading_page(
+            "ask_citation_keeps_transcript_room_on_short_phone",
+            (360.0, 480.0),
+            true,
+            false,
+        );
     }
 
     #[test]
     fn ask_citation_keeps_transcript_room_on_short_desktop() {
-        citation_on_reading_page((1334.0, 480.0), true, false, 4);
+        citation_on_reading_page(
+            "ask_citation_keeps_transcript_room_on_short_desktop",
+            (1334.0, 480.0),
+            true,
+            false,
+        );
     }
 
     #[test]
     fn expanded_thread_yields_to_summary_source_on_short_phone() {
-        citation_on_reading_page((360.0, 480.0), false, true, 6);
+        citation_on_reading_page(
+            "expanded_thread_yields_to_summary_source_on_short_phone",
+            (360.0, 480.0),
+            false,
+            true,
+        );
     }
 
     #[test]
     fn expanded_thread_yields_to_summary_source_on_short_desktop() {
-        citation_on_reading_page((1334.0, 480.0), false, true, 7);
+        citation_on_reading_page(
+            "expanded_thread_yields_to_summary_source_on_short_desktop",
+            (1334.0, 480.0),
+            false,
+            true,
+        );
     }
 
     #[test]
     fn expanded_thread_yields_to_ask_citation_on_short_phone() {
-        citation_on_reading_page((360.0, 480.0), true, true, 8);
+        citation_on_reading_page(
+            "expanded_thread_yields_to_ask_citation_on_short_phone",
+            (360.0, 480.0),
+            true,
+            true,
+        );
     }
 
     #[test]
     fn expanded_thread_yields_to_ask_citation_on_short_desktop() {
-        citation_on_reading_page((1334.0, 480.0), true, true, 9);
+        citation_on_reading_page(
+            "expanded_thread_yields_to_ask_citation_on_short_desktop",
+            (1334.0, 480.0),
+            true,
+            true,
+        );
     }
 
     #[test]
     fn tall_reading_page_keeps_header_alongside_transcript() {
-        citation_on_reading_page((1334.0, 900.0), false, true, 5);
+        citation_on_reading_page(
+            "tall_reading_page_keeps_header_alongside_transcript",
+            (1334.0, 900.0),
+            false,
+            true,
+        );
     }
 
     #[test]
     fn paused_meeting_transcript_controls_fit_a_narrow_sheet() {
+        if reading_test_in_parent("paused_meeting_transcript_controls_fit_a_narrow_sheet") {
+            return;
+        }
         const ID: &str = "1800000000143-998";
-        crate::test_paths::isolate();
         let folder = core::meetings_dir().join(ID);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -2498,6 +2650,7 @@ mod tests {
                 ..Default::default()
             });
             let mut rt = reading_page(ID, width, Some(live));
+            assert_isolated_catalog(&rt, &[ID]);
             rt.update(|s, _| s.toggle_transcript());
             rt.settle_all();
             rt.frame(0.0);
@@ -2529,5 +2682,6 @@ mod tests {
             assert!(element(&rt, "meeting-resume").focusable);
             section_absent(&rt, "meeting-generate");
         }
+        isolated_process::acknowledge_pass();
     }
 }
