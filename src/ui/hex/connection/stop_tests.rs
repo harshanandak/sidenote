@@ -2394,6 +2394,17 @@ fn meeting_pause_resume_uses_hex_commands_and_keeps_one_meeting() {
         crate::ui::live::Phase::Paused
     );
     state.meeting_resume();
+    let since = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref()?.pending_start_ms)
+        .unwrap();
+    std::fs::write(
+        hex.join("300-3/manifest.json"),
+        serde_json::json!({"status":"recording","created_at_ms":since,"duration_ms":30_000})
+            .to_string(),
+    )
+    .unwrap();
     Fixture::finish(&mut state);
     let recording = command_status_sample(&state);
     state.hex_apply(Msg::ObservedStatus(recording));
