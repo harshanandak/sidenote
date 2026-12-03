@@ -1079,17 +1079,16 @@ impl State {
                     }
                     Err(e) => {
                         if matches!(action, Action::Start) {
-                            if !self.hex_fresh_recording()
-                                || !self
-                                    .hex
-                                    .start_observation
-                                    .as_ref()
-                                    .is_some_and(|start| start.recording_seen)
+                            if self.hex_fresh_recording()
+                                && let Some(start) = &mut self.hex.start_observation
+                                && start.recording_seen
                             {
+                                start.resolved = Some((Instant::now(), false));
+                                self.hex.start_failure = Some(plain(&e));
+                            } else {
                                 self.hex_retire_start(plain(&e));
                                 return;
                             }
-                            self.hex.start_failure = Some(plain(&e));
                         }
                         self.hex.error = Some(match (&action, &e) {
                             (
@@ -1415,7 +1414,9 @@ impl State {
                 start
                     .resolved
                     .zip(self.hex.last_status_request)
-                    .is_some_and(|((accepted, unchanged), sent)| !unchanged && sent > accepted)
+                    .is_some_and(|((resolved_at, unchanged), sent)| {
+                        !unchanged && sent > resolved_at
+                    })
             })
     }
 

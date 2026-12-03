@@ -1732,4 +1732,37 @@ restore_test!(accepted_start_does_not_use_a_preacceptance_sample, {
     rt.update(|s, _| s.parts_sync());
     assert_eq!(session(&rt).pending_start_ms, Some(since));
     assert!(session(&rt).parts.is_empty());
+
+    start_fixture(&api, "recording", Some("400-4"));
+    deliver_status(&mut rt);
+    rt.update(|s, _| s.parts_sync());
+    let attached = session(&rt);
+    assert_eq!(attached.pending_start_ms, None);
+    assert_eq!(attached.parts.len(), 1);
+    assert_eq!(attached.parts[0].id, "400-4");
+});
+
+restore_test!(timed_out_start_attaches_only_after_a_fresh_status, {
+    let (api, mut rt) = fixture_runtime();
+    api.data.lock().unwrap().start_reply = Some((504, String::new()));
+    click_new(&mut rt);
+    let pending = session(&rt);
+    let since = pending.pending_start_ms.unwrap();
+    hex_complete("400-4", since, 1000);
+    start_fixture(&api, "recording", Some("400-4"));
+    deliver_status(&mut rt);
+    assert!(rt.state.hex_fresh_recording());
+    finish_busy(&mut rt);
+    assert_eq!(rt.state.hex.error, Some("Hex did not answer in time."));
+    rt.update(|s, _| s.parts_sync());
+    assert_eq!(session(&rt).pending_start_ms, Some(since));
+    assert!(session(&rt).parts.is_empty());
+
+    deliver_status(&mut rt);
+    rt.update(|s, _| s.parts_sync());
+    let attached = session(&rt);
+    assert_eq!(attached.id, pending.id);
+    assert_eq!(attached.pending_start_ms, None);
+    assert_eq!(attached.parts.len(), 1);
+    assert_eq!(attached.parts[0].id, "400-4");
 });
