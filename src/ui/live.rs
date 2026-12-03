@@ -8,12 +8,12 @@ use super::{
     theme::Palette,
     widgets::{
         dot, hairline, label, link, page_shell, quiet_button, screen_header,
-        state::{empty_state, error_state, loading_state},
+        state::{empty_state, error_state},
     },
 };
 use chrono::{DateTime, Local, TimeZone};
 use rune::{El, ScrollSpec, TextEdit, Transition, col, el, row, text};
-use rune_kit::Kit;
+use rune_kit::{Kit, Spinner};
 use rune_motion::tokens::pair;
 use sidenote::core::live::{self as feed_io, LiveLine, Read};
 use sidenote::core::{Meeting as CatalogMeeting, meeting_delete};
@@ -314,6 +314,7 @@ pub struct Live {
     pub feed: Arc<Mutex<Feed>>,
     watching: Arc<AtomicBool>,
     shown_version: u64,
+    transcript_body: Option<TranscriptBody>,
     /// Transcript visibility override for synthetic scenes.
     pub panel_open: bool,
     /// The meeting folder the notes are saved into, once Hex has made it.
@@ -437,6 +438,7 @@ impl Live {
             feed: Arc::new(Mutex::new(Feed::default())),
             watching: Arc::new(AtomicBool::new(false)),
             shown_version: 0,
+            transcript_body: None,
             panel_open: false,
             folder: None,
             notes_loaded: false,
@@ -1558,6 +1560,15 @@ pub(super) fn limits(s: &State) -> PanelLimits {
     }
 }
 
+const TRANSCRIPT_SCROLL: &str = "live-tx-scroll";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TranscriptBody {
+    Error,
+    Empty,
+    Rows,
+}
+
 fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
     let feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let header = row()
@@ -1571,28 +1582,19 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
                 .line("Transcript", p.ink)
                 .key("live-panel-title"),
         );
-    let body = if let Some(error) = &feed.error {
-        // Keep the content-based flex size so the auto-height panel can size this viewport.
-        col()
-            .key("live-tx-error-scroll")
-            .w_full()
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .role("region")
-            .label("Transcript error")
-            .focusable(true)
-            .focus_ring(2.0, -2.0, p.accent)
-            .child(
-                error_state(
-                    error,
-                    "Your notes are still saved, and the full transcript appears after you stop.",
-                    None,
-                    p,
-                )
-                .label(error.as_str())
-                .key("live-panel-note"),
+    let (kind, region_label, content) = if let Some(error) = &feed.error {
+        (
+            TranscriptBody::Error,
+            "Transcript error",
+            error_state(
+                error,
+                "Your notes are still saved, and the full transcript appears after you stop.",
+                None,
+                p,
             )
+            .label(error.as_str())
+            .key("live-panel-note"),
+        )
     } else if feed.lines.is_empty() {
         let message = if live.phase == Phase::Paused {
             empty_state(
@@ -1603,13 +1605,31 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
             )
             .pt(0.0)
         } else {
-            loading_state(
-                "Listening\u{2026} words appear a few seconds after they are said",
-                s,
-                p,
-            )
+            let spinner = (!s.ask_settings.reduced_motion.get()).then(|| {
+                Spinner::new()
+                    .size(icons::INLINE)
+                    .color(p.faint)
+                    .build(&super::theme::kit(&p))
+                    .key("loading-spinner")
+                    .a11y_hidden()
+            });
+            row()
+                .w_full()
+                .items_center()
+                .gap(8.0)
+                .children(spinner)
+                .child(
+                    roles::CONTROL
+                        .wrap(
+                            "Listening\u{2026} words appear a few seconds after they are said",
+                            p.soft,
+                        )
+                        .min_w(0.0)
+                        .shrink(),
+                )
         };
         let content = col()
+            .key("live-tx-empty")
             .w_full()
             .px(16.0)
             .py(6.0)
@@ -1621,19 +1641,9 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
                         "Nothing has come from Hex yet. The full transcript still appears after you stop.",
                         p.faint,
                     )
+                    .role("status")
             }));
-        col()
-            .key("live-tx-empty-scroll")
-            .w_full()
-            .max_h(cap - TRANSCRIPT_CHROME_HEIGHT)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .role("region")
-            .label("Transcript status")
-            .focusable(true)
-            .focus_ring(2.0, -2.0, p.accent)
-            .child(content)
+        (TranscriptBody::Empty, "Transcript status", content)
     } else {
         let time_width = if feed.lines.iter().any(|line| line.seconds >= 3600) {
             62.0
@@ -1674,18 +1684,43 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
                     .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0)),
             );
         }
-        let max_h = cap - TRANSCRIPT_CHROME_HEIGHT;
-        col().w_full().min_h(0.0).shrink().child(
-            col()
-                .key("live-tx-scroll")
-                .w_full()
-                .max_h(max_h)
-                .min_h(0.0)
-                .shrink()
-                .scroll(ScrollSpec { stick_bottom: true })
-                .child(rows),
+        (
+            TranscriptBody::Rows,
+            "Live transcript",
+            rows.key("live-tx-rows"),
         )
     };
+    let stick_bottom = kind == TranscriptBody::Rows;
+    let content = if live.transcript_body == Some(kind) {
+        content
+    } else {
+        // Keep focus on the same viewport, but start each kind of content at its own edge.
+        let recording_id = live.recording_id;
+        content.on_layout_tx(move |s: &mut State, _, tx| {
+            if let Some(live) = &mut s.live
+                && live.recording_id == recording_id
+                && live.transcript_body.replace(kind) != Some(kind)
+            {
+                if stick_bottom {
+                    tx.scroll_to_bottom_instant(TRANSCRIPT_SCROLL);
+                } else {
+                    tx.scroll_to_y(TRANSCRIPT_SCROLL, 0.0);
+                }
+            }
+        })
+    };
+    let body = col()
+        .key(TRANSCRIPT_SCROLL)
+        .w_full()
+        .max_h(cap - TRANSCRIPT_CHROME_HEIGHT)
+        .min_h(0.0)
+        .shrink()
+        .scroll(ScrollSpec { stick_bottom })
+        .role("region")
+        .label(region_label)
+        .focusable(true)
+        .focus_ring(2.0, -2.0, p.accent)
+        .child(content);
     let transition = if s.ask_settings.reduced_motion.get() {
         Transition::none()
     } else {
@@ -1705,7 +1740,7 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
             .transition(transition)
             .child(header)
             .child(hairline(p))
-            .child(body.min_h(0.0).shrink()),
+            .child(body),
         p,
     )
 }
