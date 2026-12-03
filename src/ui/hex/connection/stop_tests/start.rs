@@ -326,6 +326,7 @@ fn confirmed_recording_without_timing_attaches_after_invalid_id() {
     assert!(session(&rt).pending_start_ms.is_some());
     assert!(session(&rt).parts.is_empty());
     assert!(element(&rt, "hex-stop").focusable);
+    hex_complete("300-3", pending, 1000);
     api.data.lock().unwrap().id = Some("300-3");
     deliver_status(&mut rt);
     let after = session(&rt);
@@ -441,6 +442,7 @@ fn late_start_error_preserves_attached_recording_and_notes() {
     deliver_status(&mut rt);
     write_notes(&mut rt, "notes before the late error");
     let before = session(&rt).id;
+    hex_complete("300-3", session(&rt).pending_start_ms.unwrap(), 1000);
     api.data.lock().unwrap().meeting_state = Some("recording");
     deliver_status(&mut rt);
     release.send(()).unwrap();
@@ -588,6 +590,7 @@ fn timing_matrix(api: &Fixture, rt: &mut Runtime<State>) {
     deliver_status(rt);
     assert!(session(rt).parts.is_empty());
     assert!(element(rt, "hex-stop").focusable);
+    hex_complete("300-3", pending, 1000);
     api.data.lock().unwrap().id = Some("300-3");
     deliver_status(rt);
     let after = session(rt);
@@ -928,6 +931,7 @@ fn resume_attaches_new_part(api: &Fixture, rt: &mut Runtime<State>) {
     reopen_pending(rt, &meeting_id, "matrix old notes");
     no_running_controls(rt);
 
+    hex_complete("300-3", session(rt).pending_start_ms.unwrap(), 1000);
     start_fixture(api, "recording", Some("300-3"));
     deliver_status(rt);
     assert!(rt.state.hex.record_busy);
@@ -968,6 +972,7 @@ fn late_error_matrix(api: &Fixture, rt: &mut Runtime<State>, recording_before_er
     write_notes(rt, "matrix late-error notes");
     let before = session(rt).id;
     if recording_before_error {
+        hex_complete("300-3", session(rt).pending_start_ms.unwrap(), 1000);
         start_fixture(api, "recording", Some("300-3"));
         deliver_status(rt);
     }
@@ -1109,6 +1114,7 @@ fn record_new_meeting_waits_for_running_status(api: &Fixture, rt: &mut Runtime<S
     finish_busy(rt);
     assert_eq!(api.data.lock().unwrap().starts, 1);
     dismiss_new_notice(rt);
+    hex_complete("300-3", session(rt).pending_start_ms.unwrap(), 1000);
     api.data.lock().unwrap().meeting_state = Some("recording");
     deliver_status(rt);
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
@@ -1140,6 +1146,7 @@ fn starting_titlebar_controls(api: &Fixture, rt: &mut Runtime<State>) {
     assert_no_finish_words(rt);
     tap(rt, "recording-open");
     assert!(rt.find("live-notes-input").is_some(), "live did not reopen");
+    hex_complete("300-3", session(rt).pending_start_ms.unwrap(), 1000);
     api.data.lock().unwrap().meeting_state = Some("recording");
     deliver_status(rt);
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
@@ -1198,6 +1205,7 @@ fn failed_start_retry_keeps_controls(api: &Fixture, rt: &mut Runtime<State>) {
     }
     click_new(rt);
     apply_start_recheck(rt);
+    hex_complete("300-3", session(rt).pending_start_ms.unwrap(), 1000);
     wait_starts(api, 2);
     finish_busy(rt);
     observed(rt);
@@ -1500,6 +1508,7 @@ restore_test!(unchanged_start_outcome_cannot_retire_a_later_resume, {
     let (api, mut rt) = fixture_runtime();
     click_new(&mut rt);
     let first_sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
+    hex_complete("300-3", session(&rt).pending_start_ms.unwrap(), 1000);
     start_fixture(&api, "recording", Some("300-3"));
     finish_busy(&mut rt);
     observed(&mut rt);
@@ -1529,6 +1538,7 @@ restore_test!(unchanged_start_does_not_attach_after_a_fresh_status, {
     ));
     click_new(&mut rt);
     let pending = session(&rt);
+    hex_complete("300-3", pending.pending_start_ms.unwrap(), 1000);
     start_fixture(&api, "recording", Some("300-3"));
     finish_busy(&mut rt);
     deliver_status(&mut rt);
