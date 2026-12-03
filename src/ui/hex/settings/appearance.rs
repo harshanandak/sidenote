@@ -1,6 +1,6 @@
 use super::{El, Palette, State, UiPrefs, col, group_highlight, roles, row};
 use crate::ui::theme::palette;
-use rune::{Color, Shadow, el};
+use rune::{Key, Mods, el};
 use sidenote::core::ThemeMode;
 
 const MODES: [(ThemeMode, &str, &str); 3] = [
@@ -45,13 +45,15 @@ pub(super) fn mode_picker(s: &State, p: Palette) -> El {
                         .gap(6.0)
                         .child(mode_preview(key, preview, selected, p))
                         .child(roles::CONTROL.line(label, p.ink).key("label").a11y_hidden())
-                        .on_press_tx(move |s: &mut State, tx| {
-                            s.hex.shell.theme_mode_save_failed =
-                                UiPrefs::save_theme_mode(&s.store.root, mode).is_err();
-                            if !s.hex.shell.theme_mode_save_failed {
-                                s.theme_mode = mode;
+                        .on_press(move |s| select_mode(s, mode))
+                        .on_key(move |s, event, tx| {
+                            if event.key != Key::Enter || event.mods != Mods::default() {
+                                return false;
                             }
-                            tx.focus(key, tx.focus_visible());
+                            if !tx.key_repeat() {
+                                select_mode(s, mode);
+                            }
+                            true
                         })
                 }),
         );
@@ -71,10 +73,16 @@ pub(super) fn mode_picker(s: &State, p: Palette) -> El {
         }))
 }
 
+fn select_mode(s: &mut State, mode: ThemeMode) {
+    s.hex.shell.theme_mode_save_failed = UiPrefs::save_theme_mode(&s.store.root, mode).is_err();
+    if !s.hex.shell.theme_mode_save_failed {
+        s.theme_mode = mode;
+    }
+}
+
 fn mode_preview(key: &str, preview: Palette, selected: bool, page: Palette) -> El {
     let bar = |width, fill| el().w_frac(width).h(12.0).radius(4.0).fill(fill);
-    let ring = |color| if selected { color } else { Color::TRANSPARENT };
-    row()
+    let thumbnail = row()
         .key(format!("{key}-preview"))
         .w_full()
         .h(84.0)
@@ -83,17 +91,6 @@ fn mode_preview(key: &str, preview: Palette, selected: bool, page: Palette) -> E
         .fill(preview.bg)
         .border(1.0, preview.line)
         .border_layout()
-        .box_shadow(Shadow {
-            spread: 4.0,
-            color: ring(page.accent),
-            ..Shadow::default()
-        })
-        .box_shadow(Shadow {
-            spread: 2.0,
-            color: ring(page.card),
-            ..Shadow::default()
-        })
-        .a11y_hidden()
         .child(el().w_frac(0.28).h_full().fill(preview.side))
         .child(
             col()
@@ -103,5 +100,16 @@ fn mode_preview(key: &str, preview: Palette, selected: bool, page: Palette) -> E
                 .child(bar(1.0, preview.card))
                 .child(bar(0.6, preview.card))
                 .child(bar(0.4, preview.button_fill)),
-        )
+        );
+    col()
+        .w_full()
+        .a11y_hidden()
+        .children(selected.then(|| {
+            el().key(format!("{key}-selection"))
+                .pin(Some(-4.0), Some(-4.0), Some(-4.0), Some(-4.0))
+                .radius(12.0)
+                .fill(page.card)
+                .border(2.0, page.accent)
+        }))
+        .child(thumbnail)
 }

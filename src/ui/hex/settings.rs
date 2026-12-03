@@ -4364,18 +4364,6 @@ pub(super) mod tests {
             rt.set_system_dark(false);
             assert!(rt.find("sidenote-theme-options").is_some());
             assert_appearance(&mut rt, false, 2, true);
-            let elements = rt.elements();
-            let [column_x, _, column_w, _] = element_rect(&elements, "sidenote-theme-mode");
-            let tiles = ["theme-mode-light", "theme-mode-dark", "theme-mode-system"]
-                .map(|key| element_rect(&elements, key));
-            let left_gap = tiles[0][0] - column_x;
-            let right_gap = column_x + column_w - (tiles[2][0] + tiles[2][2]);
-            assert_eq!(column_w, PAGE_COLUMN);
-            assert!((left_gap - right_gap).abs() <= 1.0, "width {width}");
-            for pair in tiles.windows(2) {
-                assert!((pair[0][2] - pair[1][2]).abs() <= 1.0);
-                assert!((pair[1][0] - pair[0][0] - pair[0][2] - 12.0).abs() <= 1.0);
-            }
         }
         isolated_process::acknowledge_pass();
     }
@@ -4459,9 +4447,28 @@ pub(super) mod tests {
             assert_eq!(radio.rect, radio.visible, "{label} should be fully visible");
             let preview_key = format!("{key}-preview");
             let preview = element(preview_key.as_str());
+            assert_eq!(preview.rect, preview.visible);
             assert_eq!(preview.rect[3], 84.0);
             assert_eq!(preview.radius, 8.0);
             assert_eq!(preview.fill, crate::ui::theme::palette(preview_dark).bg);
+            if index == selected {
+                let ring = element(&format!("{key}-selection"));
+                assert_eq!(ring.rect, ring.visible);
+                assert!(ring.rect[0] < preview.rect[0] && ring.rect[2] > preview.rect[2]);
+            }
+        }
+        let [column_x, _, column_w, _] = element("sidenote-theme-mode").rect;
+        let tiles = ["theme-mode-light", "theme-mode-dark", "theme-mode-system"]
+            .map(|key| element(key).rect);
+        let left_gap = tiles[0][0] - column_x;
+        let right_gap = column_x + column_w - (tiles[2][0] + tiles[2][2]);
+        if docked {
+            assert_eq!(column_w, PAGE_COLUMN);
+        }
+        assert!((left_gap - right_gap).abs() <= 1.0, "column {column_w}");
+        for pair in tiles.windows(2) {
+            assert!((pair[0][2] - pair[1][2]).abs() <= 1.0);
+            assert!((pair[1][0] - pair[0][0] - pair[0][2] - 12.0).abs() <= 1.0);
         }
     }
 
@@ -4469,9 +4476,45 @@ pub(super) mod tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|item| { item.focused && item.key.as_deref() == Some(key) }),
+                .any(|item| item.focused && (item.key.as_deref() == Some(key) || item.path == key)),
             "{key} should keep focus"
         );
+    }
+
+    fn assert_theme_tab_order(rt: &mut rune::Runtime<State>, selected: &str) {
+        let elements = rt.elements();
+        let group = elements
+            .iter()
+            .position(|e| e.key.as_deref() == Some("sidenote-theme-options"))
+            .unwrap();
+        let stop = |e: &&rune::ElementInfo| e.focusable;
+        let before = elements[..group].iter().rev().find(stop).unwrap();
+        let after = &elements[group + 1..]
+            .iter()
+            .filter(|e| !e.path.starts_with(elements[group].path.as_str()))
+            .chain(&elements[..group])
+            .find(stop)
+            .unwrap()
+            .path;
+        rt.update(|_, tx| tx.focus(before.key.as_deref().unwrap(), true));
+        settle_appearance(rt);
+        assert_theme_focus(rt, &before.path);
+        for (shift, expected) in [
+            (false, selected),
+            (false, after),
+            (true, selected),
+            (true, &before.path),
+        ] {
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Tab,
+                mods: rune::Mods {
+                    shift,
+                    ..Default::default()
+                },
+            });
+            settle_appearance(rt);
+            assert_theme_focus(rt, expected);
+        }
     }
 
     #[test]
@@ -4515,10 +4558,12 @@ pub(super) mod tests {
             assert!(!rt.state.hex.running());
             assert!(!rt.state.hex.settings_status_pending);
 
+            assert_theme_tab_order(&mut rt, "theme-mode-system");
             tap_appearance(&mut rt, "theme-mode-system");
             rt.key(Key::Left.into());
             assert_appearance(&mut rt, true, 1, docked);
             assert_theme_focus(&rt, "theme-mode-dark");
+            assert!(rt.elements().iter().any(|e| e.focused && e.focus_visible));
             assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Dark);
 
             UiPrefs::save_theme_mode(root.path(), ThemeMode::Light).unwrap();
@@ -4546,7 +4591,7 @@ pub(super) mod tests {
             let mut rt = appearance_runtime(root.path(), size);
             for dark in [false, true] {
                 rt.set_system_dark(dark);
-                settle_appearance(&mut rt);
+                assert_appearance(&mut rt, dark, 2, size.0 > DRAWER_AT);
                 let elements = rt.elements();
                 for label in ["Light", "Dark", "Match Windows"] {
                     let item = elements
@@ -4586,6 +4631,7 @@ pub(super) mod tests {
             rt.state.hex.shell.highlighted.as_ref().unwrap().0,
             "sidenote-theme-mode"
         );
+        assert_theme_tab_order(&mut rt, "theme-mode-dark");
         let file = root.path().join("local/ui.json");
         let prior = std::fs::read(&file).unwrap();
         std::fs::write(&file, b"{").unwrap();
