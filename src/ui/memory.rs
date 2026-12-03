@@ -446,10 +446,8 @@ impl MemState {
             .into_iter()
             .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
             .collect();
-        if self
-            .comment_for
-            .as_ref()
-            .is_some_and(|id| !self.proposals.iter().any(|p| p.proposal.id == *id))
+        if let Some(id) = &self.comment_for
+            && !self.proposals.iter().any(|p| p.proposal.id == *id)
         {
             self.cancel_comment();
             return true;
@@ -457,14 +455,11 @@ impl MemState {
         changed
     }
 
-    fn comment_dirty(&self) -> bool {
-        let Some(id) = &self.comment_for else {
-            return false;
-        };
-        self.proposals
-            .iter()
-            .find(|p| p.proposal.id == *id)
-            .is_some_and(|p| self.comment.text != p.comment.as_deref().unwrap_or_default())
+    fn dirty_proposal(&self) -> Option<&PendingProposal> {
+        let id = self.comment_for.as_ref()?;
+        self.proposals.iter().find(|p| {
+            p.proposal.id == *id && self.comment.text != p.comment.as_deref().unwrap_or_default()
+        })
     }
 
     fn cancel_comment(&mut self) {
@@ -478,7 +473,9 @@ impl MemState {
     }
 
     pub fn typing(&self) -> bool {
-        self.edit.focused || self.comment.focused || (self.search.focused && !self.comment_dirty())
+        self.edit.focused
+            || self.comment.focused
+            || (self.search.focused && self.dirty_proposal().is_none())
     }
 
     fn has_target(&self, id: &str) -> bool {
@@ -616,7 +613,7 @@ impl State {
 
     fn block_comment_change(&mut self, proposal: Option<&str>) -> bool {
         let blocked = proposal.is_none_or(|id| self.memory.comment_for.as_deref() == Some(id))
-            && self.memory.comment_dirty();
+            && self.memory.dirty_proposal().is_some();
         if blocked {
             self.memory.notice = Some("Save or cancel your comment first".into());
         }
@@ -688,13 +685,6 @@ impl State {
 
     pub fn open_memory(&mut self) {
         if !self.config.features.memory {
-            return;
-        }
-        if self.block_comment_change(None) {
-            if !self.on_memory() {
-                self.go_home();
-                self.memory_open = true;
-            }
             return;
         }
         self.go_home();
@@ -1095,10 +1085,7 @@ impl State {
     }
 
     pub fn migration_accept(&mut self) {
-        if !self.config.features.memory
-            || self.memory.preview_running
-            || self.block_comment_change(None)
-        {
+        if !self.config.features.memory || self.memory.preview_running {
             return;
         }
         let Some(fingerprint) = self
@@ -1438,9 +1425,6 @@ fn migration_banner(s: &State, narrow: bool, p: Palette) -> El {
     )
     .label("Switch between the old text and the claims that would be imported")
     .on_press(|s: &mut State| {
-        if s.block_comment_change(None) {
-            return;
-        }
         s.memory.before = if s.memory.before == Before::Candidates {
             Before::Text
         } else {
@@ -2475,6 +2459,9 @@ pub(super) enum PanelTarget<'a> {
 
 impl MemState {
     pub(super) fn panel_target(&self) -> Option<PanelTarget<'_>> {
+        if let Some(proposal) = self.dirty_proposal() {
+            return Some(PanelTarget::Proposal(proposal));
+        }
         let id = self.cursor.as_deref().filter(|_| self.panel)?;
         if !self.migrated {
             self.preview
@@ -2537,7 +2524,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .px(16.0);
         pane = pane.child(state_message(loading, "memory-loading"));
     }
-    if let Some(note) = m.notice.as_ref().or(s.notice.as_ref()) {
+    if let Some(note) = &m.notice {
+        let dismiss = super::widgets::action("Dismiss", p)
+            .key("memory-notice-dismiss")
+            .on_press(|s: &mut State| s.memory.notice = None);
+        pane = pane.child(
+            super::widgets::status_notice(note, &super::icons::FLAG, p)
+                .key("memory-notice")
+                .child(dismiss),
+        );
+    } else if let Some(note) = &s.notice {
         pane = pane.child(notice_bar(note, p));
     }
     if let Some(result) = &m.result {
@@ -3434,6 +3430,12 @@ mod refresh_tests {
         assert_eq!(rt.state.memory.comment.text, "Use the east entrance");
         press_memory_button(&mut rt, "prop-accept");
         assert!(has_text(&rt, "Save or cancel your comment first"));
+        let notice = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("memory-notice"))
+            .unwrap();
+        assert_eq!(notice.role, "alert");
         assert_eq!(store.list_pending_proposals().unwrap().len(), 3);
         press_memory_button(&mut rt, "memory-comment-cancel");
         press_memory_button(&mut rt, "prop-accept");
@@ -3447,7 +3449,8 @@ mod refresh_tests {
         wait_memory(&mut rt);
         assert!(rt.state.memory.comment_for.is_none() && !rt.state.memory.comment.focused);
         for key in [Key::Down, Key::Up] {
-            rt.update(|s, _| s.memory.cursor = None);
+            rt.state.memory.cursor = None;
+            rt.update(|_, tx| tx.blur());
             memory_key(&mut rt, key);
             assert_eq!(rt.state.memory.cursor.as_deref(), Some(ids[2]));
         }

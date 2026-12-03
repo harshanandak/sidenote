@@ -198,10 +198,8 @@ pub fn section(s: &State, p: Palette) -> Option<El> {
                     .child(roles::GROUP.wrap("Recently settled by Sidenote", p.soft))
                     .child(button("See all", "settle-see-all", false, p).on_press(
                         |s: &mut State| {
-                            if !s.block_comment_change(None) {
-                                s.memory.settle_all = true;
-                                s.memory.settle_meeting = None;
-                            }
+                            s.memory.settle_all = true;
+                            s.memory.settle_meeting = None;
                         },
                     )),
             )
