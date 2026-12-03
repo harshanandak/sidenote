@@ -453,7 +453,7 @@
 
   "src/ui/hex/connection/stop.rs": "a7722b5cd7a0781e5df92f3c96b9c2e6347d826dcbe3ee99e214e0ff379f54a3",
 
-  "src/ui/hex/connection/stop_tests.rs": "d6101802ab000586dd5fb4e9493b5001db6ace060cc660b586812d70c1109a21",
+  "src/ui/hex/connection/stop_tests.rs": "370c1423700008e5de3d32cfbfb62c7c925f6378f566abf7a7dca10166c89f19",
 
   "src/ui/hex/connection/stop_tests/api.rs": "c22f3754fa781d1e84b0b1ffbdc01e690e31ed34258edba96d6ee5d392c64944",
 
