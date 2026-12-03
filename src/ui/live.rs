@@ -314,7 +314,7 @@ pub struct Live {
     pub feed: Arc<Mutex<Feed>>,
     watching: Arc<AtomicBool>,
     shown_version: u64,
-    /// The transcript panel above the bar.
+    /// Transcript visibility override for synthetic scenes.
     pub panel_open: bool,
     /// The meeting folder the notes are saved into, once Hex has made it.
     folder: Option<PathBuf>,
@@ -1019,7 +1019,6 @@ impl State {
         };
         live.phase = Phase::Making;
         live.stopped = Some(Instant::now());
-        live.panel_open = false;
         live.watching.store(false, Ordering::Relaxed);
         let title_cancel = live.cancel.clone();
         let quick = live.quick_title.clone();
@@ -1435,12 +1434,6 @@ impl State {
             self.live_save();
         }
     }
-
-    fn live_toggle_panel(&mut self) {
-        if let Some(live) = self.live.as_mut() {
-            live.panel_open = !live.panel_open;
-        }
-    }
 }
 
 // ---- the page ---------------------------------------------------------------------------------
@@ -1464,6 +1457,13 @@ pub(super) struct PanelLimits {
     pub thread: f32,
     pub transcript: f32,
 }
+
+const TRANSCRIPT_HEADER_HEIGHT: f32 = 44.0;
+const TRANSCRIPT_CHROME_HEIGHT: f32 = TRANSCRIPT_HEADER_HEIGHT + 1.0;
+// An 18 px line plus its trailing row and scroll padding takes 27 px.
+const TRANSCRIPT_MIN_BODY_HEIGHT: f32 = 28.0;
+const TRANSCRIPT_MAX_HEIGHT: f32 = 384.0;
+
 pub(super) fn gutter(s: &State) -> f32 {
     if s.narrow.get() { 16.0 } else { 40.0 }
 }
@@ -1498,7 +1498,7 @@ fn panel_limits(
         0.0
     };
     let transcript = if has_transcript {
-        (panels - thread).min(384.0)
+        (panels - thread).min(TRANSCRIPT_MAX_HEIGHT)
     } else {
         0.0
     };
@@ -1510,40 +1510,66 @@ fn panel_limits(
 }
 pub(super) fn limits(s: &State) -> PanelLimits {
     let id = s.ask_key();
-    panel_limits(
-        s.pane_h.get(),
-        s.live_document_h.get(),
-        !s.saved.messages.is_empty() || s.asks.contains_key(&id) || s.ask_errors.contains_key(&id),
-        s.live.as_ref().is_some_and(|live| live.panel_open),
-        s.ask_settings.fallback_notice.is_some(),
-    )
+    let pending = s.asks.contains_key(&id);
+    let has_ask = !s.saved.messages.is_empty() || pending || s.ask_errors.contains_key(&id);
+    let has_transcript = s.live.as_ref().is_some_and(|live| {
+        matches!(live.phase, Phase::Recording | Phase::Paused) && (!live.scene || live.panel_open)
+    });
+    let budget = |transcript| {
+        panel_limits(
+            s.pane_h.get(),
+            s.live_document_h.get(),
+            has_ask,
+            transcript,
+            s.ask_settings.fallback_notice.is_some(),
+        )
+    };
+    let mut limits = budget(has_transcript);
+    let minimum = TRANSCRIPT_CHROME_HEIGHT + TRANSCRIPT_MIN_BODY_HEIGHT;
+    if has_ask && s.thread_hidden && !pending {
+        // The two header children keep their natural height even when the thread clips.
+        let height =
+            |key, fallback| rune::memo::layout_with(key, |rect| rect[3]).unwrap_or(fallback);
+        let header = height("ask-caption", 0.0).max(height("ask-toggle", 28.0)) + 16.0;
+        let dock = height("ask-controls", 48.0) + 8.0;
+        let dock = if s.runner_error.is_some() {
+            dock.max(140.0)
+        } else {
+            dock
+        };
+        let notice = if s.ask_settings.fallback_notice.is_some() {
+            64.0
+        } else {
+            0.0
+        };
+        let available = (limits.space - dock - notice - 6.0).max(0.0);
+        limits.thread = header.min(available);
+        let transcript = (available - limits.thread - 6.0).min(TRANSCRIPT_MAX_HEIGHT);
+        limits.transcript = if has_transcript && transcript >= minimum {
+            transcript
+        } else {
+            0.0
+        };
+        limits
+    } else if has_transcript && limits.transcript < minimum {
+        budget(false)
+    } else {
+        limits
+    }
 }
 
-fn transcript_panel(s: &State, p: Palette, cap: f32) -> El {
-    let Some(live) = s.live.as_ref() else {
-        return el();
-    };
+fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
     let feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let header = row()
         .w_full()
-        .justify_between()
+        .h(TRANSCRIPT_HEADER_HEIGHT)
         .items_center()
-        .pl(16.0)
-        .pr(8.0)
-        .py(8.0)
+        .px(16.0)
         .child(
             roles::CONTROL
                 .medium()
                 .line("Transcript", p.ink)
                 .key("live-panel-title"),
-        )
-        .child(
-            quiet_button("Hide", "live-panel-hide", p)
-                .label("Hide transcript")
-                .on_press_tx(|s: &mut State, tx| {
-                    s.live_toggle_panel();
-                    tx.focus("meeting-transcript", true);
-                }),
         );
     let body = if let Some(error) = &feed.error {
         // Keep the content-based flex size so the auto-height panel can size this viewport.
@@ -1636,7 +1662,7 @@ fn transcript_panel(s: &State, p: Palette, cap: f32) -> El {
                     .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0)),
             );
         }
-        let max_h = (cap - 44.0).max(0.0);
+        let max_h = cap - TRANSCRIPT_CHROME_HEIGHT;
         col().w_full().min_h(0.0).shrink().child(
             col()
                 .key("live-tx-scroll")
@@ -1678,8 +1704,8 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let panel = s
         .live
         .as_ref()
-        .filter(|l| l.panel_open && cap >= 44.0)
-        .map(|_| transcript_panel(s, p, cap));
+        .filter(|_| cap > 0.0)
+        .map(|live| transcript_panel(s, live, p, cap));
     ask::overlay_with(s, k, p, layer, parts_control(s, p), panel)
 }
 

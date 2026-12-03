@@ -109,25 +109,6 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
             quiet_button(name, key, p).h(DOCK_BUTTON)
         }
     };
-    if live {
-        let open = s.live.as_ref().is_some_and(|l| l.panel_open);
-        let label = if open {
-            "Hide transcript"
-        } else {
-            "Show transcript"
-        };
-        let mut transcript = button("Transcript", "meeting-transcript", &icons::AUDIO_LINES)
-            .label(label)
-            .help(label)
-            .on_press(|s: &mut State| s.live_toggle_panel());
-        if icons_only {
-            transcript = transcript.expanded(open);
-            if open {
-                transcript = transcript.fill(p.button_pressed);
-            }
-        }
-        control = control.child(transcript);
-    }
     if !recording
         && !live
         && m.as_ref()
@@ -274,8 +255,11 @@ mod tests {
                 s.hex.status =
                     recording.then(|| Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
             });
-            for width in [1320.0, 900.0, 820.0, 640.0, 360.0] {
-                rt.set_viewport((width, 900.0), 1.0);
+            let sizes = [900.0, 480.0].into_iter().flat_map(|height| {
+                [1320.0, 900.0, 820.0, 640.0, 360.0].map(|width| (width, height))
+            });
+            for (width, height) in sizes {
+                rt.set_viewport((width, height), 1.0);
                 for open in [false, true] {
                     rt.update(|s, _| {
                         s.sidebar_open.set(open);
@@ -292,7 +276,8 @@ mod tests {
                     let header = rect("screen-header");
                     let frame = rect("page-frame");
                     let ask = rect("ask-pill");
-                    let context = format!("{phase:?} at {width}px with sidebar open={open}");
+                    let panel = rect("live-panel");
+                    let context = format!("{phase:?} at {width}x{height} with sidebar open={open}");
                     assert_eq!(
                         rt.state.sidebar_docked(),
                         open && width >= 820.0,
@@ -303,6 +288,11 @@ mod tests {
                     assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
                     assert_eq!(rect("live-notes")[0], header[0], "{context}");
                     assert_eq!(ask[2], (pane[2] - 32.0).min(480.0), "{context}");
+                    assert_eq!((panel[0], panel[2]), (ask[0], ask[2]), "{context}");
+                    assert!(
+                        panel[3] > 44.0 && panel[1] + panel[3] <= ask[1],
+                        "{context}"
+                    );
                     assert!(
                         (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
                         "{context}"
@@ -313,6 +303,89 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn live_transcript_is_automatic_without_a_disclosure_at_minimum_size() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        state.live = Some(Live::new(Phase::Recording, Default::default()));
+        state.live_open = true;
+        state.live_notes = TextEdit::new("An invented note.\n".repeat(80));
+        state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (360.0, 480.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("live-panel-title").is_some());
+        rt.update(|_, tx| tx.focus("ask-input", true));
+        rt.frame(0.0);
+        assert!(rt.state.question.focused);
+        rt.key(rune::Key::Escape.into());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(!rt.state.question.focused);
+        assert!(rt.find("live-panel-title").is_some());
+
+        rt.update(|s, _| {
+            s.saved.messages.push(core::Message {
+                role: "assistant".into(),
+                text: "An earlier answer.\n\n".repeat(40),
+                ..Default::default()
+            });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert!(elements.iter().all(|e| {
+            !matches!(
+                e.key.as_deref(),
+                Some("live-panel" | "meeting-transcript" | "live-panel-hide")
+            ) && !matches!(
+                e.label.as_deref(),
+                Some("Show transcript" | "Hide transcript")
+            )
+        }));
+        for key in ["thread-scroll", "meeting-pause", "ask-input"] {
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some(key) && e.visible[3] > 0.0),
+                "{key} is out of reach"
+            );
+        }
+
+        let answer = rt.state.saved.messages.clone();
+        rt.update(|_, tx| tx.focus("ask-toggle", true));
+        rt.frame(0.0);
+        rt.key(rune::Key::Text(" ".into()).into());
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.thread_hidden);
+        assert_eq!(rt.state.saved.messages, answer);
+        let elements = rt.elements();
+        for key in [
+            "live-panel-title",
+            "live-panel-note",
+            "ask-toggle",
+            "ask-input",
+        ] {
+            assert!(
+                elements
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some(key) && e.visible[3] > 0.0),
+                "{key} is out of reach after hiding the answer"
+            );
         }
     }
 
@@ -352,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn live_transcript_error_scrolls_recovery_copy_beneath_hide() {
+    fn live_transcript_error_scrolls_recovery_copy_beneath_the_title() {
         const SCROLL: &str = "live-tx-error-scroll";
 
         crate::test_paths::isolate();
@@ -369,8 +442,6 @@ mod tests {
             text: "An earlier answer.\n\n".repeat(40),
             ..Default::default()
         });
-        let live = state.live.as_mut().unwrap();
-        live.panel_open = true;
         let error = format!(
             "Could not read the live transcript ({})",
             std::io::ErrorKind::PermissionDenied
@@ -384,7 +455,7 @@ mod tests {
         );
         rt.settle_all();
         rt.frame(0.0);
-        rt.update(|_, tx| tx.focus("live-panel-hide", true));
+        rt.update(|_, tx| tx.focus("meeting-pause", true));
         rt.frame(0.0);
         rt.update(|s, _| s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(error.clone()));
         rt.settle_all();
@@ -395,7 +466,7 @@ mod tests {
                 .find(|el| el.key.as_deref() == Some(key))
                 .unwrap()
         };
-        assert!(element(&rt, "live-panel-hide").focused);
+        assert!(element(&rt, "meeting-pause").focused);
         assert!(element(&rt, SCROLL).rect[3] > 0.0);
         let alert = element(&rt, "live-panel-note");
         assert_eq!(alert.role, "alert");
@@ -412,7 +483,7 @@ mod tests {
         };
         let [x, y, w, h] = rt.presented("live-panel").unwrap().0;
         assert_eq!(w, 271.0);
-        let hide = rt.presented("live-panel-hide").unwrap().0;
+        let title = rt.presented("live-panel-title").unwrap().0;
         let before = recovery(&rt);
         assert!(before.visible[3] + 1.0 < before.rect[3]);
         rt.wheel(x + w / 2.0, y + h * 0.75, -300.0);
@@ -420,11 +491,13 @@ mod tests {
         let after = recovery(&rt);
         assert!(after.rect[1] < before.rect[1]);
         assert!(after.visible[3] + 1.0 >= after.rect[3]);
-        assert_eq!(rt.presented("live-panel-hide").unwrap().0, hide);
+        assert_eq!(rt.presented("live-panel-title").unwrap().0, title);
 
         rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0.0, 0.0));
         rt.frame(0.0);
         assert_eq!(rt.scroll_at_bottom(SCROLL), Some(false));
+        rt.update(|_, tx| tx.focus("live-notes-input", true));
+        rt.frame(0.0);
         let (x, y) = rt.find("live-notes").unwrap();
         rt.pointer_move(x, y);
         rt.key(rune::Key::Tab.into());
@@ -435,16 +508,10 @@ mod tests {
         assert_eq!(rt.scroll_at_bottom(SCROLL), Some(true));
         let after = recovery(&rt);
         assert!(after.visible[3] + 1.0 >= after.rect[3]);
-        assert_eq!(rt.presented("live-panel-hide").unwrap().0, hide);
-
-        let [x, y, w, h] = hide;
-        rt.pointer_down(x + w / 2.0, y + h / 2.0);
-        rt.pointer_up(x + w / 2.0, y + h / 2.0);
-        rt.frame(0.0);
-        assert!(!rt.state.live.as_ref().unwrap().panel_open);
+        assert_eq!(rt.presented("live-panel-title").unwrap().0, title);
+        assert!(rt.find("live-panel-hide").is_none());
 
         rt.set_viewport((360.0, 1040.0), 1.0);
-        rt.update(|s, _| s.live.as_mut().unwrap().panel_open = true);
         rt.settle_all();
         rt.frame(0.0);
         let viewport = element(&rt, SCROLL);
@@ -452,6 +519,27 @@ mod tests {
         assert!((viewport.rect[3] - alert.rect[3]).abs() <= 1.0);
         let copy = recovery(&rt);
         assert!(copy.visible[3] + 1.0 >= copy.rect[3]);
+
+        for height in [490.0, 590.0] {
+            rt.set_viewport((360.0, height), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            for key in ["live-panel", "live-panel-title", "live-panel-note", SCROLL] {
+                assert!(
+                    rt.find(key).is_none(),
+                    "{key} mounted at {height}px without room for the body"
+                );
+            }
+        }
+        rt.set_viewport((360.0, 600.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(element(&rt, SCROLL).visible[3] > 0.0);
+        rt.update(|_, tx| tx.focus("live-notes-input", true));
+        rt.frame(0.0);
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.0);
+        assert!(element(&rt, SCROLL).focused);
     }
 
     #[test]
