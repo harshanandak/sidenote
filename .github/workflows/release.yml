@@ -225,6 +225,7 @@ jobs:
     outputs:
       tag: ${{ steps.identity.outputs.tag }}
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      cpu-runtime-artifact-id: ${{ steps.upload-cpu-runtime.outputs.artifact-id }}
     env: &release-env
       RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-gnu
       RELEASE_TAG: ${{ inputs.tag }}
@@ -312,9 +313,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
+      - name: Upload the verified ONNX Runtime archive
+        id: upload-cpu-runtime
+        if: github.event_name != 'workflow_dispatch' && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release-proof'))
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sidenote-cpu-runtime
+          path: ${{ runner.temp }}/sidenote-target/cpu-runtime/*.tar.bz2
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
   update-proof:
     name: Prove clean Windows install and update
+    needs: package
     if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'release-proof') && !((github.event.action == 'labeled' || github.event.action == 'unlabeled') && github.event.label.name != 'release-proof')
     runs-on: windows-latest
     timeout-minutes: 60
@@ -322,6 +335,14 @@ jobs:
     steps:
       - *checkout
       - *identity
+      - &download-cpu-runtime
+        name: Download the verified ONNX Runtime archive
+        if: '!inputs.prove_published && needs.package.outputs.cpu-runtime-artifact-id'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.cpu-runtime-artifact-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/sidenote-cpu-runtime
       - *rust
       - *msys2
       - *dotnet
@@ -333,7 +354,7 @@ jobs:
         run: |
           pwsh -NoProfile -File tools/release_update_proof.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { throw 'Update proof self-test failed.' }
-          ./tools/release_update_proof.ps1 -FailureEvidenceDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-update-proof-failure')
+          ./tools/release_update_proof.ps1 -CpuRuntimeArchiveDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-cpu-runtime') -FailureEvidenceDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-update-proof-failure')
       - name: Upload Windows update proof failure evidence
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -391,6 +412,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $draft -cne 'false') { throw 'Expected a published release.' }
           gh release download --repo $env:GITHUB_REPOSITORY --dir (Join-Path $env:RUNNER_TEMP 'sidenote-release') --pattern '*' -- $env:RELEASE_TAG
           if ($LASTEXITCODE -ne 0) { throw 'Release asset download failed.' }
+      - *download-cpu-runtime
       - *rust
       - *msys2
       - *dotnet
@@ -400,10 +422,11 @@ jobs:
         shell: pwsh
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/sidenote-target
+          CPU_RUNTIME_ARCHIVE_DIRECTORY: ${{ !inputs.prove_published && format('{0}/sidenote-cpu-runtime', runner.temp) || '' }}
         run: |
           pwsh -NoProfile -File tools/release_update_proof.ps1 -SelfTest
           if ($LASTEXITCODE -ne 0) { throw 'Update proof self-test failed.' }
-          ./tools/release_update_proof.ps1 -PackageDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-release') -ExpectedTag $env:RELEASE_TAG -FailureEvidenceDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-update-proof-failure')
+          ./tools/release_update_proof.ps1 -PackageDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-release') -ExpectedTag $env:RELEASE_TAG -CpuRuntimeArchiveDirectory $env:CPU_RUNTIME_ARCHIVE_DIRECTORY -FailureEvidenceDirectory (Join-Path $env:RUNNER_TEMP 'sidenote-update-proof-failure')
           "artifact-id=$env:ARTIFACT_ID" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
       - name: Upload exact-package proof failure evidence
         if: failure()

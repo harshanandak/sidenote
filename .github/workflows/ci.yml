@@ -21,7 +21,7 @@ env:
 
 jobs:
   changes:
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       linux: ${{ steps.paths.outputs.linux }}
@@ -45,7 +45,7 @@ jobs:
     name: public VAD wav fixture
     needs: changes
     if: needs.changes.outputs.linux == 'true'
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Restore public VAD wav cache
@@ -283,7 +283,7 @@ jobs:
   linux-coverage:
     needs: [changes, linux]
     if: always() && needs.changes.outputs.full_rust == 'true'
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
@@ -624,7 +624,7 @@ jobs:
   windows-coverage:
     needs: [changes, windows]
     if: always() && needs.changes.outputs.full_rust == 'true'
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
@@ -774,7 +774,7 @@ jobs:
     name: CI Gate
     if: always()
     needs: [changes, vad-wav, linux, linux-coverage, relay, tools, tools-windows, windows, windows-coverage, windows-checks, windows-integration, docs]
-    runs-on: ubuntu-slim
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Verify required job results
