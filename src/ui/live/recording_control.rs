@@ -424,6 +424,163 @@ mod tests {
         }
     }
 
+    fn settle_transcript(rt: &mut Runtime<State>) {
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+    }
+
+    fn assert_empty_transcript_copy(rt: &mut Runtime<State>, copy: &[(&str, f32)], context: &str) {
+        const SCROLL: &str = "live-tx-empty-scroll";
+
+        let copy_boxes = |rt: &Runtime<State>| {
+            let elements = rt.elements();
+            let status = elements
+                .iter()
+                .find(|el| !el.exiting && el.key.as_deref() == Some("live-panel-note"))
+                .expect("mounted transcript status");
+            assert_eq!(status.role, "status", "{context}");
+            copy.iter()
+                .map(|&(text, line_height)| {
+                    let el = elements
+                        .iter()
+                        .find(|el| {
+                            el.path.starts_with(&status.path) && el.text.as_deref() == Some(text)
+                        })
+                        .unwrap_or_else(|| panic!("{context}: missing {text}"));
+                    assert!(
+                        el.rect[2] > 0.0 && el.rect[3] >= line_height,
+                        "{context}: {text}"
+                    );
+                    (el.rect, el.visible)
+                })
+                .collect::<Vec<_>>()
+        };
+        if copy_boxes(rt)
+            .iter()
+            .all(|(rect, visible)| visible[2] + 0.5 >= rect[2] && visible[3] + 0.5 >= rect[3])
+        {
+            return;
+        }
+
+        rt.update(|_, tx| tx.focus("live-notes-input", true));
+        settle_transcript(rt);
+        rt.key(rune::Key::Tab.into());
+        settle_transcript(rt);
+        let region = rt
+            .elements()
+            .into_iter()
+            .find(|el| !el.exiting && el.key.as_deref() == Some(SCROLL))
+            .unwrap_or_else(|| panic!("{context}: clipped copy has no scroll region"));
+        assert!(
+            region.focusable && region.focused && region.visible[3] > 0.0,
+            "{context}"
+        );
+        assert_eq!(region.role, "region", "{context}");
+        assert_eq!(
+            region.label.as_deref(),
+            Some("Transcript status"),
+            "{context}"
+        );
+
+        rt.key(rune::Key::Home.into());
+        settle_transcript(rt);
+        let title = rt.presented("live-panel-title").unwrap().0;
+        let mut covered = vec![0.0_f32; copy.len()];
+        // A wrapped message can be taller than one viewport. Track the contiguous
+        // part of each text box revealed by successive keyboard pages.
+        for _ in 0..12 {
+            let boxes = copy_boxes(rt);
+            for ((rect, visible), end) in boxes.iter().zip(&mut covered) {
+                let top = visible[1] - rect[1];
+                if visible[2] + 0.5 >= rect[2] && visible[3] > 0.0 && top <= *end + 0.5 {
+                    *end = end.max(top + visible[3]);
+                }
+            }
+            assert_eq!(
+                rt.presented("live-panel-title").unwrap().0,
+                title,
+                "{context}"
+            );
+            if boxes
+                .iter()
+                .zip(&covered)
+                .all(|((rect, _), end)| *end + 0.5 >= rect[3])
+            {
+                return;
+            }
+            if rt.scroll_at_bottom(SCROLL) == Some(true) {
+                break;
+            }
+            rt.key(rune::Key::PageDown.into());
+            settle_transcript(rt);
+        }
+        panic!("{context}: keyboard scrolling did not reveal all transcript copy");
+    }
+
+    #[test]
+    fn live_transcript_empty_copy_is_reachable_at_the_mount_boundary() {
+        crate::test_paths::isolate();
+        let listening = [(
+            "Listening\u{2026} words appear a few seconds after they are said",
+            roles::CONTROL.lh,
+        )];
+        let paused = [
+            ("No transcript yet", roles::COMPACT_SECTION.lh),
+            ("Words appear here while recording.", roles::SMALL.lh),
+        ];
+        for (phase, copy) in [
+            (Phase::Recording, listening.as_slice()),
+            (Phase::Paused, paused.as_slice()),
+        ] {
+            let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+            let mut state = State::new();
+            crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+            crate::ui::scene_agents(&mut state, &["codex"]);
+            state.live = Some(Live::new(phase, Default::default()));
+            state.live_open = true;
+            state.live_notes = TextEdit::new("An invented note.\n".repeat(80));
+            state.hex.status = (phase == Phase::Recording)
+                .then(|| Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+            let mut rt = Runtime::with_text(
+                state,
+                view,
+                (360.0, 480.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            settle_transcript(&mut rt);
+            assert!(rt.find("live-panel").is_some(), "{phase:?} at 360x480");
+
+            // Find the first mounted whole-pixel height through the real view.
+            let resize = |rt: &mut Runtime<State>, height| {
+                rt.set_viewport((360.0, height as f32), 1.0);
+                settle_transcript(rt);
+            };
+            let (mut hidden, mut mounted) = (400, 480);
+            resize(&mut rt, hidden);
+            assert!(rt.find("live-panel").is_none(), "{phase:?} at 360x{hidden}");
+            while mounted - hidden > 1 {
+                let height = (mounted + hidden) / 2;
+                resize(&mut rt, height);
+                if rt.find("live-panel").is_some() {
+                    mounted = height;
+                } else {
+                    hidden = height;
+                }
+            }
+            resize(&mut rt, mounted);
+            let panel_height = rt.presented("live-panel").unwrap().0[3];
+            assert!(
+                (73.0..=74.0).contains(&panel_height),
+                "{phase:?}: {panel_height}"
+            );
+            assert_empty_transcript_copy(&mut rt, copy, &format!("{phase:?} at 360x{mounted}"));
+            resize(&mut rt, 480);
+            assert_empty_transcript_copy(&mut rt, copy, &format!("{phase:?} at 360x480"));
+        }
+    }
+
     #[test]
     fn live_transcript_error_scrolls_recovery_copy_beneath_the_title() {
         const SCROLL: &str = "live-tx-error-scroll";

@@ -1609,10 +1609,10 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
                 p,
             )
         };
-        col()
+        let content = col()
             .w_full()
             .px(16.0)
-            .py(18.0)
+            .py(6.0)
             .gap(8.0)
             .child(message.key("live-panel-note").role("status"))
             .children((live.began.elapsed() > NO_FEED_AFTER && !live.scene).then(|| {
@@ -1621,7 +1621,19 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
                         "Nothing has come from Hex yet. The full transcript still appears after you stop.",
                         p.faint,
                     )
-            }))
+            }));
+        col()
+            .key("live-tx-empty-scroll")
+            .w_full()
+            .max_h(cap - TRANSCRIPT_CHROME_HEIGHT)
+            .scroll(ScrollSpec {
+                stick_bottom: false,
+            })
+            .role("region")
+            .label("Transcript status")
+            .focusable(true)
+            .focus_ring(2.0, -2.0, p.accent)
+            .child(content)
     } else {
         let time_width = if feed.lines.iter().any(|line| line.seconds >= 3600) {
             62.0
