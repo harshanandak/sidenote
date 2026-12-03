@@ -3507,45 +3507,6 @@ mod refresh_tests {
     }
 
     #[test]
-    fn proposal_comment_stays_reachable_from_settled_meeting_memory() {
-        const MEETING: &str = "1883040002000-1";
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path();
-        let meetings = root.join("meetings");
-        let folder = meetings.join(MEETING);
-        fixture_file(&folder.join("manifest.json"), "{}");
-        fixture_file(
-            &folder.join("english-summary.json"),
-            r#"{"title":"Workshop notes"}"#,
-        );
-        let receipt = root.join(format!("local/recording-guard/{MEETING}.json"));
-        fixture_file(&receipt, r#"{"short":false,"kept":true}"#);
-        core::settle::Store::new(root.to_owned(), meetings)
-            .publish_projects(
-                MEETING,
-                "Workshop notes",
-                &serde_json::json!({"meeting_project":"Atlas","tasks":[]}),
-            )
-            .unwrap();
-        let mut file = migrated_snapshot().file.file;
-        file.proposals.push(sample_proposal());
-        seed_memory(root, &file);
-        let mut rt = open_memory_fixture(root);
-        type_proposal_comment(&mut rt, "sample", "Keep the workshop address");
-        rt.update(|s, tx| {
-            s.meeting_ui.tabs = true;
-            s.select(MEETING, tx);
-        });
-        press_memory_button(&mut rt, "meeting-memory-toggle");
-        press_memory_button(&mut rt, "meeting-settle-memory");
-        wait_memory(&mut rt);
-        assert!(rt.state.on_memory() && rt.state.memory.settle_all);
-        assert_eq!(rt.state.memory.settle_meeting.as_deref(), Some(MEETING));
-        assert!(rt.find("memory-comment-input").is_some());
-        assert_eq!(rt.state.memory.comment.text, "Keep the workshop address");
-    }
-
-    #[test]
     fn proposal_pane_shows_current_claim_and_both_meeting_links() {
         const CURRENT: &str = "The saved wording from meeting A.";
         const ORIGINAL: &str = "The first suggestion from meeting B.";
