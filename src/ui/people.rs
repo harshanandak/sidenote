@@ -1042,10 +1042,7 @@ mod tests {
     #[test]
     fn people_tabs_and_grouping_are_reachable_from_navigation() {
         use crate::ui::isolated_process;
-        let name = concat!(
-            module_path!(),
-            "::people_tabs_and_grouping_are_reachable_from_navigation"
-        );
+        let name = "ui::people::tests::people_tabs_and_grouping_are_reachable_from_navigation";
         if isolated_process::run("SIDENOTE_PEOPLE_LIST_TEST", name, |_| {}) {
             return;
         }
