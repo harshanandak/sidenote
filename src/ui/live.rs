@@ -2122,7 +2122,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         .items_start()
         .gap(14.0)
         .child(screen_header(
-            focusable_heading(quick.unwrap_or_else(|| heading(s))),
+            focusable_heading(quick.as_deref().unwrap_or(&heading(s))),
             (quick.is_none() && !finishing).then(|| {
                 roles::META
                     .wrap("Naming\u{2026}", p.faint)

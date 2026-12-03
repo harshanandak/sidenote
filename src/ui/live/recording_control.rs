@@ -906,7 +906,7 @@ mod tests {
         assert!(transcript_element(&rt, "live-back").focused);
         rt.key(rune::Key::Enter.into());
         settle_transcript(&mut rt);
-        assert_eq!(rt.state.page(), nav::Page::Meetings);
+        assert!(rt.state.page() == nav::Page::Meetings);
         assert!(transcript_element(&rt, "meetings-title-more").focused);
         isolated_process::acknowledge_pass();
     }
