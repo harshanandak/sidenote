@@ -3537,9 +3537,10 @@ mod refresh_tests {
             s.select(MEETING, tx);
         });
         press_memory_button(&mut rt, "meeting-memory-toggle");
-        click_memory_key(&mut rt, "meeting-settle-memory");
+        press_memory_button(&mut rt, "meeting-settle-memory");
         wait_memory(&mut rt);
-        assert!(rt.state.memory.settle_all);
+        assert!(rt.state.on_memory() && rt.state.memory.settle_all);
+        assert_eq!(rt.state.memory.settle_meeting.as_deref(), Some(MEETING));
         assert!(rt.find("memory-comment-input").is_some());
         assert_eq!(rt.state.memory.comment.text, "Keep the workshop address");
     }
