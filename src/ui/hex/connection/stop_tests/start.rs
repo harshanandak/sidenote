@@ -1711,3 +1711,25 @@ matrix_cases!(error_idle, error_idle_matrix);
 matrix_cases!(record_new, record_new_meeting_waits_for_running_status);
 matrix_cases!(starting_status, starting_titlebar_controls);
 matrix_cases!(failed_start_and_resume, failed_start_retry_keeps_controls);
+
+restore_test!(accepted_start_does_not_use_a_preacceptance_sample, {
+    let (api, mut rt) = fixture_runtime();
+    let release = hold_start(&api, false, false, "idle");
+    click_new(&mut rt);
+    let since = session(&rt).pending_start_ms.unwrap();
+    hex_complete("400-4", since, 1000);
+    let mut cached = rt.state.hex.status.clone().unwrap().unwrap();
+    cached.meeting_state = "recording".into();
+    cached.recording = Some(sidenote::hex_engine::Recording {
+        id: Some("400-4".into()),
+        title: None,
+        since: None,
+        elapsed_seconds: Some(1),
+    });
+    rt.update(|s, _| s.hex_apply(Msg::ObservedStatus((Instant::now(), Ok(cached)))));
+    release.send(()).unwrap();
+    finish_busy(&mut rt);
+    rt.update(|s, _| s.parts_sync());
+    assert_eq!(session(&rt).pending_start_ms, Some(since));
+    assert!(session(&rt).parts.is_empty());
+});
