@@ -2,10 +2,11 @@
 use super::*;
 use crate::ui::{ai_notes, cards, icons, nav, tasks, widgets::ButtonDisabled};
 use sidenote::core::{
-    CHANNEL, Channel, Feature as AppFeature, TaskGrouping, TasksLayout, ThemeMode, UiPrefs, Who,
+    CHANNEL, Channel, Feature as AppFeature, TaskGrouping, TasksLayout, UiPrefs, Who,
 };
 use std::collections::BTreeMap;
 
+mod appearance;
 mod engine;
 #[cfg(windows)]
 mod host;
@@ -2791,81 +2792,6 @@ fn privacy(s: &State, k: &Kit, p: Palette) -> El {
     ai_notes::section(s, k, p, ai_notes::Part::Privacy)
 }
 
-fn appearance_mode(s: &State, k: &Kit, p: Palette) -> El {
-    const MODES: [(ThemeMode, &str); 3] = [
-        (ThemeMode::Light, "Light"),
-        (ThemeMode::Dark, "Dark"),
-        (ThemeMode::System, "Match Windows"),
-    ];
-    let control = row()
-        .key("sidenote-theme-options")
-        .role("radiogroup")
-        .label("Sidenote theme mode")
-        .focus_group()
-        .self_start()
-        .radius(6.0)
-        .fill(k.c.layer_01)
-        .children(MODES.into_iter().enumerate().map(|(index, (mode, label))| {
-            let selected = s.theme_mode == mode;
-            let ink = if selected {
-                k.c.text_base
-            } else {
-                k.c.text_muted
-            };
-            row()
-                .key(format!("segment{index}"))
-                .role("radio")
-                .label(label)
-                .position_in_set(index + 1, MODES.len())
-                .focusable(true)
-                .focus_selected(selected)
-                .focus_ring(2.0, 1.0, k.c.border_focus)
-                .h(28.0)
-                .px(12.0)
-                .center()
-                .radius(6.0)
-                .fill(if selected {
-                    k.c.bg_base
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(k.c.hover)
-                .child(
-                    rune::text(label)
-                        .key("label")
-                        .font(k.ty.ui)
-                        .color(ink)
-                        .a11y_hidden(),
-                )
-                .on_press(move |s: &mut State| {
-                    s.hex.shell.theme_mode_save_failed =
-                        UiPrefs::save_theme_mode(&s.store.root, mode).is_err();
-                    if !s.hex.shell.theme_mode_save_failed {
-                        s.theme_mode = mode;
-                    }
-                })
-        }));
-    card(
-        "Sidenote appearance",
-        col()
-            .key("sidenote-theme-mode")
-            .fill(group_highlight(s, "sidenote-theme-mode", p))
-            .min_w(0.0)
-            .px(16.0)
-            .py(12.0)
-            .gap(8.0)
-            .child(roles::NAME.line("Mode", p.ink))
-            .child(control)
-            .child(roles::META.wrap("Match Windows follows your system theme.", p.soft))
-            .children(s.hex.shell.theme_mode_save_failed.then(|| {
-                roles::SMALL
-                    .wrap("Could not save the theme. Try again.", p.warn)
-                    .role("alert")
-            })),
-        p,
-    )
-}
-
 fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: usize) -> El {
     match (page, tab) {
         (Page::Experimental, _) => col().w_full().mt(18.0).child(
@@ -3054,7 +2980,7 @@ fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: us
         }
         (Page::Appearance, _) => col()
             .w_full()
-            .child(appearance_mode(s, k, p))
+            .child(appearance::mode_picker(s, p))
             .child(card(
                 "Hex · Preferences",
                 hex_rows(s, k, p, layer, page, tab, false),
@@ -3633,6 +3559,8 @@ pub fn scene(s: &mut State, name: &str) {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::ui::isolated_process;
+    use sidenote::core::ThemeMode;
 
     #[test]
     fn daily_check_keeps_configuration_reachable_while_off() {
@@ -4427,24 +4355,72 @@ pub(super) mod tests {
 
     #[test]
     fn appearance_offers_local_theme_mode() {
-        let mut state = State::new();
-        state.hex_open = true;
-        navigate(&mut state, Page::Appearance, 0);
-        let rt = settings_runtime(state, (1280.0, 800.0));
-        assert!(rt.find("sidenote-theme-options").is_some());
+        if run_appearance_test("appearance_offers_local_theme_mode") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        for width in [1280.0, 1050.0] {
+            let mut rt = appearance_runtime(root.path(), (width, 800.0));
+            rt.set_system_dark(false);
+            assert!(rt.find("sidenote-theme-options").is_some());
+            assert_appearance(&mut rt, false, 2, true);
+            let elements = rt.elements();
+            let [column_x, _, column_w, _] = element_rect(&elements, "sidenote-theme-mode");
+            let tiles = ["theme-mode-light", "theme-mode-dark", "theme-mode-system"]
+                .map(|key| element_rect(&elements, key));
+            let left_gap = tiles[0][0] - column_x;
+            let right_gap = column_x + column_w - (tiles[2][0] + tiles[2][2]);
+            assert_eq!(column_w, PAGE_COLUMN);
+            assert!((left_gap - right_gap).abs() <= 1.0, "width {width}");
+            for pair in tiles.windows(2) {
+                assert!((pair[0][2] - pair[1][2]).abs() <= 1.0);
+                assert!((pair[1][0] - pair[0][0] - pair[0][2] - 12.0).abs() <= 1.0);
+            }
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    fn run_appearance_test(name: &str) -> bool {
+        let name = format!("ui::hex::settings::tests::{name}");
+        isolated_process::run("SIDENOTE_APPEARANCE_TEST", &name, |_| {})
     }
 
     fn appearance_state(root: &std::path::Path) -> State {
         let store = sidenote::core::StateStore::new(root.to_path_buf());
         let mut state = State::new_in(Some(store), false);
         state.hex_open = true;
-        navigate(&mut state, Page::Appearance, 0);
+        state.hex.section = Section::Identity;
         state
     }
 
-    fn assert_appearance(rt: &mut rune::Runtime<State>, dark: bool, selected: usize, docked: bool) {
+    fn appearance_runtime(root: &std::path::Path, size: (f32, f32)) -> rune::Runtime<State> {
+        let nav_size = (size.0, size.1.max(800.0));
+        let mut rt = settings_runtime(appearance_state(root), nav_size);
+        if size.0 < DRAWER_AT {
+            tap_appearance(&mut rt, "sidebar-toggle");
+        }
+        tap_appearance(&mut rt, "settings-page-Appearance and startup");
+        assert_eq!(active(&rt.state), (Page::Appearance, 0));
+        if size != nav_size {
+            rt.set_viewport(size, 1.0);
+            settle_appearance(&mut rt);
+        }
+        rt
+    }
+
+    fn settle_appearance(rt: &mut rune::Runtime<State>) {
+        rt.frame(0.2);
         rt.settle_all();
         rt.frame(0.0);
+    }
+
+    fn tap_appearance(rt: &mut rune::Runtime<State>, key: &str) {
+        tap_key(rt, key);
+        settle_appearance(rt);
+    }
+
+    fn assert_appearance(rt: &mut rune::Runtime<State>, dark: bool, selected: usize, docked: bool) {
+        settle_appearance(rt);
         let palette = crate::ui::theme::palette(dark);
         let elements = rt.elements();
         let element = |key| {
@@ -4461,40 +4437,69 @@ pub(super) mod tests {
         }
         let mode = element("sidenote-theme-options");
         assert_eq!(mode.role, "radiogroup");
-        assert_eq!(mode.fill, crate::ui::theme::kit(&palette).c.layer_01);
-        for (index, key, label) in [
-            (0, "segment0", "Light"),
-            (1, "segment1", "Dark"),
-            (2, "segment2", "Match Windows"),
+        assert_eq!(mode.label.as_deref(), Some("Sidenote theme mode"));
+        assert_eq!(mode.fill.a, 0.0);
+        assert_eq!(
+            elements
+                .iter()
+                .filter(|item| item.role == "radio" && item.path.starts_with(mode.path.as_str()))
+                .count(),
+            3
+        );
+        for (index, key, label, preview_dark) in [
+            (0, "theme-mode-light", "Light", false),
+            (1, "theme-mode-dark", "Dark", true),
+            (2, "theme-mode-system", "Match Windows", dark),
         ] {
             let radio = element(key);
             assert_eq!(radio.role, "radio");
             assert_eq!(radio.label.as_deref(), Some(label));
+            assert!(radio.focusable);
             assert_eq!(radio.item_selected, index == selected);
             assert_eq!(radio.rect, radio.visible, "{label} should be fully visible");
+            let preview_key = format!("{key}-preview");
+            let preview = element(preview_key.as_str());
+            assert_eq!(preview.rect[3], 84.0);
+            assert_eq!(preview.radius, 8.0);
+            assert_eq!(preview.fill, crate::ui::theme::palette(preview_dark).bg);
         }
+    }
+
+    fn assert_theme_focus(rt: &rune::Runtime<State>, key: &str) {
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|item| { item.focused && item.key.as_deref() == Some(key) }),
+            "{key} should keep focus"
+        );
     }
 
     #[test]
     fn appearance_switches_immediately_and_reopens_each_saved_mode() {
+        use rune::Key;
+
+        if run_appearance_test("appearance_switches_immediately_and_reopens_each_saved_mode") {
+            return;
+        }
         for (size, os_dark) in [((1280.0, 800.0), true), ((390.0, 844.0), false)] {
             let docked = size.0 > DRAWER_AT;
             let root = tempfile::tempdir().unwrap();
             std::fs::create_dir(root.path().join("local")).unwrap();
             std::fs::write(root.path().join("local/ui.json"), "{}").unwrap();
-            let mut rt = settings_runtime(appearance_state(root.path()), size);
+            let mut rt = appearance_runtime(root.path(), size);
             rt.set_system_dark(os_dark);
             rt.frame(0.2);
             assert_appearance(&mut rt, os_dark, 2, docked);
             for (index, key, mode, dark) in [
-                (0, "segment0", ThemeMode::Light, false),
-                (1, "segment1", ThemeMode::Dark, true),
-                (2, "segment2", ThemeMode::System, os_dark),
+                (0, "theme-mode-light", ThemeMode::Light, false),
+                (1, "theme-mode-dark", ThemeMode::Dark, true),
+                (2, "theme-mode-system", ThemeMode::System, os_dark),
             ] {
-                tap_key(&mut rt, key);
+                tap_appearance(&mut rt, key);
                 assert_eq!(rt.state.theme_mode, mode);
                 assert_appearance(&mut rt, dark, index, docked);
-                rt = settings_runtime(appearance_state(root.path()), size);
+                assert_theme_focus(&rt, key);
+                rt = appearance_runtime(root.path(), size);
                 rt.set_system_dark(!os_dark);
                 rt.frame(0.2);
                 assert_appearance(
@@ -4509,21 +4514,39 @@ pub(super) mod tests {
             }
             assert!(!rt.state.hex.running());
             assert!(!rt.state.hex.settings_status_pending);
+
+            tap_appearance(&mut rt, "theme-mode-system");
+            rt.key(Key::Left.into());
+            assert_appearance(&mut rt, true, 1, docked);
+            assert_theme_focus(&rt, "theme-mode-dark");
+            assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Dark);
+
+            UiPrefs::save_theme_mode(root.path(), ThemeMode::Light).unwrap();
+            rt.key(Key::Enter.into());
+            assert_appearance(&mut rt, true, 1, docked);
+            assert_theme_focus(&rt, "theme-mode-dark");
+            assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Dark);
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn appearance_shows_each_full_theme_label_at_desktop_and_minimum_width() {
+        if run_appearance_test(
+            "appearance_shows_each_full_theme_label_at_desktop_and_minimum_width",
+        ) {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         let mut text = rune::text::TextSystem::new(
             crate::ui::theme::fonts(),
             (crate::ui::theme::SANS, "Inter"),
         );
         for size in [(1280.0, 800.0), (360.0, 480.0)] {
-            let mut rt = settings_runtime(appearance_state(root.path()), size);
+            let mut rt = appearance_runtime(root.path(), size);
             for dark in [false, true] {
                 rt.set_system_dark(dark);
-                rt.frame(0.2);
+                settle_appearance(&mut rt);
                 let elements = rt.elements();
                 for label in ["Light", "Dark", "Match Windows"] {
                     let item = elements
@@ -4541,19 +4564,23 @@ pub(super) mod tests {
                 }
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn appearance_search_and_keyboard_allow_retry_after_save_failure() {
         use rune::Key;
 
+        if run_appearance_test("appearance_search_and_keyboard_allow_retry_after_save_failure") {
+            return;
+        }
         let root = tempfile::tempdir().unwrap();
         UiPrefs::save_theme_mode(root.path(), ThemeMode::Dark).unwrap();
         let mut state = appearance_state(root.path());
         navigate(&mut state, Page::General, 0);
         state.hex.filter = TextEdit::new("match windows");
         let mut rt = settings_runtime(state, (1280.0, 800.0));
-        tap_key(&mut rt, "find-setting-sidenote-theme-mode");
+        tap_appearance(&mut rt, "find-setting-sidenote-theme-mode");
         assert_eq!(active(&rt.state), (Page::Appearance, 0));
         assert_eq!(
             rt.state.hex.shell.highlighted.as_ref().unwrap().0,
@@ -4562,10 +4589,11 @@ pub(super) mod tests {
         let file = root.path().join("local/ui.json");
         let prior = std::fs::read(&file).unwrap();
         std::fs::write(&file, b"{").unwrap();
-        rt.update(|_, tx| tx.focus("segment0", true));
+        rt.update(|_, tx| tx.focus("theme-mode-light", true));
         rt.frame(0.0);
         rt.key(Key::Text(" ".into()).into());
-        rt.frame(0.2);
+        settle_appearance(&mut rt);
+        assert_theme_focus(&rt, "theme-mode-light");
         assert_eq!(rt.state.theme_mode, ThemeMode::Dark);
         assert_eq!(std::fs::read(&file).unwrap().as_slice(), b"{");
         assert!(rt.elements().iter().any(|item| {
@@ -4575,10 +4603,12 @@ pub(super) mod tests {
         std::fs::write(&file, prior).unwrap();
         assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Dark);
         rt.key(Key::Text(" ".into()).into());
-        rt.frame(0.2);
+        settle_appearance(&mut rt);
+        assert_theme_focus(&rt, "theme-mode-light");
         assert_eq!(rt.state.theme_mode, ThemeMode::Light);
         assert!(!rt.state.hex.shell.theme_mode_save_failed);
         assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Light);
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
