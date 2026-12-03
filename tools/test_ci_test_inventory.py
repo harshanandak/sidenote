@@ -11,6 +11,10 @@ outcomes = MODULE["outcomes"]
 listed = MODULE["listed"]
 verify_shards = MODULE["verify_shards"]
 verify_shard_arguments = MODULE["verify_shard_arguments"]
+STABLE_UI_CASES = [
+    "ui::hex::settings::tests::privacy_connected_apps_disclosure_fits_and_opens_the_page_on_dev",
+    "ui::hex::settings::tests::stable_hides_sync_and_external_app_setup",
+]
 
 
 def suite(key, selected, ignored=()):
@@ -31,8 +35,12 @@ def shard_reports(job):
             if features.lstrip("!"):
                 args.extend(["--features", features.lstrip("!")])
             key = ["app", "lib", name]
+            selected = ["unit::shared"]
+            if name == "stable_ui":
+                args = ["--locked", "-p", "sidenote", "--bin", "sidenote", "--", "--exact", *STABLE_UI_CASES]
+                selected = STABLE_UI_CASES
             reports.append(dict(command=name, args=args, status=0, expected=[key],
-                                suites=[suite(key, ["unit::shared"])]))
+                                suites=[suite(key, selected)]))
         shards[role] = reports
     return shards
 
@@ -139,6 +147,28 @@ class InventoryContract(unittest.TestCase):
                         verify_shards(artifacts, job, selected)
                 with self.assertRaisesRegex(ValueError, "invalid expected"):
                     verify_shards({}, job, [])
+
+    def test_reduced_matrices_require_stable_ui_and_tasks_stress_reports(self):
+        for job, selected, shard, command in (
+            ("linux", ["dev-asr", "baseline"], "baseline", "stable_ui"),
+            ("windows", ["ui-asr"], "ui-asr", "stress_bin"),
+        ):
+            with self.subTest(job=job):
+                full = shard_reports(job)
+                reduced = {name: full[name] for name in selected}
+                reduced[shard] = [report for report in reduced[shard] if report["command"] != command]
+                with self.assertRaisesRegex(ValueError, "missing, duplicate or misplaced"):
+                    verify_shards(reduced, job, selected)
+
+    def test_stable_ui_witnesses_must_run(self):
+        report = next(report for report in shard_reports("linux")["baseline"]
+                      if report["command"] == "stable_ui")
+        verify_shard_arguments(report, "linux")
+        key = report["expected"][0]
+        for selected, ignored in ((STABLE_UI_CASES[:1], []), (STABLE_UI_CASES, STABLE_UI_CASES[:1])):
+            report["suites"] = [suite(key, selected, ignored)]
+            with self.assertRaisesRegex(ValueError, "Stable UI tests missing or ignored"):
+                verify([report], {"stable_ui": ""})
 
     def test_misplaced_windows_command(self):
         shards = shard_reports("windows")

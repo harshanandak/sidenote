@@ -264,6 +264,9 @@ jobs:
               inventory run desktop --locked -p sidenote --lib --bin sidenote -- \
                 core::agent_tools:: core::ask_options:: core::meeting_watch:: \
                 ui::ask_switch_tests::a_fallback_answer_through_the_real_ask_names_the_helper_that_answered_and_survives_reload
+              inventory run stable_ui --locked -p sidenote --bin sidenote -- --exact \
+                ui::hex::settings::tests::privacy_connected_apps_disclosure_fits_and_opens_the_page_on_dev \
+                ui::hex::settings::tests::stable_hides_sync_and_external_app_setup
               ;;
             *) echo "Unknown Linux shard: $CI_TEST_SHARD"; exit 1 ;;
           esac
@@ -418,8 +421,8 @@ jobs:
       - name: Test Windows routing CLI recording admission
         if: matrix.shard == 'admission-stress'
         run: python -I tools/ci_test_inventory.py run routing --locked -p sidenote --features dev,asr-runtime --test public_cpu_audio
-      - name: Test Windows worker exits and Tasks edits under CPU load
-        if: matrix.shard == 'admission-stress'
+      - name: Test Windows worker exits or Tasks edits under CPU load
+        if: matrix.shard == 'admission-stress' || matrix.shard == 'ui-asr'
         shell: bash
         run: |
           export SIDENOTE_DATA_DIR=$(cygpath -w "$RUNNER_TEMP/sidenote-stress")
@@ -429,22 +432,22 @@ jobs:
           import sys
 
           cargo = ["cargo", "test", "--locked", "-p", "sidenote", "--features", "dev,asr-runtime"]
-          subprocess.run([*cargo, "--no-run", "--lib", "--bin", "sidenote"], check=True)
-          groups = [
-              (["--lib"], "core::meeting_router::batches::worker::tests::", [
+          groups = {
+              "admission-stress": (["--lib"], "core::meeting_router::batches::worker::tests::", [
                   "closed_input_before_process_exit_preserves_status",
                   "process_exit_after_response_poll_preserves_status",
                   "process_crash_preserves_completed_receipts",
               ]),
-              (["--bin", "sidenote"], "ui::tasks::tests::", [
+              "ui-asr": (["--bin", "sidenote"], "ui::tasks::tests::", [
                   "a_stale_completion_reloads_the_saved_tick_before_clearing_pending_state",
                   "closing_a_removed_tasks_panel_keeps_its_title_draft",
                   "legacy_duplicate_keeps_its_index_for_feedback_and_title_save",
                   "panel_mark_done_failure_survives_selecting_another_task",
               ]),
-          ]
+          }
+          target, prefix, tests = groups[os.environ["CI_TEST_SHARD"]]
+          subprocess.run([*cargo, "--no-run", *target], check=True)
           burners = []
-          results = []
           try:
               for _ in range(os.cpu_count() or 1):
                   burner = subprocess.Popen(
@@ -454,18 +457,16 @@ jobs:
                   burners.append(burner)
                   if burner.stdout.readline().strip() != b"ready":
                       raise RuntimeError("CPU load process did not start")
-              for target, prefix, tests in groups:
-                  results.append(subprocess.run(
-                      [sys.executable, "-I", "tools/ci_test_inventory.py", "run", "stress_" + target[0][2:],
-                       *cargo[2:], *target, "--", "--exact", *(prefix + test for test in tests)],
-                      check=False,
-                  ).returncode)
+              subprocess.run(
+                  [sys.executable, "-I", "tools/ci_test_inventory.py", "run", "stress_" + target[0][2:],
+                   *cargo[2:], *target, "--", "--exact", *(prefix + test for test in tests)],
+                  check=True,
+              )
           finally:
               for burner in burners:
                   burner.terminate()
               for burner in burners:
                   burner.wait()
-          sys.exit(int(any(results)))
           PY
       - name: Test Windows ASR library behavior
         if: matrix.shard == 'library-asr'

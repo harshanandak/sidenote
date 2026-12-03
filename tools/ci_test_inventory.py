@@ -17,7 +17,7 @@ import tomllib
 
 COMMANDS = {
     "linux": dict(stable="asr-runtime", dev="asr-runtime,dev", boundary="!",
-                  boundary_asr="!asr-runtime", desktop=""),
+                  boundary_asr="!asr-runtime", desktop="", stable_ui=""),
     "windows": dict(routing="asr-runtime,dev", stress_lib="asr-runtime,dev",
                     stress_bin="asr-runtime,dev", dev_lib="asr-runtime,dev", no_asr="dev",
                     dev_bin="asr-runtime,dev", boundary="!", desktop=""),
@@ -25,14 +25,14 @@ COMMANDS = {
 }
 WINDOWS_SHARDS = {
     "library-asr": ("dev_lib",),
-    "ui-asr": ("dev_bin",),
-    "admission-stress": ("routing", "stress_lib", "stress_bin", "no_asr"),
+    "ui-asr": ("dev_bin", "stress_bin"),
+    "admission-stress": ("routing", "stress_lib", "no_asr"),
     "baseline-pipeline": ("boundary", "desktop"),
 }
 SHARDS = {
     "windows": WINDOWS_SHARDS,
     "linux": {"stable-asr": ("stable",), "dev-asr": ("dev",),
-              "baseline": ("boundary", "boundary_asr", "desktop")},
+              "baseline": ("boundary", "boundary_asr", "desktop", "stable_ui")},
 }
 # Windows argument vectors from the unsharded #585 artifact, run 46429579882.
 # dev_bin also selects the annotation source-removal witness.
@@ -47,13 +47,14 @@ WINDOWS_ARGUMENT_FINGERPRINTS = {
     "stress_bin": "07986abd9e5c10900a5393294dba173399bcecbe944f36107e549223c40de8f2",
     "stress_lib": "0638851ef0dd507882ced30a06cc6e26a72617fdabd2e34c8773f4bdc01a1507",
 }
-# Linux argument vectors from the same run's unsharded Linux artifact.
+# Linux argument vectors from the unsharded artifact, plus the Stable UI subset.
 LINUX_ARGUMENT_FINGERPRINTS = {
     "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
     "boundary_asr": "dcf434bf00e58fadbd5ac8103595064422014b8790b90c6780c141f9c5968102",
     "desktop": "14dc89cd147fed91f7afef8060f697b123339062cae1437c2e97aa127c8e8294",
     "dev": "74307c5eb041190d368d0bbc9dc3afe9ed38dcfc2a4873e7d022078c838146ad",
     "stable": "a06d7a076b1458570d3fa32bc5bf3973dd04ba47eb1175698971a102d5bb8a2e",
+    "stable_ui": "939ddb811784c6178a5305961022a7e8be891a2811ba0bb3abf9ff20219ebe4c",
 }
 ARGUMENT_FINGERPRINTS = {"windows": WINDOWS_ARGUMENT_FINGERPRINTS, "linux": LINUX_ARGUMENT_FINGERPRINTS}
 DOCTESTS = {"stable": {"meetings_domain", "sidenote", "sidenote_sync"}, "dev": {"sidenote"}}
@@ -103,6 +104,10 @@ def verify(reports, commands):
         expected, suites = report["expected"], report["suites"]
         require(expected and Counter(map(tuple, expected)) == Counter(tuple(s["key"]) for s in suites),
                 f"{command}: missing, duplicate or mismatched suite (including doctests)")
+        if command == "stable_ui":
+            exact = report["args"][report["args"].index("--exact") + 1:]
+            selected = Counter(name for suite in suites for name in suite["selected"] if name not in suite["ignored"])
+            require(exact and selected == Counter(exact), "stable_ui: Stable UI tests missing or ignored")
         for suite in suites:
             context = f"{command}/{suite['key'][:3]}"
             selected, ignored = Counter(suite["selected"]), Counter(suite["ignored"])
