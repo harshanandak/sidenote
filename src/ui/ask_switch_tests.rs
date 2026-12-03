@@ -3633,6 +3633,27 @@ fn ask_card_fits_at_the_minimum_window_width_while_recording() {
 }
 
 #[test]
+fn ask_card_fits_on_a_saved_paused_meeting_while_another_records() {
+    if in_parent("ask_card_fits_on_a_saved_paused_meeting_while_another_records") {
+        return;
+    }
+    let mut rt = ask_page_fixture((360.0, 480.0));
+    rt.update(|s, tx| {
+        super::live::parts_scene(s, "paused");
+        s.select(MEETING, tx);
+        s.meeting_ui.tabs = false;
+        let mut status = hex_engine_recording();
+        status.recording.as_mut().unwrap().id = Some("1800000000000-2".into());
+        s.hex.status = Some(Ok(status));
+    });
+    settle_ask_bar(&mut rt);
+    focus_ask_card(&mut rt);
+    let field = rect_of(&rt, "ask-field");
+    assert!(inside(rect_of(&rt, "meeting-generate"), field));
+    assert!(inside(rect_of(&rt, "ask-send"), field));
+}
+
+#[test]
 fn ask_card_hover_does_not_take_keyboard_focus() {
     if in_parent("ask_card_hover_does_not_take_keyboard_focus") {
         return;

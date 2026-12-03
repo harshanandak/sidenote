@@ -107,6 +107,71 @@ fn assert_restored(rt: &Runtime<State>, saved: &meeting_parts::Meeting, marker: 
     assert!(notes::status_record(&core::state_dir(), &saved.id).is_none());
 }
 
+paused_test!(live_logo_pause_and_resume_preserve_the_ask_draft, {
+    logo_pause_and_resume(false);
+});
+
+paused_test!(saved_logo_pause_and_resume_preserve_the_ask_draft, {
+    logo_pause_and_resume(true);
+});
+
+fn logo_pause_and_resume(saved: bool) {
+    let (api, mut rt) = fixture_runtime();
+    crate::ui::scene_agents(&mut rt.state, &["codex"]);
+    start_fixture(&api, "idle", None);
+    begin_idle(&mut rt);
+    let first = session(&rt);
+    hex_complete(PART, first.pending_start_ms.unwrap(), 760_000);
+    api.data.lock().unwrap().omit_elapsed = true;
+    start_fixture(&api, "recording", Some(PART));
+    deliver_status(&mut rt);
+    if saved {
+        let path = meeting_parts::inputs(&core::state_dir()).join(&first.id);
+        std::fs::write(path.join("english-summary.json"), r#"{"title":"Fixture"}"#).unwrap();
+        rt.update(|s, _| {
+            s.meetings = crate::ui::refresh::Data::read(s.refresh_options()).meetings;
+            s.meeting_ui.tabs = false;
+        });
+        meetings_pointer(&mut rt);
+        tap(&mut rt, &format!("meeting-{}", first.id));
+        assert_eq!(rt.state.selected.as_deref(), Some(first.id.as_str()));
+    }
+    assert_eq!(rt.state.on_live(), !saved);
+    tap(&mut rt, "ask-input");
+    type_text(&mut rt, "An invented draft");
+    let assert_context = |rt: &Runtime<State>| {
+        assert_eq!(element(rt, "recording-pill-time").text.unwrap(), "12:40");
+        assert_eq!(rt.state.question.text, "An invented draft");
+        let meeting = session(rt);
+        assert_eq!(meeting.id, first.id);
+        assert_eq!(meeting.requested_parts, 0);
+    };
+    assert_context(&rt);
+    tap(&mut rt, "meeting-pause");
+    finish_busy(&mut rt);
+    api.assert_stops(1);
+    assert_eq!(session(&rt).phase, meeting_parts::Phase::Paused);
+    assert_context(&rt);
+    let release = hold_start(&api, false, false, "idle");
+    let input = element(&rt, "ask-input").rect;
+    rt.update(|_, tx| tx.focus("meeting-resume", true));
+    rt.frame(0.0);
+    assert!(element(&rt, "meeting-resume").focused);
+    type_text(&mut rt, " ");
+    assert_context(&rt);
+    assert!(!element(&rt, "meeting-resume").focusable);
+    assert_eq!(element(&rt, "ask-input").rect, input);
+    hex_complete("400-4", session(&rt).pending_start_ms.unwrap(), 0);
+    start_fixture(&api, "recording", Some("400-4"));
+    release.send(()).unwrap();
+    finish_busy(&mut rt);
+    observed(&mut rt);
+    deliver_status(&mut rt);
+    assert_eq!(session(&rt).parts[1].id, "400-4");
+    assert!(element(&rt, "meeting-pause").focusable);
+    assert_context(&rt);
+}
+
 paused_test!(paused_close_reopens_with_notes_and_admits_manual_install, {
     let (api, mut rt) = fixture_runtime();
     let paused = start_and_pause(&api, &mut rt);

@@ -1798,8 +1798,8 @@ fn overlay_at(
             .is_some_and(|l| l.phase == super::live::Phase::Paused);
     let lead_width = if lead.is_none() {
         0.0
-    } else if paused_live {
-        120.0
+    } else if paused_live || s.selected.is_some() {
+        125.0
     } else {
         80.0
     };
