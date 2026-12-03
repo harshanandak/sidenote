@@ -960,10 +960,10 @@ mod tests {
             return;
         }
         for key in ["ask-input", "live-notes-input"] {
-            let draft: fn(&State) -> &str = if key == "live-notes-input" {
-                |s| &s.live_notes.text
+            let editor: fn(&State) -> &TextEdit = if key == "live-notes-input" {
+                |s| &s.live_notes
             } else {
-                |s| &s.question.text
+                |s| &s.question
             };
             let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
             let work = rt.state.capture_live_work();
@@ -972,8 +972,8 @@ mod tests {
             settle_transcript(&mut rt);
             rt.key(rune::Key::Text("An invented draft".into()).into());
             settle_transcript(&mut rt);
-            assert!(transcript_element(&rt, key).focused);
-            assert_eq!(draft(&rt.state), "An invented draft");
+            assert!(rt.find(key).is_some() && editor(&rt.state).focused);
+            assert_eq!(editor(&rt.state).text, "An invented draft");
             rt.update(|s, tx| {
                 let mut stopped = crate::ui::ask_switch_tests::hex_engine_recording();
                 stopped.recording = None;
@@ -984,12 +984,12 @@ mod tests {
             });
             settle_transcript(&mut rt);
             assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Making);
-            assert!(transcript_element(&rt, key).focused);
-            assert_eq!(draft(&rt.state), "An invented draft");
+            assert!(rt.find(key).is_some() && editor(&rt.state).focused);
+            assert_eq!(editor(&rt.state).text, "An invented draft");
             if key == "live-notes-input" {
                 rt.key(rune::Key::Text("!".into()).into());
                 settle_transcript(&mut rt);
-                assert_eq!(draft(&rt.state), "An invented draft!");
+                assert_eq!(editor(&rt.state).text, "An invented draft!");
                 rt.state.live_flush();
                 work.try_iter().for_each(|save| save());
                 rt.state.live_saved();
