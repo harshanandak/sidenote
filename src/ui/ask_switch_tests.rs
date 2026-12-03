@@ -2154,6 +2154,91 @@ fn finish_answer_in_scope(rt: &mut Runtime<State>, scope: &str) {
     }
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn ask_uses_the_transcript_of_the_target_meeting() {
+    if in_parent("ask_uses_the_transcript_of_the_target_meeting") {
+        return;
+    }
+    const LIVE_PART: &str = "1800000000100-2";
+    const OTHER_PART: &str = "1800000000200-3";
+    let mut rt = page_with(DEFAULT_SIZE, || {
+        for (id, text) in [
+            (MEETING, "synthetic saved transcript"),
+            (LIVE_PART, "synthetic owned transcript"),
+            (OTHER_PART, "synthetic other transcript"),
+        ] {
+            let folder = core::meetings_dir().join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            if id == MEETING {
+                std::fs::write(
+                    folder.join("english-transcript.md"),
+                    format!("[00:00:00] You: {text}\n"),
+                )
+                .unwrap();
+            } else {
+                std::fs::write(
+                    folder.join("transcript.rolling.ndjson"),
+                    serde_json::json!({"source":"microphone","text":text}).to_string(),
+                )
+                .unwrap();
+            }
+        }
+    });
+    let session =
+        core::meeting_parts::Meeting::begin(&core::state_dir(), LIVE_PART, 1800000000100).unwrap();
+    *core::ask_session::STAND_IN.lock().unwrap() = Some(|_, prompt, _| Ok(prompt.into()));
+    rt.update(|s, _| {
+        scene_live(s, "synthetic owned notes", &[], false);
+        s.live.as_mut().unwrap().session = Some(session);
+        s.ask_settings.recording = true;
+        s.ask_settings.recording_source = Some(core::ask_options::LiveSource {
+            hint: Some(LIVE_PART.into()),
+            start_ms: None,
+        });
+        assert_eq!(s.ask_meeting_id(), Some(MEETING));
+        s.send("Summarize this meeting");
+    });
+    finish_answer(&mut rt);
+    let saved_prompt = &rt.state.saved.messages.last().unwrap().text;
+    assert!(
+        saved_prompt.contains("synthetic saved transcript"),
+        "{saved_prompt}"
+    );
+    assert!(
+        !saved_prompt.contains("synthetic owned notes"),
+        "{saved_prompt}"
+    );
+    assert!(
+        !saved_prompt.contains("synthetic owned transcript"),
+        "{saved_prompt}"
+    );
+
+    rt.update(|s, _| {
+        s.go_home();
+        s.live_open = true;
+        s.ask_settings.recording_source.as_mut().unwrap().hint = Some(OTHER_PART.into());
+        assert!(s.ask_current_live());
+        s.load_saved();
+        s.send("What did we say here?");
+    });
+    let key = rt.state.ask_key();
+    finish_answer_in_scope(&mut rt, &key);
+    let live_prompt = &rt.state.saved.messages.last().unwrap().text;
+    assert!(
+        live_prompt.contains("synthetic owned transcript"),
+        "{live_prompt}"
+    );
+    assert!(
+        live_prompt.contains("synthetic owned notes"),
+        "{live_prompt}"
+    );
+    assert!(
+        !live_prompt.contains("synthetic other transcript"),
+        "{live_prompt}"
+    );
+}
+
 #[test]
 fn tab_from_the_ask_editor_focuses_the_model_picker() {
     if in_parent("tab_from_the_ask_editor_focuses_the_model_picker") {
