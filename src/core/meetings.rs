@@ -452,12 +452,15 @@ impl Meeting {
         Self::load_inner(folder, false)
     }
     pub fn load_pending(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
-        let manifest: Manifest = serde_json::from_str(&raw)?;
-        if manifest.status.as_deref() != Some("complete") {
+        if !Self::pending_complete(folder)? {
             return Err("Meeting is not complete".into());
         }
         Self::load_inner(folder, true)
+    }
+    fn pending_complete(folder: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
+        let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
+        let manifest: Manifest = serde_json::from_str(&raw)?;
+        Ok(manifest.status.as_deref() == Some("complete"))
     }
     pub fn has_summary(&self) -> bool {
         !self.summary_raw.is_empty()
@@ -843,30 +846,17 @@ pub fn scan() -> (Vec<Meeting>, Vec<String>) {
     (meetings, errors)
 }
 
-#[derive(Default)]
-pub(super) struct SkippedSummaries {
-    pub any: bool,
-    pub peer: bool,
-}
-
-pub(super) fn scan_migration(
-    state: &Path,
-    local: &Path,
-    peers: &Path,
-) -> io::Result<(Vec<Meeting>, SkippedSummaries)> {
-    let mut skipped = SkippedSummaries::default();
-    let (meetings, mut errors) = scan_catalog_with(state, local, peers, &mut |folder, peer| {
-        skipped.any = true;
-        skipped.peer |= peer;
-        let meeting = folder.file_name().unwrap_or_default();
-        let message = format!("config migration skipped malformed summary for meeting {meeting:?}");
+pub(super) fn scan_migration(state: &Path, local: &Path, peers: &Path) -> io::Result<Vec<Meeting>> {
+    let mut skipped = 0;
+    let (meetings, mut errors) = scan_catalog_with(state, local, peers, Some(&mut skipped));
+    if skipped > 0 {
+        let message = format!("config migration skipped {skipped} malformed meeting summaries");
         if state == state_dir() {
             crate::listener::log(&message);
         } else {
             crate::listener::log_at(&state.join("sidenote.log"), &message);
         }
-        true
-    });
+    }
     if !super::file_reads::refreshing() {
         errors.extend(super::sync_state::reconcile(state));
     }
@@ -875,20 +865,20 @@ pub(super) fn scan_migration(
             "Could not inspect meetings for feature migration",
         ));
     }
-    Ok((meetings, skipped))
+    Ok(meetings)
 }
 
 const SUPPRESSION_ERROR: &str = "Could not read deleted meeting IDs";
 
 pub fn scan_catalog(state: &Path, local: &Path, peers: &Path) -> (Vec<Meeting>, Vec<String>) {
-    scan_catalog_with(state, local, peers, &mut |_, _| false)
+    scan_catalog_with(state, local, peers, None)
 }
 
 fn scan_catalog_with(
     state: &Path,
     local: &Path,
     peers: &Path,
-    skip_summary: &mut dyn FnMut(&Path, bool) -> bool,
+    mut skipped: Option<&mut usize>,
 ) -> (Vec<Meeting>, Vec<String>) {
     use super::meeting_parts::{Phase, TerminalReason};
 
@@ -896,7 +886,7 @@ fn scan_catalog_with(
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
     let (mut meetings, mut errors) =
-        scan_sources_filtered(state, local, peers, &suppressed, skip_summary);
+        scan_sources_filtered(state, local, peers, &suppressed, skipped.as_deref_mut());
     match super::meeting_parts::list(state) {
         Ok(parts) => {
             meetings.retain(|m| {
@@ -907,12 +897,16 @@ fn scan_catalog_with(
                     continue;
                 }
                 let folder = super::meeting_parts::inputs(state).join(&session.id);
-                let loaded = Meeting::load_pending(&folder).inspect_err(|error| {
-                    if error.is::<InvalidSummary>() {
-                        skip_summary(&folder, false);
+                let loaded = scan_pending(&folder).inspect_err(|error| {
+                    if let Some(count) = skipped.as_deref_mut() {
+                        if error.is::<InvalidSummary>() {
+                            *count += 1;
+                        } else {
+                            errors.push("Could not read split meeting input".into());
+                        }
                     }
                 });
-                if let Ok(mut m) = loaded {
+                if let Ok(Some(mut m)) = loaded {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
                     let show_linked_text = session.phase != Phase::Ended
                         || (session.terminal_reason == Some(TerminalReason::EndedInHex)
@@ -937,7 +931,7 @@ pub fn scan_sources(local: &Path, peers: &Path) -> (Vec<Meeting>, Vec<String>) {
     let Ok(suppressed) = super::meeting_delete::suppressed_ids(&state) else {
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
-    scan_sources_filtered(&state, local, peers, &suppressed, &mut |_, _| false)
+    scan_sources_filtered(&state, local, peers, &suppressed, None)
 }
 
 fn scan_sources_filtered(
@@ -945,12 +939,10 @@ fn scan_sources_filtered(
     local: &Path,
     peers: &Path,
     suppressed: &BTreeSet<String>,
-    skip_summary: &mut dyn FnMut(&Path, bool) -> bool,
+    mut skipped: Option<&mut usize>,
 ) -> (Vec<Meeting>, Vec<String>) {
     let (mut meetings, mut errors) =
-        scan_in_filtered(state, local, true, suppressed, &mut |path| {
-            skip_summary(path, false)
-        });
+        scan_in_filtered(state, local, true, suppressed, skipped.as_deref_mut());
     let mut ids: BTreeSet<String> = meetings.iter().map(|m| m.id.clone()).collect();
     if let Ok(entries) = super::file_reads::dir_iter(local) {
         for entry in entries.take(super::file_reads::ENTRIES_MAX).flatten() {
@@ -977,9 +969,7 @@ fn scan_sources_filtered(
                     .to_string_lossy()
                     .into_owned();
                 let (peer_meetings, peer_errors) =
-                    scan_in_filtered(state, &folder, false, suppressed, &mut |path| {
-                        skip_summary(path, true)
-                    });
+                    scan_in_filtered(state, &folder, false, suppressed, skipped.as_deref_mut());
                 errors.extend(
                     peer_errors
                         .into_iter()
@@ -1008,7 +998,7 @@ pub(super) fn scan_in_mode(root: &Path, pending: bool) -> (Vec<Meeting>, Vec<Str
     let Ok(suppressed) = super::meeting_delete::suppressed_ids(&state) else {
         return (vec![], vec![SUPPRESSION_ERROR.into()]);
     };
-    scan_in_filtered(&state, root, pending, &suppressed, &mut |_| false)
+    scan_in_filtered(&state, root, pending, &suppressed, None)
 }
 
 fn scan_in_filtered(
@@ -1016,7 +1006,7 @@ fn scan_in_filtered(
     root: &Path,
     pending: bool,
     suppressed: &BTreeSet<String>,
-    skip_summary: &mut dyn FnMut(&Path) -> bool,
+    mut skipped: Option<&mut usize>,
 ) -> (Vec<Meeting>, Vec<String>) {
     let mut meetings = Vec::new();
     let mut errors = Vec::new();
@@ -1046,29 +1036,22 @@ fn scan_in_filtered(
                     }
                 };
                 let loaded = if saved {
-                    Meeting::load(&folder)
+                    Meeting::load(&folder).map(Some)
                 } else if pending {
-                    let manifest =
-                        super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024);
-                    match manifest {
-                        Ok(raw) => match serde_json::from_str::<Manifest>(&raw) {
-                            Ok(m) if m.status.as_deref() == Some("complete") => {
-                                Meeting::load_pending(&folder)
-                            }
-                            Ok(_) => continue,
-                            Err(e) => Err(e.into()),
-                        },
-                        Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                        Err(e) => Err(e.into()),
-                    }
+                    scan_pending(&folder)
                 } else {
                     continue;
                 };
                 match loaded {
-                    Ok(m) => meetings.push(m),
+                    Ok(Some(m)) => meetings.push(m),
+                    Ok(None) => {}
                     Err(error) => {
                         super::file_reads::not_refreshed(&folder);
-                        if !error.is::<InvalidSummary>() || !skip_summary(&folder) {
+                        if let Some(count) = skipped.as_deref_mut()
+                            && error.is::<InvalidSummary>()
+                        {
+                            *count += 1;
+                        } else {
                             errors.push(format!("Could not read meeting {id}"));
                         }
                     }
@@ -1080,6 +1063,23 @@ fn scan_in_filtered(
     }
     meetings.sort_by(|a, b| b.started.cmp(&a.started).then(b.id.cmp(&a.id)));
     (meetings, errors)
+}
+
+fn scan_pending(
+    folder: &Path,
+) -> Result<Option<Meeting>, Box<dyn std::error::Error + Send + Sync>> {
+    match Meeting::pending_complete(folder) {
+        Ok(true) => Meeting::load_inner(folder, true).map(Some),
+        Ok(false) => Ok(None),
+        Err(error)
+            if error
+                .downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn saved_meeting(folder: &Path) -> io::Result<bool> {
