@@ -497,12 +497,12 @@ impl MemState {
         })
     }
 
-    fn shown_record(&self, r: &MemoryRecord) -> bool {
+    fn shown_record(&self, r: &MemoryRecord, tab: Tab) -> bool {
         let text = r.text.as_deref().unwrap_or_default();
         r.status != RecordStatus::Forgotten
             && !text.is_empty()
             && self.kind.is_none_or(|kind| r.record_type == kind)
-            && match if self.tab == Tab::Accepted {
+            && match if tab == Tab::Accepted {
                 Scope::Active
             } else {
                 self.scope
@@ -571,7 +571,7 @@ impl MemState {
         let mut v: Vec<&MemoryRecord> = self
             .records
             .iter()
-            .filter(|r| self.shown_record(r))
+            .filter(|r| self.shown_record(r, self.tab))
             .collect();
         v.sort_by_key(|r| KINDS.iter().position(|k| *k == r.record_type));
         v
