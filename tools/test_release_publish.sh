@@ -463,11 +463,11 @@ run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload
 run_case 'published Dev version is higher despite a lower main number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.1-dev.3.main.1
 run_case 'published core version is higher despite a lower Dev number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.2-dev.0.main.1
 run_case 'higher version on the same commit skips' 0 'identical relative to latest-main' '' ahead exact identical complete
-run_case 'identical interrupted draft skips' 0 'identical relative to latest-main' '' ahead exact identical draft
-run_case 'identical public release with stale metadata skips' 0 'identical relative to latest-main' '' ahead exact identical incomplete
+run_case 'lower version on the same commit skips' 0 'older than published Latest' '' ahead exact identical complete 0.1.1-dev.2.main.136
+run_case 'identical interrupted draft fails closed' 1 'requires a published release and feed' '' ahead exact identical draft
 run_case 'equal public package with stale tag finishes' 0 '--draft=false' PATCH,edit ahead exact ahead incomplete 0.1.1-dev.2.main.135
-run_case 'identical draft with mismatched package skips' 0 'identical relative to latest-main' '' ahead exact identical bad-digest
-run_case 'identical tag without a release skips' 0 'identical relative to latest-main' '' ahead exact identical missing
+run_case 'identical tag without a feed fails closed' 1 'requires a published release and feed' '' ahead exact identical inventory-empty
+run_case 'identical tag without a release fails closed' 1 'its release is missing' '' ahead exact identical missing
 run_case 'candidate is older than Latest' 0 'behind relative to latest-main' '' ahead exact behind exists
 run_case 'candidate diverged from Latest' 0 'diverged relative to latest-main' '' ahead exact diverged exists
 run_case 'candidate is outside main history' 0 'outside main history' '' diverged absent error missing
@@ -486,7 +486,7 @@ run_case 'published feed download failed' 1 'Failed to download the published La
 
 run_case 'published feed cannot be parsed' 1 'Could not identify the published Latest package version' '' ahead exact ahead exists malformed
 run_case 'published feed contains multiple JSON documents' 1 'Could not identify the published Latest package version' '' ahead exact ahead exists multiple
-run_case 'identical tag skips without reading the feed' 0 'identical relative to latest-main' '' ahead exact identical complete error
+run_case 'identical tag with unreadable feed fails closed' 1 'Failed to download the published Latest feed' '' ahead exact identical complete error
 run_case 'Latest inventory API failed' 1 'Failed to list Latest assets' '' ahead exact ahead inventory-error
 run_case 'Latest inventory has no response' 1 'Malformed Latest asset inventory' '' ahead exact ahead inventory-no-response
 run_case 'Latest inventory entry lacks asset fields' 1 'Malformed Latest asset inventory' '' ahead exact ahead inventory-malformed
@@ -683,23 +683,24 @@ run_retention_case() {
             retained=("$remote"/*.nupkg)
             [[ ${#retained[@]} == 3 && ! -e $remote/$oldest && ! -e $remote/$pending ]]
             ;;
-        delete|edit)
+        delete)
             run_retention_attempt 0 'identical relative to latest-main' ''
             retained=("$remote"/*.nupkg)
             [[ ${#retained[@]} == 4 && -f $remote/$oldest && -f $remote/$pending ]]
             ;;
+        edit) run_retention_attempt 0 'Latest publish completed' $'edit\n'"$cleanup" ;;
     esac
     [[ -f $remote/$full &&
         -f $remote/sidenote-0.1.1-dev.2.main.133-latest-full.nupkg &&
         -f $remote/sidenote-0.1.1-dev.2.main.134-latest-full.nupkg ]]
-    [[ $(<"$state/tag-sha") == "$RELEASE_SHA" ]]
-    if [[ $failure == edit ]]; then
-        [[ $(<"$state/title") == "$old_title" && $(<"$state/notes") == "$old_notes" ]]
-    else
-        [[ $(<"$state/title") == "Sidenote latest $RELEASE_TAG" ]]
-        cmp -- "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" "$state/notes"
-    fi
+    [[ $(<"$state/tag-sha") == "$RELEASE_SHA" && $(<"$state/title") == "Sidenote latest $RELEASE_TAG" ]]
+    cmp -- "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" "$state/notes"
     cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
+    if [[ $failure == edit ]]; then
+        run_retention_attempt 0 'Latest publish completed' \
+            "upload sidenote-${newer_tag#v}-latest-delta.nupkg"$'\n'"upload sidenote-${newer_tag#v}-latest-full.nupkg"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\n'"$feed_upload"$'\n'"$finish"$'\ndelete-asset sidenote-0.1.1-dev.2.main.133-latest-full.nupkg' \
+            ASSET_DIR="$tmp/newer" RELEASE_TAG="$newer_tag" RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98
+    fi
     echo "Passed: $name"
 }
 
@@ -708,7 +709,7 @@ for build in 132 133 134; do
 done
 run_retention_case 'same-version feed repair restores three retained builds' feed
 run_retention_case 'same commit leaves failed asset cleanup alone' delete
-run_retention_case 'same commit leaves interrupted metadata alone' edit
+run_retention_case 'same commit repairs interrupted metadata and unblocks the next publish' edit
 
 run_completed_retention_case() {
     local name=$1 failure=$2
@@ -1219,7 +1220,7 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
     seed_readback_case
     run_retention_attempt 0 'Latest publish completed' \
         "$writes"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate" ANNOTATED_REF=1
-    run_retention_attempt 0 'identical relative to latest-main' '' ASSET_DIR="$candidate" READBACK_FAULT=metadata-transport
+    run_retention_attempt 1 'at final release metadata.' '' ASSET_DIR="$candidate" READBACK_FAULT=metadata-transport
     echo "Passed: $name"
 
     while IFS='|' read -r boundary generation operation; do
