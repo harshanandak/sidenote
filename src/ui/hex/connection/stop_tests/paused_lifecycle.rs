@@ -153,6 +153,10 @@ fn logo_pause_and_resume(saved: bool) {
     assert_eq!(session(&rt).phase, meeting_parts::Phase::Paused);
     assert_context(&rt);
     let release = hold_start(&api, false, false, "idle");
+    rt.frame(0.0);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
     let input = element(&rt, "ask-input").rect;
     rt.update(|_, tx| tx.focus("meeting-resume", true));
     rt.frame(0.0);

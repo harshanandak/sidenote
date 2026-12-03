@@ -1945,8 +1945,7 @@ fn overlay_at(
         .build(k)
         .key("ask-input")
         .grow(1.0)
-        .min_w(editor_min)
-        .motion(lead.as_ref().map_or(motion.card, |_| Spring::NONE));
+        .min_w(editor_min);
     let stack = stack.children(s.runner_error.as_ref().map(|error| {
         roles::META
             .wrap(format!("Could not load Ask models. {error}"), p.warn)
@@ -2016,7 +2015,6 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
         let space = super::live::limits(s).space;
         col()
             .key("ask-overlay")
-            .motion(Spring::NONE)
             .w_full()
             .max_h(space)
             .min_h(0.0)
