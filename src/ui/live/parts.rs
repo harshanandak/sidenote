@@ -544,14 +544,41 @@ impl State {
         true
     }
     pub(in crate::ui) fn meeting_pause(&mut self) {
-        self.pause_meeting(false);
+        self.pause_meeting(false, false);
     }
-    fn pause_meeting(&mut self, generate_notes: bool) {
+    pub(in crate::ui) fn meeting_pause_for(&mut self, rendered_id: Option<&str>) {
+        if self.live.is_none()
+            || rendered_id
+                != self
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.session.as_ref())
+                    .map(|m| m.id.as_str())
+        {
+            self.hex.error = Some("This meeting is not the live recording.");
+            return;
+        }
+        self.pause_meeting(false, true);
+    }
+    fn pause_meeting(&mut self, generate_notes: bool, require_aggregate: bool) {
         if self.hex_stop_pending() {
             return;
         }
         // Try to persist ownership before Stop can produce a completion event.
         self.parts_sync();
+        if let Some(part) = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .and_then(|meeting| meeting.parts.last())
+        {
+            self.hex_submit_scoped_stop(part.id.clone(), generate_notes);
+            return;
+        }
+        if require_aggregate {
+            self.hex.error = Some("This meeting is not the live recording.");
+            return;
+        }
         if !self.hex_recording()
             && self
                 .live
@@ -649,7 +676,7 @@ impl State {
             return;
         }
         if self.hex_recording() {
-            self.pause_meeting(true);
+            self.pause_meeting(true, false);
             return;
         }
         self.generate_live_notes();

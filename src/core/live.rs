@@ -131,20 +131,57 @@ pub fn find_folder(root: &Path, hint: Option<&str>, start_ms: Option<i64>) -> Op
         let folder = root.join(id);
         return folder.is_dir().then_some(folder);
     }
-    let start_ms = start_ms?;
+    find_recording(root, start_ms?, false)
+}
+
+pub(crate) fn recording_matches(root: &Path, id: &str, start_ms: i64) -> bool {
+    find_recording(root, start_ms, true)
+        .is_some_and(|folder| folder.file_name().and_then(|name| name.to_str()) == Some(id))
+}
+
+fn find_recording(root: &Path, start_ms: i64, checked: bool) -> Option<PathBuf> {
     // Hex supplies both clocks; 90 s allows startup/poll delay and elapsed-second rounding.
     const START_TOLERANCE_MS: u64 = 90_000;
     let mut found = None;
-    for entry in fs::read_dir(root).ok()? {
-        let Ok(entry) = entry else { continue };
+    let mut entries = fs::read_dir(root).ok()?;
+    let limit = if checked {
+        super::file_reads::ENTRIES_MAX
+    } else {
+        usize::MAX
+    };
+    for entry in entries.by_ref().take(limit) {
+        let Ok(entry) = entry else {
+            if checked {
+                return None;
+            }
+            continue;
+        };
         let folder = entry.path();
+        let name = entry.file_name();
+        if checked
+            && !name.to_str().is_some_and(|name| {
+                name.split_once('-').is_some_and(|(at, pid)| {
+                    !at.is_empty()
+                        && !pid.is_empty()
+                        && at.bytes().chain(pid.bytes()).all(|b| b.is_ascii_digit())
+                })
+            })
+        {
+            continue;
+        }
         if !super::file_reads::directory(&folder) {
             continue;
         }
         let Ok(raw) = super::file_reads::read(&folder.join("manifest.json"), 1024 * 1024) else {
+            if checked {
+                return None;
+            }
             continue;
         };
         let Ok(manifest) = serde_json::from_slice::<super::meetings::Manifest>(&raw) else {
+            if checked {
+                return None;
+            }
             continue;
         };
         if !matches!(manifest.status.as_deref(), Some("recording" | "starting"))
@@ -154,9 +191,22 @@ pub fn find_folder(root: &Path, hint: Option<&str>, start_ms: Option<i64>) -> Op
         {
             continue;
         }
+        if checked {
+            let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            if manifest.status.as_deref() != Some("recording")
+                || !value
+                    .get("id")
+                    .is_none_or(|id| id.as_str() == name.to_str())
+            {
+                return None;
+            }
+        }
         if found.replace(folder).is_some() {
             return None;
         }
+    }
+    if checked && entries.next().is_some() {
+        return None;
     }
     found
 }

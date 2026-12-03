@@ -119,6 +119,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     if recording {
         let known =
             RecordingStatus::for_phase(s, Some(Phase::Recording)) == RecordingStatus::Recording;
+        let meeting_id = m.as_ref().map(|meeting| meeting.id.clone());
         let pause = button("Pause recording", "meeting-pause", &icons::CIRCLE_PAUSE).children(
             known.then(|| {
                 crate::ui::nav::live_recording_dot(6.0, p)
@@ -134,7 +135,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         } else {
             pause
                 .button_disabled(s.hex_record_busy())
-                .on_press(|s: &mut State| s.meeting_pause())
+                .on_press(move |s: &mut State| s.meeting_pause_for(meeting_id.as_deref()))
         });
     } else if !pending_start
         && m.as_ref()

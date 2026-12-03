@@ -1040,8 +1040,21 @@ impl HexEngine {
         }
     }
     pub fn record_stop(&self, expected_id: &str, cached: &Capabilities) -> RecordStopResult {
+        self.stop_with_scope(expected_id, cached, false)
+    }
+
+    pub fn record_stop_scoped(&self, expected_id: &str, cached: &Capabilities) -> RecordStopResult {
+        self.stop_with_scope(expected_id, cached, true)
+    }
+
+    fn stop_with_scope(
+        &self,
+        expected_id: &str,
+        cached: &Capabilities,
+        scoped: bool,
+    ) -> RecordStopResult {
         let mut observed = None;
-        let result = self.record_stop_checked(expected_id, cached, &mut observed);
+        let result = self.record_stop_checked(expected_id, cached, scoped, &mut observed);
         (observed, result)
     }
 
@@ -1049,6 +1062,7 @@ impl HexEngine {
         &self,
         expected_id: &str,
         cached: &Capabilities,
+        scoped: bool,
         observed: &mut Option<StatusSample>,
     ) -> Result<()> {
         let refused = |code: &str| HexError::Failed {
@@ -1084,12 +1098,31 @@ impl HexEngine {
             .then_some("recording-changed"),
             _ => return Err(refused("stop-unconfirmed")),
         };
+        let missing_id = meeting["id"].is_null();
         let unsupported = current["capabilities"]["meetings"] == false;
         let status = self
             .parse_status(current)
             .map_err(|_| refused("stop-unconfirmed"))?;
+        let verified = !scoped
+            || !missing_id
+            || status.recording.as_ref().is_some_and(|r| {
+                let since = r.since.or_else(|| {
+                    std::time::SystemTime::now()
+                        .checked_sub(std::time::Duration::from_secs(r.elapsed_seconds?))
+                });
+                since
+                    .and_then(|since| since.duration_since(std::time::UNIX_EPOCH).ok())
+                    .and_then(|elapsed| i64::try_from(elapsed.as_millis()).ok())
+                    .is_some_and(|at| {
+                        crate::core::live::recording_matches(
+                            &crate::core::meetings_dir(),
+                            expected_id,
+                            at,
+                        )
+                    })
+            });
         *observed = Some((sent, Ok(status)));
-        if let Some(code) = refusal {
+        if let Some(code) = refusal.or((!verified).then_some("recording-changed")) {
             return Err(refused(code));
         }
         if unsupported {
