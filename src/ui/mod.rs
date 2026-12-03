@@ -2254,7 +2254,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     changed |= s.reconcile_failed_notes(Instant::now(), tx);
-    changed |= s.live_tick();
+    changed |= s.live_tick_tx(tx);
     changed |= hex::settings_tick(s, tx);
     changed |= prompt_library::tick(s, tx);
     changed |= relay::tick(s, tx);

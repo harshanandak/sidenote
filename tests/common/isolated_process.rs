@@ -20,6 +20,7 @@ pub(super) fn run(marker: &str, name: &str, seed_state: impl FnOnce(&Path)) -> b
         .args(["--exact", name, "--nocapture"])
         .env(marker, name)
         .env("SIDENOTE_DATA_DIR", &state)
+        .env("SIDENOTE_STATE_DIR", &state)
         .env("SIDENOTE_HEX_DIR", root.path().join("meetings"))
         .env("SIDENOTE_PEERS_DIR", root.path().join("peers"));
     #[cfg(windows)]

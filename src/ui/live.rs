@@ -12,13 +12,13 @@ use super::{
     },
 };
 use chrono::{DateTime, Local, TimeZone};
-use rune::{El, ScrollSpec, TextEdit, Transition, col, el, row, text};
+use rune::{El, ScrollSpec, TextEdit, Transition, Tx, col, el, memo::memo, row, text};
 use rune_kit::{Kit, Spinner};
 use rune_motion::tokens::pair;
 use sidenote::core::live::{self as feed_io, LiveLine, Read};
 use sidenote::core::{Meeting as CatalogMeeting, meeting_delete};
 use std::{
-    collections::{BTreeSet, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -315,6 +315,7 @@ pub struct Live {
     watching: Arc<AtomicBool>,
     shown_version: u64,
     transcript_body: Option<TranscriptBody>,
+    transcript_error: Option<String>,
     /// Transcript visibility override for synthetic scenes.
     pub panel_open: bool,
     /// The meeting folder the notes are saved into, once Hex has made it.
@@ -439,6 +440,7 @@ impl Live {
             watching: Arc::new(AtomicBool::new(false)),
             shown_version: 0,
             transcript_body: None,
+            transcript_error: None,
             panel_open: false,
             folder: None,
             notes_loaded: false,
@@ -1280,7 +1282,37 @@ impl State {
 
     /// Called on every poll. Hands the reader thread its hint and whether to read, adopts the
     /// meeting folder, and saves the notes 2 s after the last key. True when the page changed.
-    pub fn live_tick(&mut self) -> bool {
+    pub(super) fn live_tick_tx(&mut self, tx: &mut Tx) -> bool {
+        let changed = self.live_tick();
+        self.publish_transcript_error(tx) || changed
+    }
+
+    fn publish_transcript_error(&mut self, tx: &mut Tx) -> bool {
+        let Some(live) = &mut self.live else {
+            return false;
+        };
+        let feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+        if live.transcript_error != feed.error {
+            if live.transcript_error.is_none() {
+                tx.scroll_to_y(TRANSCRIPT_SCROLL, 0.0);
+                live.transcript_body = Some(TranscriptBody::Error);
+            } else if feed.error.is_none() {
+                live.transcript_body = Some(if feed.lines.is_empty() {
+                    tx.scroll_to_y(TRANSCRIPT_SCROLL, 0.0);
+                    TranscriptBody::Empty
+                } else {
+                    tx.scroll_to_bottom_instant(TRANSCRIPT_SCROLL);
+                    TranscriptBody::Rows
+                });
+            }
+            // The reader can publish at any time. Show its error only with the scroll reset.
+            live.transcript_error.clone_from(&feed.error);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn live_tick(&mut self) -> bool {
         if self.live_delete_running() {
             return false;
         }
@@ -1569,6 +1601,62 @@ enum TranscriptBody {
     Rows,
 }
 
+fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
+    let colors = (p.ink, p.soft, p.faint);
+    memo(
+        "live-tx-rows",
+        (live.recording_id, feed.version, colors),
+        || {
+            let hours = feed.lines.iter().any(|line| line.seconds >= 3600);
+            let time_width = if hours { 62.0 } else { 44.0 };
+            let mut occurrences = HashMap::<_, usize>::new();
+            col()
+                .w_full()
+                .px(16.0)
+                .py(6.0)
+                .children(feed.lines.iter().map(|line| {
+                    let gap = line.text == "Recording resumed";
+                    // The feed exposes seconds and speaker. Distinguish repeated rows within that slot.
+                    let occurrence = occurrences
+                        .entry((line.seconds, line.you, gap))
+                        .or_default();
+                    let id = format!(
+                        "live-line-{}-{}-{}-{occurrence}",
+                        line.seconds, line.you, gap
+                    );
+                    *occurrence += 1;
+                    memo(id, (live.recording_id, &line.text, hours, colors), || {
+                        if gap {
+                            return row()
+                                .w_full()
+                                .justify_center()
+                                .py(8.0)
+                                .child(roles::META.line("Recording resumed", p.faint));
+                        }
+                        let time = stamp(line.seconds);
+                        let elapsed = format!("+{}", time.strip_prefix('0').unwrap_or(&time));
+                        row()
+                            .w_full()
+                            .gap(10.0)
+                            .items_start()
+                            .py(3.0)
+                            .child(roles::META.line(elapsed, p.soft).w(time_width))
+                            .child(
+                                roles::META
+                                    .bold()
+                                    .wrap(
+                                        if line.you { "You" } else { "Others" },
+                                        if line.you { p.ink } else { p.soft },
+                                    )
+                                    .w(40.0),
+                            )
+                            .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0))
+                    })
+                }))
+        },
+    )
+}
+
 fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
     let feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let header = row()
@@ -1582,7 +1670,7 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
                 .line("Transcript", p.ink)
                 .key("live-panel-title"),
         );
-    let (kind, region_label, content) = if let Some(error) = &feed.error {
+    let (kind, region_label, content) = if let Some(error) = &live.transcript_error {
         (
             TranscriptBody::Error,
             "Transcript error",
@@ -1645,60 +1733,22 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
             }));
         (TranscriptBody::Empty, "Transcript status", content)
     } else {
-        let time_width = if feed.lines.iter().any(|line| line.seconds >= 3600) {
-            62.0
-        } else {
-            44.0
-        };
-        let mut rows = col().w_full().px(16.0).py(6.0);
-        for (i, line) in feed.lines.iter().enumerate() {
-            if line.text == "Recording resumed" {
-                rows = rows.child(
-                    row().w_full().justify_center().py(8.0).child(
-                        roles::META
-                            .line("Recording resumed", p.faint)
-                            .key(format!("live-gap-{i}")),
-                    ),
-                );
-                continue;
-            }
-            let time = stamp(line.seconds);
-            let elapsed = format!("+{}", time.strip_prefix('0').unwrap_or(&time));
-            rows = rows.child(
-                row()
-                    .key(format!("live-line-{i}"))
-                    .w_full()
-                    .gap(10.0)
-                    .items_start()
-                    .py(3.0)
-                    .child(roles::META.line(elapsed, p.soft).w(time_width))
-                    .child(
-                        roles::META
-                            .bold()
-                            .wrap(
-                                if line.you { "You" } else { "Others" },
-                                if line.you { p.ink } else { p.soft },
-                            )
-                            .w(40.0),
-                    )
-                    .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0)),
-            );
-        }
         (
             TranscriptBody::Rows,
             "Live transcript",
-            rows.key("live-tx-rows"),
+            transcript_rows(live, &feed, p),
         )
     };
     let stick_bottom = kind == TranscriptBody::Rows;
-    let content = if live.transcript_body == Some(kind) {
+    let content = if kind == TranscriptBody::Error || live.transcript_body == Some(kind) {
         content
     } else {
-        // Keep focus on the same viewport, but start each kind of content at its own edge.
+        // Rows follow the bottom; empty copy starts at the top. Errors reset in the poll.
         let recording_id = live.recording_id;
         content.on_layout_tx(move |s: &mut State, _, tx| {
             if let Some(live) = &mut s.live
                 && live.recording_id == recording_id
+                && live.transcript_error.is_none()
                 && live.transcript_body.replace(kind) != Some(kind)
             {
                 if stick_bottom {
@@ -1754,7 +1804,7 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .as_ref()
         .filter(|_| cap > 0.0)
         .map(|live| transcript_panel(s, live, p, cap));
-    ask::overlay_with(s, k, p, layer, parts_control(s, p), panel)
+    ask::overlay_with(s, k, p, layer, parts_control(s, p), panel).focus_return("live-title")
 }
 
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
@@ -1780,10 +1830,7 @@ fn notes_view(
             .role("status")
     });
     let head = screen_header(
-        text(heading(s))
-            .key("live-title")
-            .focusable(true)
-            .tab_index(-1),
+        focusable_heading(heading(s)),
         status,
         more.into_iter().collect(),
         p,
@@ -1812,6 +1859,8 @@ fn notes_view(
             .on_submit(|s: &mut State, _| s.live_notes.insert("\n"))
     };
     let mut c = col()
+        .key("live-editing")
+        .focus_return("live-title")
         .w_full()
         .items_start()
         .gap(if narrow { 10.0 } else { 12.0 })
@@ -1917,8 +1966,16 @@ fn heading(s: &State) -> String {
         .map_or_else(|| "Meeting".into(), Live::heading)
 }
 
+fn focusable_heading(title: impl Into<String>) -> El {
+    text(title)
+        .key("live-title")
+        .focusable(true)
+        .tab_index(-1)
+        .focus_return("live-title")
+}
+
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
-    let header = || screen_header(text(heading(s)), None, Vec::new(), p);
+    let header = || screen_header(focusable_heading(heading(s)), None, Vec::new(), p);
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
         return col()
             .w_full()
@@ -2065,7 +2122,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         .items_start()
         .gap(14.0)
         .child(screen_header(
-            text(quick.as_deref().unwrap_or(&heading(s))).key("live-name"),
+            focusable_heading(quick.as_deref().unwrap_or(&heading(s))),
             (quick.is_none() && !finishing).then(|| {
                 roles::META
                     .wrap("Naming\u{2026}", p.faint)
@@ -2155,9 +2212,15 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
     };
     col()
         .key("live-stop-progress")
+        .focus_return("live-title")
         .w_full()
         .gap(16.0)
-        .child(screen_header(text(heading(s)), None, Vec::new(), p))
+        .child(screen_header(
+            focusable_heading(heading(s)),
+            None,
+            Vec::new(),
+            p,
+        ))
         .child(roles::SECTION.wrap(status, p.ink).role("status"))
         .child(roles::SMALL.wrap("You can leave this page", p.soft))
         .children(timed_out.then(|| {
@@ -2177,7 +2240,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         notes_view(s, k, p, narrow, phase == Phase::Starting, None)
     } else if stopping {
         stopping_view(s, p, s.hex_stop_unconfirmed())
-    } else if phase == Phase::Making {
+    } else if phase == Phase::Making && !s.live_notes.focused {
         making_view(s, p, narrow)
     } else {
         let more = s
@@ -2190,6 +2253,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     let unknown = RecordingStatus::for_phase(s, Some(phase)) == RecordingStatus::Unknown;
     let mut doc = col()
         .key("live")
+        .focus_return("meetings-title-more")
         .w_full()
         .pt(if narrow { 20.0 } else { 40.0 })
         .pb(if phase == Phase::Making { 56.0 } else { 12.0 })
@@ -2215,6 +2279,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     doc = doc.child(body);
     let mut pane = col()
         .key("live-pane")
+        .focus_return("meeting-pane")
         .grow(1.0)
         .min_w(0.0)
         .min_h(0.0)
@@ -2229,7 +2294,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 },
             ),
         );
-    if !stopping && (phase != Phase::Making || s.live.as_ref().is_some_and(|l| l.session.is_some()))
+    // An external stop can arrive while the user is typing in Ask.
+    if !stopping
+        && (phase != Phase::Making
+            || s.question.focused
+            || s.live.as_ref().is_some_and(|l| l.session.is_some()))
     {
         pane = pane.child(bar(s, k, p, layer));
     }

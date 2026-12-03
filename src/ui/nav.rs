@@ -949,7 +949,12 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
                 s.meeting_pause();
             }
         }),
-        None => action.on_press(move |s: &mut State| s.hex_record_stop(expected_id.clone())),
+        None => action.on_press_tx(move |s: &mut State, tx| {
+            s.hex_record_stop(expected_id.clone());
+            if s.on_live() && s.hex_stop_pending() && tx.focused() == Some("hex-stop") {
+                tx.focus("live-title", tx.focus_visible());
+            }
+        }),
     };
     row()
         .key("recording-pill")
