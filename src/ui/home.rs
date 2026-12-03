@@ -1,12 +1,13 @@
 use super::{
-    State, ask, cards, roles,
+    State, ask, cards, icons, roles,
+    tasks::View,
     theme::Palette,
-    widgets::{home_page_shell, home_screen_header, notice_bar, state::empty_state},
+    widgets::{home_page_shell, home_screen_header, link, notice_bar, state::empty_state},
 };
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 use rune::{Color, El, col, row, text};
 use rune_kit::Kit;
-use sidenote::core::{Meeting, TaskItem, TaskStatus, Teams, is_cleared, people};
+use sidenote::core::{Meeting, TaskItem, TaskStatus, Teams, UNSORTED, is_cleared, people};
 use std::collections::HashSet;
 
 fn greeting(hour: u32, owner: &str) -> String {
@@ -133,6 +134,27 @@ fn brief_group<'a>(
     (group, count)
 }
 
+const BRIEF_LEAD: roles::Role = roles::Role {
+    size: 14.0,
+    ..roles::COMPACT_READ.medium()
+};
+const TASK_TITLE: roles::Role = roles::Role {
+    size: 13.0,
+    ..roles::SMALL
+};
+const OVERVIEW_GAP: f32 = 16.0;
+
+fn overview_card(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
+    cards::panel(p).key(key).px(16.0).py(14.0).gap(10.0).child(
+        row()
+            .items_center()
+            .min_h(20.0)
+            .gap(8.0)
+            .child(roles::NAV.bold().wrap(title, p.ink).grow(1.0))
+            .children(action),
+    )
+}
+
 fn daily_brief(meetings: &[&Meeting], summary: Option<&str>, p: Palette) -> (El, usize, usize) {
     let points = |kind: &'static str| {
         meetings
@@ -148,15 +170,11 @@ fn daily_brief(meetings: &[&Meeting], summary: Option<&str>, p: Palette) -> (El,
     let (decided, decisions) = brief_group("Decided", "No decisions", points("decided"), p);
     let open_rows = points("open").chain(questions);
     let (open, questions) = brief_group("Still open", "No open questions", open_rows, p);
-    let brief = cards::panel(p).key("home-daily-brief").child(
-        col()
-            .padding(16.0)
-            .gap(12.0)
-            .child(roles::SECTION.wrap(summary.unwrap_or("What changed since yesterday"), p.ink))
-            .child(decided)
-            .child(open)
-            .child(roles::META.wrap(format!("From {}", meetings_label(meetings.len())), p.soft)),
-    );
+    let brief = overview_card("home-daily-brief", "Daily brief", None, p)
+        .child(BRIEF_LEAD.wrap(summary.unwrap_or("What changed since yesterday"), p.ink))
+        .child(decided)
+        .child(open)
+        .child(roles::META.wrap(format!("From {}", meetings_label(meetings.len())), p.soft));
     (brief, decisions, questions)
 }
 
@@ -195,49 +213,100 @@ fn task_sections<'a>(
     (needs, waiting)
 }
 
-fn task_card(key: &str, title: &str, tasks: &[&TaskItem], today: NaiveDate, p: Palette) -> El {
-    let rows = tasks.iter().map(|task| {
-        let due = task.due_date.map(|date| {
-            let label = if task.is_overdue(today) {
-                "Late"
-            } else {
-                "Due"
-            };
-            format!("{label} {}", date.format("%-d %b"))
-        });
-        let waiting = task.waiting_label.as_deref().or_else(|| {
-            task.waiting_on
-                .as_ref()
-                .and_then(|value| value.text.as_deref())
-        });
-        let meta = [
-            task.owner.as_deref(),
-            due.as_deref().or(task.due.as_deref()),
-            waiting,
-            Some(task.meeting_title.as_str()),
-        ]
-        .into_iter()
-        .flatten()
-        .filter(|value| !value.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join(" \u{b7} ");
-        col()
-            .gap(2.0)
-            .child(roles::TITLE.wrap(&task.title, p.ink))
-            .child(roles::META.wrap(meta, p.soft))
+fn task_row(task: &TaskItem, waiting: bool, projects: bool, today: NaiveDate, p: Palette) -> El {
+    let (due, due_ink) = match task.due_date {
+        Some(date) if date < today => {
+            let days = (today - date).num_days();
+            let unit = if days == 1 { "day" } else { "days" };
+            (Some(format!("{days} {unit} late")), p.warn)
+        }
+        Some(date) if date == today => (Some("Today".into()), p.ink),
+        Some(date) => (Some(date.format("%-d %b").to_string()), p.soft),
+        None => (task.due.clone(), p.soft),
+    };
+    let blocker = task.waiting_label.as_deref().or_else(|| {
+        task.waiting_on
+            .as_ref()
+            .and_then(|value| value.text.as_deref())
     });
-    cards::panel(p).key(key).child(
+    let project = (projects && task.project != UNSORTED).then_some(task.project.as_str());
+    let meta = [
+        task.owner.as_deref().filter(|_| waiting),
+        project,
+        blocker.filter(|_| waiting),
+        (task.status == TaskStatus::Review).then_some("In review"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|value| !value.trim().is_empty())
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let separator = (!meta.is_empty() && due.is_some()).then(|| roles::META.wrap("·", p.faint));
+    let meta = row()
+        .gap(6.0)
+        .flex_wrap()
+        .children((!meta.is_empty()).then(|| roles::META.wrap(meta, p.faint).shrink()))
+        .children(separator)
+        .children(due.map(|label| roles::META.medium().wrap(label, due_ink).shrink()));
+    let mark = icons::draw(&icons::CIRCLE, 16.0, p.faint)
+        .mt(1.0)
+        .a11y_hidden();
+    let copy = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .child(TASK_TITLE.wrap(&task.title, p.ink))
+        .child(meta);
+    row().items_start().py(5.0).gap(9.0).child(mark).child(copy)
+}
+
+fn tasks_card(
+    s: &State,
+    needs: &[&TaskItem],
+    waiting: &[&TaskItem],
+    today: NaiveDate,
+    p: Palette,
+) -> El {
+    let open = link("Open Tasks", p)
+        .key("home-open-tasks")
+        .focus_ring(1.0, 0.0, p.accent)
+        .on_press(|s: &mut State| {
+            s.set_view(View::Tasks);
+            s.nav_done();
+        });
+    let projects = s.config.features.projects && s.areas.has_projects_snapshot();
+    let render = |task: &&TaskItem, waiting| task_row(task, waiting, projects, today, p);
+    let empty = needs
+        .is_empty()
+        .then(|| roles::SMALL.wrap("No tasks", p.soft));
+    let waiting = (!waiting.is_empty()).then(|| {
         col()
-            .padding(16.0)
-            .gap(12.0)
-            .child(roles::SECTION.wrap(title, p.ink))
-            .children(
-                tasks
-                    .is_empty()
-                    .then(|| roles::SMALL.wrap("No tasks", p.soft)),
-            )
-            .children(rows),
-    )
+            .key("home-waiting")
+            .mt(4.0)
+            .child(roles::META.bold().wrap("Waiting on others", p.faint))
+            .children(waiting.iter().map(|task| render(task, true)))
+    });
+    let body = col()
+        .children(empty)
+        .children(needs.iter().map(|task| render(task, false)))
+        .children(waiting);
+    overview_card("home-needs-you", "Needs you", Some(open), p).child(body)
+}
+
+fn overview(brief: El, needs: Option<El>, wide: bool) -> El {
+    const KEY: &str = "home-overview";
+    let width = rune::memo::layout_with(KEY, |rect| rect[2]);
+    let cards = match (wide, width, needs) {
+        (true, Some(width), Some(needs)) => {
+            let track = (width - 2.0 * OVERVIEW_GAP) / 3.0;
+            row()
+                .items_stretch()
+                .child(brief.w(2.0 * track + OVERVIEW_GAP))
+                .child(needs.w(track))
+        }
+        (_, _, needs) => col().child(brief).children(needs),
+    };
+    cards.key(KEY).w_full().gap(OVERVIEW_GAP)
 }
 
 fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
@@ -324,14 +393,11 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
             col()
         };
         let tiles = tiles.children(tasks).children(projects).child(meetings);
-        col()
-            .gap(16.0)
-            .child(tiles.gap(16.0))
-            .child(brief)
-            .children(on.then(|| task_card("home-needs-you", "Needs you", &needs, today, p)))
-            .children(
-                on.then(|| task_card("home-waiting", "Waiting on others", &waiting, today, p)),
-            )
+        col().gap(16.0).child(tiles.gap(16.0)).child(overview(
+            brief,
+            on.then(|| tasks_card(s, &needs, &waiting, today, p)),
+            wide,
+        ))
     };
     col()
         .pt(24.0)
@@ -373,6 +439,7 @@ mod tests {
     }
 
     fn settle(rt: &mut rune::Runtime<State>) {
+        rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
     }
@@ -497,6 +564,195 @@ mod tests {
             assert!(shown("Wednesday, 25 November · All teams"));
             assert!(shown("From 1 meeting since yesterday"));
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    fn click(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("Missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+    }
+
+    fn enter_overview(mut s: State) -> rune::Runtime<State> {
+        s.config.features.people = true;
+        s.config.features.tasks = true;
+        s.open_people();
+        s.sidebar_open.set(false);
+        let mut rt = rune::Runtime::with_text(
+            s,
+            super::super::view,
+            (1300.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        settle(&mut rt);
+        rt.on_key = Some(crate::ui::on_key);
+        rt.update(|s, _| assert!(s.page() == Page::People));
+        click(&mut rt, "sidebar-toggle");
+        click(&mut rt, "nav-home");
+        rt.update(|s, _| assert!(s.page() == Page::Home));
+        rt
+    }
+
+    #[test]
+    fn overview_pairs_cards_and_stacks_below_the_pane_breakpoint() {
+        use sidenote::core::ThemeMode;
+        if in_parent("overview_pairs_cards_and_stacks_below_the_pane_breakpoint") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        let summary = r#"{"title":"Workshop","todo":[{"task":"Confirm the exceptionally long courier window","owner":"Casey"}]}"#;
+        s.meetings = vec![meeting(root.path(), TODAY, summary)];
+        s.ai_notes.settings = Some(profile("Casey"));
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+        let mut rt = enter_overview(s);
+        let [brief_key, needs_key] = ["home-daily-brief", "home-needs-you"];
+        let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
+        let sidebar = rect(&rt, "meeting-pane")[0];
+        let close = |a: f32, b: f32| assert!((a - b).abs() <= 1.0, "{a} != {b}");
+        for mode in [ThemeMode::Light, ThemeMode::Dark] {
+            rt.update(|s, _| s.theme_mode = mode);
+            for (pane, window) in [
+                (1300.0 - sidebar, 1300.0),
+                (780.0, 780.0 + sidebar),
+                (779.0, 779.0 + sidebar),
+                (390.0, 390.0),
+            ] {
+                rt.set_viewport((window, 900.0), 1.0);
+                settle(&mut rt);
+                close(rect(&rt, "meeting-pane")[2], pane);
+                let overview = rect(&rt, "home-overview");
+                let brief = rect(&rt, brief_key);
+                let needs = rect(&rt, needs_key);
+                close(brief[0], overview[0]);
+                let width = pane.min(1000.0) - if pane >= 780.0 { 64.0 } else { 32.0 };
+                close(overview[2], width);
+                if pane >= 780.0 {
+                    let track = (width - 32.0) / 3.0;
+                    close(brief[2], 2.0 * track + 16.0);
+                    close(needs[2], track);
+                    close(needs[0], brief[0] + brief[2] + 16.0);
+                    close(needs[1], brief[1]);
+                    close(needs[3], brief[3]);
+                } else {
+                    close(brief[2], width);
+                    close(needs[2], width);
+                    close(needs[0], brief[0]);
+                    close(needs[1], brief[1] + brief[3] + 16.0);
+                }
+                let elements = rt.elements();
+                for (key, card) in [(brief_key, brief), (needs_key, needs)] {
+                    let prefix = format!("/{key}/");
+                    for e in elements
+                        .iter()
+                        .filter(|e| e.text.is_some() && e.path.contains(&prefix))
+                    {
+                        assert!(
+                            e.rect[0] >= card[0]
+                                && e.rect[0] + e.rect[2] <= card[0] + card[2] + 1.0,
+                            "{:?}",
+                            e.text
+                        );
+                    }
+                }
+            }
+        }
+        rt.set_viewport((390.0, 550.0), 1.0);
+        settle(&mut rt);
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("home-scroll"));
+        settle(&mut rt);
+        let needs = rect(&rt, needs_key);
+        assert!(needs[1] + needs[3] <= rect(&rt, "ask-overlay")[1] + 1.0);
+        rt.set_viewport((1300.0, 900.0), 1.0);
+        rt.update(|s, _| s.config.features.tasks = false);
+        settle(&mut rt);
+        close(rect(&rt, brief_key)[2], 936.0);
+        assert!(rt.find(needs_key).is_none() && rt.find("home-open-tasks").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn waiting_is_inside_needs_and_open_tasks_uses_navigation() {
+        if in_parent("waiting_is_inside_needs_and_open_tasks_uses_navigation") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut s = State::new();
+        s.ai_notes.settings = Some(profile("Casey"));
+        let workshop = r#"{"title":"Workshop","todo":[
+            {"task":"Send agenda","owner":"Casey","due":"2026-11-25"},
+            {"task":"File notes","owner":"Casey","due":"2026-11-23"},
+            {"task":"Print agendas","owner":"Lee"},
+            {"task":"Reserve room","owner":"Casey","status":"waiting","waiting_on":{"text":"Sign-off"}},
+            {"task":"Draft notes","owner":"Casey","status":"done"}
+        ]}"#;
+        let archive = r#"{"title":"Archive","todo":[{"task":"Clear records","owner":"Casey"}]}"#;
+        s.meetings = vec![
+            meeting(root.path(), TODAY, workshop),
+            meeting(root.path(), TODAY.pred_opt().unwrap(), archive),
+        ];
+        s.tasks.cutoff = Some(TODAY);
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+        let mut rt = enter_overview(s);
+        let assert_waiting = |rt: &rune::Runtime<State>| {
+            let elements = rt.elements();
+            let paths = ["home-needs-you", "home-waiting"].map(|key| {
+                let mut matching = elements.iter().filter(|e| e.key.as_deref() == Some(key));
+                let path = &matching.next().expect(key).path;
+                assert!(matching.next().is_none(), "Duplicate {key}");
+                path.clone()
+            });
+            assert!(paths[1].starts_with(&format!("{}/", paths[0])), "{paths:?}");
+        };
+        let texts = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .filter_map(|e| e.text)
+                .collect::<Vec<_>>()
+        };
+        assert_waiting(&rt);
+        let home = texts(&rt);
+        let order = [
+            "File notes",
+            "Send agenda",
+            "Waiting on others",
+            "Print agendas",
+            "Reserve room",
+        ];
+        let indices = order.map(|label| home.iter().position(|text| text == label).unwrap());
+        assert!(indices.windows(2).all(|pair| pair[0] < pair[1]));
+        for excluded in ["Draft notes", "Clear records"] {
+            assert!(!home.iter().any(|text| text == excluded));
+        }
+        for metadata in ["2 days late", "Today", "Lee", "Sign-off"] {
+            assert!(
+                home.iter().any(|text| text.contains(metadata)),
+                "{metadata}"
+            );
+        }
+        rt.update(|_, tx| tx.focus("home-open-tasks", true));
+        settle(&mut rt);
+        rt.key(rune::Key::Text(" ".into()).into());
+        settle(&mut rt);
+        rt.update(|s, _| assert!(s.page() == Page::Tasks));
+        settle_areas(&mut rt);
+        assert!(rt.find("tasks-content").is_some());
+        assert!(texts(&rt).iter().any(|label| label == "File notes"));
+        click(&mut rt, "nav-home");
+        assert_waiting(&rt);
+        rt.update(|s, _| s.tasks.all.retain(|t| t.status == TaskStatus::Waiting));
+        settle(&mut rt);
+        assert_waiting(&rt);
+        assert!(texts(&rt).iter().any(|text| text == "No tasks"));
+        rt.update(|s, _| s.tasks.all.clear());
+        settle(&mut rt);
+        assert!(rt.find("home-needs-you").is_some() && rt.find("home-waiting").is_none());
+        assert!(texts(&rt).iter().any(|text| text == "No tasks"));
         isolated_process::acknowledge_pass();
     }
 
