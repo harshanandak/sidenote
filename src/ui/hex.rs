@@ -224,6 +224,8 @@ pub struct HexState {
     record_busy: bool,
     start_command: Option<StartCommand>,
     start_recheck_after: Option<Instant>,
+    start_resolved: Option<(Instant, bool)>,
+    start_failure: Option<&'static str>,
     retry_start: Option<&'static str>,
     stop: Option<stop::Completion>,
     pending_stop_receipts: Vec<stop::ReceiptWrite>,
@@ -293,6 +295,8 @@ impl Default for HexState {
             record_busy: false,
             start_command: None,
             start_recheck_after: None,
+            start_resolved: None,
+            start_failure: None,
             retry_start: None,
             stop: None,
             pending_stop_receipts: Vec::new(),
@@ -780,11 +784,11 @@ impl State {
                     return;
                 }
                 let result = match outcome {
-                    StartOutcome::Unchanged if !self.hex_confirmed_recording() => {
-                        self.hex_retire_start(START_NOT_CONFIRMED);
-                        return;
+                    StartOutcome::Accepted | StartOutcome::Unchanged => {
+                        self.hex.start_resolved =
+                            Some((Instant::now(), matches!(outcome, StartOutcome::Unchanged)));
+                        Ok(())
                     }
-                    StartOutcome::Accepted | StartOutcome::Unchanged => Ok(()),
                     StartOutcome::Failed { error, .. } => Err(error),
                 };
                 self.hex_done(Action::Start, result);
@@ -888,6 +892,19 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
+        if self.hex_fresh_recording() {
+            let failure = self.hex.start_failure.take();
+            self.hex.error.take_if(|error| Some(*error) == failure);
+            self.hex.retry_start = None;
+        } else if self.hex_stop_confirmed()
+            && self
+                .hex
+                .start_resolved
+                .is_some_and(|(at, unchanged)| unchanged && now >= at)
+            && self.pending_recording_start()
+        {
+            self.hex_retire_start(START_NOT_CONFIRMED);
+        }
         if show_meetings_setup && !super::isolated() {
             self.open_hex();
             self.hex.section = Section::Dictation;
@@ -1029,9 +1046,12 @@ impl State {
                         }
                     }
                     Err(e) => {
-                        if matches!(action, Action::Start) && !self.hex_confirmed_recording() {
-                            self.hex_retire_start(plain(&e));
-                            return;
+                        if matches!(action, Action::Start) {
+                            if !self.hex_fresh_recording() {
+                                self.hex_retire_start(plain(&e));
+                                return;
+                            }
+                            self.hex.start_failure = Some(plain(&e));
                         }
                         self.hex.error = Some(match (&action, &e) {
                             (
@@ -1146,7 +1166,7 @@ impl State {
         self.hex.connection.expired()
             || (self.hex.retry_start.is_some()
                 && self.hex_recording()
-                && !self.hex_confirmed_recording())
+                && !self.hex_fresh_recording())
     }
 
     pub(super) fn hex_has_starting_target(&self) -> bool {
@@ -1248,7 +1268,8 @@ impl State {
             self.hex.start_command.as_mut().unwrap().retired = true;
             self.hex.start_recheck_after = Some(Instant::now());
             self.hex.record_busy = false;
-            self.hex.error = Some("Hex didn't start recording. Try again.");
+            self.hex.error = Some(START_CONFIRMATION_MISSING);
+            self.hex.start_failure = self.hex.error;
         }
     }
 
@@ -1271,14 +1292,18 @@ impl State {
     }
 
     pub(super) fn hex_can_adopt_live(&self) -> bool {
-        self.hex_recording() && (self.hex.retry_start.is_none() || self.hex_confirmed_recording())
+        self.hex_recording()
+            && (self.hex.start_recheck_after.is_none() || self.hex_confirmed_recording())
+    }
+
+    pub(super) fn hex_fresh_recording(&self) -> bool {
+        !self.hex.connection.expired()
+            && matches!(&self.hex.status, Some(Ok(state)) if state.meeting_state == "recording")
     }
 
     /// A fresh status confirms that Hex is recording and gives the part Sidenote can own.
     pub(super) fn hex_confirmed_recording(&self) -> bool {
-        !self.hex.connection.expired()
-            && matches!(&self.hex.status, Some(Ok(state)) if state.meeting_state == "recording"
-                && state.recording.as_ref().and_then(|r| r.id.as_deref()).is_some_and(|id| !id.is_empty()))
+        self.hex_fresh_recording() && recording_id(self).is_some_and(|id| !id.is_empty())
     }
 
     pub(super) fn pending_recording_start(&self) -> bool {
@@ -1334,16 +1359,29 @@ impl State {
 
     pub(super) fn hex_expire_start(&mut self) -> bool {
         if (!self.hex.record_busy || self.hex_owns_live_start())
+            && !self.hex_fresh_recording()
             && self.start_confirmation_left() == Some(Duration::ZERO)
         {
-            self.hex_retire_start(START_NOT_CONFIRMED);
-            self.hex.start_recheck_after = Some(Instant::now());
+            let terminal = self.hex_stop_confirmed()
+                && self.hex.start_command.is_none()
+                && self
+                    .hex
+                    .start_resolved
+                    .zip(self.hex.last_status_request)
+                    .is_some_and(|((at, _), observed)| observed >= at);
+            self.hex_retire_start(if terminal {
+                START_NOT_CONFIRMED
+            } else {
+                START_CONFIRMATION_MISSING
+            });
             return true;
         }
         false
     }
 
     pub(super) fn hex_retire_start(&mut self, message: &'static str) {
+        self.hex.start_resolved = None;
+        self.hex.start_recheck_after = Some(Instant::now());
         self.hex.retry_start = self
             .live
             .as_ref()
@@ -1360,6 +1398,7 @@ impl State {
                 .take_if(|id| *id == live.recording_id);
         }
         self.parts_start_failed();
+        self.hex.start_failure = Some(message);
         self.hex.error = Some(message);
     }
 
@@ -1413,12 +1452,13 @@ impl State {
                 .state()
                 .is_some_and(|state| state.labs.state("meetings") == Some(false))
         {
-            self.hex_retire_start(START_NOT_CONFIRMED);
+            self.hex_retire_start(START_CONFIRMATION_MISSING);
             self.hex.connection.finish_action();
             return;
         }
         let cached = self.hex.caps.clone().unwrap_or_default();
         self.hex.retry_start = None;
+        self.hex.start_failure = None;
         self.hex.connection.action_stage("request_sent");
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -1816,6 +1856,7 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
 }
 
 const START_NOT_CONFIRMED: &str = "Hex didn't start recording.";
+const START_CONFIRMATION_MISSING: &str = "Still waiting for Hex to confirm recording.";
 
 /// Why Record or Stop failed, with an action below the title bar.
 pub fn error_bar(s: &State, p: Palette) -> Option<El> {

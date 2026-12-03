@@ -261,6 +261,11 @@ fn recording_without_id_keeps_safety_stop() {
     assert!(element(&rt, "hex-stop").focusable);
     expire_pending(&mut rt);
     deliver_status(&mut rt);
+    assert!(session(&rt).pending_start_ms.is_some());
+    assert!(!rt.state.hex_status_unknown() && rt.find("hex-error").is_none());
+    assert!(rt.state.hex_recording());
+    start_fixture(&api, "idle", None);
+    deliver_status(&mut rt);
     let root = sidenote::core::state_dir();
     let notes = meeting_parts::inputs(&root).join(&first).join("notes.md");
     wait_for_retirement(&mut rt, &notes);
@@ -270,13 +275,9 @@ fn recording_without_id_keeps_safety_stop() {
         std::fs::read_to_string(notes).unwrap(),
         "notes before an idless recording"
     );
-    assert!(rt.state.hex_status_unknown());
-    assert!(
-        element(&rt, "recording-open")
-            .label
-            .unwrap()
-            .contains("unknown")
-    );
+    start_fixture(&api, "recording", None);
+    deliver_status(&mut rt);
+    assert!(!rt.state.hex_status_unknown() && rt.find("hex-error").is_none());
     assert!(element(&rt, "hex-stop").focusable);
     tap(&mut rt, "hex-stop");
     finish_busy(&mut rt);
@@ -1164,7 +1165,7 @@ fn failed_start_retry_keeps_controls(api: &Fixture, rt: &mut Runtime<State>) {
         let mut data = api.data.lock().unwrap();
         data.start_failure = false;
         data.start_records = true;
-        data.meeting_state = Some("recording");
+        data.meeting_state = None;
     }
     click_new(rt);
     wait_starts(api, 2);
@@ -1199,12 +1200,13 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
     let refusal = |code| json!({"version":6,"status":"error","code":code}).to_string();
     let done = |changed| json!({"version":6,"status":"done","changed":changed}).to_string();
     let expired = "Hex didn't start recording.";
+    let missing = "Still waiting for Hex to confirm recording.";
     let cases = [
         (200, refusal("busy"), "Hex is busy.", false),
         (200, refusal("unavailable"), "Hex is unavailable.", false),
         (200, done(false), expired, false),
         (504, String::new(), "Hex did not answer in time.", false),
-        (200, done(true), expired, true),
+        (200, done(true), missing, true),
     ];
     for (http, reply, message, wait) in cases {
         let (api, mut rt) = fixture_runtime();
@@ -1213,6 +1215,9 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
         let id = session(&rt).id;
         let sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
         finish_busy(&mut rt);
+        if message == expired {
+            observed(&mut rt);
+        }
         if wait {
             assert_starting(&rt);
             api.data.lock().unwrap().status_timeout = true;
@@ -1252,12 +1257,17 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
             start_fixture(&api, "recording", None);
             deliver_status(&mut rt);
             assert!(rt.state.live.is_none());
+            assert!(!rt.state.hex_status_unknown() && rt.find("hex-start-retry").is_none());
             assert!(rt.find("hex-stop").is_some());
         }
 
         if message == "Hex is busy." {
             let release = hold_start(&api, false, false, "idle");
             tap(&mut rt, "hex-start-retry");
+            let idle = take_hex_event(&mut rt, |event| {
+                matches!(event, Event::Hex(Msg::RecheckStart(_)))
+            });
+            rt.update(|s, _| s.apply_event(idle));
             let newer = session(&rt).id;
             let command_sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
             assert_ne!(command_sequence, sequence);
@@ -1277,7 +1287,7 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
             assert_eq!(rt.state.install_blocker(), INSTALL_WAIT);
             release.send(()).unwrap();
             apply_result_for_start(&mut rt, command_sequence);
-            assert_eq!(rt.state.hex.error, Some(expired));
+            assert_eq!(rt.state.hex.error, Some(missing));
             assert_eq!(rt.state.install_blocker(), None);
         }
     }
