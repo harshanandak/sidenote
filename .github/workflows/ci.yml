@@ -26,6 +26,9 @@ jobs:
     outputs:
       linux: ${{ steps.paths.outputs.linux }}
       windows: ${{ steps.paths.outputs.windows }}
+      full_rust: ${{ steps.paths.outputs.full_rust }}
+      linux_shards: ${{ steps.paths.outputs.linux_shards }}
+      windows_shards: ${{ steps.paths.outputs.windows_shards }}
       relay: ${{ steps.paths.outputs.relay }}
       tools: ${{ steps.paths.outputs.tools }}
     steps:
@@ -144,7 +147,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [stable-asr, dev-asr, baseline]
+        shard: ${{ fromJSON(needs.changes.outputs.linux_shards) }}
     runs-on: ${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 35
     env:
@@ -186,7 +189,10 @@ jobs:
           print(f"downloaded test_silero_vad.wav verified: bytes={len(body)} sha256={actual}")
           PY
       - name: Check Linux process and filesystem boundaries
-        if: matrix.shard == 'stable-asr'
+        # Keep the Linux checks on baseline when the stable ASR test shard is omitted.
+        if: &linux_checks >-
+          matrix.shard == 'stable-asr' ||
+          (matrix.shard == 'baseline' && needs.changes.outputs.full_rust == 'false')
         run: python3 -I tools/prove_linux_boundaries.py . --self-test
       - name: Install native build dependencies
         run: |
@@ -197,7 +203,7 @@ jobs:
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - if: matrix.shard == 'stable-asr'
+      - if: *linux_checks
         run: cargo fmt --all -- --check
       - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         id: cargo-cache
@@ -211,7 +217,7 @@ jobs:
             !target/debug/incremental
           key: ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
       - name: Clippy on Stable and Dev ASR test targets
-        if: matrix.shard == 'stable-asr'
+        if: *linux_checks
         run: |
           cargo clippy --workspace --locked --all-targets --features asr-runtime -- -D warnings
           cargo clippy --workspace --locked --all-targets --features dev,asr-runtime -- -D warnings
@@ -273,7 +279,7 @@ jobs:
 
   linux-coverage:
     needs: [changes, linux]
-    if: always() && needs.changes.outputs.linux == 'true'
+    if: always() && needs.changes.outputs.full_rust == 'true'
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -285,7 +291,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: test-inventory-linux-shard-*
-          path: ${{ runner.temp }}/linux-inventories
+          path: ${{ runner.temp }}/shard-inventories
       - name: Verify all Linux shard inventories
         run: python3 -I tools/ci_test_inventory.py verify-linux
 
@@ -361,7 +367,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [library-asr, ui-asr, admission-stress, baseline-pipeline]
+        shard: ${{ fromJSON(needs.changes.outputs.windows_shards) }}
     runs-on: windows-latest
     timeout-minutes: 40
     env:
@@ -616,7 +622,7 @@ jobs:
 
   windows-coverage:
     needs: [changes, windows]
-    if: always() && needs.changes.outputs.windows == 'true'
+    if: always() && needs.changes.outputs.full_rust == 'true'
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -628,7 +634,7 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: test-inventory-windows-shard-*
-          path: ${{ runner.temp }}/windows-inventories
+          path: ${{ runner.temp }}/shard-inventories
       - name: Verify all Windows shard inventories
         run: python3 -I tools/ci_test_inventory.py verify-windows
 
@@ -684,7 +690,7 @@ jobs:
 
   windows-integration:
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: needs.changes.outputs.full_rust == 'true'
     runs-on: windows-latest
     timeout-minutes: 40
     env:
@@ -766,19 +772,20 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [changes, linux, linux-coverage, relay, tools, tools-windows, windows, windows-coverage, windows-checks, windows-integration, docs]
+    needs: [changes, vad-wav, linux, linux-coverage, relay, tools, tools-windows, windows, windows-coverage, windows-checks, windows-integration, docs]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - name: Verify required job results
         env:
           CHANGES: ${{ needs.changes.result }}
+          VAD_WAV: ${{ needs.vad-wav.result }}/${{ needs.changes.outputs.linux }}
           LINUX: ${{ needs.linux.result }}/${{ needs.changes.outputs.linux }}
-          LINUX_COVERAGE: ${{ needs.linux-coverage.result }}/${{ needs.changes.outputs.linux }}
+          LINUX_COVERAGE: ${{ needs.linux-coverage.result }}/${{ needs.changes.outputs.full_rust }}
           WINDOWS: ${{ needs.windows.result }}/${{ needs.changes.outputs.windows }}
-          WINDOWS_COVERAGE: ${{ needs.windows-coverage.result }}/${{ needs.changes.outputs.windows }}
+          WINDOWS_COVERAGE: ${{ needs.windows-coverage.result }}/${{ needs.changes.outputs.full_rust }}
           WINDOWS_CHECKS: ${{ needs.windows-checks.result }}/${{ needs.changes.outputs.windows }}
-          WINDOWS_INTEGRATION: ${{ needs.windows-integration.result }}/${{ needs.changes.outputs.windows }}
+          WINDOWS_INTEGRATION: ${{ needs.windows-integration.result }}/${{ needs.changes.outputs.full_rust }}
           RELAY: ${{ needs.relay.result }}/${{ needs.changes.outputs.relay }}
           TOOLS: ${{ needs.tools.result }}/${{ needs.changes.outputs.tools }}
           TOOLS_WINDOWS: ${{ needs.tools-windows.result }}/${{ needs.changes.outputs.tools }}
@@ -787,7 +794,7 @@ jobs:
         run: |
           [[ "$CHANGES" == success ]] || { echo "changes: expected success, got $CHANGES"; exit 1; }
           failed=0
-          for job in LINUX LINUX_COVERAGE WINDOWS WINDOWS_COVERAGE WINDOWS_CHECKS WINDOWS_INTEGRATION RELAY TOOLS TOOLS_WINDOWS; do
+          for job in VAD_WAV LINUX LINUX_COVERAGE WINDOWS WINDOWS_COVERAGE WINDOWS_CHECKS WINDOWS_INTEGRATION RELAY TOOLS TOOLS_WINDOWS; do
             case "${!job}" in
               success/true|skipped/false) ;;
               *) echo "$job: unexpected result/required flag ${!job}"; failed=1 ;;
@@ -795,3 +802,25 @@ jobs:
           done
           [[ "$DOCS" == success ]] || { echo "docs: expected success, got $DOCS"; failed=1; }
           exit "$failed"
+      # Verify the selected inventories here when the standalone coverage jobs are skipped.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        if: &reduced_matrix needs.changes.outputs.linux == 'true' && needs.changes.outputs.full_rust == 'false'
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: *reduced_matrix
+        with:
+          pattern: test-inventory-*-shard-*
+          path: ${{ runner.temp }}/shard-inventories
+      - name: Verify all Linux shard inventories
+        if: *reduced_matrix
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+          EXPECTED_SHARDS: ${{ needs.changes.outputs.linux_shards }}
+        run: python3 -I tools/ci_test_inventory.py verify-linux "$EXPECTED_SHARDS"
+      - name: Verify all Windows shard inventories
+        if: *reduced_matrix
+        env:
+          CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
+          EXPECTED_SHARDS: ${{ needs.changes.outputs.windows_shards }}
+        run: python3 -I tools/ci_test_inventory.py verify-windows "$EXPECTED_SHARDS"

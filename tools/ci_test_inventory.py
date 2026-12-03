@@ -118,13 +118,20 @@ def verify(reports, commands):
                     f"{context}: missing or inconsistent libtest summary")
 
 
-def verify_shards(shards, job):
+def verify_shards(shards, job, selected=None):
     expected = SHARDS[job]
+    commands = COMMANDS[job]
+    if selected is not None:
+        require(isinstance(selected, list) and selected
+                and all(isinstance(shard, str) and shard in expected for shard in selected)
+                and len(set(selected)) == len(selected), f"invalid expected {job.title()} shards")
+        expected = {shard: expected[shard] for shard in selected}
+        commands = {name: commands[name] for names in expected.values() for name in names}
     require(shards.keys() == expected.keys(), f"missing or unexpected {job.title()} shard artifact")
     for shard, reports in shards.items():
         require(Counter(report["command"] for report in reports) == Counter(expected[shard]),
                 f"{shard}: missing, duplicate or misplaced {job.title()} command")
-    verify([report for reports in shards.values() for report in reports], COMMANDS[job])
+    verify([report for reports in shards.values() for report in reports], commands)
 
 
 def capture(command, env):
@@ -282,11 +289,14 @@ def main():
     target = os.environ["CARGO_BUILD_TARGET"]
     if mode in {"verify-linux", "verify-windows"}:
         job = mode.removeprefix("verify-")
-        artifacts = temp / f"{job}-inventories"
+        require(len(args) <= 1, "expected at most one JSON shard list")
+        selected = json.loads(args[0]) if args else None
+        require(not args or isinstance(selected, list), "expected a JSON shard list")
+        artifacts = temp / "shard-inventories"
         prefix = f"test-inventory-{job}-shard-"
         shards = {path.name.removeprefix(prefix): read_reports(path, target, shard_job=job)
                   for path in artifacts.glob(f"{prefix}*") if path.is_dir()}
-        verify_shards(shards, job)
+        verify_shards(shards, job, selected)
         print(f"Verified all {len(shards)} {job.title()} shard inventories")
         return 0
     require(mode == "verify", f"unknown inventory operation: {mode}")

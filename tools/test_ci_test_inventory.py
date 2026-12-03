@@ -128,6 +128,18 @@ class InventoryContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Windows shard artifact"):
             verify_shards(shards, "windows")
 
+    def test_reduced_matrices_require_exact_artifacts(self):
+        for job, selected in (("windows", ["ui-asr"]), ("linux", ["dev-asr", "baseline"])):
+            with self.subTest(job=job):
+                full = shard_reports(job)
+                reduced = {name: full[name] for name in selected}
+                verify_shards(reduced, job, selected)
+                for artifacts in ({}, full, {name: full[name] for name in selected[1:]}):
+                    with self.assertRaisesRegex(ValueError, "shard artifact"):
+                        verify_shards(artifacts, job, selected)
+                with self.assertRaisesRegex(ValueError, "invalid expected"):
+                    verify_shards({}, job, [])
+
     def test_misplaced_windows_command(self):
         shards = shard_reports("windows")
         shards["library-asr"].extend(shards["ui-asr"])
