@@ -417,8 +417,9 @@ jobs:
   publish-dry-run:
     name: Dry-run Windows release publish
     if: >-
-      github.event_name == 'pull_request' ||
-      (github.event_name == 'workflow_dispatch' && inputs.hex_qualification == 'none')
+      !cancelled() && needs.package.result == 'success' &&
+      (github.event_name == 'pull_request' ||
+       (github.event_name == 'workflow_dispatch' && inputs.hex_qualification == 'none'))
     needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -453,6 +454,7 @@ jobs:
     if: >-
       !cancelled() &&
       (github.event_name == 'push' || github.event_name == 'workflow_run') &&
+      needs.package.result == 'success' &&
       needs.exact-package-proof.result == 'success' &&
       needs.exact-package-proof.outputs.artifact-id != '' &&
       needs.exact-package-proof.outputs.artifact-id == needs.package.outputs.artifact-id
