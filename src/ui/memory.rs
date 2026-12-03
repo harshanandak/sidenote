@@ -529,16 +529,9 @@ impl MemState {
                 _ => Vec::new(),
             };
         }
-        if !self.browse && self.tab == Tab::Review {
-            return self
-                .shown_proposals(self.kind)
-                .map(|p| p.proposal.id.clone())
-                .collect();
-        }
-        let mut ids: Vec<_> = Vec::new();
-        if self.browse {
-            ids.extend(layout::proposals(self, self.kind).map(|pp| pp.proposal.id.clone()));
-        }
+        let mut ids: Vec<_> = layout::proposals(self, self.kind)
+            .map(|pp| pp.proposal.id.clone())
+            .collect();
         if !layout::pending_only(self.tab) {
             ids.extend(
                 self.sorted_records()
@@ -572,17 +565,6 @@ impl MemState {
         v.dedup();
         v
     }
-
-    fn count_kind(&self, t: Option<RecordType>) -> usize {
-        self.records
-            .iter()
-            .filter(|r| {
-                r.status == RecordStatus::Active
-                    && t.is_none_or(|t| r.record_type == t)
-                    && self.matches_meeting(&r.sources)
-            })
-            .count()
-    }
 }
 
 impl State {
@@ -593,12 +575,11 @@ impl State {
         };
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
+        let store = MemoryStore::new(self.store.root.clone());
         let result = std::thread::Builder::new()
             .name("memory-refresh".into())
             .spawn(move || {
-                let result = std::panic::catch_unwind(|| {
-                    Snapshot::read(&MemoryStore::default(), full)
-                })
+                let result = std::panic::catch_unwind(|| Snapshot::read(&store, full))
                 .map_err(|_| "The Memory update stopped. Reopen Memory or Diary to try again.".into())
                 .and_then(|r| {
                     r.map_err(|_| {
@@ -1473,7 +1454,12 @@ fn record_list(s: &State, width: f32, p: Palette) -> El {
         if !m.can_show_empty() {
             return el();
         }
-        let (head, body) = if m.records.is_empty() {
+        let (head, body) = if !m.search.text.trim().is_empty() {
+            (
+                "Saved memory results",
+                "No saved memory matches this search. Press Enter to ask Sidenote.",
+            )
+        } else if m.records.is_empty() {
             (
                 "No memory yet",
                 "Claims appear here after the daily check proposes them and you approve.",
@@ -1640,9 +1626,6 @@ fn list_column(
     if m.settle_all {
         return settled::all(s, p, narrow);
     }
-    if !m.browse {
-        return landing::column(s, k, p);
-    }
     // Before layout is available, use the cap and gutters of the rail-free page shell.
     let width = rune::memo::layout_with("memory-top", |rect| rect[2])
         .unwrap_or((list_w - 2.0 * 16.0).clamp(0.0, 640.0));
@@ -1667,12 +1650,16 @@ fn list_column(
         .pb(56.0)
         .child(screen_header(
             text("Memory").key("memory-title"),
-            meta,
+            meta.or_else(|| {
+                (!m.records.is_empty() || !m.proposals.is_empty()).then(|| landing::count(s, p))
+            }),
             Vec::new(),
             p,
         ));
     if !m.migrated {
-        doc = doc.child(migration_banner(s, narrow, p).mb(14.0));
+        doc = doc
+            .child(landing::search(s, k, p).w_full().mb(14.0))
+            .child(migration_banner(s, narrow, p).mb(14.0));
         match m.before {
             Before::Text => {
                 doc = doc.child(legacy_text(s, k, p));
@@ -1681,6 +1668,7 @@ fn list_column(
                 doc = doc.child(candidate_list(s, lay, p));
             }
         }
+        doc = doc.child(landing::migration_proposals(s, k, p));
     } else {
         doc = doc.child(layout::toolbar(s, k, p, layer).mb(6.0));
         doc = doc.child(proposal_list(s, lay, p));
@@ -1702,8 +1690,16 @@ fn list_column(
             );
         }
     }
+    if m.tab == Tab::All && m.search.text.trim().is_empty() {
+        doc = doc.child(landing::history(s, p));
+    }
     let viewport = super::ask::page_scroll(s, page_shell(doc, None, p), "memory-scroll");
-    col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
+    col()
+        .key("memory-landing")
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(0.0)
+        .child(viewport)
 }
 
 fn legacy_text(s: &State, k: &Kit, p: Palette) -> El {
@@ -2535,10 +2531,7 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Down => move_cursor(s, 1, tx),
         Key::Up => move_cursor(s, -1, tx),
         Key::Enter => match s.memory.cursor.clone() {
-            Some(id)
-                if s.memory.keyboard
-                    && (!s.memory.browse || s.memory.shown_ids().contains(&id)) =>
-            {
+            Some(id) if s.memory.keyboard && s.memory.shown_ids().contains(&id) => {
                 s.open_record(&id);
             }
             _ => return false,
@@ -2557,9 +2550,9 @@ pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             } else if s.memory.settle_all {
                 s.memory.settle_all = false;
                 s.memory.settle_meeting = None;
-            } else if s.memory.browse {
-                s.memory.browse = false;
+            } else if s.memory.meeting.is_some() {
                 s.memory.meeting = None;
+                s.reconcile_memory_selection();
             } else {
                 s.go_home();
             }
@@ -2587,16 +2580,16 @@ mod refresh_tests {
     use super::*;
     use crate::ui::theme;
     use rune::{Env, Runtime, text::TextSystem};
+    use std::time::{Duration, Instant};
 
-    fn memory_page_state(browse: bool) -> State {
+    fn memory_page_state(migrated: bool) -> State {
         let mut state = State::new();
         state.go_home();
         state.sidebar_open.set(true);
         state.config.features.memory = true;
         state.memory_open = true;
         state.memory = MemState::default();
-        state.memory.migrated = true;
-        state.memory.browse = browse;
+        state.memory.migrated = migrated;
         state
     }
 
@@ -2690,50 +2683,116 @@ mod refresh_tests {
         loaded
     }
 
-    fn assert_memory_page_geometry(browse: bool) {
-        for (width, column_width) in [(1320.0, 640.0), (360.0, 328.0)] {
-            let mut state = memory_page_state(browse);
+    fn assert_memory_page_geometry(scoped: bool) {
+        for (width, docked, column_width) in [
+            (1320.0, true, 640.0),
+            (1320.0, false, 640.0),
+            (900.0, true, 640.0),
+            (900.0, false, 640.0),
+            (820.0, true, 583.0),
+            (820.0, false, 640.0),
+            (640.0, true, 608.0),
+            (640.0, false, 608.0),
+            (360.0, true, 328.0),
+            (360.0, false, 328.0),
+        ] {
+            let mut state = memory_page_state(true);
+            super::super::scene_sidebar(&mut state, docked);
             let mut record = synthetic_record("sample", RecordType::Decision, "Synthetic workshop");
-            if browse {
+            if scoped {
                 state.memory.meeting = Some("synthetic-workshop".into());
                 record.sources.push(MemorySource::Meeting {
                     reference: "[[synthetic-workshop]]".into(),
                 });
             }
             state.memory.records = vec![record];
-            let rt = render_memory_page(state, width);
+            let mut rt = render_memory_page(state, width);
+            rt.set_viewport((width, 480.0), 1.0);
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(rt.state.sidebar_docked(), docked && width >= 820.0);
             let rect = |key| page_rect(&rt, key);
             let shell = rect("page-shell");
             let header = rect("screen-header");
             let title = rect("memory-title");
-            let meta = rect(if browse {
+            let meta = rect(if scoped {
                 "memory-meeting"
             } else {
                 "memory-count"
             });
-            let header_end = if browse {
-                meta
-            } else {
-                let action = rect("memory-browse");
-                assert_eq!(action[1] - (meta[1] + meta[3]), 8.0);
-                action
-            };
             assert_eq!(header[0], shell[0] + (shell[2] - column_width) / 2.0);
             assert_eq!(
                 (title[0], title[2], title[3]),
                 (header[0], column_width, 32.0)
             );
             assert_eq!(meta[1] - (title[1] + title[3]), 4.0);
-            if browse {
-                let record = rect("mrow-sample");
-                assert_eq!(record[0], header[0]);
-                assert_eq!(record[0] + record[2], header[0] + header[2]);
-            }
-            assert_eq!(
-                rect("mem-search")[1] - (header_end[1] + header_end[3]),
-                14.0
-            );
+            let record = rect("mrow-sample");
+            assert_eq!(record[0], header[0]);
+            assert_eq!(record[0] + record[2], header[0] + header[2]);
+            assert_eq!(rect("mem-search")[1] - (meta[1] + meta[3]), 14.0);
+            let [_, _, ask_w, ask_h] = rect("ask-pill");
+            assert_eq!([ask_w, ask_h], [480.0_f32.min(shell[2] - 32.0), 48.0]);
         }
+    }
+
+    #[test]
+    fn memory_entry_opens_the_combined_page_with_the_ask_anchor() {
+        const ID: &str = "y3a3-ask-anchor-claim";
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.records = vec![synthetic_record(ID, RecordType::Decision, "Workshop")];
+        let dir = root.path().join("memory");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("records.json"), serde_json::to_vec(&file).unwrap()).unwrap();
+        let store = sidenote::core::StateStore::new(root.path().to_owned());
+        let mut state = State::new_in(Some(store), false);
+        state.go_home();
+        state.config.features.memory = true;
+        super::super::scene_sidebar(&mut state, true);
+        super::super::scene_agents(&mut state, super::super::ALL_AGENTS);
+        let mut rt = render_memory_page(state, 1320.0);
+        click_memory_key(&mut rt, "view-memory");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
+            assert!(Instant::now() < deadline, "Memory refresh timed out");
+            rt.update_if(|s, tx| super::super::poll(s, 0.0, tx));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.on_memory());
+        assert!(rt.find("memory-browse").is_none() && rt.find("memory-breadcrumb").is_none());
+        assert!(rt.find(&format!("mrow-{ID}")).is_some());
+        assert!(rt.elements().iter().any(|el| {
+            el.key.as_deref() == Some("memory-view-All")
+                && el.path.split('/').any(|key| key == "memory-landing")
+        }));
+        let pill = page_rect(&rt, "ask-pill");
+        let [x, _, w, _] = page_rect(&rt, "memory-landing");
+        let [_, y, _, h] = page_rect(&rt, "ask-overlay");
+        assert_eq!(pill, [x + (w - 480.0) / 2.0, y + h - 62.0, 480.0, 48.0]);
+        let poll_ask = |rt: &mut Runtime<State>| {
+            rt.update_if(|s, tx| super::super::poll(s, 0.0, tx));
+            rt.frame(0.0);
+            rt.settle_all();
+            rt.frame(0.0);
+        };
+        click_memory_key(&mut rt, "ask-input");
+        poll_ask(&mut rt);
+        assert!(rt.state.ask_open && rt.state.question.text.is_empty());
+        memory_key(&mut rt, Key::Escape);
+        poll_ask(&mut rt);
+        assert!(!rt.state.ask_open && !rt.state.question.focused);
+        assert_eq!(page_rect(&rt, "ask-pill"), pill);
+
+        click_memory_key(&mut rt, "ask-input");
+        memory_key(&mut rt, Key::Text("What did we decide?".into()));
+        poll_ask(&mut rt);
+        assert!(rt.state.ask_open);
+        assert_eq!(rt.state.question.text, "What did we decide?");
+        assert_eq!(page_rect(&rt, "ask-pill"), pill);
     }
 
     #[test]
@@ -2742,26 +2801,26 @@ mod refresh_tests {
     }
 
     #[test]
-    fn memory_browse_uses_the_shared_shell_and_header() {
+    fn scoped_memory_landing_uses_the_shared_shell_and_header() {
         assert_memory_page_geometry(true);
     }
 
     #[test]
-    fn memory_landing_and_browse_use_the_shared_empty_state() {
-        for (browse, title, body) in [
+    fn memory_landing_uses_the_shared_empty_state() {
+        for (tab, title, body) in [
             (
-                false,
-                "No saved memory yet",
-                "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
-            ),
-            (
-                true,
+                Tab::All,
                 "No memory yet",
                 "Claims appear here after the daily check proposes them and you approve.",
             ),
+            (
+                Tab::Review,
+                "No proposals waiting",
+                "When the daily check suggests a change to memory, it waits here for you to accept or reject it.",
+            ),
         ] {
-            let mut state = memory_page_state(browse);
-            state.memory.tab = Tab::All;
+            let mut state = memory_page_state(true);
+            state.memory.tab = tab;
             state.memory.apply_snapshot(migrated_snapshot());
             let rt = render_memory_page(state, 360.0);
             let elements = rt.elements();
@@ -2784,12 +2843,11 @@ mod refresh_tests {
     #[test]
     fn memory_renders_pending_failed_empty_and_populated_reads() {
         const ERROR: &str = "Reopen Memory or Diary to try again.";
-        for (browse, tab, empty, row_key) in [
-            (false, Tab::All, "No saved memory yet", "memory-need-sample"),
-            (true, Tab::All, "No memory yet", "mrow-sample"),
-            (true, Tab::Review, "No proposals waiting", "mprop-sample"),
+        for (tab, empty, row_key) in [
+            (Tab::All, "No memory yet", "mrow-sample"),
+            (Tab::Review, "No proposals waiting", "mprop-sample"),
         ] {
-            let mut state = memory_page_state(browse);
+            let mut state = memory_page_state(true);
             state.memory.tab = tab;
             let initial = state.memory.begin_refresh(false).unwrap();
             let mut rt = render_memory_page(state, 1320.0);
@@ -2851,7 +2909,7 @@ mod refresh_tests {
         state.memory.search = TextEdit::new("library");
         let generation = state.memory.begin_refresh(false).unwrap();
         let mut rt = render_memory_page(state, 1320.0);
-        assert!(rt.find("memory-need-sample").is_some());
+        assert!(rt.find("mprop-sample").is_some());
         assert!(!has_text(&rt, NO_MATCH));
 
         rt.update(|s, _| {
@@ -2861,10 +2919,10 @@ mod refresh_tests {
             s.memory.finish_refresh(generation, 7, Ok(loaded));
         });
         rt.frame(0.0);
-        assert!(rt.find("memory-need-sample").is_some());
+        assert!(rt.find("mprop-sample").is_some());
         assert!(has_text(&rt, "Saved memory results"));
         assert!(has_text(&rt, NO_MATCH));
-        assert!(!has_text(&rt, "No saved memory yet"));
+        assert!(!has_text(&rt, "No memory yet"));
     }
 
     #[test]
@@ -2946,7 +3004,7 @@ mod refresh_tests {
     }
 
     #[test]
-    fn memory_browse_proposal_rows_follow_the_reading_column() {
+    fn memory_proposal_rows_follow_the_reading_column() {
         let heights = [
             (1320.0, true, true),
             (1400.0, true, true),
@@ -2969,7 +3027,7 @@ mod refresh_tests {
     }
 
     #[test]
-    fn memory_browse_wraps_an_unbroken_source_meeting_title() {
+    fn memory_wraps_an_unbroken_source_meeting_title() {
         const MEETING_ID: &str = "synthetic-workshop";
         let title = "W".repeat(64);
         for (width, column_width, lines) in [(360.0, 328.0, 4.0), (1320.0, 640.0, 3.0)] {
@@ -3130,7 +3188,6 @@ mod refresh_tests {
         state.store.root = root.path().to_owned();
         state.memory = memory;
         let mut rt = render_memory_page(state, 1320.0);
-        click_memory_key(&mut rt, "memory-browse");
         click_memory_key(&mut rt, "memory-filter-type");
         select_memory_item(&mut rt, "Decisions (2)");
         assert_eq!(rt.state.memory.kind, Some(RecordType::Decision));
@@ -3217,16 +3274,14 @@ mod refresh_tests {
     fn memory_view_buttons_persist_all_and_pending_across_launches() {
         let root = tempfile::tempdir().unwrap();
         let launch = || {
-            let mut state = memory_page_state(false);
+            let mut state = memory_page_state(true);
             state.store.root = root.path().to_owned();
             state.open_memory();
             let mut conflict = sample_proposal();
             conflict.proposal.id = "conflict".into();
             conflict.proposal.op = ProposalOp::Supersede;
             state.memory.proposals = vec![sample_proposal(), conflict];
-            let mut rt = render_memory_page(state, 1320.0);
-            click_memory_key(&mut rt, "memory-browse");
-            rt
+            render_memory_page(state, 1320.0)
         };
         let mut rt = launch();
         let saved_all = sidenote::core::UiPrefs::load(root.path());
@@ -3235,7 +3290,6 @@ mod refresh_tests {
             s.check_open = true;
         });
         click_memory_key(&mut rt, "diary-memory-all");
-        click_memory_key(&mut rt, "memory-browse");
         assert_eq!(rt.state.memory.tab, Tab::Review);
         press_memory_button(&mut rt, "memory-view-Pending");
         assert!(sidenote::core::UiPrefs::load(root.path()).memory_pending);

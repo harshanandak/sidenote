@@ -1,4 +1,4 @@
-//! Needs you and Browse use the same pending proposal snapshot.
+//! Memory search, filters, and the actions that accompany the list.
 use super::*;
 use crate::ui::widgets::ButtonDisabled;
 use crate::ui::{cards, icons};
@@ -19,18 +19,14 @@ pub(super) fn count(s: &State, p: Palette) -> El {
         .key("memory-count")
 }
 
-fn search(s: &State, k: &Kit, p: Palette) -> El {
+pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
     TextInput::new(&s.memory.search)
         .plain()
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::ROW)
         .placeholder("Ask or search what Sidenote remembers")
         .on_edit(|s: &mut State| &mut s.memory.search)
-        .on_change(|s: &mut State, _| {
-            if s.memory.browse {
-                s.reconcile_memory_selection();
-            }
-        })
+        .on_change(|s: &mut State, _| s.reconcile_memory_selection())
         .on_key(search_key)
         .on_submit(|s: &mut State, _| {
             let q = s.memory.search.text.clone();
@@ -406,7 +402,7 @@ fn proposal(s: &State, k: &Kit, pp: &PendingProposal, p: Palette) -> El {
     }
     if !s.memory.migrated {
         body = body.child(roles::META.wrap(
-            "Browse all to review the existing memory format before accepting changes.",
+            "Accept the migration above before accepting this proposal.",
             p.soft,
         ));
     }
@@ -622,42 +618,9 @@ fn legacy_comments(s: &State, p: Palette) -> Option<El> {
     Some(list)
 }
 
-pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
+pub(super) fn migration_proposals(s: &State, k: &Kit, p: Palette) -> El {
     let m = &s.memory;
-    let total = m.count_kind(None);
-    let actions = (total > 0 || !m.proposals.is_empty())
-        .then(|| {
-            button(
-                if total == 0 {
-                    "Browse all".into()
-                } else {
-                    format!("Browse all {total}")
-                },
-                "memory-browse",
-                false,
-                p,
-            )
-            .on_press(|s: &mut State| {
-                s.close_record();
-                s.memory.browse = true;
-            })
-        })
-        .into_iter()
-        .collect();
-    let meta = (!m.records.is_empty() || !m.proposals.is_empty()).then(|| count(s, p));
-    let header = screen_header(text("Memory").key("memory-title"), meta, actions, p);
-    let mut content = col()
-        .w_full()
-        .gap(12.0)
-        .child(search(s, k, p).w_full().mb(6.0));
     let query = m.search.text.trim().to_lowercase();
-    if m.can_show_empty() && query.is_empty() && m.records.is_empty() && m.proposals.is_empty() {
-        content = content.child(memory_empty(
-            "No saved memory yet",
-            "Daily check suggests facts from your meetings. Review them here and approve the ones you want Sidenote to remember.",
-            p,
-        ));
-    }
     let pending: Vec<_> = m
         .proposals
         .iter()
@@ -668,69 +631,17 @@ pub(super) fn column(s: &State, k: &Kit, p: Palette) -> El {
                     .contains(&query)
         })
         .collect();
-    if !pending.is_empty() || (!query.is_empty() && m.can_show_empty()) {
-        content = content.child(roles::GROUP.wrap(
-            format!("Needs you · {} of at most 5", pending.len().min(5)),
-            p.soft,
-        ));
-        for pp in pending.into_iter().take(5) {
-            content = content.child(proposal(s, k, pp, p));
-        }
-        if m.proposals.len() > 5 {
-            content = content
-                .child(roles::META.wrap("Browse all to see the remaining proposals.", p.soft));
-        }
-    }
-    if !query.is_empty() {
-        let mut records = m
-            .records
-            .iter()
-            .filter(|r| r.status == RecordStatus::Active && m.matches_query(r))
-            .peekable();
-        let no_matches = records.peek().is_none();
-        if !no_matches || m.can_show_empty() {
-            content = content.child(roles::GROUP.wrap("Saved memory results", p.soft));
-        }
-        for record in records {
-            let id = record.id.clone();
-            content = content.child(
-                cards::panel(p).child(
-                    cards::row_shell()
-                        .child(cards::copy(
-                            roles::NAME
-                                .wrap(plain(record.text.as_deref().unwrap_or_default()), p.ink),
-                            &record.project.clone().unwrap_or_default(),
-                            p,
-                        ))
-                        .child(
-                            button("Open", format!("memory-search-{}", record.id), false, p)
-                                .on_press(move |s: &mut State| s.open_record(&id)),
-                        ),
-                ),
-            );
-        }
-        if no_matches && m.can_show_empty() {
-            content = content.child(state_message(
-                roles::SMALL.wrap(
-                    "No saved memory matches this search. Press Enter to ask Sidenote.",
-                    p.soft,
-                ),
-                "memory-record-no-match",
-            ));
-        }
-    } else {
-        content = content
-            .children(legacy_comments(s, p))
-            .children(super::settled::section(s, p))
-            .child(recent(s, p));
-    }
-    let doc = col()
-        .key("memory-top")
-        .pt(22.0)
-        .pb(56.0)
-        .child(header)
-        .child(content);
-    let viewport = crate::ui::ask::page_scroll(s, page_shell(doc, None, p), "memory-scroll");
-    let pane = col().key("memory-landing");
-    pane.grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
+    col()
+        .w_full()
+        .gap(12.0)
+        .children(pending.into_iter().map(|pp| proposal(s, k, pp, p)))
+}
+
+pub(super) fn history(s: &State, p: Palette) -> El {
+    col()
+        .w_full()
+        .gap(12.0)
+        .children(legacy_comments(s, p))
+        .children(super::settled::section(s, p))
+        .child(recent(s, p))
 }
