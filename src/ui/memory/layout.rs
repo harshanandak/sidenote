@@ -11,14 +11,6 @@ pub(super) fn proposals(
     matching_proposals(m, kind, Some(m.tab))
 }
 
-fn proposal_tab(pp: &PendingProposal) -> Tab {
-    if pp.proposal.op == ProposalOp::Supersede {
-        Tab::Conflicts
-    } else {
-        Tab::Review
-    }
-}
-
 fn all_includes_proposals(m: &MemState) -> bool {
     m.scope == Scope::Active
 }

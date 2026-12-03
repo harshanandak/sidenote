@@ -38,6 +38,14 @@ pub enum Tab {
     Accepted,
 }
 
+pub(super) fn proposal_tab(pp: &PendingProposal) -> Tab {
+    if pp.proposal.op == ProposalOp::Supersede {
+        Tab::Conflicts
+    } else {
+        Tab::Review
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Scope {
     Active,

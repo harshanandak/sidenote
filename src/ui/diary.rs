@@ -3,7 +3,7 @@
 use super::{
     State, check,
     list::text_title,
-    memory::Tab,
+    memory::{Tab, proposal_tab},
     roles,
     tasks::chevron,
     theme::Palette,
@@ -974,11 +974,15 @@ impl State {
         }
         self.remember_diary();
         self.open_memory();
-        self.memory.tab = Tab::Review;
         self.memory.kind = None;
         self.memory.project = None;
         self.memory.meeting = None;
         self.memory.search = rune::TextEdit::default();
+        let mut tabs = self.memory.proposals.iter().map(proposal_tab);
+        self.memory.tab = match tabs.next() {
+            Some(Tab::Conflicts) if tabs.all(|tab| tab == Tab::Conflicts) => Tab::Conflicts,
+            _ => Tab::Review,
+        };
     }
     fn remember_diary(&mut self) {
         self.check.diary_return = Some(format!(
@@ -1037,8 +1041,9 @@ impl State {
                     return;
                 };
                 let kind = proposal.proposal.record_type;
+                let tab = proposal_tab(proposal);
                 self.open_memory();
-                self.memory.tab = Tab::Review;
+                self.memory.tab = tab;
                 self.memory.kind = self.memory.kind.filter(|selected| *selected == kind);
                 self.memory.project = None;
                 self.memory.meeting = None;
@@ -1541,6 +1546,100 @@ fn rail_key(_s: &mut State, event: &KeyEvent, tx: &mut Tx) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn diary_conflicts_only() {
+        let date = local_day(&super::super::memory::sample_proposal().created_at).unwrap();
+        let fold = format!("diary-fold-{date}:outcomes");
+        let link = format!("diary-proposals-{date}");
+        check_proposal_route("diary_conflicts_only", false, &[&fold, &link]);
+    }
+
+    #[test]
+    fn diary_mixed_queue() {
+        check_proposal_route("diary_mixed_queue", true, &["diary-memory-all"]);
+    }
+
+    #[test]
+    fn diary_supersede() {
+        check_proposal_route("diary_supersede", false, &["diary-proposal-0"]);
+    }
+
+    fn check_proposal_route(name: &str, mixed: bool, links: &[&str]) {
+        use crate::ui::{self, isolated_process, memory::sample_proposal, theme};
+        use rune::{Env, Runtime, text::TextSystem};
+        use sidenote::core::memory::{MemoryFile, MigrationInfo, ProposalOp};
+        use std::{fs, time::Instant};
+
+        let name = format!("ui::diary::tests::{name}");
+        if isolated_process::run("SIDENOTE_DIARY_PROPOSAL_TEST", &name, |root| {
+            let mut conflict = sample_proposal();
+            conflict.proposal.id = "conflict".into();
+            conflict.proposal.op = ProposalOp::Supersede;
+            let accepted_at = conflict.created_at.clone();
+            let mut proposals = vec![conflict];
+            proposals.extend(mixed.then(sample_proposal));
+            let file = MemoryFile {
+                proposals,
+                migration: Some(MigrationInfo {
+                    version: 1,
+                    source_path: "synthetic".into(),
+                    fingerprint: "fixture".into(),
+                    accepted_at,
+                }),
+                ..Default::default()
+            };
+            fs::create_dir_all(root.join("memory")).unwrap();
+            fs::write(
+                root.join("memory/records.json"),
+                serde_json::to_vec(&file).unwrap(),
+            )
+            .unwrap();
+        }) {
+            return;
+        }
+
+        let mut state = State::new_in(Some(core::StateStore::new(core::state_dir())), false);
+        state.config.features.memory = true;
+        state.config.features.daily_check = true;
+        state.app_w.set(1320.0);
+        ui::scene_sidebar(&mut state, true);
+        let mut rt = Runtime::with_text(
+            state,
+            ui::view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.on_key = Some(ui::on_key);
+        rt.poll = Some(ui::poll);
+        for key in std::iter::once("view-check").chain(links.iter().copied()) {
+            rt.update(|_, tx| tx.focus(key, true));
+            rt.frame(0.0);
+            rt.key(Key::Text(" ".into()).into());
+            let deadline = Instant::now() + std::time::Duration::from_secs(2);
+            loop {
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+                if !rt.state.memory.refresh_pending {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "Memory refresh timed out");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        let (tab, id) = if mixed {
+            (Tab::Review, "sample")
+        } else {
+            (Tab::Conflicts, "conflict")
+        };
+        assert!(rt.state.on_memory());
+        assert_eq!(rt.state.memory.tab, tab);
+        assert!(rt.find(&format!("mprop-{id}")).is_some());
+        assert_eq!(rt.state.memory.shown_ids(), [id]);
+        isolated_process::acknowledge_pass();
+    }
 
     #[test]
     fn diary_memory_routes_reveal_targets_without_overwriting_saved_type() {
