@@ -190,6 +190,15 @@ fn begin_idle(rt: &mut Runtime<State>) {
     observed(rt);
     deliver_status(rt);
 }
+
+fn miss_poll(api: &Fixture, rt: &mut Runtime<State>) {
+    api.data.lock().unwrap().status_timeout = true;
+    let sample = sample_status(|| rt.state.hex.engine.status_for_command());
+    api.data.lock().unwrap().status_timeout = false;
+    assert!(matches!(sample.1, Err(HexError::Timeout)));
+    rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(sample)));
+    rt.frame(0.2);
+}
 fn write_notes(rt: &mut Runtime<State>, text: &str) {
     tap(rt, "live-notes-input");
     type_text(rt, text);
@@ -269,6 +278,8 @@ fn recording_without_id_keeps_safety_stop() {
     assert!(session(&rt).pending_start_ms.is_some());
     assert!(!rt.state.hex_status_unknown() && rt.find("hex-error").is_none());
     assert!(rt.state.hex_recording());
+    miss_poll(&api, &mut rt);
+    assert!(session(&rt).pending_start_ms.is_some());
     start_fixture(&api, "idle", None);
     deliver_status(&mut rt);
     assert_eq!(
@@ -1348,6 +1359,90 @@ fn apply_result_for_start(rt: &mut Runtime<State>, sequence: u64) {
 }
 
 const INSTALL_WAIT: Option<&str> = Some("Waiting for the Hex recording command.");
+
+restore_test!(post_click_recording_does_not_override_busy, {
+    let (api, mut rt) = fixture_runtime();
+    api.data.lock().unwrap().start_reply = Some((
+        200,
+        r#"{"version":6,"status":"error","code":"busy"}"#.into(),
+    ));
+    click_new(&mut rt);
+    let id = session(&rt).id;
+    start_fixture(&api, "recording", None);
+    deliver_status(&mut rt);
+    assert!(rt.state.hex_fresh_recording());
+    finish_busy(&mut rt);
+    assert_eq!(rt.state.hex.error, Some("Hex is busy."));
+    start_fixture(&api, "recording", Some("300-3"));
+    deliver_status(&mut rt);
+    assert!(
+        meeting_parts::read(&sidenote::core::state_dir(), &id)
+            .unwrap()
+            .is_none()
+    );
+});
+
+restore_test!(resume_keeps_its_pending_part_through_a_missed_poll, {
+    let (api, mut rt) = fixture_runtime();
+    let id = restore_paused(&mut rt);
+    start_fixture(&api, "idle", None);
+    tap(&mut rt, "meeting-resume");
+    finish_busy(&mut rt);
+    observed(&mut rt);
+    start_fixture(&api, "recording", None);
+    deliver_status(&mut rt);
+    expire_pending(&mut rt);
+    miss_poll(&api, &mut rt);
+    assert!(session(&rt).pending_start_ms.is_some());
+    start_fixture(&api, "recording", Some("300-3"));
+    deliver_status(&mut rt);
+    let resumed = session(&rt);
+    assert_eq!(resumed.id, id);
+    assert_eq!(resumed.parts[1].id, "300-3");
+});
+
+restore_test!(out_of_order_recording_reply_counts_as_evidence_only, {
+    let (api, mut rt) = fixture_runtime();
+    start_fixture(&api, "idle", None);
+    begin_idle(&mut rt);
+    start_fixture(&api, "recording", None);
+    let older = command_status_sample(&rt.state);
+    start_fixture(&api, "idle", None);
+    deliver_status(&mut rt);
+    rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(older)));
+    assert!(!rt.state.hex_recording());
+    expire_pending(&mut rt);
+    deliver_status(&mut rt);
+    assert_eq!(
+        rt.state.hex.error,
+        Some("Hex recorded, but Sidenote could not identify the meeting.")
+    );
+});
+
+restore_test!(stop_completion_retires_an_empty_unchanged_start, {
+    let (api, mut rt) = fixture_runtime();
+    api.data.lock().unwrap().start_reply = Some((
+        200,
+        r#"{"version":6,"status":"done","changed":false}"#.into(),
+    ));
+    start_fixture(&api, "recording", None);
+    begin_idle(&mut rt);
+    let id = session(&rt).id;
+    let (arrived, release) = api.hold_stop();
+    tap(&mut rt, "hex-stop");
+    arrived.recv_timeout(Duration::from_secs(2)).unwrap();
+    deliver_status(&mut rt);
+    assert!(rt.state.hex_stop_pending());
+    release.send(()).unwrap();
+    finish_busy(&mut rt);
+    api.assert_stops(1);
+    assert!(rt.state.live.is_none());
+    assert!(
+        meeting_parts::read(&sidenote::core::state_dir(), &id)
+            .unwrap()
+            .is_none()
+    );
+});
 
 restore_test!(
     status_requested_before_start_cannot_keep_a_refused_attempt_open,

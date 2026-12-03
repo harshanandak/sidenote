@@ -24,8 +24,8 @@ pub use settings::{
 };
 use sidenote::hex_engine::{
     AudioRetention, Capabilities, EngineState, Feature, HexEngine, HexError, ModelInfo, ModelState,
-    RecordStopResult, Recording, Setting, StartOutcome, StatusSample, Support, VocabularyEntry,
-    sample_status,
+    RecordStopResult, Recording, Setting, StartFailure, StartOutcome, StatusSample, Support,
+    VocabularyEntry, sample_status,
 };
 use sidenote::hex_install::{Installation, State as InstallState};
 use std::{
@@ -809,6 +809,13 @@ impl State {
                         }
                         Ok(())
                     }
+                    StartOutcome::Failed {
+                        kind: StartFailure::Busy,
+                        error,
+                    } => {
+                        self.hex_retire_start(plain(&error));
+                        return;
+                    }
                     StartOutcome::Failed { error, .. } => Err(error),
                 };
                 self.hex_done(Action::Start, result);
@@ -818,6 +825,15 @@ impl State {
     }
 
     fn hex_accept_status(&mut self, (sent, result): &StatusSample) -> bool {
+        // A late recording reply is evidence for Start, even after idle wins status ordering.
+        if let Some(start) = &mut self.hex.start_observation
+            && *sent > start.requested_at
+            && result
+                .as_ref()
+                .is_ok_and(|state| state.meeting_state == "recording")
+        {
+            start.recording_seen = true;
+        }
         if self
             .hex
             .last_status_request
@@ -913,22 +929,9 @@ impl State {
         }
         self.hex.status = Some(r);
         if self.hex_fresh_recording() {
-            if let Some(start) = &mut self.hex.start_observation
-                && now > start.requested_at
-            {
-                start.recording_seen = true;
-            }
             let failure = self.hex.start_failure.take();
             self.hex.error.take_if(|error| Some(*error) == failure);
             self.hex.retry_start = None;
-        } else if self.hex_stop_confirmed()
-            && let Some(start) = &self.hex.start_observation
-            && start
-                .resolved
-                .is_some_and(|(at, unchanged)| unchanged && now >= at)
-            && self.pending_recording_start()
-        {
-            self.hex_retire_start(start.failure_message(true));
         }
         if show_meetings_setup && !super::isolated() {
             self.open_hex();
@@ -1394,27 +1397,32 @@ impl State {
     }
 
     pub(super) fn hex_expire_start(&mut self) -> bool {
-        if (!self.hex.record_busy || self.hex_owns_live_start())
-            && !self.hex_fresh_recording()
-            && self.start_confirmation_left() == Some(Duration::ZERO)
+        if (self.hex.record_busy || self.hex_stop_pending()) && !self.hex_owns_live_start()
+            || self
+                .hex
+                .state()
+                .is_some_and(|state| state.meeting_state == "recording")
         {
-            let message =
-                self.hex
-                    .start_observation
-                    .as_ref()
-                    .map_or(START_CONFIRMATION_MISSING, |start| {
-                        let terminal = self.hex_stop_confirmed()
-                            && self.hex.start_command.is_none()
-                            && start
-                                .resolved
-                                .zip(self.hex.last_status_request)
-                                .is_some_and(|((at, _), observed)| observed >= at);
-                        start.failure_message(terminal)
-                    });
-            self.hex_retire_start(message);
-            return true;
+            return false;
         }
-        false
+        let start = self.hex.start_observation.as_ref();
+        let resolved = start.and_then(|start| start.resolved);
+        let terminal = self.hex_stop_confirmed()
+            && self.hex.start_command.is_none()
+            && resolved
+                .zip(self.hex.last_status_request)
+                .is_some_and(|((at, _), observed)| observed >= at);
+        let unchanged = terminal
+            && self.pending_recording_start()
+            && resolved.is_some_and(|(_, unchanged)| unchanged);
+        if !unchanged && self.start_confirmation_left() != Some(Duration::ZERO) {
+            return false;
+        }
+        let message = start.map_or(START_CONFIRMATION_MISSING, |start| {
+            start.failure_message(terminal)
+        });
+        self.hex_retire_start(message);
+        true
     }
 
     pub(super) fn hex_retire_start(&mut self, message: &'static str) {
