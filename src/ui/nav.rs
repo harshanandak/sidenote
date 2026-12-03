@@ -818,7 +818,7 @@ pub(super) fn recording_words(s: &State, narrow: bool) -> String {
         }
         .into();
     }
-    if s.pending_recording_start() {
+    if s.pending_recording_start() && !s.hex_start_recording_observed() {
         return "Starting".into();
     }
     let clock = s
@@ -879,7 +879,7 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
         (RecordingStatus::Unknown, _) if narrow => "Unknown".into(),
         _ => words.clone(),
     };
-    let dot = if s.pending_recording_start() {
+    let dot = if s.pending_recording_start() && !s.hex_start_recording_observed() {
         None
     } else {
         match status {

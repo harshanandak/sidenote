@@ -190,6 +190,15 @@ fn begin_idle(rt: &mut Runtime<State>) {
     observed(rt);
     deliver_status(rt);
 }
+
+fn miss_poll(api: &Fixture, rt: &mut Runtime<State>) {
+    api.data.lock().unwrap().status_timeout = true;
+    let sample = sample_status(|| rt.state.hex.engine.status_for_command());
+    api.data.lock().unwrap().status_timeout = false;
+    assert!(matches!(sample.1, Err(HexError::Timeout)));
+    rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(sample)));
+    rt.frame(0.2);
+}
 fn write_notes(rt: &mut Runtime<State>, text: &str) {
     tap(rt, "live-notes-input");
     type_text(rt, text);
@@ -258,9 +267,25 @@ fn recording_without_id_keeps_safety_stop() {
     deliver_status(&mut rt);
     assert_eq!(session(&rt).id, first);
     assert!(session(&rt).pending_start_ms.is_some());
+    assert_eq!(
+        element(&rt, "recording-open").label.as_deref(),
+        Some("Recording 0:01. Open the live meeting")
+    );
+    assert!(rt.find("recording-live-dot").is_some());
     assert!(element(&rt, "hex-stop").focusable);
     expire_pending(&mut rt);
     deliver_status(&mut rt);
+    assert!(session(&rt).pending_start_ms.is_some());
+    assert!(!rt.state.hex_status_unknown() && rt.find("hex-error").is_none());
+    assert!(rt.state.hex_recording());
+    miss_poll(&api, &mut rt);
+    assert!(session(&rt).pending_start_ms.is_some());
+    start_fixture(&api, "idle", None);
+    deliver_status(&mut rt);
+    assert_eq!(
+        rt.state.hex.error,
+        Some("Hex recorded, but Sidenote could not identify the meeting.")
+    );
     let root = sidenote::core::state_dir();
     let notes = meeting_parts::inputs(&root).join(&first).join("notes.md");
     wait_for_retirement(&mut rt, &notes);
@@ -270,13 +295,9 @@ fn recording_without_id_keeps_safety_stop() {
         std::fs::read_to_string(notes).unwrap(),
         "notes before an idless recording"
     );
-    assert!(rt.state.hex_status_unknown());
-    assert!(
-        element(&rt, "recording-open")
-            .label
-            .unwrap()
-            .contains("unknown")
-    );
+    start_fixture(&api, "recording", None);
+    deliver_status(&mut rt);
+    assert!(!rt.state.hex_status_unknown() && rt.find("hex-error").is_none());
     assert!(element(&rt, "hex-stop").focusable);
     tap(&mut rt, "hex-stop");
     finish_busy(&mut rt);
@@ -1164,9 +1185,10 @@ fn failed_start_retry_keeps_controls(api: &Fixture, rt: &mut Runtime<State>) {
         let mut data = api.data.lock().unwrap();
         data.start_failure = false;
         data.start_records = true;
-        data.meeting_state = Some("recording");
+        data.meeting_state = None;
     }
     click_new(rt);
+    apply_start_recheck(rt);
     wait_starts(api, 2);
     finish_busy(rt);
     observed(rt);
@@ -1199,12 +1221,13 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
     let refusal = |code| json!({"version":6,"status":"error","code":code}).to_string();
     let done = |changed| json!({"version":6,"status":"done","changed":changed}).to_string();
     let expired = "Hex didn't start recording.";
+    let missing = "Still waiting for Hex to confirm recording.";
     let cases = [
         (200, refusal("busy"), "Hex is busy.", false),
         (200, refusal("unavailable"), "Hex is unavailable.", false),
         (200, done(false), expired, false),
         (504, String::new(), "Hex did not answer in time.", false),
-        (200, done(true), expired, true),
+        (200, done(true), missing, true),
     ];
     for (http, reply, message, wait) in cases {
         let (api, mut rt) = fixture_runtime();
@@ -1213,6 +1236,10 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
         let id = session(&rt).id;
         let sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
         finish_busy(&mut rt);
+        if message == expired {
+            assert_starting(&rt);
+            observed(&mut rt);
+        }
         if wait {
             assert_starting(&rt);
             api.data.lock().unwrap().status_timeout = true;
@@ -1248,16 +1275,29 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
             deliver_status(&mut rt);
             assert!(rt.state.live.is_none());
             assert!(rt.state.hex_status_unknown());
-            assert!(rt.find("hex-start-retry").is_some());
+            assert!(rt.find("hex-start-retry").is_none());
+            assert!(rt.find("hex-error-dismiss").is_some());
             start_fixture(&api, "recording", None);
             deliver_status(&mut rt);
             assert!(rt.state.live.is_none());
+            assert!(!rt.state.hex_status_unknown() && rt.find("hex-start-retry").is_none());
             assert!(rt.find("hex-stop").is_some());
+            api.data.lock().unwrap().status_timeout = true;
+            let sample = sample_status(|| rt.state.hex.engine.status_for_command());
+            assert!(matches!(sample.1, Err(HexError::Timeout)));
+            rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(sample)));
+            rt.frame(0.2);
+            assert_eq!(
+                element(&rt, "recording-open").label.as_deref(),
+                Some("Recording status unknown. Open the live meeting")
+            );
+            assert!(element(&rt, "hex-stop").focusable);
         }
 
         if message == "Hex is busy." {
             let release = hold_start(&api, false, false, "idle");
             tap(&mut rt, "hex-start-retry");
+            apply_start_recheck(&mut rt);
             let newer = session(&rt).id;
             let command_sequence = rt.state.hex.start_command.as_ref().unwrap().sequence;
             assert_ne!(command_sequence, sequence);
@@ -1275,12 +1315,23 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
             assert!(meeting_parts::read(&root, &newer).unwrap().is_none());
             assert!(!rt.state.hex_stop_pending());
             assert_eq!(rt.state.install_blocker(), INSTALL_WAIT);
+            rt.frame(0.2);
+            assert!(rt.find("hex-start-retry").is_none());
+            assert!(rt.find("hex-error-dismiss").is_some());
             release.send(()).unwrap();
             apply_result_for_start(&mut rt, command_sequence);
-            assert_eq!(rt.state.hex.error, Some(expired));
+            assert_eq!(rt.state.hex.error, Some(missing));
             assert_eq!(rt.state.install_blocker(), None);
         }
     }
+}
+
+fn apply_start_recheck(rt: &mut Runtime<State>) {
+    let idle = take_hex_event(rt, |event| {
+        matches!(event, Event::Hex(Msg::RecheckStart(_)))
+    });
+    rt.update(|s, _| s.apply_event(idle));
+    rt.frame(0.2);
 }
 
 fn take_hex_event(rt: &mut Runtime<State>, wanted: impl Fn(&Event) -> bool) -> Event {
@@ -1308,6 +1359,159 @@ fn apply_result_for_start(rt: &mut Runtime<State>, sequence: u64) {
 }
 
 const INSTALL_WAIT: Option<&str> = Some("Waiting for the Hex recording command.");
+
+restore_test!(post_click_recording_does_not_override_refusal, {
+    for (code, message) in [
+        ("busy", "Hex is busy."),
+        ("feature-off", "That feature is off in Hex."),
+        ("unavailable", "Hex is unavailable."),
+        ("not-ready", "Hex is not ready yet."),
+    ] {
+        assert_refused_start_retires(code, message);
+    }
+});
+
+fn assert_refused_start_retires(code: &str, message: &str) {
+    let (api, mut rt) = fixture_runtime();
+    api.data.lock().unwrap().start_reply = Some((
+        200,
+        json!({"version":6,"status":"error","code":code}).to_string(),
+    ));
+    click_new(&mut rt);
+    let id = session(&rt).id;
+    start_fixture(&api, "recording", None);
+    deliver_status(&mut rt);
+    assert!(rt.state.hex_fresh_recording());
+    finish_busy(&mut rt);
+    assert_eq!(rt.state.hex.error, Some(message));
+    let root = sidenote::core::state_dir();
+    let retired = || meeting_parts::read(&root, &id).unwrap().is_none();
+    assert!(retired());
+    start_fixture(&api, "recording", Some("300-3"));
+    deliver_status(&mut rt);
+    assert!(retired());
+}
+
+restore_test!(resume_keeps_its_pending_part_through_a_missed_poll, {
+    let (api, mut rt) = fixture_runtime();
+    let id = restore_paused(&mut rt);
+    start_fixture(&api, "idle", None);
+    tap(&mut rt, "meeting-resume");
+    finish_busy(&mut rt);
+    observed(&mut rt);
+    start_fixture(&api, "recording", None);
+    deliver_status(&mut rt);
+    expire_pending(&mut rt);
+    miss_poll(&api, &mut rt);
+    assert!(session(&rt).pending_start_ms.is_some());
+    start_fixture(&api, "recording", Some("300-3"));
+    deliver_status(&mut rt);
+    let resumed = session(&rt);
+    assert_eq!(resumed.id, id);
+    assert_eq!(resumed.parts[1].id, "300-3");
+});
+
+restore_test!(out_of_order_recording_reply_counts_as_evidence_only, {
+    let (api, mut rt) = fixture_runtime();
+    start_fixture(&api, "idle", None);
+    begin_idle(&mut rt);
+    start_fixture(&api, "recording", None);
+    let older = command_status_sample(&rt.state);
+    start_fixture(&api, "idle", None);
+    deliver_status(&mut rt);
+    rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(older)));
+    assert!(!rt.state.hex_recording());
+    expire_pending(&mut rt);
+    deliver_status(&mut rt);
+    assert_eq!(
+        rt.state.hex.error,
+        Some("Hex recorded, but Sidenote could not identify the meeting.")
+    );
+});
+
+restore_test!(stop_completion_retires_an_empty_unchanged_start, {
+    let (api, mut rt) = fixture_runtime();
+    api.data.lock().unwrap().start_reply = Some((
+        200,
+        r#"{"version":6,"status":"done","changed":false}"#.into(),
+    ));
+    start_fixture(&api, "recording", None);
+    begin_idle(&mut rt);
+    let id = session(&rt).id;
+    let (arrived, release) = api.hold_stop();
+    tap(&mut rt, "hex-stop");
+    arrived.recv_timeout(Duration::from_secs(2)).unwrap();
+    deliver_status(&mut rt);
+    assert!(rt.state.hex_stop_pending());
+    release.send(()).unwrap();
+    finish_busy(&mut rt);
+    api.assert_stops(1);
+    assert!(rt.state.live.is_none());
+    assert!(
+        meeting_parts::read(&sidenote::core::state_dir(), &id)
+            .unwrap()
+            .is_none()
+    );
+});
+
+restore_test!(
+    status_requested_before_start_cannot_keep_a_refused_attempt_open,
+    {
+        let (api, mut rt) = fixture_runtime();
+        start_fixture(&api, "recording", None);
+        api.data.lock().unwrap().start_reply = Some((
+            200,
+            json!({"version":6,"status":"error","code":"busy"}).to_string(),
+        ));
+        let before_click = command_status_sample(&rt.state);
+        click_new(&mut rt);
+        let id = session(&rt).id;
+        rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(before_click)));
+        rt.frame(0.2);
+        assert!(rt.state.hex_fresh_recording());
+        assert_eq!(
+            element(&rt, "recording-open").label.as_deref(),
+            Some("Starting. Open the live meeting")
+        );
+        assert!(rt.find("recording-live-dot").is_none());
+        finish_busy(&mut rt);
+        let root = sidenote::core::state_dir();
+        assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+        assert_eq!(rt.state.hex.error, Some("Hex is busy."));
+        assert!(rt.find("hex-start-retry").is_none());
+        start_fixture(&api, "recording", Some("300-3"));
+        deliver_status(&mut rt);
+        assert!(meeting_parts::read(&root, &id).unwrap().is_none());
+        assert_eq!(api.data.lock().unwrap().starts, 1);
+    }
+);
+
+restore_test!(unchanged_start_outcome_cannot_retire_a_later_resume, {
+    let (api, mut rt) = fixture_runtime();
+    api.data.lock().unwrap().start_reply = Some((
+        200,
+        json!({"version":6,"status":"done","changed":false}).to_string(),
+    ));
+    click_new(&mut rt);
+    start_fixture(&api, "recording", Some("300-3"));
+    finish_busy(&mut rt);
+    observed(&mut rt);
+    let first = session(&rt);
+    assert_eq!(first.parts[0].id, "300-3");
+    tap(&mut rt, "meeting-pause");
+    finish_busy(&mut rt);
+    assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Paused);
+    let resume = hold_start(&api, false, false, "idle");
+    tap(&mut rt, "meeting-resume");
+    wait_starts(&api, 2);
+    deliver_status(&mut rt);
+    let pending = session(&rt);
+    assert_eq!(pending.id, first.id);
+    assert!(pending.pending_start_ms.is_some());
+    assert!(rt.state.hex_owns_live_start());
+    resume.send(()).unwrap();
+    finish_busy(&mut rt);
+});
 
 #[test]
 fn retired_start_requires_a_fresh_recheck_and_cannot_release_a_newer_command() {
