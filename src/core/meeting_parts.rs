@@ -791,9 +791,19 @@ impl Meeting {
         let Some(since) = self.pending_start_ms else {
             return Ok(false);
         };
-        let Some((id, at, manifest)) = adoption_candidate(hex, since, &self.parts) else {
+        let Ok(Some(candidate)) = adoption_candidate(hex, since, &self.parts) else {
             return Ok(false);
         };
+        self.adopt_candidate(root, wire, active, candidate)
+    }
+
+    fn adopt_candidate(
+        &mut self,
+        root: &Path,
+        wire: Option<&str>,
+        active: bool,
+        (id, at, manifest): (String, i64, serde_json::Value),
+    ) -> io::Result<bool> {
         if wire.is_some_and(|wire| wire != id)
             || (!active && manifest["status"] != "complete")
             || (active
@@ -836,7 +846,18 @@ impl Meeting {
         {
             return Ok(self);
         }
-        self.adopt_part(root, hex, None, false)?;
+        if let Some(since) = self.pending_start_ms {
+            match adoption_candidate(hex, since, &self.parts) {
+                Ok(Some(candidate)) => {
+                    self.adopt_candidate(root, None, false, candidate)?;
+                }
+                Ok(None) if self.terminal_reason.is_some() => {
+                    self = retire_start(root, &self.id, since, None)?
+                        .ok_or(io::ErrorKind::NotFound)?;
+                }
+                _ => {}
+            }
+        }
         self.restore_view(root, hex)
     }
 
@@ -887,11 +908,11 @@ fn adoption_candidate(
     hex: &Path,
     since: i64,
     owned: &[Part],
-) -> Option<(String, i64, serde_json::Value)> {
-    let mut entries = file_reads::dir_iter(hex).ok()?;
+) -> io::Result<Option<(String, i64, serde_json::Value)>> {
+    let mut entries = file_reads::dir_iter(hex)?;
     let mut found = None;
     for entry in entries.by_ref().take(file_reads::ENTRIES_MAX) {
-        let entry = entry.ok()?;
+        let entry = entry?;
         if !file_reads::directory(&entry.path()) {
             continue;
         }
@@ -899,17 +920,24 @@ fn adoption_candidate(
         if !valid(&id) || owned.iter().any(|p| p.id == id) {
             continue;
         }
-        let raw = file_reads::read(&entry.path().join("manifest.json"), 1024 * 1024).ok()?;
-        let manifest: serde_json::Value = serde_json::from_slice(&raw).ok()?;
-        let at = manifest["created_at_ms"].as_i64()?;
+        let raw = file_reads::read(&entry.path().join("manifest.json"), 1024 * 1024)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&raw)?;
+        let at = manifest["created_at_ms"]
+            .as_i64()
+            .ok_or_else(|| store_io::invalid("Recording manifest has no start time"))?;
         if in_window(since, at)
             && (!manifest_matches_part(&manifest, &id)
                 || found.replace((id, at, manifest)).is_some())
         {
-            return None;
+            return Err(store_io::invalid(
+                "Could not identify the resumed recording",
+            ));
         }
     }
-    entries.next().is_none().then_some(found).flatten()
+    if entries.next().is_some() {
+        return Err(store_io::invalid("Could not scan all recording manifests"));
+    }
+    Ok(found)
 }
 
 /// A finished notification can beat the UI's first status reply after Start.

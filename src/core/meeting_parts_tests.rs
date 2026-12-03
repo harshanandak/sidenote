@@ -1919,3 +1919,31 @@ fn restoring_ended_meeting_with_a_failed_resume_refreshes_duration_and_view() {
         &serde_json::to_vec_pretty(&restored.view_manifest()).unwrap(),
     );
 }
+
+#[test]
+fn restoring_ended_meeting_keeps_a_resume_with_a_live_candidate() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let hex = root.join("hex");
+    let id = "100-1";
+    part(&hex, id, 12_000, "complete");
+    Meeting::begin(root, id, 100).unwrap();
+    let mut ended = end_in_hex(root, id, id).unwrap().unwrap();
+    ended.pending_start_ms = Some(200);
+    ended.save(root).unwrap();
+    part(&hex, "200-2", 500, "recording");
+
+    let mut restored = ended.restore(root, &hex).unwrap();
+    let saved = read(root, id).unwrap().unwrap();
+    assert_eq!(restored.pending_start_ms, Some(200));
+    assert_eq!(saved.pending_start_ms, Some(200));
+    assert_eq!(restored.phase, Phase::Ended);
+    assert!(
+        restored
+            .adopt_part(root, &hex, Some("200-2"), true)
+            .unwrap()
+    );
+    assert_eq!(restored.phase, Phase::Recording);
+    assert_eq!(restored.pending_start_ms, None);
+    assert_eq!(restored.parts.last().unwrap().id, "200-2");
+}
