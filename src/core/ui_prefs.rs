@@ -80,15 +80,21 @@ fn deserialize_people_sides<'de, D>(
 where
     D: serde::Deserializer<'de>,
 {
-    let sides: BTreeMap<String, serde_json::Value> = deserialize_or_default(deserializer)?;
-    Ok(sides
-        .into_iter()
+    let sides = deserialize_or_default(deserializer)?;
+    Ok(known_people_sides(&sides))
+}
+
+fn known_people_sides(
+    sides: &serde_json::Map<String, serde_json::Value>,
+) -> BTreeMap<String, super::people::Side> {
+    sides
+        .iter()
         .filter_map(|(person, value)| {
-            serde_json::from_value(value)
+            super::people::Side::deserialize(value)
                 .ok()
-                .map(|side| (person, side))
+                .map(|side| (person.clone(), side))
         })
-        .collect())
+        .collect()
 }
 
 fn deserialize_meeting_thinking<'de, D>(
@@ -101,9 +107,18 @@ where
     Ok(thinking.unwrap_or_else(super::ask_options::meeting_thinking_default))
 }
 
+fn deserialize_meeting_agent<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let agent: Option<_> = deserialize_or_default(deserializer)?;
+    Ok(agent.unwrap_or_else(super::ask_options::meeting_agent_default))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub theme_mode: ThemeMode,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub theme_preset: ThemePreset,
@@ -114,21 +129,32 @@ pub struct UiPrefs {
     pub memory_layout: MemoryLayout,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_kind: Option<super::memory::RecordType>,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_pending: bool,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_scope: String,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_project: Option<String>,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_meeting: Option<String>,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub meeting_tabs: bool,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub meeting_summary_templates: std::collections::BTreeMap<String, String>,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub people_since_ms: Option<i64>,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub people_existing_meetings: Option<std::collections::BTreeSet<String>>,
     #[serde(deserialize_with = "deserialize_people_sides")]
     pub people_sides: BTreeMap<String, super::people::Side>,
     #[serde(skip)]
     pub relay_people_base: Option<std::collections::BTreeMap<String, super::people::Side>>,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub show_full_titles: bool,
     /// Task filters belong to this PC. Missing keys keep the first visit on Everyone/Open.
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub tasks_mine: bool,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub tasks_include_unassigned: bool,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub tasks_done: super::DoneFilter,
@@ -136,12 +162,16 @@ pub struct UiPrefs {
     #[serde(deserialize_with = "deserialize_or_default")]
     pub tasks_layout: TasksLayout,
     /// Capture view index: 0 for Blocks, 1 for Filmstrip.
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub annotations_view: usize,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub task_titles_notice_seen: bool,
     /// None until the owner folds or opens the sidebar once.
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub sidebar_collapsed: Option<bool>,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub sidebar_mode: SidebarMode,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub settings_tabs: std::collections::BTreeMap<String, usize>,
     #[serde(
         default = "super::ask_options::meeting_thinking_default",
@@ -150,8 +180,11 @@ pub struct UiPrefs {
     pub ask_meeting_thinking: super::ask_options::Thinking,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub ask_chat_thinking: super::ask_options::Thinking,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub ask_models: std::collections::BTreeMap<String, String>,
+    #[serde(deserialize_with = "deserialize_meeting_agent")]
     pub ask_meeting_agent: String,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub ask_meeting_model: Option<String>,
 }
 
@@ -202,14 +235,18 @@ impl UiPrefs {
         let mut prefs: Self = store_io::read(&path(root)).unwrap_or_default();
         if let Ok(Some(preview)) = super::relay_preview::get(root) {
             let before = serde_json::json!({"sides":prefs.people_sides});
-            if let Ok(value) = preview.shared_value("people.json", before)
-                && let Ok(sides) = serde_json::from_value(value["sides"].clone())
-            {
-                prefs.people_sides = sides;
-                prefs.relay_people_base = Some(prefs.people_sides.clone());
+            if let Ok(value) = preview.shared_value("people.json", before) {
+                prefs.overlay_relay_people(&value);
             }
         }
         prefs
+    }
+
+    fn overlay_relay_people(&mut self, value: &serde_json::Value) {
+        if let Some(sides) = value["sides"].as_object() {
+            self.people_sides = known_people_sides(sides);
+            self.relay_people_base = Some(self.people_sides.clone());
+        }
     }
 
     /// Publish only this person's side delta, preserving other settings and side edits.
@@ -644,6 +681,105 @@ mod tests {
             prefs.people_sides,
             BTreeMap::from([("avery".into(), super::super::people::Side::OurTeam)])
         );
+    }
+
+    fn write_malformed_preferences(root: &Path, meeting_id: &str) -> UiPrefs {
+        use super::super::{DoneFilter, ask_options::Thinking, memory::RecordType, people::Side};
+        use serde_json::json;
+
+        let expected = UiPrefs {
+            theme_mode: ThemeMode::Dark,
+            theme_preset: ThemePreset::Custom,
+            custom_accent: Some([12, 34, 56]),
+            memory_layout: MemoryLayout::Deck,
+            memory_kind: Some(RecordType::Person),
+            memory_meeting: Some(meeting_id.into()),
+            meeting_tabs: true,
+            meeting_summary_templates: BTreeMap::from([(meeting_id.into(), "synthetic".into())]),
+            people_since_ms: Some(42),
+            people_existing_meetings: Some([meeting_id.into()].into()),
+            people_sides: BTreeMap::from([("fixture analyst".into(), Side::OurTeam)]),
+            show_full_titles: true,
+            tasks_mine: true,
+            tasks_include_unassigned: true,
+            tasks_done: DoneFilter::All,
+            tasks_layout: TasksLayout::Board,
+            task_titles_notice_seen: true,
+            sidebar_collapsed: Some(true),
+            sidebar_mode: SidebarMode::Chats,
+            ask_meeting_thinking: Thinking::High,
+            ask_chat_thinking: Thinking::Low,
+            ask_models: BTreeMap::from([("Codex".into(), "synthetic-chat-model".into())]),
+            ask_meeting_model: Some("synthetic-meeting-model".into()),
+            ..UiPrefs::default()
+        };
+        let mut fixture = serde_json::to_value(&expected).unwrap();
+        fixture["memory_pending"] = json!("true");
+        fixture["memory_scope"] = json!(42);
+        fixture["memory_project"] = json!([]);
+        fixture["settings_tabs"] = json!({"Meetings": "first"});
+        fixture["annotations_view"] = json!(-1);
+        fixture["ask_meeting_agent"] = serde_json::Value::Null;
+        store_io::write(&path(root), &fixture).unwrap();
+        expected
+    }
+
+    #[test]
+    fn malformed_preferences_load_with_individual_defaults() {
+        let root = tempfile::tempdir().unwrap();
+        let expected = write_malformed_preferences(root.path(), "prefs-820-load");
+        assert_eq!(UiPrefs::load(root.path()), expected);
+    }
+
+    #[test]
+    fn saving_malformed_preferences_preserves_valid_values() {
+        let root = tempfile::tempdir().unwrap();
+        let mut expected = write_malformed_preferences(root.path(), "prefs-820-save");
+        let mut prefs = UiPrefs::load(root.path());
+        prefs.theme_mode = ThemeMode::Light;
+        prefs.tasks_mine = false;
+        prefs.save(root.path()).unwrap();
+
+        expected.tasks_mine = false;
+        assert_eq!(UiPrefs::load(root.path()), expected);
+    }
+
+    #[test]
+    fn unknown_relay_person_side_keeps_recognized_sides() -> anyhow::Result<()> {
+        use super::super::{people::Side, relay_preview::shared};
+        use serde_json::{Value, json};
+
+        let root = tempfile::tempdir()?;
+        store_io::write(
+            &path(root.path()),
+            &json!({"people_sides": {"prefs-820-local": "external"}}),
+        )?;
+        let mut prefs = UiPrefs::load(root.path());
+        let before = json!({"sides": prefs.people_sides});
+        let relay = json!({"sides": {
+            "prefs-820-relay-avery": "our_team",
+            "prefs-820-relay-bailey": "external",
+            "prefs-820-relay-future": "future_side",
+        }});
+        let mut doc = automerge::Automerge::new();
+        shared::apply(
+            &mut doc,
+            "people.json",
+            &Value::Null,
+            &relay,
+            "Synthetic PC",
+            "prefs-820-relay-device",
+            true,
+        )?;
+        prefs.overlay_relay_people(&shared::project(&doc, "people.json", before)?);
+
+        let expected = BTreeMap::from([
+            ("prefs-820-relay-avery".into(), Side::OurTeam),
+            ("prefs-820-relay-bailey".into(), Side::External),
+        ]);
+        assert_eq!(prefs.people_sides, expected);
+        assert_eq!(prefs.relay_people_base, Some(expected));
+        Ok(())
     }
 
     #[test]
