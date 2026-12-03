@@ -42,4 +42,9 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
     landing::toolbar(s, k, p, layer)
         .child(roles::CONTROL.wrap("Auto · List", p.soft))
         .child(filters)
+        .children(s.memory.diary_claim_only.then(|| {
+            button("Saved claims from Diary ×", "memory-clear-diary", false, p)
+                .label("Clear Saved claims from Diary")
+                .on_press(State::clear_diary_claim_scope)
+        }))
 }

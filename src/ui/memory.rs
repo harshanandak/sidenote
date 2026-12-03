@@ -787,6 +787,13 @@ impl State {
         }
     }
 
+    fn clear_diary_claim_scope(&mut self) {
+        if !self.block_comment_change(None) {
+            self.memory.diary_claim_only = false;
+            self.reconcile_memory_selection();
+        }
+    }
+
     pub fn open_record(&mut self, id: &str) {
         let diary_claim = self.check.diary_return.is_some()
             && self.memory.tab == Tab::All
@@ -1753,12 +1760,8 @@ fn list_column(
         doc = doc.child(landing::history(s, p));
     }
     let viewport = super::ask::page_scroll(s, page_shell(doc, None, p), "memory-scroll");
-    col()
-        .key("memory-landing")
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .child(viewport)
+    let pane = col().key("memory-landing");
+    pane.grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
 }
 
 fn legacy_text(s: &State, k: &Kit, p: Palette) -> El {
@@ -2781,18 +2784,10 @@ mod refresh_tests {
     }
 
     fn assert_memory_page_geometry(scoped: bool) {
-        for (width, docked, column_width) in [
-            (1320.0, true, 640.0),
-            (1320.0, false, 640.0),
-            (900.0, true, 640.0),
-            (900.0, false, 640.0),
-            (820.0, true, 583.0),
-            (820.0, false, 640.0),
-            (640.0, true, 608.0),
-            (640.0, false, 608.0),
-            (360.0, true, 328.0),
-            (360.0, false, 328.0),
-        ] {
+        let widths = [1320.0_f32, 900.0, 820.0, 640.0, 360.0];
+        for (width, docked) in widths.into_iter().flat_map(|w| [(w, true), (w, false)]) {
+            let sidebar = if docked && width >= 820.0 { 205.0 } else { 0.0 };
+            let column_width = (width - sidebar - 32.0).min(640.0);
             let mut state = memory_page_state(true);
             super::super::scene_sidebar(&mut state, docked);
             let mut record = synthetic_record("sample", RecordType::Decision, "Synthetic workshop");
@@ -2808,7 +2803,7 @@ mod refresh_tests {
             rt.frame(0.0);
             rt.settle_all();
             rt.frame(0.0);
-            assert_eq!(rt.state.sidebar_docked(), docked && width >= 820.0);
+            assert_eq!(rt.state.sidebar_docked(), sidebar > 0.0);
             let rect = |key| page_rect(&rt, key);
             let shell = rect("page-shell");
             let header = rect("screen-header");
@@ -2839,26 +2834,8 @@ mod refresh_tests {
         let root = tempfile::tempdir().unwrap();
         let mut file = migrated_snapshot().file.file;
         file.records = vec![synthetic_record(ID, RecordType::Decision, "Workshop")];
-        let dir = root.path().join("memory");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("records.json"), serde_json::to_vec(&file).unwrap()).unwrap();
-        let store = sidenote::core::StateStore::new(root.path().to_owned());
-        let mut state = State::new_in(Some(store), false);
-        state.go_home();
-        state.config.features.memory = true;
-        super::super::scene_sidebar(&mut state, true);
-        super::super::scene_agents(&mut state, super::super::ALL_AGENTS);
-        let mut rt = render_memory_page(state, 1320.0);
-        click_memory_key(&mut rt, "view-memory");
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while rt.state.memory.refresh_pending || rt.state.memory.preview_running {
-            assert!(Instant::now() < deadline, "Memory refresh timed out");
-            rt.update_if(|s, tx| super::super::poll(s, 0.0, tx));
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        rt.frame(0.0);
-        rt.settle_all();
-        rt.frame(0.0);
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
         assert!(rt.state.on_memory());
         assert!(rt.find("memory-browse").is_none() && rt.find("memory-breadcrumb").is_none());
         assert!(rt.find(&format!("mrow-{ID}")).is_some());
@@ -2870,26 +2847,50 @@ mod refresh_tests {
         let [x, _, w, _] = page_rect(&rt, "memory-landing");
         let [_, y, _, h] = page_rect(&rt, "ask-overlay");
         assert_eq!(pill, [x + (w - 480.0) / 2.0, y + h - 62.0, 480.0, 48.0]);
-        let poll_ask = |rt: &mut Runtime<State>| {
-            rt.update_if(|s, tx| super::super::poll(s, 0.0, tx));
-            rt.frame(0.0);
-            rt.settle_all();
-            rt.frame(0.0);
-        };
         click_memory_key(&mut rt, "ask-input");
-        poll_ask(&mut rt);
         assert!(rt.state.ask_open && rt.state.question.text.is_empty());
         memory_key(&mut rt, Key::Escape);
-        poll_ask(&mut rt);
         assert!(!rt.state.ask_open && !rt.state.question.focused);
         assert_eq!(page_rect(&rt, "ask-pill"), pill);
 
         click_memory_key(&mut rt, "ask-input");
         memory_key(&mut rt, Key::Text("What did we decide?".into()));
-        poll_ask(&mut rt);
         assert!(rt.state.ask_open);
         assert_eq!(rt.state.question.text, "What did we decide?");
         assert_eq!(page_rect(&rt, "ask-pill"), pill);
+    }
+
+    #[test]
+    fn diary_claim_scope_is_clearable_and_released_by_search() {
+        let root = tempfile::tempdir().unwrap();
+        let mut accepted = sample_proposal();
+        accepted.proposal.id = "diary-workshop-claim".into();
+        accepted.proposal.text = "Save a map of the venue.".into();
+        let mut file = migrated_snapshot().file.file;
+        file.proposals = vec![accepted.clone(), sample_proposal()];
+        let store = seed_memory(root.path(), &file);
+        store.accept_shown(&accepted, AcceptChoice::Shown).unwrap();
+        let saved = store.load().unwrap();
+        let id = &saved.records[0].id;
+        let date = parse_day(&saved.events[0].at).unwrap();
+        let mut rt = open_memory_fixture(root.path());
+        for search in [true, false] {
+            click_memory_key(&mut rt, "view-check");
+            click_memory_key(&mut rt, &format!("diary-fold-{date}:outcomes"));
+            press_memory_button(&mut rt, &format!("diary-memory-{date}-{id}"));
+            wait_memory(&mut rt);
+            assert!(has_text(&rt, "Saved claims from Diary ×"));
+            assert!(rt.find("mprop-sample").is_none());
+            if search {
+                click_memory_key(&mut rt, "mem-search");
+                memory_key(&mut rt, Key::Text("library".into()));
+            } else {
+                press_memory_button(&mut rt, "memory-clear-diary");
+                assert!(rt.find(&format!("mrow-{id}")).is_some());
+            }
+            assert!(rt.find("memory-clear-diary").is_none());
+            assert!(rt.find("mprop-sample").is_some());
+        }
     }
 
     #[test]
@@ -3455,17 +3456,12 @@ mod refresh_tests {
         state.config.features.daily_check = true;
         state.meetings = core::scan_catalog(root, &root.join("meetings"), &root.join("peers")).0;
         super::super::scene_sidebar(&mut state, true);
+        super::super::scene_agents(&mut state, super::super::ALL_AGENTS);
         let mut rt = render_memory_page(state, 1320.0);
         rt.on_key = Some(super::super::on_key);
         rt.poll = Some(super::super::poll);
         click_memory_key(&mut rt, "view-memory");
         wait_memory(&mut rt);
-        if rt.state.memory.migrated {
-            if rt.find("memory-browse").is_some() {
-                click_memory_key(&mut rt, "memory-browse");
-            }
-            press_memory_button(&mut rt, "memory-view-Pending");
-        }
         rt
     }
 
@@ -3489,6 +3485,7 @@ mod refresh_tests {
         }
         let store = seed_memory(root.path(), &file);
         let mut rt = open_memory_fixture(root.path());
+        press_memory_button(&mut rt, "memory-view-Pending");
         type_proposal_comment(&mut rt, ids[0], "Use the east entrance");
         memory_key(&mut rt, Key::Escape);
         assert!(!rt.state.memory.comment.focused);
@@ -3542,7 +3539,7 @@ mod refresh_tests {
         press_memory_button(&mut rt, "memory-comment-arrangement-0");
         assert!(rt.find("memory-comment-input").is_some());
         press_memory_button(&mut rt, "memory-comment-cancel");
-        assert!(rt.find("memory-need-arrangement-5").is_none());
+        assert!(rt.find("memory-need-arrangement-5").is_some());
 
         click_memory_key(&mut rt, "mem-search");
         memory_key(&mut rt, Key::Text("arrangement 5".into()));

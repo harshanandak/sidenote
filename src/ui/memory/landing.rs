@@ -27,7 +27,7 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .leading_icon_size(icons::ROW)
         .placeholder("Ask or search what Sidenote remembers")
         .on_edit(|s: &mut State| &mut s.memory.search)
-        .on_change(|s: &mut State, _| s.reconcile_memory_selection())
+        .on_change(|s: &mut State, _| s.clear_diary_claim_scope())
         .on_key(search_key)
         .on_submit(|s: &mut State, _| {
             let q = s.memory.search.text.clone();
