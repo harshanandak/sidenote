@@ -24,6 +24,9 @@ mod home;
 mod icons;
 #[cfg(any(test, all(windows, feature = "idle-cpu-proof")))]
 mod idle_cpu;
+#[cfg(test)]
+#[path = "../../tests/common/isolated_process.rs"]
+mod isolated_process;
 mod list;
 mod live;
 mod mcp_connect;

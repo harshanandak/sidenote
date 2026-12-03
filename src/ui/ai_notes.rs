@@ -1443,12 +1443,9 @@ pub fn setup_card(s: &State, p: Palette) -> Option<El> {
 }
 
 #[cfg(test)]
-#[path = "../../tests/common/isolated_process.rs"]
-mod isolated_process;
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::isolated_process;
 
     #[test]
     fn summary_switch_and_privacy_report_the_same_saved_setting() {

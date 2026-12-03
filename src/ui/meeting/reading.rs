@@ -1239,13 +1239,9 @@ pub fn scene_publication(s: &mut State, home: bool) {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/common/isolated_process.rs"]
-mod isolated_process;
-
-#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::{live, theme, view};
+    use crate::ui::{isolated_process, live, theme, view};
     use rune::{Env, Runtime, text::TextSystem};
     use sidenote::core::meeting_parts;
     use std::{
