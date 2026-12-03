@@ -542,6 +542,7 @@ jobs:
             ui::recording_state_tests::pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard \
             ui::hex::connection::stop_tests:: ui::hex::connection::tests:: ui::hex::settings:: \
             ui::meeting::reading::tests:: ui::meeting::tests:: ui::citation_tests:: \
+            ui::live::layout::tests:: ui::meeting::note_frame::tests::note_frame_clamps_the_mock_title_and_keeps_the_full_tooltip \
             ui::live::recording_control::tests:: ui::home::tests:: \
             ui::live::writer_tests::pending_notes_status_survives_switching_live_meetings \
             ui::notes_status::projection::tests:: ui::notes_status::tests::pending_banner_only_offers_supported_retry \
