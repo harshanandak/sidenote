@@ -3,7 +3,10 @@
 //! preference never travels to another device.
 use super::store_io;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 /// How the Tasks page lays its tasks out. The list stays the default, so a missing key changes
 /// nothing for anyone who has not chosen the board.
@@ -71,6 +74,33 @@ where
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).unwrap_or_default())
 }
 
+fn deserialize_people_sides<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, super::people::Side>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let sides: BTreeMap<String, serde_json::Value> = deserialize_or_default(deserializer)?;
+    Ok(sides
+        .into_iter()
+        .filter_map(|(person, value)| {
+            serde_json::from_value(value)
+                .ok()
+                .map(|side| (person, side))
+        })
+        .collect())
+}
+
+fn deserialize_meeting_thinking<'de, D>(
+    deserializer: D,
+) -> Result<super::ask_options::Thinking, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let thinking: Option<_> = deserialize_or_default(deserializer)?;
+    Ok(thinking.unwrap_or_else(super::ask_options::meeting_thinking_default))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiPrefs {
@@ -82,6 +112,7 @@ pub struct UiPrefs {
     pub custom_accent: Option<[u8; 3]>,
     #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_layout: MemoryLayout,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub memory_kind: Option<super::memory::RecordType>,
     pub memory_pending: bool,
     pub memory_scope: String,
@@ -91,15 +122,18 @@ pub struct UiPrefs {
     pub meeting_summary_templates: std::collections::BTreeMap<String, String>,
     pub people_since_ms: Option<i64>,
     pub people_existing_meetings: Option<std::collections::BTreeSet<String>>,
-    pub people_sides: std::collections::BTreeMap<String, super::people::Side>,
+    #[serde(deserialize_with = "deserialize_people_sides")]
+    pub people_sides: BTreeMap<String, super::people::Side>,
     #[serde(skip)]
     pub relay_people_base: Option<std::collections::BTreeMap<String, super::people::Side>>,
     pub show_full_titles: bool,
     /// Task filters belong to this PC. Missing keys keep the first visit on Everyone/Open.
     pub tasks_mine: bool,
     pub tasks_include_unassigned: bool,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub tasks_done: super::DoneFilter,
     /// List or board, remembered for this PC only.
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub tasks_layout: TasksLayout,
     /// Capture view index: 0 for Blocks, 1 for Filmstrip.
     pub annotations_view: usize,
@@ -109,8 +143,12 @@ pub struct UiPrefs {
     #[serde(deserialize_with = "deserialize_or_default")]
     pub sidebar_mode: SidebarMode,
     pub settings_tabs: std::collections::BTreeMap<String, usize>,
-    #[serde(default = "super::ask_options::meeting_thinking_default")]
+    #[serde(
+        default = "super::ask_options::meeting_thinking_default",
+        deserialize_with = "deserialize_meeting_thinking"
+    )]
     pub ask_meeting_thinking: super::ask_options::Thinking,
+    #[serde(deserialize_with = "deserialize_or_default")]
     pub ask_chat_thinking: super::ask_options::Thinking,
     pub ask_models: std::collections::BTreeMap<String, String>,
     pub ask_meeting_agent: String,
@@ -532,6 +570,80 @@ mod tests {
         assert_eq!(prefs, restored);
         assert!(restored.show_full_titles);
         assert_eq!(restored.settings_tabs["Meetings"], 1);
+    }
+
+    #[test]
+    fn unknown_memory_kind_keeps_other_preferences_on_load_and_save() {
+        use super::super::memory::RecordType;
+
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        store_io::write(
+            &path(root),
+            &serde_json::json!({
+                "memory_kind": "future_kind",
+                "memory_pending": true,
+                "show_full_titles": true,
+            }),
+        )
+        .unwrap();
+
+        let mut prefs = UiPrefs::load(root);
+        assert!(prefs.memory_pending);
+        assert!(prefs.show_full_titles);
+        assert_eq!(prefs.memory_kind, None);
+
+        prefs.memory_kind = Some(RecordType::Person);
+        prefs.save(root).unwrap();
+
+        let saved = UiPrefs::load(root);
+        assert!(saved.memory_pending);
+        assert!(saved.show_full_titles);
+        assert_eq!(saved.memory_kind, Some(RecordType::Person));
+    }
+
+    #[test]
+    fn unknown_task_and_ask_choices_use_each_preference_default() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let expected = UiPrefs {
+            show_full_titles: true,
+            ..UiPrefs::default()
+        };
+        for key in [
+            "tasks_done",
+            "tasks_layout",
+            "ask_meeting_thinking",
+            "ask_chat_thinking",
+        ] {
+            store_io::write(
+                &path(root),
+                &serde_json::json!({(key): "future_value", "show_full_titles": true}),
+            )
+            .unwrap();
+            assert_eq!(UiPrefs::load(root), expected, "{key}");
+        }
+    }
+
+    #[test]
+    fn unknown_person_side_keeps_recognized_sides_and_other_preferences() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        store_io::write(
+            &path(root),
+            &serde_json::json!({
+                "people_sides": {"avery": "our_team", "unknown": "future_side"},
+                "show_full_titles": true,
+            }),
+        )
+        .unwrap();
+
+        let prefs = UiPrefs::load(root);
+        assert!(prefs.show_full_titles);
+        assert_eq!(
+            prefs.people_sides,
+            BTreeMap::from([("avery".into(), super::super::people::Side::OurTeam)])
+        );
     }
 
     #[test]
