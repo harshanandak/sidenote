@@ -14,6 +14,7 @@ pub(super) struct Data {
     pub id: Option<&'static str>,
     pub omit_id: bool,
     pub omit_elapsed: bool,
+    pub elapsed_seconds: u64,
     pub meeting_state: Option<&'static str>,
     pub status_timeout: bool,
     pub status_reply: Option<serde_json::Value>,
@@ -63,6 +64,7 @@ impl Fixture {
             id,
             omit_id: false,
             omit_elapsed: false,
+            elapsed_seconds: 1,
             meeting_state: None,
             status_timeout: false,
             status_reply: None,
@@ -143,7 +145,7 @@ impl Fixture {
                         let mut reply = serde_json::json!({"version":6,"status":"status","app_version":"test",
                             "model":{},"capture":{"state":"idle"},"capabilities":{"meetings":true},
                             "features":{"meetings":true},
-                            "meeting":{"state":data.meeting_state.unwrap_or(if data.id.is_some() {"recording"} else {"idle"}),"id":data.id,"elapsed_seconds":1}});
+                            "meeting":{"state":data.meeting_state.unwrap_or(if data.id.is_some() {"recording"} else {"idle"}),"id":data.id,"elapsed_seconds":data.elapsed_seconds}});
                         if data.omit_id { reply["meeting"].as_object_mut().unwrap().remove("id"); }
                         if data.omit_elapsed { reply["meeting"].as_object_mut().unwrap().remove("elapsed_seconds"); }
                         if let Some(fixture) = &data.status_reply { reply = fixture.clone(); }

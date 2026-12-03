@@ -57,6 +57,7 @@ pub struct Options {
     pub model: Option<String>,
     pub meeting: bool,
     pub live: Option<LiveSource>,
+    pub live_aggregate: Option<String>,
     pub live_notes: Option<String>,
     pub meeting_agent: bool,
     pub fallback: Option<Fallback>,
@@ -173,8 +174,10 @@ impl Options {
         if self.meeting {
             instructions.push_str("\nDuring this meeting or its follow-up, answer in at most 5 lines. Lead with the answer. Use the live transcript so far when supplied.");
         }
-        if self.live.is_some() {
+        if self.live.is_some() || self.live_aggregate.is_some() {
             instructions.push_str("\nIf the live transcript is empty, no speech is available yet. Do not infer the current meeting from older meetings.");
+        } else if self.live_notes.is_some() {
+            instructions.push_str("\nThe meeting transcript is not available yet. Use the live notes to answer, and do not infer the current meeting from older meetings.");
         }
         prompt.insert_str(boundary, &instructions);
         if let Some(notes) = &self.live_notes {
@@ -182,7 +185,23 @@ impl Options {
             prompt.push_str(notes);
             prompt.push_str("\n</live_notes>\n");
         }
-        if let Some(source) = &self.live {
+        if let Some(id) = &self.live_aggregate {
+            let state = super::state_dir();
+            let unavailable = "Could not read the live meeting transcript. Try again.";
+            let suppressed =
+                super::meeting_delete::suppressed_ids(&state).map_err(|_| unavailable)?;
+            let aggregate = super::meeting_parts::read(&state, id)
+                .map_err(|_| unavailable)?
+                .filter(|m| {
+                    !suppressed.contains(&m.id)
+                        && m.parts.iter().all(|part| !suppressed.contains(&part.id))
+                })
+                .ok_or(unavailable)?;
+            let text = aggregate.view_text(root).map_err(|_| unavailable)?;
+            prompt.push_str("\n<live_transcript>\n");
+            prompt.push_str(&text);
+            prompt.push_str("\n</live_transcript>\n");
+        } else if let Some(source) = &self.live {
             let state = super::state_dir();
             let suppressed = super::meeting_delete::suppressed_ids(&state)
                 .map_err(|_| "Could not read deleted meeting IDs. Try again.")?;

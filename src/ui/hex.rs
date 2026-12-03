@@ -1554,13 +1554,33 @@ impl State {
         self.hex_submit_stop(displayed_id, false);
     }
 
+    pub(super) fn hex_stop_observed(
+        &mut self,
+        displayed_id: Option<String>,
+        start_ms: Option<i64>,
+    ) {
+        self.hex_submit_stop_with(displayed_id, None, false, move |engine, id, cached| {
+            engine.record_stop_observed(id, cached, start_ms)
+        });
+    }
+
     pub(super) fn hex_submit_stop(&mut self, displayed_id: Option<String>, generate_notes: bool) {
-        self.hex_submit_stop_with(displayed_id, generate_notes, HexEngine::record_stop);
+        self.hex_submit_stop_with(displayed_id, None, generate_notes, HexEngine::record_stop);
+    }
+
+    pub(super) fn hex_submit_scoped_stop(&mut self, part: String, generate_notes: bool) {
+        self.hex_submit_stop_with(
+            recording_id(self),
+            Some(part),
+            generate_notes,
+            HexEngine::record_stop_scoped,
+        );
     }
 
     fn hex_submit_stop_with(
         &mut self,
         displayed_id: Option<String>,
+        target_part: Option<String>,
         generate_notes: bool,
         stop: impl FnOnce(&HexEngine, &str, &Capabilities) -> RecordStopResult + Send + 'static,
     ) {
@@ -1595,7 +1615,7 @@ impl State {
             self.hex.error = Some(reason);
             return;
         }
-        let expected_id = displayed_id.unwrap_or_default();
+        let expected_id = target_part.or(displayed_id).unwrap_or_default();
         let cached = self.hex.caps.clone().unwrap_or_default();
         self.hex.record_busy = true;
         self.hex.error = None;
@@ -1817,6 +1837,10 @@ pub fn short_status(s: &State, p: Palette) -> (Color, String) {
 /// The id Hex gives the running recording, which is the name of its meeting folder.
 pub fn recording_id(s: &State) -> Option<String> {
     s.hex.recording().and_then(|r| r.id.clone())
+}
+
+pub(super) fn recording_start_ms(s: &State) -> Option<i64> {
+    s.hex.recording()?.start_ms()
 }
 
 pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {
@@ -2942,7 +2966,7 @@ pub(super) mod notes_stop_tests {
 
         state.hex.status = Some(Ok(status(true)));
         let work = state.capture_live_work();
-        state.hex_submit_stop_with(Some(PART.into()), true, |_, _, _| {
+        state.hex_submit_stop_with(Some(PART.into()), None, true, |_, _, _| {
             panic!("synthetic Hex stop panic");
         });
         assert!(stop_blocked(&state).is_some());
@@ -2961,7 +2985,7 @@ pub(super) mod notes_stop_tests {
             wait.recv().unwrap();
             panic!("synthetic notes writer panic");
         }));
-        state.hex_submit_stop_with(Some(PART.into()), true, |_, _, _| (None, Ok(())));
+        state.hex_submit_stop_with(Some(PART.into()), None, true, |_, _, _| (None, Ok(())));
         assert!(state.hex_record_busy() && state.hex_stop_pending());
         assert!(stop_blocked(&state).is_some());
         release.send(()).unwrap();

@@ -1791,3 +1791,140 @@ restore_test!(timed_out_start_attaches_only_after_a_fresh_status, {
     assert_eq!(attached.parts.len(), 1);
     assert_eq!(attached.parts[0].id, "400-4");
 });
+
+fn pause_manifest(elapsed_seconds: i64, pid: u32) -> &'static str {
+    let at = chrono::Utc::now().timestamp_millis() - elapsed_seconds * 1000;
+    let id = format!("{at}-{pid}").leak();
+    write_pause_manifest(id, at);
+    id
+}
+
+fn write_pause_manifest(id: &str, at: i64) {
+    let folder = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        json!({"id":id,"status":"recording","created_at_ms":at}).to_string(),
+    )
+    .unwrap();
+}
+
+restore_test!(
+    saved_meeting_pause_cannot_stop_the_different_live_meeting,
+    {
+        let (api, mut rt) = fixture_runtime();
+        let root = sidenote::core::state_dir();
+        let saved = meeting_parts::Meeting::begin(&root, "100-1", 100).unwrap();
+        let active = meeting_parts::Meeting::begin(&root, "200-2", 200).unwrap();
+        let active_id = active.id.clone();
+        rt.update(|s, _| {
+            let mut live = crate::ui::live::Live::scene(Phase::Recording, None);
+            live.session = Some(active);
+            s.live = Some(live);
+            s.meetings = crate::ui::refresh::Data::read(s.refresh_options()).meetings;
+            s.selected = Some(saved.id);
+        });
+        start_fixture(&api, "recording", Some("200-2"));
+        deliver_status(&mut rt);
+        tap(&mut rt, "meeting-pause");
+        if rt.state.hex.record_busy {
+            finish_busy(&mut rt);
+        }
+        api.assert_stops(0);
+        assert_eq!(session(&rt).id, active_id);
+        assert_eq!(
+            rt.state.hex.error,
+            Some("This meeting is not the live recording.")
+        );
+    }
+);
+
+restore_test!(scoped_pause_checks_an_unchanged_idless_recording, {
+    let (api, mut rt) = fixture_runtime();
+    let part = pause_manifest(1, 3);
+    start_fixture(&api, "recording", Some(part));
+    deliver_status(&mut rt);
+    deliver_status(&mut rt);
+    assert_eq!(session(&rt).parts[0].id, part);
+    std::fs::create_dir_all(sidenote::core::meetings_dir().join("100-1")).unwrap();
+    start_fixture(&api, "recording", None);
+    deliver_status(&mut rt);
+    let status_checks = |api: &Fixture| {
+        api.data
+            .lock()
+            .unwrap()
+            .commands
+            .iter()
+            .filter(|command| command.as_str() == "status")
+            .count()
+    };
+    let before = status_checks(&api);
+    tap(&mut rt, "recording-open");
+    tap(&mut rt, "meeting-pause");
+    finish_busy(&mut rt);
+    assert!(status_checks(&api) > before);
+    api.assert_stops(1);
+});
+
+restore_test!(pause_checks_ownership_acquired_during_the_click, {
+    let (api, mut rt) = fixture_runtime();
+    let part = pause_manifest(1, 3);
+    std::fs::remove_dir_all(sidenote::core::meetings_dir().join(part)).unwrap();
+    start_fixture(&api, "recording", Some(part));
+    deliver_status(&mut rt);
+    tap(&mut rt, "recording-open");
+    assert!(rt.state.live.as_ref().unwrap().session.is_none());
+    let (at, _) = part.split_once('-').unwrap();
+    write_pause_manifest(part, at.parse().unwrap());
+    pause_manifest(1, 4);
+    start_fixture(&api, "recording", None);
+    tap(&mut rt, "meeting-pause");
+    finish_busy(&mut rt);
+    assert_eq!(session(&rt).parts[0].id, part);
+    api.assert_stops(0);
+});
+
+restore_test!(
+    scoped_pause_refuses_an_idless_replacement_without_a_folder,
+    {
+        let (api, mut rt) = fixture_runtime();
+        let part = pause_manifest(31, 3);
+        start_fixture(&api, "recording", Some(part));
+        api.data.lock().unwrap().elapsed_seconds = 31;
+        deliver_status(&mut rt);
+        tap(&mut rt, "recording-open");
+        deliver_status(&mut rt);
+        assert_eq!(session(&rt).parts[0].id, part);
+        start_fixture(&api, "recording", None);
+        api.data.lock().unwrap().elapsed_seconds = 1;
+        tap(&mut rt, "meeting-pause");
+        finish_busy(&mut rt);
+        api.assert_stops(0);
+    }
+);
+
+fn titlebar_stop_after_id_disappears(elapsed_before_click: u64, stops: usize) {
+    let (api, mut rt) = fixture_runtime();
+    start_fixture(&api, "recording", Some("300-3"));
+    api.data.lock().unwrap().elapsed_seconds = elapsed_before_click;
+    deliver_status(&mut rt);
+    assert!(
+        rt.state
+            .live
+            .as_ref()
+            .is_none_or(|live| live.session.is_none())
+    );
+    start_fixture(&api, "recording", None);
+    api.data.lock().unwrap().elapsed_seconds = 1;
+    tap(&mut rt, "hex-stop");
+    finish_busy(&mut rt);
+    api.assert_stops(stops);
+}
+
+restore_test!(titlebar_stop_refuses_an_idless_replacement, {
+    titlebar_stop_after_id_disappears(31, 0);
+});
+
+restore_test!(titlebar_stop_accepts_the_same_start_without_an_id, {
+    titlebar_stop_after_id_disappears(1, 1);
+});

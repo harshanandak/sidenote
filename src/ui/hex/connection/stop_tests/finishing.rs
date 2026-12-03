@@ -13,7 +13,9 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
     let (api, mut state, _) = Fixture::start_idle();
     let root = core::state_dir();
     let hex = core::meetings_dir();
-    let (aggregate, active) = ("90-1", "100-1");
+    let start_ms = chrono::Utc::now().timestamp_millis() - 1000;
+    let aggregate = "90-1";
+    let active: &'static str = format!("{start_ms}-1").leak();
     for id in [aggregate, active] {
         let folder = hex.join(id);
         std::fs::create_dir_all(&folder).unwrap();
@@ -21,7 +23,7 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
         std::fs::write(folder.join("transcript.ndjson"), "").unwrap();
     }
     let mut meeting = meeting_parts::Meeting::begin(&root, aggregate, 90).unwrap();
-    meeting.resume(&root, active, 100).unwrap();
+    meeting.resume(&root, active, start_ms).unwrap();
     meeting.pause(&root).unwrap();
     state.selected = Some(aggregate.into());
     assert!(state.parts_select());
@@ -53,7 +55,11 @@ fn acknowledged_stop_saves_the_original_part_and_intent() {
             .unwrap();
         }
         let previous = receipt();
-        std::fs::write(&manifest, r#"{"status":"recording"}"#).unwrap();
+        std::fs::write(
+            &manifest,
+            json!({"status":"recording","id":active,"created_at_ms":start_ms}).to_string(),
+        )
+        .unwrap();
         {
             let mut data = api.data.lock().unwrap();
             data.id = Some(active);
