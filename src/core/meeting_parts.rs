@@ -817,24 +817,25 @@ impl Meeting {
         })
     }
 
-    pub fn recover_recording(&mut self, root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
-        let Some((part, earlier)) = self.parts.split_last().filter(|(part, _)| {
-            part.id == id && self.pending_start_ms.is_none() && self.terminal_reason.is_none()
-        }) else {
-            return Ok(false);
-        };
-        if !adoption_candidate(hex, part.started_ms, earlier).is_some_and(
-            |(candidate, _, manifest)| {
-                candidate == id
-                    && manifest["status"] == "recording"
-                    && manifest["id"].as_str() == Some(id)
-            },
-        ) {
+    pub fn can_recover_recording(&self, part: &str) -> bool {
+        self.phase != Phase::Ended
+            && self.pending_start_ms.is_none()
+            && self.terminal_reason.is_none()
+            && self.parts.last().is_some_and(|last| last.id == part)
+    }
+
+    pub fn recover_recording(&mut self, root: &Path, part: &str) -> io::Result<bool> {
+        let _claim = self.claim(root)?;
+        let record = path(root, &self.id)?;
+        let _lock = store_io::lock(&record.with_extension("lock"))?;
+        let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
+        if !saved.can_recover_recording(part) {
             return Ok(false);
         }
-        self.phase = Phase::Recording;
-        *self = self.save_with_claim(root, None)?;
-        Ok(self.phase == Phase::Recording)
+        saved.phase = Phase::Recording;
+        store_io::write(&record, &saved)?;
+        *self = saved;
+        Ok(true)
     }
 
     pub fn begin_from_hex(root: &Path, hex: &Path, id: &str, at: i64) -> io::Result<Option<Self>> {

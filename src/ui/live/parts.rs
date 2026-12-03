@@ -8,6 +8,7 @@ use sidenote::core::{
 };
 
 const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
+const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
 
 fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let mut candidates = Vec::new();
@@ -54,12 +55,42 @@ impl State {
         self.hex_finish_stops();
         let root = core::state_dir();
         let hex = core::meetings_dir();
-        if self.live.as_ref().is_none_or(|l| l.session.is_none()) && !self.hex.parts_restore_checked
+        let hint = hex::recording_id(self);
+        let restoring = self.live.as_ref().is_none_or(|l| l.session.is_none())
+            && !self.hex.parts_restore_checked;
+        let recovery = if (restoring || self.live.as_ref().is_some_and(|l| l.recovering_part))
+            && self.hex_fresh_recording()
+            && hint.is_none()
+            && let Some(start) = hex::recording_start_ms(self)
+            && let Some(part) = feed_io::recovery_part(&hex, start)
+            && let Ok(Some(owner)) = meeting_parts::owner(&root, &part)
+            && owner.can_recover_recording(&part)
         {
+            Some((part, owner))
+        } else {
+            None
+        };
+        let recovered_owner = recovery.as_ref().map(|(_, owner)| owner);
+        let switching = recovered_owner.filter(|owner| {
+            self.live
+                .as_ref()
+                .and_then(|l| l.session.as_ref())
+                .is_some_and(|shown| shown.id != owner.id)
+        });
+        if restoring || switching.is_some() {
             self.hex.parts_restore_checked = true;
-            match restore_candidates(&root) {
+            let candidates = match switching {
+                Some(owner) => Ok((vec![owner.clone()], false)),
+                None => restore_candidates(&root),
+            };
+            match candidates {
                 Ok((mut all, mut cleanup_failed)) => {
-                    all.sort_by_key(|m| m.parts.first().map(|p| p.started_ms));
+                    all.sort_by_key(|m| {
+                        (
+                            recovered_owner.is_some_and(|owner| owner.id == m.id),
+                            m.parts.first().map(|p| p.started_ms),
+                        )
+                    });
                     all.reverse();
                     let mut restored = None;
                     for candidate in all {
@@ -117,14 +148,11 @@ impl State {
                 }
             }
         }
-        let hint = hex::recording_id(self);
         let elapsed = hex::part_elapsed_ms(self);
         let active_id = hint.clone();
-        let status_known = !self.hex_status_unknown() && matches!(&self.hex.status, Some(Ok(_)));
         let confirmed = self.hex_confirmed_recording();
         let attach_pending = self.hex_can_attach_pending();
         let start = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
-        let idless_recovery = self.hex_fresh_recording() && hint.is_none();
         let adopting = confirmed
             && self.live.as_ref().is_some_and(|live| {
                 live.session.is_none() && matches!(live.phase, Phase::Starting | Phase::Recording)
@@ -228,16 +256,23 @@ impl State {
             feed.version += 1;
         }
         if live.recovering_part
-            && idless_recovery
+            && let Some((part, owner)) = recovery
             && let Some(m) = live.session.as_mut()
-            && let Some(folder) = feed_io::find_folder(&hex, None, start)
-            && let Some(id) = folder.file_name().and_then(|id| id.to_str())
-            && m.recover_recording(&root, &hex, id).unwrap_or(false)
+            && m.id == owner.id
         {
-            live.recovering_part = false;
-            live.phase = Phase::Recording;
+            match m.recover_recording(&root, &part) {
+                Ok(true) => {
+                    live.recovering_part = false;
+                    live.phase = Phase::Recording;
+                    self.hex
+                        .error
+                        .take_if(|error| *error == RECOVERY_SAVE_ERROR);
+                }
+                Ok(false) => {}
+                Err(_) => self.hex.error = Some(RECOVERY_SAVE_ERROR),
+            }
         }
-        if live.recovering_part && status_known && !idless_recovery {
+        if live.recovering_part && confirmed {
             live.recovering_part = false;
             if active_id.is_some()
                 && live
