@@ -2936,23 +2936,24 @@ fn ask_bar_blur_does_not_flash_hover() {
 }
 
 #[test]
-fn ask_bar_live_transcript_focus_suppresses_hover() {
-    if in_parent("ask_bar_live_transcript_focus_suppresses_hover") {
+fn ask_bar_live_pause_focus_suppresses_hover() {
+    if in_parent("ask_bar_live_pause_focus_suppresses_hover") {
         return;
     }
     let mut rt = page();
     rt.update(|s, _| {
         s.go_home();
         scene_live_dock(s, "transcript", false, false);
+        s.hex.status = Some(Ok(hex_engine_recording()));
     });
     settle_ask_bar(&mut rt);
     let p = theme::palette(Env::default().system_dark);
     let (x, _) = rt.find("ask-input").unwrap();
     rt.pointer_move(x, rect_of(&rt, "ask-pill")[1] + 3.0);
-    rt.update(|_, tx| tx.focus("meeting-transcript", true));
+    rt.update(|_, tx| tx.focus("meeting-pause", true));
     rt.frame(0.0);
     poll_ask_bar(&mut rt);
-    assert!(element(&rt, "meeting-transcript").focused);
+    assert!(element(&rt, "meeting-pause").focused);
     assert_eq!(ask_bar_paint(&rt, "ask-pill").fill, p.raised.premul(1.0));
 }
 
@@ -3425,14 +3426,17 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
         return;
     }
     for (mut rt, _) in ask_card_pages() {
-        for (phase, key) in [("recording", "meeting-pause"), ("paused", "meeting-resume")] {
+        for (phase, keys) in [
+            ("recording", &["meeting-pause"][..]),
+            ("paused", &["meeting-resume", "meeting-generate"][..]),
+        ] {
             rt.update(|s, _| {
                 s.go_home();
                 scene_live_dock(s, phase, false, false);
                 s.hex.status = (phase == "recording").then(|| Ok(hex_engine_recording()));
             });
             settle_ask_bar(&mut rt);
-            for key in [key, "meeting-transcript"] {
+            for &key in keys {
                 rt.update(|_, tx| tx.focus(key, true));
                 rt.frame(0.0);
                 assert!(element(&rt, key).focused, "{phase}: {key}");
@@ -3452,7 +3456,7 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
         }
         rt.update(|s, tx| {
             s.select(MEETING, tx);
-            // Reading exposes the same transcript key as the live dock.
+            // The reading tab is outside the Ask card.
             s.meeting_ui.tabs = false;
         });
         settle_ask_bar(&mut rt);
@@ -3482,13 +3486,7 @@ fn ask_card_fits_at_the_minimum_window_width_while_recording() {
     let field = rect_of(&rt, "ask-field");
     let card = rect_of(&rt, "ask-pill");
     assert_eq!(card[2], 271.0);
-    for key in [
-        "meeting-pause",
-        "meeting-transcript",
-        "ask-input",
-        "ask-options",
-        "ask-send",
-    ] {
+    for key in ["meeting-pause", "ask-input", "ask-options", "ask-send"] {
         let control = rect_of(&rt, key);
         assert!(control[2] > 0.0 && control[3] > 0.0, "{key} is empty");
         assert!(
@@ -7228,33 +7226,30 @@ fn live_transcript_stays_above_the_dock_at_short_heights() {
                     super::live::parts_scene(s, phase);
                     scene_agents(s, &["codex"]);
                     s.saved.messages.clear();
-                    s.live.as_mut().unwrap().panel_open = false;
                 });
                 rt.settle_all();
                 rt.frame(0.0);
-                let closed = rect_of(&rt, "ask-pill");
-                assert_eq!(closed[3], 48.0);
+                let idle_pill = rect_of(&rt, "ask-pill");
+                assert_eq!(idle_pill[3], 48.0);
                 let paused = phase == "paused";
                 let (action, label) = if paused {
                     ("meeting-resume", "Resume recording")
                 } else {
                     ("meeting-pause", "Pause recording")
                 };
-                let keys = ["meeting-transcript", action]
-                    .into_iter()
-                    .chain(paused.then_some("meeting-generate"));
+                let keys = std::iter::once(action).chain(paused.then_some("meeting-generate"));
                 let controls = element(&rt, "meeting-recording-control").path;
                 let elements = rt.elements();
                 let buttons = elements
                     .iter()
                     .filter(|e| e.role == "button" && e.path.starts_with(&controls));
                 assert!(buttons.filter_map(|e| e.key.as_deref()).eq(keys.clone()));
-                let mut right = closed[0] - 8.0;
+                let mut right = idle_pill[0] - 8.0;
                 for key in keys {
                     let [x, y, w, h] = rect_of(&rt, key);
                     assert_eq!((w, h), (32.0, 32.0), "{key} at {width}");
                     assert!(x - right >= 8.0, "{key} at {width}");
-                    assert!(y >= closed[1] && y + h <= closed[1] + closed[3]);
+                    assert!(y >= idle_pill[1] && y + h <= idle_pill[1] + idle_pill[3]);
                     right = x + w;
                 }
                 assert!(rect_of(&rt, "ask-input")[0] - right >= 8.0);
@@ -7267,11 +7262,6 @@ fn live_transcript_stays_above_the_dock_at_short_heights() {
                 let action = element(&rt, action);
                 assert_eq!(action.label.as_deref(), Some(label));
                 assert_eq!(action.help.as_deref().unwrap().lines().next(), Some(label));
-                let toggle = element(&rt, "meeting-transcript");
-                assert_eq!(toggle.expanded, Some(false));
-                assert_eq!(toggle.label.as_deref(), Some("Show transcript"));
-                assert_eq!(toggle.help.as_deref(), Some("Show transcript"));
-                rt.update(|s, _| s.live.as_mut().unwrap().panel_open = true);
                 for answer in [false, true] {
                     if answer {
                         rt.update(|s, _| {
@@ -7292,12 +7282,13 @@ fn live_transcript_stays_above_the_dock_at_short_heights() {
                         "{width}×{height} {phase}, answer {answer}"
                     );
                     assert_eq!((panel[0], panel[2]), (pill[0], pill[2]));
-                    assert_eq!(closed, pill);
-                    let open = element(&rt, "meeting-transcript");
-                    assert_eq!(open.expanded, Some(true));
-                    assert_eq!(open.label.as_deref(), Some("Hide transcript"));
-                    assert_eq!(open.help.as_deref(), Some("Hide transcript"));
-                    assert_ne!(open.fill, toggle.fill);
+                    assert_eq!(idle_pill, pill);
+                    assert_eq!(
+                        element(&rt, "live-panel-title").text.as_deref(),
+                        Some("Transcript")
+                    );
+                    assert_eq!(key_count(&rt, "meeting-transcript"), 0);
+                    assert_eq!(key_count(&rt, "live-panel-hide"), 0);
                 }
             }
         }

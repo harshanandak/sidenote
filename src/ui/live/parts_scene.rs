@@ -55,7 +55,7 @@ pub(in crate::ui) fn scene(s: &mut State, state: &str) {
             (15, true, "Can we keep the old rate for two shipments?"),
             (50, false, "I will check the handling fee."),
         ],
-        state == "transcript" || state == "resumed",
+        true,
     );
     if state == "resumed" {
         let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());

@@ -2728,7 +2728,6 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
     state.hex_status_at(Ok(idle), now);
     assert_eq!(start_blocked(&state), None);
     crate::ui::live::parts_scene(&mut state, "paused");
-    state.live.as_mut().unwrap().panel_open = true;
     let mut ui = rune::Runtime::with_text(
         state,
         crate::ui::view,
@@ -2771,7 +2770,12 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
             keyed("live-panel-title").text.as_deref(),
             Some("Transcript")
         );
-        assert!(keyed("live-panel-hide").focusable);
+        assert!(keyed("live-tx-scroll").visible[3] > 0.0);
+        assert!(
+            elements
+                .iter()
+                .all(|e| e.key.as_deref() != Some("live-panel-hide"))
+        );
         ui.update(|s, _| s.go_meetings());
         assert_blocked_record_row(&mut ui, "Finish the paused meeting first");
         ui.update(|s, _| s.open_live());

@@ -239,13 +239,10 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
     }
     let open = s.question.focused
         || tx.focused().is_some_and(|key| {
-            // The meeting page also uses this key for a tab outside the pill.
-            let live_transcript = key == "meeting-transcript" && s.on_live();
             matches!(
                 key,
                 "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop"
             ) || matches!(key, "meeting-pause" | "meeting-resume" | "meeting-generate")
-                || live_transcript
                 || key.starts_with("ask-options-")
                 || key.starts_with("ask-quick-")
                 || key.starts_with("ask-model-picker-")
@@ -1868,10 +1865,6 @@ fn overlay_at(
             } else if s.runner_open {
                 s.runner_open = false;
                 s.ask_settings.thinking_open = false;
-            } else if s.on_live()
-                && let Some(live) = s.live.as_mut().filter(|live| live.panel_open)
-            {
-                live.panel_open = false;
             } else if s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open {
                 s.close_transcript_sheet();
                 tx.focus("meeting-transcript", true);
