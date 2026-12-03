@@ -147,7 +147,7 @@ fn inconclusive_samples_keep_the_confirmed_recording() {
         return;
     }
     let (api, mut state) = fixture();
-    manifest(FIRST);
+    manifest(FIRST, 100);
     for _ in 0..2 {
         report(&api, &mut state, "starting", Some(FIRST));
     }
