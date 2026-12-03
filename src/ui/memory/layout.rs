@@ -221,10 +221,10 @@ mod tests {
         check_view(&mut rt, "Pending", &["sample"]);
         check_view(&mut rt, "Review", &["conflict"]);
         check_view(&mut rt, "Accepted", &["saved"]);
-        check_view(&mut rt, "All", &["sample", "conflict", "saved"]);
+        check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
 
         press(&mut rt, "memory-collapse-Decision");
-        assert_eq!(rt.state.memory.shown_ids(), ["sample", "conflict"]);
+        assert_eq!(rt.state.memory.shown_ids(), ["conflict", "sample"]);
         assert_count(&rt, "All", 3);
         assert_count(&rt, "Accepted", 1);
         press(&mut rt, "memory-collapse-Decision");
@@ -243,14 +243,14 @@ mod tests {
         press(&mut rt, &format!("diary-memory-{date}-saved"));
         wait_for_refresh(&mut rt);
         assert_eq!(rt.state.memory.shown_ids(), ["saved"]);
-        check_view(&mut rt, "All", &["sample", "conflict", "saved"]);
+        check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
 
         check_view(&mut rt, "Pending", &["sample"]);
         press(&mut rt, "mprop-sample");
         press(&mut rt, "prop-accept");
         wait_for_refresh(&mut rt);
         check_view(&mut rt, "Pending", &[]);
-        check_view(&mut rt, "Accepted", &["saved", "memory-sample"]);
+        check_view(&mut rt, "Accepted", &["memory-sample", "saved"]);
         isolated_process::acknowledge_pass();
     }
 }
