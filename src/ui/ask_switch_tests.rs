@@ -7376,10 +7376,10 @@ fn live_transcript_stays_above_the_dock_at_short_heights() {
                 let idle_pill = rect_of(&rt, "ask-pill");
                 assert_eq!(idle_pill[3], 48.0);
                 let paused = phase == "paused";
-                let (action, label) = if paused {
-                    ("meeting-resume", "Resume recording")
+                let (action, label, help) = if paused {
+                    ("meeting-resume", "Resume recording", "Resume")
                 } else {
-                    ("meeting-pause", "Pause recording")
+                    ("meeting-pause", "Pause recording", "Pause")
                 };
                 let keys = std::iter::once(action).chain(paused.then_some("meeting-generate"));
                 let controls = element(&rt, "meeting-recording-control").path;
@@ -7394,18 +7394,20 @@ fn live_transcript_stays_above_the_dock_at_short_heights() {
                     assert_eq!((w, h), (32.0, 32.0), "{key} at {width}");
                     assert!(x - right >= 8.0, "{key} at {width}");
                     assert!(y >= idle_pill[1] && y + h <= idle_pill[1] + idle_pill[3]);
-                    right = x + w;
+                    let pill = rect_of(&rt, "recording-logo-pill");
+                    right = if key == action {
+                        assert!(inside([x, y, w, h], pill));
+                        pill[0] + pill[2]
+                    } else {
+                        x + w
+                    };
                 }
                 assert!(rect_of(&rt, "ask-input")[0] - right >= 8.0);
-                assert_eq!(
-                    rt.elements()
-                        .iter()
-                        .any(|e| e.key.as_deref() == Some("dock-recording-dot")),
-                    !paused
-                );
+                assert!(rt.find("dock-recording-dot").is_none());
+                assert_eq!(rect_of(&rt, "recording-pill-mark")[2..], [22.0, 22.0]);
                 let action = element(&rt, action);
                 assert_eq!(action.label.as_deref(), Some(label));
-                assert_eq!(action.help.as_deref().unwrap().lines().next(), Some(label));
+                assert_eq!(action.help.as_deref().unwrap().lines().next(), Some(help));
                 for answer in [false, true] {
                     if answer {
                         rt.update(|s, _| {

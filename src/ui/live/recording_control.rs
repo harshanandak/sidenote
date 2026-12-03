@@ -8,6 +8,9 @@ use sidenote::core::{
     meeting_parts::{self, Phase as SavedPhase, TerminalReason},
 };
 
+#[path = "pill.rs"]
+mod pill;
+
 impl State {
     pub(in crate::ui) fn apply_hex_recording_end(&mut self, meeting: meeting_parts::Meeting) {
         let Some(live) = &mut self.live else {
@@ -92,6 +95,13 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     let m = session(s);
     let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
     let recording = is_recording(s, &m) && !pending_start;
+    let busy = s.hex_record_busy();
+    let elapsed = || {
+        m.as_ref().map_or_else(
+            || hex::recording_clock(s).unwrap_or_else(|| "—".into()),
+            |meeting| stamp(meeting.elapsed_ms() / 1000),
+        )
+    };
     let live = s.on_live();
     let icons_only = recording || m.as_ref().is_some_and(|m| m.phase == SavedPhase::Paused);
     let compact = s.app_w.get() - crate::ui::nav::width(s) < 600.0;
@@ -122,36 +132,25 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         let meeting_id = m.as_ref().map(|meeting| meeting.id.clone());
         let wire_id = crate::ui::hex::recording_id(s);
         let start_ms = crate::ui::hex::recording_start_ms(s);
-        let pause = button("Pause recording", "meeting-pause", &icons::CIRCLE_PAUSE).children(
-            known.then(|| {
-                crate::ui::nav::live_recording_dot(6.0, p)
-                    .key("dock-recording-dot")
-                    .pin(None, Some(2.0), Some(2.0), None)
-                    .inert()
-            }),
-        );
+        let pause = pill::logo(p, false, known && !busy);
         let unavailable =
             super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording());
-        control = control.child(if let Some(reason) = unavailable {
+        let pause = if let Some(reason) = unavailable {
             pause.help_row(reason).disabled(true).dim(0.5)
         } else {
-            pause
-                .button_disabled(s.hex_record_busy())
-                .on_press(move |s: &mut State| {
-                    s.meeting_pause_for(meeting_id.as_deref(), wire_id.clone(), start_ms);
-                })
-        });
+            pause.button_disabled(busy).on_press(move |s: &mut State| {
+                s.meeting_pause_for(meeting_id.as_deref(), wire_id.clone(), start_ms);
+            })
+        };
+        control = control.child(pill::view(p, known, elapsed(), pause));
     } else if !pending_start
         && m.as_ref()
             .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
     {
-        control = control.child(
-            button("Resume", "meeting-resume", &icons::PLAY)
-                .label("Resume recording")
-                .help("Resume recording")
-                .button_disabled(s.hex_record_busy())
-                .on_press(|s: &mut State| s.meeting_resume()),
-        );
+        let resume = pill::logo(p, true, false)
+            .button_disabled(busy)
+            .on_press(|s: &mut State| s.meeting_resume());
+        control = control.child(pill::view(p, false, elapsed(), resume));
     }
     if let Some(m) = m
         && m.phase != SavedPhase::Ended
@@ -169,7 +168,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                 "meeting-generate",
                 &icons::FILE_TEXT,
             )
-            .button_disabled(s.hex_record_busy())
+            .button_disabled(busy)
             .on_press(|s: &mut State| s.meeting_generate()),
         );
     }
@@ -846,6 +845,134 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {key}"))
     }
 
+    fn pill_fixture(seconds: u64) -> Runtime<State> {
+        let mut live = Live::scene(Phase::Recording, None);
+        live.session = Some(meeting_parts::Meeting {
+            id: "1800000000000-1".into(),
+            phase: SavedPhase::Recording,
+            parts: vec![meeting_parts::Part {
+                id: "1800000000000-1".into(),
+                started_ms: 1_800_000_000_000,
+                duration_ms: seconds * 1000,
+            }],
+            ..Default::default()
+        });
+        navigate_to_live(live)
+    }
+
+    fn click(rt: &mut Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_transcript(rt);
+    }
+
+    #[test]
+    fn logo_pill_is_in_the_ask_lead_after_live_navigation() {
+        if run_isolated("logo_pill_is_in_the_ask_lead_after_live_navigation") {
+            return;
+        }
+        let mut rt = pill_fixture(760);
+        for size in [(1320.0, 900.0), (360.0, 480.0)] {
+            rt.set_viewport(size, 1.0);
+            settle_transcript(&mut rt);
+            let el = |key| transcript_element(&rt, key);
+            let pill = el("recording-logo-pill");
+            let [x, _, w, h] = pill.rect;
+            assert_eq!((w, h, pill.radius), (77.0, 32.0, 16.0));
+            assert_eq!(el("meeting-pause").rect[2..], [32.0, 32.0]);
+            assert_eq!(el("recording-pill-mark").rect[2..], [22.0, 22.0]);
+            let timer = el("recording-pill-time");
+            assert_eq!(timer.text.as_deref(), Some("12:40"));
+            assert!(!timer.focusable && timer.rect[0] + timer.rect[2] <= x + w);
+            assert!(rt.find("dock-recording-dot").is_none());
+            click(&mut rt, "ask-input");
+            rt.key(rune::Key::Text("Draft".into()).into());
+            settle_transcript(&mut rt);
+            let mut right = x + w;
+            for key in ["ask-input", "ask-options", "ask-send"] {
+                let [x, _, w, _] = transcript_element(&rt, key).rect;
+                assert!(x >= right && w > 0.0, "{key} at {size:?}");
+                right = x + w;
+            }
+            rt.key(rune::Key::Escape.into());
+            settle_transcript(&mut rt);
+            assert!(!rt.state.question.focused);
+            assert_eq!(rt.state.question.text, "Draft");
+            rt.update(|s, _| s.question = TextEdit::default());
+            settle_transcript(&mut rt);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn logo_pause_and_resume_preserve_the_session_and_do_not_generate() {
+        if run_isolated("logo_pause_and_resume_preserve_the_session_and_do_not_generate") {
+            return;
+        }
+        let mut rt = pill_fixture(760);
+        let timer = transcript_element(&rt, "recording-pill-time").text;
+        let work = rt.state.capture_live_work();
+        click(&mut rt, "ask-input");
+        rt.key(rune::Key::Text("Draft".into()).into());
+        settle_transcript(&mut rt);
+        click(&mut rt, "meeting-pause");
+        assert!(rt.state.hex_stop_pending());
+        assert!(work.try_recv().is_ok());
+        assert!(rt.find("meeting-resume").is_none());
+        assert!(rt.state.pending_notes_submissions.is_empty());
+        let session = rt.state.live.as_ref().unwrap().session.as_ref().unwrap();
+        assert_eq!(session.id, "1800000000000-1");
+        assert_eq!(timer.as_deref(), Some("12:40"));
+        assert_eq!(rt.state.question.text, "Draft");
+
+        // The Windows stop tests drive the full Hex exchange. Use the held-session
+        // scene here to exercise the Resume projection and focused action on Linux too.
+        let mut paused = Live::scene(Phase::Paused, None);
+        paused.session = Some(meeting_parts::Meeting {
+            phase: SavedPhase::Paused,
+            ..session.clone()
+        });
+        let mut rt = live_transcript_runtime(paused);
+        settle_transcript(&mut rt);
+        assert_eq!(transcript_element(&rt, "recording-pill-time").text, timer);
+        assert!(rt.find("meeting-generate").is_some());
+        click(&mut rt, "recording-pill-time");
+        assert!(rt.state.hex.error.is_none());
+        rt.update(|_, tx| tx.focus("meeting-resume", true));
+        settle_transcript(&mut rt);
+        let resume = transcript_element(&rt, "meeting-resume");
+        assert!(resume.focused);
+        assert_eq!(resume.help.as_deref(), Some("Resume"));
+        rt.key(rune::Key::Text(" ".into()).into());
+        settle_transcript(&mut rt);
+        assert!(rt.state.hex.error.is_some());
+        assert!(rt.state.pending_notes_submissions.is_empty());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn logo_pill_preserves_unknown_and_blocked_controls() {
+        if run_isolated("logo_pill_preserves_unknown_and_blocked_controls") {
+            return;
+        }
+        let mut rt = pill_fixture(36_760);
+        let pill = transcript_element(&rt, "recording-logo-pill");
+        let timer = transcript_element(&rt, "recording-pill-time");
+        assert!(pill.rect[2] > 77.0);
+        assert_eq!(timer.text.as_deref(), Some("10:12:40"));
+        assert_eq!(timer.rect, timer.visible);
+        rt.update(|s, _| s.hex.status = None);
+        settle_transcript(&mut rt);
+        let pause = transcript_element(&rt, "meeting-pause");
+        assert!(!pause.focusable);
+        let help = pause.help.unwrap();
+        assert_eq!(help.lines().next(), Some("Pause"));
+        assert!(help.contains("Stop it from Hex"));
+        assert!(rt.find("meeting-resume").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
     #[test]
     fn transcript_rows_keep_identity_when_an_earlier_row_arrives() {
         if run_isolated("transcript_rows_keep_identity_when_an_earlier_row_arrives") {
@@ -1006,7 +1133,7 @@ mod tests {
     }
 
     #[test]
-    fn live_recording_shows_elapsed_time_in_the_header_and_a_dot_in_the_dock() {
+    fn live_recording_shows_elapsed_time_in_the_header_and_in_the_dock() {
         crate::test_paths::isolate();
         for (width, height, narrow) in [
             (1334.0, 900.0, false),
@@ -1065,7 +1192,7 @@ mod tests {
             let pause = keyed("meeting-pause");
             assert!(pause.rect[1] >= 0.0 && pause.rect[1] + pause.rect[3] <= height);
             assert_eq!(pause.label.as_deref(), Some("Pause recording"));
-            assert_eq!(pause.help.as_deref(), Some("Pause recording"));
+            assert_eq!(pause.help.as_deref(), Some("Pause"));
             assert!(rt.find("meeting-generate").is_none());
             let clock = if narrow { "12:34" } else { "Recording 12:34" };
             assert_eq!(
@@ -1083,9 +1210,11 @@ mod tests {
                 "Ask is squeezed at {width} px with the recording rail"
             );
             assert!(rt.find("live-recording-status").is_none());
-            let dot = keyed("dock-recording-dot");
-            assert!(dot.path.starts_with(&pause.path));
-            assert_eq!((dot.rect[2], dot.rect[3]), (6.0, 6.0));
+            let mark = keyed("recording-pill-mark");
+            assert!(mark.path.starts_with(&pause.path));
+            assert_eq!((mark.rect[2], mark.rect[3]), (22.0, 22.0));
+            assert_eq!(keyed("recording-pill-time").text.as_deref(), Some("12:34"));
+            assert!(rt.find("dock-recording-dot").is_none());
         }
     }
 }
