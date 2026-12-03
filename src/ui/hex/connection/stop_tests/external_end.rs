@@ -214,6 +214,12 @@ fn local_pause_and_in_flight_resume_keep_their_own_outcomes() {
     paused.pending_start_ms = Some(chrono::Utc::now().timestamp_millis());
     paused.save(&core::state_dir()).unwrap();
     state.live.as_mut().unwrap().session = Some(paused);
+    state.hex.start_observation = Some(StartObservation {
+        requested_at: Instant::now(),
+        recording_seen: false,
+        resolved: None,
+    });
+    state.hex.record_busy = true;
     state.hex.start_command = Some(StartCommand {
         sequence: 1,
         action: None,
@@ -227,8 +233,16 @@ fn local_pause_and_in_flight_resume_keep_their_own_outcomes() {
     manifest(NEXT);
     report(&api, &mut state, "recording", Some(NEXT));
     report(&api, &mut state, "idle", None);
+    let pending = saved(FIRST);
+    assert_eq!(pending.phase, SavedPhase::Paused);
+    assert!(pending.pending_start_ms.is_some());
+    assert_eq!(pending.parts.len(), 1);
+    deliver(
+        &mut state,
+        Event::Hex(Msg::StartDone(1, StartOutcome::Accepted)),
+    );
+    report(&api, &mut state, "recording", Some(NEXT));
     assert_recording(&state, FIRST);
-    state.hex_detach_start_command();
     let result = Msg::StartDone(1, StartOutcome::Accepted);
     deliver(&mut state, Event::Hex(result));
     assert_recording(&state, FIRST);

@@ -152,22 +152,21 @@ impl Fixture {
                         reply
                     }
                     "meeting-record" => {
-                        let release = {
+                        let (release, reply) = {
                             let mut data = shared.lock().unwrap();
                             data.starts += 1;
-                            if let Some((status, body)) = data.start_reply.take() {
-                                drop(data);
-                                let _ = write!(
-                                    reader.get_mut(),
-                                    "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                                    body.len()
-                                );
-                                return;
-                            }
-                            data.start_release.take()
+                            (data.start_release.take(), data.start_reply.take())
                         };
                         if let Some(release) = release {
                             release.recv_timeout(Duration::from_secs(5)).unwrap();
+                        }
+                        if let Some((status, body)) = reply {
+                            let _ = write!(
+                                reader.get_mut(),
+                                "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            return;
                         }
                         let mut data = shared.lock().unwrap();
                         if data.start_failure {

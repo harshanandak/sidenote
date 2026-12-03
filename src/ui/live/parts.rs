@@ -112,6 +112,7 @@ impl State {
         let active_id = hint.clone();
         let status_known = !self.hex_status_unknown() && matches!(&self.hex.status, Some(Ok(_)));
         let confirmed = self.hex_confirmed_recording();
+        let attach_pending = self.hex_can_attach_pending();
         let start = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
         let adopting = confirmed
             && self.live.as_ref().is_some_and(|live| {
@@ -163,6 +164,7 @@ impl State {
                     }
                 }
             } else if confirmed
+                && attach_pending
                 && !live.start_failed
                 && let Some(m) = &mut live.session
                 && m.pending_start_ms.is_some()
