@@ -5626,9 +5626,11 @@ fn phone_meeting_layout_is_unchanged_at_390() {
         assert_eq!(presented_rect(&rt, "meeting-back")[0], pane[0] + 16.0);
         assert_eq!(title[0], pane[0] + 54.0, "title beside Back");
         let last = presented_rect(&rt, "meeting-point-pt-0-1");
+        let steps = presented_rect(&rt, "meeting-next-steps");
         let tasks = presented_rect(&rt, "meeting-actions");
+        assert!(steps[1] >= last[1] + last[3]);
         assert_eq!(
-            tasks[1] - (last[1] + last[3]),
+            tasks[1] - (steps[1] + steps[3]),
             28.0,
             "tasks below the notes"
         );
@@ -5996,8 +5998,10 @@ fn the_tasks_sit_28_below_the_notes_on_a_phone() {
     }
     let rt = tasks_page((390.0, 900.0), true);
     let last = rect_of(&rt, "meeting-point-pt-0-1");
+    let steps = rect_of(&rt, "meeting-next-steps");
     let tasks = rect_of(&rt, "meeting-actions");
-    assert_eq!(tasks[1] - (last[1] + last[3]), 28.0, "tasks {tasks:?}");
+    assert!(steps[1] >= last[1] + last[3]);
+    assert_eq!(tasks[1] - (steps[1] + steps[3]), 28.0, "tasks {tasks:?}");
     assert_fluid_meeting_grid(&rt, 390.0);
 }
 
@@ -6276,8 +6280,10 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
     assert_eq!(r(&rt, "sec-context")[0], main[0], "notes");
     assert!(rt.find("meeting-tasks-column").is_none());
     let (last, tasks) = (r(&rt, "meeting-point-pt-0-1"), r(&rt, "meeting-actions"));
+    let steps = r(&rt, "meeting-next-steps");
+    assert!(steps[1] >= last[1] + last[3]);
     assert_eq!(
-        tasks[1] - (last[1] + last[3]),
+        tasks[1] - (steps[1] + steps[3]),
         28.0,
         "tasks below the notes"
     );

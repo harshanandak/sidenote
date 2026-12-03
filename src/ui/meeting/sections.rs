@@ -49,6 +49,7 @@ impl Visit {
         label: &str,
         key: String,
         first: bool,
+        count: Option<usize>,
         p: Palette,
     ) -> El {
         let section = Section {
@@ -56,10 +57,24 @@ impl Visit {
             label: label.into(),
         };
         let glow = self.selected.as_ref() == Some(&section);
-        let heading = roles::COMPACT_SECTION
+        let role = if count.is_some() {
+            roles::WORDMARK
+        } else {
+            roles::COMPACT_SECTION
+        };
+        let heading = role
             .wrap(label, p.ink)
             .key(section.key.clone())
             .selectable(true);
+        let heading = if let Some(count) = count {
+            row().gap(6.0).items_center().child(heading).child(
+                roles::COUNT
+                    .line(count.to_string(), p.soft)
+                    .key("next-steps-count"),
+            )
+        } else {
+            heading
+        };
         if !label.trim().is_empty() {
             sections.push(section);
         }

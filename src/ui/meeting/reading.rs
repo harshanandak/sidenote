@@ -220,6 +220,58 @@ fn fact(icon: &'static rune::Icon, p: Palette) -> El {
         .child(icons::draw(icon, 15.0, p.faint).a11y_hidden())
 }
 
+fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
+    use core::{
+        meeting_parts::Phase,
+        notes::{JobState, Request},
+        recording_guard::Eligibility,
+    };
+
+    let session = if m.device.is_none() {
+        core::meeting_parts::read(&s.store.root, &m.id)
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let job = s.ai_notes.jobs.get(&m.id).filter(|job| {
+        m.device.is_none() && !matches!(job.request, Some(Request::SortAgain | Request::RedoTasks))
+    });
+    let (label, dot, ink) = match session.as_ref().map(|session| session.phase) {
+        Some(Phase::Recording) => return None,
+        Some(Phase::Paused) => ("Paused", p.warn, p.ink),
+        _ => match job.map(|job| &job.state) {
+            Some(JobState::Running) => ("Writing notes", p.soft, p.ink),
+            Some(state) if notes_status::is_failure(state) => ("Notes failed", p.danger, p.ink),
+            _ if m.has_summary() => ("Notes are ready", p.ok, p.ok),
+            None | Some(JobState::NoHelper | JobState::NeedsClick) if m.device.is_none() => {
+                let receipt = |id: &str| core::recording_guard::receipt(&s.store.root, id);
+                match receipt(&m.id) {
+                    Eligibility::Short => {}
+                    Eligibility::Unknown if session.as_ref().is_some_and(|session| {
+                        matches!(session.parts.as_slice(), [part] if receipt(&part.id) == Eligibility::Short)
+                    }) => {}
+                    _ => return None,
+                }
+                ("Too short for notes", p.warn, p.ink)
+            }
+            _ => return None,
+        },
+    };
+    let status = roles::Role {
+        lh: roles::TITLE.lh,
+        ..CONTROL.medium()
+    };
+    Some(
+        row()
+            .key("meeting-notes-state")
+            .gap(6.0)
+            .items_center()
+            .child(widgets::dot(8.0, dot).a11y_hidden())
+            .child(status.line(label, ink).key("meeting-notes-state-text")),
+    )
+}
+
 fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
     let date = m.started.map(|d| d.format("%a %-d %b, %H:%M").to_string());
     let duration = m.minutes.map(|n| format!("{n} min"));
@@ -459,7 +511,7 @@ fn header(
             }
             true
         });
-    let mut facts_items = Vec::new();
+    let mut facts_items: Vec<_> = notes_fact(s, m, p).into_iter().collect();
     facts_items.extend(meeting_facts(m, p));
     let mut people = Vec::new();
     for name in &m.summary.people {
@@ -608,7 +660,10 @@ fn narrative(
         );
     }
     if (!m.has_summary() && draft.is_none())
-        || (summary.context.is_empty() && summary.topics.is_empty() && summary.verify.is_empty())
+        || (summary.context.is_empty()
+            && summary.topics.is_empty()
+            && summary.verify.is_empty()
+            && m.summary.todo.is_empty())
     {
         return body.child(notes_status::meeting_banner(s, m, p).unwrap_or_else(|| {
             roles::READ
@@ -617,10 +672,11 @@ fn narrative(
         }));
     }
     let mut first = true;
-    let mut heading = |label: &str, key, first, p| visit.heading(sections, label, key, first, p);
+    let mut heading =
+        |label: &str, key, first, count| visit.heading(sections, label, key, first, count, p);
     if !summary.context.is_empty() {
         body = body
-            .child(heading("Context", "sec-context".into(), first, p))
+            .child(heading("Context", "sec-context".into(), first, None))
             .child(
                 READ.wrap(summary.context.join(" "), p.body)
                     .key("ctx-0")
@@ -630,7 +686,12 @@ fn narrative(
     }
     let timed = m.timed();
     for (ti, topic) in summary.topics.iter().enumerate() {
-        body = body.child(heading(&topic.title, format!("topic-{}", ti + 1), first, p));
+        body = body.child(heading(
+            &topic.title,
+            format!("topic-{}", ti + 1),
+            first,
+            None,
+        ));
         first = false;
         for (i, (pi, pt)) in decisions_first(&topic.points).into_iter().enumerate() {
             body = body.child(
@@ -643,8 +704,9 @@ fn narrative(
             "Check before acting",
             "sec-verify".into(),
             first,
-            p,
+            None,
         ));
+        first = false;
         for (i, line) in summary.verify.iter().enumerate() {
             body = body.child(
                 READ.wrap(line, p.soft)
@@ -653,6 +715,59 @@ fn narrative(
                     .selectable(true),
             );
         }
+    }
+    if !m.summary.todo.is_empty() {
+        body = body.child(
+            col()
+                .w_full()
+                .key("meeting-next-steps")
+                .child(heading(
+                    "Next steps",
+                    "sec-next-steps".into(),
+                    first,
+                    Some(m.summary.todo.len()),
+                ))
+                .children(m.summary.todo.iter().enumerate().map(|(i, todo)| {
+                    let (mark, ink) = if todo.status == "done" {
+                        (&*icons::DONE, p.faint)
+                    } else {
+                        (&*icons::CIRCLE, p.soft)
+                    };
+                    let owner = todo
+                        .owner
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    row()
+                        .key(format!("meeting-next-step-{i}"))
+                        .w_full()
+                        .items_start()
+                        .gap(POINT_GAP)
+                        .py(2.0)
+                        .child(icons::draw(mark, icons::ROW, ink).mt(3.0).a11y_hidden())
+                        .children(owner.map(|name| {
+                            roles::Role {
+                                lh: roles::TITLE.lh,
+                                ..CONTROL.medium()
+                            }
+                            .line(name, p.ink)
+                            .shrink()
+                            .help_when_truncated(name)
+                            .px(6.0)
+                            .radius(6.0)
+                            .fill(p.chip)
+                            .key("owner")
+                        }))
+                        .child(
+                            READ.wrap(todo.full_title().trim(), p.body)
+                                .wrap_anywhere()
+                                .min_w(0.0)
+                                .grow(1.0)
+                                .selectable(true)
+                                .key("task"),
+                        )
+                })),
+        );
     }
     body
         // The rows have no gap of their own (column gap 0), so a bordered banner needs its own room.
@@ -1608,7 +1723,7 @@ mod tests {
                             assert_eq!(rail[2], 304.0);
                             assert_eq!(rail[1], 54.0);
                             if id == &short {
-                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 16.0, 152.0));
+                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 156.0));
                             }
                         } else {
                             section_absent(&rt, "meeting-rail-scroll");
@@ -1636,6 +1751,111 @@ mod tests {
                     assert!(rt.state.selected.is_none());
                 }
             }
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn saved_meeting_facts_next_steps_and_rail_match_the_mock() {
+        if reading_test_in_parent("saved_meeting_facts_next_steps_and_rail_match_the_mock") {
+            return;
+        }
+        let ready = header_fixture(40, false, false, None);
+        let empty = header_fixture(41, false, true, Some("routed"));
+        let writing = header_fixture(42, false, false, None);
+        let root = core::state_dir();
+        let meetings = core::meetings_dir();
+        let steps = [
+            ("Sam", "Send the revised pricing sheet today"),
+            ("Ravi", "Confirm the delivery window with the courier"),
+        ];
+        let summary = serde_json::json!({
+            "title": "Library open house",
+            "made_by": {"language_passes": "routed"},
+            "to_settle": [{"question": "Who will bring extra maps?"}],
+            "todo": steps.map(|(owner, task)| serde_json::json!({"owner": owner, "task": task})),
+        });
+        std::fs::write(
+            meetings.join(&ready).join("english-summary.json"),
+            summary.to_string(),
+        )
+        .unwrap();
+        let jobs = root.join("local/notes-jobs");
+        std::fs::create_dir_all(&jobs).unwrap();
+        std::fs::write(
+            jobs.join(format!("{writing}.json")),
+            r#"{"state":"running"}"#,
+        )
+        .unwrap();
+        let store = core::settle::Store::new(root, meetings);
+        store
+            .publish_projects(
+                &ready,
+                "Library open house",
+                &serde_json::json!({"meeting_project":"Library","tasks":[]}),
+            )
+            .unwrap();
+
+        let mut rt = header_list(
+            HEADER_VIEWPORTS[0],
+            false,
+            &[&ready, &empty, &writing],
+            None,
+        );
+        rt.update(|s, _| {
+            s.config.features.memory = true;
+            s.memory.settled = store.history().unwrap();
+            let options = s.refresh_options();
+            let data = Box::new(crate::ui::refresh::Data::read(options));
+            s.apply_event(crate::ui::Event::Refreshed(crate::ui::refresh::Result {
+                generation: core::mutation_generation(),
+                options,
+                data: Some(data),
+            }));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        for (id, expected) in [
+            (&ready, "Notes are ready"),
+            (&empty, "Notes are ready"),
+            (&writing, "Writing notes"),
+        ] {
+            press_visible(&mut rt, &format!("meeting-{id}"));
+            let status = element(&rt, "meeting-notes-state-text");
+            assert_eq!(status.text.as_deref(), Some(expected));
+            assert!(status.rect[0] + status.rect[2] <= element(&rt, "meeting-date").rect[0]);
+            if id == &ready {
+                let shown = |key: &str, expected: &str| {
+                    assert_eq!(element(&rt, key).text.as_deref(), Some(expected));
+                };
+                shown("sec-next-steps", "Next steps");
+                shown("next-steps-count", "2");
+                for (i, (owner, task)) in steps.iter().enumerate() {
+                    let path = element(&rt, &format!("meeting-next-step-{i}")).path + "/";
+                    let text: Vec<_> = rt
+                        .elements()
+                        .into_iter()
+                        .filter(|element| element.path.starts_with(&path))
+                        .filter_map(|element| element.text)
+                        .collect();
+                    assert_eq!(text, [*owner, *task]);
+                }
+                let rail = [
+                    ("meeting-questions-toggle", "Open questions"),
+                    ("meeting-task-count", "Tasks"),
+                    ("meeting-memory-toggle", "Memory"),
+                ]
+                .map(|(key, label)| {
+                    let item = element(&rt, key);
+                    assert_eq!(item.label.as_deref(), Some(label));
+                    item.rect[1]
+                });
+                assert!(rail[0] < rail[1] && rail[1] < rail[2]);
+            } else {
+                section_absent(&rt, "meeting-next-steps");
+            }
+            press_visible(&mut rt, "meeting-back");
         }
         isolated_process::acknowledge_pass();
     }
