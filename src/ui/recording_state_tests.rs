@@ -437,10 +437,8 @@ fn pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard() {
     assert!(mark.path.starts_with(&pause.path));
     assert_eq!(mark.rect[2..], [22.0, 22.0]);
     assert!(rt.find("dock-recording-dot").is_none());
-    assert_eq!(
-        element(&rt, "recording-pill-time").text.as_deref(),
-        Some("12:04")
-    );
+    let clock = element(&rt, "recording-pill-time");
+    assert_eq!(clock.text.as_deref(), Some("12:04"));
     rt.update(|s, _| s.hex.status = None);
     rt.frame(0.0);
     let unavailable = element(&rt, "meeting-pause");

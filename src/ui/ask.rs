@@ -1945,7 +1945,8 @@ fn overlay_at(
         .build(k)
         .key("ask-input")
         .grow(1.0)
-        .min_w(editor_min);
+        .min_w(editor_min)
+        .motion(lead.as_ref().map_or(motion.card, |_| Spring::NONE));
     let stack = stack.children(s.runner_error.as_ref().map(|error| {
         roles::META
             .wrap(format!("Could not load Ask models. {error}"), p.warn)

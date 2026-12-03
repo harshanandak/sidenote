@@ -5,9 +5,8 @@ use rune::{Icon, el, icon, row, text};
 const HEIGHT: f32 = 32.0;
 const MARK_SIZE: f32 = 22.0;
 const LEADING: f32 = 8.0;
-const GAP: f32 = 6.0;
 const TRAILING: f32 = 10.0;
-const TIMER_START: f32 = LEADING + MARK_SIZE + GAP;
+const TIMER_START: f32 = LEADING + MARK_SIZE + 6.0;
 const SAMPLE_WIDTH: f32 = 77.0;
 
 static WAVE: Icon = Icon {
@@ -34,14 +33,8 @@ static TIP: Icon = Icon {
         fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
 };
 
-pub(super) fn logo(p: Palette, paused: bool, active: bool) -> El {
-    let (key, label, help) = if paused {
-        ("meeting-resume", "Resume recording", "Resume")
-    } else {
-        ("meeting-pause", "Pause recording", "Pause")
-    };
-    let mark = el()
-        .key("recording-pill-mark")
+fn mark(p: Palette, active: bool) -> El {
+    el().key("recording-pill-mark")
         .size(MARK_SIZE, MARK_SIZE)
         .a11y_hidden()
         .inert()
@@ -54,7 +47,20 @@ pub(super) fn logo(p: Palette, paused: bool, active: bool) -> El {
             icon(&TIP, MARK_SIZE)
                 .color(p.warn.alpha(if active { 1.0 } else { 0.6 }))
                 .absolute(0.0, 0.0),
-        );
+        )
+        .absolute(LEADING, (HEIGHT - MARK_SIZE) / 2.0)
+}
+
+pub(super) fn held_logo(p: Palette) -> El {
+    el().size(HEIGHT, HEIGHT).child(mark(p, false))
+}
+
+pub(super) fn logo(p: Palette, paused: bool, active: bool) -> El {
+    let (key, label, help) = if paused {
+        ("meeting-resume", "Resume recording", "Resume")
+    } else {
+        ("meeting-pause", "Pause recording", "Pause")
+    };
     button("", key, ButtonRole::Ghost, p)
         .size(HEIGHT, HEIGHT)
         .radius(HEIGHT / 2.0)
@@ -62,20 +68,14 @@ pub(super) fn logo(p: Palette, paused: bool, active: bool) -> El {
         .label(label)
         .help(help)
         .help_above()
-        .child(mark.absolute(LEADING, (HEIGHT - MARK_SIZE) / 2.0))
+        .child(mark(p, active))
 }
 
 pub(super) fn view(p: Palette, active: bool, elapsed: String, logo: El) -> El {
-    let style = roles::Role {
-        lh: 16.0,
-        tracking: 0.0,
-        ..roles::CONTROL.bold()
-    }
-    .style();
+    let style = roles::CONTROL.bold().style().lh(16.0).tracking(0.0);
     let (text_width, _) = rune::text::measure(&elapsed, &[], style, None);
     let natural_width = TIMER_START + text_width + TRAILING;
     let (width, style) = if elapsed.len() <= 5 {
-        // Keep the mock's insets when font shaping makes the short clock wider.
         let tracking = (SAMPLE_WIDTH - natural_width).min(0.0) / elapsed.chars().count() as f32;
         (SAMPLE_WIDTH, style.tracking(tracking))
     } else {

@@ -98,6 +98,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     let show_actions = !pending_start
         || m.as_ref()
             .is_some_and(|m| m.phase == SavedPhase::Paused && !m.parts.is_empty());
+    let awaiting_owner = pending_start && s.hex_recording();
     let busy = s.hex_record_busy() || pending_start;
     let elapsed = || {
         m.as_ref().map_or_else(
@@ -150,9 +151,13 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         && m.as_ref()
             .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
     {
-        let resume = pill::logo(p, true, false)
-            .button_disabled(busy)
-            .on_press(|s: &mut State| s.meeting_resume());
+        let resume = if awaiting_owner {
+            pill::held_logo(p)
+        } else {
+            pill::logo(p, true, false)
+                .button_disabled(busy)
+                .on_press(|s: &mut State| s.meeting_resume())
+        };
         control = control.child(pill::view(p, false, elapsed(), resume));
     }
     if let Some(m) = m
@@ -161,7 +166,9 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         && !recording
         && show_actions
     {
-        control = control.child(
+        control = control.child(if awaiting_owner {
+            el().size(DOCK_BUTTON, DOCK_BUTTON)
+        } else {
             button(
                 if m.stale() {
                     "Update notes"
@@ -172,8 +179,8 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                 &icons::FILE_TEXT,
             )
             .button_disabled(busy)
-            .on_press(|s: &mut State| s.meeting_generate()),
-        );
+            .on_press(|s: &mut State| s.meeting_generate())
+        });
     }
     Some(control)
 }
