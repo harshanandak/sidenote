@@ -1239,6 +1239,10 @@ pub fn scene_publication(s: &mut State, home: bool) {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/common/isolated_process.rs"]
+mod isolated_process;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::{live, theme, view};
@@ -2198,8 +2202,10 @@ mod tests {
 
     #[test]
     fn opening_go_to_time_leaves_transcript_room_on_a_short_phone() {
+        if reading_test_in_parent("opening_go_to_time_leaves_transcript_room_on_a_short_phone") {
+            return;
+        }
         const ID: &str = "1800000000144-998";
-        crate::test_paths::isolate();
         let folder = core::meetings_dir().join(ID);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("english-summary.json"), b"{}").unwrap();
@@ -2209,6 +2215,7 @@ mod tests {
         )
         .unwrap();
         let mut rt = reading_page(ID, 360.0, None);
+        assert_isolated_catalog(&rt, ID);
         rt.update(|s, _| s.toggle_transcript());
         rt.settle_all();
         rt.frame(0.0);
@@ -2226,6 +2233,24 @@ mod tests {
         let [_, y, _, h] = element(&rt, "transcript-copy").rect;
         let dock = element(&rt, "meeting-bottom-bar").rect;
         assert!(scroll[1] + scroll[3] <= y && y + h <= dock[1]);
+        isolated_process::acknowledge_pass();
+    }
+
+    fn reading_test_in_parent(name: &str) -> bool {
+        // State::new scans the whole catalog. A sibling fixture being written can add a banner.
+        let name = format!("ui::meeting::reading::tests::{name}");
+        if isolated_process::run("SIDENOTE_READING_TEST", &name, |_| {}) {
+            return true;
+        }
+        crate::test_paths::isolate();
+        false
+    }
+
+    fn assert_isolated_catalog(rt: &Runtime<State>, id: &str) {
+        let meetings = &rt.state.meetings;
+        assert!(matches!(meetings.as_slice(), [meeting] if meeting.id == id));
+        let errors = &rt.state.scan_errors;
+        assert!(errors.is_empty(), "Unexpected catalog errors: {errors:?}");
     }
 
     fn press_visible(rt: &mut Runtime<State>, key: &str) {
@@ -2237,12 +2262,14 @@ mod tests {
         rt.frame(0.0);
     }
 
-    fn citation_on_reading_page(size: (f32, f32), from_ask: bool, with_thread: bool, suffix: u32) {
+    fn citation_on_reading_page(name: &str, size: (f32, f32), from_ask: bool, with_thread: bool) {
         use std::fmt::Write;
 
+        if reading_test_in_parent(name) {
+            return;
+        }
         let (width, height) = size;
-        let id = format!("1800000000147-{suffix}");
-        crate::test_paths::isolate();
+        let id = "1800000000147-1".to_owned();
         let folder = core::meetings_dir().join(&id);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -2305,6 +2332,7 @@ mod tests {
             store.save(&id, &meeting_thread).unwrap();
         }
         let mut rt = reading_page_at((!from_ask).then_some(id.as_str()), size, None);
+        assert_isolated_catalog(&rt, &id);
         let thread_offset = |rt: &Runtime<State>| element(rt, "msg-0").scrolled[1];
         let offset_before = (with_thread && !from_ask).then(|| {
             rt.update(|_, tx| tx.scroll_to_y("thread-scroll", 80.0));
@@ -2426,57 +2454,105 @@ mod tests {
                 assert_eq!(thread_offset(&rt), before, "Restored thread offset");
             }
         }
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
     fn summary_source_keeps_transcript_room_on_short_phone() {
-        citation_on_reading_page((360.0, 480.0), false, false, 1);
+        citation_on_reading_page(
+            "summary_source_keeps_transcript_room_on_short_phone",
+            (360.0, 480.0),
+            false,
+            false,
+        );
     }
 
     #[test]
     fn summary_source_keeps_transcript_room_on_short_desktop() {
-        citation_on_reading_page((1334.0, 480.0), false, false, 2);
+        citation_on_reading_page(
+            "summary_source_keeps_transcript_room_on_short_desktop",
+            (1334.0, 480.0),
+            false,
+            false,
+        );
     }
 
     #[test]
     fn ask_citation_keeps_transcript_room_on_short_phone() {
-        citation_on_reading_page((360.0, 480.0), true, false, 3);
+        citation_on_reading_page(
+            "ask_citation_keeps_transcript_room_on_short_phone",
+            (360.0, 480.0),
+            true,
+            false,
+        );
     }
 
     #[test]
     fn ask_citation_keeps_transcript_room_on_short_desktop() {
-        citation_on_reading_page((1334.0, 480.0), true, false, 4);
+        citation_on_reading_page(
+            "ask_citation_keeps_transcript_room_on_short_desktop",
+            (1334.0, 480.0),
+            true,
+            false,
+        );
     }
 
     #[test]
     fn expanded_thread_yields_to_summary_source_on_short_phone() {
-        citation_on_reading_page((360.0, 480.0), false, true, 6);
+        citation_on_reading_page(
+            "expanded_thread_yields_to_summary_source_on_short_phone",
+            (360.0, 480.0),
+            false,
+            true,
+        );
     }
 
     #[test]
     fn expanded_thread_yields_to_summary_source_on_short_desktop() {
-        citation_on_reading_page((1334.0, 480.0), false, true, 7);
+        citation_on_reading_page(
+            "expanded_thread_yields_to_summary_source_on_short_desktop",
+            (1334.0, 480.0),
+            false,
+            true,
+        );
     }
 
     #[test]
     fn expanded_thread_yields_to_ask_citation_on_short_phone() {
-        citation_on_reading_page((360.0, 480.0), true, true, 8);
+        citation_on_reading_page(
+            "expanded_thread_yields_to_ask_citation_on_short_phone",
+            (360.0, 480.0),
+            true,
+            true,
+        );
     }
 
     #[test]
     fn expanded_thread_yields_to_ask_citation_on_short_desktop() {
-        citation_on_reading_page((1334.0, 480.0), true, true, 9);
+        citation_on_reading_page(
+            "expanded_thread_yields_to_ask_citation_on_short_desktop",
+            (1334.0, 480.0),
+            true,
+            true,
+        );
     }
 
     #[test]
     fn tall_reading_page_keeps_header_alongside_transcript() {
-        citation_on_reading_page((1334.0, 900.0), false, true, 5);
+        citation_on_reading_page(
+            "tall_reading_page_keeps_header_alongside_transcript",
+            (1334.0, 900.0),
+            false,
+            true,
+        );
     }
 
     #[test]
     fn paused_meeting_transcript_controls_fit_a_narrow_sheet() {
+        if reading_test_in_parent("paused_meeting_transcript_controls_fit_a_narrow_sheet") {
+            return;
+        }
         const ID: &str = "1800000000143-998";
-        crate::test_paths::isolate();
         let folder = core::meetings_dir().join(ID);
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(
@@ -2498,6 +2574,7 @@ mod tests {
                 ..Default::default()
             });
             let mut rt = reading_page(ID, width, Some(live));
+            assert_isolated_catalog(&rt, ID);
             rt.update(|s, _| s.toggle_transcript());
             rt.settle_all();
             rt.frame(0.0);
@@ -2529,5 +2606,6 @@ mod tests {
             assert!(element(&rt, "meeting-resume").focusable);
             section_absent(&rt, "meeting-generate");
         }
+        isolated_process::acknowledge_pass();
     }
 }
