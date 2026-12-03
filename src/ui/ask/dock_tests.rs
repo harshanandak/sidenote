@@ -1,6 +1,6 @@
 use super::{ASK_HEIGHT, PickerPage, State, effort_key, model_key, picker_group};
-use crate::ui::{ALL_AGENTS, scene_agents, theme, view};
-use rune::{ElementInfo, Env, Key, Runtime, color::over, render::KIND_RECT};
+use crate::ui::{ALL_AGENTS, isolated_process, scene_agents, theme, view};
+use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime, color::over, render::KIND_RECT};
 use sidenote::core::{ThemeMode, ask_options::Thinking};
 use std::cell::Cell;
 
@@ -33,17 +33,28 @@ pub(super) fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
         .unwrap_or_else(|| panic!("missing {key}"))
 }
 
-pub(super) fn focus_question(rt: &mut Runtime<State>) {
-    let (x, y) = rt.find("ask-input").unwrap();
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     settle(rt);
+}
+
+pub(super) fn focus_question(rt: &mut Runtime<State>) {
+    click(rt, "ask-input");
     assert!(rt.state.question.focused);
 }
 
 #[test]
 fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_FOCUS_TEST",
+        "ui::ask::dock_tests::focused_ask_hides_unavailable_controls_and_typing_enables_send",
+        |_| {},
+    ) {
+        return;
+    }
     let mut rt = home((900.0, 480.0));
     assert!(rt.find("ask-attach").is_none());
     let rest = element(&rt, "ask-pill").rect;
@@ -58,7 +69,7 @@ fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
     assert_eq!(field.rect, rest);
     assert_eq!(field.rect[3], ASK_HEIGHT);
     assert_eq!(field.radius, ASK_HEIGHT / 2.0);
-    assert_eq!(suggestions.rect[3], 48.0);
+    assert_eq!(suggestions.rect[3], 42.0);
     assert_eq!(suggestions.rect[1] + suggestions.rect[3], field.rect[1]);
     assert!(rt.find("ask-attach").is_none());
     assert!(rt.find("ask-mic").is_none());
@@ -80,14 +91,16 @@ fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
     rt.key(Key::Backspace.into());
     settle(&mut rt);
     assert!(rt.find("ask-mic").is_none());
+    isolated_process::acknowledge_pass();
 }
 
 #[test]
 fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
-    let mut rt = home((360.0, 844.0));
+    let mut rt = home((360.0, 480.0));
     let rest = element(&rt, "ask-pill").rect;
     assert_eq!((rest[2], rest[3]), (328.0, ASK_HEIGHT));
     focus_question(&mut rt);
+    assert!(rt.find("ask-quick-0").is_some() && rt.find("ask-quick-1").is_none());
     let pill = element(&rt, "ask-pill");
     let [_, y, _, height] = pill.rect;
     let [_, dock_y, _, dock_height] = element(&rt, "ask-overlay").rect;
@@ -95,6 +108,137 @@ fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
     assert_eq!(element(&rt, "ask-field").rect, rest);
     assert_eq!(pill.radius, ASK_HEIGHT / 2.0);
     assert_eq!(dock_y + dock_height - y - height, 14.0);
+}
+
+#[test]
+fn reading_ask_focus_layer_has_prompt_and_history_actions() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_FOCUS_TEST",
+        "ui::ask::dock_tests::reading_ask_focus_layer_has_prompt_and_history_actions",
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let id = "1800000000000-1";
+    let meeting = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&meeting).unwrap();
+    std::fs::write(
+        meeting.join("english-summary.json"),
+        br#"{"title":"Synthetic planning"}"#,
+    )
+    .unwrap();
+    let mut rt = home((1334.0, 900.0));
+    click(&mut rt, "nav-meetings");
+    click(&mut rt, &format!("meeting-{id}"));
+    rt.update(|s, _| {
+        s.saved.messages.push(sidenote::core::Message {
+            role: "assistant".into(),
+            text: "Synthetic answer".into(),
+            ..Default::default()
+        });
+        s.thread_hidden = true;
+    });
+    settle(&mut rt);
+    focus_question(&mut rt);
+    let pill = element(&rt, "ask-pill").rect;
+    let shell = element(&rt, "ask-wrap").rect;
+    assert_eq!(pill[2], super::READING_COLUMN);
+    assert_eq!((shell[2], shell[3]), (648.0, 90.0));
+    for (key, name) in [
+        ("ask-more-prompts", "More prompts"),
+        ("ask-history", "History"),
+    ] {
+        let control = element(&rt, key);
+        assert!(control.rect[1] + control.rect[3] <= pill[1]);
+        assert!(control.focusable && !control.inert);
+        assert!(
+            rt.accessibility_tree()
+                .nodes
+                .iter()
+                .any(|(_, node)| { node.author_id() == Some(key) && node.label() == Some(name) })
+        );
+    }
+
+    click(&mut rt, "ask-options");
+    let options = element(&rt, "ask-options-menu");
+    let rows: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|row| row.path.starts_with(&options.path) && row.role == "menuitem" && !row.exiting)
+        .filter_map(|row| row.label)
+        .collect();
+    assert_eq!(rows, ["Scope", "Model", "Mode"]);
+    press(&mut rt, Key::Escape);
+
+    rt.update(|_, tx| tx.focus("ask-quick-0", true));
+    settle(&mut rt);
+    for key in ["ask-quick-1", "ask-more-prompts", "ask-history"] {
+        press(&mut rt, Key::Tab);
+        assert!(element(&rt, key).focused, "{key}");
+    }
+    press(&mut rt, Key::Tab);
+    assert!(rt.state.question.focused);
+    press(&mut rt, Key::Tab);
+    assert!(element(&rt, "ask-options").focused);
+    focus_question(&mut rt);
+    check_actions(&mut rt);
+    rt.set_viewport((390.0, 844.0), 1.0);
+    settle(&mut rt);
+    press(&mut rt, Key::Text("Draft".into()));
+    check_actions(&mut rt);
+    assert_eq!(rt.state.question.text, "Draft");
+    back_to(&mut rt, "ask-history");
+    press(&mut rt, Key::Escape);
+    assert!(!rt.state.ask_open && !rt.state.question.focused);
+    assert!(rt.find("ask-more-prompts").is_none() && rt.find("ask-history").is_none());
+    isolated_process::acknowledge_pass();
+}
+
+fn press(rt: &mut Runtime<State>, key: impl Into<KeyEvent>) {
+    rt.key(key.into());
+    settle(rt);
+}
+
+fn back_to(rt: &mut Runtime<State>, key: &str) {
+    press(
+        rt,
+        KeyEvent {
+            key: Key::Tab,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        },
+    );
+    assert!(element(rt, key).focused, "{key}");
+}
+
+fn check_actions(rt: &mut Runtime<State>) {
+    for keyboard in [false, true] {
+        rt.update(|s, _| s.thread_hidden = true);
+        settle(rt);
+        if keyboard {
+            back_to(rt, "ask-history");
+            back_to(rt, "ask-more-prompts");
+            press(rt, Key::Enter);
+        } else {
+            click(rt, "ask-more-prompts");
+        }
+        let menu = element(rt, "ask-prompts-menu");
+        let all = element(rt, "ask-options-all-prompts");
+        assert!(all.path.starts_with(&menu.path) && all.focused);
+        press(rt, Key::Escape);
+        assert!(rt.state.question.focused);
+        if keyboard {
+            back_to(rt, "ask-history");
+            press(rt, Key::Text(" ".into()));
+        } else {
+            click(rt, "ask-history");
+        }
+        assert!(!rt.state.thread_hidden && rt.find("ask-thread").is_some());
+        assert!(rt.state.question.focused);
+    }
 }
 
 #[test]

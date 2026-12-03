@@ -10,8 +10,7 @@ use super::{
     theme::Palette,
     widgets::{
         ASK_HEIGHT, ButtonDisabled, ButtonRole, COLUMN as READING_COLUMN, ORDINARY_ASK_WIDTH,
-        button, hairline, menu_row, menu_row_base, menu_separator, pane_layout, pane_open,
-        pressable, quiet_button,
+        button, hairline, menu_row, menu_row_base, pane_layout, pane_open, pressable, quiet_button,
         state::{error_state, loading_state},
     },
 };
@@ -245,6 +244,7 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
             ) || matches!(key, "meeting-pause" | "meeting-resume" | "meeting-generate")
                 || key.starts_with("ask-options-")
                 || key.starts_with("ask-quick-")
+                || matches!(key, "ask-more-prompts" | "ask-history")
                 || key.starts_with("ask-model-picker-")
         });
     if s.ask_settings.scope_open && !open {
@@ -701,11 +701,16 @@ fn mount_ask_menu(
     } else {
         Transition::opacity().springs(pair::SNAP)
     };
-    let preferred: f32 = if key == OPTIONS_KEY { 300.0 } else { 240.0 };
+    let return_to = if key == "ask-prompts" {
+        "ask-input"
+    } else {
+        OPTIONS_KEY
+    };
+    let preferred: f32 = if key == PICKER_KEY { 240.0 } else { 300.0 };
     let width = preferred.min((s.app_w.get() - 16.0).max(0.0));
     let width = if menu.agents.is_some() { 424.0 } else { width };
     let rows = col()
-        .padding(4.0)
+        .padding(if key == OPTIONS_KEY { 6.0 } else { 4.0 })
         .items_stretch()
         .children(menu.rows)
         .instant_changes();
@@ -743,14 +748,19 @@ fn mount_ask_menu(
         .anchored_fit(anchor, Side::Top, Align::End, gutter)
         .transition(motion)
         .token_motion(k.motion.overlay)
-        .focus_return(OPTIONS_KEY)
+        .focus_return(return_to)
         .on_key(move |s, e, tx| match key {
-            OPTIONS_KEY => type_in_question(s, e, tx),
-            _ => picker_key(s, e, tx),
+            PICKER_KEY => picker_key(s, e, tx),
+            _ => type_in_question(s, e, tx),
         })
         .modal(true, close);
     layer.push(rune_kit::scrim(format!("{key}-scrim"), close).fill(rune::Color::TRANSPARENT));
     layer.push(surface);
+}
+
+fn prompts_open(s: &State) -> bool {
+    use AskOptionsSection::Prompts;
+    s.ask_settings.scope_open && matches!(s.ask_settings.options_section, Some(Prompts))
 }
 
 fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: usize) {
@@ -769,13 +779,18 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
             },
         );
     } else if s.ask_settings.scope_open && !no_agent && card_open(s) {
+        let placement = if prompts_open(s) {
+            ("ask-prompts", "Saved prompts", "ask-wrap", 8.0)
+        } else {
+            (OPTIONS_KEY, "Ask options", "ask-pill", 8.0)
+        };
         mount_ask_menu(
             s,
             k,
             p,
             layer,
             options_choices(s, p, shown),
-            (OPTIONS_KEY, "Ask options", "ask-pill", 8.0),
+            placement,
             |s| {
                 s.ask_settings.scope_open = false;
             },
@@ -790,7 +805,8 @@ fn prompt_list(s: &State) -> Vec<&'static str> {
         .collect()
 }
 fn quick_chip_count(s: &State, reading: bool) -> usize {
-    3 - usize::from(reading || s.app_w.get() - super::nav::width(s) < 652.0)
+    let narrow = reading || s.app_w.get() - super::nav::width(s) < 652.0;
+    3 - usize::from(narrow) - usize::from(s.app_w.get() < 390.0)
 }
 fn shown_quick_chips(s: &State, pending: bool, reading: bool) -> usize {
     let empty = s.question.text.trim().is_empty();
@@ -830,10 +846,13 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
             menu.item(
                 ask_menu_row("Scope", p, Some(scope_text(s)))
                     .key("ask-options-scope")
+                    .h(42.0)
                     .autofocus()
                     .on_press_tx(open(Scope, scope_item)),
             );
-            let model = ask_menu_row("Model", p, Some(&picker_label(s))).key("ask-options-model");
+            let model = ask_menu_row("Model", p, Some(&picker_label(s)))
+                .key("ask-options-model")
+                .h(42.0);
             let connected = s.ask_settings.connection.settings.enabled;
             menu.item(if connected && s.asks.contains_key(&s.ask_key()) {
                 ask_menu_disabled(model)
@@ -850,26 +869,9 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
             menu.item(
                 ask_menu_row("Mode", p, Some("Read only"))
                     .key("ask-options-mode")
+                    .h(42.0)
                     .on_press_tx(open(Mode, "ask-options-read-only")),
             );
-            menu.rows.push(menu_separator(p));
-            menu.item(
-                ask_menu_row("More prompts", p, None)
-                    .key("ask-options-more-prompts")
-                    .on_press_tx(open(Prompts, "ask-options-all-prompts")),
-            );
-            let history = ask_menu_row("History", p, None).key("ask-options-history");
-            menu.item(if s.saved.messages.is_empty() {
-                ask_menu_disabled(history)
-            } else {
-                history.on_press(|s: &mut State| {
-                    s.ask_settings.scope_open = false;
-                    if s.transcript_open && s.selected.is_some() && !s.meeting_ui.tabs {
-                        s.close_transcript_sheet();
-                    }
-                    s.thread_hidden = false;
-                })
-            });
         }
     }
     menu
@@ -1424,15 +1426,85 @@ fn no_agent_focus_key(s: &State) -> &'static str {
     }
 }
 
+fn focus_layer_button(e: El, p: Palette, choose: fn(&mut State, &mut Tx)) -> El {
+    pressable(e)
+        .hover(p.button_hover)
+        .focus_ring(1.0, -1.0, p.accent)
+        .preserve_focus_on_press(true)
+        .help_above()
+        .on_press_tx(choose)
+        .on_key(move |s, e, tx| {
+            if e.key != Key::Enter || e.mods != rune::Mods::default() {
+                return false;
+            }
+            if !tx.key_repeat() {
+                choose(s, tx);
+            }
+            true
+        })
+}
+
+fn more_prompts(s: &State, p: Palette) -> El {
+    focus_layer_button(
+        row()
+            .items_center()
+            .gap(3.0)
+            .child(roles::CONTROL.line("More prompts", p.ink))
+            .child(icons::draw(&icons::CHEVRON_RIGHT, icons::INLINE, p.soft).a11y_hidden()),
+        p,
+        |s, tx| {
+            s.ask_settings.options_section = Some(AskOptionsSection::Prompts);
+            s.ask_settings.scope_open = true;
+            tx.focus_when_shown("ask-options-all-prompts", tx.by_keys());
+        },
+    )
+    .key("ask-more-prompts")
+    .label("More prompts")
+    .help("Saved prompts")
+    .h(26.0)
+    .radius(13.0)
+    .pl(10.0)
+    .pr(6.0)
+    .expanded(prompts_open(s))
+}
+
+fn history(s: &State, p: Palette) -> El {
+    let button = focus_layer_button(
+        row()
+            .items_center()
+            .justify_center()
+            .child(icons::draw(&icons::CLOCK, icons::ROW, p.soft).a11y_hidden()),
+        p,
+        |s, tx| {
+            s.ask_settings.scope_open = false;
+            if s.transcript_open && s.selected.is_some() && !s.meeting_ui.tabs {
+                s.close_transcript_sheet();
+            }
+            s.thread_hidden = false;
+            keep_question_focus(s, tx);
+        },
+    )
+    .key("ask-history")
+    .label("History")
+    .help("Past chats")
+    .size(28.0, 28.0)
+    .radius(14.0);
+    if s.saved.messages.is_empty() {
+        ask_menu_disabled(button)
+    } else {
+        button
+    }
+}
+
 #[rustfmt::skip]
-fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskMotion, open: bool, pending: bool) -> El {
+fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, open: bool, pending: bool) -> El {
     let shown = open && s.question.text.trim().is_empty() && !pending;
     let mut fade = motion.chip_fade;
     fade.delay = if shown { motion.chip_delay } else { 0.0 };
     let chip = |e: El| {
         let e = pressable(e)
-            .h(24.0).px(10.0).min_w(0.0).shrink()
-            .radius(12.0).clip_rounded(12.0)
+            .h(26.0).pl(9.0).pr(11.0).min_w(0.0).shrink()
+            .radius(13.0).clip_rounded(13.0)
             .opacity(if shown { 1.0 } else { 0.0 }).opacity_motion(fade)
             .motion(motion.paint).transition(Transition::none())
             .hover(p.button_hover).preserve_focus_on_press(true);
@@ -1441,21 +1513,25 @@ fn quick_chips(s: &State, p: Palette, compact: bool, reading: bool, motion: AskM
     let chips = prompt_list(s).into_iter().take(quick_chip_count(s, reading)).enumerate().map(|(index, prompt)| {
         chip(row().items_center().child(roles::CONTROL.line(prompt, p.ink)))
             .key(format!("ask-quick-{index}")).label(format!("Ask: {prompt}"))
-            .fill(p.chip).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
+            .fill(p.sel).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
     });
-    let label = open && !compact;
-    let quick_row = if compact { 34.0 } else { 48.0 };
-    let (left, right, bottom) = if label {
-        (16.0, 18.0, 0.0)
-    } else {
-        (6.0, 6.0, if shown { 8.0 } else { 0.0 })
-    };
     row().key("ask-chip-row").w_full()
-        .h(if shown || label { quick_row } else { 0.0 })
-        .pl(left).pr(right).pb(bottom)
-        .items_center().gap(if shown { 6.0 } else { 0.0 })
+        .h(if open { 42.0 } else { 0.0 })
+        .pl(8.0).pr(4.0)
+        .items_center().gap(if open { 6.0 } else { 0.0 })
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips)
+        .children((open && s.ask_open).then(|| [more_prompts(s, p), el().grow(1.0).a11y_hidden(), history(s, p)]).into_iter().flatten())
+        .on_key(|s: &mut State, e, tx| {
+            if e.key != Key::Escape { return false; }
+            if s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open {
+                s.close_transcript_sheet();
+                tx.focus("meeting-transcript", true);
+            } else {
+                tx.blur();
+            }
+            true
+        })
 }
 const VOICE_INPUT_AVAILABLE: bool = false;
 
@@ -1512,6 +1588,7 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
                 quiet,
             )
             .help(format!("Stop {who}"))
+            .help_above()
             .size(DOCK_BUTTON, DOCK_BUTTON)
             .radius(DOCK_BUTTON / 2.0)
             .focus_ring(1.0, 1.0, p.faint)
@@ -1544,6 +1621,8 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
     .radius(DOCK_BUTTON / 2.0)
     .focus_ring(1.0, 1.0, p.faint)
     .preserve_focus_on_press(true)
+    .help("Send")
+    .help_above()
     .transition(replace)
     // Eligibility is synchronous; only the paint catches up.
     .motion(motion.paint);
@@ -1743,11 +1822,8 @@ fn overlay_at(
     } else {
         0.0
     };
-    let wrap_radius = match (open, compact) {
-        (false, _) => ASK_HEIGHT / 2.0,
-        (true, true) => 22.0,
-        (true, false) => 28.0,
-    };
+    let layer_pad = if open { 4.0 } else { 0.0 };
+    let wrap_radius = if open { 28.0 } else { ASK_HEIGHT / 2.0 };
     let motion = motion_policy(s);
     let field = row()
         .key("ask-field")
@@ -1761,25 +1837,18 @@ fn overlay_at(
         .key("ask-top-slot")
         .w_full()
         .motion(motion.card)
-        .child(quick_chips(
-            s,
-            p,
-            compact,
-            reading_dock,
-            motion,
-            open,
-            pending,
-        ));
+        .child(quick_chips(s, p, reading_dock, motion, open, pending));
     let wrap = col()
         .key("ask-wrap")
         .w_full()
-        .max_w(ask_width)
+        .max_w(ask_width + 2.0 * layer_pad)
         .self_center()
+        .px(layer_pad)
         .radius(wrap_radius)
         .motion(motion.card)
         .child(top_slot);
     let pill = col().key("ask-pill").w_full().radius(ASK_HEIGHT / 2.0);
-    let dock = col().key("ask-controls").w_full();
+    let dock = col().key("ask-controls").self_stretch().mx(-layer_pad);
     let bottom_inset = if reading_dock {
         16.0
     } else if s.companies.open {
