@@ -50,10 +50,7 @@ pub(super) fn focus_question(rt: &mut Runtime<State>) {
 fn focused_ask_hides_unavailable_controls_and_typing_enables_send() {
     if isolated_process::run(
         "SIDENOTE_ASK_FOCUS_TEST",
-        concat!(
-            module_path!(),
-            "::focused_ask_hides_unavailable_controls_and_typing_enables_send"
-        ),
+        "ui::ask::dock_tests::focused_ask_hides_unavailable_controls_and_typing_enables_send",
         |_| {},
     ) {
         return;
@@ -116,10 +113,7 @@ fn narrow_ask_uses_the_focused_field_and_dock_dimensions() {
 fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     if isolated_process::run(
         "SIDENOTE_ASK_FOCUS_TEST",
-        concat!(
-            module_path!(),
-            "::reading_ask_focus_layer_has_prompt_and_history_actions"
-        ),
+        "ui::ask::dock_tests::reading_ask_focus_layer_has_prompt_and_history_actions",
         |_| {},
     ) {
         return;
@@ -148,7 +142,8 @@ fn reading_ask_focus_layer_has_prompt_and_history_actions() {
     focus_question(&mut rt);
     let pill = element(&rt, "ask-pill").rect;
     let shell = element(&rt, "ask-wrap").rect;
-    assert_eq!((shell[2], shell[3]), (pill[2] + 8.0, 90.0));
+    assert_eq!(pill[2], super::READING_COLUMN);
+    assert_eq!((shell[2], shell[3]), (648.0, 90.0));
     for (key, name) in [
         ("ask-more-prompts", "More prompts"),
         ("ask-history", "History"),
