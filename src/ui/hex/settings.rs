@@ -4566,7 +4566,10 @@ pub(super) mod tests {
             assert!(rt.elements().iter().any(|e| e.focused && e.focus_visible));
             assert_eq!(UiPrefs::load(root.path()).theme_mode, ThemeMode::Dark);
 
-            UiPrefs::save_theme_mode(root.path(), ThemeMode::Light).unwrap();
+            tap_appearance(&mut rt, "theme-mode-light");
+            rt.update(|_, tx| tx.focus("theme-mode-dark", true));
+            assert_appearance(&mut rt, false, 0, docked);
+            assert_theme_focus(&rt, "theme-mode-dark");
             rt.key(Key::Enter.into());
             assert_appearance(&mut rt, true, 1, docked);
             assert_theme_focus(&rt, "theme-mode-dark");
