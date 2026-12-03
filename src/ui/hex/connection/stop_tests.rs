@@ -378,18 +378,36 @@ fn saved_removal_notes(text: &str) {
 }
 
 #[cfg(windows)]
-fn assert_recovery_close(state: &mut State, id: &str, text: &str) {
+fn assert_recovery_close(api: &Fixture, state: &mut State, id: &str, text: &str) {
     use sidenote::core::{self, meeting_parts};
     assert!(state.live_close());
     assert!(!state.on_live(), "restored storage must permit navigation");
     let root = core::state_dir();
-    assert!(meeting_parts::read(&root, id).unwrap().is_none());
-    assert!(!meeting_parts::inputs(&root).join(id).exists());
+    let record = meeting_parts::read(&root, id).unwrap().unwrap();
+    assert_eq!(record.phase, meeting_parts::Phase::Ended);
+    assert!(record.pending_start_ms.is_none() && record.parts.is_empty());
+    let notes = meeting_parts::inputs(&root)
+        .join(id)
+        .join(core::live::NOTES_FILE);
+    assert!(notes.is_dir());
     saved_removal_notes(text);
+    assert!(!state.pending_recording_start());
     let mut restarted = State::new();
     let idle = command_status_sample(state);
     restarted.hex_apply(Msg::ObservedStatus(idle));
     assert!(restarted.live.is_none());
+    assert!(!restarted.pending_recording_start());
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+
+    // Refuse the new command after admission so it cannot leave another pending fixture.
+    api.data.lock().unwrap().start_reply = Some((
+        200,
+        json!({"version":6,"status":"error","code":"unavailable"}).to_string(),
+    ));
+    state.new_meeting();
+    Fixture::finish(state);
+    assert_eq!(api.data.lock().unwrap().starts, 2);
+    assert!(!state.pending_recording_start());
 }
 
 #[cfg(windows)]
@@ -488,7 +506,7 @@ fn start_removal_cases(failed_start: bool) {
             state.live_tick();
             assert!(state.on_live() && notes.is_dir());
             saved_removal_notes(edited);
-            assert_recovery_close(&mut state, &id, edited);
+            assert_recovery_close(&api, &mut state, &id, edited);
         } else {
             assert!(state.live.is_none(), "saved or empty page may be removed");
             assert!(!state.on_live());
@@ -585,7 +603,7 @@ fn refused_start_timeout(name: &str, restore_primary: bool) {
         let live = state.live.as_ref().unwrap();
         assert_eq!(live.session.as_ref().unwrap().id, id);
         assert!(state.on_live() && notes.is_dir());
-        assert_recovery_close(&mut state, &id, text);
+        assert_recovery_close(&api, &mut state, &id, text);
         return;
     }
     assert!(

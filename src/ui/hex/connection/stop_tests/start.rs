@@ -236,7 +236,11 @@ fn expire_pending(rt: &mut Runtime<State>) {
             .and_then(|live| live.session.as_mut())
             .unwrap();
         m.pending_start_ms = Some(chrono::Utc::now().timestamp_millis() - 26_000);
-        m.save(&sidenote::core::state_dir()).unwrap();
+        let root = sidenote::core::state_dir();
+        m.save(&root).unwrap();
+        if m.parts.is_empty() {
+            m.write_view(&root).unwrap();
+        }
     });
 }
 
