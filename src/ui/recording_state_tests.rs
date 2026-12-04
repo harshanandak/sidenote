@@ -160,7 +160,6 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
         return;
     }
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
-    // Without a Hex sample it owns the line says unknown; let the dot settle to red.
     hex_records(&mut rt);
     rt.settle_all();
     rt.frame(0.0);
