@@ -162,6 +162,9 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     // Without a Hex sample owned by this meeting the line says the status is unknown.
     hex_records(&mut rt);
+    // Let the dot finish its colour change from the unknown state.
+    rt.settle_all();
+    rt.frame(0.0);
     // The line is the first thing in the notes: 16 above the Context heading, in its column.
     assert_eq!(note_texts(&rt), [NOTE]);
     let (note, context) = (
