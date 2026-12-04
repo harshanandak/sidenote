@@ -14,7 +14,7 @@ use super::{
 use rune::{El, Key, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{self, Meeting, Point};
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 pub(super) mod note_frame;
 pub(super) mod paragraphs;
 pub(super) mod reading;
@@ -454,7 +454,7 @@ fn speaker_ink(m: &Meeting, who: &str, p: Palette) -> rune::Color {
     }
     let ring = [p.soft, p.faint];
     let mut seen: Vec<&str> = Vec::new();
-    for l in &m.lines {
+    for l in m.lines.as_ref() {
         if l.who != "You" && !l.who.is_empty() && !seen.contains(&l.who.as_str()) {
             seen.push(&l.who);
         }
@@ -538,7 +538,7 @@ mod paragraph_cache_tests;
 #[cfg(test)]
 mod transcript_layout_tests;
 
-fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) -> (El, usize) {
+fn transcript_lines(s: &State, m: &Meeting, p: Palette) -> (El, usize, usize) {
     let filter = if s.meeting_ui.tabs {
         s.transcript_filter.text.trim().to_lowercase()
     } else {
@@ -562,19 +562,19 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
                 .flatten();
             Cow::Owned(saved.map_or_else(Vec::new, |session| session.parts))
         });
-    let prepared = s
-        .meeting_ui
-        .transcript
-        .borrow_mut()
-        .prepare(paragraphs::TranscriptInput {
+    let prepared = s.meeting_ui.transcript.borrow_mut().prepare(
+        m.routed.as_ref(),
+        paragraphs::TranscriptInput {
             id: Cow::Borrowed(&m.id),
             routed_revision: Cow::Borrowed(&m.routed_revision),
-            lines: Cow::Borrowed(lines),
+            lines: Arc::clone(&m.lines),
             parts,
             original,
             filter: Cow::Borrowed(&filter),
             cited_line: s.highlight,
-        });
+        },
+    );
+    let lines = prepared.lines.as_ref();
     let time_width = if has_time && !s.meeting_ui.tabs && !phone(s) {
         // Tabular digits let us size the column by measuring just the longest stamp.
         prepared
@@ -691,7 +691,7 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
                 .py(8.0),
         );
     }
-    (out, shown)
+    (out, shown, lines.len())
 }
 
 fn transcript_key(s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
@@ -798,14 +798,7 @@ fn transcript_panel(
             .on_press(|s: &mut State| s.meeting_ui.time_open = !s.meeting_ui.time_open),
         );
     }
-    let originals = m
-        .routed
-        .as_ref()
-        .filter(|_| s.transcript_original)
-        .map(|r| r.original_lines());
-    let source = originals.as_deref().unwrap_or(&m.lines);
-    let (lines, shown) = transcript_lines(s, m, source, p);
-    let total = source.len();
+    let (lines, shown, total) = transcript_lines(s, m, p);
     let id = m.id.clone();
     let foot = row()
         .key("transcript-footer")

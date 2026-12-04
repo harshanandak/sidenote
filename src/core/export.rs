@@ -229,7 +229,7 @@ mod tests {
             summary_language: None,
             notes_freshness: Default::default(),
             notes: "Ask about the survey".into(),
-            lines: Vec::new(),
+            lines: Default::default(),
             started: None,
             minutes: Some(42),
             export_path: None,

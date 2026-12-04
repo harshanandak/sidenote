@@ -1,6 +1,6 @@
 //! Speech comes in short fragments ("what data", "okay", "you need there"). The transcript shows
 //! a run from one speaker as one paragraph, under one time and one name.
-use sidenote::core::{Line, meeting_parts::Part};
+use sidenote::core::{Line, meeting_parts::Part, meeting_router::Transcript};
 use std::{borrow::Cow, sync::Arc};
 
 /// A fragment more than this many seconds after the one before starts a new paragraph.
@@ -24,10 +24,12 @@ impl Paragraph {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct TranscriptInput<'a> {
     pub id: Cow<'a, str>,
     pub routed_revision: Cow<'a, str>,
-    pub lines: Cow<'a, [Line]>,
+    // Retaining this snapshot makes its allocation identity the line revision.
+    pub lines: Arc<[Line]>,
     pub parts: Cow<'a, [Part]>,
     pub original: bool,
     pub filter: Cow<'a, str>,
@@ -39,7 +41,7 @@ impl TranscriptInput<'_> {
         TranscriptInput {
             id: Cow::Owned(self.id.into_owned()),
             routed_revision: Cow::Owned(self.routed_revision.into_owned()),
-            lines: Cow::Owned(self.lines.into_owned()),
+            lines: self.lines,
             parts: Cow::Owned(self.parts.into_owned()),
             original: self.original,
             filter: Cow::Owned(self.filter.into_owned()),
@@ -53,26 +55,28 @@ impl TranscriptInput<'_> {
             && self.original == other.original
             && self.filter == other.filter
             && self.cited_line == other.cited_line
-            && self.parts == other.parts
-            && self.lines.len() == other.lines.len()
-            && self.lines.iter().zip(other.lines.iter()).all(|(a, b)| {
-                a.seconds == b.seconds
-                    && a.at == b.at
-                    && a.who == b.who
-                    && a.language == b.language
-                    && a.text == b.text
-            })
+            && Arc::ptr_eq(&self.lines, &other.lines)
+            && self.parts.len() == other.parts.len()
+            && self
+                .parts
+                .iter()
+                .zip(other.parts.iter())
+                .all(|(a, b)| a.id == b.id && a.duration_ms == b.duration_ms)
     }
 }
 
 pub(super) struct PreparedTranscript {
+    pub lines: Arc<[Line]>,
     pub paragraphs: Vec<Paragraph>,
     pub has_speaker: bool,
 }
 
 impl PreparedTranscript {
-    fn new(input: &TranscriptInput<'_>) -> Self {
-        let lines = &input.lines;
+    fn new(input: &TranscriptInput<'_>, routed: Option<&Transcript>) -> Self {
+        let lines = routed.filter(|_| input.original).map_or_else(
+            || Arc::clone(&input.lines),
+            |routed| routed.original_lines().into(),
+        );
         let mut offset = 0u64;
         let boundaries: Vec<_> = input
             .parts
@@ -85,18 +89,19 @@ impl PreparedTranscript {
                     .position(|line| line.seconds.is_some_and(|s| s >= offset / 1000))
             })
             .collect();
-        let mut paragraphs = paragraphs_between(lines, input.cited_line, &boundaries);
+        let mut paragraphs = paragraphs_between(&lines, input.cited_line, &boundaries);
         if !input.filter.is_empty() {
             for paragraph in &mut paragraphs {
                 paragraph.matches_filter =
-                    format!("{} {}", paragraph.line(lines).who, paragraph.text)
+                    format!("{} {}", paragraph.line(&lines).who, paragraph.text)
                         .to_lowercase()
                         .contains(input.filter.as_ref());
             }
         }
         Self {
-            paragraphs,
             has_speaker: lines.iter().any(|line| !line.who.is_empty()),
+            lines,
+            paragraphs,
         }
     }
 }
@@ -107,15 +112,18 @@ pub(super) struct ParagraphCache {
 }
 
 impl ParagraphCache {
-    pub fn prepare(&mut self, input: TranscriptInput<'_>) -> Arc<PreparedTranscript> {
+    pub fn prepare(
+        &mut self,
+        routed: Option<&Transcript>,
+        input: TranscriptInput<'_>,
+    ) -> Arc<PreparedTranscript> {
         if let Some((accepted, prepared)) = &self.entry
             && accepted.matches(&input)
         {
             return Arc::clone(prepared);
         }
-        let input = input.into_owned();
-        let prepared = Arc::new(PreparedTranscript::new(&input));
-        self.entry = Some((input, Arc::clone(&prepared)));
+        let prepared = Arc::new(PreparedTranscript::new(&input, routed));
+        self.entry = Some((input.into_owned(), Arc::clone(&prepared)));
         prepared
     }
 }

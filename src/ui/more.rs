@@ -103,7 +103,7 @@ impl State {
                 && let Some(routed) = &meeting.routed
             {
                 let mut original = meeting.clone();
-                original.lines = routed.original_lines();
+                original.lines = routed.original_lines().into();
                 return export::transcript_text(&original);
             }
             export::transcript_text(meeting)

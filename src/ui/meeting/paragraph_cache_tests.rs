@@ -20,12 +20,12 @@ fn part(id: &str, duration_ms: u64) -> Part {
     }
 }
 
-fn input(lines: &[Line]) -> TranscriptInput<'_> {
+fn input<'a>(lines: &Arc<[Line]>, parts: &'a [Part]) -> TranscriptInput<'a> {
     TranscriptInput {
         id: "123".into(),
         routed_revision: "first".into(),
-        lines: Cow::Borrowed(lines),
-        parts: Cow::Borrowed(&[]),
+        lines: Arc::clone(lines),
+        parts: Cow::Borrowed(parts),
         original: false,
         filter: "".into(),
         cited_line: None,
@@ -34,96 +34,81 @@ fn input(lines: &[Line]) -> TranscriptInput<'_> {
 
 #[test]
 fn unchanged_revision_reuses_prepared_descriptors() {
-    let lines = [line(0, "one"), line(2, "two")];
+    let lines: Arc<[Line]> = [line(0, "one"), line(2, "two")].into();
     let mut cache = ParagraphCache::default();
-    let first = cache.prepare(input(&lines));
-    let reloaded = lines.to_vec();
-    assert!(Arc::ptr_eq(&first, &cache.prepare(input(&reloaded))));
+    let first = cache.prepare(None, input(&lines, &[]));
+    let mut changed = Arc::clone(&lines);
+    assert!(Arc::ptr_eq(
+        &first,
+        &cache.prepare(None, input(&changed, &[]))
+    ));
     assert_eq!(first.paragraphs[0].text, "one two");
     assert!(first.has_speaker);
 
-    let mut changed = reloaded;
-    changed[1].text = "दो".into();
-    let edited = cache.prepare(input(&changed));
-    assert_eq!(edited.paragraphs[0].text, "one दो");
+    Arc::make_mut(&mut changed)[1].text = "dos".into();
+    let edited = cache.prepare(None, input(&changed, &[]));
+    assert_eq!(edited.paragraphs[0].text, "one dos");
 
-    changed[1].language = "Hindi".into();
-    let fresh = cache.prepare(input(&changed));
+    Arc::make_mut(&mut changed)[1].language = "Hindi".into();
+    let mut request = input(&changed, &[]);
+    let fresh = cache.prepare(None, request.clone());
     assert_eq!(fresh.paragraphs.len(), 2);
-    assert_eq!(fresh.paragraphs[1].text, "दो");
-    let original = cache.prepare(TranscriptInput {
-        original: true,
-        ..input(&changed)
-    });
+    assert_eq!(fresh.paragraphs[1].text, "dos");
+    request.original = true;
+    let original = cache.prepare(None, request.clone());
     assert!(!Arc::ptr_eq(&fresh, &original));
-    let revised = cache.prepare(TranscriptInput {
-        original: true,
-        routed_revision: "second".into(),
-        ..input(&changed)
-    });
+    request.routed_revision = "second".into();
+    let revised = cache.prepare(None, request.clone());
     assert!(!Arc::ptr_eq(&original, &revised));
-    let another_meeting = cache.prepare(TranscriptInput {
-        id: "456".into(),
-        original: true,
-        routed_revision: "second".into(),
-        ..input(&changed)
-    });
+    request.id = "456".into();
+    let another_meeting = cache.prepare(None, request);
     assert!(!Arc::ptr_eq(&revised, &another_meeting));
 }
 
 #[test]
 fn empty_revision_and_part_change_clear_old_map() {
-    let lines = [line(0, "one"), line(2, "two"), line(4, "three")];
-    let mut parts = [part("125", 4_000), part("124", 2_000)];
+    let lines: Arc<[Line]> = [line(0, "one"), line(2, "two"), line(4, "three")].into();
+    let mut parts = [part("124", 2_000), part("125", 4_000)];
     let mut cache = ParagraphCache::default();
-    let first = cache.prepare(TranscriptInput {
-        parts: Cow::Borrowed(&parts),
-        ..input(&lines)
-    });
-    assert_eq!(first.paragraphs[0].last, 1);
-    assert_eq!(first.paragraphs[1].first, 2);
+    let first = cache.prepare(None, input(&lines, &parts));
+    assert_eq!(first.paragraphs[0].last, 0);
+    assert_eq!(first.paragraphs[1].first, 1);
+    assert_eq!(first.paragraphs[1].last, 2);
     assert!(first.paragraphs[1].resumed);
 
     parts.swap(0, 1);
-    let reordered = cache.prepare(TranscriptInput {
-        parts: Cow::Borrowed(&parts),
-        ..input(&lines)
-    });
-    assert_eq!(reordered.paragraphs[0].last, 0);
-    assert_eq!(reordered.paragraphs[1].first, 1);
-    assert_eq!(reordered.paragraphs[1].last, 2);
+    let reordered = cache.prepare(None, input(&lines, &parts));
+    assert_eq!(reordered.paragraphs[0].last, 1);
+    assert_eq!(reordered.paragraphs[1].first, 2);
     assert!(reordered.paragraphs[1].resumed);
 
-    let empty = cache.prepare(TranscriptInput {
-        parts: Cow::Borrowed(&parts),
-        ..input(&[])
-    });
+    parts[0].duration_ms = 2_000;
+    let corrected = cache.prepare(None, input(&lines, &parts));
+    assert_eq!(corrected.paragraphs[1].first, 1);
+    assert!(corrected.paragraphs[1].resumed);
+
+    let empty = cache.prepare(None, input(&Arc::default(), &parts));
     assert!(empty.paragraphs.is_empty());
     assert!(!empty.has_speaker);
 }
 
 #[test]
 fn citation_split_keeps_original_line_mapping() {
-    let lines = [line(0, "one"), line(2, "दो"), line(4, "three")];
+    let lines: Arc<[Line]> = [line(0, "one"), line(2, "दो"), line(4, "three")].into();
     let parts = [part("124", 4_000), part("125", 2_000)];
     let mut cache = ParagraphCache::default();
-    let unfiltered = cache.prepare(TranscriptInput {
-        parts: Cow::Borrowed(&parts),
-        ..input(&lines)
-    });
+    let mut request = input(&lines, &parts);
+    let unfiltered = cache.prepare(None, request.clone());
     assert_eq!(unfiltered.paragraphs[0].last, 1);
-    let cited = cache.prepare(TranscriptInput {
-        parts: Cow::Borrowed(&parts),
-        cited_line: Some(1),
-        ..input(&lines)
-    });
-    let filtered = cache.prepare(TranscriptInput {
-        parts: Cow::Borrowed(&parts),
-        filter: "दो".into(),
-        cited_line: Some(1),
-        ..input(&lines)
-    });
+    request.cited_line = Some(1);
+    let cited = cache.prepare(None, request.clone());
+    assert_eq!(
+        (cited.paragraphs[1].first, cited.paragraphs[1].last),
+        (1, 1)
+    );
     assert!(cited.paragraphs.iter().all(|row| row.matches_filter));
+    request.filter = "दो".into();
+    let filtered = cache.prepare(None, request);
     let mapping: Vec<_> = filtered
         .paragraphs
         .iter()
