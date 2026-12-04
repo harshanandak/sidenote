@@ -292,6 +292,97 @@ fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
+fn runner_refresh_wake(rt: &mut Runtime<State>) -> mpsc::Receiver<()> {
+    let (send, receive) = mpsc::channel();
+    let ui = std::thread::current().id();
+    rt.state.waker = Some(std::sync::Arc::new(move || {
+        if std::thread::current().id() != ui {
+            let _ = send.send(());
+        }
+    }));
+    receive
+}
+
+fn finish_runner_refresh(rt: &mut Runtime<State>, wake: mpsc::Receiver<()>) {
+    wake.recv_timeout(Duration::from_secs(5))
+        .expect("runner discovery should wake the UI");
+    rt.state.waker = None;
+    poll_ask_bar(rt);
+}
+
+#[test]
+fn ask_model_picker_opens_with_cached_runners_before_applying_discovery() {
+    if in_parent("ask_model_picker_opens_with_cached_runners_before_applying_discovery") {
+        return;
+    }
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    std::fs::write(core::state_dir().join("runners.json"), b"invalid JSON").unwrap();
+    focus_ask_card(&mut rt);
+    tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
+    tap(&mut rt, "ask-options-model");
+    assert!(rt.state.runner_error.is_none());
+    assert!(rt.find("ask-model-picker-agent-Codex").is_some());
+    assert!(element(&rt, "ask-model-picker-default").focused);
+
+    finish_runner_refresh(&mut rt, wake);
+    assert_eq!(
+        rt.state.runner_error.as_deref(),
+        Some("runners.json is not a valid runner list")
+    );
+    assert!(rt.find("ask-model-picker-agent-Codex").is_some());
+}
+
+#[test]
+fn ask_model_picker_discards_discovery_after_close() {
+    if in_parent("ask_model_picker_discards_discovery_after_close") {
+        return;
+    }
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    std::fs::write(core::state_dir().join("runners.json"), b"invalid JSON").unwrap();
+    focus_ask_card(&mut rt);
+    tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
+    tap(&mut rt, "ask-options-model");
+    rt.key(Key::Escape.into());
+    rt.frame(0.2);
+    assert!(!rt.state.runner_open);
+    assert!(rt.state.runner_error.is_none());
+
+    finish_runner_refresh(&mut rt, wake);
+    assert!(rt.state.runner_error.is_none());
+    assert!(element(&rt, "ask-options").focused);
+}
+
+#[test]
+fn ask_model_picker_discards_superseded_discovery() {
+    if in_parent("ask_model_picker_discards_superseded_discovery") {
+        return;
+    }
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    let path = core::state_dir().join("runners.json");
+    std::fs::write(&path, b"invalid JSON").unwrap();
+    rt.state
+        .runner_found
+        .retain(|name| !name.starts_with("Codex"));
+    focus_ask_card(&mut rt);
+    tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
+    tap(&mut rt, "ask-options-model");
+    wake.recv_timeout(Duration::from_secs(5))
+        .expect("the first result should be ready before retrying");
+
+    let mut runners = rt.state.runners.clone();
+    runners[0].name = "Synthetic replacement".into();
+    std::fs::write(&path, serde_json::to_vec(&runners).unwrap()).unwrap();
+    tap(&mut rt, "ask-model-picker-agent-Codex");
+    let wake = runner_refresh_wake(&mut rt);
+    tap(&mut rt, "ask-model-picker-recovery");
+    finish_runner_refresh(&mut rt, wake);
+    assert!(rt.state.runner_error.is_none());
+    assert_eq!(rt.state.runners[0].name, "Synthetic replacement");
+}
+
 #[test]
 fn ask_model_picker_click_starts_arrow_navigation_at_default() {
     if in_parent("ask_model_picker_click_starts_arrow_navigation_at_default") {
@@ -385,7 +476,9 @@ fn ask_picker_recovers_a_missing_agent_and_offers_local_retry() {
     tap(&mut rt, "ask-model-picker-agent-Codex");
     assert!(rt.find("ask-model-picker-model-0").is_none());
     assert!(element(&rt, "ask-model-picker-recovery").focused);
+    let wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-model-picker-recovery");
+    finish_runner_refresh(&mut rt, wake);
     assert!(element(&rt, "ask-model-picker-model-0").focused);
     tap(&mut rt, "ask-model-picker-model-0");
     assert!(rt.find("ask-model-picker-thinking-Medium").is_some());

@@ -104,6 +104,17 @@ fn found_runners(runners: &[Runner]) -> HashSet<String> {
         .collect()
 }
 
+struct RunnerDiscovery {
+    runners: Vec<Runner>,
+    found: HashSet<String>,
+}
+
+fn discover_runners() -> Result<RunnerDiscovery, String> {
+    let runners = ask_runners()?;
+    let found = found_runners(&runners);
+    Ok(RunnerDiscovery { runners, found })
+}
+
 /// The remembered runner when it can run, else the first one that can. None when no agent is
 /// installed, which is when the Ask bar says so.
 fn default_runner(
@@ -814,7 +825,7 @@ impl State {
     pub fn focus_search(&mut self) {
         // An open Ask menu or model picker would sit above the search and keep its focus.
         self.ask_settings.scope_open = false;
-        self.runner_open = false;
+        ask::close_model_picker(self);
         if self.annotations.open {
             self.reset_navigation();
         }
@@ -885,7 +896,7 @@ impl State {
             self.meeting_tab = meeting::Tab::Summary;
             self.highlight = None;
             self.question = TextEdit::new("");
-            self.runner_open = false;
+            ask::close_model_picker(self);
             self.load_saved();
         }
     }
@@ -932,7 +943,7 @@ impl State {
         self.citation_returns.clear();
         self.question = TextEdit::new("");
         self.notice = None;
-        self.runner_open = false;
+        ask::close_model_picker(self);
         self.project_menu = None;
         self.project_form = None;
         self.thread_hidden = false;
@@ -1212,10 +1223,15 @@ impl State {
 
     /// Reads the runner list again and looks for each program on PATH.
     pub fn reload_runners(&mut self) {
-        match ask_runners() {
-            Ok(r) => {
-                self.runner_found = found_runners(&r);
-                self.runners = r;
+        self.ask_settings.runner_refresh = None;
+        self.apply_runner_discovery(discover_runners());
+    }
+
+    fn apply_runner_discovery(&mut self, result: Result<RunnerDiscovery, String>) {
+        match result {
+            Ok(RunnerDiscovery { runners, found }) => {
+                self.runner_found = found;
+                self.runners = runners;
                 self.runner_error = None;
                 if !self
                     .runner
@@ -2240,6 +2256,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         .unwrap_or(0);
     changed |= minute != s.footer_minute;
     s.footer_minute = minute;
+    changed |= ask::poll_runner_refresh(s, tx);
     let ask_open = ask::focus_open(s, tx);
     changed |= ask::poll_scroll(s, tx);
     if s.ask_open != ask_open {

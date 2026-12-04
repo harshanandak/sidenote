@@ -445,6 +445,8 @@
 
   "src/ui/area_scene.rs": "e9706d094fef23d309026e0744c3695b0b40b8d644724d85312b8230934a6a2f",
 
+  "src/ui/ask.rs": "ea705a6616ccc580945e85888acc652a729b9a6c0c24dac97339d0ad85160cdf",
+
   "src/ui/ask_settings.rs": "eef023454dc3d841b391440a39b83eb5c9845bfe11498e36c57c75962da5d234",
 
   "src/ui/ask_settings/local_picker.rs": "ea705a6616ccc580945e85888acc652a729b9a6c0c24dac97339d0ad85160cdf",

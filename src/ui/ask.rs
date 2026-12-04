@@ -22,7 +22,12 @@ use rune::{
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
 use rune_motion::tokens::{SNAP, pair};
 use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking};
-use std::{cell::Cell, rc::Rc, sync::LazyLock};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{LazyLock, mpsc},
+    thread,
+};
 
 #[cfg(test)]
 mod dock_tests;
@@ -224,10 +229,8 @@ fn type_in_question(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if typing { s.ask_settings.scope_open = false; s.question.key(e, None); keep_question_focus(s, tx); } typing }
 
 pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
-    if !s.has_agent()
-        && !s.asks.contains_key(&s.ask_key())
-        && s.runner_error.is_none()
-        && (s.runner_open || s.ask_settings.scope_open)
+    if (s.runner_open || s.ask_settings.scope_open)
+        && no_agent(s, s.asks.contains_key(&s.ask_key()))
     {
         // The card renders its no-agent branch, which builds neither menu's anchor:
         // close both menus here so their dismissal never returns focus to a control
@@ -765,7 +768,7 @@ fn prompts_open(s: &State) -> bool {
 
 fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: usize) {
     // The no-agent branch does not build the options trigger.
-    let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
+    let no_agent = no_agent(s, s.asks.contains_key(&s.ask_key()));
     if s.runner_open
         && !no_agent
         && (!s.ask_settings.connection.settings.enabled || local_picker::configured(s))
@@ -811,7 +814,7 @@ fn quick_chip_count(s: &State, reading: bool) -> usize {
 }
 fn shown_quick_chips(s: &State, pending: bool, reading: bool) -> usize {
     let empty = s.question.text.trim().is_empty();
-    if !s.has_agent() && !pending && s.runner_error.is_none() {
+    if no_agent(s, pending) {
         return 0;
     }
     if !card_open(s) || !empty || pending {
@@ -928,25 +931,63 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
 
 pub(super) fn close_model_picker(s: &mut State) {
     s.ask_settings.local_picker.invalidate();
+    s.ask_settings.runner_refresh = None;
     s.runner_open = false;
 }
 
 fn open_model_picker(s: &mut State, tx: &mut Tx) {
-    s.ask_settings.local_picker.invalidate();
+    close_model_picker(s);
     s.ask_settings.scope_open = false;
     s.ask_settings.picker_page = PickerPage::Agents;
     s.runner_open = true;
     if !local_picker::configured(s) {
-        s.reload_runners();
-    }
-    if !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none() {
-        // The reload left no agent: the card renders its no-agent branch, which has
-        // no options trigger for the picker to return focus to.
-        s.runner_open = false;
-        tx.focus(no_agent_focus_key(s), tx.by_keys());
-        return;
+        start_runner_refresh(s);
     }
     tx.focus_when_shown(PICKER_DEFAULT_KEY, tx.by_keys());
+}
+
+fn start_runner_refresh(s: &mut State) {
+    let (send, receive) = mpsc::channel();
+    s.ask_settings.runner_refresh = Some(receive);
+    let waker = s.waker.clone();
+    thread::spawn(move || {
+        let _ = send.send(super::discover_runners());
+        if let Some(wake) = waker {
+            wake();
+        }
+    });
+}
+
+pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
+    let Some(receiver) = &s.ask_settings.runner_refresh else {
+        return false;
+    };
+    if !s.runner_open || local_picker::configured(s) {
+        s.ask_settings.runner_refresh = None;
+        return true;
+    }
+    let result = match receiver.try_recv() {
+        Ok(result) => result,
+        Err(mpsc::TryRecvError::Empty) => return false,
+        Err(mpsc::TryRecvError::Disconnected) => Err("Runner discovery stopped.".into()),
+    };
+    s.ask_settings.runner_refresh = None;
+    s.apply_runner_discovery(result);
+    if let PickerPage::Models(agent) = s.ask_settings.picker_page
+        && tx.focused() == Some(PICKER_RECOVERY)
+        && picker_group(s, agent).is_some()
+    {
+        tx.focus_when_shown(model_key(0), tx.by_keys());
+    }
+    true
+}
+
+fn checking_runners(s: &State) -> bool {
+    s.runner_open && s.ask_settings.runner_refresh.is_some()
+}
+
+fn no_agent(s: &State, pending: bool) -> bool {
+    !s.has_agent() && !pending && s.runner_error.is_none() && !checking_runners(s)
 }
 
 fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut Vec<El>) -> El {
@@ -1200,6 +1241,15 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
             .child(icons::draw(icons::provider_mark("auto"), 16.0, p.soft).a11y_hidden())
             .on_press(|s: &mut State| s.choose_ask_default()),
     );
+    if checking_runners(s) && s.runner_found.is_empty() {
+        menu.item(
+            roles::META
+                .wrap("Checking for agents…", p.soft)
+                .px(8.0)
+                .py(4.0)
+                .role("status"),
+        );
+    }
     let available = picker_groups(s).into_iter().map(|g| (g.0, None));
     let missing = missing_agents(s);
     let missing = missing.iter().map(|&name| (name, Some("Not installed")));
@@ -1313,15 +1363,22 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
             menu.section("E Effort · ← Back", p);
         }
     } else {
-        let status = "This agent is unavailable. Check that it is installed.";
-        let status = roles::META.wrap(status, p.warn).px(8.0).py(4.0);
+        let (message, color) = if checking_runners(s) {
+            ("Checking for agents…", p.soft)
+        } else {
+            (
+                "This agent is unavailable. Check that it is installed.",
+                p.warn,
+            )
+        };
+        let status = roles::META.wrap(message, color).px(8.0).py(4.0);
         menu.item(status.role("status"));
         menu.item(
             ask_menu_row("Try again", p, None)
                 .key(PICKER_RECOVERY)
                 .autofocus()
                 .on_press_tx(move |s: &mut State, tx| {
-                    s.reload_runners();
+                    start_runner_refresh(s);
                     open_picker_models(s, tx, agent, 0);
                 }),
         );
@@ -1804,7 +1861,7 @@ fn overlay_at(
                 .border(1.0, p.line),
         );
     }
-    let no_agent = !s.has_agent() && !pending && s.runner_error.is_none();
+    let no_agent = no_agent(s, pending);
     let open = !no_agent && card_open(s);
     let empty = s.question.text.trim().is_empty();
     let reading_dock = reading.is_some() && !s.meeting_ui.tabs;
@@ -2034,7 +2091,7 @@ fn fade_anchor(s: &State, p: Palette) -> El {
 }
 
 fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
-    let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
+    let no_agent = no_agent(s, s.asks.contains_key(&s.ask_key()));
     let fade = || (!no_agent && fade_eligible(s)).then(|| fade_anchor(s, p));
     let overlay = if s.on_live() {
         let space = super::live::limits(s).space;
