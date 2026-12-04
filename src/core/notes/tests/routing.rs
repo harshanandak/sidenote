@@ -1573,7 +1573,7 @@ fn joined_parts_keep_their_language_readings_and_pin_the_combined_text() {
     raw["source"] = "system".into();
     raw["speaker"] = "s1".into();
     fs::write(&path, raw.to_string()).unwrap();
-    let (_, data) = selected(&root.0, &first);
+    let (first_pin, data) = selected(&root.0, &first);
     let hex = root.0.join("meetings");
     let second_id = "1793947600000-456";
     let second = hex.join(second_id);
@@ -1592,9 +1592,7 @@ fn joined_parts_keep_their_language_readings_and_pin_the_combined_text() {
     let resolve = |folder: &Path, sel: &transcript::Selection| {
         super::super::resolve_for_prompt(&root.0, &hex, ID, folder, Some(sel), sel.render())
     };
-    let first_selection = transcript::chosen_part(&root.0, ID, &first, None, 0, 10_000)
-        .unwrap()
-        .unwrap();
+    let first_selection = transcript::pinned(&root.0, ID, &first_pin).unwrap();
     assert!(resolve(&first, &first_selection).contains(" Mira_Fennick ("));
     let _selection = transcript::chosen_part(&root.0, second_id, &second, None, 0, 10000)
         .unwrap()
