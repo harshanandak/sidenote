@@ -6,10 +6,9 @@ use sidenote::core::meeting_parts;
 const ID: &str = "1800000000144-998";
 
 fn isolated() -> bool {
-    let thread = std::thread::current();
     if isolated_process::run(
         "SIDENOTE_TRANSCRIPT_LAYOUT_TEST",
-        thread.name().unwrap(),
+        std::thread::current().name().unwrap(),
         |_| {},
     ) {
         return true;
@@ -75,22 +74,18 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
 }
 
 fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
-    let (ancestor, key) = key
-        .split_once('/')
-        .map_or((None, key), |(ancestor, key)| (Some(ancestor), key));
+    let (ancestor, key) = key.split_once('/').unwrap_or(("", key));
     rt.elements()
         .into_iter()
         .find(|e| {
             e.key.as_deref() == Some(key)
-                && ancestor.is_none_or(|ancestor| e.path.split('/').any(|part| part == ancestor))
+                && (ancestor.is_empty() || e.path.split('/').any(|part| part == ancestor))
         })
         .unwrap_or_else(|| panic!("missing {key} under {ancestor:?}"))
 }
 
 fn timestamp_width(rt: &mut Runtime<State>, stamp: &str) -> f32 {
-    let style = rune::TextStyle::new(11.5, 500.0)
-        .lh(21.0)
-        .features("'tnum' 1");
+    let style = rune::TextStyle::new(11.5, 500.0).features("'tnum' 1");
     rt.text.measure(stamp, style, 1.0).0
 }
 
@@ -112,6 +107,8 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         let mut rt = page(lines.clone(), (1320.0, 820.0), dark);
         let p = theme::palette(dark);
         let [left, _, width, _] = element(&rt, "transcript-scroll").rect;
+        let time_width = timestamp_width(&mut rt, "1000:00").ceil().max(42.0);
+        let text_x = left + 6.0 + time_width + 106.0;
         for (i, line) in lines.iter().enumerate() {
             let key = format!("line-{i}");
             let row = element(&rt, &key);
@@ -119,16 +116,13 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
             let speaker = element(&rt, &format!("{key}/transcript-speaker"));
             let body = element(&rt, &format!("{key}/transcript-words"));
             let [x, y, w, h] = row.rect;
-            assert_eq!((x, w), (left + 6.0, width - 12.0));
-            let time_width = 42.0_f32.max(timestamp_width(&mut rt, &line.at));
+            assert_eq!((x, w, h), (left + 6.0, width - 12.0, 35.0));
             assert_eq!((time.rect[0], time.rect[2]), (x, time_width), "{}", line.at);
             assert_eq!(
                 (speaker.rect[0], speaker.rect[2]),
                 (x + time_width + 14.0, 78.0)
             );
-            let text_inset = time_width + 106.0;
-            assert_eq!(body.rect, [x + text_inset, y + 7.0, w - text_inset, 21.0]);
-            assert_eq!(h, 35.0);
+            assert_eq!(body.rect, [text_x, y + 7.0, x + w - text_x, 21.0]);
             assert_eq!(body.text_color, Some(p.body));
             assert_eq!(time.text.as_deref(), line.seconds.map(|_| line.at.as_str()));
             assert_eq!(
@@ -207,18 +201,13 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
     meeting_parts::Meeting {
         id: ID.into(),
         phase: meeting_parts::Phase::Ended,
-        parts: vec![
-            meeting_parts::Part {
-                id: ID.into(),
-                started_ms: 1_800_000_000_144,
-                duration_ms: 23_000,
-            },
-            meeting_parts::Part {
-                id: "1800000030144-998".into(),
-                started_ms: 1_800_000_030_144,
-                duration_ms: 25_000,
-            },
-        ],
+        parts: [(ID, 0, 23_000), ("1800000030144-998", 30_000, 25_000)]
+            .map(|(id, offset, duration_ms)| meeting_parts::Part {
+                id: id.into(),
+                started_ms: 1_800_000_000_144 + offset,
+                duration_ms,
+            })
+            .into(),
         ..Default::default()
     }
     .save(&core::state_dir())
@@ -236,18 +225,14 @@ fn source_jump_still_targets_the_grouped_transcript_paragraph() {
         })
         .collect();
     let mut rt = page(lines, (1320.0, 820.0), false);
-    assert_eq!(
-        element(&rt, "meeting-gap-23").text.as_deref(),
-        Some("Recording resumed")
-    );
-    assert_eq!(
-        element(&rt, "line-22/transcript-words").text.as_deref(),
-        Some("Before the break.")
-    );
-    assert_eq!(
-        element(&rt, "line-23/transcript-words").text.as_deref(),
-        Some("After the break. Choose the blue route.")
-    );
+    let after_break = "After the break. Choose the blue route.";
+    for (key, expected) in [
+        ("meeting-gap-23", "Recording resumed"),
+        ("line-22/transcript-words", "Before the break."),
+        ("line-23/transcript-words", after_break),
+    ] {
+        assert_eq!(element(&rt, key).text.as_deref(), Some(expected));
+    }
     assert!(rt.find("line-24").is_none());
 
     rt.update(|s, tx| s.jump("0:24", "meeting-source".into(), tx));

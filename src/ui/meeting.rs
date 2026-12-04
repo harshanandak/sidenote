@@ -464,19 +464,23 @@ fn speaker_ink(m: &Meeting, who: &str, p: Palette) -> rune::Color {
     ring[at % ring.len()]
 }
 
+fn reading_time_style() -> rune::TextStyle {
+    roles::TIME.medium().style().lh(21.0).tracking(0.0)
+}
+
 fn reading_transcript_row(
     s: &State,
     line: &core::Line,
     words: &str,
     show_time: bool,
-    (time_column, speaker_column): (bool, bool),
+    (time_width, speaker_column): (Option<f32>, bool),
     hit: bool,
     p: Palette,
 ) -> El {
     let phone = phone(s);
     let time = (show_time && !line.at.is_empty()).then(|| {
         text(super::widgets::recording_time(&line.at))
-            .font(roles::TIME.medium().style().lh(21.0).tracking(0.0))
+            .font(reading_time_style())
             .color(p.link.unwrap_or(p.ink))
     });
     let speaker = (!line.who.is_empty()).then(|| {
@@ -519,9 +523,7 @@ fn reading_transcript_row(
             .py(7.0)
             .gap(14.0)
             .items_start()
-            .children(
-                time_column.then(|| time.unwrap_or_else(el).min_w(42.0).key("transcript-time")),
-            )
+            .children(time_width.map(|w| time.unwrap_or_else(el).w(w).key("transcript-time")))
             .children(
                 speaker_column
                     .then(|| speaker.unwrap_or_else(el).w(78.0).key("transcript-speaker")),
@@ -544,10 +546,7 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
     // Imported meetings have no times and may name no speakers. Parts a meeting never uses are
     // left out, so its lines start at the left edge.
     let has_time = m.timed();
-    let columns = (
-        has_time && lines.iter().any(|line| !line.at.is_empty()),
-        lines.iter().any(|line| !line.who.is_empty()),
-    );
+    let original = s.transcript_original;
     let mut out = col().w_full().px(6.0).pb(16.0);
     let mut shown = 0;
     let session = s
@@ -583,6 +582,22 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
     } else {
         paragraphs::paragraphs_between(lines, s.highlight, &boundaries)
     };
+    let time_width = if has_time && !s.meeting_ui.tabs && !phone(s) {
+        // Tabular digits let us size the column by measuring just the longest stamp.
+        paragraphs
+            .iter()
+            .map(|para| para.line)
+            .filter(|line| !line.at.is_empty() && (!original || line.seconds.is_some()))
+            .map(|line| super::widgets::recording_time(&line.at))
+            .max_by_key(String::len)
+            .map(|stamp| {
+                let width = rune::text::advance(&stamp, reading_time_style());
+                width.ceil().max(42.0)
+            })
+    } else {
+        None
+    };
+    let columns = (time_width, lines.iter().any(|line| !line.who.is_empty()));
     for para in paragraphs {
         if boundaries.contains(&para.first) {
             out = out.child(
@@ -605,7 +620,7 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
         let hit = s
             .highlight
             .is_some_and(|h| (para.first..=para.last).contains(&h));
-        let show_time = has_time && (!s.transcript_original || line.seconds.is_some());
+        let show_time = has_time && (!original || line.seconds.is_some());
         if !s.meeting_ui.tabs {
             out = out.child(
                 reading_transcript_row(s, line, &para.text, show_time, columns, hit, p)
