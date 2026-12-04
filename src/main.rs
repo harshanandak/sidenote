@@ -41,7 +41,7 @@ fn main() {
     let process_started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(feature = "desktop")]
-    if sidenote::desktop::startup::probe::start(&args, process_started)
+    if sidenote::desktop::startup::probe::start(&args, process_started, |key| std::env::var_os(key))
         .unwrap_or_else(|code| sidenote::desktop::startup::probe::fail(code))
     {
         sidenote::core::configure_paths(&args).unwrap_or_else(|_| {

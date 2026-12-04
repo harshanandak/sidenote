@@ -24,8 +24,9 @@ const ROOTS: &[(&str, &str)] = &[
     ("PATH", "bin"),
 ];
 
-static PROBE: OnceLock<Result<Option<Probe>, &'static str>> = OnceLock::new();
+static PROBE: OnceLock<Probe> = OnceLock::new();
 type Marks = Vec<(Stage, u128)>;
+type EnvLookup = fn(&str) -> Option<OsString>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,24 +63,18 @@ struct Probe {
 }
 
 pub fn active() -> bool {
-    current().is_some()
+    PROBE.get().is_some()
 }
 
-fn current() -> Option<&'static Probe> {
-    PROBE.get()?.as_ref().ok()?.as_ref()
-}
-
-pub fn start(args: &[OsString], entry: Instant) -> Result<bool, &'static str> {
-    match PROBE.get_or_init(|| configure(args, entry)) {
-        Ok(probe) => Ok(probe.is_some()),
-        Err(code) => Err(code),
-    }
-}
-
-fn configure(args: &[OsString], entry: Instant) -> Result<Option<Probe>, &'static str> {
-    let Some(root) = std::env::var_os(ROOT) else {
-        return Ok(None);
+pub fn start(args: &[OsString], entry: Instant, get: EnvLookup) -> Result<bool, &'static str> {
+    let Some(root) = get(ROOT) else {
+        return Ok(false);
     };
+    static START: Mutex<()> = Mutex::new(());
+    let _start = START.lock().unwrap();
+    if active() {
+        return Err("STARTUP_PROBE_ALREADY_STARTED");
+    }
     if !cfg!(windows) || !args.is_empty() {
         return Err("STARTUP_PROBE_REQUIRES_WINDOWS_DESKTOP");
     }
@@ -95,8 +90,9 @@ fn configure(args: &[OsString], entry: Instant) -> Result<Option<Probe>, &'stati
         }
     }
     let invalid = "STARTUP_PROBE_EXPECTED_CONTENT";
-    let value = std::env::var(EXPECT).map_err(|_| invalid)?;
-    let expected: Vec<(String, String)> = serde_json::from_str(&value).map_err(|_| invalid)?;
+    let value = get(EXPECT).ok_or(invalid)?;
+    let expected: Vec<(String, String)> =
+        serde_json::from_str(value.to_str().ok_or(invalid)?).map_err(|_| invalid)?;
     if !(1..=32).contains(&expected.len())
         || expected
             .iter()
@@ -112,13 +108,16 @@ fn configure(args: &[OsString], entry: Instant) -> Result<Option<Probe>, &'stati
     for (name, relative) in ROOTS {
         unsafe { std::env::set_var(name, fixture.path().join(relative)) };
     }
-    Ok(Some(Probe {
-        _fixture: fixture,
-        entry,
-        output: source.join("receipts/launch.json"),
-        expected,
-        marks: Mutex::new(Some(vec![(Stage::RustEntry, 0)])),
-    }))
+    PROBE
+        .set(Probe {
+            _fixture: fixture,
+            entry,
+            output: source.join("receipts").join("launch.json"),
+            expected,
+            marks: Mutex::new(Some(vec![(Stage::RustEntry, 0)])),
+        })
+        .map_err(|_| "STARTUP_PROBE_ALREADY_STARTED")?;
+    Ok(true)
 }
 
 fn prepare_fixture(source: &Path) -> Result<PrivateRoot, &'static str> {
@@ -156,7 +155,7 @@ fn elapsed(entry: Instant, at: Instant) -> u128 {
 }
 
 pub fn mark(stage: Stage, at: impl FnOnce() -> Instant) {
-    if let Some(probe) = current()
+    if let Some(probe) = PROBE.get()
         && let Some(marks) = probe.marks.lock().unwrap().as_mut()
         && (stage != Stage::ViewBuilt || !marks.iter().any(|&(seen, _)| seen == stage))
     {
@@ -165,7 +164,7 @@ pub fn mark(stage: Stage, at: impl FnOnce() -> Instant) {
 }
 
 pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
-    let Some(probe) = current() else { return };
+    let Some(probe) = PROBE.get() else { return };
     let Some(mut marks_us) = probe.marks.lock().unwrap().take() else {
         return;
     };
@@ -207,18 +206,16 @@ pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
         expected_elements: probe.expected.len(),
         matched_elements,
     };
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    let writer = super::spawn_writer(receive, move |receipt: &Receipt| {
-        #[cfg(windows)]
-        let _pinned_receiver = crate::core::store_io::checked_parent(&probe.output)
-            .unwrap_or_else(|_| fail("STARTUP_PROBE_RECEIPT_WRITER"));
-        let written = std::fs::File::create_new(&probe.output)
-            .is_ok_and(|file| serde_json::to_writer(file, receipt).is_ok());
-        std::process::exit(i32::from(!written || !receipt.valid()));
-    });
-    if writer.is_err() || send.try_send(receipt).is_err() {
-        fail("STARTUP_PROBE_RECEIPT_WRITER");
-    }
+    std::thread::Builder::new()
+        .spawn(move || {
+            #[cfg(windows)]
+            let _receipt_parent = crate::core::store_io::checked_parent(&probe.output)
+                .unwrap_or_else(|_| fail("STARTUP_PROBE_RECEIPT_WRITER"));
+            let written = std::fs::File::create_new(&probe.output)
+                .is_ok_and(|file| serde_json::to_writer(file, &receipt).is_ok());
+            std::process::exit(i32::from(!written || !receipt.valid()));
+        })
+        .unwrap_or_else(|_| fail("STARTUP_PROBE_RECEIPT_WRITER"));
 }
 
 impl Receipt {
@@ -270,6 +267,13 @@ pub fn fail(code: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expected_content_without_root_leaves_probe_inactive() {
+        let get = |name: &str| (name == EXPECT).then(|| OsString::from(r#"[["key","text"]]"#));
+        assert_eq!(start(&[], Instant::now(), get), Ok(false));
+        assert!(!active());
+    }
 
     fn sample(stages: &[Stage]) -> Receipt {
         Receipt {
@@ -336,6 +340,22 @@ mod tests {
             std::fs::create_dir_all(root.join(relative)).unwrap();
         }
         (temp, root)
+    }
+
+    #[test]
+    fn requires_every_isolated_root() {
+        let (_temp, root) = fixture();
+        assert!(prepare_fixture(&root).is_ok());
+        for &(_, relative) in ROOTS {
+            let path = root.join(relative);
+            let missing = path.with_extension("missing");
+            std::fs::rename(&path, &missing).unwrap();
+            assert!(matches!(
+                prepare_fixture(&root),
+                Err("STARTUP_PROBE_INVALID_ROOTS")
+            ));
+            std::fs::rename(&missing, &path).unwrap();
+        }
     }
 
     #[test]
