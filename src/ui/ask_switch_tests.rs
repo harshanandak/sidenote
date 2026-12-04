@@ -250,7 +250,7 @@ fn ask_options_menu_closes_without_an_agent() {
     assert!(rt.find(key).is_some());
 }
 
-fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
+fn draft_model_picker_fixture(size: (f32, f32)) -> Runtime<State> {
     let mut rt = page_with(size, || {
         std::fs::create_dir_all(core::state_dir()).unwrap();
         let defaults: Vec<core::Runner> =
@@ -282,6 +282,11 @@ fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
     rt.settle_all();
     rt.frame(0.0);
     focus_ask_card(&mut rt);
+    rt
+}
+
+fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
+    let mut rt = draft_model_picker_fixture(size);
     tap(&mut rt, "ask-options");
     tap(&mut rt, "ask-options-model");
     rt.settle_all();
@@ -543,15 +548,26 @@ fn ask_picker_closes_when_the_last_runner_disappears() {
     if in_parent("ask_picker_closes_when_the_last_runner_disappears") {
         return;
     }
-    let mut rt = open_draft_model_picker(DEFAULT_SIZE);
+    let mut rt = draft_model_picker_fixture(DEFAULT_SIZE);
+    assert!(rt.state.has_agent());
+    let missing = core::state_dir().join("missing-runners");
+    let mut runners = rt.state.runners.clone();
+    for runner in &mut runners {
+        let executable = std::path::Path::new(&runner.program).file_name().unwrap();
+        runner.program = missing.join(executable).to_str().unwrap().to_owned();
+    }
+    std::fs::write(
+        core::state_dir().join("runners.json"),
+        serde_json::to_vec(&runners).unwrap(),
+    )
+    .unwrap();
+    tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
+    tap(&mut rt, "ask-options-model");
     assert!(rt.find("ask-model-picker-menu").is_some());
-    // The reload emptied the runner list with no error, as losing the last agent reports.
-    rt.update(|s, _| {
-        s.runners.clear();
-        s.runner_found.clear();
-        s.runner_error = None;
-    });
-    poll_ask_bar(&mut rt);
+    finish_runner_refresh(&mut rt, wake);
+    assert!(rt.state.runner_found.is_empty());
+    assert!(rt.state.runner_error.is_none());
     assert!(!rt.state.runner_open);
     assert!(rt.find("ask-model-picker-menu").is_none());
     let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
