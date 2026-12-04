@@ -89,9 +89,8 @@ impl Live {
         match hex::recording_id(s).filter(|id| !id.is_empty()) {
             Some(id) => id == part.id,
             // Hex estimates the start from a whole-second elapsed clock.
-            None => {
-                hex::recording_start_ms(s).is_some_and(|start| start.abs_diff(part.started_ms) <= 3_000)
-            }
+            None => hex::recording_start_ms(s)
+                .is_some_and(|start| start.abs_diff(part.started_ms) <= 3_000),
         }
     }
 }
