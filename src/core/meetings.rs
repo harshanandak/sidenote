@@ -568,7 +568,14 @@ impl Meeting {
             manifest.speakers.as_array().map(Vec::as_slice),
             manifest.status.as_deref() == Some("complete"),
         );
-        let transcript_raw = names.render_saved(transcript_raw);
+        let transcript_raw = if folder.parent().is_some_and(|parent| {
+            transcript_raw.contains("] s") && parent == super::meeting_parts::inputs(&state_dir())
+        }) {
+            super::notes::resolve_joined_export(&state_dir(), &meetings_dir(), &id, &transcript_raw)
+                .unwrap_or_else(|| names.render_saved(transcript_raw))
+        } else {
+            names.render_saved(transcript_raw)
+        };
         let lines = parse_transcript(&transcript_raw);
         let mut routed: Option<super::meeting_router::Transcript> = if folder
             .parent()

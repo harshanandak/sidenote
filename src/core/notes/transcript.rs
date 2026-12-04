@@ -38,6 +38,7 @@ pub(super) struct Selection {
     pub(super) rendered: String,
     /// The start of each rendered line, up to the language, so English can replace the text.
     heads: Vec<String>,
+    part_spans: super::joined::PartSpans,
 }
 impl Selection {
     pub fn segment_key(&self, ordinal: usize) -> String {
@@ -52,6 +53,10 @@ impl Selection {
     }
     pub fn render(&self) -> String {
         self.rendered.clone()
+    }
+    pub(super) fn resolve_for_prompt(&self, hex: &Path, folder: &Path, raw: String) -> String {
+        super::joined::resolve_part_speakers(hex, &self.part_spans, &raw)
+            .unwrap_or_else(|| crate::core::speakers::resolve_saved_transcript(folder, raw))
     }
     /// One line per segment; translated segments carry the English text instead of the original.
     pub fn render_english(&self, english: &BTreeMap<usize, String>) -> String {
@@ -167,7 +172,9 @@ pub(super) fn chosen_sized(
         duration_ms,
     )
 }
-pub(super) fn joined_selection((revision, rendered, reasons, language): Reading) -> Selection {
+pub(super) fn joined_selection(
+    (revision, rendered, reasons, language, part_spans): super::joined::Stored,
+) -> Selection {
     Selection {
         revision,
         transcript: None,
@@ -175,15 +182,9 @@ pub(super) fn joined_selection((revision, rendered, reasons, language): Reading)
         language,
         rendered,
         heads: Vec::new(),
+        part_spans,
     }
 }
-type Reading = (
-    String,
-    String,
-    Vec<RoutingFallback>,
-    Option<super::Language>,
-);
-
 pub(super) fn pinned(root: &Path, id: &str, pin: &str) -> Option<Selection> {
     let selection = if crate::core::meeting_parts::read(root, id).ok()?.is_some() {
         joined_selection(super::joined::pinned(root, id, pin).ok()??)
@@ -318,6 +319,7 @@ fn routed_selection(
                 language: Some(language),
                 rendered: text,
                 heads,
+                part_spans: Vec::new(),
             })
         })
         .transpose()
@@ -363,6 +365,40 @@ garbage
         );
         assert!(rendered.starts_with("[00:00:01.000]"));
         assert_eq!(lines[1].text, "Second");
+    }
+
+    #[test]
+    fn compatibility_export_preserves_ids_on_disk_and_uses_current_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path();
+        std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
+        std::fs::write(
+            folder.join("transcript.ndjson"),
+            r#"{"start_ms":1000,"source":"system","speaker":"s2","text":"Known fixture"}
+{"start_ms":2000,"source":"system","speaker":"s3","text":"Unmatched fixture"}"#,
+        )
+        .unwrap();
+        let set_name = |name| {
+            let manifest = serde_json::json!({
+                "status":"complete","speakers":[{"id":"s2","name":name,"from":"call_app"}]
+            });
+            std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        };
+        set_name("Mira Fennick");
+        let raw = write(folder).unwrap();
+        assert!(raw.contains(" s2 (English):") && raw.contains(" s3 (English):"));
+        assert_eq!(
+            crate::core::Meeting::load(folder).unwrap().lines[0].who,
+            "Mira Fennick"
+        );
+        set_name("Mira Stone");
+        let meeting = crate::core::Meeting::load(folder).unwrap();
+        assert_eq!(meeting.lines[0].who, "Mira Stone");
+        assert_eq!(meeting.lines[1].who, "Them");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("english-transcript.md")).unwrap(),
+            raw
+        );
     }
 
     #[test]

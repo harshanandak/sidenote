@@ -12,6 +12,10 @@ pub(super) fn manifest(folder: &Path) -> io::Result<Value> {
 pub(super) struct SpeakerNames(Option<BTreeMap<String, String>>);
 
 impl SpeakerNames {
+    pub fn read_final(folder: &Path) -> Self {
+        Self::from_manifest(&manifest(folder).unwrap_or_default(), false)
+    }
+
     pub fn from_manifest(manifest: &Value, rolling: bool) -> Self {
         Self::from_rows(
             manifest["speakers"].as_array().map(Vec::as_slice),
@@ -94,18 +98,26 @@ impl SpeakerNames {
             if let Some((time, rest)) = line
                 .strip_prefix('[')
                 .and_then(|line| line.split_once("] "))
-                && let Some((id, suffix)) = rest.split_once(" (")
-                && hex_id(id)
+                && let Some(end) = rest.find([' ', ':'])
+                && hex_id(&rest[..end])
+                && (rest[end..].starts_with(" (") || rest[end..].starts_with(':'))
             {
-                let name = self.lookup(id).unwrap_or("Them");
+                let name = self.lookup(&rest[..end]).unwrap_or("Them");
                 let label = name.split_whitespace().collect::<Vec<_>>().join("_");
-                rendered.push_str(&format!("[{time}] {label} ({suffix}"));
+                rendered.push_str(&format!("[{time}] {label}{}", &rest[end..]));
             } else {
                 rendered.push_str(line);
             }
         }
         rendered
     }
+}
+
+pub(super) fn resolve_saved_transcript(folder: &Path, raw: String) -> String {
+    if !raw.contains("] s") {
+        return raw;
+    }
+    SpeakerNames::read_final(folder).render_saved(raw)
 }
 
 #[cfg(test)]

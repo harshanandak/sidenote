@@ -232,7 +232,11 @@ impl Options {
                                 secs / 3600,
                                 secs / 60 % 60,
                                 secs % 60,
-                                if line.you { "You" } else { "Them" },
+                                line.speaker.as_deref().unwrap_or(if line.you {
+                                    "You"
+                                } else {
+                                    "Them"
+                                }),
                                 line.text
                             ));
                         }
@@ -240,7 +244,12 @@ impl Options {
                     _ => {
                         let path = folder.join("english-transcript.md");
                         match file_reads::read(&path, live::ROLLING_MAX_BYTES) {
-                            Ok(bytes) => prompt.push_str(&String::from_utf8_lossy(&bytes)),
+                            Ok(bytes) => {
+                                prompt.push_str(&super::speakers::resolve_saved_transcript(
+                                    &folder,
+                                    String::from_utf8_lossy(&bytes).into_owned(),
+                                ))
+                            }
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                             Err(_) => {
                                 return Err(
@@ -492,14 +501,15 @@ mod tests {
             std::fs::write(
                 folder.join("manifest.json"),
                 serde_json::json!({
-                    "status":"complete", "created_at_ms":start, "ended_at_ms":start+60_000
+                    "status":"complete", "created_at_ms":start, "ended_at_ms":start+60_000,
+                    "speakers":[{"id":"s2","name":"Mira Fennick","from":"call_app"}]
                 })
                 .to_string(),
             )
             .unwrap();
             std::fs::write(
                 folder.join("english-transcript.md"),
-                "[00:00:44] You: Check the draft",
+                "[00:00:44] s2 (English): Check the draft",
             )
             .unwrap();
         };
@@ -516,7 +526,7 @@ mod tests {
             options
                 .prompt_in("Question".into(), &root)
                 .unwrap()
-                .contains("Check the draft")
+                .contains("Mira_Fennick (English): Check the draft")
         );
         make(2);
         assert!(

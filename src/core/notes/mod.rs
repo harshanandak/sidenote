@@ -414,6 +414,30 @@ pub(crate) fn render_joined_transcript(raw: &str) -> String {
     transcript::render(raw)
 }
 
+pub(crate) fn resolve_joined_export(
+    root: &Path,
+    hex: &Path,
+    id: &str,
+    raw: &str,
+) -> Option<String> {
+    if !raw.contains("] s") {
+        return None;
+    }
+    let job = queue::read(root, id).ok()??;
+    let (_, saved, _, _, spans) =
+        joined::pinned(root, id, job.transcript_revision.as_deref()?).ok()??;
+    let session = super::meeting_parts::read(root, id).ok()??;
+    if saved != raw
+        || !spans
+            .iter()
+            .map(|(part, _)| part)
+            .eq(session.parts.iter().map(|part| &part.id))
+    {
+        return None;
+    }
+    joined::resolve_part_speakers(hex, &spans, raw)
+}
+
 pub(crate) fn shift_transcript(text: &str, offset: u64) -> io::Result<String> {
     let mut out = String::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
