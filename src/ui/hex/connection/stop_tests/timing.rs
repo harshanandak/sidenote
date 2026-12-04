@@ -73,6 +73,77 @@ fn hex_started_recording_shows_recording_on_first_sample() {
     );
 }
 
+fn retired_start_waiting_for_reply(state: &mut State) -> u64 {
+    let sequence = 1;
+    state.hex.start_command = Some(StartCommand {
+        sequence,
+        action: None,
+        recording: None,
+        meeting: None,
+        retired: true,
+    });
+    state.hex_retire_start(START_CONFIRMATION_MISSING);
+    sequence
+}
+
+#[test]
+fn retired_start_does_not_block_next_recording_after_idle() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_idle();
+    let sequence = retired_start_waiting_for_reply(&mut state);
+    state.hex_apply(Msg::StartDone(sequence, StartOutcome::Unchanged));
+    assert!(state.hex.start_command.is_none());
+    assert!(state.hex_start_needs_recheck());
+
+    let polls = script(
+        &api,
+        &mut state,
+        &[("idle", 0, None), ("recording", 1, None)],
+    );
+    assert_eq!(
+        polls_until(&polls, |poll| {
+            poll.live == Some(Phase::Recording)
+                && poll.status == RecordingStatus::Recording
+                && poll.pill.starts_with("Recording ")
+        }),
+        Some(2)
+    );
+    assert!(!state.hex_start_needs_recheck());
+}
+
+#[test]
+fn retired_start_late_recording_is_not_adopted_before_idle() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_idle();
+    let sequence = retired_start_waiting_for_reply(&mut state);
+    script(&api, &mut state, &[("idle", 0, None)]);
+    assert!(state.hex_start_needs_recheck());
+    let early_idle = command_status_sample(&state);
+    let sent = early_idle.0;
+    state.hex_apply(Msg::StartDone(sequence, StartOutcome::Accepted));
+    state.hex_apply(Msg::ObservedStatus(early_idle));
+    assert_eq!(state.hex.last_status_request, Some(sent));
+    assert!(state.hex_start_needs_recheck());
+
+    state.hex.pending_recovery_in_flight = true;
+    script(&api, &mut state, &[("idle", 0, None)]);
+    assert!(state.hex_start_needs_recheck());
+    state.hex.pending_recovery_in_flight = false;
+
+    let polls = script(
+        &api,
+        &mut state,
+        &[("transcribing", 0, None), ("recording", 1, None)],
+    );
+    assert!(state.hex_fresh_recording());
+    assert!(state.hex_start_needs_recheck());
+    assert!(polls.iter().all(|poll| poll.live.is_none()));
+}
+
 #[test]
 fn hex_stop_ends_owned_part_on_first_stopping_sample() {
     if is_parent() {

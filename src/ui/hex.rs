@@ -974,6 +974,17 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
+        if self
+            .hex
+            .start_recheck_after
+            .is_some_and(|after| now > after)
+            && self.hex.last_status_request.is_none_or(|last| now >= last)
+            && self.hex.start_command.is_none()
+            && !self.hex.pending_recovery_in_flight
+            && self.hex_stop_confirmed()
+        {
+            self.hex.start_recheck_after = None;
+        }
         if !self.hex_fresh_recording() || recording_id(self).is_some() {
             self.hex.part_recovery_sample = None;
         }

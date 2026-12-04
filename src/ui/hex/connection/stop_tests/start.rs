@@ -1207,8 +1207,8 @@ fn failed_start_retry_keeps_controls(api: &Fixture, rt: &mut Runtime<State>) {
         data.start_records = true;
         data.meeting_state = None;
     }
+    assert!(!rt.state.hex_start_needs_recheck());
     click_new(rt);
-    apply_start_recheck(rt);
     hex_complete("300-3", session(rt).pending_start_ms.unwrap(), 1000);
     wait_starts(api, 2);
     finish_busy(rt);
@@ -1695,17 +1695,13 @@ fn retired_resume_blocks_then_rechecks_its_meeting() {
     let saved_other = meeting_parts::read(&root, &other.id).unwrap().unwrap();
     assert!(saved_other.pending_start_ms.is_none());
     assert_eq!(api.data.lock().unwrap().starts, 1);
-    assert!(rt.state.hex_start_needs_recheck());
+    assert!(!rt.state.hex_start_needs_recheck());
 
     let release = hold_start(&api, false, false, "idle");
     rt.update(|s, tx| {
         s.select(&id, tx);
         s.meeting_resume();
     });
-    let recheck = take_hex_event(&mut rt, |event| {
-        matches!(event, Event::Hex(Msg::RecheckResume(..)))
-    });
-    rt.update(|s, _| s.apply_event(recheck));
     wait_starts(&api, 2);
     assert_eq!(session(&rt).id, id);
     assert!(session(&rt).pending_start_ms.is_some());
