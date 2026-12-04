@@ -1,5 +1,9 @@
+use regex::Regex;
 use serde_json::Value;
-use std::{collections::BTreeMap, io, num::NonZeroU32, path::Path};
+use std::{collections::BTreeMap, io, num::NonZeroU32, path::Path, sync::LazyLock};
+
+static SAVED_STAMP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9]{2,}:[0-5][0-9]:[0-5][0-9](?:\.[0-9]{3})?$").unwrap());
 
 pub(super) fn manifest(folder: &Path) -> io::Result<Value> {
     Ok(serde_json::from_slice(&super::file_reads::read(
@@ -103,18 +107,27 @@ pub(super) fn render_saved<'a>(
         if let Some((time, rest)) = trimmed
             .strip_prefix('[')
             .and_then(|line| line.split_once("] "))
-            && let Some((id, suffix)) = rest.split_once(" (")
+            && SAVED_STAMP.is_match(time)
+            && let Some((id, suffix)) = rest.find([' ', ':']).map(|end| rest.split_at(end))
             && hex_id(id)
+            && (suffix.starts_with(" (") || suffix.starts_with(':'))
         {
             let name = lookup(time, id).unwrap_or("Them");
             let label = name.split_whitespace().collect::<Vec<_>>().join("_");
             let indent = &line[..line.len() - trimmed.len()];
-            rendered.push_str(&format!("{indent}[{time}] {label} ({suffix}"));
+            rendered.push_str(&format!("{indent}[{time}] {label}{suffix}"));
         } else {
             rendered.push_str(line);
         }
     }
     rendered
+}
+
+pub(super) fn resolve_saved_transcript(folder: &Path, raw: String) -> String {
+    if !raw.contains("] s") {
+        return raw;
+    }
+    SpeakerNames::from_manifest(&manifest(folder).unwrap_or_default(), false).render_saved(raw)
 }
 
 #[cfg(test)]
@@ -148,5 +161,42 @@ mod tests {
             names.render_saved("  [00:00:01] s1 (English): Hello\n".into()),
             "  [00:00:01] Alice (English): Hello\n"
         );
+        assert_eq!(
+            names.render_saved("  [00:00:01] s1: Hello (again)\n[00:00:02] s2: Bye".into()),
+            "  [00:00:01] Alice: Hello (again)\n[00:00:02] Them: Bye"
+        );
+        assert_eq!(
+            names.render_saved("  [example] s1: retry\n[00:00:01.234] s1: Hello".into()),
+            "  [example] s1: retry\n[00:00:01.234] Alice: Hello"
+        );
+    }
+
+    #[test]
+    fn saved_lines_resolve_known_and_unknown_speaker_ids_without_changing_baseline() {
+        use crate::core::{
+            meeting_router::{english_fallback, jobs},
+            meetings::parse_transcript,
+            notes::render_joined_transcript,
+        };
+
+        let source = r#"{"source":"system","start_ms":0,"end_ms":800,"text":"First","speaker":"s1"}
+{"source":"system","start_ms":800,"end_ms":1000,"text":"Second","speaker":"s2"}"#;
+        let baseline = jobs::read_baseline(source.as_bytes()).unwrap();
+        let routed = english_fallback(&baseline, &Default::default(), "fixture".into(), "fixture");
+        let names = SpeakerNames::from_manifest(
+            &json!({"status":"complete","speakers":[
+                {"id":"s1","name":"Mira Fennick","from":"call_app"}
+            ]}),
+            false,
+        );
+        let raw = render_joined_transcript(source);
+        let unnamed = SpeakerNames::default().render_saved(raw.clone());
+        assert_eq!(parse_transcript(&unnamed)[0].who, "Them");
+        let lines = parse_transcript(&names.render_saved(raw));
+        assert_eq!(
+            [lines[0].who.as_str(), lines[1].who.as_str()],
+            ["Mira Fennick", "Them"]
+        );
+        assert_eq!(routed.baseline[0].speaker.as_deref(), Some("s1"));
     }
 }
