@@ -1,7 +1,8 @@
-use super::{SearchDocument, SearchField, SearchIndex, SearchIndexVersion, SearchSource, search};
+use super::{FoldedField, SearchIndex, SearchIndexVersion, SearchSource, search};
 use crate::core::{Line, Meeting, Summary, parse_transcript};
 use std::hint::black_box;
 use std::mem::{size_of, size_of_val};
+use std::sync::Arc;
 use std::time::Instant;
 
 fn meeting(id: &str, title: &str, summary: &str, notes: &str, raw: &str, line: &str) -> Meeting {
@@ -29,13 +30,7 @@ fn meeting(id: &str, title: &str, summary: &str, notes: &str, raw: &str, line: &
         summary_language: None,
         notes_freshness: Default::default(),
         notes: notes.into(),
-        lines: vec![Line {
-            at: String::new(),
-            seconds: None,
-            who: String::new(),
-            language: String::new(),
-            text: line.into(),
-        }],
+        lines: parse_transcript(line),
         started: None,
         minutes: None,
         export_path: None,
@@ -57,7 +52,7 @@ fn limited_query_stops_after_six_hits() {
             meeting(&i.to_string(), title, "", "", "", "")
         })
         .collect::<Vec<_>>();
-    let index = SearchIndex::from_meetings(&meetings, VERSION);
+    let index = SearchIndex::from_meetings(Arc::new(meetings), VERSION);
     let mut query = index.query("hit");
 
     assert!(query.first_hits(0).is_empty());
@@ -83,7 +78,7 @@ fn indexed_search_preserves_source_priority_unicode_ranges_and_order() {
         meeting("a", "Title", "", "", "Speaker: Café", "Café"),
         meeting("c", "Title", "", "", "Speaker: Café", ""),
     ];
-    let index = SearchIndex::from_meetings(&meetings, VERSION);
+    let index = SearchIndex::from_meetings(Arc::new(meetings.into()), VERSION);
     let hits = index.query("  CAFÉ  ").collect::<Vec<_>>();
     let expected = [
         ("z", SearchSource::Title, "İ Café", 3..8),
@@ -109,7 +104,7 @@ fn indexed_search_preserves_source_priority_unicode_ranges_and_order() {
 #[test]
 fn empty_replacement_removes_old_transcript_hits() {
     let mut meeting = meeting("same-id", "Title", "", "", "Old words", "Old words");
-    let old = SearchIndex::from_meetings(std::slice::from_ref(&meeting), VERSION);
+    let old = SearchIndex::from_meetings(Arc::new(vec![meeting.clone()]), VERSION);
     meeting.transcript_raw.clear();
     meeting.lines.clear();
     // A catalog replacement can update transcript fields while keeping the old prefilter.
@@ -118,31 +113,28 @@ fn empty_replacement_removes_old_transcript_hits() {
         mutation_generation: VERSION.mutation_generation + 1,
         visibility_generation: VERSION.visibility_generation + 1,
     };
-    let replacement =
-        SearchIndex::from_meetings(std::slice::from_ref(&meeting), replacement_version);
+    let replacement = SearchIndex::from_meetings(Arc::new(vec![meeting]), replacement_version);
 
     assert_eq!(old.version(), VERSION);
     assert_eq!(replacement.version(), replacement_version);
     assert_eq!(old.query("old words").first_hits(1).len(), 1);
     assert!(replacement.query("old words").first_hits(1).is_empty());
-    assert_eq!(
-        replacement.query("title").first_hits(1)[0].meeting_id,
-        "same-id"
-    );
+    let title_hit = replacement.query("title").next().unwrap();
+    assert_eq!(title_hit.meeting_id, "same-id");
 }
 
 #[test]
 fn indexed_search_matches_legacy_search_on_synthetic_catalog() {
     let notes = format!("{}Café café{}", "界".repeat(40), "é".repeat(90));
-    let meetings = [
+    let meetings = Arc::new(vec![
         meeting("title", "Title-only İ and ΟΣ", "", "", "", ""),
         meeting("summary", "Meeting", "Summary-only", "", "", ""),
         meeting("notes", "Meeting", "", &notes, "", ""),
         meeting("line", "Meeting", "", "", "Speaker: Line-only", "Line-only"),
         meeting("raw", "Meeting", "", "", "Raw-only\nTwo lines", ""),
         meeting("miss", "Meeting", "", "", "", ""),
-    ];
-    let index = SearchIndex::from_meetings(&meetings, VERSION);
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
     for query in [
         "title-only",
         "SUMMARY-only",
@@ -176,30 +168,36 @@ fn stale_prefilter_excludes_new_transcript_words_like_legacy_search() {
     let meetings = [meeting];
     let legacy = search(&meetings, "new words");
     assert!(legacy.is_empty());
-    let index = SearchIndex::from_meetings(&meetings, VERSION);
+    let index = SearchIndex::from_meetings(Arc::new(meetings.into()), VERSION);
     assert_eq!(index.query("new words").count(), legacy.len());
 }
 
-fn approximate_index_bytes(index: &SearchIndex) -> usize {
-    size_of_val(index)
-        + index.documents.capacity() * size_of::<SearchDocument>()
-        + index
-            .documents
-            .iter()
-            .map(|document| {
-                document.meeting_id.capacity()
-                    + document.prefilter.capacity()
-                    + document.fields.capacity() * size_of::<SearchField>()
-                    + document
-                        .fields
-                        .iter()
-                        .map(|field| {
-                            field.text.capacity()
-                                + field.lowercase.as_ref().map_or(0, String::capacity)
-                        })
-                        .sum::<usize>()
-            })
-            .sum::<usize>()
+fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
+    let catalog = &*index.catalog;
+    let mut catalog_bytes = size_of_val(catalog) + catalog.capacity() * size_of::<Meeting>();
+    let mut index_bytes = size_of_val(index)
+        + 2 * size_of::<usize>()
+        + index.documents.capacity() * size_of::<Box<[FoldedField]>>();
+    for (meeting, fields) in catalog.iter().zip(&index.documents) {
+        catalog_bytes += meeting.id.capacity()
+            + meeting.title.capacity()
+            + meeting.diary_title.capacity()
+            + meeting.summary.title.capacity()
+            + meeting.notes.capacity()
+            + meeting.transcript_raw.capacity()
+            + meeting.search.capacity()
+            + meeting.lines.capacity() * size_of::<Line>();
+        for line in &meeting.lines {
+            catalog_bytes += line.text.capacity();
+        }
+        index_bytes += size_of_val(fields.as_ref());
+        for field in fields.as_ref() {
+            if let FoldedField::Owned(text) = field {
+                index_bytes += text.len();
+            }
+        }
+    }
+    (catalog_bytes, index_bytes)
 }
 
 #[test]
@@ -231,18 +229,17 @@ fn measure_search_index() {
             } else {
                 ""
             };
-            let mut meeting = meeting(&id.to_string(), "Workshop", "Decision memo", notes, &raw, "");
-            meeting.lines = parse_transcript(&raw);
+            let meeting = meeting(&id.to_string(), "Workshop", "Decision memo", notes, &raw, &raw);
             assert_eq!(meeting.lines.len(), LINES);
             meeting
         })
         .collect::<Vec<_>>();
     let started = Instant::now();
-    let index = SearchIndex::from_meetings(&meetings, VERSION);
+    let index = SearchIndex::from_meetings(Arc::new(meetings), VERSION);
     let build_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    let (catalog_bytes, index_added_bytes) = approximate_bytes(&index);
     println!(
-        "meetings={MEETINGS} transcript_lines_per_meeting={LINES} build_ms={build_ms:.3} approximate_index_bytes={}",
-        approximate_index_bytes(&index)
+        "meetings={MEETINGS} transcript_lines_per_meeting={LINES} build_ms={build_ms:.3} approximate_catalog_bytes={catalog_bytes} approximate_index_added_bytes={index_added_bytes}"
     );
 
     for limit in [None, Some(6)] {

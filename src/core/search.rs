@@ -1,5 +1,6 @@
 use super::Meeting;
 use std::ops::Range;
+use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snippet {
     pub text: String,
@@ -128,46 +129,44 @@ pub struct SearchIndexVersion {
     pub visibility_generation: u64,
 }
 
-/// Owned search documents in catalog order, built and queried by a worker.
+/// Case-folded fields for a shared, immutable catalog snapshot.
 pub struct SearchIndex {
     version: SearchIndexVersion,
-    documents: Vec<SearchDocument>,
+    catalog: Arc<Vec<Meeting>>,
+    documents: Vec<Box<[FoldedField]>>,
 }
 
-struct SearchDocument {
-    meeting_id: String,
-    prefilter: String,
-    fields: Vec<SearchField>,
-}
-
-struct SearchField {
-    source: SearchSource,
-    text: String,
-    lowercase: Option<String>,
+enum FoldedField {
+    Original,
+    PrefilterSuffix(usize),
+    Owned(Box<str>),
 }
 
 impl SearchIndex {
-    pub fn from_meetings(meetings: &[Meeting], version: SearchIndexVersion) -> Self {
-        let documents = meetings
+    pub fn from_meetings(catalog: Arc<Vec<Meeting>>, version: SearchIndexVersion) -> Self {
+        let documents = catalog
             .iter()
-            .map(|meeting| SearchDocument {
-                meeting_id: meeting.id.clone(),
-                // The catalog prefilter and the individual fields can disagree.
-                prefilter: meeting.search.clone(),
-                fields: meeting
+            .map(|meeting| {
+                meeting
                     .search_fields()
-                    .map(|(text, source)| {
+                    .map(|(text, _)| {
                         let lowercase = text.to_lowercase();
-                        SearchField {
-                            source,
-                            text: text.to_owned(),
-                            lowercase: (lowercase != text).then_some(lowercase),
+                        if lowercase == text {
+                            FoldedField::Original
+                        } else if meeting.search.ends_with(&lowercase) {
+                            FoldedField::PrefilterSuffix(meeting.search.len() - lowercase.len())
+                        } else {
+                            FoldedField::Owned(lowercase.into_boxed_str())
                         }
                     })
-                    .collect(),
+                    .collect()
             })
             .collect();
-        Self { version, documents }
+        Self {
+            version,
+            catalog,
+            documents,
+        }
     }
 
     pub fn version(&self) -> SearchIndexVersion {
@@ -177,7 +176,8 @@ impl SearchIndex {
     /// Matches are computed as the iterator advances, in catalog order.
     pub fn query<'a>(&'a self, query: &'a str) -> SearchQuery<'a> {
         SearchQuery {
-            documents: self.documents.iter(),
+            index: self,
+            documents: 0..self.documents.len(),
             query,
             lowercase: query.trim().to_lowercase(),
         }
@@ -185,7 +185,8 @@ impl SearchIndex {
 }
 
 pub struct SearchQuery<'a> {
-    documents: std::slice::Iter<'a, SearchDocument>,
+    index: &'a SearchIndex,
+    documents: Range<usize>,
     query: &'a str,
     lowercase: String,
 }
@@ -202,20 +203,27 @@ impl Iterator for SearchQuery<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.documents.find_map(|document| {
-            if !document.prefilter.contains(&self.lowercase) {
+            let meeting = &self.index.catalog[document];
+            if !meeting.search.contains(&self.lowercase) {
                 return None;
             }
-            let field = document.fields.iter().find(|field| {
-                field
-                    .lowercase
-                    .as_deref()
-                    .unwrap_or(&field.text)
-                    .contains(&self.lowercase)
-            })?;
+            let (text, source) = meeting
+                .search_fields()
+                .zip(self.index.documents[document].iter())
+                .find_map(|((text, source), field)| {
+                    let lowercase = match field {
+                        FoldedField::Original => text,
+                        FoldedField::PrefilterSuffix(start) => &meeting.search[*start..],
+                        FoldedField::Owned(lowercase) => lowercase,
+                    };
+                    lowercase
+                        .contains(&self.lowercase)
+                        .then_some((text, source))
+                })?;
             Some(SearchHit {
-                meeting_id: document.meeting_id.clone(),
-                source: field.source,
-                snippet: make_snippet(&field.text, self.query),
+                meeting_id: meeting.id.clone(),
+                source,
+                snippet: make_snippet(text, self.query),
             })
         })
     }
