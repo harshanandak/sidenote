@@ -11,6 +11,7 @@ mod restart;
 mod start;
 #[cfg(windows)]
 mod summary_admission;
+mod timing;
 use api::Fixture;
 #[cfg(all(windows, feature = "recorder-ready-proof"))]
 mod readiness;
