@@ -252,7 +252,10 @@ impl State {
             }
             let notes_ready =
                 m.requested_parts > m.notes_parts && m.notes_ready(&root).unwrap_or(false);
-            let manifests = m.refresh(&hex).unwrap_or_default();
+            let manifests: Vec<_> = m
+                .refresh_manifests(&hex)
+                .map(Result::unwrap_or_default)
+                .collect();
             if let Some(at) = first_part_start(m) {
                 live.wall_start = at;
                 live.exact = true;
@@ -622,7 +625,7 @@ impl State {
         }
         if meeting
             .refresh(&hex)
-            .and_then(|_| meeting.pause(&root))
+            .and_then(|()| meeting.pause(&root))
             .is_err()
         {
             self.hex.notes_error = Some((id.clone(), "Could not save paused meeting."));
