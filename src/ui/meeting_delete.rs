@@ -1036,8 +1036,8 @@ mod tests {
         let launch = io::Error::from_raw_os_error(2);
         worker_failed(true, Some(&launch));
         worker_failed(false, Some(&launch));
-        for deleting in [true, false] {
-            rt.state.start_recycle(deleting, || panic!("{TITLE}"));
+        for target in [Some(rt.state.meetings[0].id.clone()), None] {
+            rt.state.start_recycle(target, || panic!("{TITLE}"));
             wait_recycle(&mut rt);
         }
 
