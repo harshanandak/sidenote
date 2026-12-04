@@ -574,7 +574,6 @@ impl Meeting {
             folder,
             &id,
             &transcript_raw,
-            &summary_raw,
         );
         let names = super::speakers::SpeakerNames::from_rows(
             manifest.speakers.as_array().map(Vec::as_slice),

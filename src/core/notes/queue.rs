@@ -2,7 +2,7 @@ use super::{
     Admission, Engine, Helper, JobState, Language, NotesSettings, Request,
     attempt::{self, Generation},
     external_baselines::{self, Capture},
-    freshness::Artifact,
+    freshness,
     helper::{self, Failure, Run},
     joined, language, prompt, schema, transcript, translation,
 };
@@ -1044,19 +1044,10 @@ fn process(
             existing
         }
     } else {
-        let (raw, published) = if job.replace_summary || captured.is_some() {
-            let fresh = baseline()?;
-            store_io::atomic_write(&folder.join("english-transcript.md"), fresh.as_bytes())?;
-            (fresh, true)
-        } else {
-            transcript::write_with(&folder, baseline)?
-        };
-        if published {
-            if let Some(revision) = source_revision.as_deref() {
-                Artifact::EnglishTranscript.record(root, &folder, id, raw.as_bytes(), revision);
-            }
-        } else {
-            source_revision = None;
+        let (raw, stamp) =
+            transcript::write_with(&folder, job.replace_summary || captured.is_some(), baseline)?;
+        if let (Some(stamp), Some(revision)) = (stamp, source_revision.as_deref()) {
+            freshness::record(root, &folder, id, raw.as_bytes(), revision, stamp);
         }
         raw
     };
@@ -1291,12 +1282,7 @@ fn process(
                 .to_owned(),
         );
         stage(root, id, job, JobStage::Publish)?;
-        match settle.publish_summary_with_receipt(
-            id,
-            &serde_json::from_slice(&bytes)?,
-            !job.replace_summary,
-            source_revision.as_deref(),
-        ) {
+        match settle.publish_summary(id, &serde_json::from_slice(&bytes)?, !job.replace_summary) {
             Ok(()) => {
                 job.sorting_pending = job.replace_summary || captured.is_some();
                 if captured.is_some() {

@@ -399,15 +399,14 @@ impl Store {
             &serde_json::to_vec(&value)?,
         )
     }
-    fn commit(&self, mutation: Mutation, entries: Vec<Entry>) -> io::Result<bool> {
+    fn commit(&self, mutation: Mutation, entries: Vec<Entry>) -> io::Result<()> {
         if entries.is_empty() {
             let path = self.source(&mutation.meeting, &mutation.file)?;
             return if mutation.create_only {
                 store_io::publish(&path, &serde_json::to_vec_pretty(&mutation.after)?)
             } else {
                 store_io::write(&path, &mutation.after)
-            }
-            .map(|()| true);
+            };
         }
         let sequence = self
             .intents()?
@@ -431,7 +430,7 @@ impl Store {
         )?;
         self.land(&intent)
     }
-    fn land(&self, intent: &Intent) -> io::Result<bool> {
+    fn land(&self, intent: &Intent) -> io::Result<()> {
         let stores: BTreeSet<_> = intent
             .entries
             .iter()
@@ -447,7 +446,7 @@ impl Store {
         };
         let current = self.read(&path)?;
         if current.as_ref() == Some(&intent.mutation.after) {
-            return self.finish(intent, true).map(|()| false);
+            return self.finish(intent, true);
         }
         if current != intent.mutation.before {
             self.finish(intent, false)?;
@@ -467,14 +466,14 @@ impl Store {
             store_io::write(&path, &intent.mutation.after)?;
         }
         sync_state::settle_fence();
-        self.finish(intent, true).map(|()| true)
+        self.finish(intent, true)
     }
     fn recover_locked(&self) -> io::Result<usize> {
         let mut recovered = 0;
         for intent in self.intents()? {
             if self.outcome(&intent)?.is_none() {
                 match self.land(&intent) {
-                    Ok(_) => recovered += 1,
+                    Ok(()) => recovered += 1,
                     Err(e) if self.outcome(&intent)?.is_some() => {
                         let _ = e;
                     }
@@ -496,16 +495,6 @@ impl Store {
         meeting: &str,
         summary: &Value,
         create_only: bool,
-    ) -> io::Result<()> {
-        self.publish_summary_with_receipt(meeting, summary, create_only, None)
-    }
-
-    pub(super) fn publish_summary_with_receipt(
-        &self,
-        meeting: &str,
-        summary: &Value,
-        create_only: bool,
-        revision: Option<&str>,
     ) -> io::Result<()> {
         let _lock = self.lock()?;
         super::DeviceSettings::load_in(&self.root)?;
@@ -601,7 +590,7 @@ impl Store {
                 },
             });
         }
-        let published = self.commit(
+        self.commit(
             Mutation {
                 meeting: meeting.into(),
                 file: FileKind::Summary,
@@ -610,16 +599,7 @@ impl Store {
                 create_only,
             },
             entries,
-        )?;
-        if published
-            && let Some(revision) = revision
-            && let Some(folder) = path.parent()
-            && let Ok(bytes) = serde_json::to_vec_pretty(summary)
-        {
-            super::notes::freshness::Artifact::Summary
-                .record(&self.root, folder, meeting, &bytes, revision);
-        }
-        Ok(())
+        )
     }
     pub fn publish_projects(&self, meeting: &str, label: &str, projects: &Value) -> io::Result<()> {
         let _lock = self.lock()?;
@@ -668,7 +648,6 @@ impl Store {
             },
             vec![entry],
         )
-        .map(|_| ())
     }
     fn entries_locked(&self) -> io::Result<Vec<Entry>> {
         let mut out = vec![];

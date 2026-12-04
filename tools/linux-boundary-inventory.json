@@ -229,7 +229,7 @@
 
   "src/core/notes/external_baselines.rs": "1b269582e3eb74ce59bfe1a246e305061d8e90acee0283d0db4819d310ac3459",
 
-  "src/core/notes/freshness.rs": "db1c547dddbf7a73962a8c1ea466145ee25ab3610c74bababa2e12d37987bdec",
+  "src/core/notes/freshness.rs": "5216cd3e8b8bf210d0171c6bc05121f2362193b5a8f1b95bd9199a17ebd9fdf8",
 
   "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
 
@@ -241,7 +241,7 @@
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
-  "src/core/notes/tests.rs": "aee2bb5cb0809eeee78b63ef95e8c863857adf8e62cbf4fbeba06e3e66f9995b",
+  "src/core/notes/tests.rs": "7769d90fbb4bf51b3eec3c96455d1997813f56b4eea4fa4956f870f63a661928",
 
   "src/core/notes/tests/admission.rs": "0e44ee2313df7b980147bf0c6afab7636a00a50d328efcb67de61059dae55fae",
 
@@ -339,7 +339,7 @@
 
   "src/core/speech_sessions.rs": "61acd03987a7ada59244f50877470d96c4859d4989a125abc983051c6afff6a8",
 
-  "src/core/store_io.rs": "c8cf5d821a842749e06ec98ea25d10653ff5342c90d9b15b7b0380c023389371",
+  "src/core/store_io.rs": "a008d2412af276f8bf867b7c2744df277f9b157584113cf9a70e107d3c3a8a03",
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 

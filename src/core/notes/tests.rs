@@ -438,15 +438,24 @@ fn freshness_queue_receipts_require_successful_publication() {
         let freshness = loaded();
         assert_eq!(snapshot(), before);
         assert_eq!(freshness.english_transcript, stale);
-        assert_eq!(
-            freshness.summary,
-            if script_wins { NotKnownStale } else { stale }
-        );
+        assert_eq!(freshness.summary, NotKnownStale);
         let receipt = root.0.join(format!("local/notes-receipts-v1/{ID}.json"));
+        let mut recorded: serde_json::Value =
+            serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
         for malformed in [b"{".to_vec(), vec![b' '; 4097]] {
             fs::write(&receipt, malformed).unwrap();
             assert_eq!(loaded().english_transcript, NotKnownStale);
         }
+        let path = folder.join("english-transcript.md");
+        let loaded_text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, "restored").unwrap();
+        let (_, stamp) =
+            crate::core::meeting_router::inputs::Snapshot::read_stamped(&path, 4096).unwrap();
+        // Model an in-place restore that preserves the receipt's stamp.
+        recorded[0]["stamp"] = stamp.into();
+        fs::write(&receipt, serde_json::to_vec(&recorded).unwrap()).unwrap();
+        let observed = freshness::observe(Some(&root.0), &folder, ID, &loaded_text);
+        assert_eq!(observed.english_transcript, NotKnownStale);
     }
 }
 
