@@ -51,7 +51,7 @@ fn load_joined_notes(live: &mut Live, editor: &mut TextEdit, saved: String) {
     if editor.text.is_empty() {
         *editor = TextEdit::new(&saved);
     } else if !saved.is_empty() && editor.text != saved {
-        *editor = TextEdit::new(&format!("{saved}\n\n{}", editor.text));
+        *editor = TextEdit::new(format!("{saved}\n\n{}", editor.text));
     }
     live.saved = saved;
     live.seen.clone_from(&editor.text);
