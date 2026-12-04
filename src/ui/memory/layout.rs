@@ -51,27 +51,30 @@ pub(super) struct CachedFilterCounts {
     project: Option<String>,
     meeting: Option<String>,
     today: NaiveDate,
-    // The zone can change while `today` stays the same.
-    review_cutoff: LocalResult<DateTime<Local>>,
     counts: FilterCounts,
 }
 
 fn filter_counts(m: &MemState) -> FilterCounts {
     let search = m.search.text.trim();
-    let cutoff = review_cutoff(m.today, &Local);
-    if let Some(cached) = m.filter_count_cache.borrow().as_ref()
+    // Review status follows the local zone's day boundaries, which can move without any input
+    // here, so that scope recounts every time.
+    let cacheable = m.scope != Scope::NeedsReview;
+    if cacheable
+        && let Some(cached) = m.filter_count_cache.borrow().as_ref()
         && cached.search == search
         && cached.kind == m.kind
         && cached.scope == m.scope
         && cached.project == m.project
         && cached.meeting == m.meeting
         && cached.today == m.today
-        && cached.review_cutoff == cutoff
     {
         return cached.counts;
     }
 
     let counts = compute_filter_counts(m, &search.to_lowercase());
+    if !cacheable {
+        return counts;
+    }
     *m.filter_count_cache.borrow_mut() = Some(CachedFilterCounts {
         search: search.into(),
         kind: m.kind,
@@ -79,7 +82,6 @@ fn filter_counts(m: &MemState) -> FilterCounts {
         project: m.project.clone(),
         meeting: m.meeting.clone(),
         today: m.today,
-        review_cutoff: cutoff,
         counts,
     });
     counts
@@ -145,7 +147,6 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
 mod tests {
     use super::*;
     use crate::ui::{self, isolated_process, theme};
-    use chrono::FixedOffset;
     use rune::{Env, Runtime, text::TextSystem};
     use sidenote::core::{
         self,
@@ -155,31 +156,6 @@ mod tests {
         fs,
         time::{Duration, Instant},
     };
-
-    #[test]
-    fn review_cutoff_alone_decides_review_status_in_each_zone() {
-        let today = NaiveDate::from_ymd_opt(2026, 12, 5).unwrap();
-        let confirmed = [
-            "2026-09-05T22:30:00Z",
-            "2026-09-05T23:30:00Z",
-            "2026-09-06T00:30:00Z",
-            "2026-09-06T05:00:00+05:30",
-        ];
-        for hours in [-5, 0, 1, 5] {
-            let zone = FixedOffset::east_opt(hours * 3600).unwrap();
-            let cutoff = review_cutoff(today, &zone).single().unwrap();
-            for at in confirmed {
-                let day = parse_day_in(at, &zone).unwrap();
-                let instant = DateTime::parse_from_rfc3339(at).unwrap();
-                let stale = (today - day).num_days() > REVIEW_DAYS;
-                assert_eq!(stale, instant < cutoff, "{at} at UTC{hours:+}");
-            }
-        }
-        // Two zones with the same offset today can disagree on the day; their cutoffs differ.
-        let summer = FixedOffset::east_opt(3600).unwrap();
-        let utc = FixedOffset::east_opt(0).unwrap();
-        assert_ne!(review_cutoff(today, &summer), review_cutoff(today, &utc));
-    }
 
     #[test]
     fn toolbar_reuses_filter_count_search_until_inputs_change() {
@@ -266,6 +242,14 @@ mod tests {
             legacy: String::new(),
         });
         check_saved_counts(&state.memory, 1, 8);
+
+        // A zone change can move review status without touching any cached input.
+        state.memory.scope = Scope::NeedsReview;
+        let _ = filter_counts(&state.memory);
+        let _ = filter_counts(&state.memory);
+        assert_eq!(FILTER_COUNT_SEARCHES.get(), 10, "review recounts");
+        state.memory.scope = Scope::Active;
+        check_saved_counts(&state.memory, 1, 10);
     }
 
     #[test]

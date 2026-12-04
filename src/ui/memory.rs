@@ -13,7 +13,7 @@ use super::{
         state::{empty_state, error_state, loading_state},
     },
 };
-use chrono::{DateTime, Local, LocalResult, NaiveDate, NaiveTime, TimeZone};
+use chrono::{DateTime, Local, NaiveDate};
 use rune::{El, Key, KeyEvent, TextEdit, Transition, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea, TextInput};
 use sidenote::core::memory::{
@@ -209,21 +209,9 @@ impl Default for MemState {
 }
 
 fn parse_day(at: &str) -> Option<NaiveDate> {
-    parse_day_in(at, &Local)
-}
-
-fn parse_day_in<Tz: TimeZone>(at: &str, zone: &Tz) -> Option<NaiveDate> {
     DateTime::parse_from_rfc3339(at)
         .ok()
-        .map(|t| t.with_timezone(zone).date_naive())
-}
-
-/// When the earliest day that skips review began. A claim confirmed before this instant needs
-/// review, so review status depends on the zone only through it.
-fn review_cutoff<Tz: TimeZone>(today: NaiveDate, zone: &Tz) -> LocalResult<DateTime<Tz>> {
-    (today - chrono::Duration::days(REVIEW_DAYS))
-        .and_time(NaiveTime::MIN)
-        .and_local_timezone(zone.clone())
+        .map(|t| t.with_timezone(&Local).date_naive())
 }
 
 fn needs_review(r: &MemoryRecord, today: NaiveDate) -> bool {
