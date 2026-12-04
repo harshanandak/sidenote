@@ -572,12 +572,15 @@ pub fn valid_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
+pub(crate) const LIVE_CHAPTERS_SETTING: &str = "meetings.live_chapters";
+
 pub fn setting_id(key: &str) -> Option<String> {
     let id = match key {
         "paste_with_shift" => "terminal-paste".into(),
         "share_dictation_shortcut" => "share-shortcut".into(),
         "keyboard_model_switching.enabled" => "keyboard-model-switching".into(),
         "meetings.enabled" => "meetings".into(),
+        LIVE_CHAPTERS_SETTING => "live-chapters".into(),
         "capture.enabled" => "annotate".into(),
         "labs.standalone_special_keys" => "special-keys".into(),
         "labs.section_key_alone" => "section-key".into(),
@@ -606,6 +609,7 @@ pub struct Snapshot {
     pub states: BTreeMap<String, Option<bool>>,
     pub source: &'static str,
     pub names: BTreeMap<String, String>,
+    live_chapters_preference: bool,
 }
 impl Snapshot {
     pub fn name(&self, id: &str) -> String {
@@ -636,7 +640,9 @@ impl Snapshot {
         }
     }
     pub fn can_enable(&self, id: &str) -> bool {
-        self.state(id) == Some(false) && find(id).is_some_and(|lab| lab.class == Class::Opportunity)
+        self.state(id) == Some(false)
+            && !(id == "live-chapters" && self.live_chapters_preference)
+            && find(id).is_some_and(|lab| lab.class == Class::Opportunity)
     }
     pub fn state(&self, id: &str) -> Option<bool> {
         self.states.get(id).copied().flatten()
@@ -644,9 +650,15 @@ impl Snapshot {
     pub fn settings(settings: &[Setting]) -> Self {
         let mut out = Self {
             source: "Hex settings",
+            live_chapters_preference: settings
+                .iter()
+                .any(|setting| setting.key == LIVE_CHAPTERS_SETTING),
             ..Self::default()
         };
         for setting in settings {
+            if out.live_chapters_preference && setting.key == "labs.live_chapters" {
+                continue;
+            }
             if setting.kind == "bool"
                 && !setting.secret
                 && setting.available != Some(false)
@@ -843,6 +855,30 @@ mod tests {
                 .all(|(_, lab, _)| lab.is_none_or(|lab| lab.class != Class::None))
         );
     }
+    #[test]
+    fn live_chapters_preference_wins_over_retired_lab() {
+        let setting = |key: &str, value: bool| -> Setting {
+            serde_json::from_value(serde_json::json!({
+                "key": key, "kind": "bool", "value": value, "writable": true, "available": true
+            }))
+            .unwrap()
+        };
+        for enabled in [true, false] {
+            let preference = setting(LIVE_CHAPTERS_SETTING, enabled);
+            let legacy = setting("labs.live_chapters", !enabled);
+            for settings in [
+                vec![preference.clone()],
+                vec![legacy.clone(), preference.clone()],
+                vec![preference, legacy],
+            ] {
+                let snapshot = Snapshot::settings(&settings);
+                assert_eq!(snapshot.state("live-chapters"), Some(enabled));
+                assert_eq!(snapshot.group("live-chapters", false), Some(Group::CanUse));
+                assert!(!snapshot.can_enable("live-chapters"));
+            }
+        }
+    }
+
     #[test]
     fn text_fallback_accepts_whitespace_but_not_new_state_spellings() {
         let state = Snapshot::list(include_str!("../tests/fixtures/hex-labs/labs-list.txt"));

@@ -45,6 +45,7 @@ mod prompt_library;
 mod recording_end;
 #[cfg(test)]
 mod recording_state_tests;
+mod recording_timing;
 mod refresh;
 mod relay;
 mod response_time_fixture;
@@ -387,6 +388,7 @@ pub struct State {
     /// The Hex page, shown in place of the home list.
     pub hex_open: bool,
     pub hex: hex::HexState,
+    recording_timing: recording_timing::Last,
     pub connection: mcp_connect::Connection,
     pub tasks: tasks::TasksState,
     /// Under 820 points wide. The view records it for handlers.
@@ -639,6 +641,7 @@ impl State {
             memory: memory::MemState::default(),
             hex_open: false,
             hex: hex::HexState::default(),
+            recording_timing: recording_timing::Last::default(),
             connection: mcp_connect::Connection::default(),
             tasks,
             narrow: Cell::new(false),
@@ -2147,7 +2150,18 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         match s.events_rx.try_recv() {
             Ok(event) => {
                 changed |= match event {
-                    Event::Hex(hex::Msg::ObservedStatus(sample)) => s.hex_observed_event(sample),
+                    Event::Hex(hex::Msg::ObservedStatus(sample)) => {
+                        let sent = sample.1.is_ok().then_some(sample.0);
+                        let changed = s.hex_observed_event(sample);
+                        recording_timing::observe(s, sent);
+                        changed
+                    }
+                    Event::Hex(hex::Msg::StopStatus(deadline, sample)) => {
+                        let sent = sample.1.is_ok().then_some(sample.0);
+                        s.hex_apply(hex::Msg::StopStatus(deadline, sample));
+                        recording_timing::observe(s, sent);
+                        true
+                    }
                     Event::Hex(hex::Msg::Installation(installation, error)) => {
                         s.hex_installation_checked(installation, error)
                     }
