@@ -304,6 +304,28 @@ impl Meeting {
         self.save_record_locked(record, None)?;
         Ok(())
     }
+    pub fn prepared_text(&self, hex: &Path, raw: String) -> String {
+        if !raw.contains("] s") {
+            return raw;
+        }
+        let mut end = 0u64;
+        let tables: Vec<_> = self
+            .parts
+            .iter()
+            .map(|part| {
+                end = end.saturating_add(part.duration_ms);
+                let manifest = speakers::manifest(&hex.join(&part.id)).unwrap_or_default();
+                (end, SpeakerNames::from_manifest(&manifest, false))
+            })
+            .collect();
+        speakers::render_saved(raw, |time, id| {
+            let start = super::super::meetings::milliseconds(time)?;
+            tables
+                .get(tables.partition_point(|(end, _)| *end <= start))?
+                .1
+                .lookup(id)
+        })
+    }
     pub fn view_text(&self, hex: &Path) -> io::Result<String> {
         let manifests: Vec<_> = self
             .parts

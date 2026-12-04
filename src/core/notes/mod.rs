@@ -20,6 +20,7 @@ mod long_meetings;
 mod prompt;
 pub mod queue;
 mod schema;
+pub(crate) mod source;
 mod status_detail;
 mod transcript;
 pub(crate) use transcript::{capture_transcript_override, valid_external_row};

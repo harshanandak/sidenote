@@ -691,18 +691,6 @@ impl Transcript {
         )
     }
 
-    pub(super) fn resolve_original_speakers(&mut self, names: &super::speakers::SpeakerNames) {
-        for source in self
-            .segments
-            .iter_mut()
-            .flat_map(|segment| &mut segment.sources)
-        {
-            if let Some(id) = &mut source.chunk.speaker {
-                *id = names.resolve(id).unwrap_or("Them").into();
-            }
-        }
-    }
-
     pub fn original_lines(&self) -> Vec<super::Line> {
         self.segments
             .iter()
@@ -750,13 +738,6 @@ impl Transcript {
                     who: first
                         .filter(|_| timed)
                         .and_then(|o| o.chunk.speaker.clone())
-                        .map(|speaker| {
-                            if super::speakers::hex_id(&speaker) {
-                                "Them".into()
-                            } else {
-                                speaker
-                            }
-                        })
                         .unwrap_or_default(),
                     language: caption,
                     text: s.text_original.clone(),

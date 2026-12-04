@@ -44,14 +44,6 @@ impl SpeakerNames {
     pub fn lookup(&self, id: &str) -> Option<&str> {
         self.0.as_ref()?.get(id).map(String::as_str)
     }
-
-    pub fn resolve<'a>(&'a self, speaker: &'a str) -> Option<&'a str> {
-        let speaker = speaker.trim();
-        self.lookup(speaker).or_else(|| {
-            // Before Hex's table, Sidenote also accepted literal names in this field.
-            (self.0.is_none() && !speaker.is_empty() && !hex_id(speaker)).then_some(speaker)
-        })
-    }
 }
 
 pub(super) fn hex_id(speaker: &str) -> bool {
@@ -90,27 +82,36 @@ fn clean_name(raw: &str) -> Option<String> {
 
 impl SpeakerNames {
     pub fn render_saved(&self, raw: String) -> String {
-        if !raw.contains("] s") {
-            return raw;
-        }
-        let mut rendered = String::with_capacity(raw.len());
-        for line in raw.split_inclusive('\n') {
-            if let Some((time, rest)) = line
-                .strip_prefix('[')
-                .and_then(|line| line.split_once("] "))
-                && let Some(end) = rest.find([' ', ':'])
-                && hex_id(&rest[..end])
-                && (rest[end..].starts_with(" (") || rest[end..].starts_with(':'))
-            {
-                let name = self.lookup(&rest[..end]).unwrap_or("Them");
-                let label = name.split_whitespace().collect::<Vec<_>>().join("_");
-                rendered.push_str(&format!("[{time}] {label}{}", &rest[end..]));
-            } else {
-                rendered.push_str(line);
-            }
-        }
-        rendered
+        render_saved(raw, |_, id| self.lookup(id))
     }
+}
+
+pub(super) fn render_saved<'a>(
+    raw: String,
+    lookup: impl Fn(&str, &str) -> Option<&'a str>,
+) -> String {
+    if !raw.contains("] s") {
+        return raw;
+    }
+    let mut rendered = String::with_capacity(raw.len());
+    for line in raw.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if let Some((time, rest)) = trimmed
+            .strip_prefix('[')
+            .and_then(|line| line.split_once("] "))
+            && let Some((id, suffix)) = rest.find([' ', ':']).map(|end| rest.split_at(end))
+            && hex_id(id)
+            && (suffix.starts_with(" (") || suffix.starts_with(':'))
+        {
+            let name = lookup(time, id).unwrap_or("Them");
+            let label = name.split_whitespace().collect::<Vec<_>>().join("_");
+            let indent = &line[..line.len() - trimmed.len()];
+            rendered.push_str(&format!("{indent}[{time}] {label}{suffix}"));
+        } else {
+            rendered.push_str(line);
+        }
+    }
+    rendered
 }
 
 pub(super) fn resolve_saved_transcript(folder: &Path, raw: String) -> String {
@@ -123,7 +124,6 @@ pub(super) fn resolve_saved_transcript(folder: &Path, raw: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::meeting_router::{english_fallback, jobs};
     use serde_json::json;
 
     #[test]
@@ -143,23 +143,43 @@ mod tests {
     }
 
     #[test]
+    fn saved_speaker_labels_keep_indentation() {
+        let names = SpeakerNames::from_manifest(
+            &json!({"status":"complete","speakers":[{"id":"s1","name":"Alice","from":"call_app"}]}),
+            false,
+        );
+        assert_eq!(
+            names.render_saved("  [00:00:01] s1 (English): Hello\n".into()),
+            "  [00:00:01] Alice (English): Hello\n"
+        );
+        assert_eq!(
+            names.render_saved("  [00:00:01] s1: Hello (again)\n[00:00:02] s2: Bye".into()),
+            "  [00:00:01] Alice: Hello (again)\n[00:00:02] Them: Bye"
+        );
+    }
+
+    #[test]
     fn original_lines_resolve_known_and_unknown_speaker_ids() {
-        let baseline = jobs::read_baseline(
-            br#"{"source":"system","start_ms":0,"end_ms":800,"text":"First","speaker":"s1"}
-{"source":"system","start_ms":800,"end_ms":1000,"text":"Second","speaker":"s2"}"#,
-        )
-        .unwrap();
-        let mut routed =
-            english_fallback(&baseline, &Default::default(), "fixture".into(), "fixture");
+        use crate::core::{
+            meeting_router::{english_fallback, jobs},
+            meetings::parse_transcript,
+            notes::render_joined_transcript,
+        };
+
+        let source = r#"{"source":"system","start_ms":0,"end_ms":800,"text":"First","speaker":"s1"}
+{"source":"system","start_ms":800,"end_ms":1000,"text":"Second","speaker":"s2"}"#;
+        let baseline = jobs::read_baseline(source.as_bytes()).unwrap();
+        let routed = english_fallback(&baseline, &Default::default(), "fixture".into(), "fixture");
         let names = SpeakerNames::from_manifest(
             &json!({"status":"complete","speakers":[
                 {"id":"s1","name":"Mira Fennick","from":"call_app"}
             ]}),
             false,
         );
-        assert_eq!(routed.original_lines()[0].who, "Them");
-        routed.resolve_original_speakers(&names);
-        let lines = routed.original_lines();
+        let raw = render_joined_transcript(source);
+        let unnamed = SpeakerNames::default().render_saved(raw.clone());
+        assert_eq!(parse_transcript(&unnamed)[0].who, "Them");
+        let lines = parse_transcript(&names.render_saved(raw));
         assert_eq!(
             [lines[0].who.as_str(), lines[1].who.as_str()],
             ["Mira Fennick", "Them"]

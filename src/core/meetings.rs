@@ -450,13 +450,13 @@ impl std::error::Error for InvalidSummary {}
 
 impl Meeting {
     pub fn load(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Self::load_inner(folder, false)
+        Self::load_inner(folder, false, None)
     }
     pub fn load_pending(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         if !Self::pending_complete(folder)? {
             return Err("Meeting is not complete".into());
         }
-        Self::load_inner(folder, true)
+        Self::load_inner(folder, true, None)
     }
     fn pending_complete(folder: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
@@ -469,6 +469,7 @@ impl Meeting {
     fn load_inner(
         folder: &Path,
         pending: bool,
+        joined: Option<(&super::meeting_parts::Meeting, &Path)>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let id = folder
             .file_name()
@@ -568,16 +569,13 @@ impl Meeting {
             manifest.speakers.as_array().map(Vec::as_slice),
             manifest.status.as_deref() == Some("complete"),
         );
-        let transcript_raw = if folder.parent().is_some_and(|parent| {
-            transcript_raw.contains("] s") && parent == super::meeting_parts::inputs(&state_dir())
-        }) {
-            super::notes::resolve_joined_export(&state_dir(), &meetings_dir(), &id, &transcript_raw)
-                .unwrap_or_else(|| names.render_saved(transcript_raw))
+        let transcript_raw = if let Some((session, hex)) = joined {
+            session.prepared_text(hex, transcript_raw)
         } else {
             names.render_saved(transcript_raw)
         };
         let lines = parse_transcript(&transcript_raw);
-        let mut routed: Option<super::meeting_router::Transcript> = if folder
+        let routed: Option<super::meeting_router::Transcript> = if folder
             .parent()
             .is_some_and(|p| p == meetings_dir())
         {
@@ -594,9 +592,6 @@ impl Meeting {
             None
         };
         let routed_revision = routed.as_ref().map(|r| r.revision()).unwrap_or_default();
-        if let Some(routed) = routed.as_mut() {
-            routed.resolve_original_speakers(&names);
-        }
         let mut minutes = manifest
             .duration_ms
             .filter(|n| *n > 0.0)
@@ -913,7 +908,11 @@ fn scan_catalog_with(
                     continue;
                 }
                 let folder = super::meeting_parts::inputs(state).join(&session.id);
-                let loaded = scan_pending(&folder).inspect_err(|error| {
+                let show_linked_text = session.phase != Phase::Ended
+                    || (session.terminal_reason == Some(TerminalReason::EndedInHex)
+                        && session.requested_parts < session.parts.len());
+                let joined = (!show_linked_text).then_some((&session, local));
+                let loaded = scan_pending(&folder, joined).inspect_err(|error| {
                     if let Some(count) = skipped.as_deref_mut() {
                         if error.is::<InvalidSummary>() {
                             *count += 1;
@@ -924,9 +923,6 @@ fn scan_catalog_with(
                 });
                 if let Ok(Some(mut m)) = loaded {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
-                    let show_linked_text = session.phase != Phase::Ended
-                        || (session.terminal_reason == Some(TerminalReason::EndedInHex)
-                            && session.requested_parts < session.parts.len());
                     if show_linked_text && let Ok(text) = session.view_text(local) {
                         m.lines = parse_transcript(&text);
                         m.transcript_raw = text;
@@ -1054,7 +1050,7 @@ fn scan_in_filtered(
                 let loaded = if saved {
                     Meeting::load(&folder).map(Some)
                 } else if pending {
-                    scan_pending(&folder)
+                    scan_pending(&folder, None)
                 } else {
                     continue;
                 };
@@ -1083,9 +1079,10 @@ fn scan_in_filtered(
 
 fn scan_pending(
     folder: &Path,
+    joined: Option<(&super::meeting_parts::Meeting, &Path)>,
 ) -> Result<Option<Meeting>, Box<dyn std::error::Error + Send + Sync>> {
     match Meeting::pending_complete(folder) {
-        Ok(true) => Meeting::load_inner(folder, true).map(Some),
+        Ok(true) => Meeting::load_inner(folder, true, joined).map(Some),
         Ok(false) => Ok(None),
         Err(error)
             if error

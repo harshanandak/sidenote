@@ -758,11 +758,16 @@ impl Meeting {
             .iter()
             .fold(0u64, |total, p| total.saturating_add(p.duration_ms))
     }
-    pub fn refresh(&mut self, hex: &Path) -> io::Result<Vec<serde_json::Value>> {
-        let mut manifests = Vec::with_capacity(self.parts.len());
-        for part in &mut self.parts {
-            let raw = file_reads::read(&hex.join(&part.id).join("manifest.json"), 1024 * 1024)?;
-            let m: serde_json::Value = serde_json::from_slice(&raw)?;
+    pub fn refresh(&mut self, hex: &Path) -> io::Result<()> {
+        self.refresh_manifests(hex)
+            .try_for_each(|manifest| manifest.map(drop))
+    }
+    pub fn refresh_manifests<'a>(
+        &'a mut self,
+        hex: &'a Path,
+    ) -> impl Iterator<Item = io::Result<serde_json::Value>> + 'a {
+        self.parts.iter_mut().map(move |part| {
+            let m = super::speakers::manifest(&hex.join(&part.id))?;
             if let Some(duration) = m["duration_ms"]
                 .as_f64()
                 .filter(|d| d.is_finite() && *d >= 0.0)
@@ -772,9 +777,8 @@ impl Meeting {
                     part.duration_ms = duration;
                 }
             }
-            manifests.push(m);
-        }
-        Ok(manifests)
+            Ok(m)
+        })
     }
     /// A wire ID narrows authority only after checking every candidate in the window.
     pub fn adopt_part(
@@ -826,12 +830,19 @@ impl Meeting {
             && self.parts.last().is_some_and(|last| last.id == part)
     }
 
-    pub fn recover_recording(&mut self, root: &Path, part: &str) -> io::Result<bool> {
+    pub fn recover_recording(&mut self, root: &Path, hex: &Path, part: &str) -> io::Result<bool> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
         let _lock = store_io::lock(&record.with_extension("lock"))?;
         let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         if !saved.can_recover_recording(part) {
+            return Ok(false);
+        }
+        // The UI may have waited on a notes save since it last saw the recording.
+        let manifest = hex.join(part).join("manifest.json");
+        let raw = super::meeting_router::inputs::Snapshot::read_file(&manifest, 1024 * 1024)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&raw)?;
+        if manifest["status"] != "recording" || manifest["id"].as_str() != Some(part) {
             return Ok(false);
         }
         saved.phase = Phase::Recording;
