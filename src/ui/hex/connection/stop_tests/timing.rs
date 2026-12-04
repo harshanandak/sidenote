@@ -196,6 +196,257 @@ fn sessionless_live_reaches_making_on_first_idle_sample() {
     assert_eq!(polls[1].session, None);
 }
 
+const PREVIOUS: &str = "100-1";
+const NEXT: &str = "200-2";
+
+fn part_manifest(id: &str, started_ms: i64, phase: &str) {
+    let folder = core::meetings_dir().join(id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("manifest.json"),
+        json!({"id": id, "created_at_ms": started_ms, "status": phase, "duration_ms": 1000})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+fn assert_status(poll: &Poll, label: &str, pill: &str) {
+    assert_eq!(poll.status.label(), label);
+    assert_eq!(poll.pill, pill);
+}
+
+fn assert_adopted(polls: &[Poll], first_recording_poll: usize) {
+    assert_eq!(
+        polls_until(polls, |poll| {
+            poll.live == Some(Phase::Recording)
+                && poll.status.label() == "Recording"
+                && poll.pill.starts_with("Recording ")
+        }),
+        Some(first_recording_poll)
+    );
+}
+
+fn save_paused(started_ms: i64) -> meeting_parts::Meeting {
+    let root = core::state_dir();
+    part_manifest(PREVIOUS, started_ms, "complete");
+    let mut meeting = meeting_parts::Meeting::begin(&root, PREVIOUS, started_ms).unwrap();
+    meeting.pause(&root).unwrap();
+    meeting
+}
+
+fn restore_fixture() -> (Fixture, State) {
+    let (api, mut state, _) = Fixture::start_idle();
+    // The API fixture already delivered its startup status before the test writes a meeting.
+    state.hex.parts_restore_checked = false;
+    (api, state)
+}
+
+#[test]
+fn start_after_hex_ended_meeting_adopts_next_recording_within_one_poll() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_idle();
+    let started_ms = chrono::Utc::now().timestamp_millis() - 1_000;
+    part_manifest(PREVIOUS, started_ms, "recording");
+    script(
+        &api,
+        &mut state,
+        &[
+            ("recording", 1, Some(PREVIOUS)),
+            ("recording", 1, Some(PREVIOUS)),
+        ],
+    );
+    state.open_live();
+    let old_live = state.live.as_ref().unwrap().recording_id;
+    let root = core::state_dir();
+    let part = "300-3";
+    part_manifest(NEXT, started_ms - 10_000, "complete");
+    part_manifest(part, started_ms, "recording");
+    let mut joined = meeting_parts::Meeting::begin(&root, NEXT, started_ms - 10_000).unwrap();
+    joined.resume(&root, part, started_ms).unwrap();
+    core::live::write_notes(&meeting_parts::inputs(&root).join(NEXT), "Existing draft").unwrap();
+    let polls = script(
+        &api,
+        &mut state,
+        &[("stopping", 1, None), ("recording", 1, Some(part))],
+    );
+    assert_eq!(polls[0].session, Some(SessionPhase::Ended));
+    assert_status(&polls[0], "Ended", "Ended");
+    assert_adopted(&polls, 2);
+    let live = state.live.as_ref().unwrap();
+    assert_ne!(live.recording_id, old_live);
+    assert_eq!(live.session.as_ref().unwrap().id, NEXT);
+    assert_eq!(state.live_notes.text, "Existing draft");
+    let saved = meeting_parts::read(&root, PREVIOUS).unwrap().unwrap();
+    assert_eq!(saved.terminal_reason, Some(TerminalReason::EndedInHex));
+    api.assert_stops(0);
+}
+
+#[test]
+fn start_while_meeting_paused_adopts_new_recording_within_one_poll() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = restore_fixture();
+    let meeting = save_paused(chrono::Utc::now().timestamp_millis() - 30_000);
+    let notes = "Draft from the previous meeting";
+    let folder = meeting_parts::inputs(&core::state_dir()).join(&meeting.id);
+    let idle = script(&api, &mut state, &[("idle", 0, None)]);
+    assert_eq!(idle[0].session, Some(SessionPhase::Paused));
+    assert_status(&idle[0], "Paused", "Paused");
+    state.live_notes.text = notes.into();
+    let old_live = state.live.as_ref().unwrap().recording_id;
+
+    let polls = script(
+        &api,
+        &mut state,
+        &[("recording", 30, None), ("recording", 1, None)],
+    );
+    assert_eq!(polls[0].session, Some(SessionPhase::Paused));
+    assert_status(&polls[0], "Paused", "Paused");
+    assert_adopted(&polls, 2);
+    assert_ne!(state.live.as_ref().unwrap().recording_id, old_live);
+    assert!(state.live.as_ref().unwrap().session.is_none());
+    assert!(state.live_notes.text.is_empty());
+    assert_eq!(
+        fs::read_to_string(folder.join(core::live::NOTES_FILE)).unwrap(),
+        notes
+    );
+    let saved = meeting_parts::read(&core::state_dir(), &meeting.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.phase, SessionPhase::Paused);
+    assert_eq!(saved.parts.len(), 1);
+    part_manifest(PREVIOUS, meeting.parts[0].started_ms, "recording");
+    state.live_notes.text = "New draft".into();
+    assert!(state.live_close());
+    assert!(core::live::read_notes(&core::meetings_dir().join(PREVIOUS)).is_empty());
+}
+
+#[test]
+fn restored_paused_meeting_does_not_hide_new_recording() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = restore_fixture();
+    let meeting = save_paused(chrono::Utc::now().timestamp_millis() - 30_000);
+    let polls = script(&api, &mut state, &[("recording", 1, None)]);
+    assert_adopted(&polls, 1);
+    assert!(state.on_live(), "restore should open the Live page");
+    assert!(state.live.as_ref().unwrap().session.is_none());
+    let saved = meeting_parts::read(&core::state_dir(), &meeting.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.phase, SessionPhase::Paused);
+    assert_eq!(saved.parts.len(), 1);
+    let started_ms = ui::hex::recording_start_ms(&state).unwrap();
+    let id = format!("{started_ms}-1");
+    part_manifest(&id, started_ms, "recording");
+    meeting_parts::Meeting::begin(&core::state_dir(), &id, started_ms).unwrap();
+    let audio = core::meetings_dir().join(&id).join("system.wav");
+    fs::write(&audio, [0; 44]).unwrap();
+    script(&api, &mut state, &[("recording", 1, None)]);
+    fs::write(audio, [0; 48]).unwrap();
+    script(&api, &mut state, &[("recording", 1, None)]);
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.session.as_ref().unwrap().id, id);
+    finish_part_recovery(&mut state);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Recording);
+    api.assert_stops(0);
+}
+
+#[test]
+fn adopts_at_the_exclusive_recovery_boundary() {
+    if is_parent() {
+        return;
+    }
+    let (_api, mut state) = restore_fixture();
+    let previous_ms = chrono::Utc::now().timestamp_millis() - 10_000;
+    save_paused(previous_ms);
+    part_manifest(&format!("{previous_ms}-1"), previous_ms, "recording");
+    let start = previous_ms + core::live::RECOVERY_START_TOLERANCE_MS as i64;
+    let id = format!("{start}-1");
+    part_manifest(&id, start, "recording");
+    let mut status = ui::ask_switch_tests::hex_engine_recording();
+    let recording = status.recording.as_mut().unwrap();
+    recording.id = None;
+    recording.since = Some(std::time::UNIX_EPOCH + Duration::from_millis(start as u64));
+    state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(status))));
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Recording);
+    let recovered = core::live::recovery_part(&core::meetings_dir(), start).unwrap();
+    assert_eq!(recovered.0, id);
+}
+
+#[test]
+fn restored_recording_part_still_recovers_by_audio_growth() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = restore_fixture();
+    let started_ms = chrono::Utc::now().timestamp_millis() - 10_000;
+    let id = format!("{started_ms}-1");
+    part_manifest(&id, started_ms, "recording");
+    let root = core::state_dir();
+    let meeting = meeting_parts::Meeting::begin(&root, &id, started_ms).unwrap();
+    let audio = core::meetings_dir().join(&id).join("system.wav");
+    fs::write(&audio, [0; 44]).unwrap();
+    let first = script(&api, &mut state, &[("recording", 10, None)]);
+    assert_eq!(first[0].session, Some(SessionPhase::Paused));
+    assert_status(&first[0], "Paused", "Paused");
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.session.as_ref().unwrap().id, meeting.id);
+    let old_live = live.recording_id;
+    fs::write(&audio, [0; 48]).unwrap();
+    script(&api, &mut state, &[("recording", 10, None)]);
+    finish_part_recovery(&mut state);
+
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.recording_id, old_live);
+    assert_eq!(live.phase, Phase::Recording);
+    assert_eq!(live.session.as_ref().unwrap().id, meeting.id);
+    assert_eq!(
+        RecordingStatus::for_live(&state, Some(live)).label(),
+        "Recording"
+    );
+    assert!(ui::nav::recording_words(&state, false).starts_with("Recording "));
+    assert_eq!(
+        meeting_parts::read(&root, &meeting.id)
+            .unwrap()
+            .unwrap()
+            .phase,
+        SessionPhase::Recording
+    );
+    api.assert_stops(0);
+}
+
+#[test]
+fn pending_resume_is_not_taken_by_a_new_live() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = restore_fixture();
+    let since = chrono::Utc::now().timestamp_millis();
+    let mut meeting = save_paused(since - 30_000);
+    meeting.pending_start_ms = Some(since);
+    meeting.save(&core::state_dir()).unwrap();
+    let polls = script(
+        &api,
+        &mut state,
+        &[("recording", 1, None), ("recording", 1, Some(NEXT))],
+    );
+    for poll in &polls {
+        assert_eq!(poll.live, Some(Phase::Paused));
+        assert_eq!(poll.session, Some(SessionPhase::Paused));
+        assert_status(poll, "Paused", "Paused");
+    }
+    let live = state.live.as_ref().unwrap().session.as_ref().unwrap();
+    assert_eq!(live.id, meeting.id);
+    assert_eq!(live.pending_start_ms, Some(since));
+    assert_eq!(live.parts.len(), 1);
+    api.assert_stops(0);
+}
+
 #[test]
 fn timing_lines_carry_no_title_id_or_path() {
     if is_parent() {

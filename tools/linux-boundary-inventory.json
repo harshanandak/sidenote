@@ -109,7 +109,7 @@
 
   "src/core/lid/worker.rs": "2513f3be0c5169eeabd38223c7c3ceb3442c2cb743972c52ba0c9fe66d522219",
 
-  "src/core/live.rs": "4f31c7b7fa65bce15d2ecd9fd578d2c5c9b16355cd6933c999e8fdb1d8a152d2",
+  "src/core/live.rs": "6ead76a70a3e304dd84051c6c6df737b7ef46302dd461bd09f8329cc3f95cb41",
 
   "src/core/live_edit.rs": "a6aa79a9dc3e77333b9a154bccd8f4e2653dd9615c415683ba6d0690b1b266be",
 
@@ -479,7 +479,7 @@
 
   "src/ui/hex/connection/stop_tests/summary_admission.rs": "7935c846c0544029b10f5e368c5afb781c46267861238c63e72c59b67e2a618a",
 
-  "src/ui/hex/connection/stop_tests/timing.rs": "be58659cdf3249216025905da43592a18568212662250161ec0fe61ca613c50b",
+  "src/ui/hex/connection/stop_tests/timing.rs": "6b56183ec3ff4130702baf68a8720373c0f555304adcb4cdfd6f44fb8a98b4cb",
 
   "src/ui/hex/settings.rs": "d76e26e17189d3fc7c35e50deaa7d1383f8825df984b8cc4f8008a4d6d70e769",
 

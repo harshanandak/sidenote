@@ -981,6 +981,11 @@ impl State {
             }
         }
         let recording_end_owned = super::recording_end::owns_recording(self);
+        let adopt_next = self.live.as_ref().is_some_and(|live| {
+            live.phase == Phase::Paused
+                && !live.scene
+                && self.hex_starts_next_live(live.session.as_ref())
+        });
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -997,6 +1002,16 @@ impl State {
                     && !recording_end_owned =>
             {
                 self.live_stopped();
+            }
+            Phase::Paused if adopt_next => {
+                if self.live_begin(Phase::Recording, self.known_ids()) {
+                    // Wait for an owner before resolving a folder by recording time.
+                    self.live.as_mut().unwrap().recovering_part = true;
+                    self.live_sync_start();
+                    if confirmed {
+                        self.parts_sync();
+                    }
+                }
             }
             // A cached Stop target cannot confirm that another recording began.
             Phase::Making if matches!(&self.hex.status, Some(Ok(status)) if status.recording.is_some()) =>
@@ -1343,7 +1358,10 @@ impl State {
         }
         let mut changed = saved;
         live.watching.store(
-            !stopping && live.session.is_none() && (visible || live.phase == Phase::Making),
+            !stopping
+                && !live.recovering_part
+                && live.session.is_none()
+                && (visible || live.phase == Phase::Making),
             Ordering::Relaxed,
         );
         {
@@ -1427,6 +1445,7 @@ impl State {
             return false;
         }
         let folder = live.folder.clone();
+        let resolve_folder = !live.recovering_part;
         let recovery = self
             .store
             .root
@@ -1438,6 +1457,9 @@ impl State {
         let wake = self.waker.clone();
         let queued = self.live_work(move || {
             let folder = folder.or_else(|| {
+                if !resolve_folder {
+                    return None;
+                }
                 feed_io::find_folder(&sidenote::core::meetings_dir(), hint.as_deref(), start_ms)
             });
             let result = feed_io::preserve_notes(folder, &text, &recovery);
