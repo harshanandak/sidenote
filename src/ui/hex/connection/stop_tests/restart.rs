@@ -182,6 +182,51 @@ restart_test!(old_incomplete_directories_do_not_block_recovery, {
     assert_recovered(&state, &meeting.id);
 });
 
+restart_test!(ended_meeting_restores_an_in_flight_resume, {
+    let (api, mut state) = restart_fixture();
+    let meeting = owned();
+    manifest(ACTIVE, START, "complete");
+    let root = core::state_dir();
+    let mut ended = parts::end_in_hex(&root, &meeting.id, ACTIVE)
+        .unwrap()
+        .unwrap();
+    let resumed = "160000-2";
+    ended.pending_start_ms = Some(159_000);
+    ended.save(&root).unwrap();
+    assert_eq!(saved(&meeting.id).phase, parts::Phase::Ended);
+    manifest(resumed, 160_000, "recording");
+    status(&api, &mut state, "recording", Some(resumed), 160_000);
+    assert_recovered(&state, &meeting.id);
+    let resumed = saved(&meeting.id);
+    assert_eq!(resumed.parts[1].id, "160000-2");
+    assert_eq!(resumed.pending_start_ms, None);
+    assert_eq!(resumed.terminal_reason, None);
+    api.assert_stops(0);
+});
+
+restart_test!(fresh_idle_retires_an_unshown_interrupted_start, {
+    let (api, mut state) = restart_fixture();
+    let mut paused = owned();
+    manifest(ACTIVE, START, "complete");
+    let root = core::state_dir();
+    paused.pause(&root).unwrap();
+    let abandoned = parts::Meeting::pending(&root, 160_000).unwrap();
+    state.parts_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        paused.id
+    );
+    assert_eq!(saved(&abandoned.id).pending_start_ms, Some(160_000));
+    status(&api, &mut state, "unknown", None, 0);
+    assert_eq!(saved(&abandoned.id).pending_start_ms, Some(160_000));
+    status(&api, &mut state, "idle", None, 0);
+    assert!(parts::read(&root, &abandoned.id).unwrap().is_none());
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        paused.id
+    );
+});
+
 restart_test!(transient_status_and_an_empty_wire_id_allow_recovery, {
     let (api, mut state) = restart_fixture();
     let meeting = owned();

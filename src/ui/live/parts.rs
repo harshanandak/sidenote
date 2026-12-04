@@ -15,7 +15,7 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let mut cleanup_failed = false;
     for m in meeting_parts::list(root)?
         .into_iter()
-        .filter(|m| m.phase != SavedPhase::Ended)
+        .filter(|m| m.phase != SavedPhase::Ended || m.pending_start_ms.is_some())
     {
         if !m.is_empty() {
             candidates.push(m);
@@ -112,9 +112,16 @@ impl State {
             };
             match candidates {
                 Ok((mut all, mut cleanup_failed)) => {
+                    if restoring {
+                        self.hex.restored_pending_starts = all
+                            .iter()
+                            .filter_map(|m| Some((m.id.clone(), m.pending_start_ms?)))
+                            .collect();
+                    }
                     all.sort_by_key(|m| {
                         (
                             recovered_owner.is_some_and(|owner| owner.id == m.id),
+                            m.pending_start_ms.is_some() && !m.parts.is_empty(),
                             m.parts.first().map(|p| p.started_ms),
                         )
                     });
@@ -243,6 +250,7 @@ impl State {
         {
             live.generate_after_pause = false;
             live.pause_save_pending = false;
+            live.recovering_part = false;
             live.phase = Phase::Recording;
         }
         live.parts_checked = Some(Instant::now());
@@ -530,11 +538,46 @@ impl State {
         }
     }
 
-    pub(in crate::ui) fn parts_recover_interrupted_start(&mut self) {
+    pub(in crate::ui) fn parts_recover_interrupted_starts(&mut self, observed: Instant) {
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        let shown = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .map(|m| m.id.as_str());
+        let age = observed.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        let observed_ms = chrono::Utc::now().timestamp_millis().saturating_sub(age);
+        self.hex.restored_pending_starts.retain(|(id, since)| {
+            let Ok(meeting) = meeting_parts::read(&root, id) else {
+                return true;
+            };
+            let Some(mut meeting) = meeting.filter(|m| m.pending_start_ms == Some(*since)) else {
+                return false;
+            };
+            if shown == Some(id.as_str())
+                || observed_ms <= since.saturating_add(START_WAIT.as_millis() as i64)
+            {
+                return true;
+            }
+            match meeting.recover_pending_start(&root, &hex) {
+                Ok(PendingStartRecovery::Adopted) => meeting.restore_view(&root, &hex).is_err(),
+                Ok(PendingStartRecovery::Unmatched) => {
+                    let draft = meeting.parts.is_empty().then_some(Draft::Empty);
+                    meeting_parts::retire_start(&root, id, *since, draft).is_err()
+                }
+                _ => true,
+            }
+        });
+        if !self.pending_recording_start()
+            || self.start_confirmation_left_at(observed) != Some(Duration::ZERO)
+        {
+            return;
+        }
         let Some(meeting) = self.live.as_mut().and_then(|live| live.session.as_mut()) else {
             return;
         };
-        match meeting.recover_pending_start(&core::state_dir(), &core::meetings_dir()) {
+        match meeting.recover_pending_start(&root, &hex) {
             Ok(PendingStartRecovery::Adopted) => self.parts_paused(),
             Ok(PendingStartRecovery::Unmatched) => self.parts_start_failed(),
             _ => {}

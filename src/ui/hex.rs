@@ -218,6 +218,7 @@ pub struct HexState {
     pub status: Option<Result<EngineState, HexError>>,
     pub(super) last_status_request: Option<Instant>,
     pub(super) part_recovery_sample: Option<(Instant, String, [Option<u64>; 2])>,
+    pub(super) restored_pending_starts: Vec<(String, i64)>,
     pub(super) connection: connection::Connection,
     was_running: bool,
     settings_status_pending: bool,
@@ -291,6 +292,7 @@ impl Default for HexState {
             status: None,
             last_status_request: None,
             part_recovery_sample: None,
+            restored_pending_starts: Vec::new(),
             connection: connection::Connection::default(),
             was_running: false,
             settings_status_pending: false,
@@ -975,12 +977,10 @@ impl State {
         if self.hex.start_observation.is_none()
             && self.hex.start_command.is_none()
             && !self.hex_record_busy()
-            && self.pending_recording_start()
             && self.hex.last_status_request == Some(now)
             && self.hex_stop_confirmed()
-            && self.start_confirmation_left_at(now) == Some(Duration::ZERO)
         {
-            self.parts_recover_interrupted_start();
+            self.parts_recover_interrupted_starts(now);
         }
         self.hex_refresh_if_due();
         // A minimize can slip past the focus event; this catches it on the next sample.
