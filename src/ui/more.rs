@@ -201,7 +201,12 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
                 .child(export("Export as Markdown", None))
                 .child(folder)
                 .child(menu_separator(p))
-                .child(super::meeting_delete::saved_menu_row(s, &m.id, p))
+                .child(super::meeting_delete::saved_menu_row(
+                    s,
+                    &m.id,
+                    &trigger_key,
+                    p,
+                ))
         } else {
             summary
                 .child(copy(

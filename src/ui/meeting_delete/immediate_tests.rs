@@ -1,5 +1,5 @@
 use super::{tests::*, *};
-use rune::Runtime;
+use rune::{Runtime, accesskit::Live};
 use serde_json::json;
 use std::{fs, sync::mpsc, time::Instant};
 
@@ -17,6 +17,15 @@ fn delete(rt: &mut Runtime<State>, id: &str) {
     open_more(rt, id);
     tap(rt, "delete-meeting");
     assert!(rt.find("delete-confirm").is_none());
+}
+
+fn assert_announcement(rt: &Runtime<State>, message: &str, live: Live) {
+    assert!(rt.accessibility_tree().nodes.iter().any(|(_, node)| {
+        node.live() == Some(live)
+            && node
+                .label()
+                .is_some_and(|label| label.trim_end_matches('\u{200b}') == message)
+    }));
 }
 
 #[test]
@@ -57,9 +66,53 @@ fn saved_more_orders_its_actions_and_keeps_gated_delete_visible() {
     }
     assert_eq!(labels, expected);
     if !rt.state.delete_available() {
+        let (_, node) = rt
+            .accessibility_tree()
+            .nodes
+            .into_iter()
+            .find(|(_, node)| node.author_id() == Some("delete-meeting"))
+            .unwrap();
+        assert!(node.is_disabled());
+        let row = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("delete-meeting"))
+            .unwrap();
+        assert!(!row.focusable);
+    }
+}
+
+#[test]
+fn paused_or_resumable_meeting_opened_from_notes_requires_confirmation() {
+    if in_parent("paused_or_resumable_meeting_opened_from_notes_requires_confirmation") {
+        return;
+    }
+    let (id, rt) = fixture();
+    let root = rt.state.store.root.clone();
+    drop(rt);
+    let mut session =
+        meeting_parts::Meeting::begin(&root, &id, Utc::now().timestamp_millis()).unwrap();
+    session.pause(&root).unwrap();
+    let folder = meeting_parts::inputs(&root).join(&id);
+    write(
+        &folder.join("english-summary.json"),
+        json!({"title": "Synthetic paused workshop"}),
+    );
+
+    for phase in [meeting_parts::Phase::Paused, meeting_parts::Phase::Ended] {
+        session.phase = phase;
+        session.save(&root).unwrap();
+        let mut rt = runtime(State::new());
+        tap(&mut rt, &format!("meeting-{id}"));
+        assert_eq!(rt.state.current().unwrap().folder, folder);
+        assert!(!rt.state.on_live());
+        open_more(&mut rt, &id);
         tap(&mut rt, "delete-meeting");
-        let ui = &rt.state.delete_ui;
-        assert!(ui.pending.is_none() && ui.dialog.is_none());
+        assert!(rt.find("delete-confirm").is_some(), "{phase:?}");
+        assert!(rt.state.delete_ui.pending.is_none());
+        tap(&mut rt, "delete-cancel");
+        assert_eq!(rt.state.current().unwrap().id, id);
+        assert!(storage(&root).unwrap().transactions().unwrap().is_empty());
     }
 }
 
@@ -82,6 +135,7 @@ fn saved_page_delete_moves_without_a_confirm_and_offers_eight_second_undo() {
     delete(&mut rt, &id);
     assert_eq!(rt.state.deleting_meeting(), Some(id.as_str()));
     assert_eq!(rt.state.notice.as_deref(), Some("Deleting…"));
+    assert_announcement(&rt, "Deleting…", Live::Polite);
     assert_eq!(rt.state.current().unwrap().id, id);
     assert!(member.is_dir() && rt.find("delete-undo").is_none());
 
@@ -124,6 +178,7 @@ fn immediate_delete_refuses_busy_unknown_and_unsaved_targets() {
     let processing = reason(DeleteError::Refused(Eligibility::Processing));
     let assert_refused = |rt: &Runtime<State>, message: &str| {
         assert_eq!(rt.state.notice.as_deref(), Some(message));
+        assert_announcement(rt, message, Live::Assertive);
         assert_eq!(rt.state.current().unwrap().id, id);
         assert!(rt.state.delete_ui.dialog.is_none());
         assert!(rt.state.delete_ui.undo.is_none());
@@ -178,6 +233,11 @@ fn closing_during_undo_keeps_a_thirty_day_restore_receipt() {
     hex.join().unwrap();
     let transaction = rt.state.delete_ui.undo.clone().unwrap();
     let root = rt.state.store.root.clone();
+    let mut close = Tx::default();
+    let mut quit = Tx::default();
+    quit.quit();
+    assert!(crate::ui::window::request_close(&mut rt.state, &mut close));
+    assert_eq!(format!("{close:?}"), format!("{quit:?}"));
     drop(rt);
 
     let store = storage(&root).unwrap();
@@ -185,9 +245,8 @@ fn closing_during_undo_keeps_a_thirty_day_restore_receipt() {
     for elapsed in [8_001, RETENTION.num_milliseconds() - 1] {
         assert!(!store.purge(&transaction, deleted_ms + elapsed).unwrap());
     }
-    maintain(&root).unwrap();
+    let mut rt = runtime(State::new_with_delete_maintenance(true));
     assert_eq!(store.receipt(&transaction).unwrap().phase, Phase::Deleted);
-    let mut rt = runtime(State::new());
     assert!(rt.state.meetings.is_empty() && rt.find("delete-undo").is_none());
     open_deleted_from_title(&mut rt);
     tap(&mut rt, &format!("restore-{transaction}"));
@@ -200,24 +259,37 @@ fn immediate_delete_preserves_late_navigation_and_ignores_duplicate_results() {
     if in_parent("immediate_delete_preserves_late_navigation_and_ignores_duplicate_results") {
         return;
     }
-    let (id, rt) = fixture();
+    let (first, rt) = fixture();
+    let second = write_meeting(Utc::now().timestamp_millis() - 2000, "Second workshop");
     let other = write_meeting(Utc::now().timestamp_millis() - 1000, "Other workshop");
     drop(rt);
     let mut rt = runtime(State::new());
-    saved_page(&mut rt, &id);
+    saved_page(&mut rt, &first);
+    let hex = hex_status("idle", &first);
+    delete(&mut rt, &first);
+    wait_recycle(&mut rt);
+    hex.join().unwrap();
+    let first_transaction = rt.state.delete_ui.undo.clone().unwrap();
+    assert!(rt.find("delete-undo").is_some());
+
+    saved_page(&mut rt, &second);
     let (release, held) = mpsc::channel();
-    let hex = hex_status_with("idle", &id, move || {
+    let hex = hex_status_with("idle", &second, move || {
         held.recv_timeout(Duration::from_secs(2)).unwrap()
     });
-    delete(&mut rt, &id);
+    delete(&mut rt, &second);
     let generation = rt.state.delete_ui.generation;
-    delete(&mut rt, &id);
+    delete(&mut rt, &second);
     assert_eq!(rt.state.delete_ui.generation, generation);
     let stale = RecycleResult::Deleted("stale".into());
     rt.state.recycle_finished(generation.wrapping_sub(1), stale);
     let pending = rt.state.delete_ui.pending.as_ref().unwrap();
     assert!(pending.result.is_none());
     saved_page(&mut rt, &other);
+    assert_eq!(
+        rt.state.delete_ui.undo.as_deref(),
+        Some(first_transaction.as_str())
+    );
     release.send(()).unwrap();
     wait_recycle(&mut rt);
     hex.join().unwrap();
@@ -226,7 +298,12 @@ fn immediate_delete_preserves_late_navigation_and_ignores_duplicate_results() {
     assert!(rt.state.delete_ui.pending.is_none());
     assert_eq!(rt.state.current().unwrap().id, other);
     assert!(rt.state.delete_ui.undo.is_none());
+    assert!(rt.state.toast.is_none() && rt.find("delete-undo").is_none());
     assert_eq!(rt.state.meetings.len(), 1);
     let store = storage(&rt.state.store.root).unwrap();
-    assert_eq!(store.transactions().unwrap().len(), 1);
+    assert_eq!(store.transactions().unwrap().len(), 2);
+    assert_eq!(
+        store.receipt(&first_transaction).unwrap().phase,
+        Phase::Deleted
+    );
 }
