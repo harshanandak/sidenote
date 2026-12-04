@@ -1004,18 +1004,9 @@ impl State {
                 self.live_stopped();
             }
             Phase::Paused if adopt_next => {
-                // A matching audio sample can belong to another saved meeting.
-                let last_part = live
-                    .session
-                    .as_ref()
-                    .and_then(|meeting| meeting.parts.last());
-                let recovering = self
-                    .hex
-                    .part_recovery_sample
-                    .as_ref()
-                    .is_some_and(|(_, id, _)| last_part.is_none_or(|last| last.id != id.as_str()));
                 if self.live_begin(Phase::Recording, self.known_ids()) {
-                    self.live.as_mut().unwrap().recovering_part = recovering;
+                    // Wait for an owner before resolving a folder by recording time.
+                    self.live.as_mut().unwrap().recovering_part = true;
                     self.live_sync_start();
                     if confirmed {
                         self.parts_sync();
@@ -1367,7 +1358,10 @@ impl State {
         }
         let mut changed = saved;
         live.watching.store(
-            !stopping && live.session.is_none() && (visible || live.phase == Phase::Making),
+            !stopping
+                && !live.recovering_part
+                && live.session.is_none()
+                && (visible || live.phase == Phase::Making),
             Ordering::Relaxed,
         );
         {
@@ -1451,6 +1445,7 @@ impl State {
             return false;
         }
         let folder = live.folder.clone();
+        let resolve_folder = !live.recovering_part;
         let recovery = self
             .store
             .root
@@ -1462,6 +1457,9 @@ impl State {
         let wake = self.waker.clone();
         let queued = self.live_work(move || {
             let folder = folder.or_else(|| {
+                if !resolve_folder {
+                    return None;
+                }
                 feed_io::find_folder(&sidenote::core::meetings_dir(), hint.as_deref(), start_ms)
             });
             let result = feed_io::preserve_notes(folder, &text, &recovery);

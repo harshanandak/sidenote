@@ -188,11 +188,17 @@ fn start_after_hex_ended_meeting_adopts_next_recording_within_one_poll() {
     );
     state.open_live();
     let old_live = state.live.as_ref().unwrap().recording_id;
-    part_manifest(NEXT, started_ms, "recording");
+    let root = core::state_dir();
+    let part = "300-3";
+    part_manifest(NEXT, started_ms - 10_000, "complete");
+    part_manifest(part, started_ms, "recording");
+    let mut joined = meeting_parts::Meeting::begin(&root, NEXT, started_ms - 10_000).unwrap();
+    joined.resume(&root, part, started_ms).unwrap();
+    core::live::write_notes(&meeting_parts::inputs(&root).join(NEXT), "Existing draft").unwrap();
     let polls = script(
         &api,
         &mut state,
-        &[("stopping", 1, None), ("recording", 1, Some(NEXT))],
+        &[("stopping", 1, None), ("recording", 1, Some(part))],
     );
     assert_eq!(polls[0].session, Some(SessionPhase::Ended));
     assert_status(&polls[0], "Ended", "Ended");
@@ -200,9 +206,8 @@ fn start_after_hex_ended_meeting_adopts_next_recording_within_one_poll() {
     let live = state.live.as_ref().unwrap();
     assert_ne!(live.recording_id, old_live);
     assert_eq!(live.session.as_ref().unwrap().id, NEXT);
-    let saved = meeting_parts::read(&core::state_dir(), PREVIOUS)
-        .unwrap()
-        .unwrap();
+    assert_eq!(state.live_notes.text, "Existing draft");
+    let saved = meeting_parts::read(&root, PREVIOUS).unwrap().unwrap();
     assert_eq!(saved.terminal_reason, Some(TerminalReason::EndedInHex));
     api.assert_stops(0);
 }
@@ -242,6 +247,10 @@ fn start_while_meeting_paused_adopts_new_recording_within_one_poll() {
         .unwrap();
     assert_eq!(saved.phase, SessionPhase::Paused);
     assert_eq!(saved.parts.len(), 1);
+    part_manifest(PREVIOUS, meeting.parts[0].started_ms, "recording");
+    state.live_notes.text = "New draft".into();
+    assert!(state.live_close());
+    assert!(core::live::read_notes(&core::meetings_dir().join(PREVIOUS)).is_empty());
 }
 
 #[test]
@@ -260,7 +269,42 @@ fn restored_paused_meeting_does_not_hide_new_recording() {
         .unwrap();
     assert_eq!(saved.phase, SessionPhase::Paused);
     assert_eq!(saved.parts.len(), 1);
+    let started_ms = ui::hex::recording_start_ms(&state).unwrap();
+    let id = format!("{started_ms}-1");
+    part_manifest(&id, started_ms, "recording");
+    meeting_parts::Meeting::begin(&core::state_dir(), &id, started_ms).unwrap();
+    let audio = core::meetings_dir().join(&id).join("system.wav");
+    fs::write(&audio, [0; 44]).unwrap();
+    script(&api, &mut state, &[("recording", 1, None)]);
+    fs::write(audio, [0; 48]).unwrap();
+    script(&api, &mut state, &[("recording", 1, None)]);
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(live.session.as_ref().unwrap().id, id);
+    finish_part_recovery(&mut state);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Recording);
     api.assert_stops(0);
+}
+
+#[test]
+fn adopts_at_the_exclusive_recovery_boundary() {
+    if is_parent() {
+        return;
+    }
+    let (_api, mut state) = restore_fixture();
+    let previous_ms = chrono::Utc::now().timestamp_millis() - 10_000;
+    save_paused(previous_ms);
+    part_manifest(&format!("{previous_ms}-1"), previous_ms, "recording");
+    let start = previous_ms + core::live::RECOVERY_START_TOLERANCE_MS as i64;
+    let id = format!("{start}-1");
+    part_manifest(&id, start, "recording");
+    let mut status = ui::ask_switch_tests::hex_engine_recording();
+    let recording = status.recording.as_mut().unwrap();
+    recording.id = None;
+    recording.since = Some(std::time::UNIX_EPOCH + Duration::from_millis(start as u64));
+    state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(status))));
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Recording);
+    let recovered = core::live::recovery_part(&core::meetings_dir(), start).unwrap();
+    assert_eq!(recovered.0, id);
 }
 
 #[test]

@@ -214,7 +214,7 @@ fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathB
     let checked = !matches!(mode, FolderMatch::Feed);
     let recovering = matches!(mode, FolderMatch::Recovery);
     let folder_tolerance = if recovering {
-        RECOVERY_START_TOLERANCE_MS
+        RECOVERY_START_TOLERANCE_MS - 1
     } else {
         START_TOLERANCE_MS
     };
@@ -278,7 +278,7 @@ fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathB
         if checked {
             let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
             let tolerance = if recovering {
-                RECOVERY_START_TOLERANCE_MS
+                folder_tolerance
             } else {
                 STOP_START_TOLERANCE_MS
             };
@@ -305,16 +305,16 @@ fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathB
 
 /// The notes in a meeting folder, or empty when there are none or the file cannot be read.
 pub fn read_notes(folder: &Path) -> String {
-    let path = folder.join(NOTES_FILE);
-    match fs::metadata(&path) {
-        Ok(m) if m.len() <= NOTES_MAX_BYTES => {}
-        _ => return String::new(),
-    }
-    let Ok(bytes) = super::file_reads::read(&path, NOTES_MAX_BYTES) else {
-        return String::new();
+    read_notes_for_adoption(folder).unwrap_or_default()
+}
+
+pub fn read_notes_for_adoption(folder: &Path) -> io::Result<String> {
+    let bytes = match super::file_reads::read(&folder.join(NOTES_FILE), NOTES_MAX_BYTES) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        result => result?,
     };
     let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes));
-    text.trim().to_string()
+    Ok(text.trim().to_string())
 }
 
 /// Writes the notes with a flushed temporary file and a replacing rename, so the pipeline never
