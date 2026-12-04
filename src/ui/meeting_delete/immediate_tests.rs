@@ -98,7 +98,10 @@ fn saved_page_delete_moves_without_a_confirm_and_offers_eight_second_undo() {
     assert!(suppressed.contains(&id));
     let transaction = rt.state.delete_ui.undo.clone().unwrap();
     let store = storage(&root).unwrap();
-    assert_eq!(store.transactions().unwrap(), std::slice::from_ref(&transaction));
+    assert_eq!(
+        store.transactions().unwrap(),
+        std::slice::from_ref(&transaction)
+    );
     assert!(!member.exists());
     assert_eq!(hex_hash(&id), hash);
 
