@@ -14,6 +14,9 @@ use std::{
     time::SystemTime,
 };
 
+mod tail;
+pub use tail::{Candidate, Cursor, RollingReader};
+
 /// Where the user's own notes live, beside Hex's files. It syncs like other meeting text.
 pub const NOTES_FILE: &str = "notes.md";
 pub(super) static NOTES_WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -67,6 +70,32 @@ struct Raw {
     speaker: serde_json::Value,
 }
 
+fn parse_raw_line(line: &str) -> Option<LiveLine> {
+    let raw: Raw = serde_json::from_str(line.trim()).ok()?;
+    let text = raw.text?.split_whitespace().collect::<Vec<_>>().join(" ");
+    let you = raw.source.as_deref() == Some("microphone");
+    (!text.is_empty()).then_some(LiveLine {
+        seconds: raw.start_ms.unwrap_or(0) / 1000,
+        you,
+        speaker: match raw.speaker {
+            serde_json::Value::String(id) if !you => Some(id),
+            _ => None,
+        },
+        text,
+    })
+}
+
+impl LiveLine {
+    fn label(mut self, names: &SpeakerNames) -> Self {
+        self.speaker = self
+            .speaker
+            .as_deref()
+            .and_then(|id| names.lookup(id))
+            .map(str::to_owned);
+        self
+    }
+}
+
 /// The lines in a rolling file, in the order they were spoken. A header, a blank line, a line
 /// that is not JSON (a write in progress) or a line without text is skipped.
 pub fn parse_rolling(raw: &str) -> Vec<LiveLine> {
@@ -76,24 +105,8 @@ pub fn parse_rolling(raw: &str) -> Vec<LiveLine> {
 fn parse_named_rolling(raw: &str, names: &SpeakerNames) -> Vec<LiveLine> {
     let mut lines: Vec<LiveLine> = raw
         .lines()
-        .filter_map(|l| serde_json::from_str::<Raw>(l.trim()).ok())
-        .filter_map(|r| {
-            let text = r.text?.split_whitespace().collect::<Vec<_>>().join(" ");
-            (!text.is_empty()).then(|| {
-                let you = r.source.as_deref() == Some("microphone");
-                LiveLine {
-                    seconds: r.start_ms.unwrap_or(0) / 1000,
-                    you,
-                    speaker: r
-                        .speaker
-                        .as_str()
-                        .filter(|_| !you)
-                        .and_then(|id| names.lookup(id))
-                        .map(str::to_owned),
-                    text,
-                }
-            })
-        })
+        .filter_map(parse_raw_line)
+        .map(|line| line.label(names))
         .collect();
     // Stable, so two stretches at the same second keep the file's order.
     lines.sort_by_key(|l| l.seconds);
@@ -125,6 +138,12 @@ enum ManifestStamp {
     Unreadable,
 }
 
+fn manifest_file_stamp(folder: &Path) -> Option<FileStamp> {
+    super::file_reads::checked_metadata(&folder.join("manifest.json"))
+        .ok()
+        .map(|meta| (meta.len(), meta.modified().ok()))
+}
+
 #[cfg(any(test, all(windows, feature = "desktop")))]
 pub fn read_rolling_text(folder: &Path) -> io::Result<Vec<LiveLine>> {
     let raw = super::file_reads::read(&folder.join(ROLLING_FILE), ROLLING_MAX_BYTES)?;
@@ -144,9 +163,7 @@ pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
             "The live transcript file is too large to read",
         ));
     }
-    let manifest_stamp = super::file_reads::checked_metadata(&folder.join("manifest.json"))
-        .ok()
-        .map(|meta| (meta.len(), meta.modified().ok()));
+    let manifest_stamp = manifest_file_stamp(folder);
     let mut stamp = Stamp {
         rolling: (meta.len(), meta.modified().ok()),
         manifest: ManifestStamp::Readable(manifest_stamp),
