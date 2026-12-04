@@ -464,6 +464,82 @@ fn speaker_ink(m: &Meeting, who: &str, p: Palette) -> rune::Color {
     ring[at % ring.len()]
 }
 
+fn reading_transcript_row(
+    s: &State,
+    line: &core::Line,
+    words: &str,
+    show_time: bool,
+    hit: bool,
+    p: Palette,
+) -> El {
+    let phone = phone(s);
+    let show_time = show_time && !line.at.is_empty();
+    let show_speaker = !line.who.is_empty();
+    let time = show_time.then(|| {
+        let role = roles::Role {
+            lh: 21.0,
+            tracking: 0.0,
+            ..roles::TIME.medium()
+        };
+        role.line(
+            super::widgets::recording_time(&line.at),
+            p.link.unwrap_or(p.ink),
+        )
+    });
+    let speaker = show_speaker.then(|| {
+        let role = roles::Role {
+            lh: 21.0,
+            ..roles::NAME
+        };
+        role.line(&line.who, p.ink).help_when_truncated(&line.who)
+    });
+    let role = roles::Role {
+        lh: if phone { 20.0 } else { roles::COMPACT_READ.lh },
+        ..roles::COMPACT_READ
+    };
+    let body = text(words)
+        .font(role.style())
+        .color(p.body)
+        .wrap_anywhere()
+        .selectable(true)
+        .w_full()
+        .min_w(0.0)
+        .key("transcript-words");
+    let language = (s.transcript_original && !line.language.is_empty()).then(|| {
+        roles::META
+            .wrap(&line.language, p.faint)
+            .w_full()
+            .min_w(0.0)
+    });
+    let entry = if phone {
+        col()
+            .py(6.0)
+            .children((show_speaker || show_time).then(|| {
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .items_start()
+                    .children(speaker.map(|name| name.shrink().key("transcript-speaker")))
+                    .children(time.map(|stamp| stamp.key("transcript-time")))
+            }))
+            .child(body)
+            .children(language)
+    } else {
+        row()
+            .py(7.0)
+            .gap(14.0)
+            .items_start()
+            .child(time.unwrap_or_else(el).w(42.0).key("transcript-time"))
+            .child(speaker.unwrap_or_else(el).w(78.0).key("transcript-speaker"))
+            .child(col().grow(1.0).min_w(0.0).child(body).children(language))
+    };
+    let entry = entry.w_full();
+    if hit { entry.fill(p.hit) } else { entry }
+}
+
+#[cfg(test)]
+mod transcript_layout_tests;
+
 fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) -> (El, usize) {
     let filter = if s.meeting_ui.tabs {
         s.transcript_filter.text.trim().to_lowercase()
@@ -530,11 +606,18 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
         let hit = s
             .highlight
             .is_some_and(|h| (para.first..=para.last).contains(&h));
+        let show_time = has_time && (!s.transcript_original || line.seconds.is_some());
+        if !s.meeting_ui.tabs {
+            out = out.child(
+                reading_transcript_row(s, line, &para.text, show_time, hit, p)
+                    .key(format!("line-{i}")),
+            );
+            continue;
+        }
         let near = s
             .highlight
             .is_some_and(|h| h + 1 == para.first || para.last + 1 == h);
         let mut meta = row().gap(10.0).items_center();
-        let show_time = has_time && (!s.transcript_original || line.seconds.is_some());
         if show_time {
             meta = meta.child(
                 text(super::widgets::recording_time(&line.at))
@@ -562,50 +645,6 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
             .selectable(true)
             .w_full()
             .min_w(0.0);
-        if !s.meeting_ui.tabs {
-            let mut words = col().grow(1.0).min_w(0.0).gap(3.0);
-            if !line.who.is_empty() {
-                words = words.child(roles::GROUP.wrap(&line.who, speaker_ink(m, &line.who, p)));
-            }
-            if s.transcript_original && !line.language.is_empty() {
-                words = words.child(roles::META.wrap(&line.language, p.faint));
-            }
-            let you = line.who.eq_ignore_ascii_case("You")
-                || s.ai_notes.settings.as_ref().is_some_and(|settings| {
-                    !settings.your_name.is_empty()
-                        && line.who.eq_ignore_ascii_case(&settings.your_name)
-                });
-            if show_time {
-                words = words
-                    .child(roles::META.line(super::widgets::recording_time(&line.at), p.faint));
-            }
-            let bubble = words
-                .child(body.key("transcript-words"))
-                .padding(10.0)
-                .radius(10.0)
-                .max_w((page_w(s) - 2.0 * gutter(s)).min(COLUMN) * 0.86)
-                .fill(if hit {
-                    p.hit
-                } else if near || you {
-                    p.chip
-                } else {
-                    p.bg
-                });
-            let mut entry = row()
-                .key(format!("line-{i}"))
-                .w_full()
-                .py(4.0)
-                .items_start();
-            if you {
-                entry = entry.child(el().grow(1.0));
-            }
-            entry = entry.child(bubble);
-            if !you {
-                entry = entry.child(el().grow(1.0));
-            }
-            out = out.child(entry);
-            continue;
-        }
         let mut item = col()
             .key(format!("line-{i}"))
             .w_full()
