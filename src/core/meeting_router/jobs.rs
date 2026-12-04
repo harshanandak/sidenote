@@ -15,6 +15,7 @@ use crate::{
     core::{
         meeting_delete::MeetingClaim,
         model_catalog::speech_packs::{self, PackRefusal, RouteSnapshot},
+        notes::source,
     },
     platform::CommandExt,
 };
@@ -962,6 +963,10 @@ fn run_pending_in(
             else {
                 continue;
             };
+            if source::changed(&root, &pending.id)? {
+                acknowledge(&root, &pending.id, &path, &bytes)?;
+                continue;
+            }
             found = true;
             let mut job = match snapshot_in(&root, meetings, &pending.id) {
                 Ok(Some(job)) => job,
@@ -1389,6 +1394,52 @@ pub(crate) fn isolated_test() -> bool {
         String::from_utf8_lossy(&output.stderr)
     );
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn routing_skips_a_meeting_whose_transcript_changed() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path();
+        let meetings = state.join("meetings");
+        let id = "100-1";
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let mut config = super::super::super::Config::default();
+        config.features.indic_engine = true;
+        config.pipeline.profile = "experimental".into();
+        store_io::write(&state.join("config.json"), &config).unwrap();
+        let transcript = folder.join("transcript.ndjson");
+        let text = "Synthetic words ".repeat(15);
+        let row = format!(
+            "{{\"source\":\"system\",\"start_ms\":0,\"end_ms\":100,\"text\":\"{text}\"}}\n"
+        );
+        let manifest = r#"{"status":"complete","duration_ms":90000}"#;
+        fs::write(folder.join("manifest.json"), manifest).unwrap();
+        fs::write(&transcript, row.repeat(2)).unwrap();
+        source::sweep_meeting(state, &meetings, id).unwrap();
+        enqueue_in(state, &meetings, id).unwrap();
+        let pending = queue(state).join(format!("{id}.json"));
+        fs::write(&transcript, &row).unwrap();
+        source::sweep_meeting(state, &meetings, id).unwrap();
+        source::sweep_meeting(state, &meetings, id).unwrap();
+        let drain = || {
+            assert!(pending.is_file());
+            let reads = super::super::inputs::body_reads();
+            drain_fake_route(state, &meetings, |_, _| {
+                panic!("edited meeting launched routing")
+            })
+            .unwrap();
+            assert_eq!(super::super::inputs::body_reads(), reads);
+            assert!(!pending.exists());
+        };
+        drain();
+        enqueue_in(state, &meetings, id).unwrap();
+        drain();
+    }
 }
 
 #[cfg(test)]

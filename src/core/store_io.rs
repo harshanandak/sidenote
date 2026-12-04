@@ -17,6 +17,10 @@ pub(crate) fn shared_lock(path: &Path) -> io::Result<fs::File> {
     lock_with(path, true, LOCK_RETRIES)
 }
 
+pub(super) fn try_shared_lock(path: &Path) -> io::Result<fs::File> {
+    lock_with(path, true, 0)
+}
+
 pub(crate) fn try_lock(path: &Path) -> io::Result<fs::File> {
     lock_with(path, false, 0)
 }

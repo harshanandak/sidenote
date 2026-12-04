@@ -588,8 +588,20 @@ impl Drop for MeetingClaim {
 
 /// A writer must keep the returned claim until its last publication.
 pub(crate) fn claim_write(state: &Path, id: &str) -> io::Result<Option<MeetingClaim>> {
+    claim_write_with(state, id, store_io::shared_lock)
+}
+
+pub(super) fn try_claim_write(state: &Path, id: &str) -> io::Result<Option<MeetingClaim>> {
+    claim_write_with(state, id, store_io::try_shared_lock)
+}
+
+fn claim_write_with(
+    state: &Path,
+    id: &str,
+    lock: impl FnOnce(&Path) -> io::Result<fs::File>,
+) -> io::Result<Option<MeetingClaim>> {
     let claim = MeetingClaim {
-        _file: store_io::shared_lock(&claim_path(state, id)?)?,
+        _file: lock(&claim_path(state, id)?)?,
     };
     Ok((!read_suppression(state)?.contains_key(id)).then_some(claim))
 }
