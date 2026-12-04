@@ -42,7 +42,7 @@ fn script(
             let live = state.live.as_ref();
             Poll {
                 pill: ui::nav::recording_words(state, false),
-                status: RecordingStatus::for_phase(state, live.map(|live| live.phase)),
+                status: RecordingStatus::for_live(state, live),
                 live: live.map(|live| live.phase),
                 session: live.and_then(|live| live.session.as_ref()).map(|m| m.phase),
             }
