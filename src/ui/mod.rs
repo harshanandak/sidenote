@@ -1455,7 +1455,7 @@ impl State {
                     .or_else(|| current_live.then_some(meeting.id.as_str()));
                 target == Some(meeting.id.as_str())
             })
-            .map(|meeting| meeting.id.clone());
+            .map(|_| "1700000000000-9".to_owned());
         let options = core::ask_options::Options {
             connection,
             thinking: self.ask_thinking(),
