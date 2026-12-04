@@ -85,8 +85,8 @@ const NARROW: f32 = 820.0;
 const COMPACT: f32 = 760.0;
 
 /// Background check and migration runners do not belong in the Ask picker.
-fn ask_runners() -> Result<Vec<Runner>, String> {
-    core::list_runners().map(|v| {
+fn ask_runners(runners: Result<Vec<Runner>, String>) -> Result<Vec<Runner>, String> {
+    runners.map(|v| {
         v.into_iter()
             .filter(|r| {
                 !r.name.starts_with("Daily check") && !r.name.starts_with("Memory migration")
@@ -102,6 +102,14 @@ fn found_runners(runners: &[Runner]) -> HashSet<String> {
         .filter(|r| core::runners::installed(r))
         .map(|r| r.name.clone())
         .collect()
+}
+
+type RunnerDiscovery = Result<(Vec<Runner>, HashSet<String>), String>;
+
+fn discover_runners(runners: Result<Vec<Runner>, String>) -> RunnerDiscovery {
+    let runners = ask_runners(runners)?;
+    let found = found_runners(&runners);
+    Ok((runners, found))
 }
 
 /// The remembered runner when it can run, else the first one that can. None when no agent is
@@ -523,7 +531,7 @@ impl State {
         let (meetings, scan_errors) = core::scan();
         let (events_tx, events_rx) = mpsc::channel();
         let store = store.unwrap_or_default();
-        let (runners, runner_error) = match ask_runners() {
+        let (runners, runner_error) = match ask_runners(core::list_runners()) {
             Ok(r) => (r, None),
             Err(e) => (Vec::new(), Some(e)),
         };
@@ -1212,10 +1220,14 @@ impl State {
 
     /// Reads the runner list again and looks for each program on PATH.
     pub fn reload_runners(&mut self) {
-        match ask_runners() {
-            Ok(r) => {
-                self.runner_found = found_runners(&r);
-                self.runners = r;
+        self.apply_runner_discovery(discover_runners(core::list_runners()));
+    }
+
+    fn apply_runner_discovery(&mut self, result: RunnerDiscovery) {
+        match result {
+            Ok((runners, found)) => {
+                self.runner_found = found;
+                self.runners = runners;
                 self.runner_error = None;
                 if !self
                     .runner
