@@ -1133,11 +1133,15 @@ fn meeting_tasks_cards_keep_every_fact() {
     rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
     rt.settle_all();
     rt.frame(0.0);
-    // S4 card change: the lists were plain rows with no fill; they now sit in radius-12 soft cards.
+    // meeting-summary, owner picks 10 and 11: the sections sit flush with the rail.
     let p = theme::palette(true);
     for key in ["meeting-tasks-card", "meeting-questions-card"] {
-        let card = element(&rt, key);
-        assert_eq!((card.radius, card.fill), (12.0, p.card), "{key}");
+        let section = element(&rt, key);
+        assert_eq!(
+            (section.radius, section.fill),
+            (0.0, rune::Color::TRANSPARENT)
+        );
+        assert!(rt.presented_pose(key).unwrap().shadows().is_empty());
     }
     let questions = element(&rt, "meeting-questions");
     let tasks = element(&rt, "meeting-tasks");
@@ -1167,7 +1171,7 @@ fn meeting_tasks_cards_keep_every_fact() {
             (24.0, 0.0),
             "title {i}"
         );
-        assert_eq!(row(i)[2], 276.0, "row width {i}");
+        assert_eq!(row(i)[2], 304.0, "row width {i}");
     }
     // Only the late task's due date uses warning colour.
     let warn = p.warn.premul(1.0);
@@ -1180,10 +1184,10 @@ fn meeting_tasks_cards_keep_every_fact() {
     };
     assert!(has_warn(0), "late row has no warning text");
     assert!(!has_warn(1), "on-time row uses warning text");
-    // Questions and tasks align inside cards with the same heading-to-row gap.
+    // meeting-summary: 13/20 headings with 4 px before the body.
     let label = element(&rt, "meeting-task-count").rect;
-    assert_eq!(label[3], 18.0);
-    assert_eq!(row(0)[1] - (label[1] + label[3]), 8.0);
+    assert_eq!(label[3], 20.0);
+    assert_eq!(row(0)[1] - (label[1] + label[3]), 4.0);
     assert_eq!(element(&rt, "meeting-question-0").rect[0], row(0)[0]);
     // The rail shows the title and plain metadata. The description lives in detail.
     let elements = rt.elements();
@@ -1353,14 +1357,14 @@ fn meeting_tasks_label_names_the_sides_only_when_they_will_has_tasks() {
         inside(&rt, "meeting-external-task-count"),
         ["They will", "1"]
     );
-    // The card uses 8 pt between the heading and each group.
+    // meeting-summary: 4 px below the heading, with the existing inter-group gap.
     let (tasks, ours, theirs) = (
         element(&rt, "meeting-task-count").rect,
         element(&rt, "meeting-ours-task-count").rect,
         element(&rt, "meeting-external-task-count").rect,
     );
     let list = element(&rt, "meeting-tasks").rect;
-    assert_eq!(ours[1] - (tasks[1] + tasks[3]), 8.0);
+    assert_eq!(ours[1] - (tasks[1] + tasks[3]), 4.0);
     assert_eq!(
         theirs[1] - (list[1] + list[3]),
         8.0,
@@ -7677,8 +7681,9 @@ fn meeting_rail_sections_match_design() {
     let memory = rect("meeting-memory-card");
     assert!(rt.find("meeting-rail-caption").is_none());
     assert_eq!(questions[1], rail[1]);
-    assert_eq!(tasks[1] - (questions[1] + questions[3]), 10.0);
-    assert_eq!(memory[1] - (tasks[1] + tasks[3]), 10.0);
+    // meeting-summary and meeting-transcript, owner pick 9: identical plain sections.
+    assert_eq!(tasks[1] - (questions[1] + questions[3]), 24.0);
+    assert_eq!(memory[1] - (tasks[1] + tasks[3]), 24.0);
     assert_eq!(questions[2], 304.0);
     assert_eq!(element(&rt, "meeting-memory-toggle").expanded, Some(false));
     assert!(rt.find("meeting-settle-memory").is_none());
@@ -7691,9 +7696,9 @@ fn meeting_rail_sections_match_design() {
             item.path.starts_with(&question_path) && item.key.as_deref() == Some("question-text")
         })
         .unwrap();
-    assert_eq!(question.rect[0] - questions[0], 14.0);
+    assert_eq!(question.rect[0], questions[0]);
     assert_eq!(copy.rect[0] - question.rect[0], 12.0);
-    assert_eq!(copy.rect[1] - question.rect[1], 2.0);
+    assert_eq!(copy.rect[1] - question.rect[1], 3.0);
     let first = rect("meeting-task-0");
     assert_eq!(rect("meeting-task-1")[1] - (first[1] + first[3]), 8.0);
 

@@ -1,5 +1,5 @@
 //! Finished meetings default to Reading, with a tabbed main column and an independent action rail.
-//! The previous tabbed document remains available through the layout menu.
+//! Saved layout preferences can still open the previous tabbed document.
 use super::{
     State, ask,
     list::text_title,
@@ -24,7 +24,6 @@ mod sections;
 pub struct ReadingUi {
     pub custom: bool,
     pub tabs: bool,
-    pub templates: std::collections::BTreeMap<String, String>,
     pub time_open: bool,
     pub status_open: bool,
     pub(super) rail: reading::RailVisit,
@@ -42,7 +41,6 @@ impl ReadingUi {
         Self {
             custom,
             tabs: prefs.meeting_tabs,
-            templates: prefs.meeting_summary_templates.clone(),
             time_open: false,
             status_open: false,
             rail: reading::RailVisit::default(),
