@@ -538,7 +538,7 @@ mod paragraph_cache_tests;
 #[cfg(test)]
 mod transcript_layout_tests;
 
-fn transcript_lines(s: &State, m: &Meeting, p: Palette) -> (El, usize, usize) {
+fn transcript_lines(s: &State, m: &Meeting, p: Palette) -> (El, usize, Arc<[core::Line]>) {
     let filter = if s.meeting_ui.tabs {
         s.transcript_filter.text.trim().to_lowercase()
     } else {
@@ -691,7 +691,7 @@ fn transcript_lines(s: &State, m: &Meeting, p: Palette) -> (El, usize, usize) {
                 .py(8.0),
         );
     }
-    (out, shown, lines.len())
+    (out, shown, Arc::clone(&prepared.lines))
 }
 
 fn transcript_key(s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
@@ -798,7 +798,8 @@ fn transcript_panel(
             .on_press(|s: &mut State| s.meeting_ui.time_open = !s.meeting_ui.time_open),
         );
     }
-    let (lines, shown, total) = transcript_lines(s, m, p);
+    let (lines, shown, source) = transcript_lines(s, m, p);
+    let total = source.len();
     let id = m.id.clone();
     let foot = row()
         .key("transcript-footer")
