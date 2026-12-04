@@ -4,10 +4,13 @@
 use super::{
     State,
     ask::{self, raised},
-    hex, icons, roles,
+    hex, icons,
+    meeting::{self, note_frame::NoteFrame},
+    roles,
     theme::Palette,
     widgets::{
-        dot, hairline, label, link, page_shell, quiet_button, screen_header,
+        ButtonRole, dot, hairline, icon_button, label, link, page_shell, quiet_button,
+        screen_header,
         state::{empty_state, error_state},
     },
 };
@@ -1811,6 +1814,42 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     ask::overlay_with(s, k, p, layer, parts_control(s, p), panel).focus_return("live-title")
 }
 
+fn recording_facts(s: &State, p: Palette) -> Vec<El> {
+    let live = s.live.as_ref();
+    let phase = live.map(|live| live.phase);
+    let status = RecordingStatus::for_phase(s, phase);
+    let (words, show_duration, color) = match (phase, status) {
+        (_, RecordingStatus::Paused) => ("Paused".into(), true, p.soft),
+        (Some(Phase::Making), _) => ("Recording stopped".into(), true, p.soft),
+        (_, RecordingStatus::Unknown) => (status.label().into(), false, p.warn),
+        (Some(Phase::Recording), _) if !s.hex_running() => {
+            (RecordingStatus::Unknown.label().into(), false, p.warn)
+        }
+        (Some(Phase::Starting), _) if live.is_some_and(|live| live.start_failed) => {
+            ("Recording did not start".into(), false, p.warn)
+        }
+        (Some(Phase::Starting), _) => ("Starting".into(), true, p.soft),
+        _ => (super::nav::recording_words(s, false), false, p.soft),
+    };
+    let mut facts = vec![
+        roles::META
+            .wrap(words, color)
+            .key("live-recording-fact")
+            .role("status"),
+    ];
+    if show_duration && let Some(session) = live.and_then(|live| live.session.as_ref()) {
+        facts.push(
+            roles::META
+                .wrap(
+                    format!("{} recorded", stamp(session.elapsed_ms() / 1000)),
+                    p.soft,
+                )
+                .key("live-recorded-duration"),
+        );
+    }
+    facts
+}
+
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
 fn notes_view(
     s: &State,
@@ -1833,12 +1872,29 @@ fn notes_view(
             .key("live-saved")
             .role("status")
     });
-    let head = screen_header(
-        focusable_heading(heading(s)),
+    let head = NoteFrame {
+        key_prefix: "live",
+        title: &heading(s),
+        back: icon_button(
+            &icons::CHEVRON_LEFT,
+            "Back to Notes",
+            "live-back",
+            ButtonRole::Ghost,
+            p,
+        )
+        .size(30.0, 30.0)
+        .px(0.0)
+        .on_press(State::leave_live),
+        pin_back: meeting::strip(s),
+        title_action: more.unwrap_or_else(el),
+        align_action_to_top: meeting::phone(s),
+        gutter: 0.0,
+        facts: recording_facts(s, p),
+        tabs: el(),
+        sections: None,
         status,
-        more.into_iter().collect(),
-        p,
-    );
+    }
+    .build(p);
     let hint = if s.live.as_ref().is_some_and(|live| live.start_failed) {
         "Your draft notes save as you type."
     } else if starting {
@@ -1868,8 +1924,31 @@ fn notes_view(
         .w_full()
         .items_start()
         .gap(if narrow { 10.0 } else { 12.0 })
-        .child(head)
-        .children(parts_status(s, p));
+        .child(head);
+    if !s.hex_stop_pending()
+        && s.live
+            .as_ref()
+            .is_some_and(|live| live.phase == Phase::Recording)
+        && !s.hex_running()
+    {
+        let notice = if s.hex_status_unknown() {
+            "Sidenote is checking Hex. Pause will check the recording before stopping it."
+        } else {
+            "Hex is not answering. The recording may still be running in Hex."
+        };
+        c = c.child(roles::SMALL.medium().wrap(notice, p.warn).role("alert"));
+    }
+    if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
+        if session.phase == sidenote::core::meeting_parts::Phase::Ended {
+            c = c.children(parts_status(s, p));
+        } else if session.stale() {
+            c = c.child(
+                roles::SMALL
+                    .wrap("New audio since these notes", p.soft)
+                    .key("meeting-notes-stale"),
+            );
+        }
+    }
     if close_failed || matches!(&saving, Some(Saving::Failed(_))) {
         let recovered = s
             .live
@@ -2253,8 +2332,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .map(|id| super::more::live_delete_menu(s, k, id, p, layer));
         notes_view(s, k, p, narrow, phase == Phase::Starting, more)
     };
-    let lost = !stopping && phase == Phase::Recording && !s.hex_running();
-    let unknown = RecordingStatus::for_phase(s, Some(phase)) == RecordingStatus::Unknown;
     let mut doc = col()
         .key("live")
         .focus_return("meetings-title-more")
@@ -2263,17 +2340,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .pb(if phase == Phase::Making { 56.0 } else { 12.0 })
         .items_start()
         .gap(16.0);
-    if lost {
-        doc = doc.child(
-            roles::SMALL
-                .medium()
-                .wrap(
-                    if unknown { "Recording status unknown. Sidenote is checking Hex. Pause will check the recording before stopping it." } else { "Hex is not answering. The recording may still be running in Hex." },
-                    p.warn,
-                )
-                .role("alert"),
-        );
-    }
     if phase == Phase::Making
         && let Some(live) = &s.live
         && let Saving::Failed(error) = &live.saving
@@ -2996,6 +3062,9 @@ mod writer_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "live/layout.rs"]
+mod layout;
 #[path = "live/parts.rs"]
 mod parts;
 #[path = "live/parts_scene.rs"]
