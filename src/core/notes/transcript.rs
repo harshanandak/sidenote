@@ -342,24 +342,36 @@ fn routed_selection(
         })
         .transpose()
 }
-pub(super) fn write(folder: &Path) -> io::Result<String> {
+#[cfg(test)]
+fn write(folder: &Path) -> io::Result<String> {
+    write_with(folder, false, || read(folder)).map(|(text, _)| text)
+}
+
+pub(super) fn write_with(
+    folder: &Path,
+    replace: bool,
+    fresh: impl FnOnce() -> io::Result<String>,
+) -> io::Result<(String, Option<String>)> {
     let path = folder.join("english-transcript.md");
     let existing = || -> io::Result<String> {
         String::from_utf8(Snapshot::read_file(&path, file_reads::STORE_MAX)?)
             .map_err(|_| store_io::invalid("Invalid text encoding"))
     };
-    match existing() {
-        Ok(text) => return Ok(text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+    if !replace {
+        match existing() {
+            Ok(text) => return Ok((text, None)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
     }
-    let text = read(folder)?;
-    match store_io::publish(&path, text.as_bytes()) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return existing(),
-        Err(e) => return Err(e),
+    let text = fresh()?;
+    match store_io::publish_artifact(&path, text.as_bytes(), replace, true) {
+        Ok(stamp) => Ok((text, stamp)),
+        Err(e) if !replace && e.kind() == io::ErrorKind::AlreadyExists => {
+            existing().map(|text| (text, None))
+        }
+        Err(e) => Err(e),
     }
-    Ok(text)
 }
 
 #[cfg(test)]

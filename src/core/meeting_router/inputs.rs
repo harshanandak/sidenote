@@ -287,6 +287,13 @@ pub(crate) struct Snapshot {
     pub windows: serde_json::Value,
 }
 impl Snapshot {
+    pub(crate) fn stamp(file: &fs::File) -> io::Result<String> {
+        let stamp = stamp(file, false)?;
+        #[cfg(windows)]
+        let stamp = format!("{:?}:{stamp}", directory_id(file)?);
+        Ok(stamp)
+    }
+
     pub(crate) fn open_file(path: &Path) -> io::Result<fs::File> {
         let mut directory = Directory::open(path.parent().ok_or_else(invalid)?)?;
         let name = path
@@ -296,7 +303,15 @@ impl Snapshot {
         directory.open_file(name, true)?.ok_or_else(invalid)
     }
     pub(crate) fn read_file(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
-        Self::read_with(path, cap, || Self::open_file(path))
+        Self::read_with(path, cap, || Self::open_file(path)).map(|(bytes, _, _)| bytes)
+    }
+    pub(crate) fn read_stamped(path: &Path, cap: u64) -> io::Result<(Vec<u8>, String)> {
+        let (bytes, file, stamp) = Self::read_with(path, cap, || Self::open_file(path))?;
+        #[cfg(unix)]
+        drop(file);
+        #[cfg(windows)]
+        let stamp = format!("{:?}:{stamp}", directory_id(&file)?);
+        Ok((bytes, stamp))
     }
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn read_child(parent: &fs::File, path: &Path, cap: u64) -> io::Result<Vec<u8>> {
@@ -307,12 +322,13 @@ impl Snapshot {
             }
             Ok(file)
         })
+        .map(|(bytes, _, _)| bytes)
     }
     fn read_with(
         _path: &Path,
         cap: u64,
         open: impl FnOnce() -> io::Result<fs::File>,
-    ) -> io::Result<Vec<u8>> {
+    ) -> io::Result<(Vec<u8>, fs::File, String)> {
         let mut read = crate::core::idle_pass::Span::begin("file_reads");
         let mut file = open()?;
         if file.metadata()?.len() > cap {
@@ -332,7 +348,7 @@ impl Snapshot {
         if stamp(&file, false)? != before {
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok(bytes)
+        Ok((bytes, file, before))
     }
     pub fn capture(folder: &Path) -> io::Result<Self> {
         Self::capture_directory(Directory::open(folder)?)

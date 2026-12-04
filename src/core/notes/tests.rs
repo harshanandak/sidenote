@@ -80,6 +80,7 @@ struct Fake {
     replies: VecDeque<Result<String, Failure>>,
     calls: Vec<(String, Duration)>,
     selections: Vec<(Helper, String)>,
+    script_summary: Option<PathBuf>,
 }
 impl Fake {
     fn new(replies: Vec<Result<String, Failure>>) -> Self {
@@ -89,6 +90,7 @@ impl Fake {
             replies: replies.into(),
             calls: Vec::new(),
             selections: Vec::new(),
+            script_summary: None,
         }
     }
 }
@@ -108,6 +110,9 @@ impl Run for Fake {
     ) -> Result<String, Failure> {
         self.selections.push((helper, model.into()));
         self.calls.push((prompt, timeout));
+        if let Some(path) = self.script_summary.take() {
+            fs::write(path, summary()).unwrap();
+        }
         self.replies.pop_front().expect("unexpected helper call")
     }
 }
@@ -382,6 +387,76 @@ fn enqueue(root: &Path, settings: &NotesSettings, mode: Option<Request>) {
 }
 fn drain(root: &Path, settings: &NotesSettings, fake: &mut impl Run) {
     queue::drain(root, &root.join("meetings"), fake, || Ok(settings.clone())).unwrap();
+}
+
+#[test]
+fn freshness_queue_receipts_require_successful_publication() {
+    use freshness::Freshness::{NotKnownStale, Stale};
+    for script_wins in [false, true] {
+        let root = Temp::new();
+        let folder = meeting(&root.0, PRIVATE);
+        let meetings = folder.parent().unwrap();
+        let source_path = folder.join("transcript.ndjson");
+        let raw = |changed| {
+            format!(
+                "{{\"source\":\"microphone\",\"start_ms\":1000,\"end_ms\":2000,\"text\":\"{PRIVATE} {}{changed}\"}}\n",
+                "synthetic ".repeat(25)
+            )
+        };
+        let sweep = || source::sweep_meeting(&root.0, meetings, ID).unwrap();
+        let loaded = || {
+            let (mut saved, errors) =
+                crate::core::scan_catalog(&root.0, meetings, &root.0.join("peers"));
+            assert!(errors.is_empty(), "{errors:?}");
+            saved.pop().unwrap().notes_freshness
+        };
+        fs::write(&source_path, raw("old")).unwrap();
+        sweep();
+        let (_, revision) = source::capture(&root.0, &folder, ID).unwrap();
+        let stale = Stale {
+            made_from: revision.unwrap(),
+        };
+        let settings = settings_fixture();
+        enqueue(&root.0, &settings, Some(Request::MakeNotes));
+        let mut fake = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+        fake.script_summary = script_wins.then(|| folder.join("english-summary.json"));
+        drain(&root.0, &settings, &mut fake);
+        fs::write(&source_path, raw("new revision")).unwrap();
+        sweep();
+        assert_eq!(loaded().english_transcript, NotKnownStale);
+        sweep();
+        let snapshot = || {
+            fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| {
+                    let path = entry.unwrap().path();
+                    (path.clone(), fs::read(path).unwrap())
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let before = snapshot();
+        let freshness = loaded();
+        assert_eq!(snapshot(), before);
+        assert_eq!(freshness.english_transcript, stale);
+        assert_eq!(freshness.summary, NotKnownStale);
+        let receipt = root.0.join(format!("local/notes-receipts-v1/{ID}.json"));
+        let mut recorded: serde_json::Value =
+            serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+        for malformed in [b"{".to_vec(), vec![b' '; 4097]] {
+            fs::write(&receipt, malformed).unwrap();
+            assert_eq!(loaded().english_transcript, NotKnownStale);
+        }
+        let path = folder.join("english-transcript.md");
+        let loaded_text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, "restored").unwrap();
+        let (_, stamp) =
+            crate::core::meeting_router::inputs::Snapshot::read_stamped(&path, 4096).unwrap();
+        // Model an in-place restore that preserves the receipt's stamp.
+        recorded[0]["stamp"] = stamp.into();
+        fs::write(&receipt, serde_json::to_vec(&recorded).unwrap()).unwrap();
+        let observed = freshness::observe(Some(&root.0), &folder, ID, &loaded_text);
+        assert_eq!(observed.english_transcript, NotKnownStale);
+    }
 }
 
 #[test]

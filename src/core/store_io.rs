@@ -374,7 +374,17 @@ pub(super) fn fingerprint(parts: impl IntoIterator<Item = impl AsRef<str>>) -> S
 
 /// Publish a flushed immutable file with a write-through rename that refuses replacement.
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temp = temporary(path, bytes, &mut |_| Ok(()), checked_parent(path)?)?;
+    publish_artifact(path, bytes, false, false).map(drop)
+}
+
+pub(super) fn publish_artifact(
+    path: &Path,
+    bytes: &[u8],
+    replace: bool,
+    stamped: bool,
+) -> io::Result<Option<String>> {
+    use super::meeting_router::inputs::Snapshot;
+    let mut temp = temporary(path, bytes, &mut |_| Ok(()), checked_parent(path)?)?;
     #[cfg(windows)]
     let target = path.to_owned();
     #[cfg(unix)]
@@ -382,10 +392,31 @@ pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
         ._parent
         .path
         .join(path.file_name().ok_or_else(|| invalid("Missing name"))?);
-    crate::platform::publish_file(&temp.path, &target)?;
-    #[cfg(test)]
-    publish_fault::fail_after_link(path)?;
-    Ok(())
+    #[cfg(windows)]
+    let stamp = if stamped {
+        Snapshot::open_file(&temp.path)
+            .and_then(|file| Snapshot::stamp(&file))
+            .ok()
+    } else {
+        None
+    };
+    if replace {
+        crate::platform::replace_file(&temp.path, &target)?;
+    } else {
+        crate::platform::publish_file(&temp.path, &target)?;
+        #[cfg(test)]
+        publish_fault::fail_after_link(path)?;
+    }
+    let staged = temp.file.take();
+    drop(temp);
+    #[cfg(windows)]
+    drop(staged);
+    // Unix rename and link cleanup change ctime. Read it from the original descriptor.
+    #[cfg(unix)]
+    let stamp = staged
+        .filter(|_| stamped)
+        .and_then(|file| Snapshot::stamp(&file).ok());
+    Ok(stamp)
 }
 
 #[cfg(test)]
@@ -593,7 +624,6 @@ fn temporary(
     file.write_all(bytes)?;
     check(WriteStage::Flush)?;
     file.sync_all()?;
-    temp.file.take();
     Ok(temp)
 }
 
