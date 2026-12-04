@@ -1510,7 +1510,8 @@ fn history(s: &State, p: Palette) -> El {
 }
 
 #[rustfmt::skip]
-fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, open: bool, pending: bool) -> El {
+fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, height: f32, pending: bool) -> El {
+    let open = height > 0.0;
     let shown = open && s.question.text.trim().is_empty() && !pending;
     let mut fade = motion.chip_fade;
     fade.delay = if shown { motion.chip_delay } else { 0.0 };
@@ -1529,7 +1530,7 @@ fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, open: bo
             .fill(p.sel).on_press_tx(move |s: &mut State, tx| submit(s, prompt, tx))
     });
     row().key("ask-chip-row").w_full()
-        .h(if open { 42.0 } else { 0.0 })
+        .h(height)
         .pl(8.0).pr(4.0)
         .items_center().gap(if open { 6.0 } else { 0.0 })
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
@@ -1678,6 +1679,8 @@ pub(super) struct ReadingPlacement {
     pub yield_thread: bool,
     pub scroll: &'static str,
 }
+
+const SAVED_MEETING_ASK_INSET: f32 = 20.0;
 
 pub(super) fn reading_overlay(
     s: &State,
@@ -1836,6 +1839,8 @@ fn overlay_at(
         0.0
     };
     let layer_pad = if open { 4.0 } else { 0.0 };
+    let layer_bottom_pad = if reading.is_some() { layer_pad } else { 0.0 };
+    let chip_row_height = if open { 42.0 - layer_bottom_pad } else { 0.0 };
     let wrap_radius = if open { 28.0 } else { ASK_HEIGHT / 2.0 };
     let motion = motion_policy(s);
     let field = row()
@@ -1846,24 +1851,31 @@ fn overlay_at(
         .pl(left)
         .pr(right)
         .motion(motion.card);
+    let chips = quick_chips(s, p, reading_dock, motion, chip_row_height, pending);
     let top_slot = col()
         .key("ask-top-slot")
         .w_full()
         .motion(motion.card)
-        .child(quick_chips(s, p, reading_dock, motion, open, pending));
+        .child(chips);
     let wrap = col()
         .key("ask-wrap")
         .w_full()
         .max_w(ask_width + 2.0 * layer_pad)
         .self_center()
         .px(layer_pad)
+        .pb(layer_bottom_pad)
         .radius(wrap_radius)
         .motion(motion.card)
         .child(top_slot);
     let pill = col().key("ask-pill").w_full().radius(ASK_HEIGHT / 2.0);
-    let dock = col().key("ask-controls").self_stretch().mx(-layer_pad);
-    let bottom_inset = if reading_dock {
-        16.0
+    // The focus surface extends below the field without moving the field.
+    let dock = col()
+        .key("ask-controls")
+        .self_stretch()
+        .mx(-layer_pad)
+        .mb(-layer_bottom_pad);
+    let bottom_inset = if reading.is_some() {
+        SAVED_MEETING_ASK_INSET
     } else if s.companies.open {
         0.0
     } else if s.on_live() || s.selected.is_some() {

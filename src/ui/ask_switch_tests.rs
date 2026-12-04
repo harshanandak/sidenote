@@ -2772,6 +2772,63 @@ fn the_ask_bar_is_centered_at_the_default_width() {
 }
 
 #[test]
+fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
+    if in_parent("saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes") {
+        return;
+    }
+    for (size, sidebar, page, field, focus_layer) in [
+        (
+            (1320.0, 820.0),
+            true,
+            [204.0, 48.0, 1116.0, 772.0],
+            [266.0, 752.0, 640.0, 48.0],
+            [262.0, 714.0, 648.0, 90.0],
+        ),
+        (
+            (390.0, 780.0),
+            false,
+            [0.0, 48.0, 390.0, 732.0],
+            [16.0, 712.0, 358.0, 48.0],
+            [12.0, 674.0, 366.0, 90.0],
+        ),
+    ] {
+        let mut rt = page_with_cited_point_at(size);
+        wait_for_memory_startup(&mut rt);
+        rt.set_system_reduced_motion(true);
+        for tabs in [false, true] {
+            rt.update(|s, tx| {
+                tx.blur();
+                scene_agents(s, ALL_AGENTS);
+                s.sidebar_sized.set(true);
+                s.sidebar_open.set(sidebar);
+                s.meeting_ui.tabs = tabs;
+            });
+            poll_ask_bar(&mut rt);
+
+            let assert_bounds = |rt: &Runtime<State>, key, expected: [f32; 4]| {
+                let actual = rect_of(rt, key);
+                assert!(
+                    actual
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(actual, expected)| (actual - expected).abs() <= 1.0),
+                    "{key} at {size:?}, tabs={tabs}: expected {expected:?}, got {actual:?}",
+                );
+            };
+            assert_bounds(&rt, "meeting-pane", page);
+            assert_bounds(&rt, "ask-field", field);
+            for key in ["ask-thread", "thread-scroll"] {
+                assert!(rt.find(key).is_none(), "{key} is mounted while Ask is idle");
+            }
+
+            focus_ask_card(&mut rt);
+            assert_bounds(&rt, "ask-field", field);
+            assert_bounds(&rt, "ask-wrap", focus_layer);
+        }
+    }
+}
+
+#[test]
 fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
     if in_parent("the_ask_bar_is_centered_at_each_meeting_reading_width") {
         return;
@@ -2798,9 +2855,9 @@ fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
         (360.0, 900.0),
         (640.0, short_height),
     ];
-    for (tabs, open, close, inset) in [
-        (false, "meeting-transcript", "segment0", 16.0),
-        (true, "tab-transcript", "tab-transcript", 8.0),
+    for (tabs, open, close) in [
+        (false, "meeting-transcript", "segment0"),
+        (true, "tab-transcript", "tab-transcript"),
     ] {
         for (width, height) in sizes {
             rt.set_viewport((width, height), 1.0);
@@ -2835,7 +2892,7 @@ fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
                         );
                     }
                     if height == short_height {
-                        assert_short_meeting_ask_clearance(&rt, open, inset);
+                        assert_short_meeting_ask_clearance(&rt, open);
                     }
                 }
             }
@@ -2843,7 +2900,7 @@ fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
     }
 }
 
-fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str, inset: f32) {
+fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str) {
     let thread = element(rt, "ask-thread");
     let pill = element(rt, "ask-pill");
     assert!(!thread.inert && thread.opacity > 0.0);
@@ -2853,7 +2910,7 @@ fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str,
     assert!(bottom(thread.rect) <= pill.rect[1]);
     assert_eq!(
         bottom(rect_of(rt, "meeting-pane")) - bottom(pill.rect),
-        inset
+        20.0
     );
 
     let controls: &[_] = if rt.state.transcript_open {
@@ -5480,7 +5537,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     let pill = rect(&rt, "ask-pill");
     assert_eq!(pill[2], 640.0, "Ask bar width");
     assert_eq!((pill[0], pill[2]), (main[0], main[2]), "Ask bar edges");
-    assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0, "Ask bar inset");
+    assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 20.0, "Ask bar inset");
     assert!(rt.find("meeting-scroll-fade").is_none());
     rt.update(|_, tx| tx.scroll_to_bottom_instant("meeting-rail-scroll"));
     rt.frame(0.0);
@@ -5724,7 +5781,7 @@ fn recentring_the_grid_keeps_scroll_focus_and_the_ask_bar() {
             let notes = presented_rect(rt, "meeting-main");
             assert_eq!(pill[2], 640.0, "Ask bar width");
             assert_eq!((pill[0], pill[2]), (notes[0], notes[2]), "Ask bar edges");
-            assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0, "Ask bar inset");
+            assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 20.0, "Ask bar inset");
         };
         assert_pill_alignment(&rt);
         // A pointer tap folds the sidebar: the scroll offsets and the text survive, and
