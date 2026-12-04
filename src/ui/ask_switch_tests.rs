@@ -2732,7 +2732,7 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
     assert_eq!(pill[2], width);
     let notes = rect("sec-context");
     assert_eq!((pill[0], pill[2]), (notes[0], notes[2]));
-    assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 16.0);
+    assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 20.0);
     assert!(pill[0] >= pane[0] + left);
     assert!(pill[0] + pill[2] <= pane[0] + pane[2] - right);
     assert!(pill[2] <= dock[2]);
@@ -3922,7 +3922,13 @@ fn ask_card_focus_shows_quick_asks_and_more_on_every_page() {
         let field = rect_of(&rt, "ask-field");
         let row = rect_of(&rt, "ask-top-slot");
         let (height, _) = focused_card_geometry(&rt);
-        assert_eq!((card[3], bottom(card)), (height, bottom(field)));
+        // Saved Meeting frame: the focus layer sits 16 px from the bottom, the bar 20 px.
+        let in_meeting = rt.find("meeting-pane").is_some()
+            && element(&rt, "ask-wrap")
+                .path
+                .starts_with(&element(&rt, "meeting-pane").path);
+        let below = if in_meeting { 4.0 } else { 0.0 };
+        assert_eq!((card[3], bottom(card)), (height, bottom(field) + below));
         assert!(inside(row, card) && bottom(row) <= field[1] + 1.0);
         assert_quick_row_fits(&rt);
         assert!(inside(rect_of(&rt, "ask-more-prompts"), row));
