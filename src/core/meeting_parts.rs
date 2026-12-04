@@ -950,6 +950,20 @@ fn pending_at(root: &Path, at: i64) -> io::Result<impl Iterator<Item = Meeting>>
         .filter(move |m| m.pending_start_ms.is_some_and(|since| in_window(since, at))))
 }
 
+pub fn unclaimed_for_recovery(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
+    // A completion can claim the part after the initial owner lookup.
+    with_part_owner(root, id, |owner| {
+        if owner.is_some() {
+            return Ok(false);
+        }
+        let manifest = super::speakers::manifest(&hex.join(id))?;
+        let at = manifest["created_at_ms"]
+            .as_i64()
+            .ok_or_else(|| store_io::invalid("Recording manifest has no start time"))?;
+        Ok(pending_at(root, at)?.next().is_none())
+    })
+}
+
 fn adoption_candidate(
     hex: &Path,
     since: i64,
