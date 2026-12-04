@@ -216,7 +216,8 @@ pub struct HexState {
     visible: bool,
     /// Latest result, separate from the bounded last-known-good snapshot.
     pub status: Option<Result<EngineState, HexError>>,
-    last_status_request: Option<Instant>,
+    pub(super) last_status_request: Option<Instant>,
+    pub(super) part_recovery_sample: Option<(Instant, String, [Option<u64>; 2])>,
     pub(super) connection: connection::Connection,
     was_running: bool,
     settings_status_pending: bool,
@@ -289,6 +290,7 @@ impl Default for HexState {
             visible: false,
             status: None,
             last_status_request: None,
+            part_recovery_sample: None,
             connection: connection::Connection::default(),
             was_running: false,
             settings_status_pending: false,
@@ -932,6 +934,9 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
+        if !self.hex_fresh_recording() || recording_id(self).is_some() {
+            self.hex.part_recovery_sample = None;
+        }
         if self.hex_fresh_recording() {
             let failure = self.hex.start_failure.take();
             self.hex.error.take_if(|error| Some(*error) == failure);

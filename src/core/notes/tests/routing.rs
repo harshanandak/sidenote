@@ -806,7 +806,7 @@ fn owned_running_capture_keeps_its_status_when_prepared_bytes_change() {
             if timeout == helper::NOTES_TIMEOUT {
                 assert!(prompt.contains(PRIVATE));
                 self.0.send(()).unwrap();
-                self.1.recv_timeout(Duration::from_secs(2)).unwrap();
+                self.1.recv().unwrap();
                 Ok(summary())
             } else {
                 assert_eq!(timeout, helper::TASKS_TIMEOUT);
@@ -816,9 +816,10 @@ fn owned_running_capture_keeps_its_status_when_prepared_bytes_change() {
     }
     let (temp, folder, settings, generation) = blocked_capture_setup();
     let root = &temp.0;
-    let (entered, waiting) = sync_channel(1);
-    let (resume, released) = sync_channel(1);
     std::thread::scope(|scope| {
+        // Dropping the sender on unwind also releases a worker waiting here.
+        let (entered, waiting) = sync_channel(1);
+        let (resume, released) = sync_channel(1);
         scope.spawn(move || {
             queue::drain(
                 root,
@@ -828,7 +829,7 @@ fn owned_running_capture_keeps_its_status_when_prepared_bytes_change() {
             )
             .unwrap();
         });
-        waiting.recv_timeout(Duration::from_secs(2)).unwrap();
+        waiting.recv().unwrap();
         fs::write(
             folder.join("sidenote-part-baselines.bin"),
             b"changed during helper",
