@@ -27,6 +27,11 @@ feeds: hashes detect corruption but do not authenticate an unsigned publisher.
 
 ## Pack and publish a release
 
+For a versioned release PR, pause other merges to main from the release PR's
+merge until CI passes on that exact merge commit. A later push can replace
+the pending main CI run. If main CI needs a rerun, rerun only the run for the
+current main head. Rerunning a superseded commit can take the pending slot.
+
 1. Set the package version in `Cargo.toml` and update the workspace package's
    entry in `Cargo.lock`. Stable starts at `0.1.0`, above `0.0.1-dev.47`.
    Dev starts at `0.1.1-dev.1`. Increment its numeric suffix for each build.

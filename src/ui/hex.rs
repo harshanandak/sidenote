@@ -216,7 +216,8 @@ pub struct HexState {
     visible: bool,
     /// Latest result, separate from the bounded last-known-good snapshot.
     pub status: Option<Result<EngineState, HexError>>,
-    last_status_request: Option<Instant>,
+    pub(super) last_status_request: Option<Instant>,
+    pub(super) part_recovery_sample: Option<(Instant, String, [Option<u64>; 2])>,
     pub(super) connection: connection::Connection,
     was_running: bool,
     settings_status_pending: bool,
@@ -289,6 +290,7 @@ impl Default for HexState {
             visible: false,
             status: None,
             last_status_request: None,
+            part_recovery_sample: None,
             connection: connection::Connection::default(),
             was_running: false,
             settings_status_pending: false,
@@ -932,6 +934,9 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
+        if !self.hex_fresh_recording() || recording_id(self).is_some() {
+            self.hex.part_recovery_sample = None;
+        }
         if self.hex_fresh_recording() {
             let failure = self.hex.start_failure.take();
             self.hex.error.take_if(|error| Some(*error) == failure);
@@ -967,6 +972,16 @@ impl State {
         }
         super::recording_end::reconcile_accepted_status(self, now);
         self.live_sync();
+        if self.hex.start_observation.is_none()
+            && self.hex.start_command.is_none()
+            && !self.hex_record_busy()
+            && self.pending_recording_start()
+            && self.hex.last_status_request == Some(now)
+            && self.hex_stop_confirmed()
+            && self.start_confirmation_left_at(now) == Some(Duration::ZERO)
+        {
+            self.parts_recover_interrupted_start();
+        }
         self.hex_refresh_if_due();
         // A minimize can slip past the focus event; this catches it on the next sample.
         if !window_shown() {
@@ -1421,6 +1436,9 @@ impl State {
     }
 
     pub(super) fn hex_expire_start(&mut self) -> bool {
+        if self.hex.start_observation.is_none() && self.pending_recording_start() {
+            return false;
+        }
         if (self.hex.record_busy || self.hex_stop_pending()) && !self.hex_owns_live_start()
             || self
                 .hex

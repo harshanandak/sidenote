@@ -236,7 +236,11 @@ fn expire_pending(rt: &mut Runtime<State>) {
             .and_then(|live| live.session.as_mut())
             .unwrap();
         m.pending_start_ms = Some(chrono::Utc::now().timestamp_millis() - 26_000);
-        m.save(&sidenote::core::state_dir()).unwrap();
+        let root = sidenote::core::state_dir();
+        m.save(&root).unwrap();
+        if m.parts.is_empty() {
+            m.write_view(&root).unwrap();
+        }
     });
 }
 
@@ -687,10 +691,6 @@ fn paused_part(root: &std::path::Path, part: &str, started: i64) -> meeting_part
     hex_complete(part, started, 1000);
     saved
 }
-fn assert_not_live_session(rt: &Runtime<State>, id: &str) {
-    let session = rt.state.live.as_ref().and_then(|l| l.session.as_ref());
-    assert!(session.is_none_or(|m| m.id != id));
-}
 macro_rules! restore_test {
     ($name:ident, $body:block) => {
         #[test]
@@ -767,7 +767,7 @@ restore_test!(restoring_empty_sessions_preserves_folder_content, {
         assert_eq!(std::fs::read_to_string(path).unwrap(), bytes);
     }
 });
-restore_test!(restoring_an_unmatched_pending_start_uses_main_behavior, {
+restore_test!(restoring_an_unmatched_pending_start_keeps_its_marker, {
     let (api, mut rt) = fixture_runtime();
     let root = sidenote::core::state_dir();
     let hex = sidenote::core::meetings_dir();
@@ -779,20 +779,25 @@ restore_test!(restoring_an_unmatched_pending_start_uses_main_behavior, {
         .unwrap()
         .restore(&root, &hex)
         .unwrap();
-    assert!(direct.parts.is_empty() && direct.pending_start_ms.is_none());
-    let mut draft = direct;
-    draft.pending_start_ms = Some(started);
-    draft.save(&root).unwrap();
+    assert!(direct.parts.is_empty());
+    assert_eq!(direct.pending_start_ms, Some(started));
     start_fixture(&api, "recording", Some("900-9"));
     deliver_status(&mut rt);
     scan_restore(&mut rt);
-    assert_not_live_session(&rt, &saved.id);
-    assert!(meeting_parts::held_in(&root, &hex, "900-9").unwrap());
+    assert_eq!(session(&rt).id, saved.id);
+    assert_eq!(session(&rt).pending_start_ms, Some(started));
+    assert!(!meeting_parts::held_in(&root, &hex, "900-9").unwrap());
     api.assert_stops(0);
     let timed_out = meeting_parts::Meeting::pending(&root, started + 1).unwrap();
     rt.update(|s, _| s.hex_status_at(Err(HexError::Timeout), Instant::now()));
     scan_restore(&mut rt);
-    assert_not_live_session(&rt, &timed_out.id);
+    assert_eq!(
+        meeting_parts::read(&root, &timed_out.id)
+            .unwrap()
+            .unwrap()
+            .pending_start_ms,
+        Some(started + 1)
+    );
     api.assert_stops(0);
 });
 fn broken_lock_empty(root: &std::path::Path, started: i64) -> meeting_parts::Meeting {
@@ -1420,6 +1425,7 @@ restore_test!(resume_keeps_its_pending_part_through_a_missed_poll, {
     expire_pending(&mut rt);
     miss_poll(&api, &mut rt);
     assert!(session(&rt).pending_start_ms.is_some());
+    hex_complete("300-3", session(&rt).pending_start_ms.unwrap(), 1000);
     start_fixture(&api, "recording", Some("300-3"));
     deliver_status(&mut rt);
     let resumed = session(&rt);
@@ -1746,6 +1752,55 @@ matrix_cases!(error_idle, error_idle_matrix);
 matrix_cases!(record_new, record_new_meeting_waits_for_running_status);
 matrix_cases!(starting_status, starting_titlebar_controls);
 matrix_cases!(failed_start_and_resume, failed_start_retry_keeps_controls);
+
+restore_test!(restart_keeps_pending_resume_until_one_fresh_candidate, {
+    let (api, mut rt) = fixture_runtime();
+    let id = restore_paused(&mut rt);
+    let mut pending = session(&rt);
+    let since = chrono::Utc::now().timestamp_millis() - 2_000;
+    pending.pending_start_ms = Some(since);
+    pending.save(&sidenote::core::state_dir()).unwrap();
+    rt.state.live = None;
+    scan_restore(&mut rt);
+    let waiting = || {
+        let m = meeting_parts::read(&sidenote::core::state_dir(), &id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.pending_start_ms, Some(since));
+        assert_eq!(m.parts.len(), 1);
+    };
+    waiting(); // startup idle is an observation, not retirement
+    start_fixture(&api, "recording", Some("300-3"));
+    deliver_status(&mut rt); // ID precedes its manifest
+    waiting();
+    hex_complete("500-5", since + 60_000, 1000);
+    start_fixture(&api, "recording", Some("500-5"));
+    deliver_status(&mut rt);
+    waiting();
+    assert!(
+        meeting_parts::owner(&sidenote::core::state_dir(), "500-5")
+            .unwrap()
+            .is_none()
+    );
+    start_fixture(&api, "recording", Some("300-3"));
+    hex_complete("300-3", since + 1000, 1000);
+    let hex = sidenote::core::meetings_dir();
+    let bad = hex.join("400-4/manifest.json");
+    std::fs::create_dir_all(&bad).unwrap();
+    deliver_status(&mut rt);
+    waiting(); // an unreadable candidate must not make the scan look unique
+    meetings_pointer(&mut rt);
+    tap(&mut rt, "recording-open");
+    assert_eq!(session(&rt).id, id);
+    assert!(rt.state.on_live());
+    std::fs::remove_dir(&bad).unwrap();
+    std::fs::remove_dir(bad.parent().unwrap()).unwrap();
+    deliver_status(&mut rt);
+    let resumed = session(&rt);
+    assert_eq!(resumed.id, id);
+    assert_eq!(resumed.parts[1].id, "300-3");
+    assert_eq!(resumed.pending_start_ms, None);
+});
 
 restore_test!(accepted_start_does_not_use_a_preacceptance_sample, {
     let (api, mut rt) = fixture_runtime();

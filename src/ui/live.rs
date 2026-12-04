@@ -910,6 +910,10 @@ impl State {
     }
 
     pub(super) fn start_confirmation_left(&self) -> Option<Duration> {
+        self.start_confirmation_left_at(Instant::now())
+    }
+
+    pub(super) fn start_confirmation_left_at(&self, at: Instant) -> Option<Duration> {
         let live = self.live.as_ref()?;
         if live.scene
             || live.start_failed
@@ -926,10 +930,10 @@ impl State {
             .and_then(|meeting| meeting.pending_start_ms)
             .map(|start| {
                 let age = chrono::Utc::now().timestamp_millis().saturating_sub(start);
-                Duration::from_millis(age.max(0) as u64)
+                Duration::from_millis(age.max(0) as u64).saturating_sub(at.elapsed())
             });
-        let starting =
-            (live.phase == Phase::Starting || pending.is_some()).then(|| live.began.elapsed());
+        let starting = (live.phase == Phase::Starting || pending.is_some())
+            .then(|| at.saturating_duration_since(live.began));
         let elapsed = starting.into_iter().chain(pending).max()?;
         Some(START_WAIT.saturating_sub(elapsed))
     }

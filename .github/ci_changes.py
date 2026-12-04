@@ -27,15 +27,18 @@ def force_full_matrix(event_name, event):
     except (KeyError, TypeError):
         return True
 
-def classify(paths, force_full):
+def classify(paths, event_name, event):
     docs = {p for p in paths if p in DOCS or p.startswith(DOC_DIRS)}
     relay = {p for p in paths if p.startswith("relay/")}
     tools = {p for p in paths if p.startswith(("tools/", "scripts/")) or p == "tests/linux_package.py"}
     workflow = any(p.startswith(".github/") for p in paths)
     embedded = {p for p in tools if p.startswith(("scripts/meeting-pipeline/", "tools/ui-fixtures/"))}
     rust = {p for p in paths - tools if p in RUST_ROOT_FILES or p.startswith(RUST_DIRS)} | embedded
-    run_all = workflow or bool(paths - (docs | relay | tools | rust))
+    # The surviving main push's diff can omit changes from a replaced pending run.
+    main_push = event_name == "push" and event.get("ref") == "refs/heads/main"
+    run_all = main_push or workflow or bool(paths - (docs | relay | tools | rust))
     # Only known UI paths may use the reduced matrix. Other assets may be core inputs.
+    force_full = force_full_matrix(event_name, event)
     full_rust = force_full or any(p in CORE_ASSETS or not p.startswith(UI_DIRS) for p in paths - docs)
     run_rust = force_full or bool(paths - docs)
     return {"docs_only": paths == docs, "rust": bool(rust), "workflow": workflow,
@@ -57,7 +60,7 @@ def changed_jobs():
     else:
         changed = git("diff", "--no-renames", "--name-only", "-z", before, "HEAD")
 
-    outputs = classify(set(os.fsdecode(changed).split("\0")) - {""}, force_full_matrix(event_name, event))
+    outputs = classify(set(os.fsdecode(changed).split("\0")) - {""}, event_name, event)
     print(json.dumps(outputs))
     with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         for key, value in outputs.items():
@@ -76,41 +79,47 @@ def self_test():
                      ["library-asr", "ui-asr", "admission-stress", "baseline-pipeline"], True)
 
     docs = {"docs/design.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md"}
+    main_pr = {"pull_request": {"base": {"ref": "main"}}}
+    main_push = {"ref": "refs/heads/main"}
     for paths in [docs, *({path} for path in docs)]:
-        result = classify(paths, False)
+        result = classify(paths, "pull_request", main_pr)
         assert result["docs_only"], result
         assert not (result["relay"] or result["tools"]), result
         check_shards(result, [], [], False)
     ui_paths = {"src/ui/ask.rs", "assets/icon/free-18.svg", "docs/design.md"}
-    main_pr = {"pull_request": {"base": {"ref": "main"}}}
-    ui = classify(ui_paths, force_full_matrix("pull_request", main_pr))
+    ui = classify(ui_paths, "pull_request", main_pr)
     check_shards(ui, ["dev-asr", "baseline"], ["ui-asr"], False)
     assert not (ui["relay"] or ui["tools"]), ui
-    relay = classify({"relay/index.ts"}, False)
+    relay = classify({"relay/index.ts"}, "pull_request", main_pr)
     check_full(relay)
     assert relay["relay"] and not relay["tools"]
-    tools = classify({"tools/pipeline-tests.py"}, False)
+    tools = classify({"tools/pipeline-tests.py"}, "pull_request", main_pr)
     check_full(tools)
     assert tools["tools"] and not tools["relay"]
-    embedded = classify({"tools/ui-fixtures/hex.json"}, False)
+    embedded = classify({"tools/ui-fixtures/hex.json"}, "pull_request", main_pr)
     check_full(embedded)
     assert embedded["tools"]
     for paths in (docs, ui_paths, set()):
-        check_full(classify(paths, force_full_matrix("push", {"ref": "refs/heads/main"})))
+        # Even a docs-only or empty diff can follow a dropped relay/tools push.
+        result = classify(paths, "push", main_push)
+        check_full(result)
+        assert result["relay"] and result["tools"], result
     for event in ({}, {"pull_request": {"base": {}}}, {"pull_request": {"base": None}},
                   {"pull_request": {"base": {"ref": "release"}}}):
-        check_full(classify(ui_paths, force_full_matrix("pull_request", event)))
+        result = classify(ui_paths, "pull_request", event)
+        check_full(result)
+        assert not (result["relay"] or result["tools"]), result
     for path in ("src/core/speech_host.rs", "src/lib.rs", "assets/hex-dependency.json",
                  "assets/icon/meetings.ico", "assets/icon/png/256.png", "assets/fonts/Inter-LICENSE.txt",
                  "assets/licenses/lucide-LICENSE.txt",
                  "Cargo.toml", "Cargo.lock", "build.rs"):
-        result = classify(ui_paths | {path}, False)
+        result = classify(ui_paths | {path}, "pull_request", main_pr)
         check_full(result)
         assert not (result["relay"] or result["tools"]), result
     for path in (".github/workflows/ci.yml", ".github/CODEOWNERS",
                  ".github/ISSUE_TEMPLATE/bug_report.yml", ".github/pull_request_template.md",
                  "ci-support/check.py"):
-        result = classify({path}, False)
+        result = classify({path}, "pull_request", main_pr)
         check_full(result)
         assert result["relay"] and result["tools"], result
     print("CI classifier self-test passed")
