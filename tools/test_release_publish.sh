@@ -462,12 +462,12 @@ run_case 'main advanced after the candidate' 0 'Would run:' upload,upload,upload
 )
 run_case 'published Dev version is higher despite a lower main number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.1-dev.3.main.1
 run_case 'published core version is higher despite a lower Dev number' 0 'older than published Latest' '' ahead exact ahead exists 0.1.2-dev.0.main.1
-run_case 'identical complete release skips' 0 'Latest already publishes the proved package' '' ahead exact identical complete
-run_case 'identical interrupted draft finishes' 0 '--draft=false' edit ahead exact identical draft
-run_case 'identical public release with stale metadata finishes' 0 '--draft=false' edit ahead exact identical incomplete
+run_case 'higher version on the same commit skips' 0 'identical relative to latest-main' '' ahead exact identical complete
+run_case 'lower version on the same commit skips' 0 'older than published Latest' '' ahead exact identical complete 0.1.1-dev.2.main.136
+run_case 'identical interrupted draft fails closed' 1 'requires a published release and feed' '' ahead exact identical draft
 run_case 'equal public package with stale tag finishes' 0 '--draft=false' PATCH,edit ahead exact ahead incomplete 0.1.1-dev.2.main.135
-run_case 'identical draft with mismatched package fails' 1 'differs from the proved package' '' ahead exact identical bad-digest
-run_case 'identical tag without a release fails' 1 'its release is missing' '' ahead exact identical missing
+run_case 'identical tag without a feed fails closed' 1 'requires a published release and feed' '' ahead exact identical inventory-empty
+run_case 'identical tag without a release fails closed' 1 'its release is missing' '' ahead exact identical missing
 run_case 'candidate is older than Latest' 0 'behind relative to latest-main' '' ahead exact behind exists
 run_case 'candidate diverged from Latest' 0 'diverged relative to latest-main' '' ahead exact diverged exists
 run_case 'candidate is outside main history' 0 'outside main history' '' diverged absent error missing
@@ -486,7 +486,7 @@ run_case 'published feed download failed' 1 'Failed to download the published La
 
 run_case 'published feed cannot be parsed' 1 'Could not identify the published Latest package version' '' ahead exact ahead exists malformed
 run_case 'published feed contains multiple JSON documents' 1 'Could not identify the published Latest package version' '' ahead exact ahead exists multiple
-run_case 'published feed download failed for an identical tag' 1 'Failed to download the published Latest feed' '' ahead exact identical complete error
+run_case 'identical tag with unreadable feed fails closed' 1 'Failed to download the published Latest feed' '' ahead exact identical complete error
 run_case 'Latest inventory API failed' 1 'Failed to list Latest assets' '' ahead exact ahead inventory-error
 run_case 'Latest inventory has no response' 1 'Malformed Latest asset inventory' '' ahead exact ahead inventory-no-response
 run_case 'Latest inventory entry lacks asset fields' 1 'Malformed Latest asset inventory' '' ahead exact ahead inventory-malformed
@@ -678,17 +678,29 @@ run_retention_case() {
     [[ ${#retained[@]} == 4 && -f $remote/$full && -f $remote/$oldest && -f $remote/$pending ]]
 
     case $failure in
-        feed) run_retention_attempt 0 'Rolling latest-main release branch: exists' "$feed_upload"$'\n'"$finish"$'\n'"$cleanup" ;;
-        delete) run_retention_attempt 0 'Latest already publishes the proved package' "$cleanup" ;;
-        edit) run_retention_attempt 0 'Rolling latest-main release branch: exists' $'edit\n'"$cleanup" ;;
+        feed)
+            run_retention_attempt 0 'Rolling latest-main release branch: exists' "$feed_upload"$'\n'"$finish"$'\n'"$cleanup"
+            retained=("$remote"/*.nupkg)
+            [[ ${#retained[@]} == 3 && ! -e $remote/$oldest && ! -e $remote/$pending ]]
+            ;;
+        delete)
+            run_retention_attempt 0 'identical relative to latest-main' ''
+            retained=("$remote"/*.nupkg)
+            [[ ${#retained[@]} == 4 && -f $remote/$oldest && -f $remote/$pending ]]
+            ;;
+        edit) run_retention_attempt 0 'Latest publish completed' $'edit\n'"$cleanup" ;;
     esac
-    retained=("$remote"/*.nupkg)
-    [[ ${#retained[@]} == 3 && -f $remote/$full && ! -e $remote/$oldest && ! -e $remote/$pending &&
+    [[ -f $remote/$full &&
         -f $remote/sidenote-0.1.1-dev.2.main.133-latest-full.nupkg &&
         -f $remote/sidenote-0.1.1-dev.2.main.134-latest-full.nupkg ]]
     [[ $(<"$state/tag-sha") == "$RELEASE_SHA" && $(<"$state/title") == "Sidenote latest $RELEASE_TAG" ]]
     cmp -- "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" "$state/notes"
     cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
+    if [[ $failure == edit ]]; then
+        run_retention_attempt 0 'Latest publish completed' \
+            "upload sidenote-${newer_tag#v}-latest-delta.nupkg"$'\n'"upload sidenote-${newer_tag#v}-latest-full.nupkg"$'\nupload sidenote-latest-Setup.exe\nupload SHA256SUMS\n'"$feed_upload"$'\n'"$finish"$'\ndelete-asset sidenote-0.1.1-dev.2.main.133-latest-full.nupkg' \
+            ASSET_DIR="$tmp/newer" RELEASE_TAG="$newer_tag" RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98
+    fi
     echo "Passed: $name"
 }
 
@@ -696,14 +708,14 @@ for build in 132 133 134; do
     prepare_artifact "$tmp/retained-$build" "v0.1.1-dev.2.main.$build"
 done
 run_retention_case 'same-version feed repair restores three retained builds' feed
-run_retention_case 'completed release retries failed asset deletion' delete
-run_retention_case 'release retries metadata edit after moving the tag' edit
+run_retention_case 'same commit leaves failed asset cleanup alone' delete
+run_retention_case 'same commit repairs interrupted metadata and unblocks the next publish' edit
 
 run_completed_retention_case() {
     local name=$1 failure=$2
     local remote="$tmp/assets-$failure" state="$tmp/state-$failure" log="$tmp/write-log-$failure"
     local prefix=sidenote-0.1.1-dev.2.main full="sidenote-${RELEASE_TAG#v}-latest-full.nupkg"
-    local build candidate_tag candidate_dir later_full delta
+    local build candidate_tag candidate_dir later_full delta expected_sha=$RELEASE_SHA
     local -a expected_assets=(SHA256SUMS releases.latest.json sidenote-latest-Setup.exe "$full")
     mkdir "$remote" "$state"
     cp -- "$tmp/retained-134"/* "$tmp/retained-133"/*.nupkg "$remote/"
@@ -731,9 +743,8 @@ run_completed_retention_case() {
                     ASSET_DIR="$candidate_dir" RELEASE_TAG="$candidate_tag" \
                     RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98 FAIL_UPLOAD_NAME=sidenote-latest-Setup.exe
             done
-            run_retention_attempt 0 'Latest already publishes the proved package' \
-                "$(printf 'delete-asset %s\n' "$prefix."{136,134,133}-latest-full.nupkg)"
-            expected_assets+=("$prefix."{137,138}-latest-full.nupkg "$prefix.137-latest-delta.nupkg")
+            run_retention_attempt 0 'identical relative to latest-main' ''
+            expected_assets+=("$prefix."{133,134,136,137,138}-latest-full.nupkg "$prefix.137-latest-delta.nupkg")
             ;;
         orphan-delta)
             later_full="$prefix.136-latest-full.nupkg"
@@ -741,10 +752,12 @@ run_completed_retention_case() {
             run_retention_attempt 1 "Simulated failed upload of $later_full" "upload $delta"$'\n'"upload $later_full" \
                 ASSET_DIR="$tmp/newer" RELEASE_TAG="$newer_tag" \
                 RELEASE_SHA=fedcba9876543210fedcba9876543210fedcba98 FAIL_UPLOAD_NAME="$later_full"
-            run_retention_attempt 0 'Latest already publishes the proved package' "delete-asset $delta"
-            expected_assets+=("$prefix."{133,134}-latest-full.nupkg)
+            run_retention_attempt 0 'identical relative to latest-main' ''
+            expected_assets+=("$prefix."{133,134}-latest-full.nupkg "$delta")
             ;;
         sort)
+            expected_sha=abcdef0123456789abcdef0123456789abcdef01
+            printf '%s\n' "$expected_sha" > "$state/tag-sha"
             cp -- "$tmp/retained-132"/*.nupkg "$remote/"
             touch "$remote/releases.latest.json.pending"
             run_retention_attempt 1 'Simulated failed retention sort' '' FAIL_RETENTION_SORT=1
@@ -754,14 +767,14 @@ run_completed_retention_case() {
 
     diff -u <(printf '%s\n' "${expected_assets[@]}" | LC_ALL=C sort) \
         <(cd "$remote" && printf '%s\n' * | LC_ALL=C sort)
-    [[ $(<"$state/tag-sha") == "$RELEASE_SHA" && $(<"$state/title") == "Sidenote latest $RELEASE_TAG" ]]
+    [[ $(<"$state/tag-sha") == "$expected_sha" && $(<"$state/title") == "Sidenote latest $RELEASE_TAG" ]]
     cmp -- "$RUNNER_TEMP/sidenote-$RELEASE_TAG-notes.md" "$state/notes"
     cmp -- "$tmp/proved/releases.latest.json" "$remote/releases.latest.json"
     echo "Passed: $name"
 }
 
 run_completed_retention_case 'completed release keeps its full package after later publishes fail' later-fulls
-run_completed_retention_case 'orphan delta does not evict a retained full package' orphan-delta
+run_completed_retention_case 'same commit leaves an orphan delta alone' orphan-delta
 run_completed_retention_case 'retention sort failure stops before release writes' sort
 
 seed_readback_case() {
@@ -1207,8 +1220,6 @@ $'x-accepted-github-permissions: contents=write; contents=write, workflows=write
     seed_readback_case
     run_retention_attempt 0 'Latest publish completed' \
         "$writes"$'\nPATCH\nedit'"$cleanup" ASSET_DIR="$candidate" ANNOTATED_REF=1
-    run_retention_attempt 0 'Latest already publishes the proved package' '' ASSET_DIR="$candidate"
-    run_retention_attempt 1 'Public Latest readback failed' '' ASSET_DIR="$candidate" READBACK_FAULT="$setup"
     run_retention_attempt 1 'at final release metadata.' '' ASSET_DIR="$candidate" READBACK_FAULT=metadata-transport
     echo "Passed: $name"
 

@@ -606,6 +606,10 @@ refresh_latest_release() {
         while IFS=$'\t' read -r name digest; do
             if [[ -n $name ]]; then existing[$name]=$digest; fi
         done <<< "$inventory"
+        if [[ $latest_status == identical && ( $rolling_draft != false || -z ${existing[releases.latest.json]+x} ) ]]; then
+            echo 'An identical Latest tag requires a published release and feed.' >&2
+            return 1
+        fi
         if [[ $rolling_draft == false ]]; then
             if [[ -n ${existing[releases.latest.json]+x} ]]; then
                 published_version=$(published_latest_version) || exit 1
@@ -617,8 +621,11 @@ refresh_latest_release() {
                 echo 'Could not identify the published Latest package version.' >&2
                 exit 1
             fi
-            if [[ $published_cmp == -1 && ( $latest_status != identical || $feed_missing == true ) ]]; then
+            if [[ $published_cmp == -1 ]]; then
                 echo "Package $tag is older than published Latest v$published_version; skipping Latest publish."
+                return 0
+            elif [[ $latest_status == identical && $published_cmp != 0 ]]; then
+                echo "Commit $sha is identical relative to latest-main; skipping Latest publish for a different version."
                 return 0
             fi
             if [[ $feed_missing == true && $published_cmp == 0 ]]; then
@@ -630,9 +637,9 @@ refresh_latest_release() {
             fi
         fi
     fi
-    if [[ $latest_status == identical || $published_cmp == 0 ]]; then
+    if [[ $published_cmp == 0 ]]; then
         local interrupted=false
-        if [[ $published_cmp == 0 && $latest_status == ahead && $rolling_name == 'Sidenote latest v'* &&
+        if [[ $latest_status == ahead && $rolling_name == 'Sidenote latest v'* &&
             $(version_cmp "$tag" "${rolling_name#Sidenote latest }" 5 "$latest") == 1 ]]; then interrupted=true; fi
         for asset in "${assets[@]}"; do
             if [[ $repair_feed == true && $asset == "$feed" ]]; then continue; fi
@@ -649,13 +656,12 @@ refresh_latest_release() {
         if [[ $repair_shared == true ]]; then latest_write 'Repair Latest shared assets' "${shared_upload[@]}"; fi
         if [[ $repair_feed == true ]]; then
             latest_write 'Repair Latest feed' gh release upload latest-main "$feed" --repo "$repo"
-        elif [[ $latest_status == identical && $rolling_draft == false && $rolling_name == "Sidenote latest $tag" ]]; then
+        elif [[ $latest_status == identical && $rolling_name == "Sidenote latest $tag" ]]; then
             published_notes=$(read_or_fail 'Failed to read Latest release notes.' gh release view latest-main \
                 --repo "$repo" --json isPrerelease,body --jq 'select(.isPrerelease == true) | .body') || exit 1
             if [[ $published_notes == "$(<"$notes_file")" ]]; then
                 verify_latest_candidate
-                echo "Latest already publishes the proved package $tag; skipping Latest publish."
-                cleanup_latest_assets "$obsolete" "${!existing[@]}"
+                echo "Commit $sha is identical relative to latest-main; Latest already publishes the proved package."
                 return
             fi
         fi
