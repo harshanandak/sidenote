@@ -563,6 +563,7 @@ impl Meeting {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),
         };
+        let transcript_raw = super::speakers::resolve_saved_transcript(folder, transcript_raw);
         let lines = parse_transcript(&transcript_raw);
         let routed: Option<super::meeting_router::Transcript> = if folder
             .parent()

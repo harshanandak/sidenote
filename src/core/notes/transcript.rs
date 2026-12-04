@@ -1,6 +1,7 @@
 use crate::core::{
     file_reads,
     meeting_router::{self as router, Transcript, fallback::RoutingFallback, inputs::Snapshot},
+    speakers::{SpeakerNames, resolve_saved_transcript},
     store_io,
 };
 use serde::Deserialize;
@@ -67,6 +68,10 @@ fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 pub(super) fn render(raw: &str) -> String {
+    render_with_names(raw, &SpeakerNames::default())
+}
+
+pub(super) fn render_with_names(raw: &str, names: &SpeakerNames) -> String {
     let mut rows: Vec<Row> = raw
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
@@ -78,14 +83,12 @@ pub(super) fn render(raw: &str) -> String {
         let ms = row.start_ms.min(u64::MAX as f64) as u64;
         let speaker = row
             .speaker
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                if row.source == "microphone" {
-                    "You"
-                } else {
-                    "Them"
-                }
-                .into()
+            .as_deref()
+            .and_then(|speaker| names.resolve(speaker))
+            .unwrap_or(if row.source == "microphone" {
+                "You"
+            } else {
+                "Them"
             });
         // The existing transcript reader uses a single token for a speaker label.
         let speaker = speaker.split_whitespace().collect::<Vec<_>>().join("_");
@@ -102,7 +105,10 @@ pub(super) fn render(raw: &str) -> String {
 }
 
 pub(super) fn read(folder: &Path) -> io::Result<String> {
-    Ok(render(&String::from_utf8_lossy(&captured(folder)?)))
+    Ok(render_with_names(
+        &String::from_utf8_lossy(&captured(folder)?),
+        &SpeakerNames::read(folder),
+    ))
 }
 pub(crate) fn capture_transcript_override(folder: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
     let original = folder.join("hex-original/transcript.ndjson");
@@ -274,6 +280,7 @@ type Routed = (String, Transcript, Vec<RoutingFallback>);
 fn routed_selection(
     read: impl FnOnce() -> io::Result<Option<Routed>>,
 ) -> io::Result<Option<Selection>> {
+    let names = SpeakerNames::default();
     read()?
         .map(|(id, t, reasons)| {
             let (mut text, mut heads) = (String::new(), Vec::new());
@@ -288,6 +295,7 @@ fn routed_selection(
                     .sources
                     .first()
                     .and_then(|o| o.chunk.speaker.as_deref())
+                    .and_then(|speaker| names.resolve(speaker))
                     .unwrap_or(if s.track == "microphone" {
                         "You"
                     } else {
@@ -326,6 +334,7 @@ pub(super) fn write(folder: &Path) -> io::Result<String> {
     let path = folder.join("english-transcript.md");
     let existing = || -> io::Result<String> {
         String::from_utf8(Snapshot::read_file(&path, file_reads::STORE_MAX)?)
+            .map(|raw| resolve_saved_transcript(folder, raw))
             .map_err(|_| store_io::invalid("Invalid text encoding"))
     };
     match existing() {
@@ -363,6 +372,49 @@ garbage
         );
         assert!(rendered.starts_with("[00:00:01.000]"));
         assert_eq!(lines[1].text, "Second");
+    }
+
+    #[test]
+    fn hex_speaker_ids_resolve_to_names_or_neutral_labels() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        std::fs::write(
+            folder.join("transcript.ndjson"),
+            r#"{"start_ms":1000,"source":"system","speaker":"s2","text":"Named fixture"}
+{"start_ms":2000,"source":"system","speaker":"s3","text":"Unnamed fixture"}
+{"start_ms":3000,"source":"microphone","text":"Local fixture"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::core::parse_transcript(&read(folder).unwrap())[0].who,
+            "Them"
+        );
+        std::fs::write(
+            folder.join("manifest.json"),
+            r#"{"speakers":[{"id":"s2","name":"Mira Fennick","from":"call_app"}]}"#,
+        )
+        .unwrap();
+        let rendered = write(folder).unwrap();
+        let lines = crate::core::parse_transcript(&rendered);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| line.who.as_str())
+                .collect::<Vec<_>>(),
+            ["Mira Fennick", "Them", "You"]
+        );
+        assert!(!rendered.contains(" s2 ") && !rendered.contains(" s3 "));
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00:01.000] s2 (English): Named fixture\n[00:00:02.000] s3 (English): Unnamed fixture\n",
+        )
+        .unwrap();
+        let saved = write(folder).unwrap();
+        assert!(saved.contains(" Mira_Fennick (English):"));
+        assert!(saved.contains(" Them (English):"));
+        let meeting = crate::core::Meeting::load(folder).unwrap();
+        assert_eq!(meeting.lines[0].who, "Mira Fennick");
+        assert_eq!(meeting.lines[1].who, "Them");
     }
 
     #[test]

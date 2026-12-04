@@ -414,6 +414,10 @@ pub(crate) fn render_joined_transcript(raw: &str) -> String {
     transcript::render(raw)
 }
 
+pub(crate) fn render_hex_transcript(folder: &Path, raw: &str) -> String {
+    transcript::render_with_names(raw, &super::speakers::SpeakerNames::read(folder))
+}
+
 pub(crate) fn shift_transcript(text: &str, offset: u64) -> io::Result<String> {
     let mut out = String::new();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {

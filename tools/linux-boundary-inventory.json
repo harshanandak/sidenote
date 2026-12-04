@@ -315,6 +315,8 @@
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
 
+  "src/core/speakers.rs": "7817d2018e86c0305d7b4370271d9c7ef52d5e3d41b3c4a438939bfa9a56ae8d",
+
   "src/core/speech_host.rs": "45c9013bc92a44191af909ee6e8a7c4b053b2650c930fbec3fd9f5a618ab49ef",
 
   "src/core/speech_host/journal.rs": "3865af0e7186c6c79381ea837dbb9e0c3f26bc6faabbb6872a7b3ba54e03e050",

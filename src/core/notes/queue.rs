@@ -127,6 +127,7 @@ fn saved_redo(folder: &Path, job: &Job) -> Option<Input> {
         return None;
     }
     let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX).ok()?;
+    let saved = core::speakers::resolve_saved_transcript(folder, saved);
     (!saved.trim().is_empty()).then_some(Input::Saved(saved))
 }
 
@@ -914,6 +915,7 @@ fn process(
     stage(root, id, job, JobStage::Prepare)?;
     let saved_export = || -> io::Result<Option<String>> {
         let saved = text(&folder.join("english-transcript.md"), file_reads::STORE_MAX)?;
+        let saved = core::speakers::resolve_saved_transcript(&folder, saved);
         Ok((!saved.trim().is_empty()).then_some(saved))
     };
     let (routed, saved) = match input {
@@ -1036,7 +1038,7 @@ fn process(
         if existing.trim().is_empty() {
             baseline()?
         } else {
-            existing
+            core::speakers::resolve_saved_transcript(&folder, existing)
         }
     } else if job.replace_summary || captured.is_some() {
         let fresh = baseline()?;

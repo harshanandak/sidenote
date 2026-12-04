@@ -232,7 +232,11 @@ impl Options {
                                 secs / 3600,
                                 secs / 60 % 60,
                                 secs % 60,
-                                if line.you { "You" } else { "Them" },
+                                line.speaker.as_deref().unwrap_or(if line.you {
+                                    "You"
+                                } else {
+                                    "Them"
+                                }),
                                 line.text
                             ));
                         }

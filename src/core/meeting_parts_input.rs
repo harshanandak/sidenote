@@ -181,11 +181,15 @@ impl Meeting {
                 baselines.extend_from_slice(baseline);
             }
             let raw = std::str::from_utf8(&raw).map_err(|_| store_io::invalid("Invalid text"))?;
+            let names = super::super::speakers::SpeakerNames::from_manifest(&manifest);
             for line in raw.lines().filter(|l| !l.trim().is_empty()) {
                 if external && !super::super::notes::valid_external_row(line) {
                     return Err(store_io::invalid("Invalid final transcript row"));
                 }
                 let mut row: Value = serde_json::from_str(line)?;
+                if let Some(id) = row["speaker"].as_str() {
+                    row["speaker"] = names.resolve(id).map_or(Value::Null, Value::from);
+                }
                 for field in ["start_ms", "end_ms"] {
                     if let Some(ms) = row[field].as_f64() {
                         row[field] = (ms + offset as f64).into();
@@ -327,6 +331,7 @@ impl Meeting {
                 out.push(super::super::live::LiveLine {
                     seconds: offset / 1000,
                     you: false,
+                    speaker: None,
                     text: "Recording resumed".into(),
                 });
             }
@@ -340,6 +345,8 @@ impl Meeting {
                         .map(|line| super::super::live::LiveLine {
                             seconds: line.seconds.unwrap_or(0).saturating_add(offset / 1000),
                             you: line.who.eq_ignore_ascii_case("You"),
+                            speaker: (!matches!(line.who.as_str(), "You" | "Them"))
+                                .then_some(line.who),
                             text: line.text,
                         }),
                 );
@@ -361,7 +368,9 @@ fn part_text(folder: &Path, active: bool) -> io::Result<String> {
     if !active {
         let english = read("english-transcript.md")?;
         if !english.trim().is_empty() {
-            return Ok(english);
+            return Ok(super::super::speakers::resolve_saved_transcript(
+                folder, english,
+            ));
         }
     }
     let mut raw = if active {
@@ -376,5 +385,5 @@ fn part_text(folder: &Path, active: bool) -> io::Result<String> {
             "transcript.rolling.ndjson"
         })?;
     }
-    Ok(super::super::notes::render_joined_transcript(&raw))
+    Ok(super::super::notes::render_hex_transcript(folder, &raw))
 }
