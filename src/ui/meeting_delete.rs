@@ -10,6 +10,7 @@ use std::{borrow::Cow, cmp::Reverse, io, path::Path, time::Duration};
 const RETENTION: TimeDelta = TimeDelta::days(30);
 const UNDO_FOR: Duration = Duration::from_secs(8);
 const RECYCLE_DIR: &str = "local/deleted-meetings";
+const DELETING: &str = "Deleting…";
 const RESTORING: &str = "Restoring\u{2026}";
 const RESTORE_UNFINISHED: &str = "This restore will finish when you reopen Sidenote.";
 const RESTORE_REFUSED: &str = "Could not restore this meeting. It may have expired or be in use.";
@@ -313,11 +314,26 @@ impl State {
                 Some("This meeting changed. Close this dialog and try again.".into());
             return;
         };
-        if let Some(refusal) = self.delete_refusal(&meeting) {
-            self.delete_ui.error = Some(refusal);
+        self.delete_ui.error = self.start_delete(meeting.into_owned()).err();
+    }
+
+    fn delete_saved(&mut self, id: &str) {
+        self.more_menu = None;
+        if !self.delete_available() || self.delete_ui.pending.is_some() {
             return;
         }
-        let meeting = meeting.into_owned();
+        if let Some(meeting) = self.current().filter(|m| m.id == id).cloned() {
+            self.notice = Some(match self.start_delete(meeting) {
+                Ok(()) => DELETING.into(),
+                Err(message) => message.into_owned(),
+            });
+        }
+    }
+
+    fn start_delete(&mut self, meeting: Meeting) -> Result<(), Cow<'static, str>> {
+        if let Some(refusal) = self.delete_refusal(&meeting) {
+            return Err(refusal);
+        }
         if !self.flush_paused_notes_for_delete(&meeting.id) {
             core::log_delete_refusal(
                 Eligibility::UnsavedNotes,
@@ -325,13 +341,13 @@ impl State {
                 "target",
                 "ui",
             );
-            self.delete_ui.error = Some(
+            return Err(
                 "Could not save your latest notes. Try again to save them before deleting.".into(),
             );
-            return;
         }
         let root = self.store.root.clone();
-        self.start_recycle(true, move || {
+        let target = Some(meeting.id.clone());
+        self.start_recycle(target, move || {
             match std::fs::create_dir_all(root)
                 .map_err(|source| DeleteStage::Setup.error(source).into())
                 .and_then(|()| core::recycle_meeting(&meeting, false))
@@ -344,6 +360,7 @@ impl State {
                 },
             }
         });
+        Ok(())
     }
 
     fn recycle_position(&self) -> Position {
@@ -353,6 +370,9 @@ impl State {
     pub(super) fn leave_delete_view(&mut self) {
         self.delete_ui.dialog = None;
         self.delete_ui.error = None;
+        if self.notice.as_deref() == Some(DELETING) {
+            self.notice = None;
+        }
         if let Some(pending) = &mut self.delete_ui.pending {
             pending.position = None;
         }
@@ -360,22 +380,16 @@ impl State {
 
     fn start_recycle(
         &mut self,
-        deleting: bool,
+        target: Option<String>,
         work: impl FnOnce() -> RecycleResult + Send + std::panic::UnwindSafe + 'static,
     ) {
+        let deleting = target.is_some();
         self.delete_ui.generation = self.delete_ui.generation.wrapping_add(1);
         let generation = self.delete_ui.generation;
         self.delete_ui.error = None;
         self.delete_ui.pending = Some(Pending {
-            label: if deleting {
-                "Deleting\u{2026}"
-            } else {
-                RESTORING
-            },
-            target: match &self.delete_ui.dialog {
-                Some(Dialog::Confirm { id, .. }) if deleting => Some(id.clone()),
-                _ => None,
-            },
+            label: if deleting { DELETING } else { RESTORING },
+            target,
             position: Some(self.recycle_position()),
             result: None,
         });
@@ -419,6 +433,7 @@ impl State {
         let pending_target = pending.target.take();
         self.delete_ui.pending = None;
         let current = position.as_ref() == Some(&self.recycle_position());
+        let saved_page = pending_target.is_some() && self.delete_ui.dialog.is_none();
         if !current {
             self.leave_delete_view();
         }
@@ -432,7 +447,13 @@ impl State {
                 self.leave_delete_view();
                 self.remove_deleted_from_catalog(current);
                 if current {
-                    self.show_toast_for("Meeting deleted", UNDO_FOR, tx);
+                    let message = if saved_page {
+                        tx.focus("delete-undo", true);
+                        "Meeting moved to Deleted meetings"
+                    } else {
+                        "Meeting deleted"
+                    };
+                    self.show_toast_for(message, UNDO_FOR, tx);
                     self.delete_ui.undo = Some(id);
                 }
             }
@@ -458,7 +479,13 @@ impl State {
                 if refresh {
                     self.remove_deleted_from_catalog(current);
                 }
-                if current {
+                if current && saved_page {
+                    if self.current().is_some() {
+                        self.notice = Some(message.into_owned());
+                    } else {
+                        self.show_toast(message, tx);
+                    }
+                } else if current {
                     if self.delete_ui.dialog.is_none() {
                         self.open_deleted();
                     }
@@ -541,7 +568,7 @@ impl State {
         }
         let id = id.to_owned();
         let root = self.store.root.clone();
-        self.start_recycle(false, move || {
+        self.start_recycle(None, move || {
             let result = (|| {
                 let store = storage(&root)?;
                 let receipt = store.receipt(&id)?;
@@ -573,6 +600,22 @@ pub(super) fn menu_row(id: &str, trigger: &str, p: Palette) -> El {
     widgets::menu_row("Delete meeting", p, None, None, None)
         .key("delete-meeting")
         .on_press(move |s: &mut State| s.ask_to_delete(&id, &trigger))
+}
+
+pub(super) fn saved_menu_row(s: &State, id: &str, p: Palette) -> El {
+    let detail = if s.delete_available() {
+        s.delete_ui.pending.as_ref().map(|pending| pending.label)
+    } else {
+        Some("Deleting meetings is unavailable on this device")
+    };
+    let p = Palette { ink: p.danger, ..p };
+    let row = widgets::menu_row("Delete meeting", p, detail, None, None).key("delete-meeting");
+    if detail.is_some() {
+        row.disabled(true).focusable(false).layer_opacity(0.5)
+    } else {
+        let id = id.to_owned();
+        row.on_press(move |s: &mut State| s.delete_saved(&id))
+    }
 }
 
 pub(super) fn undo_button(s: &State, id: &str, p: Palette) -> El {
@@ -679,6 +722,9 @@ pub(super) fn overlay(s: &State, p: Palette, layer: &mut Vec<El>) {
 mod paused_tests;
 
 #[cfg(test)]
+mod immediate_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::{Event, live, refresh, theme, view};
@@ -723,7 +769,7 @@ mod tests {
         fs::write(path, value.to_string()).unwrap();
     }
 
-    fn fixture() -> (String, Runtime<State>) {
+    pub(super) fn fixture() -> (String, Runtime<State>) {
         crate::test_paths::isolate();
         fs::create_dir_all(core::state_dir()).unwrap();
         let now = Utc::now().timestamp_millis();
@@ -731,7 +777,7 @@ mod tests {
         (id, runtime(State::new()))
     }
 
-    fn write_meeting(now: i64, title: &str) -> String {
+    pub(super) fn write_meeting(now: i64, title: &str) -> String {
         let id = format!("{now}-1");
         let folder = core::meetings_dir().join(&id);
         write(
@@ -825,7 +871,7 @@ mod tests {
 
     /// Opens the deleted list through the title More menu (old: the removed quiet
     /// Deleted meetings button). The fixture enables deletion, so the gated row shows.
-    fn open_deleted_from_title(rt: &mut Runtime<State>) {
+    pub(super) fn open_deleted_from_title(rt: &mut Runtime<State>) {
         tap(rt, "meetings-title-more");
         tap(rt, "meetings-open-deleted");
     }
@@ -845,7 +891,7 @@ mod tests {
         hex_status_with(status, id, || {})
     }
 
-    fn hex_status_with(
+    pub(super) fn hex_status_with(
         status: &str,
         id: &str,
         before_reply: impl FnOnce() + Send + 'static,
@@ -990,8 +1036,8 @@ mod tests {
         let launch = io::Error::from_raw_os_error(2);
         worker_failed(true, Some(&launch));
         worker_failed(false, Some(&launch));
-        for deleting in [true, false] {
-            rt.state.start_recycle(deleting, || panic!("{TITLE}"));
+        for target in [Some(rt.state.meetings[0].id.clone()), None] {
+            rt.state.start_recycle(target, || panic!("{TITLE}"));
             wait_recycle(&mut rt);
         }
 
@@ -1014,14 +1060,14 @@ mod tests {
         );
     }
 
-    fn hex_hash(id: &str) -> blake3::Hash {
+    pub(super) fn hex_hash(id: &str) -> blake3::Hash {
         let inventory = storage(&core::state_dir()).unwrap().inventory(id).unwrap();
         blake3::hash(&serde_json::to_vec(&inventory.hex_inputs).unwrap())
     }
 
     #[test]
-    fn both_menus_cancel_without_writes_and_delete_undo_rebuilds_the_catalog() {
-        if in_parent("both_menus_cancel_without_writes_and_delete_undo_rebuilds_the_catalog") {
+    fn row_cancel_does_not_write_and_delete_undo_rebuilds_the_catalog() {
+        if in_parent("row_cancel_does_not_write_and_delete_undo_rebuilds_the_catalog") {
             return;
         }
         let (id, mut rt) = fixture();
@@ -1029,8 +1075,6 @@ mod tests {
         rt.update(|s, tx| s.select(&id, tx));
         rt.settle_all();
         rt.frame(0.0);
-        confirm_from(&mut rt, &id, "meeting");
-        tap(&mut rt, "delete-cancel");
         assert_eq!(rt.state.current().unwrap().id, id);
         rt.update(|s, _| {
             s.go_meetings();
@@ -1349,16 +1393,16 @@ mod tests {
         rt.update(|s, tx| s.select(&first, tx));
         rt.settle_all();
         rt.frame(0.0);
-        confirm_from(&mut rt, &first, "meeting");
+        tap(&mut rt, &format!("more-meeting-{first}-button"));
 
         let (release, held) = std::sync::mpsc::channel();
         let hex = hex_status_with("idle", &first, move || {
             held.recv_timeout(Duration::from_millis(500)).unwrap();
         });
-        rt.update(|s, _| s.confirm_delete());
+        tap(&mut rt, "delete-meeting");
         let generation = rt.state.delete_ui.generation;
         assert!(rt.state.delete_ui.pending.is_some());
-        rt.update(|s, _| s.confirm_delete());
+        rt.update(|s, _| s.delete_saved(&first));
         assert_eq!(rt.state.delete_ui.generation, generation);
         assert!(
             storage(&rt.state.store.root)
