@@ -377,6 +377,7 @@ fn ask_model_picker_discards_superseded_discovery() {
     rt.state.ask_settings.runner_refresh = Some(ask::RunnerRefresh {
         result,
         request: ask::RefreshRequest::Discard,
+        deadline: f64::INFINITY,
     });
     tap(&mut rt, "ask-options-model");
     rt.key(Key::Escape.into());
@@ -402,6 +403,52 @@ fn ask_model_picker_discards_superseded_discovery() {
     finish_runner_refresh(&mut rt, wake);
     assert!(rt.state.runner_error.is_none());
     assert_eq!(rt.state.runners[0].name, "Synthetic replacement");
+}
+
+#[test]
+fn ask_model_picker_times_out_and_caps_stalled_discovery() {
+    if in_parent("ask_model_picker_times_out_and_caps_stalled_discovery") {
+        return;
+    }
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    let (started, starts) = mpsc::channel();
+    let (_release, waiting) = mpsc::channel::<()>();
+    let waiting = std::sync::Mutex::new(waiting);
+    rt.state.ask_settings.runner_probe = Some(std::sync::Arc::new(move || {
+        started.send(()).unwrap();
+        let _ = waiting.lock().unwrap().recv();
+        Err("Test worker released".into())
+    }));
+    focus_ask_card(&mut rt);
+    rt.poll = Some(poll);
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-model");
+    tap(&mut rt, "ask-model-picker-agent-OpenCode");
+    for stalled in 1..=2 {
+        starts.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(rt.state.runner_error.is_none());
+        tap(&mut rt, "ask-model-picker-model-0");
+        assert!(rt.state.ask_settings.pick.is_none());
+        rt.frame(ask::RUNNER_REFRESH_SECONDS + 0.1);
+        assert_eq!(
+            rt.state.runner_error.as_deref(),
+            Some("Checking for agents took too long.")
+        );
+        assert!(rt.state.ask_settings.runner_refresh.is_none());
+        assert_eq!(
+            rt.state.ask_settings.stalled_runner_refreshes.len(),
+            stalled
+        );
+        assert!(rt.find("ask-model-picker-agent-OpenCode").is_some());
+        assert!(rt.find("ask-model-picker-model-0").is_none());
+        tap(&mut rt, "ask-model-picker-recovery");
+    }
+    assert_eq!(
+        rt.state.runner_error.as_deref(),
+        Some("Checking for agents took too long. Previous checks are still running.")
+    );
+    assert!(rt.state.ask_settings.runner_refresh.is_none());
+    assert_eq!(starts.try_recv(), Err(mpsc::TryRecvError::Empty));
 }
 
 #[test]

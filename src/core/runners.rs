@@ -70,6 +70,15 @@ pub(super) fn list_runners_at(root: &Path) -> Result<Vec<Runner>, String> {
     let _guard = CONFIG
         .lock()
         .map_err(|_| "Runner configuration lock failed")?;
+    load_runners(root, true)
+}
+
+/// Read for the model picker without holding the configuration lock during I/O.
+pub fn runner_snapshot() -> Result<Vec<Runner>, String> {
+    load_runners(&state_dir(), false)
+}
+
+fn load_runners(root: &Path, persist_defaults: bool) -> Result<Vec<Runner>, String> {
     let path = root.join("runners.json");
     let mut runners: Vec<Runner> = match fs::read(&path) {
         Ok(bytes) => {
@@ -79,7 +88,9 @@ pub(super) fn list_runners_at(root: &Path) -> Result<Vec<Runner>, String> {
             let runners: Vec<Runner> =
                 serde_json::from_str(include_str!("../../default-runners.json"))
                     .map_err(|_| "Default runner list is invalid")?;
-            write_json(&path, &runners).map_err(|_| "Could not create runners.json")?;
+            if persist_defaults {
+                write_json(&path, &runners).map_err(|_| "Could not create runners.json")?;
+            }
             runners
         }
         Err(_) => return Err("Could not read runners.json".into()),
@@ -97,7 +108,9 @@ pub(super) fn list_runners_at(root: &Path) -> Result<Vec<Runner>, String> {
                     .find(|r| r.name == name)
                     .ok_or("Default background runner is missing")?;
             runners.push(daily);
-            write_json(&path, &runners).map_err(|_| "Could not add the background runner")?;
+            if persist_defaults {
+                write_json(&path, &runners).map_err(|_| "Could not add the background runner")?;
+            }
         }
     }
     let mut names = std::collections::BTreeSet::new();

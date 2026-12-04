@@ -85,8 +85,8 @@ const NARROW: f32 = 820.0;
 const COMPACT: f32 = 760.0;
 
 /// Background check and migration runners do not belong in the Ask picker.
-fn ask_runners() -> Result<Vec<Runner>, String> {
-    core::list_runners().map(|v| {
+fn ask_runners(runners: Result<Vec<Runner>, String>) -> Result<Vec<Runner>, String> {
+    runners.map(|v| {
         v.into_iter()
             .filter(|r| {
                 !r.name.starts_with("Daily check") && !r.name.starts_with("Memory migration")
@@ -106,8 +106,8 @@ fn found_runners(runners: &[Runner]) -> HashSet<String> {
 
 type RunnerDiscovery = (Vec<Runner>, HashSet<String>);
 
-fn discover_runners() -> Result<RunnerDiscovery, String> {
-    let runners = ask_runners()?;
+fn discover_runners(runners: Result<Vec<Runner>, String>) -> Result<RunnerDiscovery, String> {
+    let runners = ask_runners(runners)?;
     let found = found_runners(&runners);
     Ok((runners, found))
 }
@@ -531,7 +531,7 @@ impl State {
         let (meetings, scan_errors) = core::scan();
         let (events_tx, events_rx) = mpsc::channel();
         let store = store.unwrap_or_default();
-        let (runners, runner_error) = match ask_runners() {
+        let (runners, runner_error) = match ask_runners(core::list_runners()) {
             Ok(r) => (r, None),
             Err(e) => (Vec::new(), Some(e)),
         };
@@ -1221,7 +1221,7 @@ impl State {
     /// Reads the runner list again and looks for each program on PATH.
     pub fn reload_runners(&mut self) {
         ask::discard_runner_refresh(self);
-        self.apply_runner_discovery(discover_runners());
+        self.apply_runner_discovery(discover_runners(core::list_runners()));
     }
 
     fn apply_runner_discovery(&mut self, result: Result<RunnerDiscovery, String>) {

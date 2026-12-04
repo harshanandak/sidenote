@@ -948,7 +948,7 @@ fn open_model_picker(s: &mut State, tx: &mut Tx) {
     s.ask_settings.picker_page = PickerPage::Agents;
     s.runner_open = true;
     if !local_picker::configured(s) {
-        start_runner_refresh(s);
+        start_runner_refresh(s, tx);
     }
     tx.focus_when_shown(PICKER_DEFAULT_KEY, tx.by_keys());
 }
@@ -963,27 +963,64 @@ pub(super) enum RefreshRequest {
 pub(super) struct RunnerRefresh {
     pub(super) result: mpsc::Receiver<Result<super::RunnerDiscovery, String>>,
     pub(super) request: RefreshRequest,
+    pub(super) deadline: f64,
 }
 
-fn start_runner_refresh(s: &mut State) {
+#[cfg(test)]
+pub(super) type RunnerProbe =
+    std::sync::Arc<dyn Fn() -> Result<super::RunnerDiscovery, String> + Send + Sync>;
+
+pub(super) const RUNNER_REFRESH_SECONDS: f64 = 5.0;
+const RUNNER_REFRESH_LIMIT: usize = 2;
+const RUNNER_REFRESH_TIMEOUT: &str = "Checking for agents took too long.";
+
+impl RunnerRefresh {
+    // Callers have superseded the request and can discard any completed result.
+    fn pending(&self) -> bool {
+        matches!(self.result.try_recv(), Err(mpsc::TryRecvError::Empty))
+    }
+}
+
+fn start_runner_refresh(s: &mut State, tx: &mut Tx) {
     if let Some(refresh) = &mut s.ask_settings.runner_refresh
-        && matches!(refresh.result.try_recv(), Err(mpsc::TryRecvError::Empty))
+        && refresh.pending()
     {
         refresh.request = RefreshRequest::Restart;
         return;
     }
+    s.ask_settings.runner_refresh = None;
+    s.ask_settings
+        .stalled_runner_refreshes
+        .retain(RunnerRefresh::pending);
+    if s.ask_settings.stalled_runner_refreshes.len() >= RUNNER_REFRESH_LIMIT {
+        s.runner_error = Some(format!(
+            "{RUNNER_REFRESH_TIMEOUT} Previous checks are still running."
+        ));
+        return;
+    }
     let (send, result) = mpsc::channel();
     let waker = s.waker.clone();
+    let deadline = tx.clock() + RUNNER_REFRESH_SECONDS;
+    #[cfg(test)]
+    let probe = s.ask_settings.runner_probe.clone();
     s.ask_settings.runner_refresh = match thread::Builder::new().spawn(move || {
-        let _ = send.send(super::discover_runners());
+        let discover = || super::discover_runners(core::runners::runner_snapshot());
+        #[cfg(test)]
+        let discover = || probe.map_or_else(discover, |probe| probe());
+        let _ = send.send(discover());
         if let Some(wake) = waker {
             wake();
         }
     }) {
-        Ok(_) => Some(RunnerRefresh {
-            result,
-            request: RefreshRequest::Apply,
-        }),
+        Ok(_) => {
+            s.runner_error = None;
+            tx.wake_at(deadline);
+            Some(RunnerRefresh {
+                result,
+                request: RefreshRequest::Apply,
+                deadline,
+            })
+        }
         Err(error) => {
             s.apply_runner_discovery(Err(format!("Could not start runner discovery: {error}")));
             None
@@ -995,7 +1032,18 @@ pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
     let Some(refresh) = &s.ask_settings.runner_refresh else {
         return false;
     };
-    if checking_runners(s) && tx.input_waiting() {
+    let visible = checking_runners(s) && !local_picker::configured(s);
+    if tx.clock() >= refresh.deadline {
+        let expired = s.ask_settings.runner_refresh.take().unwrap();
+        if expired.pending() {
+            s.ask_settings.stalled_runner_refreshes.push(expired);
+        }
+        if visible {
+            s.runner_error = Some(RUNNER_REFRESH_TIMEOUT.into());
+        }
+        return visible;
+    }
+    if visible && tx.input_waiting() {
         // Let queued input reach the picker before its focused row can disappear.
         tx.wake_after(std::time::Duration::ZERO);
         return false;
@@ -1007,11 +1055,11 @@ pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
     };
     let request = refresh.request;
     s.ask_settings.runner_refresh = None;
-    if !s.runner_open || local_picker::configured(s) || request == RefreshRequest::Discard {
+    if !visible {
         return false;
     }
     if request == RefreshRequest::Restart {
-        start_runner_refresh(s);
+        start_runner_refresh(s, tx);
         return true;
     }
     s.apply_runner_discovery(result);
@@ -1210,7 +1258,9 @@ fn open_picker_models(s: &mut State, tx: &mut Tx, agent: &'static str, index: us
         local_picker::FOCUS_KEY.to_owned()
     } else {
         s.ask_settings.local_picker.invalidate();
-        picker_group(s, agent).map_or_else(|| PICKER_RECOVERY.to_owned(), |_| model_key(index))
+        picker_group(s, agent)
+            .filter(|_| s.runner_error.is_none())
+            .map_or_else(|| PICKER_RECOVERY.to_owned(), |_| model_key(index))
     };
     tx.focus_when_shown(key, tx.by_keys());
 }
@@ -1354,7 +1404,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
                     .focus_fill(fill)
                     .key(effort_key(level))
                     .on_press_tx(move |s: &mut State, tx| {
-                        if checking_runners(s) {
+                        if checking_runners(s) || s.runner_error.is_some() {
                             return;
                         }
                         let Some(group) = picker_group(s, agent)
@@ -1408,7 +1458,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
             } else {
                 let runner = runner.clone();
                 row.on_press(move |s: &mut State| {
-                    if !checking_runners(s) {
+                    if !checking_runners(s) && s.runner_error.is_none() {
                         s.choose_ask_pick(runner.clone(), id.clone());
                     }
                 })
@@ -1421,6 +1471,8 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
     } else {
         let (message, color) = if checking_runners(s) {
             ("Checking for agents…", p.soft)
+        } else if let Some(error) = &s.runner_error {
+            (error.as_str(), p.warn)
         } else {
             (
                 "This agent is unavailable. Check that it is installed.",
@@ -1434,7 +1486,7 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
                 .key(PICKER_RECOVERY)
                 .autofocus()
                 .on_press_tx(move |s: &mut State, tx| {
-                    start_runner_refresh(s);
+                    start_runner_refresh(s, tx);
                     open_picker_models(s, tx, agent, 0);
                 }),
         );

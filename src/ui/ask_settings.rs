@@ -44,6 +44,9 @@ pub struct AskSettings {
     pub(super) options_section: Option<AskOptionsSection>,
     pub(super) picker_page: super::ask::PickerPage,
     pub(super) runner_refresh: Option<super::ask::RunnerRefresh>,
+    pub(super) stalled_runner_refreshes: Vec<super::ask::RunnerRefresh>,
+    #[cfg(test)]
+    pub(super) runner_probe: Option<super::ask::RunnerProbe>,
     pub(super) runner_picker_dismissed: bool,
     #[cfg(test)]
     pub(super) omit_codex_model: Option<usize>,
@@ -94,6 +97,9 @@ impl AskSettings {
             options_section: None,
             picker_page: super::ask::PickerPage::Agents,
             runner_refresh: None,
+            stalled_runner_refreshes: Vec::new(),
+            #[cfg(test)]
+            runner_probe: None,
             runner_picker_dismissed: false,
             #[cfg(test)]
             omit_codex_model: None,
