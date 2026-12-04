@@ -5,6 +5,7 @@ use crate::ui::{
 };
 use sidenote::core::{
     self,
+    live::{RECOVERY_START_TOLERANCE_MS, STOP_START_TOLERANCE_MS},
     meeting_parts::{self, Phase as SavedPhase, TerminalReason},
 };
 
@@ -24,7 +25,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum RecordingStatus {
     Starting,
     Recording,
@@ -88,9 +89,15 @@ impl Live {
         };
         match hex::recording_id(s).filter(|id| !id.is_empty()) {
             Some(id) => id == part.id,
-            // Hex estimates the start from a whole-second elapsed clock.
-            None => hex::recording_start_ms(s)
-                .is_some_and(|start| start.abs_diff(part.started_ms) <= 3_000),
+            None => {
+                let tolerance = if self.audio_recovered_part.as_deref() == Some(part.id.as_str()) {
+                    RECOVERY_START_TOLERANCE_MS
+                } else {
+                    STOP_START_TOLERANCE_MS
+                };
+                hex::recording_start_ms(s)
+                    .is_some_and(|start| start.abs_diff(part.started_ms) <= tolerance)
+            }
         }
     }
 }

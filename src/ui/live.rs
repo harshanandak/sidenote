@@ -295,6 +295,7 @@ pub struct Live {
     notes_request: std::sync::Weak<()>,
     recovering_part: bool,
     recovery_in_flight: bool,
+    audio_recovered_part: Option<String>,
     parts_checked: Option<Instant>,
     // Session-local recording identity; never included in timing records.
     pub(super) recording_id: u64,
@@ -431,6 +432,7 @@ impl Live {
             notes_request: Default::default(),
             recovering_part: false,
             recovery_in_flight: false,
+            audio_recovered_part: None,
             parts_checked: None,
             stopped: (phase == Phase::Making).then(Instant::now),
             wall_start: Local::now(),

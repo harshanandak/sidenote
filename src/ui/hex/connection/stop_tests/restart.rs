@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::live::Phase;
+use crate::ui::live::{Phase, RecordingStatus};
 use sidenote::core::{self, meeting_parts as parts};
 use std::{fs, time::SystemTime};
 
@@ -174,6 +174,11 @@ restart_test!(owned_audio_growth_survives_whole_second_window_jitter, {
     audio(48);
     status(&api, &mut state, "recording", None, START + 3_200);
     assert_recovered(&mut state, &meeting.id);
+    assert!(state.on_live());
+    assert_eq!(
+        crate::ui::nav::recording_status(&state),
+        RecordingStatus::Recording
+    );
 });
 
 restart_test!(idless_polls_keep_the_adopted_and_recovered_clock, {

@@ -182,9 +182,9 @@ pub fn find_folder(root: &Path, hint: Option<&str>, start_ms: Option<i64>) -> Op
 }
 
 // Allow elapsed-second rounding and status request latency in Stop's identity check.
-pub(crate) const STOP_START_TOLERANCE_MS: u64 = 3_000;
+pub const STOP_START_TOLERANCE_MS: u64 = 3_000;
 // Recovery also requires audio growth, so allow another whole-second tick of jitter.
-const RECOVERY_START_TOLERANCE_MS: u64 = STOP_START_TOLERANCE_MS + 1_000;
+pub const RECOVERY_START_TOLERANCE_MS: u64 = STOP_START_TOLERANCE_MS + 1_000;
 
 pub(crate) fn recording_matches(root: &Path, id: &str, start_ms: i64) -> bool {
     find_recording(root, start_ms, FolderMatch::Stop)
