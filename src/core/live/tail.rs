@@ -3,9 +3,8 @@ use super::{
     manifest_file_stamp, parse_raw_line,
 };
 use crate::core::{meeting_router::inputs::Snapshot, speakers};
-use serde_json::Value;
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -18,9 +17,9 @@ pub struct RollingReader {
 
 pub struct Cursor {
     folder: PathBuf,
-    identity: (u64, [u8; 16]),
     revision: String,
-    speakers: Option<Value>,
+    names: SpeakerNames,
+    manifest_readable: bool,
     transcript: Arc<Transcript>,
 }
 
@@ -63,10 +62,13 @@ fn read(folder: &Path, accepted: Option<&Cursor>) -> io::Result<Candidate> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let revision = Snapshot::stamp(&file)?;
-    let identity = file_identity(&file)?;
     drop(file);
-    let accepted = accepted.filter(|c| c.folder == folder && c.identity == identity);
+    let accepted = accepted.filter(|c| c.folder == folder);
     let unchanged = accepted.filter(|cursor| cursor.revision == revision);
+    let manifest = speakers::manifest(folder).ok();
+    let manifest_readable = manifest.is_some();
+    let names = SpeakerNames::from_manifest(&manifest.unwrap_or_default(), true);
+    let same_mapping = accepted.filter(|cursor| cursor.names.same_labels(&names));
     let (transcript, bytes_read, records_parsed) = if let Some(cursor) = unchanged {
         (Arc::clone(&cursor.transcript), 0, 0)
     } else {
@@ -76,34 +78,26 @@ fn read(folder: &Path, accepted: Option<&Cursor>) -> io::Result<Candidate> {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         let (transcript, parsed) =
-            Transcript::parse(&bytes, accepted.map(|c| c.transcript.as_ref()));
+            Transcript::parse(&bytes, same_mapping.map(|c| c.transcript.as_ref()));
         (Arc::new(transcript), bytes.len(), parsed)
     };
 
-    let speakers = speakers::manifest(folder).ok().map(|mut value| {
-        if value["status"] == "recording" {
-            value["speakers"].take()
-        } else {
-            Value::Null
-        }
-    });
-    let result = if unchanged.is_some_and(|c| c.speakers == speakers) {
+    let result = if same_mapping
+        .is_some_and(|c| c.revision == revision && c.manifest_readable == manifest_readable)
+    {
         Read::Same
     } else {
-        let table = speakers
-            .as_ref()
-            .and_then(Value::as_array)
-            .map(Vec::as_slice);
-        let names = SpeakerNames::from_rows(table, true);
         let rows = transcript
             .raw_rows
             .iter()
             .cloned()
             .map(|row| row.label(&names))
             .collect();
-        let manifest = speakers.as_ref().map_or(ManifestStamp::Unreadable, |_| {
+        let manifest = if manifest_readable {
             ManifestStamp::Readable(manifest_file_stamp(folder))
-        });
+        } else {
+            ManifestStamp::Unreadable
+        };
         Read::Lines(
             rows,
             Stamp {
@@ -116,42 +110,14 @@ fn read(folder: &Path, accepted: Option<&Cursor>) -> io::Result<Candidate> {
         result,
         cursor: Some(Cursor {
             folder: folder.into(),
-            identity,
             revision,
-            speakers,
+            names,
+            manifest_readable,
             transcript,
         }),
         bytes_read,
         records_parsed,
     })
-}
-
-#[cfg(unix)]
-fn file_identity(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = file.metadata()?;
-    Ok((meta.dev(), u128::from(meta.ino()).to_le_bytes()))
-}
-
-#[cfg(windows)]
-fn file_identity(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
-    };
-    let mut info: FILE_ID_INFO = unsafe { std::mem::zeroed() };
-    if unsafe {
-        GetFileInformationByHandleEx(
-            file.as_raw_handle(),
-            FileIdInfo,
-            (&raw mut info).cast(),
-            std::mem::size_of_val(&info) as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
 #[derive(Clone, Default)]
@@ -164,24 +130,26 @@ struct Transcript {
 
 impl Transcript {
     fn parse(bytes: &[u8], previous: Option<&Self>) -> (Self, usize) {
-        let mut next = previous
-            .filter(|old| {
-                bytes.len() > old.offset
-                    && blake3::hash(&bytes[..old.offset]).as_bytes() == &old.digest
-            })
-            .cloned()
-            .unwrap_or_default();
+        let mut digest = blake3::Hasher::new();
+        let previous = previous.filter(|old| {
+            bytes
+                .get(..old.offset)
+                .is_some_and(|prefix| digest.update(prefix).finalize().as_bytes() == &old.digest)
+        });
+        if previous.is_none() {
+            digest = blake3::Hasher::new();
+        }
+        let mut next = previous.cloned().unwrap_or_default();
+        let suffix = &bytes[next.offset..];
         let before = next.raw_rows.len();
-        parse_suffix(
-            &mut next.incomplete,
-            &bytes[next.offset..],
-            &mut next.raw_rows,
-        );
+        parse_suffix(&mut next.incomplete, suffix, &mut next.raw_rows);
         let parsed = next.raw_rows.len() - before;
         // Stable order keeps existing rows first when late records have the same timestamp.
-        next.raw_rows.sort_by_key(|row| row.seconds);
+        if parsed > 0 {
+            next.raw_rows.sort_by_key(|row| row.seconds);
+        }
         next.offset = bytes.len();
-        next.digest = *blake3::hash(bytes).as_bytes();
+        next.digest = *digest.update(suffix).finalize().as_bytes();
         (next, parsed)
     }
 }
@@ -208,13 +176,30 @@ fn parse_suffix(incomplete: &mut Vec<u8>, suffix: &[u8], rows: &mut Vec<LiveLine
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{io::Write as _, time::SystemTime};
+    use std::{fs, io::Write as _, time::SystemTime};
 
     fn lines(candidate: &Candidate) -> &[LiveLine] {
         let Read::Lines(lines, _) = &candidate.result else {
             panic!("expected a new transcript");
         };
         lines
+    }
+
+    fn replace(path: &Path, contents: impl AsRef<[u8]>) {
+        let temporary = path.with_extension("ndjson.tmp");
+        fs::write(&temporary, contents).unwrap();
+        fs::rename(temporary, path).unwrap();
+    }
+
+    fn write_manifest(folder: &Path, status: &str, name: &str) {
+        fs::write(
+            folder.join("manifest.json"),
+            serde_json::json!({
+                "status": status, "speakers": [{"id": "s2", "name": name, "from": "call_app"}],
+            })
+            .to_string(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -262,8 +247,9 @@ mod tests {
         fs::write(&path, snapshot("old")).unwrap();
         let mut reader = RollingReader::default();
         reader.commit(reader.read(folder).unwrap().cursor);
-        fs::write(&path, snapshot("new") + "{\"text\":\"extra\"}\n").unwrap();
+        replace(&path, snapshot("new") + "{\"text\":\"extra\"}\n");
         let growth = reader.read(folder).unwrap();
+        assert_eq!(growth.records_parsed, 2);
         assert_eq!(lines(&growth)[0].text, "new");
         reader.commit(growth.cursor);
         fs::write(&path, snapshot("mid") + "{\"text\":\"extra\"}\n").unwrap();
@@ -282,28 +268,25 @@ mod tests {
         assert_eq!(lines(&short)[0].text, "short");
         reader.commit(short.cursor);
 
-        let replacement = folder.join("replacement");
-        fs::write(
-            &replacement,
-            b"{\"text\":\"short\"}\n{\"text\":\"other\"}\n",
-        )
-        .unwrap();
-        fs::rename(&replacement, &path).unwrap();
+        let extended = b"{\"text\":\"short\"}\n{\"text\":\"other\"}\n";
+        replace(&path, extended);
         let replaced = reader.read(folder).unwrap();
-        assert_eq!(replaced.records_parsed, 2);
+        assert_eq!(replaced.records_parsed, 1);
+        assert_eq!(lines(&replaced).len(), 2);
         assert_eq!(lines(&replaced)[1].text, "other");
+        reader.commit(replaced.cursor);
+        replace(&path, extended);
+        assert_eq!(reader.read(folder).unwrap().records_parsed, 0);
     }
 
     #[test]
     fn manifest_relabel_does_not_duplicate_or_lose_rows() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path();
-        fs::write(
-            folder.join(ROLLING_FILE),
-            b"{\"source\":\"system\",\"speaker\":\"s2\",\"text\":\"Remote\"}\n\
-              {\"source\":\"microphone\",\"speaker\":\"s2\",\"text\":\"Local\"}\n",
-        )
-        .unwrap();
+        let path = folder.join(ROLLING_FILE);
+        let initial = b"{\"source\":\"system\",\"speaker\":\"s2\",\"text\":\"Remote\"}\n\
+                        {\"source\":\"microphone\",\"speaker\":\"s2\",\"text\":\"Local\"}\n";
+        fs::write(&path, initial).unwrap();
         let mut reader = RollingReader::default();
         let first = reader.read(folder).unwrap();
         assert!(lines(&first).iter().all(|line| line.speaker.is_none()));
@@ -313,14 +296,7 @@ mod tests {
             ("recording", "Bobby", Some("Bobby")),
             ("complete", "Charlie", None),
         ] {
-            fs::write(
-                folder.join("manifest.json"),
-                serde_json::json!({
-                    "status": status, "speakers": [{"id": "s2", "name": name, "from": "call_app"}],
-                })
-                .to_string(),
-            )
-            .unwrap();
+            write_manifest(folder, status, name);
             let candidate = reader.read(folder).unwrap();
             assert_eq!((candidate.bytes_read, candidate.records_parsed), (0, 0));
             let rows = lines(&candidate);
@@ -332,5 +308,18 @@ mod tests {
             reader.commit(candidate.cursor);
         }
         assert_eq!(reader.read(folder).unwrap().result, Read::Same);
+
+        write_manifest(folder, "recording", "Dana");
+        let extended = [initial.as_slice(), b"{\"text\":\"extra\"}\n"].concat();
+        replace(&path, extended);
+        let reset = reader.read(folder).unwrap();
+        assert_eq!(reset.records_parsed, 3);
+        assert_eq!(lines(&reset)[0].speaker.as_deref(), Some("Dana"));
+        reader.commit(reset.cursor);
+
+        write_manifest(folder, "recording", " Dana ");
+        let extended = [extended.as_slice(), b"{\"text\":\"new suffix\"}\n"].concat();
+        replace(&path, extended);
+        assert_eq!(reader.read(folder).unwrap().records_parsed, 1);
     }
 }
