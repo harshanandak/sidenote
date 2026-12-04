@@ -37,7 +37,50 @@ fn matching_proposals(
     })
 }
 
-fn filter_counts(m: &MemState) -> [(Tab, &'static str, usize); 4] {
+#[cfg(test)]
+thread_local! {
+    static FILTER_COUNT_SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+type FilterCounts = [(Tab, &'static str, usize); 4];
+
+pub(super) struct CachedFilterCounts {
+    search: String,
+    kind: Option<RecordType>,
+    scope: Scope,
+    project: Option<String>,
+    meeting: Option<String>,
+    today: NaiveDate,
+    counts: FilterCounts,
+}
+
+fn filter_counts(m: &MemState) -> FilterCounts {
+    let search = m.search.text.trim();
+    if let Some(cached) = m.filter_count_cache.borrow().as_ref()
+        && cached.search == search
+        && cached.kind == m.kind
+        && cached.scope == m.scope
+        && cached.project == m.project
+        && cached.meeting == m.meeting
+        && cached.today == m.today
+    {
+        return cached.counts;
+    }
+
+    let counts = compute_filter_counts(m, &search.to_lowercase());
+    *m.filter_count_cache.borrow_mut() = Some(CachedFilterCounts {
+        search: search.into(),
+        kind: m.kind,
+        scope: m.scope,
+        project: m.project.clone(),
+        meeting: m.meeting.clone(),
+        today: m.today,
+        counts,
+    });
+    counts
+}
+
+fn compute_filter_counts(m: &MemState, query: &str) -> FilterCounts {
     let (mut pending, mut review) = (0, 0);
     for pp in matching_proposals(m, m.kind, None) {
         if proposal_tab(pp) == Tab::Conflicts {
@@ -52,11 +95,12 @@ fn filter_counts(m: &MemState) -> [(Tab, &'static str, usize); 4] {
         0
     };
     let mut accepted = 0;
-    let query = m.search.text.trim().to_lowercase();
+    #[cfg(test)]
+    FILTER_COUNT_SEARCHES.set(FILTER_COUNT_SEARCHES.get() + 1);
     for record in &m.records {
         let in_all = m.record_matches_tab(record, Tab::All);
         let in_accepted = m.record_matches_tab(record, Tab::Accepted);
-        if (in_all || in_accepted) && m.record_matches_filters(record, &query) {
+        if (in_all || in_accepted) && m.record_matches_filters(record, query) {
             all += usize::from(in_all);
             accepted += usize::from(in_accepted);
         }
@@ -105,6 +149,93 @@ mod tests {
         fs,
         time::{Duration, Instant},
     };
+
+    #[test]
+    fn toolbar_reuses_filter_count_search_until_inputs_change() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new_in(Some(core::StateStore::new(root.path().to_owned())), false);
+        let palette = theme::palette(false);
+        let kit = theme::kit(&palette);
+        let apply_records = |m: &mut MemState, records: &[MemoryRecord]| {
+            m.apply_file(MemoryView {
+                file: MemoryFile {
+                    records: records.to_vec(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+        };
+        let mut records: Vec<MemoryRecord> = ["first", "second"]
+            .into_iter()
+            .map(|id| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "type": "decision", "text": "Synthetic needle",
+                    "project": "Workshop", "sources": [], "status": "active",
+                    "basis": "source_supported", "updated_at": "2026-11-01T00:00:00Z",
+                    "source_fingerprint": id
+                }))
+                .unwrap()
+            })
+            .collect();
+        state.memory.search = TextEdit::new("needle");
+        apply_records(&mut state.memory, &records[..1]);
+        FILTER_COUNT_SEARCHES.set(0);
+        for tab in [Tab::All, Tab::Accepted, Tab::Review, Tab::Conflicts]
+            .into_iter()
+            .cycle()
+            .take(12)
+        {
+            state.memory.tab = tab;
+            let _ = toolbar(&state, &kit, palette, &mut Vec::new());
+        }
+        assert_eq!(FILTER_COUNT_SEARCHES.get(), 1, "12 toolbar rebuilds");
+
+        let check_saved_counts = |m: &MemState, wanted, searches| {
+            let counts = filter_counts(m);
+            assert_eq!(counts[2], (Tab::All, "All", wanted));
+            assert_eq!(counts[3], (Tab::Accepted, "Accepted", wanted));
+            assert_eq!(FILTER_COUNT_SEARCHES.get(), searches);
+        };
+        apply_records(&mut state.memory, &records[..1]);
+        check_saved_counts(&state.memory, 1, 1);
+
+        apply_records(&mut state.memory, &records);
+        check_saved_counts(&state.memory, 2, 2);
+        records[1].text = Some("Synthetic update".into());
+        apply_records(&mut state.memory, &records);
+        check_saved_counts(&state.memory, 1, 3);
+        apply_records(&mut state.memory, &records[1..]);
+        check_saved_counts(&state.memory, 0, 4);
+
+        state.memory.search = TextEdit::new(" UPDATE ");
+        check_saved_counts(&state.memory, 1, 5);
+        state.memory.kind = Some(RecordType::Person);
+        check_saved_counts(&state.memory, 0, 6);
+
+        state.memory.kind = None;
+        state.memory.search = TextEdit::new("delivery");
+        check_saved_counts(&state.memory, 0, 7);
+        let mut projects = core::Projects::default();
+        projects.projects.push("Workshop".into());
+        projects
+            .aliases
+            .insert("Delivery".into(), "Workshop".into());
+        state.memory.apply_snapshot(Snapshot {
+            settled: Vec::new(),
+            mutation_generation: 0,
+            projects,
+            file: MemoryView {
+                file: MemoryFile {
+                    records: records[1..].to_vec(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            preview: None,
+            legacy: String::new(),
+        });
+        check_saved_counts(&state.memory, 1, 8);
+    }
 
     #[test]
     fn memory_view_counts_follow_the_filtered_rows() {

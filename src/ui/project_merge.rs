@@ -156,14 +156,8 @@ impl State {
                     self.refresh_list();
                 }
                 if let Some(file) = change.memory {
-                    self.memory.records = file.records;
-                    self.memory.events = file.events;
-                    self.memory.proposals = file
-                        .proposals
-                        .into_iter()
-                        .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
-                        .collect();
-                    self.memory.projects = self.tasks.projects.clone();
+                    self.memory.replace_entries(file);
+                    self.memory.replace_projects(self.tasks.projects.clone());
                     self.memory.project = self
                         .memory
                         .project

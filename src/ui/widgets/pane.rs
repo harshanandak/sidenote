@@ -414,7 +414,7 @@ mod tests {
         assert!(memory.find("memory-panel").is_some() && pane_open(&memory.state));
         memory.update(|s, _| {
             s.cancel_memory_edit();
-            s.memory.records.clear();
+            s.memory.replace_entries(Default::default());
         });
         memory.frame(0.0);
         assert!(memory.state.memory.panel && memory.find("memory-panel").is_none());
