@@ -197,7 +197,7 @@ mod tests {
     facts_fixture!(
         saved_resume_agrees_with_the_pill_and_keeps_the_accumulated_clock,
         |rt| {
-            rt.update(|s, tx| s.select("1800000000000-1", tx));
+            rt.update(|s, tx| s.select(&s.meetings[0].id.clone(), tx));
             observe_start(&mut rt, Phase::Paused, Some("1800001000000-2"));
             assert_eq!(
                 element(&rt, "meeting-recorded-time").text.as_deref(),
