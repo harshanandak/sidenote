@@ -311,7 +311,7 @@ mod tests {
 
         write_manifest(folder, "recording", "Dana");
         let extended = [initial.as_slice(), b"{\"text\":\"extra\"}\n"].concat();
-        replace(&path, extended);
+        replace(&path, &extended);
         let reset = reader.read(folder).unwrap();
         assert_eq!(reset.records_parsed, 3);
         assert_eq!(lines(&reset)[0].speaker.as_deref(), Some("Dana"));
