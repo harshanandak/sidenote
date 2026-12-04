@@ -81,7 +81,11 @@ impl DirtySet {
         }
         self.burst
             .as_ref()
-            .map(|burst| (burst.last + QUIET).min(burst.first + MAX_DELAY))
+            .map(|burst| {
+                // Saturate at the event time: a clock near its limit scans at once instead of panicking.
+                let quiet = burst.last.checked_add(QUIET).unwrap_or(burst.last);
+                quiet.min(burst.first.checked_add(MAX_DELAY).unwrap_or(burst.first))
+            })
             .into_iter()
             .chain(self.retry_at)
             .min()
@@ -155,9 +159,12 @@ mod tests {
         assert_ne!(first_id, trailing_id);
         scheduler.scan_finished(first_id, Some(at(start, 431)));
         assert!(scheduler.scan_started(at(start, 431)).is_none());
+        scheduler.event(at(start, 440), root("peers"));
+        scheduler.scan_finished(first_id, None);
         scheduler.scan_finished(trailing_id, None);
-        assert_eq!(scheduler.due(), None);
-        assert!(scheduler.scan_started(at(start, 1000)).is_none());
+        assert_eq!(scheduler.due(), Some(at(start, 590)));
+        let third = scheduler.scan_started(at(start, 590)).unwrap();
+        assert_eq!(third.roots, roots(&["peers"]));
     }
 
     #[test]
