@@ -373,6 +373,8 @@
 
   "src/listener/heartbeat.rs": "28cec0bad548062894f443c8b6794d837a58dc3e8031ad0670092f746c894ec9",
 
+  "src/listener/lifecycle_tests.rs": "a97d38da3efa22916fc4f2fcddcdb9127e8055e814f9436fdbc6b4311dce670d",
+
   "src/listener/notes_environment.rs": "b85bae5ba16ec6573436ece7f015be773c339cff789e31691b4b6e9d5af6329a",
 
   "src/listener/status.rs": "1cf357c095a69a33f72af7d25793b4c7671efa8375e5bdf261434396d06258a3",
