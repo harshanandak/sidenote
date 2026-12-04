@@ -15,7 +15,7 @@ fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let mut cleanup_failed = false;
     for m in meeting_parts::list(root)?
         .into_iter()
-        .filter(|m| m.phase != SavedPhase::Ended)
+        .filter(|m| m.phase != SavedPhase::Ended || m.pending_start_ms.is_some())
     {
         if !m.is_empty() {
             candidates.push(m);
@@ -112,9 +112,16 @@ impl State {
             };
             match candidates {
                 Ok((mut all, mut cleanup_failed)) => {
+                    if restoring {
+                        self.hex.restored_pending_starts = all
+                            .iter()
+                            .filter_map(|m| Some((m.id.clone(), m.pending_start_ms?)))
+                            .collect();
+                    }
                     all.sort_by_key(|m| {
                         (
                             recovered_owner.is_some_and(|owner| owner.id == m.id),
+                            m.pending_start_ms.is_some() && !m.parts.is_empty(),
                             m.parts.first().map(|p| p.started_ms),
                         )
                     });
@@ -199,6 +206,7 @@ impl State {
         }
         if let Some(m) = &mut live.session
             && m.pending_start_ms.is_some()
+            && !self.hex.pending_recovery_in_flight
             && let Ok(Some(saved)) = meeting_parts::read(&root, &m.id)
             && saved.parts.len() > m.parts.len()
         {
@@ -243,6 +251,7 @@ impl State {
         {
             live.generate_after_pause = false;
             live.pause_save_pending = false;
+            live.recovering_part = false;
             live.phase = Phase::Recording;
         }
         live.parts_checked = Some(Instant::now());
@@ -582,13 +591,99 @@ impl State {
         }
     }
 
-    pub(in crate::ui) fn parts_recover_interrupted_start(&mut self) {
-        let Some(meeting) = self.live.as_mut().and_then(|live| live.session.as_mut()) else {
+    pub(in crate::ui) fn parts_recover_interrupted_starts(&mut self, observed: Instant) {
+        if self.hex.pending_recovery_in_flight {
+            return;
+        }
+        let session = self.live.as_ref().map(|live| live.recording_id);
+        let shown = self.live.as_ref().and_then(|live| live.session.as_ref());
+        let age = observed.elapsed().as_millis().min(i64::MAX as u128) as i64;
+        let observed_ms = chrono::Utc::now().timestamp_millis().saturating_sub(age);
+        let mut hidden: Vec<_> = self
+            .hex
+            .restored_pending_starts
+            .iter()
+            .filter(|(id, since)| {
+                shown.is_none_or(|m| m.id != *id)
+                    && observed_ms > since.saturating_add(START_WAIT.as_millis() as i64)
+            })
+            .cloned()
+            .collect();
+        let pending = shown
+            .filter(|_| {
+                self.pending_recording_start()
+                    && self.start_confirmation_left_at(observed) == Some(Duration::ZERO)
+            })
+            .and_then(|m| Some((m.pending_start_ms?, m.clone())));
+        if hidden.is_empty() && pending.is_none() {
+            return;
+        }
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        self.hex.pending_recovery_in_flight = self.hex_spawn(move |_| {
+            let worker = std::thread::current().id();
+            hidden.retain(|(id, since)| {
+                let mut meeting = match meeting_parts::read(&root, id) {
+                    Ok(Some(m)) if m.pending_start_ms == Some(*since) => m,
+                    Ok(_) => return true,
+                    Err(_) => return false,
+                };
+                match meeting.recover_pending_start(&root, &hex) {
+                    Ok(PendingStartRecovery::Adopted) => meeting.restore_view(&root, &hex).is_ok(),
+                    Ok(PendingStartRecovery::Unmatched) => {
+                        let draft = meeting.parts.is_empty().then_some(Draft::Empty);
+                        meeting_parts::retire_start(&root, id, *since, draft).is_ok()
+                    }
+                    _ => false,
+                }
+            });
+            let shown = pending.and_then(|(since, mut meeting)| {
+                let outcome = meeting.recover_pending_start(&root, &hex).ok()?;
+                Some((since, meeting, outcome))
+            });
+            hex::Msg::PendingStartsRecovered {
+                worker,
+                session,
+                hidden,
+                shown,
+            }
+        });
+    }
+
+    pub(in crate::ui) fn parts_pending_starts_recovered(
+        &mut self,
+        session: Option<u64>,
+        hidden: &[(String, i64)],
+        shown: Option<(i64, Meeting, PendingStartRecovery)>,
+    ) {
+        self.hex.pending_recovery_in_flight = false;
+        if self.live.as_ref().map(|live| live.recording_id) != session {
+            return;
+        }
+        self.hex
+            .restored_pending_starts
+            .retain(|key| !hidden.contains(key));
+        let Some((since, meeting, outcome)) = shown else {
             return;
         };
-        match meeting.recover_pending_start(&core::state_dir(), &core::meetings_dir()) {
-            Ok(PendingStartRecovery::Adopted) => self.parts_paused(),
-            Ok(PendingStartRecovery::Unmatched) => self.parts_start_failed(),
+        let can_retire = self.hex_stop_confirmed()
+            && !self.hex_record_busy()
+            && self.start_confirmation_left() == Some(Duration::ZERO);
+        let Some(live) = self.live.as_mut().filter(|live| {
+            !live.start_failed
+                && live
+                    .session
+                    .as_ref()
+                    .is_some_and(|m| m.id == meeting.id && m.pending_start_ms == Some(since))
+        }) else {
+            return;
+        };
+        match outcome {
+            PendingStartRecovery::Adopted if meeting.pending_start_ms.is_none() => {
+                live.session = Some(meeting);
+                self.parts_paused();
+            }
+            PendingStartRecovery::Unmatched if can_retire => self.parts_start_failed(),
             _ => {}
         }
     }

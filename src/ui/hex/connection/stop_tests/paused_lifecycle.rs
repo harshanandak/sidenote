@@ -234,11 +234,14 @@ paused_test!(interrupted_resume_reopens_the_original_pause, {
     let incomplete = core::meetings_dir().join("400-4");
     std::fs::create_dir_all(incomplete.join("manifest.json")).unwrap();
     deliver_status(&mut reopened);
+    reopened.update(|s, _| finish_part_recovery(s));
     assert_restored(&reopened, &paused, expired);
     std::fs::remove_dir(incomplete.join("manifest.json")).unwrap();
     std::fs::remove_dir(incomplete).unwrap();
 
     deliver_status(&mut reopened);
+    reopened.update(|s, _| finish_part_recovery(s));
+    reopened.frame(0.2);
     assert_restored(&reopened, &paused, None);
     let saved = meeting_parts::read(&root, &paused.id).unwrap().unwrap();
     assert_eq!(saved.pending_start_ms, None);
