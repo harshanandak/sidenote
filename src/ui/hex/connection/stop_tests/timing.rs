@@ -180,7 +180,6 @@ fn timing_lines_carry_no_title_id_or_path() {
         .filter_map(|line| line.split_once(" listener: timing "))
         .map(|(_, line)| line)
         .collect();
-    // The first UI observation is the baseline, and requests sent before it have negative times.
     assert_eq!(timing.len(), 7, "{timing:#?}");
     for (line, pattern) in timing.iter().zip([
         r"^ui at_ms=\d+ mono_ms=\d+ shown=none live=none session=none visible=true$",
@@ -198,8 +197,7 @@ fn timing_lines_carry_no_title_id_or_path() {
         );
     }
     let times =
-        regex::Regex::new(r" sent_ms=(-?\d+) .* prev_sent_ms=(-?\d+) prev_state=recording$")
-            .unwrap();
+        regex::Regex::new(r" sent_ms=(\S+) .* prev_sent_ms=(\S+) prev_state=recording$").unwrap();
     let recording = times.captures(timing[3]).unwrap();
     let stop = times.captures(timing[4]).unwrap();
     let prev_sent_ms: i64 = stop[2].parse().unwrap();
