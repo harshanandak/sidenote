@@ -68,7 +68,12 @@ fn growing_status(api: &Fixture, state: &mut State, id: Option<&'static str>, at
     status(api, state, "recording", id, at);
 }
 
-fn assert_recovered(state: &State, id: &str) {
+fn assert_recovered(state: &mut State, id: &str) {
+    finish_part_recovery(state);
+    assert_recording(state, id);
+}
+
+fn assert_recording(state: &State, id: &str) {
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.session.as_ref().unwrap().id, id);
     assert_eq!(live.phase, Phase::Recording);
@@ -120,7 +125,7 @@ restart_test!(owned_audio_growth_needs_fresh_unambiguous_samples, {
     assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
     audio(56);
     status(&api, &mut state, "recording", None, START);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
 });
 
 restart_test!(resumed_owner_replaces_the_newer_paused_fallback, {
@@ -140,7 +145,7 @@ restart_test!(resumed_owner_replaces_the_newer_paused_fallback, {
         other.id
     );
     growing_status(&api, &mut state, None, START);
-    assert_recovered(&state, &owner.id);
+    assert_recovered(&mut state, &owner.id);
     assert_eq!(saved(&other.id).phase, parts::Phase::Paused);
 });
 
@@ -157,7 +162,18 @@ restart_test!(wire_start_estimate_can_follow_the_manifest, {
     .unwrap();
     assert_eq!(meeting.parts[0].started_ms, START + 500);
     growing_status(&api, &mut state, None, START + 500);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
+});
+
+restart_test!(owned_audio_growth_survives_whole_second_window_jitter, {
+    let (api, mut state) = restart_fixture();
+    let meeting = owned();
+    audio(44);
+    status(&api, &mut state, "recording", None, START + 2_800);
+    assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
+    audio(48);
+    status(&api, &mut state, "recording", None, START + 3_200);
+    assert_recovered(&mut state, &meeting.id);
 });
 
 restart_test!(old_incomplete_directories_do_not_block_recovery, {
@@ -168,7 +184,67 @@ restart_test!(old_incomplete_directories_do_not_block_recovery, {
     fs::create_dir_all(hex.join("2000-3")).unwrap();
     fs::write(hex.join("2000-3/manifest.json"), r#"{"status":"complete"}"#).unwrap();
     growing_status(&api, &mut state, None, START);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
+});
+
+restart_test!(ended_meeting_restores_an_in_flight_resume, {
+    let (api, mut state) = restart_fixture();
+    let meeting = owned();
+    manifest(ACTIVE, START, "complete");
+    let root = core::state_dir();
+    let mut ended = parts::end_in_hex(&root, &meeting.id, ACTIVE)
+        .unwrap()
+        .unwrap();
+    let resumed = "160000-2";
+    ended.pending_start_ms = Some(159_000);
+    ended.save(&root).unwrap();
+    assert_eq!(saved(&meeting.id).phase, parts::Phase::Ended);
+    manifest(resumed, 160_000, "recording");
+    status(&api, &mut state, "recording", Some(resumed), 160_000);
+    assert_recording(&state, &meeting.id);
+    let resumed = saved(&meeting.id);
+    assert_eq!(resumed.parts[1].id, "160000-2");
+    assert_eq!(resumed.pending_start_ms, None);
+    assert_eq!(resumed.terminal_reason, None);
+    api.assert_stops(0);
+});
+
+restart_test!(fresh_idle_retires_an_unshown_interrupted_start, {
+    let (api, mut state) = restart_fixture();
+    let mut paused = owned();
+    manifest(ACTIVE, START, "complete");
+    let root = core::state_dir();
+    paused.pause(&root).unwrap();
+    let abandoned = parts::Meeting::pending(&root, 160_000).unwrap();
+    state.parts_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        paused.id
+    );
+    assert_eq!(saved(&abandoned.id).pending_start_ms, Some(160_000));
+    status(&api, &mut state, "unknown", None, 0);
+    assert_eq!(saved(&abandoned.id).pending_start_ms, Some(160_000));
+    status(&api, &mut state, "idle", None, 0);
+    finish_part_recovery(&mut state);
+    assert!(parts::read(&root, &abandoned.id).unwrap().is_none());
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        paused.id
+    );
+});
+
+restart_test!(pending_start_recovery_does_not_read_on_the_caller, {
+    let (_api, mut state) = restart_fixture();
+    let pending = parts::Meeting::pending(&core::state_dir(), 160_000).unwrap();
+    manifest("160500-2", 160_500, "complete");
+    state.parts_sync();
+    let scope = core::file_reads::Scope::begin();
+    state.parts_recover_interrupted_starts(Instant::now());
+    assert_eq!(scope.stats().reads, 0);
+    assert_eq!(scope.stats().entries, 0);
+    drop(scope);
+    finish_part_recovery(&mut state);
+    assert_eq!(saved(&pending.id).parts[0].id, "160500-2");
 });
 
 restart_test!(transient_status_and_an_empty_wire_id_allow_recovery, {
@@ -179,7 +255,7 @@ restart_test!(transient_status_and_an_empty_wire_id_allow_recovery, {
         assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
     }
     growing_status(&api, &mut state, Some(""), START);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
 });
 
 restart_test!(failed_save_keeps_both_phases_paused_and_allows_retry, {
@@ -192,6 +268,7 @@ restart_test!(failed_save_keeps_both_phases_paused_and_allows_retry, {
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
     growing_status(&api, &mut state, None, START);
+    finish_part_recovery(&mut state);
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Paused);
     assert_eq!(live.session.as_ref().unwrap().phase, parts::Phase::Paused);
@@ -199,5 +276,13 @@ restart_test!(failed_save_keeps_both_phases_paused_and_allows_retry, {
     assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
     audio(52);
     status(&api, &mut state, "recording", None, START);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
+});
+
+restart_test!(recording_recovery_runs_off_the_status_thread, {
+    let (api, mut state) = restart_fixture();
+    let meeting = owned();
+    growing_status(&api, &mut state, None, START);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+    assert_recovered(&mut state, &meeting.id);
 });

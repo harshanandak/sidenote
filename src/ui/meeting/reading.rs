@@ -3,7 +3,7 @@
 use super::note_frame::title_style;
 use super::*;
 use crate::ui::roles::{CONTROL, META, READ};
-use crate::ui::{cards, icons, notes_status, rows, tasks, widgets};
+use crate::ui::{icons, notes_status, rows, tasks, widgets};
 use rune::KeyEvent;
 use rune_kit::{Placement, Popover};
 use sidenote::core::{self, TaskItem, TaskStatus, Urgency, people::Side};
@@ -15,8 +15,6 @@ const POINT_GAP: f32 = 9.0;
 #[derive(Default)]
 pub(crate) struct RailVisit {
     done_open: bool,
-    questions_closed: bool,
-    tasks_closed: bool,
     memory_open: bool,
     kept: BTreeSet<usize>,
 }
@@ -44,173 +42,25 @@ impl State {
             self.back = None;
         }
     }
-
-    pub fn set_meeting_layout(&mut self, tabs: bool) {
-        let mut prefs = core::UiPrefs::load(&self.store.root);
-        prefs.meeting_tabs = tabs;
-        match prefs.save(&self.store.root) {
-            Ok(()) => {
-                self.meeting_ui.tabs = tabs;
-                *self.meeting_ui.sections.get_mut() = sections::Visit::default();
-                self.meeting_ui.status_open = false;
-                self.more_menu = None;
-            }
-            Err(_) => self.notice = Some("Could not save the meeting layout. Try again.".into()),
-        }
-    }
-    fn choose_summary_template(&mut self, id: &str, choice: &str) {
-        let mut prefs = core::UiPrefs::load(&self.store.root);
-        prefs
-            .meeting_summary_templates
-            .insert(id.into(), choice.into());
-        match prefs.save(&self.store.root) {
-            Ok(()) => {
-                self.meeting_ui.templates = prefs.meeting_summary_templates;
-                self.more_menu = None;
-            }
-            Err(_) => self.notice = Some("Could not save the summary template. Try again.".into()),
-        }
-    }
 }
 
-pub fn menu_items(s: &State, m: &Meeting, menu: El, p: Palette) -> El {
-    use crate::ui::widgets::{menu_row, menu_separator};
-    let group = |label| {
-        row()
-            .h(28.0)
-            .px(8.0)
-            .items_center()
-            .child(roles::META.line(label, p.faint))
-    };
-    let item = |name| menu_row(name, p, None, None, None);
-    let choice_item = |name, checked| {
-        item(name)
-            .role("menuitemcheckbox")
-            .checked(checked)
-            .focus_selected(checked)
-            .child(
-                icons::draw(&icons::CHECK, icons::ROW, p.soft)
-                    .opacity(if checked { 1.0 } else { 0.0 })
-                    .a11y_hidden(),
-            )
-    };
+pub fn menu_items(_s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     let id = m.id.clone();
-    let mut out = menu
-        .child(menu_separator(p))
-        .child(item("Ask model and effort").on_press(|s: &mut State| {
-            s.more_menu = None;
-            s.open_hex();
-            s.hex.section = crate::ui::hex::Section::Connect;
-            crate::ui::scene_scroll(s, "ask-agent-row");
-        }))
-        .child(item("Project").on_press({
-            let id = m.id.clone();
-            move |s: &mut State| {
-                s.more_menu = None;
-                s.project_menu = Some(id.clone());
-            }
-        }))
-        .child(item("Memory from this meeting").on_press({
-            let id = m.id.clone();
-            move |s: &mut State| {
-                s.more_menu = None;
-                s.open_memory();
-                s.memory.settle_all = true;
-                s.memory.settle_meeting = Some(id.clone());
-            }
-        }))
-        .child(group("View"))
-        .child(
-            choice_item("Summary", main_tab(s, m) == Tab::Summary).on_press(|s: &mut State| {
-                s.set_meeting_tab(Tab::Summary);
-                s.more_menu = None;
-            }),
-        )
-        .child(
-            choice_item("Your notes", main_tab(s, m) == Tab::Notes)
-                .disabled(m.notes.is_empty())
-                .focusable(!m.notes.is_empty())
-                .layer_opacity(if m.notes.is_empty() { 0.5 } else { 1.0 })
-                .on_press(|s: &mut State| {
-                    s.set_meeting_tab(Tab::Notes);
-                    s.more_menu = None;
-                }),
-        )
-        .child(menu_separator(p))
-        .child(group("Layout"))
-        .child(
-            choice_item("Reading", !s.meeting_ui.tabs)
-                .on_press(|s: &mut State| s.set_meeting_layout(false)),
-        )
-        .child(
-            choice_item("Tabs", s.meeting_ui.tabs)
-                .on_press(|s: &mut State| s.set_meeting_layout(true)),
-        )
-        .child(menu_separator(p))
-        .child(group("Next summary uses"));
-    let picked = picked_template(s, m);
-    for (title, choice, enabled) in [
-        ("Standard", "standard", true),
-        ("Your instructions", "custom", s.meeting_ui.custom),
-    ] {
-        let id = id.clone();
-        out = out.child(
-            choice_item(title, choice == picked)
-                .disabled(!enabled)
-                .focusable(enabled)
-                .layer_opacity(if enabled { 1.0 } else { 0.5 })
-                .on_press(move |s: &mut State| s.choose_summary_template(&id, choice)),
-        );
-    }
-    out = out.child(item("Edit summary prompt").on_press(|s: &mut State| {
-        s.more_menu = None;
-        s.open_hex();
-        s.hex.section = crate::ui::hex::Section::PromptLibrary;
-        crate::ui::scene_scroll(s, "agent-instructions");
-    }));
-    out = out.child(item("Write an email").on_press(|s: &mut State| {
+    let has_transcript = !m.lines.is_empty();
+    menu.child(
+        widgets::menu_row("Copy transcript", p, None, None, None)
+            .disabled(!has_transcript)
+            .focusable(has_transcript)
+            .layer_opacity(if has_transcript { 1.0 } else { 0.5 })
+            .on_press_tx(move |s: &mut State, tx| s.copy_transcript(&id, tx)),
+    )
+    .child(widgets::menu_row("Write an email", p, None, None, None).on_press(|s: &mut State| {
         s.more_menu = None;
         s.question = TextEdit::new(
             "Draft a short email about this meeting. Use only what was discussed and keep it ready to copy.",
         );
         s.question.focused = true;
-    }));
-    if !m.lines.is_empty() {
-        out = out.child(
-            item("Copy transcript")
-                .on_press_tx(move |s: &mut State, tx| s.copy_transcript(&id, tx)),
-        );
-    }
-    out
-}
-
-/// The instructions the next summary of this meeting will use: "standard" or "custom".
-fn picked_template(s: &State, m: &Meeting) -> &'static str {
-    let custom = s.meeting_ui.custom;
-    let generated = serde_json::from_str::<serde_json::Value>(&m.summary_raw)
-        .ok()
-        .and_then(|v| {
-            v.get("made_by")?
-                .get("instructions")?
-                .as_str()
-                .map(str::to_string)
-        });
-    let picked = s
-        .meeting_ui
-        .templates
-        .get(&m.id)
-        .map(String::as_str)
-        .unwrap_or(match generated.as_deref() {
-            Some("custom") => "custom",
-            Some(_) => "standard",
-            None if custom => "custom",
-            None => "standard",
-        });
-    if picked == "custom" && custom {
-        "custom"
-    } else {
-        "standard"
-    }
+    }))
 }
 
 fn fact(icon: &'static rune::Icon, p: Palette) -> El {
@@ -724,6 +574,23 @@ fn narrative(
             );
         }
     }
+    if !summary.to_settle.is_empty() {
+        let section = heading("Open questions", "sec-open-questions".into(), first, None);
+        body = body
+            .child(section)
+            .children(summary.to_settle.iter().enumerate().map(|(i, question)| {
+                let key = format!("summary-open-question-{i}");
+                let text = READ.wrap(&question.question, p.body).wrap_anywhere();
+                row()
+                    .w_full()
+                    .items_start()
+                    .gap(POINT_GAP)
+                    .py(2.0)
+                    .child(bullet("fact", &key, p))
+                    .child(text.key(key).selectable(true).grow(1.0).min_w(0.0))
+            }));
+        first = false;
+    }
     if !steps.is_empty() {
         body = body.child(
             col()
@@ -810,31 +677,36 @@ fn summary_has_content(summary: &core::Summary, has_steps: bool) -> bool {
         || !summary.context.is_empty()
         || !summary.topics.is_empty()
         || !summary.verify.is_empty()
+        || !summary.to_settle.is_empty()
 }
 
-fn rail_card(p: Palette) -> El {
-    cards::panel(p).px(14.0).py(12.0).gap(8.0)
+fn rail_section(gap: f32) -> El {
+    col().w_full().gap(gap)
 }
 
-fn rail_label(name: &str, count: Option<usize>, note: Option<El>, open: bool, p: Palette) -> El {
-    let icon = if open {
+fn rail_label(name: &str, count: Option<usize>, open: Option<bool>, p: Palette) -> El {
+    let icon = if open == Some(true) {
         &*icons::CHEVRON_DOWN
     } else {
         &*icons::CHEVRON_RIGHT
     };
-    let title = roles::Role {
-        lh: 18.0,
-        ..roles::NAME
+    let count_role = roles::Role {
+        size: 13.0,
+        lh: 20.0,
+        ..META
     };
-    row()
+    let label = row()
         .w_full()
         .items_center()
-        .gap(6.0)
-        .child(icons::draw(icon, 12.0, p.faint).a11y_hidden())
-        .child(title.wrap(name, p.ink))
-        .children(count.map(|n| META.line(n.to_string(), p.faint)))
-        .child(el().grow(1.0))
-        .children(note)
+        .gap(8.0)
+        .children(open.map(|_| icons::draw(icon, 12.0, p.faint).a11y_hidden()))
+        .child(roles::COMPACT_SECTION.line(name, p.ink))
+        .children(count.map(|n| count_role.line(n.to_string(), p.faint)));
+    if open.is_some() {
+        label
+    } else {
+        label.role("heading").level(3).label(name)
+    }
 }
 
 fn rail_disclosure(label: El, name: &str, open: bool, p: Palette, toggle: fn(&mut State)) -> El {
@@ -928,9 +800,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         .iter()
         .filter(|t| t.meeting_id == m.id && !t.manual)
         .partition(|t| t.done && !visit.kept.contains(&t.index));
-    let tasks_open = !visit.tasks_closed;
-    let questions_open = !visit.questions_closed;
-    let mut tasks_card = rail_card(p).key("meeting-tasks-card");
+    let mut tasks_section = rail_section(4.0).key("meeting-tasks-card");
     let mut task_body = col().w_full().gap(8.0);
     let task_notice = notes_status::tasks_notice(s, m, p);
     let groups: Vec<_> = [(false, "Ours"), (true, "They will")]
@@ -966,13 +836,9 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                 .line(format!("{late} late"), p.warn)
                 .key("meeting-late-count")
         });
-        let label = rail_label("Tasks", has_tasks.then_some(total), note, tasks_open, p);
-        tasks_card = tasks_card.child(
-            rail_disclosure(label, "Tasks", tasks_open, p, |s| {
-                s.meeting_ui.rail.tasks_closed ^= true
-            })
-            .key("meeting-task-count"),
-        );
+        let label =
+            rail_label("Tasks", has_tasks.then_some(total), None, p).key("meeting-task-count");
+        tasks_section = tasks_section.child(label.child(el().grow(1.0)).children(note));
         task_body = task_body.children(task_notice);
     }
     let mut keys = Vec::new();
@@ -1014,14 +880,9 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         }
     }
     let questions_card = (!m.summary.to_settle.is_empty()).then(|| {
-        let label = rail_label(
-            "Open questions",
-            Some(m.summary.to_settle.len()),
-            None,
-            questions_open,
-            p,
-        );
-        let list = col().w_full().gap(8.0).key("meeting-questions").children(
+        let count = m.summary.to_settle.len();
+        let label = rail_label("Open questions", Some(count), None, p);
+        let list = col().w_full().gap(5.0).key("meeting-questions").children(
             m.summary.to_settle.iter().enumerate().map(|(i, q)| {
                 let details = q.waits_on.as_ref().map_or_else(
                     || "Not answered yet".into(),
@@ -1035,7 +896,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                     .w_full()
                     .gap(2.0)
                     .pl(10.0)
-                    .py(2.0)
+                    .py(3.0)
                     .border_sides([0.0, 0.0, 0.0, 2.0], p.line)
                     .border_layout()
                     .key(format!("meeting-question-{i}"))
@@ -1047,21 +908,16 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                     .child(META.wrap(details, p.faint).wrap_anywhere())
             }),
         );
-        rail_card(p)
+        rail_section(5.0)
             .key("meeting-questions-card")
-            .child(
-                rail_disclosure(label, "Open questions", questions_open, p, |s| {
-                    s.meeting_ui.rail.questions_closed ^= true
-                })
-                .key("meeting-questions-toggle"),
-            )
-            .children(questions_open.then_some(list))
+            .child(label.key("meeting-questions-heading"))
+            .child(list)
     });
     use crate::ui::memory::settled;
     let memory = settled::meeting_count(s, m);
     let memory_card = (memory > 0).then(|| {
-        let label = rail_label("Memory", Some(memory), None, visit.memory_open, p);
-        rail_card(p)
+        let label = rail_label("Memory", Some(memory), Some(visit.memory_open), p);
+        rail_section(4.0)
             .key("meeting-memory-card")
             .child(
                 rail_disclosure(label, "Memory", visit.memory_open, p, |s| {
@@ -1077,13 +933,10 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
     });
     let rail = col()
         .key("meeting-actions")
-        .gap(10.0)
+        .gap(24.0)
         .children(questions_card)
-        .children(show_tasks.then(|| tasks_card.children(tasks_open.then_some(task_body))))
+        .children(show_tasks.then(|| tasks_section.child(task_body)))
         .children(memory_card);
-    if !tasks_open {
-        keys.clear();
-    }
     let id = m.id.clone();
     rail.on_key(move |s: &mut State, e, tx| {
         if e.mods != rune::Mods::default() {
@@ -1590,7 +1443,6 @@ mod tests {
         let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
-        state.meeting_ui.tabs = false;
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.selected = id.map(str::to_owned);
         state.live = session;
@@ -1798,9 +1650,12 @@ mod tests {
             return;
         }
         let ready = header_fixture(40, false, false, None);
-        let empty = header_fixture(41, false, true, Some("routed"));
+        let questions_only = header_fixture(41, false, false, None);
         let title_only = header_fixture(42, false, false, None);
         let root = core::state_dir();
+        let mut prefs = core::UiPrefs::load(&root);
+        prefs.meeting_tabs = true;
+        prefs.save(&root).unwrap();
         let meetings = core::meetings_dir();
         let steps = [
             ("Sam", "Send the revised pricing sheet today"),
@@ -1809,14 +1664,18 @@ mod tests {
                 "Confirm the delivery window with the courier",
             ),
         ];
+        let questions = ["Who has maps?", "When do we meet?", "Who has keys?"];
         let summary_path = meetings.join(&ready).join("english-summary.json");
         let mut summary = serde_json::json!({
             "title": "Library open house",
             "made_by": {"language_passes": "routed"},
-            "to_settle": [{"question": "Who will bring extra maps?"}],
+            "verify": ["Check the room capacity."],
+            "to_settle": questions.map(|question| serde_json::json!({"question": question})),
             "todo": steps.map(|(owner, task)| serde_json::json!({"owner": owner, "task": task})),
         });
         std::fs::write(&summary_path, summary.to_string()).unwrap();
+        let path = meetings.join(&questions_only).join("english-summary.json");
+        std::fs::write(path, r#"{"to_settle":[{"question":"Who has it?"}]}"#).unwrap();
         let jobs = root.join("local/notes-jobs");
         std::fs::create_dir_all(&jobs).unwrap();
         std::fs::write(
@@ -1836,7 +1695,7 @@ mod tests {
         let mut rt = header_list(
             HEADER_VIEWPORTS[0],
             false,
-            &[&ready, &empty, &title_only],
+            &[&ready, &questions_only, &title_only],
             None,
         );
         rt.update(|s, _| {
@@ -1852,6 +1711,7 @@ mod tests {
         press_visible(&mut rt, &format!("meeting-{title_only}"));
         section_absent(&rt, "meeting-notes-state-text");
         section_absent(&rt, "meeting-next-steps");
+        section_absent(&rt, "sec-open-questions");
         element(&rt, "meeting-empty-summary");
         press_visible(&mut rt, "meeting-back");
         let open = |rt: &mut Runtime<State>, id: &str| {
@@ -1860,11 +1720,25 @@ mod tests {
             assert_eq!(status.text.as_deref(), Some("Notes are ready"));
             assert!(status.rect[0] + status.rect[2] <= element(rt, "meeting-date").rect[0]);
         };
-        open(&mut rt, &empty);
+        open(&mut rt, &questions_only);
+        shown(&rt, "summary-open-question-0", "Who has it?");
         section_absent(&rt, "meeting-next-steps");
         press_visible(&mut rt, "meeting-back");
         let id = &ready;
         open(&mut rt, id);
+        let mut y = element(&rt, "sec-open-questions").rect[1];
+        assert!(element(&rt, "verify-0").rect[1] < y);
+        section_focus(&mut rt, "section-mark-sec-open-questions");
+        for (i, question) in questions.into_iter().enumerate() {
+            let key = format!("summary-open-question-{i}");
+            let top = element(&rt, &key).rect[1];
+            assert!(top > y);
+            y = top;
+            rt.update(|_, tx| tx.select_all_text(&key));
+            rt.frame(0.0);
+            assert_eq!(element(&rt, &key).selected.as_deref(), Some(question));
+        }
+        assert!(element(&rt, "sec-next-steps").rect[1] > y);
         let text_under = |rt: &Runtime<State>, key: &str| {
             let path = element(rt, key).path + "/";
             rt.elements()
@@ -1886,13 +1760,17 @@ mod tests {
             task_copy(&rt, i, owner, title);
         }
         let rail = [
-            ("meeting-questions-toggle", "Open questions"),
+            ("meeting-questions-heading", "Open questions"),
             ("meeting-task-count", "Tasks"),
             ("meeting-memory-toggle", "Memory"),
         ]
         .map(|(key, label)| {
             let item = element(&rt, key);
             assert_eq!(item.label.as_deref(), Some(label));
+            if label != "Memory" {
+                assert_eq!(item.role, "heading");
+                assert!(!item.focusable && item.expanded.is_none());
+            }
             item.rect[1]
         });
         assert!(rail[0] < rail[1] && rail[1] < rail[2]);
@@ -2108,6 +1986,8 @@ mod tests {
                     let pane = rect("meeting-pane");
                     let [x, y, w, _] = rect("meeting-title-row");
                     let rail = rect("meeting-actions");
+                    let section = element(&rt, "meeting-questions-card");
+                    assert_eq!(section.fill, rune::Color::TRANSPARENT);
                     assert_eq!(rail[1] - pane[1], 6.0, "{tab}, sidebar open {open}");
                     assert_eq!((rail[0] - x - w, rail[2]), (48.0, 304.0));
                     assert_eq!(y - pane[1], 2.0);
@@ -2170,21 +2050,25 @@ mod tests {
             r#"{"title":"Workshop","topics":[{"title":"Venue","points":[{"type":"decided","text":"Book the hall.","at":["00:06"]}]}],"to_settle":[{"question":"Who can open the hall?"}]}"#,
         )
         .unwrap();
-        for width in [900.0, 640.0, 390.0] {
-            let mut rt = reading_page_at(Some(&id), (width, 844.0), None);
+        for (width, height) in [(900, 844), (640, 844), (390, 780), (360, 480)] {
+            let size = (width as f32, height as f32);
+            let mut rt = reading_page_at(Some(&id), size, None);
             assert_isolated_catalog(&rt, &[&id]);
-            let check_actions = |rt: &mut Runtime<State>, viewport: &str| {
-                let key = "meeting-questions-toggle";
-                for expanded in [true, false] {
-                    rt.update(|_, tx| tx.scroll_to_bottom_instant(viewport));
-                    rt.settle_all();
-                    rt.frame(0.0);
-                    let toggle = element(rt, key);
-                    assert_eq!(toggle.label.as_deref(), Some("Open questions"));
-                    assert_eq!(toggle.expanded, Some(expanded));
-                    press_visible(rt, key);
-                    assert_eq!(rt.find("meeting-question-0").is_some(), !expanded);
-                }
+            let mut summary = None;
+            let mut check_actions = |rt: &mut Runtime<State>, viewport: &str| {
+                rt.update(|_, tx| tx.scroll_to_bottom_instant(viewport));
+                rt.settle_all();
+                rt.frame(0.0);
+                let question = element(rt, "meeting-question-0");
+                // Rune snaps the scroll clip to device pixels (paint/build.rs:1207).
+                const CLIP_SNAP: f32 = 0.5;
+                let [x, y, w, h] = question.rect;
+                let [vx, vy, vw, vh] = question.visible;
+                assert_eq!((vy, vh), (y, h));
+                assert!((vx - x).abs() <= CLIP_SNAP);
+                assert!((vx + vw - (x + w)).abs() <= CLIP_SNAP);
+                assert!(x >= 0.0 && x + w <= size.0);
+                assert_eq!((x, w), *summary.get_or_insert((x, w)));
             };
             check_actions(&mut rt, "meeting-scroll");
             press_visible(&mut rt, "meeting-transcript");

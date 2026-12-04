@@ -830,12 +830,19 @@ impl Meeting {
             && self.parts.last().is_some_and(|last| last.id == part)
     }
 
-    pub fn recover_recording(&mut self, root: &Path, part: &str) -> io::Result<bool> {
+    pub fn recover_recording(&mut self, root: &Path, hex: &Path, part: &str) -> io::Result<bool> {
         let _claim = self.claim(root)?;
         let record = path(root, &self.id)?;
         let _lock = store_io::lock(&record.with_extension("lock"))?;
         let mut saved = read_locked(&record, &self.id)?.ok_or(io::ErrorKind::NotFound)?;
         if !saved.can_recover_recording(part) {
+            return Ok(false);
+        }
+        // The UI may have waited on a notes save since it last saw the recording.
+        let manifest = hex.join(part).join("manifest.json");
+        let raw = super::meeting_router::inputs::Snapshot::read_file(&manifest, 1024 * 1024)?;
+        let manifest: serde_json::Value = serde_json::from_slice(&raw)?;
+        if manifest["status"] != "recording" || manifest["id"].as_str() != Some(part) {
             return Ok(false);
         }
         saved.phase = Phase::Recording;
