@@ -14,12 +14,13 @@ pub struct Identity(SigningKey);
 impl Identity {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn ephemeral() -> Self {
-        Self(SigningKey::generate(&mut OsRng))
+        let secret = Zeroizing::new(random32());
+        Self(SigningKey::from_bytes(&secret))
     }
 
     pub fn load_or_create(store: &Store) -> Result<Self> {
         if store.protected("identity")?.is_none() {
-            let secret = Zeroizing::new(SigningKey::generate(&mut OsRng).to_bytes());
+            let secret = Zeroizing::new(random32());
             store.insert_protected("identity", &protect(secret.as_ref())?)?;
         }
         let bytes = unprotect(&store.protected("identity")?.context("identity missing")?)?;
