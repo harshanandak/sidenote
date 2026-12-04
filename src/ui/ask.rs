@@ -926,7 +926,7 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     }
 }
 
-fn close_model_picker(s: &mut State) {
+pub(super) fn close_model_picker(s: &mut State) {
     s.ask_settings.local_picker.invalidate();
     s.runner_open = false;
 }
@@ -1118,13 +1118,11 @@ fn effort_index(group: &PickerGroup, model: Option<&str>) -> Option<usize> {
 }
 
 fn open_picker_models(s: &mut State, tx: &mut Tx, agent: &'static str, index: usize) {
-    if agent != "Local" {
-        s.ask_settings.local_picker.invalidate();
-    }
     s.ask_settings.picker_page = PickerPage::Models(agent);
     let key = if agent == "Local" {
         local_picker::FOCUS_KEY.to_owned()
     } else {
+        s.ask_settings.local_picker.invalidate();
         picker_group(s, agent).map_or_else(|| PICKER_RECOVERY.to_owned(), |_| model_key(index))
     };
     tx.focus_when_shown(key, tx.by_keys());

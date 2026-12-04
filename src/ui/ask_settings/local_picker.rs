@@ -1,9 +1,9 @@
 use super::{State, roles};
 use crate::ui::{
     Tx,
-    ask::{PickerPage, picker_model_row},
+    ask::{PickerPage, close_model_picker, picker_model_row},
     theme::Palette,
-    widgets::{self, ButtonRole},
+    widgets::{self, ButtonDisabled, ButtonRole},
 };
 use rune::{El, col, row};
 use sidenote::core::provider::{
@@ -130,17 +130,10 @@ pub(in crate::ui) fn rows(s: &State, p: Palette) -> Vec<El> {
             "Start the Local service, then try again. Choose Auto to return to your configured default.",
         ),
     };
-    let retry_label = if busy {
-        "Checking\u{2026}"
-    } else {
-        "Try again"
-    };
-    let retry_button = widgets::button(retry_label, FOCUS_KEY, ButtonRole::Secondary, p);
-    let retry_button = if busy {
-        retry_button.disabled(true).focusable(false)
-    } else {
-        retry_button.on_press_tx(retry)
-    };
+    let retry_label = if busy { "Checking…" } else { "Try again" };
+    let retry_button = widgets::button(retry_label, FOCUS_KEY, ButtonRole::Secondary, p)
+        .button_disabled(busy)
+        .on_press_tx(retry);
     let auto = widgets::button(
         "Use Auto",
         "ask-model-picker-use-auto",
@@ -166,8 +159,7 @@ pub(in crate::ui) fn rows(s: &State, p: Palette) -> Vec<El> {
             widgets::menu_row("Connection settings", p, None, None, None)
                 .key("ask-model-picker-local-settings")
                 .on_press(|s: &mut State| {
-                    s.ask_settings.local_picker.invalidate();
-                    s.runner_open = false;
+                    close_model_picker(s);
                     s.open_connection_settings();
                 }),
         );
@@ -231,17 +223,14 @@ mod tests {
         }
         let mut state = State::new();
         let settings = Settings::openrouter();
-        state.ask_settings.connection.settings = settings.clone();
+        let ask = &mut state.ask_settings;
+        ask.connection.settings = settings.clone();
+        ask.picker_page = PickerPage::Models("Local");
         state.question = TextEdit::new("Synthetic draft");
         state.runner_open = true;
-        state.ask_settings.picker_page = PickerPage::Models("Local");
         let local = endpoint(&settings);
         assert_eq!(Some(local.clone()), Endpoint::local(LOCAL_URL));
-        let send = state
-            .ask_settings
-            .local_picker
-            .start(local.clone())
-            .unwrap();
+        let send = ask.local_picker.start(local.clone()).unwrap();
         send.send(Ok(vec!["synthetic-model".into()])).unwrap();
         assert!(poll(&mut state, &mut Tx::default()));
         assert_eq!(state.ask_settings.connection.settings, settings);

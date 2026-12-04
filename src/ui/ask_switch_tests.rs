@@ -409,7 +409,7 @@ fn ask_picker_recovers_a_missing_agent_and_offers_local_retry() {
     assert_eq!(model.label.as_deref(), Some("Local large (30B)"));
     assert!(!model.focusable && !element(&rt, "ask-local-model-1").focusable);
     tap(&mut rt, "ask-model-picker-use-auto");
-    assert!(element(&rt, "ask-input").focused);
+    assert!(ask_editor(&rt).focused); // Rune focuses the editor inside the wrapper.
     assert_eq!(rt.state.question.text, "My question");
     assert!(!rt.state.runner_open);
 }
@@ -3458,7 +3458,11 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
     if in_parent("ask_card_model_chip_opens_the_picker_above_the_card") {
         return;
     }
-    for (mut rt, _) in ask_card_pages() {
+    use core::provider::{LOCAL_URL, OPENROUTER_URL};
+    for (base, mut rt) in [LOCAL_URL, OPENROUTER_URL]
+        .into_iter()
+        .flat_map(|base| ask_card_pages().map(move |(rt, _)| (base, rt)))
+    {
         let mut runner = core::list_runners()
             .unwrap()
             .into_iter()
@@ -3502,6 +3506,7 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
         rt.update(|s, _| {
             let connection = &mut s.ask_settings.connection.settings;
             connection.enabled = true;
+            connection.base_url = base.into();
             connection.model = "local-fixture-model".into();
         });
         settle_ask_bar(&mut rt);
@@ -3509,6 +3514,11 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
         tap(&mut rt, "ask-options");
         assert_rendered(&rt, "local-fixture-model", true);
         tap(&mut rt, "ask-options-model");
+        if base == LOCAL_URL {
+            assert!(rt.state.runner_open);
+            tap(&mut rt, "ask-model-picker-agent-Local");
+            tap(&mut rt, "ask-model-picker-local-settings");
+        }
         assert!(rt.state.on_hex());
         assert_eq!(
             rt.state
