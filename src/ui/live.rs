@@ -380,7 +380,7 @@ impl Live {
         &mut self,
         root: &Path,
         text: &str,
-        writer_stopped: bool,
+        writer_idle: bool,
         write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
     ) -> bool {
         // An older save can still overwrite or remove its own recovery file.
@@ -390,8 +390,8 @@ impl Live {
             std::process::id(),
             NEXT_CLOSE_RECOVERY.fetch_add(1, Ordering::Relaxed),
         ));
-        let recovered = if writer_stopped {
-            // A crashed writer needs a durable copy without another scheduling deadline.
+        let recovered = if writer_idle {
+            // Avoid a new scheduling deadline when there is no active writer.
             write_recovery(text, &path)
         } else {
             let (done, result) = mpsc::channel();
@@ -628,16 +628,15 @@ impl State {
             .live_writer
             .as_ref()
             .is_none_or(|writer| writer.drain(wait));
-        let had_writer = self.live_writer.is_some();
         self.live_saved();
-        let writer_stopped = had_writer && self.live_writer.is_none();
         if drained {
             self.live_writer = None;
         }
+        let writer_idle = self.live_writer.is_none();
         let safe = self.live.as_mut().is_none_or(|live| {
             let text = &self.live_notes.text;
             let safe = live.can_close(text)
-                || live.recover_on_close(&self.store.root, text, writer_stopped, write_recovery);
+                || live.recover_on_close(&self.store.root, text, writer_idle, write_recovery);
             live.close_failed = !safe;
             if !safe {
                 live.saving = Saving::Failed("Could not save the latest notes.".into());
