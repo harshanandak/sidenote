@@ -680,8 +680,8 @@ fn summary_has_content(summary: &core::Summary, has_steps: bool) -> bool {
         || !summary.to_settle.is_empty()
 }
 
-fn rail_section() -> El {
-    col().w_full().gap(4.0)
+fn rail_section(gap: f32) -> El {
+    col().w_full().gap(gap)
 }
 
 fn rail_label(name: &str, count: Option<usize>, open: Option<bool>, p: Palette) -> El {
@@ -800,7 +800,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         .iter()
         .filter(|t| t.meeting_id == m.id && !t.manual)
         .partition(|t| t.done && !visit.kept.contains(&t.index));
-    let mut tasks_section = rail_section().key("meeting-tasks-card");
+    let mut tasks_section = rail_section(4.0).key("meeting-tasks-card");
     let mut task_body = col().w_full().gap(8.0);
     let task_notice = notes_status::tasks_notice(s, m, p);
     let groups: Vec<_> = [(false, "Ours"), (true, "They will")]
@@ -879,10 +879,10 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
             task_body = task_body.child(rail_list(s, list, &folded, width, p));
         }
     }
-    let questions_section = (!m.summary.to_settle.is_empty()).then(|| {
+    let questions_card = (!m.summary.to_settle.is_empty()).then(|| {
         let count = m.summary.to_settle.len();
         let label = rail_label("Open questions", Some(count), None, p);
-        let list = col().w_full().key("meeting-questions").children(
+        let list = col().w_full().gap(5.0).key("meeting-questions").children(
             m.summary.to_settle.iter().enumerate().map(|(i, q)| {
                 let details = q.waits_on.as_ref().map_or_else(
                     || "Not answered yet".into(),
@@ -897,7 +897,6 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                     .gap(2.0)
                     .pl(10.0)
                     .py(3.0)
-                    .my(5.0)
                     .border_sides([0.0, 0.0, 0.0, 2.0], p.line)
                     .border_layout()
                     .key(format!("meeting-question-{i}"))
@@ -909,16 +908,16 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                     .child(META.wrap(details, p.faint).wrap_anywhere())
             }),
         );
-        rail_section()
+        rail_section(5.0)
             .key("meeting-questions-card")
             .child(label.key("meeting-questions-heading"))
             .child(list)
     });
     use crate::ui::memory::settled;
     let memory = settled::meeting_count(s, m);
-    let memory_section = (memory > 0).then(|| {
+    let memory_card = (memory > 0).then(|| {
         let label = rail_label("Memory", Some(memory), Some(visit.memory_open), p);
-        rail_section()
+        rail_section(4.0)
             .key("meeting-memory-card")
             .child(
                 rail_disclosure(label, "Memory", visit.memory_open, p, |s| {
@@ -935,9 +934,9 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
     let rail = col()
         .key("meeting-actions")
         .gap(24.0)
-        .children(questions_section)
+        .children(questions_card)
         .children(show_tasks.then(|| tasks_section.child(task_body)))
-        .children(memory_section);
+        .children(memory_card);
     let id = m.id.clone();
     rail.on_key(move |s: &mut State, e, tx| {
         if e.mods != rune::Mods::default() {
@@ -1444,7 +1443,6 @@ mod tests {
         let detect = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(detect);
-        state.meeting_ui.tabs = false;
         crate::ui::scene_agents(&mut state, &["codex"]);
         state.selected = id.map(str::to_owned);
         state.live = session;
@@ -1655,6 +1653,9 @@ mod tests {
         let questions_only = header_fixture(41, false, false, None);
         let title_only = header_fixture(42, false, false, None);
         let root = core::state_dir();
+        let mut prefs = core::UiPrefs::load(&root);
+        prefs.meeting_tabs = true;
+        prefs.save(&root).unwrap();
         let meetings = core::meetings_dir();
         let steps = [
             ("Sam", "Send the revised pricing sheet today"),
@@ -2053,7 +2054,8 @@ mod tests {
             let size = (width as f32, height as f32);
             let mut rt = reading_page_at(Some(&id), size, None);
             assert_isolated_catalog(&rt, &[&id]);
-            let check_actions = |rt: &mut Runtime<State>, viewport: &str| {
+            let mut summary = None;
+            let mut check_actions = |rt: &mut Runtime<State>, viewport: &str| {
                 rt.update(|_, tx| tx.scroll_to_bottom_instant(viewport));
                 rt.settle_all();
                 rt.frame(0.0);
@@ -2066,18 +2068,18 @@ mod tests {
                 assert!((vx - x).abs() <= CLIP_SNAP);
                 assert!((vx + vw - (x + w)).abs() <= CLIP_SNAP);
                 assert!(x >= 0.0 && x + w <= size.0);
-                (x, w)
+                assert_eq!((x, w), *summary.get_or_insert((x, w)));
             };
-            let summary = check_actions(&mut rt, "meeting-scroll");
+            check_actions(&mut rt, "meeting-scroll");
             press_visible(&mut rt, "meeting-transcript");
-            assert_eq!(check_actions(&mut rt, "transcript-scroll"), summary);
+            check_actions(&mut rt, "transcript-scroll");
             press_visible(&mut rt, "segment0");
             rt.update(|_, tx| tx.scroll_to_instant("meeting-scroll", 0.0, 0.0));
             rt.settle_all();
             rt.frame(0.0);
             press_visible(&mut rt, "meeting-source-pt-0-0");
             assert!(rt.state.transcript_open);
-            assert_eq!(check_actions(&mut rt, "transcript-scroll"), summary);
+            check_actions(&mut rt, "transcript-scroll");
         }
         isolated_process::acknowledge_pass();
     }

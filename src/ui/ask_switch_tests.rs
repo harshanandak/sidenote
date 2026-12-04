@@ -1136,9 +1136,9 @@ fn meeting_tasks_cards_keep_every_fact() {
     // meeting-summary, owner picks 10 and 11: the sections sit flush with the rail.
     let p = theme::palette(true);
     for key in ["meeting-tasks-card", "meeting-questions-card"] {
-        let section = element(&rt, key);
-        assert_eq!(section.radius, 0.0);
-        assert_eq!(section.fill, rune::Color::TRANSPARENT);
+        let card = element(&rt, key);
+        assert_eq!(card.radius, 0.0);
+        assert_eq!(card.fill, rune::Color::TRANSPARENT);
         assert!(rt.presented_pose(key).unwrap().shadows().is_empty());
     }
     let questions = element(&rt, "meeting-questions");
@@ -7690,6 +7690,10 @@ fn meeting_rail_sections_match_design() {
     assert_eq!(question.rect[0], questions[0]);
     assert_eq!(copy.rect[0] - question.rect[0], 12.0);
     assert_eq!(copy.rect[1] - question.rect[1], 3.0);
+    let heading = rect("meeting-questions-heading");
+    let [_, y, _, h] = question.rect;
+    assert_eq!(y - heading[1] - heading[3], 5.0);
+    assert_eq!(rect("meeting-question-1")[1] - y - h, 5.0);
     let first = rect("meeting-task-0");
     assert_eq!(rect("meeting-task-1")[1] - (first[1] + first[3]), 8.0);
 

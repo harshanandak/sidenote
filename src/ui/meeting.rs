@@ -30,7 +30,7 @@ pub struct ReadingUi {
     pub window_h: std::cell::Cell<f32>,
 }
 impl ReadingUi {
-    pub fn new(root: &std::path::Path, prefs: &sidenote::core::UiPrefs) -> Self {
+    pub fn new(root: &std::path::Path) -> Self {
         let custom = sidenote::core::agent_instructions::load(root)
             .ok()
             .is_some_and(|s| {
@@ -39,7 +39,7 @@ impl ReadingUi {
             });
         Self {
             custom,
-            tabs: prefs.meeting_tabs,
+            tabs: false,
             time_open: false,
             status_open: false,
             rail: reading::RailVisit::default(),
