@@ -6,6 +6,7 @@ use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, edwards::CompressedEd
 use hkdf::Hkdf;
 use rand_core::{CryptoRng, RngCore};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 /// Ed25519 elliptic curve group.
 #[derive(Debug, PartialEq, Eq)]
@@ -64,7 +65,9 @@ impl Group for Ed25519Group {
     where
         T: RngCore + CryptoRng,
     {
-        c2_Scalar::random(cspring)
+        let mut bytes = Zeroizing::new([0; 64]);
+        cspring.fill_bytes(bytes.as_mut());
+        c2_Scalar::from_bytes_mod_order_wide(&bytes)
     }
 
     fn scalar_neg(s: &c2_Scalar) -> c2_Scalar {

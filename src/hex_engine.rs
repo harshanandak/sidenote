@@ -777,6 +777,7 @@ impl HexEngine {
                 "share_dictation_shortcut",
                 "keyboard_model_switching.enabled",
                 "meetings.enabled",
+                crate::hex_labs::LIVE_CHAPTERS_SETTING,
                 "capture.enabled",
             ] {
                 if let Ok(extra) = lab_settings(key) {

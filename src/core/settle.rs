@@ -133,7 +133,72 @@ fn identity(task: &Value) -> String {
         .into()
 }
 pub(super) fn summary_lock(root: &Path) -> io::Result<MeetingClaim> {
-    MeetingClaim::lock(&root.join("local/settle-log.lock"))
+    MeetingClaim::lock(&root.join(LOCK_PATH))
+}
+
+const LOCK_PATH: &str = "local/settle-log.lock";
+const INTENT_MAX: u64 = 64 * 1024 * 1024;
+const OUTCOME_MAX: u64 = 4096;
+
+fn read_intent(
+    id: &str,
+    path: &Path,
+    read: fn(&Path, u64) -> io::Result<Vec<u8>>,
+) -> io::Result<Intent> {
+    if !valid_log_id(id) {
+        return Err(invalid("Settle history has an invalid entry."));
+    }
+    let mut intent: Intent = serde_json::from_slice(&read(path, INTENT_MAX)?)?;
+    let checksum = std::mem::take(&mut intent.checksum);
+    let expected = blake3::hash(&serde_json::to_vec(&intent)?);
+    if intent.version != 1
+        || intent.entries.is_empty()
+        || intent.id != id
+        || checksum != expected.to_hex().as_str()
+    {
+        return Err(invalid(
+            "Settle history could not be verified. Nothing was changed.",
+        ));
+    }
+    intent.checksum = checksum;
+    Ok(intent)
+}
+
+#[cfg(feature = "desktop")]
+pub fn recovery_lock(root: &Path) -> io::Result<super::meeting_delete::RecoveryLock> {
+    super::meeting_delete::RecoveryLock::open(root.join(LOCK_PATH))
+}
+
+#[cfg(feature = "desktop")]
+pub fn recovery_pending(root: &Path) -> io::Result<bool> {
+    use super::meeting_delete::{RECOVERY_LIMIT, recovery_read, recovery_scan};
+    let dir = root.join("memory/settle-log");
+    let mut intents = BTreeSet::new();
+    let mut outcomes = BTreeSet::new();
+    // Records are opened by pathname, so a directory swap-and-restore goes undetected (#929).
+    recovery_scan(&dir, 2 * RECOVERY_LIMIT, |entry| {
+        let name = entry.file_name();
+        let name = name
+            .to_str()
+            .ok_or_else(|| invalid("Invalid settle filename"))?;
+        if let Some(id) = name.strip_suffix(".intent.json") {
+            if intents.len() == RECOVERY_LIMIT {
+                return Err(invalid("Settle intent limit exceeded"));
+            }
+            read_intent(id, &dir.join(name), recovery_read)?;
+            intents.insert(id.to_owned());
+        } else if let Some(id) = name
+            .strip_suffix(".done.json")
+            .filter(|id| valid_log_id(id))
+        {
+            Store::decode_outcome(id, &recovery_read(&dir.join(name), OUTCOME_MAX)?)?;
+            outcomes.insert(id.to_owned());
+        } else {
+            return Err(invalid("Invalid settle outcome entry"));
+        }
+        Ok(())
+    })?;
+    Ok(!intents.is_subset(&outcomes))
 }
 
 impl Store {
@@ -151,8 +216,8 @@ impl Store {
         ids: &BTreeSet<String>,
     ) -> Result<Option<MeetingClaim>, super::meeting_delete::DeleteError> {
         use super::{failure::AtStage, meeting_delete::DeleteStage::Settle};
-        let lock = MeetingClaim::try_lock(&self.root.join("local/settle-log.lock"))
-            .map_err(|e| Settle.lock_error(e))?;
+        let lock =
+            MeetingClaim::try_lock(&self.root.join(LOCK_PATH)).map_err(|e| Settle.lock_error(e))?;
         for intent in self.intents().staged(Settle)? {
             if ids.contains(&intent.mutation.meeting)
                 && self.outcome(&intent).staged(Settle)?.is_none()
@@ -301,25 +366,7 @@ impl Store {
             let Some(id) = name.strip_suffix(".intent.json") else {
                 continue;
             };
-            if !valid_log_id(id) {
-                return Err(invalid("Settle history has an invalid entry."));
-            }
-            let bytes = store_io::read_bounded(&entry.path(), 64 * 1024 * 1024)?;
-            let mut intent: Intent = serde_json::from_slice(&bytes)?;
-            let checksum = std::mem::take(&mut intent.checksum);
-            if intent.version != 1
-                || intent.entries.is_empty()
-                || intent.id != id
-                || checksum
-                    != blake3::hash(&serde_json::to_vec(&intent)?)
-                        .to_hex()
-                        .as_str()
-            {
-                return Err(invalid(
-                    "Settle history could not be verified. Nothing was changed.",
-                ));
-            }
-            intent.checksum = checksum;
+            let intent = read_intent(id, &entry.path(), store_io::read_bounded)?;
             if intent.device == device {
                 out.push(intent);
             }
@@ -329,17 +376,18 @@ impl Store {
     }
     fn outcome(&self, intent: &Intent) -> io::Result<Option<Outcome>> {
         let path = self.dir().join(format!("{}.done.json", intent.id));
-        match store_io::read_bounded(&path, 4096) {
-            Ok(bytes) => {
-                let outcome: Outcome = serde_json::from_slice(&bytes)?;
-                if outcome.id != intent.id {
-                    return Err(invalid("Invalid settle outcome"));
-                }
-                Ok(Some(outcome))
-            }
+        match store_io::read_bounded(&path, OUTCOME_MAX) {
+            Ok(bytes) => Self::decode_outcome(&intent.id, &bytes).map(Some),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
+    }
+    fn decode_outcome(id: &str, bytes: &[u8]) -> io::Result<Outcome> {
+        let outcome: Outcome = serde_json::from_slice(bytes)?;
+        if outcome.id != id {
+            return Err(invalid("Invalid settle outcome"));
+        }
+        Ok(outcome)
     }
     fn finish(&self, intent: &Intent, applied: bool) -> io::Result<()> {
         let value = Outcome {
@@ -759,3 +807,6 @@ impl Store {
 }
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "desktop"))]
+mod recovery_tests;

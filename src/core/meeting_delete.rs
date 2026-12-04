@@ -550,7 +550,14 @@ fn suppression_path(state: &Path) -> PathBuf {
 
 fn read_suppression(state: &Path) -> io::Result<Suppression> {
     let path = suppression_path(state);
-    match super::meeting_router::inputs::Snapshot::read_file(&path, file_reads::SUMMARY_MAX) {
+    decode_suppression(super::meeting_router::inputs::Snapshot::read_file(
+        &path,
+        file_reads::SUMMARY_MAX,
+    ))
+}
+
+fn decode_suppression(bytes: io::Result<Vec<u8>>) -> io::Result<Suppression> {
+    match bytes {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Suppression::new()),
         Err(e) => Err(e),
@@ -649,6 +656,149 @@ fn claim_path(state: &Path, id: &str) -> io::Result<PathBuf> {
     Ok(state.join("local/deleted-meeting-claims").join(id))
 }
 
+const RECYCLE_LOCK: &str = "local/deleted-meetings.lock";
+
+#[cfg(feature = "desktop")]
+pub(crate) const RECOVERY_LIMIT: usize = 128;
+
+#[cfg(feature = "desktop")]
+pub(super) fn recovery_scan(
+    path: &Path,
+    limit: usize,
+    mut visit: impl FnMut(fs::DirEntry) -> io::Result<()>,
+) -> io::Result<()> {
+    let Some(m) = metadata(path)? else {
+        return Ok(());
+    };
+    if !m.is_dir() {
+        return Err(invalid());
+    }
+    let before = identity(path, &m)?;
+    #[cfg(target_os = "linux")]
+    let pin = store_io::checked_parent_existing(&path.join("unused"))?;
+    #[cfg(target_os = "linux")]
+    let enumeration = {
+        if identity(&pin.path, &fs::metadata(&pin.path)?)? != before {
+            return Err(invalid());
+        }
+        &pin.path
+    };
+    #[cfg(windows)]
+    let _pin = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        };
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let opened = file.metadata()?;
+        if !opened.is_dir() || crate::platform::linked(&opened) {
+            return Err(invalid());
+        }
+        file
+    };
+    #[cfg(not(target_os = "linux"))]
+    let enumeration = path;
+    for (index, entry) in fs::read_dir(enumeration)?.enumerate() {
+        if index == limit {
+            return Err(store_io::invalid("Recovery scan limit exceeded"));
+        }
+        visit(entry?)?;
+    }
+    if identity(path, &metadata(path)?.ok_or_else(invalid)?)? != before {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+pub(super) fn recovery_read(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+    use io::Read;
+    let mut bytes = Vec::new();
+    open_hex_file(path)?.take(cap + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > cap {
+        return Err(invalid());
+    }
+    Ok(bytes)
+}
+
+#[cfg(feature = "desktop")]
+pub struct RecoveryLock {
+    path: PathBuf,
+    held: Option<MeetingClaim>,
+}
+
+#[cfg(feature = "desktop")]
+impl RecoveryLock {
+    pub(crate) fn open(path: PathBuf) -> io::Result<Self> {
+        store_io::reject_reparse(&path)?;
+        let held = match open_hex_file(&path) {
+            Ok(file) => {
+                // On Windows the read handle denies the writer's exclusive read/write open.
+                #[cfg(unix)]
+                file.try_lock()?;
+                Some(MeetingClaim { _file: file })
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Self { path, held })
+    }
+
+    pub fn verify(&self) -> io::Result<()> {
+        // Writers leave their lock files in place. A new file invalidates an unlocked scan.
+        if self.held.is_none() && metadata(&self.path)?.is_some() {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub fn recovery_lock(state: &Path) -> io::Result<RecoveryLock> {
+    RecoveryLock::open(state.join(RECYCLE_LOCK))
+}
+
+#[cfg(feature = "desktop")]
+pub fn recovery_pending(state: &Path) -> io::Result<bool> {
+    let hidden = decode_suppression(recovery_read(
+        &suppression_path(state),
+        file_reads::SUMMARY_MAX,
+    ))?;
+    let mut owners: BTreeSet<_> = hidden.values().map(String::as_str).collect();
+    let mut pending = false;
+    let dir = state.join("local/deleted-meetings");
+    let mut remaining = 2 * 1024 * 1024;
+    // Records are opened by pathname, so a directory swap-and-restore goes undetected (#929).
+    recovery_scan(&dir, RECOVERY_LIMIT, |entry| {
+        let name = entry.file_name();
+        let id = name
+            .to_str()
+            .filter(|id| super::device::valid_id(id))
+            .ok_or_else(invalid)?;
+        let bytes = recovery_read(&dir.join(id).join("receipt.json"), remaining)?;
+        remaining -= bytes.len() as u64;
+        let receipt = Storage::validate_receipt(id, serde_json::from_slice(&bytes)?)?;
+        let suppressed = owners.remove(id);
+        pending |= match receipt.phase {
+            Phase::Deleting | Phase::Restoring | Phase::Purging => true,
+            Phase::Restored => suppressed,
+            Phase::Deleted | Phase::Purged => receipt
+                .ids
+                .iter()
+                .any(|id| hidden.get(id) != Some(&receipt.transaction)),
+        };
+        Ok(())
+    })?;
+    if !owners.is_empty() {
+        return Err(invalid());
+    }
+    Ok(pending)
+}
+
 impl Storage {
     fn transaction(&self, id: &str) -> io::Result<PathBuf> {
         if !super::device::valid_id(id) {
@@ -663,7 +813,10 @@ impl Storage {
             .filter(fs::Metadata::is_file)
             .ok_or_else(invalid)?;
         identity(&path, &m)?;
-        let (seal, data): (String, Receipt) = read(&path)?;
+        Self::validate_receipt(id, read(&path)?)
+    }
+
+    fn validate_receipt(id: &str, (seal, data): (String, Receipt)) -> io::Result<Receipt> {
         if seal != blake3::hash(&serde_json::to_vec(&data)?).to_hex().as_str()
             || data.transaction != id
         {
@@ -736,7 +889,7 @@ fn expected_member(path: &Path, member: &Member) -> io::Result<bool> {
 
 impl Storage {
     fn lock(&self) -> io::Result<MeetingClaim> {
-        MeetingClaim::lock(&self.state.join("local/deleted-meetings.lock"))
+        MeetingClaim::lock(&self.state.join(RECYCLE_LOCK))
     }
 
     fn journal_bytes(receipt: &Receipt) -> io::Result<Vec<u8>> {
@@ -1185,3 +1338,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, feature = "desktop"))]
+mod recovery_tests;
