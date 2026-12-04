@@ -357,6 +357,75 @@ fn restored_paused_meeting_does_not_hide_new_recording() {
 }
 
 #[test]
+fn idless_unowned_recording_over_paused_meeting_saves_to_new_part() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = restore_fixture();
+    let meeting = save_paused(chrono::Utc::now().timestamp_millis() - 30_000);
+    let previous_folder = meeting_parts::inputs(&core::state_dir()).join(&meeting.id);
+    let paused_draft = "Draft from the paused meeting";
+    core::live::write_notes(&previous_folder, paused_draft).unwrap();
+    let polls = script(&api, &mut state, &[("recording", 1, None)]);
+    assert_adopted(&polls, 1);
+    assert!(state.on_live());
+
+    let started_ms = ui::hex::recording_start_ms(&state).unwrap();
+    let id = format!("{started_ms}-1");
+    part_manifest(&id, started_ms, "recording");
+    let folder = core::meetings_dir().join(&id);
+    let audio = folder.join("system.wav");
+    fs::write(&audio, [0; 44]).unwrap();
+    script(&api, &mut state, &[("recording", 1, None)]);
+    state.live_tick();
+    assert!(!state.live.as_ref().unwrap().watching_transcript());
+    let draft = "Draft from the new recording";
+    state.live_notes.text = draft.into();
+
+    fs::write(audio, [0; 48]).unwrap();
+    script(&api, &mut state, &[("recording", 1, None)]);
+    state.live_tick();
+    let live = state.live.as_ref().unwrap();
+    assert!(live.session.is_none());
+    assert!(live.watching_transcript());
+
+    let work = state.capture_live_work();
+    state.live_flush();
+    work.try_recv().expect("new recording draft save")();
+    state.live_tick();
+    assert_eq!(state.live.as_ref().unwrap().saving, ui::live::Saving::Saved);
+    assert_eq!(core::live::read_notes(&folder), draft);
+    assert_eq!(core::live::read_notes(&previous_folder), paused_draft);
+    api.assert_stops(0);
+}
+
+#[test]
+fn idless_growing_part_waits_for_a_pending_start_owner() {
+    if is_parent() {
+        return;
+    }
+    let (api, mut state) = restore_fixture();
+    save_paused(chrono::Utc::now().timestamp_millis() - 30_000);
+    let polls = script(&api, &mut state, &[("recording", 1, None)]);
+    assert_adopted(&polls, 1);
+    assert!(state.on_live());
+    let started_ms = ui::hex::recording_start_ms(&state).unwrap();
+    let id = format!("{started_ms}-1");
+    let root = core::state_dir();
+    meeting_parts::Meeting::pending(&root, started_ms).unwrap();
+    part_manifest(&id, started_ms, "recording");
+    let audio = core::meetings_dir().join(&id).join("system.wav");
+    fs::write(&audio, [0; 44]).unwrap();
+    script(&api, &mut state, &[("recording", 1, None)]);
+    fs::write(audio, [0; 48]).unwrap();
+    script(&api, &mut state, &[("recording", 1, None)]);
+
+    state.live_tick();
+    assert!(!state.live.as_ref().unwrap().watching_transcript());
+    assert!(meeting_parts::owner(&root, &id).unwrap().is_none());
+}
+
+#[test]
 fn adopts_at_the_exclusive_recovery_boundary() {
     if is_parent() {
         return;

@@ -118,15 +118,20 @@ impl State {
         if !observing {
             self.hex.part_recovery_sample = None;
         }
-        let recovery = if observing
-            && let Some(part) = self.growing_recovery_part(&hex)
-            && let Ok(Some(owner)) = meeting_parts::owner(&root, &part)
-            && owner.can_recover_recording(&part)
-            && !self.hex_starts_next_live(Some(&owner))
+        let (recovery, unowned) = if observing && let Some(part) = self.growing_recovery_part(&hex)
         {
-            Some((part, owner))
+            match meeting_parts::owner(&root, &part) {
+                Ok(Some(owner))
+                    if owner.can_recover_recording(&part)
+                        && !self.hex_starts_next_live(Some(&owner)) =>
+                {
+                    (Some((part, owner)), None)
+                }
+                Ok(None) => (None, Some(part)),
+                _ => (None, None),
+            }
         } else {
-            None
+            (None, None)
         };
         let recovered_owner = recovery.as_ref().map(|(_, owner)| owner);
         let switching = recovered_owner.filter(|owner| {
@@ -241,6 +246,16 @@ impl State {
         };
         if live.scene {
             return;
+        }
+        if live.recovering_part
+            && live.session.is_none()
+            && let Some(part) = unowned
+            && matches!(
+                meeting_parts::unclaimed_for_recovery(&root, &hex, &part),
+                Ok(true)
+            )
+        {
+            live.recovering_part = false;
         }
         if let Some(m) = &mut live.session
             && m.pending_start_ms.is_some()

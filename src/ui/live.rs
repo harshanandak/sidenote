@@ -351,6 +351,11 @@ impl Drop for Live {
 }
 
 impl Live {
+    #[cfg(test)]
+    pub(super) fn watching_transcript(&self) -> bool {
+        self.watching.load(Ordering::Relaxed)
+    }
+
     pub(super) fn pause_feed(&self) {
         let mut feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
         self.watching.store(false, Ordering::Relaxed);
