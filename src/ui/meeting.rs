@@ -469,35 +469,26 @@ fn reading_transcript_row(
     line: &core::Line,
     words: &str,
     show_time: bool,
+    (time_column, speaker_column): (bool, bool),
     hit: bool,
     p: Palette,
 ) -> El {
     let phone = phone(s);
-    let show_time = show_time && !line.at.is_empty();
-    let show_speaker = !line.who.is_empty();
-    let time = show_time.then(|| {
-        let role = roles::Role {
-            lh: 21.0,
-            tracking: 0.0,
-            ..roles::TIME.medium()
-        };
+    let time = (show_time && !line.at.is_empty()).then(|| {
         text(super::widgets::recording_time(&line.at))
-            .font(role.style())
+            .font(roles::TIME.medium().style().lh(21.0).tracking(0.0))
             .color(p.link.unwrap_or(p.ink))
     });
-    let speaker = show_speaker.then(|| {
+    let speaker = (!line.who.is_empty()).then(|| {
         let role = roles::Role {
             lh: 21.0,
             ..roles::NAME
         };
         role.line(&line.who, p.ink).help_when_truncated(&line.who)
     });
-    let role = roles::Role {
-        lh: if phone { 20.0 } else { roles::COMPACT_READ.lh },
-        ..roles::COMPACT_READ
-    };
+    let lh = if phone { 20.0 } else { roles::COMPACT_READ.lh };
     let body = text(words)
-        .font(role.style())
+        .font(roles::COMPACT_READ.style().lh(lh))
         .color(p.body)
         .wrap_anywhere()
         .selectable(true)
@@ -513,7 +504,7 @@ fn reading_transcript_row(
     let entry = if phone {
         col()
             .py(6.0)
-            .children((show_speaker || show_time).then(|| {
+            .children((speaker.is_some() || time.is_some()).then(|| {
                 row()
                     .w_full()
                     .gap(6.0)
@@ -528,8 +519,13 @@ fn reading_transcript_row(
             .py(7.0)
             .gap(14.0)
             .items_start()
-            .child(time.unwrap_or_else(el).min_w(42.0).key("transcript-time"))
-            .child(speaker.unwrap_or_else(el).w(78.0).key("transcript-speaker"))
+            .children(
+                time_column.then(|| time.unwrap_or_else(el).min_w(42.0).key("transcript-time")),
+            )
+            .children(
+                speaker_column
+                    .then(|| speaker.unwrap_or_else(el).w(78.0).key("transcript-speaker")),
+            )
             .child(col().grow(1.0).min_w(0.0).child(body).children(language))
     };
     let entry = entry.w_full();
@@ -548,6 +544,10 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
     // Imported meetings have no times and may name no speakers. Parts a meeting never uses are
     // left out, so its lines start at the left edge.
     let has_time = m.timed();
+    let columns = (
+        has_time && lines.iter().any(|line| !line.at.is_empty()),
+        lines.iter().any(|line| !line.who.is_empty()),
+    );
     let mut out = col().w_full().px(6.0).pb(16.0);
     let mut shown = 0;
     let session = s
@@ -608,7 +608,7 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
         let show_time = has_time && (!s.transcript_original || line.seconds.is_some());
         if !s.meeting_ui.tabs {
             out = out.child(
-                reading_transcript_row(s, line, &para.text, show_time, hit, p)
+                reading_transcript_row(s, line, &para.text, show_time, columns, hit, p)
                     .key(format!("line-{i}")),
             );
             continue;

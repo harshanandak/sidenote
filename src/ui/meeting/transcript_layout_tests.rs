@@ -156,6 +156,18 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
 }
 
 #[test]
+fn desktop_untimed_transcript_starts_at_the_row_edge() {
+    if isolated() {
+        return;
+    }
+    let lines = vec![line(None, "", "Bring a spare map.")];
+    let rt = page(lines, (1320.0, 820.0), false);
+    let body = element(&rt, "line-0/transcript-words");
+    assert_eq!(body.rect[0], element(&rt, "line-0").rect[0]);
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
 fn phone_transcript_stacks_speaker_and_time_above_text() {
     if isolated() {
         return;
