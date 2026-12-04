@@ -96,18 +96,15 @@ fn saved_page_delete_moves_without_a_confirm_and_offers_eight_second_undo() {
     assert!(rt.state.selected.is_none() && rt.state.meetings.is_empty());
     let suppressed = core::meeting_delete::suppressed_ids(&root).unwrap();
     assert!(suppressed.contains(&id));
-    let transaction = rt.state.delete_ui.undo.clone().unwrap();
+    let tx = rt.state.delete_ui.undo.clone().unwrap();
     let store = storage(&root).unwrap();
-    assert_eq!(
-        store.transactions().unwrap(),
-        std::slice::from_ref(&transaction)
-    );
+    assert_eq!(store.transactions().unwrap(), std::slice::from_ref(&tx));
     assert!(!member.exists());
     assert_eq!(hex_hash(&id), hash);
 
     tap(&mut rt, "delete-undo");
     wait_recycle(&mut rt);
-    assert_eq!(store.receipt(&transaction).unwrap().phase, Phase::Restored);
+    assert_eq!(store.receipt(&tx).unwrap().phase, Phase::Restored);
     assert_eq!(rt.state.current().unwrap().id, id);
     let restored = Meeting::load(&member).unwrap();
     assert_eq!(restored.summary_raw, summary.to_string());
