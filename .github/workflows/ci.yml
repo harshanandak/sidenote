@@ -363,7 +363,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pwsh -NoProfile -File tools/hex_proof_tests.ps1
-        - run: python -I tools/test_frame_contracts.py
+      - run: python -I tools/test_frame_contracts.py
 
   windows:
     name: windows (${{ matrix.shard }})
