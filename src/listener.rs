@@ -427,6 +427,9 @@ fn continue_after_pipeline(result: io::Result<()>, report: impl FnOnce(&str)) {
         report(&format!("catch-up: {}", Stage::CatchUpEnqueue.error(error)));
     }
 }
+// Hex emits only the event type and an optional meeting ID.
+const MAX_SSE_FRAME: u64 = 8192;
+
 // A streaming HTTP body, with no TLS or proxy needed for the loopback API.
 struct Body {
     stream: BufReader<TcpStream>,
@@ -434,12 +437,6 @@ struct Body {
     remaining: usize,
     ended: bool,
     _watch: std::sync::mpsc::Sender<()>,
-}
-impl Drop for Body {
-    fn drop(&mut self) {
-        // Close the connection even while the shutdown watcher holds a clone.
-        let _ = self.stream.get_ref().shutdown(std::net::Shutdown::Both);
-    }
 }
 impl Read for Body {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
@@ -451,7 +448,9 @@ impl Read for Body {
         }
         if self.remaining == 0 {
             let mut line = String::new();
-            self.stream.read_line(&mut line)?;
+            let mut chunk_header = (&mut self.stream).take(MAX_SSE_FRAME);
+            chunk_header.read_line(&mut line)?;
+            let line = line.strip_suffix('\n').ok_or(io::ErrorKind::InvalidData)?;
             self.remaining = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16)
                 .map_err(|_| io::ErrorKind::InvalidData)?;
             if self.remaining == 0 {
@@ -547,8 +546,10 @@ fn connect_events(
         return Err(io::Error::from(io::ErrorKind::Interrupted).into());
     }
     let addr: SocketAddr = ([127, 0, 0, 1], config.port).into();
-    let limit = Duration::from_secs(if crate::service::active() { 2 } else { 60 });
-    let socket = TcpStream::connect_timeout(&addr, timeout.min(limit))?;
+    let mut socket = TcpStream::connect_timeout(
+        &addr,
+        Duration::from_secs(if crate::service::active() { 2 } else { 60 }).min(timeout),
+    )?;
     let (watch, stopped) = std::sync::mpsc::channel::<()>();
     if let Ok(control) = socket.try_clone() {
         std::thread::spawn(move || {
@@ -563,14 +564,6 @@ fn connect_events(
             let _ = control.shutdown(std::net::Shutdown::Both);
         });
     }
-    let mut body = Body {
-        stream: BufReader::new(socket),
-        chunked: false,
-        remaining: 0,
-        ended: false,
-        _watch: watch,
-    };
-    let socket = body.stream.get_mut();
     socket.set_read_timeout(Some(timeout))?;
     socket.set_write_timeout(Some(timeout))?;
     write!(
@@ -578,9 +571,10 @@ fn connect_events(
         "GET /meetings/events{query} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
         config.port, config.token
     )?;
-    let mut stream = (&mut body.stream).take(8192);
+    let mut stream = BufReader::new(socket);
+    let mut headers = (&mut stream).take(8192);
     let mut header = String::new();
-    stream.read_line(&mut header)?;
+    headers.read_line(&mut header)?;
     let http_version = header.split_whitespace().next();
     if !header.ends_with('\n') || !matches!(http_version, Some("HTTP/1.0" | "HTTP/1.1")) {
         return Err(Problem::Value);
@@ -590,15 +584,20 @@ fn connect_events(
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or(Problem::Value)?;
-    if status == 400 && !query.is_empty() && invalid_events_query(&mut stream)? {
-        return Err(Problem::UnsupportedEvents);
-    }
     if !(200..300).contains(&status) {
-        return Err(Problem::Http(status));
+        let problem = if status == 400 && !query.is_empty() && invalid_events_query(&mut headers)? {
+            Problem::UnsupportedEvents
+        } else {
+            Problem::Http(status)
+        };
+        // The watcher may still hold a clone when a fallback starts.
+        let _ = stream.get_ref().shutdown(std::net::Shutdown::Both);
+        return Err(problem);
     }
+    let mut chunked = false;
     loop {
         header.clear();
-        let n = stream.read_line(&mut header)?;
+        let n = headers.read_line(&mut header)?;
         if n == 0 {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
@@ -610,43 +609,50 @@ fn connect_events(
             .starts_with("transfer-encoding:")
             && header.to_ascii_lowercase().contains("chunked")
         {
-            body.chunked = true;
+            chunked = true;
         }
     }
-    Ok(body)
+    Ok(Body {
+        stream,
+        chunked,
+        remaining: 0,
+        ended: false,
+        _watch: watch,
+    })
 }
 
 fn invalid_events_query(stream: &mut impl BufRead) -> io::Result<bool> {
-    let mut headers = String::new();
-    while !headers.ends_with("\r\n\r\n") {
-        if stream.read_line(&mut headers)? == 0 || headers == "\r\n" {
-            return Ok(false);
-        }
-    }
+    let mut header = String::new();
     let mut length = None;
-    for line in headers.lines().take_while(|line| !line.is_empty()) {
-        let Some((name, value)) = line.split_once(':') else {
-            return Ok(false);
-        };
-        if name.eq_ignore_ascii_case("transfer-encoding")
-            || (name.eq_ignore_ascii_case("content-length")
-                && length.replace(value.trim()).is_some())
-        {
-            return Ok(false);
+    while stream.read_line(&mut header)? != 0 {
+        if header == "\r\n" {
+            let mut body = [0; 26];
+            return Ok(length == Some(true)
+                && stream.read_exact(&mut body).is_ok()
+                && body == *br#"{"code":"invalid-request"}"#);
         }
+        let (name, value) = header.split_once(':').unwrap_or_default();
+        match name.to_ascii_lowercase().as_str() {
+            "" | "transfer-encoding" => return Ok(false),
+            "content-length" if length.replace(value.trim() == "26").is_some() => return Ok(false),
+            _ => {}
+        }
+        header.clear();
     }
-    const REJECTION: &[u8; 26] = br#"{"code":"invalid-request"}"#;
-    let mut body = [0; REJECTION.len()];
-    Ok(length == Some("26") && stream.read_exact(&mut body).is_ok() && body == *REJECTION)
+    Ok(false)
 }
 
 fn read_sse(body: Body, mut wake: impl FnMut(), mut send: impl FnMut(&str)) -> Result<(), Problem> {
-    let mut body = BufReader::new(body);
+    let mut body = BufReader::new(body).take(MAX_SSE_FRAME + 1);
     let mut raw = Vec::new();
     let mut pending = Vec::new();
     loop {
         raw.clear();
-        if body.read_until(b'\n', &mut raw)? == 0 && pending.is_empty() {
+        let size = body.read_until(b'\n', &mut raw)?;
+        if body.limit() == 0 {
+            return Err(Problem::Io(io::ErrorKind::InvalidData));
+        }
+        if size == 0 && pending.is_empty() {
             return Ok(());
         }
         let mut event_span = crate::core::idle_pass::Span::begin("sse_handling");
@@ -659,7 +665,11 @@ fn read_sse(body: Body, mut wake: impl FnMut(), mut send: impl FnMut(&str)) -> R
             pending.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
             pending.push(b'\n');
         }
-        if !line.is_empty() || pending.is_empty() {
+        if !line.is_empty() {
+            continue;
+        }
+        body.set_limit(MAX_SSE_FRAME + 1);
+        if pending.is_empty() {
             continue;
         }
         let event: serde_json::Value =
