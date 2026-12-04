@@ -14,7 +14,7 @@ use super::{
 use rune::{El, Key, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Kit, TextInput};
 use sidenote::core::{self, Meeting, Point};
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 pub(super) mod note_frame;
 pub(super) mod paragraphs;
 pub(super) mod reading;
@@ -27,6 +27,7 @@ pub struct ReadingUi {
     pub status_open: bool,
     pub(super) rail: reading::RailVisit,
     sections: std::cell::RefCell<sections::Visit>,
+    transcript: std::cell::RefCell<paragraphs::ParagraphCache>,
     pub window_h: std::cell::Cell<f32>,
 }
 impl ReadingUi {
@@ -44,6 +45,7 @@ impl ReadingUi {
             status_open: false,
             rail: reading::RailVisit::default(),
             sections: Default::default(),
+            transcript: Default::default(),
             window_h: std::cell::Cell::new(800.0),
         }
     }
@@ -532,6 +534,8 @@ fn reading_transcript_row(
 }
 
 #[cfg(test)]
+mod paragraph_cache_tests;
+#[cfg(test)]
 mod transcript_layout_tests;
 
 fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) -> (El, usize) {
@@ -546,44 +550,37 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
     let original = s.transcript_original;
     let mut out = col().w_full().px(6.0).pb(16.0);
     let mut shown = 0;
-    let session = s
+    let parts = s
         .live
         .as_ref()
         .and_then(|l| l.session.as_ref())
         .filter(|session| session.id == m.id)
-        .cloned()
-        .or_else(|| {
-            core::meeting_parts::read(&core::state_dir(), &m.id)
+        .map(|session| Cow::Borrowed(session.parts.as_slice()))
+        .unwrap_or_else(|| {
+            let saved = core::meeting_parts::read(&core::state_dir(), &m.id)
                 .ok()
-                .flatten()
+                .flatten();
+            Cow::Owned(saved.map_or_else(Vec::new, |session| session.parts))
         });
-    let mut boundaries = Vec::new();
-    if let Some(session) = session {
-        let mut offset = 0u64;
-        for part in session
-            .parts
-            .iter()
-            .take(session.parts.len().saturating_sub(1))
-        {
-            offset = offset.saturating_add(part.duration_ms);
-            if let Some(i) = lines
-                .iter()
-                .position(|line| line.seconds.is_some_and(|s| s >= offset / 1000))
-            {
-                boundaries.push(i);
-            }
-        }
-    }
-    let paragraphs = if boundaries.is_empty() {
-        paragraphs::paragraphs(lines, s.highlight)
-    } else {
-        paragraphs::paragraphs_between(lines, s.highlight, &boundaries)
-    };
+    let prepared = s
+        .meeting_ui
+        .transcript
+        .borrow_mut()
+        .prepare(paragraphs::TranscriptInput {
+            id: Cow::Borrowed(&m.id),
+            routed_revision: Cow::Borrowed(&m.routed_revision),
+            lines: Cow::Borrowed(lines),
+            parts,
+            original,
+            filter: Cow::Borrowed(&filter),
+            cited_line: s.highlight,
+        });
     let time_width = if has_time && !s.meeting_ui.tabs && !phone(s) {
         // Tabular digits let us size the column by measuring just the longest stamp.
-        paragraphs
+        prepared
+            .paragraphs
             .iter()
-            .map(|para| para.line)
+            .map(|para| para.line(lines))
             .filter(|line| !line.at.is_empty() && (!original || line.seconds.is_some()))
             .map(|line| super::widgets::recording_time(&line.at))
             .max_by_key(String::len)
@@ -594,9 +591,9 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
     } else {
         None
     };
-    let columns = (time_width, lines.iter().any(|line| !line.who.is_empty()));
-    for para in paragraphs {
-        if boundaries.contains(&para.first) {
+    let columns = (time_width, prepared.has_speaker);
+    for para in &prepared.paragraphs {
+        if para.resumed {
             out = out.child(
                 row().w_full().justify_center().py(8.0).child(
                     roles::META
@@ -605,14 +602,10 @@ fn transcript_lines(s: &State, m: &Meeting, lines: &[core::Line], p: Palette) ->
                 ),
             );
         }
-        let (i, line) = (para.first, para.line);
-        if !filter.is_empty()
-            && !format!("{} {}", line.who, para.text)
-                .to_lowercase()
-                .contains(&filter)
-        {
+        if !para.matches_filter {
             continue;
         }
+        let (i, line) = (para.first, para.line(lines));
         shown += para.last - para.first + 1;
         let hit = s
             .highlight
