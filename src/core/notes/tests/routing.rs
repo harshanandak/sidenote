@@ -1589,14 +1589,13 @@ fn joined_parts_keep_their_language_readings_and_pin_the_combined_text() {
     };
     set_name(&first, "Mira Fennick");
     set_name(&second, "Rowan Clarke");
+    let resolve = |folder: &Path, sel: &transcript::Selection| {
+        super::super::resolve_for_prompt(&root.0, &hex, ID, folder, Some(sel), sel.render())
+    };
     let first_selection = transcript::chosen_part(&root.0, ID, &first, None, 0, 10_000)
         .unwrap()
         .unwrap();
-    assert!(
-        first_selection
-            .resolve_for_prompt(&hex, &first, first_selection.render())
-            .contains(" Mira_Fennick (")
-    );
+    assert!(resolve(&first, &first_selection).contains(" Mira_Fennick ("));
     let _selection = transcript::chosen_part(&root.0, second_id, &second, None, 0, 10000)
         .unwrap()
         .unwrap();
@@ -1635,12 +1634,11 @@ fn joined_parts_keep_their_language_readings_and_pin_the_combined_text() {
         .unwrap();
     assert_eq!(selected.revision, pin);
     assert_eq!(selected.render(), text);
-    let prompt = selected.resolve_for_prompt(&hex, &folder, selected.render());
+    let prompt = resolve(&folder, &selected);
     assert!(prompt.contains(" Mira_Fennick (Telugu):"));
     assert!(prompt.contains(" Rowan_Clarke (Hindi):"));
     set_name(&second, "Rowan Bell");
-    let prompt = selected.resolve_for_prompt(&hex, &folder, selected.render());
-    assert!(prompt.contains(" Rowan_Bell (Hindi):"));
+    assert!(resolve(&folder, &selected).contains(" Rowan_Bell (Hindi):"));
     assert_eq!(
         fs::read_to_string(folder.join("english-transcript.md")).unwrap(),
         text

@@ -61,7 +61,7 @@
 
   "src/core/ask_all.rs": "c69f4395973276b08b7fd1eb8751cd298c219ae77d1c4fb64817c7fa1a7e056a",
 
-  "src/core/ask_options.rs": "2428eb3da61a96f6b54eed35b0f615820850617d8f2698d84babd308c2be49a1",
+  "src/core/ask_options.rs": "9d43723aa5a20dd4e12b39ab01421cdd815e39614ae6df91735f6501feb2f50e",
 
   "src/core/ask_session.rs": "30d959733b740b7228fd79e17fbaf33e8b8b2e7cd06ca37248be228d13c854ba",
 
@@ -253,7 +253,7 @@
 
   "src/core/notes/tests/idle.rs": "5a9f7e399354226ebbcd7e416864bdc7d5b25360d0332e3156aaaa6347486331",
 
-  "src/core/notes/tests/passes.rs": "da86179005acc008b7754c9434b96ab1e43513de83552714378a8d90327bab1e",
+  "src/core/notes/tests/passes.rs": "9dd4532e83041496af279c83077c7f927a2362103fbeacf46251e3e854b51665",
 
   "src/core/notes/tests/review.rs": "857fcf69160dfae6a0741873e6ce298b255b0f35dff05969f61510fccb2487fd",
 

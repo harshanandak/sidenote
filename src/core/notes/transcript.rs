@@ -38,7 +38,7 @@ pub(super) struct Selection {
     pub(super) rendered: String,
     /// The start of each rendered line, up to the language, so English can replace the text.
     heads: Vec<String>,
-    part_spans: super::joined::PartSpans,
+    pub(super) part_spans: super::joined::PartSpans,
 }
 impl Selection {
     pub fn segment_key(&self, ordinal: usize) -> String {
@@ -53,10 +53,6 @@ impl Selection {
     }
     pub fn render(&self) -> String {
         self.rendered.clone()
-    }
-    pub(super) fn resolve_for_prompt(&self, hex: &Path, folder: &Path, raw: String) -> String {
-        super::joined::resolve_part_speakers(hex, &self.part_spans, &raw)
-            .unwrap_or_else(|| crate::core::speakers::resolve_saved_transcript(folder, raw))
     }
     /// One line per segment; translated segments carry the English text instead of the original.
     pub fn render_english(&self, english: &BTreeMap<usize, String>) -> String {
@@ -81,17 +77,14 @@ pub(super) fn render(raw: &str) -> String {
     let mut out = String::new();
     for row in rows {
         let ms = row.start_ms.min(u64::MAX as f64) as u64;
-        let speaker = row
-            .speaker
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| {
-                if row.source == "microphone" {
-                    "You"
-                } else {
-                    "Them"
-                }
-                .into()
-            });
+        let speaker = if row.source == "microphone" {
+            "You"
+        } else {
+            row.speaker
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Them")
+        };
         // The existing transcript reader uses a single token for a speaker label.
         let speaker = speaker.split_whitespace().collect::<Vec<_>>().join("_");
         let text = row.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -375,7 +368,8 @@ garbage
         std::fs::write(
             folder.join("transcript.ndjson"),
             r#"{"start_ms":1000,"source":"system","speaker":"s2","text":"Known fixture"}
-{"start_ms":2000,"source":"system","speaker":"s3","text":"Unmatched fixture"}"#,
+{"start_ms":2000,"source":"system","speaker":"s3","text":"Unmatched fixture"}
+{"start_ms":3000,"source":"microphone","speaker":"s2","text":"Local fixture"}"#,
         )
         .unwrap();
         let set_name = |name| {
@@ -395,6 +389,7 @@ garbage
         let meeting = crate::core::Meeting::load(folder).unwrap();
         assert_eq!(meeting.lines[0].who, "Mira Stone");
         assert_eq!(meeting.lines[1].who, "Them");
+        assert_eq!(meeting.lines[2].who, "You");
         assert_eq!(
             std::fs::read_to_string(folder.join("english-transcript.md")).unwrap(),
             raw

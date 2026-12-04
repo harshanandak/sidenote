@@ -415,28 +415,34 @@ pub(crate) fn render_joined_transcript(raw: &str) -> String {
     transcript::render(raw)
 }
 
-pub(crate) fn resolve_joined_export(
+fn resolve_for_prompt(
     root: &Path,
     hex: &Path,
     id: &str,
-    raw: &str,
-) -> Option<String> {
+    folder: &Path,
+    selection: Option<&transcript::Selection>,
+    raw: String,
+) -> String {
     if !raw.contains("] s") {
-        return None;
+        return raw;
     }
-    let job = queue::read(root, id).ok()??;
-    let (_, saved, _, _, spans) =
-        joined::pinned(root, id, job.transcript_revision.as_deref()?).ok()??;
-    let session = super::meeting_parts::read(root, id).ok()??;
-    if saved != raw
-        || !spans
-            .iter()
-            .map(|(part, _)| part)
-            .eq(session.parts.iter().map(|part| &part.id))
-    {
-        return None;
-    }
-    joined::resolve_part_speakers(hex, &spans, raw)
+    let Ok(Some(session)) = super::meeting_parts::read(root, id) else {
+        return super::speakers::resolve_saved_transcript(folder, raw);
+    };
+    let resolved = match selection {
+        Some(selection) => joined::resolve_part_speakers(hex, &selection.part_spans, &raw),
+        None => (|| {
+            let job = queue::read(root, id).ok()??;
+            let (_, saved, _, _, spans) =
+                joined::pinned(root, id, job.transcript_revision.as_deref()?).ok()??;
+            let parts = spans.iter().map(|(part, _)| part);
+            if saved != raw || !parts.eq(session.parts.iter().map(|part| &part.id)) {
+                return None;
+            }
+            joined::resolve_part_speakers(hex, &spans, &raw)
+        })(),
+    };
+    resolved.unwrap_or_else(|| session.prepared_text(hex, raw))
 }
 
 pub(crate) fn shift_transcript(text: &str, offset: u64) -> io::Result<String> {

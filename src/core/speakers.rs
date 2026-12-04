@@ -1,5 +1,9 @@
+use regex::Regex;
 use serde_json::Value;
-use std::{collections::BTreeMap, io, num::NonZeroU32, path::Path};
+use std::{collections::BTreeMap, io, num::NonZeroU32, path::Path, sync::LazyLock};
+
+static SAVED_STAMP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9]{2,}:[0-5][0-9]:[0-5][0-9](?:\.[0-9]{3})?$").unwrap());
 
 pub(super) fn manifest(folder: &Path) -> io::Result<Value> {
     Ok(serde_json::from_slice(&super::file_reads::read(
@@ -99,6 +103,7 @@ pub(super) fn render_saved<'a>(
         if let Some((time, rest)) = trimmed
             .strip_prefix('[')
             .and_then(|line| line.split_once("] "))
+            && SAVED_STAMP.is_match(time)
             && let Some((id, suffix)) = rest.find([' ', ':']).map(|end| rest.split_at(end))
             && hex_id(id)
             && (suffix.starts_with(" (") || suffix.starts_with(':'))
@@ -156,10 +161,14 @@ mod tests {
             names.render_saved("  [00:00:01] s1: Hello (again)\n[00:00:02] s2: Bye".into()),
             "  [00:00:01] Alice: Hello (again)\n[00:00:02] Them: Bye"
         );
+        assert_eq!(
+            names.render_saved("  [example] s1: retry\n[00:00:01.234] s1: Hello".into()),
+            "  [example] s1: retry\n[00:00:01.234] Alice: Hello"
+        );
     }
 
     #[test]
-    fn original_lines_resolve_known_and_unknown_speaker_ids() {
+    fn saved_lines_resolve_known_and_unknown_speaker_ids_without_changing_baseline() {
         use crate::core::{
             meeting_router::{english_fallback, jobs},
             meetings::parse_transcript,

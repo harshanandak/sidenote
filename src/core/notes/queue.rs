@@ -1022,12 +1022,11 @@ fn process(
         Some(input) => Ok(transcript::render(input.transcript()?)),
         None => transcript::read(&folder),
     };
-    let mut transcript = if resume_sorting {
+    let raw = if resume_sorting {
         String::new()
     } else if let Some(selection) = routed.as_ref() {
         // Translation is all or nothing: a failure leaves the original text in place.
-        let raw = english.map_or_else(|| selection.render(), |e| selection.render_english(&e));
-        selection.resolve_for_prompt(hex, &folder, raw)
+        english.map_or_else(|| selection.render(), |e| selection.render_english(&e))
     } else if let Some(saved) = saved {
         saved
     } else if job.request == Some(Request::RedoTasks) {
@@ -1044,12 +1043,7 @@ fn process(
     } else {
         transcript::write(&folder)?
     };
-    if routed.is_none() && transcript.contains("] s") {
-        let joined =
-            captured.and_then(|_| super::resolve_joined_export(root, hex, id, &transcript));
-        transcript =
-            joined.unwrap_or_else(|| core::speakers::resolve_saved_transcript(&folder, transcript));
-    }
+    let mut transcript = super::resolve_for_prompt(root, hex, id, &folder, routed.as_ref(), raw);
     if !resume_sorting && transcript.is_empty() {
         return write(root, id, job, JobState::Empty, "empty transcript");
     }
