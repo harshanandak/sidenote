@@ -109,7 +109,7 @@
 
   "src/core/lid/worker.rs": "2513f3be0c5169eeabd38223c7c3ceb3442c2cb743972c52ba0c9fe66d522219",
 
-  "src/core/live.rs": "fc10fe077609fd09748cab8765fa40bbcbde109bcc1a6ed23bc54185ac7f7e11",
+  "src/core/live.rs": "4f31c7b7fa65bce15d2ecd9fd578d2c5c9b16355cd6933c999e8fdb1d8a152d2",
 
   "src/core/live_edit.rs": "a6aa79a9dc3e77333b9a154bccd8f4e2653dd9615c415683ba6d0690b1b266be",
 
@@ -314,6 +314,8 @@
   "src/core/settle.rs": "4e0c799bd5dc51097fdbc1500d7d3be3ef583744727b2ed2b84d51d4bab27c27",
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
+
+  "src/core/speakers.rs": "a9ef2552ce495b06750f39de4eff77192ad6623fdf4ea47878ff7aaa6c2eec07",
 
   "src/core/speech_host.rs": "45c9013bc92a44191af909ee6e8a7c4b053b2650c930fbec3fd9f5a618ab49ef",
 

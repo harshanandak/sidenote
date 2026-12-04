@@ -663,6 +663,7 @@ mod tests {
                     feed.lines.push(LiveLine {
                         seconds: 1,
                         you: true,
+                        speaker: None,
                         text: "An invented transcript line. ".repeat(12),
                     });
                 }
@@ -969,6 +970,7 @@ mod tests {
                 LiveLine {
                     seconds: 1,
                     you: true,
+                    speaker: None,
                     text: "An earlier line".into(),
                 },
             );

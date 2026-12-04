@@ -327,6 +327,7 @@ impl Meeting {
                 out.push(super::super::live::LiveLine {
                     seconds: offset / 1000,
                     you: false,
+                    speaker: None,
                     text: "Recording resumed".into(),
                 });
             }
@@ -340,6 +341,7 @@ impl Meeting {
                         .map(|line| super::super::live::LiveLine {
                             seconds: line.seconds.unwrap_or(0).saturating_add(offset / 1000),
                             you: line.who.eq_ignore_ascii_case("You"),
+                            speaker: None,
                             text: line.text,
                         }),
                 );
