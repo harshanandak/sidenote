@@ -104,7 +104,8 @@ mod tests {
     fn isolate_facts(name: &str) -> bool {
         isolated_process::run(
             "SIDENOTE_LIVE_LAYOUT_TEST",
-            &format!("{}::{name}", module_path!()),
+            // Test names omit the crate name that module_path! starts with.
+            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
             |_| {},
         )
     }
