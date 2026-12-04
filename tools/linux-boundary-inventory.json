@@ -283,6 +283,8 @@
 
   "src/core/provider.rs": "32d7948ba91589e4a1932eec767cf5ccf76a5fbf6706a0ab0170ed07521d5726",
 
+  "src/core/provider/local_models.rs": "3b5b587c87173ae4af6ff298a9215126cb228c2cef0fb97ffcd168a61b8b865f",
+
   "src/core/recording_guard.rs": "ad68304a128ee03b1a81721136a89f66bf5c82973221f5a3c02b62601d3b3641",
 
   "src/core/recording_source.rs": "d6853fa9a92cc347d48d60809906a2057c56da6a22c2583e5815f03a2c7c1321",
