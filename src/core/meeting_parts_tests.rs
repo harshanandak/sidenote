@@ -1466,8 +1466,9 @@ fn notes_wait_for_all_parts_and_resume_marks_previous_notes_stale() {
     m.notes_parts = m.requested_parts;
     m.resume(root.path(), "300-3", 300).unwrap();
     assert!(m.stale());
+    let manifests = m.refresh(&hex).unwrap_or_default();
     assert_eq!(
-        m.live_lines(&hex)
+        m.live_lines(&hex, &manifests)
             .iter()
             .filter(|l| l.text == "Recording resumed")
             .count(),
