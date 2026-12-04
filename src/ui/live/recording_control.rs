@@ -86,12 +86,12 @@ impl Live {
         let Some(part) = self.session.as_ref().and_then(|m| m.parts.last()) else {
             return true;
         };
-        let proof = &s.hex.recovered_recording;
         match hex::recording_id(s).filter(|id| !id.is_empty()) {
             Some(id) => id == part.id,
-            None => proof.as_ref().is_some_and(|(sent, id)| {
-                Some(*sent) == s.hex.last_status_request && id == &part.id
-            }),
+            // Hex estimates the start from a whole-second elapsed clock.
+            None => {
+                hex::recording_start_ms(s).is_some_and(|start| start.abs_diff(part.started_ms) <= 3_000)
+            }
         }
     }
 }

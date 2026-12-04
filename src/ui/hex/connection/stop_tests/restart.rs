@@ -160,6 +160,39 @@ restart_test!(wire_start_estimate_can_follow_the_manifest, {
     assert_recovered(&state, &meeting.id);
 });
 
+restart_test!(idless_polls_keep_the_adopted_and_recovered_clock, {
+    let (api, mut state) = restart_fixture();
+    let root = core::state_dir();
+    let mut meeting = parts::Meeting::begin(&root, "10000-2", 10_000).unwrap();
+    manifest("10000-2", 10_000, "complete");
+    meeting.parts[0].duration_ms = 724_000;
+    meeting.pause(&root).unwrap();
+    manifest(ACTIVE, START, "recording");
+    meeting.resume(&root, ACTIVE, START).unwrap();
+    let mut live = crate::ui::live::Live::scene(Phase::Recording, None);
+    let id = meeting.id.clone();
+    live.session = Some(meeting);
+    state.live = Some(live);
+    state.live_open = true;
+    status(&api, &mut state, "recording", Some(ACTIVE), START);
+    for restart in [false, true] {
+        if restart {
+            state.live = None;
+            growing_status(&api, &mut state, None, START);
+            assert_recovered(&state, &id);
+        }
+        for elapsed in if restart { 4..6 } else { 2..4 } {
+            api.data.lock().unwrap().elapsed_seconds = elapsed;
+            status(&api, &mut state, "recording", None, START);
+            assert!(state.on_live());
+            assert_eq!(
+                crate::ui::nav::recording_words(&state, false),
+                "Recording 12:04"
+            );
+        }
+    }
+});
+
 restart_test!(old_incomplete_directories_do_not_block_recovery, {
     let (api, mut state) = restart_fixture();
     let meeting = owned();

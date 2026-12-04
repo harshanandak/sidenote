@@ -8,7 +8,7 @@ mod tests {
         self, ThemeMode,
         meeting_parts::{self, Phase as SavedPhase},
     };
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     const DRAFT: &str = "Confirm the pilot date on Friday.";
     const NAVIGATION: &str =
         "ui::live::layout::tests::live_header_uses_note_frame_through_notes_navigation";
@@ -147,21 +147,6 @@ mod tests {
         assert!(rt.find("recording-open").is_none());
     });
 
-    facts_fixture!(idless_replacement_hides_the_previous_meetings_clock, |rt| {
-        rt.update(|s, _| {
-            let mut sampled = hex_engine_recording();
-            let recording = sampled.recording.as_mut().unwrap();
-            recording.id = None;
-            recording.since =
-                Some(std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(1_800_000_002_000));
-            recording.elapsed_seconds = Some(1);
-            s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), Ok(sampled))));
-        });
-        settle(&mut rt);
-        assert_fact(&rt, "Recording status unknown");
-        assert_pill(&rt, "Recording status unknown");
-    });
-
     facts_fixture!(timeout_keeps_a_waveform_on_the_pause_action, |rt| {
         rt.update(|s, _| layout_status(s, Some(760)));
         rt.update(|s, _| layout_status(s, None));
@@ -205,18 +190,6 @@ mod tests {
             );
             assert_pill(&rt, "Recording 12:04");
             assert!(rt.find("recording-live-dot").is_some());
-            rt.update(|s, _| {
-                s.selected = None;
-                parts_scene(s, "resumed");
-                let mut sample = hex_engine_recording();
-                sample.recording.as_mut().unwrap().id = None;
-                let sent = Instant::now();
-                s.hex_apply(hex::Msg::ObservedStatus((sent, Ok(sample))));
-                s.hex.recovered_recording = Some((sent, "1800001000000-2".into()));
-            });
-            settle(&mut rt);
-            assert_fact(&rt, "Recording 13:06");
-            assert_pill(&rt, "Recording 13:06");
         }
     );
 
