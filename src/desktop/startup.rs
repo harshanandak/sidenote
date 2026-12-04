@@ -8,6 +8,7 @@ use std::{
     time::Instant,
 };
 
+pub mod recovery;
 #[derive(Clone, Copy)]
 pub struct Stage(&'static str, u8);
 pub const PROCESS_START: Stage = Stage("process_start", 1);

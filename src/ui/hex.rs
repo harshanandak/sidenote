@@ -888,6 +888,9 @@ impl State {
         if !matches!(result, Err(HexError::Timeout | HexError::Failed { .. })) {
             self.hex.last_status_request = Some(*sent);
         }
+        if let Ok(status) = result {
+            self.recording_timing.observe_hex(status, *sent);
+        }
         true
     }
 
