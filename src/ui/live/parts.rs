@@ -291,23 +291,35 @@ impl State {
             feed.version += 1;
         }
         if live.recovering_part
+            && !live.recovery_in_flight
             && let Some((part, owner)) = recovery
-            && let Some(m) = live.session.as_mut()
+            && let Some(m) = live.session.as_ref()
             && m.id == owner.id
+            && m.can_recover_recording(&part)
         {
-            match m.recover_recording(&root, &hex, &part) {
-                Ok(true) => {
-                    live.recovering_part = false;
-                    live.phase = Phase::Recording;
-                    self.hex
-                        .error
-                        .take_if(|error| *error == RECOVERY_SAVE_ERROR);
+            let mut meeting = m.clone();
+            let session = live.recording_id;
+            let queued = self.hex_spawn(move |_| {
+                let worker = std::thread::current().id();
+                let id = meeting.id.clone();
+                let result = meeting
+                    .recover_recording(&root, &hex, &part)
+                    .map(|recovered| recovered.then_some(meeting));
+                hex::Msg::RecordingRecovered {
+                    worker,
+                    session,
+                    id,
+                    part,
+                    result,
                 }
-                Ok(false) => {}
-                Err(_) => self.hex.error = Some(RECOVERY_SAVE_ERROR),
+            });
+            self.live.as_mut().unwrap().recovery_in_flight = queued;
+            if !queued {
+                self.hex.error = Some(RECOVERY_SAVE_ERROR);
             }
+            return;
         }
-        if live.recovering_part && confirmed {
+        if live.recovering_part && confirmed && !live.recovery_in_flight {
             live.recovering_part = false;
             if active_id.is_some()
                 && live
@@ -320,6 +332,46 @@ impl State {
             }
         }
     }
+    pub(in crate::ui) fn parts_recording_recovered(
+        &mut self,
+        session: u64,
+        id: &str,
+        part: &str,
+        result: std::io::Result<Option<Meeting>>,
+    ) {
+        let Some(live) = self
+            .live
+            .as_mut()
+            .filter(|live| live.recording_id == session)
+        else {
+            return;
+        };
+        live.recovery_in_flight = false;
+        if !live.recovering_part
+            || !live
+                .session
+                .as_ref()
+                .is_some_and(|m| m.id == id && m.can_recover_recording(part))
+        {
+            return;
+        }
+        match result {
+            Ok(Some(meeting)) => {
+                live.session = Some(meeting);
+                live.recovering_part = false;
+                live.phase = Phase::Recording;
+                self.hex
+                    .error
+                    .take_if(|error| *error == RECOVERY_SAVE_ERROR);
+                if let Some(sent) = self.hex.last_status_request {
+                    crate::ui::recording_end::reconcile_accepted_status(self, sent);
+                }
+            }
+            Ok(None) => {}
+            Err(_) => self.hex.error = Some(RECOVERY_SAVE_ERROR),
+        }
+    }
+
     pub(in crate::ui) fn parts_notes_requested(
         &mut self,
         id: &str,

@@ -154,6 +154,13 @@ pub enum Msg {
     Install(InstallState, Option<Installation>),
     ObservedStatus(StatusSample),
     RecoveryStatus(StatusSample),
+    RecordingRecovered {
+        worker: thread::ThreadId,
+        session: u64,
+        id: String,
+        part: String,
+        result: std::io::Result<Option<sidenote::core::meeting_parts::Meeting>>,
+    },
     WatcherStopped,
     StopStatus(Instant, StatusSample),
     RecheckStart(StatusSample),
@@ -540,7 +547,7 @@ impl State {
     }
 
     /// Runs `work` on its own thread and delivers the result to the UI.
-    fn hex_spawn(&self, work: impl FnOnce(HexEngine) -> Msg + Send + 'static) -> bool {
+    pub(super) fn hex_spawn(&self, work: impl FnOnce(HexEngine) -> Msg + Send + 'static) -> bool {
         let engine = self.hex.engine.clone();
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
@@ -664,6 +671,16 @@ impl State {
             }
             Msg::ObservedStatus(sample) => {
                 self.hex_observed_event(sample);
+            }
+            Msg::RecordingRecovered {
+                worker,
+                session,
+                id,
+                part,
+                result,
+            } => {
+                debug_assert_ne!(worker, thread::current().id());
+                self.parts_recording_recovered(session, &id, &part, result);
             }
             Msg::RecoveryStatus(sample) => {
                 self.hex.connection.finish_recovery(Instant::now());
