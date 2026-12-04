@@ -45,6 +45,7 @@ mod prompt_library;
 mod recording_end;
 #[cfg(test)]
 mod recording_state_tests;
+mod recording_timing;
 mod refresh;
 mod relay;
 mod response_time_fixture;
@@ -387,6 +388,7 @@ pub struct State {
     /// The Hex page, shown in place of the home list.
     pub hex_open: bool,
     pub hex: hex::HexState,
+    recording_timing: recording_timing::Last,
     pub connection: mcp_connect::Connection,
     pub tasks: tasks::TasksState,
     /// Under 820 points wide. The view records it for handlers.
@@ -639,6 +641,7 @@ impl State {
             memory: memory::MemState::default(),
             hex_open: false,
             hex: hex::HexState::default(),
+            recording_timing: recording_timing::Last::default(),
             connection: mcp_connect::Connection::default(),
             tasks,
             narrow: Cell::new(false),
@@ -2136,12 +2139,15 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     };
     let mut changed =
         !s.asks.is_empty() && s.cancel_stale_asks(*core::meeting_delete::read_visibility());
+    // Keep timing log writes outside the event drain's budget.
+    s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
     if !s.edit_busy
         && let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take())
     {
         changed |= snapshot.data.is_some();
         s.apply_event(Event::Refreshed(snapshot));
+        recording_timing::observe_ui(s);
     }
     let mut events = 0;
     for _ in 0..8 {
@@ -2160,6 +2166,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
                         true
                     }
                 };
+                recording_timing::observe_ui(s);
                 events += 1;
             }
             // A headless render has no event loop to wake, so it waits for a running Ask.
@@ -2174,6 +2181,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
             {
                 if let Ok(event) = s.events_rx.recv_timeout(Duration::from_secs(600)) {
                     apply(s, event, tx);
+                    recording_timing::observe_ui(s);
                     changed = true;
                 } else {
                     break;
@@ -2187,6 +2195,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     {
         waker();
     }
+    s.recording_timing.flush();
     (changed, events)
 }
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
@@ -2304,6 +2313,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    recording_timing::observe_ui(s);
     changed
 }
 

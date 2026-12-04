@@ -477,6 +477,8 @@
 
   "src/ui/hex/connection/stop_tests/summary_admission.rs": "7935c846c0544029b10f5e368c5afb781c46267861238c63e72c59b67e2a618a",
 
+  "src/ui/hex/connection/stop_tests/timing.rs": "be58659cdf3249216025905da43592a18568212662250161ec0fe61ca613c50b",
+
   "src/ui/hex/settings.rs": "d76e26e17189d3fc7c35e50deaa7d1383f8825df984b8cc4f8008a4d6d70e769",
 
   "src/ui/hex/setup.rs": "25d1ab28d3167bb458d355693ee513afdbee7a280b428a7917ce2e0c258dbba4",

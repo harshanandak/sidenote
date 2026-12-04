@@ -645,7 +645,7 @@ pub fn scene_all(s: &mut State) {
 
 // ---- the top right ----------------------------------------------------------------------------
 
-fn shown_live(s: &State) -> Option<&super::live::Live> {
+pub(super) fn shown_live(s: &State) -> Option<&super::live::Live> {
     let live = s.live.as_ref()?;
     let selected = s.page() == Page::Meetings
         && !s.meeting_ui.tabs
