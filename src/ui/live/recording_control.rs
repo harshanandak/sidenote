@@ -26,27 +26,80 @@ impl State {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::ui) enum RecordingStatus {
+    Starting,
     Recording,
     Paused,
     Unknown,
+    Ended,
+    Stopped,
+    StartFailed,
+    Unidentified,
 }
 
 impl RecordingStatus {
-    pub(in crate::ui) fn for_phase(s: &State, phase: Option<Phase>) -> Self {
-        if phase == Some(Phase::Paused) {
-            Self::Paused
-        } else if s.hex_status_unknown() {
+    pub(in crate::ui) fn for_live(s: &State, live: Option<&Live>) -> Self {
+        let starting = s.pending_recording_start();
+        let observed = starting && s.hex_start_recording_observed();
+        let status = if s.hex_status_unknown() {
             Self::Unknown
+        } else if (starting && !observed) || s.hex_has_starting_target() {
+            Self::Starting
         } else {
             Self::Recording
+        };
+        if let Some(live) = live {
+            if live.start_failed {
+                return if s.hex_start_was_unidentified() {
+                    Self::Unidentified
+                } else {
+                    Self::StartFailed
+                };
+            }
+            if observed {
+                return Self::Recording;
+            }
+            if live
+                .session
+                .as_ref()
+                .is_some_and(|m| m.phase == SavedPhase::Ended)
+            {
+                return Self::Ended;
+            }
+            return match live.phase {
+                Phase::Paused => Self::Paused,
+                Phase::Making => Self::Stopped,
+                Phase::Starting if status != Self::Unknown => Self::Starting,
+                Phase::Recording if !s.hex_running() || !owns_observation(s, live) => Self::Unknown,
+                Phase::Starting | Phase::Recording => status,
+            };
         }
+        status
     }
 
     pub(in crate::ui) fn label(self) -> &'static str {
         match self {
+            Self::Starting => "Starting",
             Self::Recording => "Recording",
             Self::Paused => "Paused",
             Self::Unknown => "Recording status unknown",
+            Self::Ended => "Ended",
+            Self::Stopped => "Recording stopped",
+            Self::StartFailed => "Recording did not start",
+            Self::Unidentified => "Recording could not be linked",
+        }
+    }
+}
+
+fn owns_observation(s: &State, live: &Live) -> bool {
+    let Some(part) = live.session.as_ref().and_then(|m| m.parts.last()) else {
+        return true;
+    };
+    match hex::recording_id(s).filter(|id| !id.is_empty()) {
+        Some(id) => id == part.id,
+        // An ID-less sample cannot identify the owner. Compare the start estimate
+        // to rule out a different capture, allowing for Hex's whole-second clock.
+        None => {
+            hex::recording_start_ms(s).is_some_and(|start| start.abs_diff(part.started_ms) <= 3_000)
         }
     }
 }
@@ -71,8 +124,7 @@ fn is_recording(s: &State, m: &Option<meeting_parts::Meeting>) -> bool {
 /// it pauses, so until then they are the last ones.
 pub(in crate::ui) fn recording_note(s: &State, p: Palette) -> Option<El> {
     is_recording(s, &session(s)).then(|| {
-        let unknown =
-            RecordingStatus::for_phase(s, Some(Phase::Recording)) == RecordingStatus::Unknown;
+        let unknown = RecordingStatus::for_live(s, s.live.as_ref()) == RecordingStatus::Unknown;
         let words = if unknown {
             RecordingStatus::Unknown.label()
         } else {
@@ -98,9 +150,13 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     let show_actions = !pending_start
         || m.as_ref()
             .is_some_and(|m| m.phase == SavedPhase::Paused && !m.parts.is_empty());
+    let status = RecordingStatus::for_live(s, s.live.as_ref());
     let awaiting_owner = pending_start && s.hex_recording();
     let busy = s.hex_record_busy() || pending_start;
     let elapsed = || {
+        if awaiting_owner && status == RecordingStatus::Recording {
+            return hex::recording_clock(s).unwrap_or_else(|| "—".into());
+        }
         m.as_ref().map_or_else(
             || hex::recording_clock(s).unwrap_or_else(|| "—".into()),
             |meeting| stamp(meeting.elapsed_ms() / 1000),
@@ -131,12 +187,10 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         return None;
     }
     if recording {
-        let known =
-            RecordingStatus::for_phase(s, Some(Phase::Recording)) == RecordingStatus::Recording;
         let meeting_id = m.as_ref().map(|meeting| meeting.id.clone());
         let wire_id = crate::ui::hex::recording_id(s);
         let start_ms = crate::ui::hex::recording_start_ms(s);
-        let pause = pill::logo(p, false, known && !busy);
+        let pause = pill::logo(p, false, status);
         let unavailable =
             super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording());
         let pause = if let Some(reason) = unavailable {
@@ -146,19 +200,19 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                 s.meeting_pause_for(meeting_id.as_deref(), wire_id.clone(), start_ms);
             })
         };
-        control = control.child(pill::view(p, known, elapsed(), pause));
+        control = control.child(pill::view(p, status, elapsed(), pause));
     } else if show_actions
         && m.as_ref()
             .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
     {
         let resume = if awaiting_owner {
-            pill::held_logo(p)
+            pill::held_logo(p, status)
         } else {
-            pill::logo(p, true, false)
+            pill::logo(p, true, RecordingStatus::Paused)
                 .button_disabled(busy)
                 .on_press(|s: &mut State| s.meeting_resume())
         };
-        control = control.child(pill::view(p, false, elapsed(), resume));
+        control = control.child(pill::view(p, status, elapsed(), resume));
     }
     if let Some(m) = m
         && m.phase != SavedPhase::Ended
@@ -188,9 +242,8 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
 pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
     let m = session(s)?;
     if m.phase == SavedPhase::Ended {
-        return (m.terminal_reason == Some(TerminalReason::EndedInHex)).then(|| {
+        return ended_in_hex(&m, p).map(|reason| {
             let label = roles::META.line("Ended", p.soft);
-            let reason = roles::SMALL.wrap("Recording ended in Hex.", p.soft);
             col()
                 .gap(8.0)
                 .child(label.key("meeting-recorded-time"))
@@ -217,7 +270,7 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
     let state = match phase {
         Phase::Starting => "Starting",
         Phase::Recording => "Recording",
-        Phase::Paused => RecordingStatus::for_phase(s, Some(phase)).label(),
+        Phase::Paused => RecordingStatus::Paused.label(),
         Phase::Making => "Recording stopped",
     };
     let mut c = col().gap(8.0).child(
@@ -236,6 +289,14 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
         );
     }
     Some(c)
+}
+
+pub(super) fn ended_in_hex(m: &meeting_parts::Meeting, p: Palette) -> Option<El> {
+    (m.terminal_reason == Some(TerminalReason::EndedInHex)).then(|| {
+        roles::SMALL
+            .wrap("Recording ended in Hex.", p.soft)
+            .key("meeting-ended-in-hex")
+    })
 }
 
 #[cfg(test)]
