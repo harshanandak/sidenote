@@ -668,7 +668,7 @@ fn meeting_shows_pause(s: &State) -> bool {
     (s.on_live() && live.phase == super::live::Phase::Recording) || recording.is_some()
 }
 
-fn recording_status(s: &State) -> super::live::RecordingStatus {
+pub(super) fn recording_status(s: &State) -> super::live::RecordingStatus {
     use super::live::RecordingStatus::{self, *};
     match RecordingStatus::for_live(s, shown_live(s)) {
         Ended | Stopped | StartFailed | Unidentified if s.hex_recording() => {
