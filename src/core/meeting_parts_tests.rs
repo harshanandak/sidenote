@@ -19,6 +19,63 @@ fn guard2_automatic(root: &Path, source: &Path, id: &str) -> io::Result<Option<A
     queue::enqueue_request(root, source, id, None, &settings, false)
         .map(|admission| (admission != Admission::Skipped).then_some(admission))
 }
+fn named_part(hex: &Path, id: &str, name: &str, start: u64) {
+    let folder = hex.join(id);
+    let mut manifest = crate::core::speakers::manifest(&folder).unwrap();
+    manifest["duration_ms"] = 20_500.into();
+    manifest["speakers"] = serde_json::json!([{"id":"s1","name":name,"from":"call_app"}]);
+    store_io::write(&folder.join("manifest.json"), &manifest).unwrap();
+    let row = serde_json::json!({"source":"system","start_ms":start,"end_ms":start+100,
+        "text":"Synthetic words","speaker":"s1"});
+    fs::write(folder.join("transcript.ndjson"), row.to_string()).unwrap();
+}
+
+#[test]
+fn prepared_speaker_ids_resolve_by_part_without_changing_inputs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let hex = root.join("hex");
+    let id = guard2_recording(root, &hex).id;
+    named_part(&hex, "100-1", "Alice", 20_400);
+    named_part(&hex, "200-2", "Bob", 0);
+    let mut ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    let folder = ended.prepare_notes(root, &hex).unwrap();
+    let snapshot = prepared_capture_bytes(&folder);
+    let english = fs::read(folder.join("english-transcript.md")).unwrap();
+    assert!(String::from_utf8_lossy(&snapshot[2]).contains(r#""speaker":"s1""#));
+    let (meetings, errors) = crate::core::scan_catalog(root, &hex, &root.join("peers"));
+    assert!(errors.is_empty(), "{errors:?}");
+    let meeting = meetings.iter().find(|meeting| meeting.id == id).unwrap();
+    assert_eq!(meeting.lines.len(), 2);
+    assert_eq!(meeting.lines[0].who, "Alice");
+    assert_eq!(meeting.lines[1].who, "Bob");
+    named_part(&hex, "100-1", "New Name", 20_400);
+    assert_eq!(ended.prepare_notes(root, &hex).unwrap(), folder);
+    assert_eq!(prepared_capture_bytes(&folder), snapshot);
+    assert_eq!(
+        fs::read(folder.join("english-transcript.md")).unwrap(),
+        english
+    );
+}
+
+#[test]
+fn unreadable_part_keeps_the_other_live_speaker_table() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let mut meeting = guard2_recording(root, &hex);
+    named_part(&hex, "100-1", "Alice", 0);
+    fs::write(hex.join("200-2/manifest.json"), "{").unwrap();
+    let manifests: Vec<_> = meeting
+        .refresh_manifests(&hex)
+        .map(Result::unwrap_or_default)
+        .collect();
+    assert_eq!(
+        meeting.live_lines(&hex, &manifests)[0].speaker.as_deref(),
+        Some("Alice")
+    );
+}
+
 #[test]
 fn guard2_ended_preparation_waits_for_every_final_part() {
     let temp = tempfile::tempdir().unwrap();
@@ -1435,8 +1492,12 @@ fn notes_wait_for_all_parts_and_resume_marks_previous_notes_stale() {
     m.notes_parts = m.requested_parts;
     m.resume(root.path(), "300-3", 300).unwrap();
     assert!(m.stale());
+    let manifests: Vec<_> = m
+        .refresh_manifests(&hex)
+        .map(Result::unwrap_or_default)
+        .collect();
     assert_eq!(
-        m.live_lines(&hex)
+        m.live_lines(&hex, &manifests)
             .iter()
             .filter(|l| l.text == "Recording resumed")
             .count(),

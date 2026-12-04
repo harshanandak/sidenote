@@ -86,7 +86,7 @@ fn clean_name(raw: &str) -> Option<String> {
 
 impl SpeakerNames {
     pub fn render_saved(&self, raw: String) -> String {
-        render_saved(raw, |_, id| self.resolve(id))
+        render_saved(raw, |_, id| self.lookup(id))
     }
 }
 

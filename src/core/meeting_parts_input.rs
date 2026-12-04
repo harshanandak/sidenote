@@ -1,6 +1,7 @@
 use super::super::meeting_router::inputs::Snapshot;
 use super::super::notes::external_baselines;
 use super::*;
+use crate::core::speakers::{self, SpeakerNames};
 use serde_json::Value;
 
 const TRANSCRIPT_MAX: u64 = super::super::live::ROLLING_MAX_BYTES;
@@ -303,13 +304,44 @@ impl Meeting {
         self.save_record_locked(record, None)?;
         Ok(())
     }
+    pub fn prepared_text(&self, hex: &Path, raw: String) -> String {
+        if !raw.contains("] s") {
+            return raw;
+        }
+        let mut end = 0u64;
+        let tables: Vec<_> = self
+            .parts
+            .iter()
+            .map(|part| {
+                end = end.saturating_add(part.duration_ms);
+                let manifest = speakers::manifest(&hex.join(&part.id)).unwrap_or_default();
+                (end, SpeakerNames::from_manifest(&manifest, false))
+            })
+            .collect();
+        speakers::render_saved(raw, |time, id| {
+            let start = super::super::meetings::milliseconds(time)?;
+            tables
+                .get(tables.partition_point(|(end, _)| *end <= start))?
+                .1
+                .lookup(id)
+        })
+    }
     pub fn view_text(&self, hex: &Path) -> io::Result<String> {
+        let manifests: Vec<_> = self
+            .parts
+            .iter()
+            .map(|part| speakers::manifest(&hex.join(&part.id)).unwrap_or_default())
+            .collect();
+        self.view_text_with_manifests(hex, &manifests)
+    }
+    pub fn view_text_with_manifests(&self, hex: &Path, manifests: &[Value]) -> io::Result<String> {
         let mut out = String::new();
         let mut offset = 0u64;
         for (i, part) in self.parts.iter().enumerate() {
             let text = part_text(
                 &hex.join(&part.id),
                 self.phase == Phase::Recording && i + 1 == self.parts.len(),
+                manifests.get(i).unwrap_or(&Value::Null),
             )?;
             out.push_str(&super::super::notes::shift_transcript(&text, offset)?);
             offset = offset.saturating_add(part.duration_ms);
@@ -319,7 +351,7 @@ impl Meeting {
         }
         Ok(out)
     }
-    pub fn live_lines(&self, hex: &Path) -> Vec<super::super::live::LiveLine> {
+    pub fn live_lines(&self, hex: &Path, manifests: &[Value]) -> Vec<super::super::live::LiveLine> {
         let mut out = Vec::new();
         let mut offset = 0u64;
         for (i, part) in self.parts.iter().enumerate() {
@@ -334,6 +366,7 @@ impl Meeting {
             if let Ok(text) = part_text(
                 &hex.join(&part.id),
                 self.phase == Phase::Recording && i + 1 == self.parts.len(),
+                manifests.get(i).unwrap_or(&Value::Null),
             ) {
                 out.extend(
                     super::super::parse_transcript(&text)
@@ -341,7 +374,8 @@ impl Meeting {
                         .map(|line| super::super::live::LiveLine {
                             seconds: line.seconds.unwrap_or(0).saturating_add(offset / 1000),
                             you: line.who.eq_ignore_ascii_case("You"),
-                            speaker: None,
+                            speaker: (!matches!(line.who.as_str(), "You" | "Them"))
+                                .then_some(line.who),
                             text: line.text,
                         }),
                 );
@@ -351,7 +385,7 @@ impl Meeting {
         out
     }
 }
-fn part_text(folder: &Path, active: bool) -> io::Result<String> {
+fn part_text(folder: &Path, active: bool, manifest: &Value) -> io::Result<String> {
     let read = |name: &str| match file_reads::text(
         &folder.join(name),
         super::super::live::ROLLING_MAX_BYTES,
@@ -363,20 +397,16 @@ fn part_text(folder: &Path, active: bool) -> io::Result<String> {
     if !active {
         let english = read("english-transcript.md")?;
         if !english.trim().is_empty() {
-            return Ok(english);
+            return Ok(SpeakerNames::from_manifest(manifest, false).render_saved(english));
         }
     }
-    let mut raw = if active {
-        read("transcript.rolling.ndjson")?
-    } else {
-        read("transcript.ndjson")?
-    };
+    let files = ["transcript.ndjson", "transcript.rolling.ndjson"];
+    let mut rolling = active;
+    let mut raw = read(files[usize::from(rolling)])?;
     if raw.trim().is_empty() {
-        raw = read(if active {
-            "transcript.ndjson"
-        } else {
-            "transcript.rolling.ndjson"
-        })?;
+        rolling = !rolling;
+        raw = read(files[usize::from(rolling)])?;
     }
-    Ok(super::super::notes::render_joined_transcript(&raw))
+    let raw = super::super::notes::render_joined_transcript(&raw);
+    Ok(SpeakerNames::from_manifest(manifest, rolling).render_saved(raw))
 }
