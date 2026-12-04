@@ -398,12 +398,15 @@ fn preferred(candidate: &Capture, existing: &Capture) -> bool {
     (!candidate_hex && existing_hex)
         || (candidate_hex == existing_hex && candidate.folder < existing.folder)
 }
+pub(super) fn valid_capture_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().nth(128).is_none() && !id.chars().any(char::is_control)
+}
 fn dedupe(captures: Vec<Capture>) -> Vec<Capture> {
     let mut ids = std::collections::HashMap::new();
     let mut out = Vec::new();
     for capture in captures {
         let id = capture.data.id.clone();
-        if id.is_empty() {
+        if !valid_capture_id(&id) {
             out.push(capture);
             continue;
         }

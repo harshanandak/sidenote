@@ -3,7 +3,8 @@ param(
     [string]$DotnetRoot = $env:DOTNET_ROOT,
     [string]$GnuBin = $env:RUST_GNU_BIN,
     [string]$ReleaseNotes = '',
-    [ValidateSet('stable', 'dev', 'latest')] [string]$Channel
+    [ValidateSet('stable', 'dev', 'latest')] [string]$Channel,
+    [string]$CpuRuntimeArchiveDirectory
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
@@ -19,28 +20,33 @@ if ($GnuBin) { $env:PATH = "$GnuBin;$env:PATH" }
 if (-not (Get-Command as.exe -ErrorAction SilentlyContinue)) { throw 'Set RUST_GNU_BIN to a full MinGW GNU bin folder, or put it on PATH.' }
 (Get-Process -Id $PID).PriorityClass = 'BelowNormal'
 
-function Copy-CpuRuntime([string]$Destination, [string]$Target) {
+function Copy-CpuRuntime([string]$Destination, [string]$Target, [string]$ArchiveDirectory) {
     # This is the CPU archive used by sherpa-onnx v2.0.1 for Windows x64 Release /MD.
     $name = 'onnxruntime-win-x64-MD-Release-1.28.2'
     $url = "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/$name.tar.bz2"
     $hash = 'cdb3c68e317db991f85504e0f0ce5959528fba2c240b6c22e93366e80b3d2d58'
+    $downloadError = 'The pinned ONNX Runtime download failed verification.'
     $cache = Join-Path $Target 'cpu-runtime'
     New-Item -ItemType Directory -Force -Path $cache | Out-Null
     $archive = Join-Path $cache "$name.tar.bz2"
-    if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
+    $archiveError = 'The cached ONNX Runtime archive failed verification.'
+    if ($ArchiveDirectory) {
+        $archive = Join-Path $ArchiveDirectory "$name.tar.bz2"
+        $archiveError = $downloadError
+    } elseif (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
         $download = "$archive.$PID.part"
         try {
             & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --output $download $url
             if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $download).Hash -ne $hash) {
-                throw 'The pinned ONNX Runtime download failed verification.'
+                throw $downloadError
             }
             Move-Item -LiteralPath $download -Destination $archive
         } finally {
             if (Test-Path -LiteralPath $download) { Remove-Item -LiteralPath $download }
         }
     }
-    if ((Get-FileHash -LiteralPath $archive).Hash -ne $hash) {
-        throw 'The cached ONNX Runtime archive failed verification.'
+    if (-not (Test-Path -LiteralPath $archive -PathType Leaf) -or (Get-FileHash -LiteralPath $archive).Hash -ne $hash) {
+        throw $archiveError
     }
     $files = @("$name/lib/onnxruntime.dll", "$name/lib/onnxruntime_providers_shared.dll",
         "$name/LICENSE", "$name/ThirdPartyNotices.txt")
@@ -95,7 +101,7 @@ try {
     New-Item -ItemType Directory -Force -Path $feedPath | Out-Null
     Copy-Item -LiteralPath "$($metadata.target_directory)/x86_64-pc-windows-gnu/release/sidenote.exe" -Destination "$stage/sidenote.exe" -Force
     Copy-Item -LiteralPath "$($metadata.target_directory)/x86_64-pc-windows-gnu/release/sidenote-sync-worker.exe" -Destination "$stage/sidenote-sync-worker.exe" -Force
-    Copy-CpuRuntime $stage $metadata.target_directory
+    Copy-CpuRuntime $stage $metadata.target_directory $CpuRuntimeArchiveDirectory
     $notices = @('LICENSE', 'THIRD_PARTY.md', 'assets/fonts/Inter-LICENSE.txt',
         'assets/fonts/Fraunces-LICENSE.txt', 'assets/fonts/Figtree-LICENSE.txt',
         'assets/fonts/NotoSansDevanagari-LICENSE.txt', 'assets/fonts/NotoSansTelugu-LICENSE.txt',

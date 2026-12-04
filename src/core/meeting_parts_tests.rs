@@ -1229,6 +1229,49 @@ fn restart_joins_resume_completed_before_status_arrived() {
 }
 
 #[test]
+fn restore_does_not_revive_a_pending_marker_consumed_by_the_listener() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    part(&hex, "100-1", 1000, "complete");
+    let mut candidate = Meeting::begin(root, "100-1", 100).unwrap();
+    candidate.phase = Phase::Paused;
+    candidate.pending_start_ms = Some(200);
+    candidate.save(root).unwrap();
+    let candidate = read(root, &candidate.id).unwrap().unwrap();
+    part(&hex, "200-2", 2000, "complete");
+    assert!(held_in(root, &hex, "200-2").unwrap());
+
+    let restored = candidate.restore_view(root, &hex).unwrap();
+    let mut saved = read(root, &restored.id).unwrap().unwrap();
+    assert_eq!(restored.pending_start_ms, None);
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(restored.parts, saved.parts);
+    assert_eq!(saved.parts[1].id, "200-2");
+    part(&hex, "210-3", 1000, "recording");
+    let attached = saved.adopt_part(root, &hex, Some("210-3"), true).unwrap();
+    assert!(!attached);
+    assert!(owner(root, "210-3").unwrap().is_none());
+}
+
+#[test]
+fn completion_waits_when_another_part_is_inside_the_resume_window() {
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path();
+    let hex = state.join("hex");
+    let pending = Meeting::pending(state, 200).unwrap();
+    part(&hex, "200-2", 1000, "complete");
+    part(&hex, "210-3", 1000, "recording");
+    let blocked = held_in(state, &hex, "200-2").unwrap_err();
+    assert_eq!(blocked.kind(), io::ErrorKind::WouldBlock);
+    assert!(owner(state, "200-2").unwrap().is_none());
+    assert_eq!(
+        read(state, &pending.id).unwrap().unwrap().pending_start_ms,
+        Some(200)
+    );
+}
+
+#[test]
 fn listener_claim_wins_against_a_stale_external_adoption() {
     let root = tempfile::tempdir().unwrap();
     let state = root.path();
@@ -1306,7 +1349,10 @@ fn listener_requires_a_matching_manifest_id_when_present() {
             &serde_json::json!({"id": id, "status": "complete", "created_at_ms": 200}),
         )
         .unwrap();
-        assert!(!held_in(state, &hex, "200-2").unwrap());
+        assert_eq!(
+            held_in(state, &hex, "200-2").unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         assert_eq!(
             read(state, &pending.id).unwrap().unwrap().pending_start_ms,
             Some(200)
@@ -1459,11 +1505,6 @@ fn failed_first_start_drops_the_pending_record_but_keeps_a_meeting_with_parts() 
     let hex = root.path().join("hex");
     let pending = Meeting::pending(root.path(), 100).unwrap();
     assert!(inputs(root.path()).join(&pending.id).exists());
-    std::fs::write(
-        inputs(root.path()).join(&pending.id).join("stray"),
-        b"fixture",
-    )
-    .unwrap();
     assert!(discard_pending(root.path(), &pending.id, Draft::Empty).unwrap());
     assert!(read(root.path(), &pending.id).unwrap().is_none());
     assert!(!inputs(root.path()).join(&pending.id).exists());
@@ -1472,6 +1513,36 @@ fn failed_first_start_drops_the_pending_record_but_keeps_a_meeting_with_parts() 
     Meeting::begin(root.path(), "200-2", 200).unwrap();
     discard_pending(root.path(), "200-2", Draft::Empty).unwrap();
     assert_eq!(read(root.path(), "200-2").unwrap().unwrap().parts.len(), 1);
+}
+
+#[test]
+fn retiring_a_zero_part_start_keeps_unrecognized_inputs() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    for (since, name) in [(100, ".notes.md.fixture.tmp"), (200, "attachment.txt")] {
+        let pending = Meeting::pending(root, since).unwrap();
+        let folder = inputs(root).join(&pending.id);
+        let manifest = folder.join("manifest.json");
+        let original_view = std::fs::read(&manifest).unwrap();
+        if since == 100 {
+            std::fs::remove_file(&manifest).unwrap();
+        }
+        let content = folder.join(name);
+        std::fs::write(&content, b"Synthetic draft content").unwrap();
+
+        assert!(
+            retire_start(root, &pending.id, since, Some(Draft::Empty))
+                .unwrap()
+                .is_none()
+        );
+        let saved = read(root, &pending.id).unwrap().unwrap();
+        assert_eq!(saved.pending_start_ms, None);
+        assert_eq!(saved.phase, Phase::Ended);
+        assert_eq!(std::fs::read(&content).unwrap(), b"Synthetic draft content");
+        if since == 200 {
+            assert_eq!(std::fs::read(&manifest).unwrap(), original_view);
+        }
+    }
 }
 
 #[test]
@@ -1872,4 +1943,32 @@ fn restoring_ended_meeting_with_a_failed_resume_refreshes_duration_and_view() {
         &inputs(root).join(id).join("manifest.json"),
         &serde_json::to_vec_pretty(&restored.view_manifest()).unwrap(),
     );
+}
+
+#[test]
+fn restoring_ended_meeting_keeps_a_resume_with_a_live_candidate() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let hex = root.join("hex");
+    let id = "100-1";
+    part(&hex, id, 12_000, "complete");
+    Meeting::begin(root, id, 100).unwrap();
+    let mut ended = end_in_hex(root, id, id).unwrap().unwrap();
+    ended.pending_start_ms = Some(200);
+    ended.save(root).unwrap();
+    part(&hex, "200-2", 500, "recording");
+
+    let mut restored = ended.restore(root, &hex).unwrap();
+    let saved = read(root, id).unwrap().unwrap();
+    assert_eq!(restored.pending_start_ms, Some(200));
+    assert_eq!(saved.pending_start_ms, Some(200));
+    assert_eq!(restored.phase, Phase::Ended);
+    assert!(
+        restored
+            .adopt_part(root, &hex, Some("200-2"), true)
+            .unwrap()
+    );
+    assert_eq!(restored.phase, Phase::Recording);
+    assert_eq!(restored.pending_start_ms, None);
+    assert_eq!(restored.parts.last().unwrap().id, "200-2");
 }
