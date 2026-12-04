@@ -492,6 +492,7 @@ jobs:
             preparation_file_io_fails_without_retry_and_preserves_content_free_os_diagnostic \
             core::mcp_connect::isolated_tests:: legacy_adapter_contends_with_the_core_claim_and_reclaims_after_release \
             core::meeting_router::batches::worker:: core::meeting_router::hex_bridge::tests::fake_process_timeout \
+            core::meeting_router::inputs::windows_tests:: core::notes::freshness:: \
             core::meeting_router::hex_http::status_tests:: \
             core::meeting_router::jobs::handoff::tests:: core::meeting_router::jobs::r1_tests:: \
             core::meeting_router::production::fixture_tools:: core::meeting_router::production::pipeline:: \

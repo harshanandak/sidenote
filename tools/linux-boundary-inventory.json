@@ -163,7 +163,7 @@
 
   "src/core/meeting_router/hex_http/status_tests.rs": "f87cfb1abe4e09a2c8e28f0f44e2fe2f5d37ab3634e4ffdca8884e22c0198f4c",
 
-  "src/core/meeting_router/inputs.rs": "f00441dc32606215f3902679787dcee6b001fc75742ad8f31973cd839cfa9e46",
+  "src/core/meeting_router/inputs.rs": "6cfe7b902fc72d6ec7b24b80590cf95f2d906644622d28ff290d69f4ad2197c7",
 
   "src/core/meeting_router/jobs.rs": "9eccba7a256532dd9ffcae0e3c089d48595a928f275fe2090634617cfff67fcc",
 
@@ -229,7 +229,7 @@
 
   "src/core/notes/external_baselines.rs": "1b269582e3eb74ce59bfe1a246e305061d8e90acee0283d0db4819d310ac3459",
 
-  "src/core/notes/freshness.rs": "5216cd3e8b8bf210d0171c6bc05121f2362193b5a8f1b95bd9199a17ebd9fdf8",
+  "src/core/notes/freshness.rs": "9404c7c83cf50563ebe1b65543f315d66cec4792da9d1d80ff791fda548be7ad",
 
   "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
 
@@ -339,7 +339,7 @@
 
   "src/core/speech_sessions.rs": "61acd03987a7ada59244f50877470d96c4859d4989a125abc983051c6afff6a8",
 
-  "src/core/store_io.rs": "a008d2412af276f8bf867b7c2744df277f9b157584113cf9a70e107d3c3a8a03",
+  "src/core/store_io.rs": "97566b2ca6d49312a135fc3fbf9e85969b7a8e9a2ffad8ff2e968e91985a6a2c",
 
   "src/core/summary_edits.rs": "6df7641cfe3f2ff44bdc97a8b4be19904f6c7be9e864b387cb26d8f104ff6062",
 
