@@ -481,10 +481,9 @@ fn reading_transcript_row(
             tracking: 0.0,
             ..roles::TIME.medium()
         };
-        role.line(
-            super::widgets::recording_time(&line.at),
-            p.link.unwrap_or(p.ink),
-        )
+        text(super::widgets::recording_time(&line.at))
+            .font(role.style())
+            .color(p.link.unwrap_or(p.ink))
     });
     let speaker = show_speaker.then(|| {
         let role = roles::Role {
@@ -529,7 +528,7 @@ fn reading_transcript_row(
             .py(7.0)
             .gap(14.0)
             .items_start()
-            .child(time.unwrap_or_else(el).w(42.0).key("transcript-time"))
+            .child(time.unwrap_or_else(el).min_w(42.0).key("transcript-time"))
             .child(speaker.unwrap_or_else(el).w(78.0).key("transcript-speaker"))
             .child(col().grow(1.0).min_w(0.0).child(body).children(language))
     };

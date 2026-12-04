@@ -87,6 +87,13 @@ fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
         .unwrap_or_else(|| panic!("missing {key} under {ancestor:?}"))
 }
 
+fn timestamp_width(rt: &mut Runtime<State>, stamp: &str) -> f32 {
+    let style = rune::TextStyle::new(11.5, 500.0)
+        .lh(21.0)
+        .features("'tnum' 1");
+    rt.text.measure(stamp, style, 1.0).0
+}
+
 #[test]
 fn desktop_transcript_aligns_time_speaker_and_text_columns() {
     if isolated() {
@@ -98,10 +105,11 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
         line(Some(15), "You", "Add the route."),
         line(None, "Unknown speaker", "Check the labels."),
         line(None, "", "Bring a spare."),
+        line(Some(60_000), "Guest", "Wrap up."),
     ];
     assert_eq!(roles::COMPACT_READ.size, 13.0);
     for dark in [false, true] {
-        let rt = page(lines.clone(), (1320.0, 820.0), dark);
+        let mut rt = page(lines.clone(), (1320.0, 820.0), dark);
         let p = theme::palette(dark);
         let [left, _, width, _] = element(&rt, "transcript-scroll").rect;
         for (i, line) in lines.iter().enumerate() {
@@ -112,9 +120,14 @@ fn desktop_transcript_aligns_time_speaker_and_text_columns() {
             let body = element(&rt, &format!("{key}/transcript-words"));
             let [x, y, w, h] = row.rect;
             assert_eq!((x, w), (left + 6.0, width - 12.0));
-            assert_eq!((time.rect[0], time.rect[2]), (x, 42.0));
-            assert_eq!((speaker.rect[0], speaker.rect[2]), (x + 56.0, 78.0));
-            assert_eq!(body.rect, [x + 148.0, y + 7.0, w - 148.0, 21.0]);
+            let time_width = 42.0_f32.max(timestamp_width(&mut rt, &line.at));
+            assert_eq!((time.rect[0], time.rect[2]), (x, time_width), "{}", line.at);
+            assert_eq!(
+                (speaker.rect[0], speaker.rect[2]),
+                (x + time_width + 14.0, 78.0)
+            );
+            let text_inset = time_width + 106.0;
+            assert_eq!(body.rect, [x + text_inset, y + 7.0, w - text_inset, 21.0]);
             assert_eq!(h, 35.0);
             assert_eq!(body.text_color, Some(p.body));
             assert_eq!(time.text.as_deref(), line.seconds.map(|_| line.at.as_str()));
@@ -147,11 +160,11 @@ fn phone_transcript_stacks_speaker_and_time_above_text() {
     if isolated() {
         return;
     }
-    let long = "地図を作る架空の町のワークショップの案内役".repeat(8);
+    let long = "Wide landscape workshop 地図案内役 ".repeat(24);
     let words = "Cartografía".repeat(10);
     let lines = vec![line(Some(12), &long, &words)];
     for size in [(390.0, 780.0), (360.0, 480.0)] {
-        let rt = page(lines.clone(), size, false);
+        let mut rt = page(lines.clone(), size, false);
         let row = element(&rt, "line-0").rect;
         let speaker = element(&rt, "transcript-speaker");
         let time = element(&rt, "transcript-time").rect;
@@ -161,6 +174,7 @@ fn phone_transcript_stacks_speaker_and_time_above_text() {
         assert_eq!(speaker.help.as_deref(), Some(long.as_str()));
         assert_eq!(time[0], speaker.rect[0] + speaker.rect[2] + 6.0);
         assert_eq!(time[1], speaker.rect[1]);
+        assert!(time[2] >= timestamp_width(&mut rt, &lines[0].at));
         assert!(time[0] + time[2] <= x + w);
         let [body_x, body_y, body_w, body_h] = words.rect;
         assert_eq!((body_x, body_w), (x, w));
