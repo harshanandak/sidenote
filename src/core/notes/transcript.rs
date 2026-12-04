@@ -394,6 +394,7 @@ garbage
             r#"{"speakers":[{"id":"s2","name":"Mira Fennick","from":"call_app"}]}"#,
         )
         .unwrap();
+        std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
         let rendered = write(folder).unwrap();
         let lines = crate::core::parse_transcript(&rendered);
         assert_eq!(
