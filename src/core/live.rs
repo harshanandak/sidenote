@@ -613,7 +613,7 @@ mod tests {
         let folder = temp.path();
         fs::write(folder.join(ROLLING_FILE), NAMED_ROLLING).unwrap();
         let mut last = None;
-        for (manifest, expected) in [
+        for (step, (manifest, expected)) in [
             (None, None),
             (Some("{"), None),
             (None, None),
@@ -624,12 +624,15 @@ mod tests {
                 ),
                 None,
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // New rolling content each step: an unchanged file with no usable names is `Same`.
+            let rolling = format!("{NAMED_ROLLING}{}", "\n".repeat(step));
+            fs::write(folder.join(ROLLING_FILE), rolling).unwrap();
             if let Some(manifest) = manifest {
                 fs::write(folder.join("manifest.json"), manifest).unwrap();
-            } else if last.is_some() {
-                // New rolling content must still be picked up while the manifest is unreadable.
-                fs::write(folder.join(ROLLING_FILE), format!("{NAMED_ROLLING}\n")).unwrap();
             }
             let Read::Lines(lines, stamp) = read_rolling(folder, last).unwrap() else {
                 panic!("expected rolling lines");
