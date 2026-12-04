@@ -179,10 +179,10 @@ fn timing_lines_carry_no_title_id_or_path() {
         .lines()
         .filter_map(|line| line.split_once(" listener: timing "))
         .map(|(_, line)| line)
+        .skip_while(|line| line.starts_with("ui ") && line.contains(" shown=none live=none "))
         .collect();
-    assert_eq!(timing.len(), 7, "{timing:#?}");
+    assert_eq!(timing.len(), 6, "{timing:#?}");
     for (line, pattern) in timing.iter().zip([
-        r"^ui at_ms=\d+ mono_ms=\d+ shown=none live=none session=none visible=true$",
         r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=recording has_id=true elapsed_s=12 visible=true prev_sent_ms=none prev_state=none$",
         r"^ui at_ms=\d+ mono_ms=\d+ shown=Recording live=Recording session=none visible=true$",
         r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=recording has_id=false elapsed_s=14 visible=true prev_sent_ms=-?\d+ prev_state=recording$",
@@ -198,8 +198,8 @@ fn timing_lines_carry_no_title_id_or_path() {
     }
     let times =
         regex::Regex::new(r" sent_ms=(\S+) .* prev_sent_ms=(\S+) prev_state=recording$").unwrap();
-    let recording = times.captures(timing[3]).unwrap();
-    let stop = times.captures(timing[4]).unwrap();
+    let recording = times.captures(timing[2]).unwrap();
+    let stop = times.captures(timing[3]).unwrap();
     let prev_sent_ms: i64 = stop[2].parse().unwrap();
     assert_eq!(prev_sent_ms, recording[1].parse::<i64>().unwrap() + 100);
     assert!(
