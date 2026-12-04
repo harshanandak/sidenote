@@ -48,6 +48,7 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
         routed: None,
         routed_revision: String::new(),
         summary_language: None,
+        notes_freshness: Default::default(),
         notes: String::new(),
         lines,
         started: None,

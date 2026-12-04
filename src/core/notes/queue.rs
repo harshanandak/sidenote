@@ -2,6 +2,7 @@ use super::{
     Admission, Engine, Helper, JobState, Language, NotesSettings, Request,
     attempt::{self, Generation},
     external_baselines::{self, Capture},
+    freshness::Artifact,
     helper::{self, Failure, Run},
     joined, language, prompt, schema, transcript, translation,
 };
@@ -1018,8 +1019,14 @@ fn process(
         |selection| selection.language,
     );
     let passes_revision = routed.as_ref().map(|selection| selection.revision.clone());
-    let baseline = || match captured {
+    let mut source_revision = None;
+    let mut baseline = || match captured {
         Some(input) => Ok(transcript::render(input.transcript()?)),
+        None if folder.parent() == Some(hex) => {
+            let (bytes, revision) = super::source::capture(root, &folder, id)?;
+            source_revision = revision;
+            Ok(transcript::render(&String::from_utf8_lossy(&bytes)))
+        }
         None => transcript::read(&folder),
     };
     let raw = if resume_sorting {
@@ -1036,12 +1043,22 @@ fn process(
         } else {
             existing
         }
-    } else if job.replace_summary || captured.is_some() {
-        let fresh = baseline()?;
-        store_io::atomic_write(&folder.join("english-transcript.md"), fresh.as_bytes())?;
-        fresh
     } else {
-        transcript::write(&folder)?
+        let (raw, published) = if job.replace_summary || captured.is_some() {
+            let fresh = baseline()?;
+            store_io::atomic_write(&folder.join("english-transcript.md"), fresh.as_bytes())?;
+            (fresh, true)
+        } else {
+            transcript::write_with(&folder, baseline)?
+        };
+        if published {
+            if let Some(revision) = source_revision.as_deref() {
+                Artifact::EnglishTranscript.record(root, &folder, id, raw.as_bytes(), revision);
+            }
+        } else {
+            source_revision = None;
+        }
+        raw
     };
     let mut transcript = super::resolve_for_prompt(root, hex, id, &folder, routed.as_ref(), raw);
     if !resume_sorting && transcript.is_empty() {
@@ -1274,7 +1291,12 @@ fn process(
                 .to_owned(),
         );
         stage(root, id, job, JobStage::Publish)?;
-        match settle.publish_summary(id, &serde_json::from_slice(&bytes)?, !job.replace_summary) {
+        match settle.publish_summary_with_receipt(
+            id,
+            &serde_json::from_slice(&bytes)?,
+            !job.replace_summary,
+            source_revision.as_deref(),
+        ) {
             Ok(()) => {
                 job.sorting_pending = job.replace_summary || captured.is_some();
                 if captured.is_some() {

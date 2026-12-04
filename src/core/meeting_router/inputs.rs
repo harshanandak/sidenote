@@ -287,6 +287,14 @@ pub(crate) struct Snapshot {
     pub windows: serde_json::Value,
 }
 impl Snapshot {
+    pub(crate) fn file_stamp(path: &Path) -> io::Result<String> {
+        let file = Self::open_file(path)?;
+        let stamp = stamp(&file, false)?;
+        #[cfg(windows)]
+        let stamp = format!("{:?}:{stamp}", directory_id(&file)?);
+        Ok(stamp)
+    }
+
     pub(crate) fn open_file(path: &Path) -> io::Result<fs::File> {
         let mut directory = Directory::open(path.parent().ok_or_else(invalid)?)?;
         let name = path

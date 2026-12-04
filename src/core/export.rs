@@ -227,6 +227,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            notes_freshness: Default::default(),
             notes: "Ask about the survey".into(),
             lines: Vec::new(),
             started: None,

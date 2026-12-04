@@ -229,17 +229,19 @@
 
   "src/core/notes/external_baselines.rs": "1b269582e3eb74ce59bfe1a246e305061d8e90acee0283d0db4819d310ac3459",
 
+  "src/core/notes/freshness.rs": "db1c547dddbf7a73962a8c1ea466145ee25ab3610c74bababa2e12d37987bdec",
+
   "src/core/notes/joined.rs": "0356178fd105b0f629a721813770c829a546f7edf3b0d359582db7e73850a6d1",
 
   "src/core/notes/knowledge_fixture_tests.rs": "04efccd8d570e86fe60d3fee224dd39903b22ca4ed7fd0486eb2fe71ccf06e8b",
 
   "src/core/notes/queue.rs": "31d196f8e2e7c6039c4d47c12ce9efa035d4efd19a56d289be606a1853bcd25a",
 
-  "src/core/notes/source.rs": "203fd3d9ba6e7a7309164d9b9e3ecd6d55605b099b02746e3ad971267be1017b",
+  "src/core/notes/source.rs": "9d8254ca385ca626605954802ef193781b6d0c2f31193b997d828ae99a8c3a84",
 
   "src/core/notes/status_detail.rs": "26adca34398d89de3ae74de45b8e4341e2107c0253fd3ec16491eb797376b48b",
 
-  "src/core/notes/tests.rs": "7d9f7c29eacf34b7c0182cf5712d2f79d11a100f5f2a9f2e3e6baeedf2feeee3",
+  "src/core/notes/tests.rs": "aee2bb5cb0809eeee78b63ef95e8c863857adf8e62cbf4fbeba06e3e66f9995b",
 
   "src/core/notes/tests/admission.rs": "0e44ee2313df7b980147bf0c6afab7636a00a50d328efcb67de61059dae55fae",
 
