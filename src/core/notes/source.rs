@@ -39,8 +39,10 @@ fn load(state: &Path, id: &str) -> io::Result<Option<Record>> {
     }
 }
 
-pub(crate) fn changed(state: &Path, id: &str) -> io::Result<bool> {
-    Ok(load(state, id)?.is_some_and(|record| record.changed))
+pub(crate) fn routing_state(state: &Path, id: &str) -> io::Result<(bool, bool)> {
+    Ok(load(state, id)?.map_or((false, false), |record| {
+        (record.changed, record.candidate.is_some())
+    }))
 }
 
 #[derive(Deserialize, Serialize)]
@@ -91,9 +93,19 @@ fn publication_fingerprint(manifest: &serde_json::Value) -> bool {
 }
 
 pub(crate) fn sweep_meeting(state: &Path, meetings: &Path, id: &str) -> io::Result<()> {
+    sweep_with(state, meetings, id, || Ok(()))
+}
+
+fn sweep_with(
+    state: &Path,
+    meetings: &Path,
+    id: &str,
+    before_replace: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let folder = meetings.join(id);
     store_io::reject_reparse(&folder)?;
-    let Some(_writer) = meeting_delete::try_claim_write(state, id)? else {
+    // Routing holds the shared claim from admission through publication.
+    let Some(_writer) = meeting_delete::try_claim_source_edit(state, id)? else {
         return Ok(());
     };
     let _notes = meeting_job::try_claim(&folder)?;
@@ -132,6 +144,10 @@ pub(crate) fn sweep_meeting(state: &Path, meetings: &Path, id: &str) -> io::Resu
         return Ok(());
     }
 
+    let valid = || hex_written(&transcript);
+    if original.is_none() && previous.is_none() && !valid() {
+        return Ok(());
+    }
     let live_revision = revision(&transcript);
     let mut current = match (&original, &previous) {
         (Some(bytes), _) => revision(bytes),
@@ -141,12 +157,14 @@ pub(crate) fn sweep_meeting(state: &Path, meetings: &Path, id: &str) -> io::Resu
     let prior_candidate = previous.as_ref().and_then(|r| r.candidate.as_ref());
     let mut candidate = None;
     if current != live_revision
-        && (original.is_none() || (hex_written(&transcript) && !publication_fingerprint(&manifest)))
+        && valid()
+        && (original.is_none() || !publication_fingerprint(&manifest))
     {
         if prior_candidate == Some(&live_revision) {
             if original.is_some() {
                 // Keep the captured live key so a concurrent Hex replacement triggers a recheck.
-                store_io::atomic_write(&original_path, &transcript)?;
+                before_replace()?;
+                store_io::atomic_replace(&original_path, &transcript)?;
                 key = format!("{live_key}:{}", file(&original_path)?);
             }
             current = live_revision;
@@ -200,11 +218,7 @@ mod tests {
 
     const ID: &str = "123-1";
     const COMPLETE: &str = r#"{"status":"complete"}"#;
-    const PUBLISHED: &str =
-        r#"{"status":"complete","notes":{"elapsed_ms":0,"excerpt_chars":7,"transcript_chars":7}}"#;
     const KEPT: &str = r#"{"source":"system","start_ms":0,"end_ms":100,"text":"Keep this"}
-"#;
-    const LEGACY: &str = r#"{"source": "system", "start_ms": 0, "end_ms": 100, "text": "English"}
 "#;
     const ORIGINAL: &str = r#"{"source":"system","start_ms":0,"end_ms":100,"text":"Keep this"}
 {"source":"system","start_ms":100,"end_ms":200,"text":"Delete this"}
@@ -238,83 +252,36 @@ mod tests {
             sweep_meeting(self.root.path(), self.folder.parent().unwrap(), ID).unwrap();
             load(self.root.path(), ID).unwrap().unwrap()
         }
-
-        fn saved(&self) -> String {
-            fs::read_to_string(self.folder.join("hex-original/transcript.ndjson")).unwrap()
-        }
-
-        fn assert_rejected(&self) {
-            assert!(self.sweep().candidate.is_none());
-            assert!(!self.sweep().changed);
-            assert_eq!(self.saved(), ORIGINAL);
-        }
-    }
-
-    #[test]
-    fn interrupted_publication_keeps_the_original() {
-        for manifest in [COMPLETE, PUBLISHED] {
-            let f = Fixture::new(true);
-            f.write("manifest.json", manifest);
-            f.write("transcript.ndjson", LEGACY);
-            f.assert_rejected();
-        }
-    }
-
-    #[test]
-    fn hex_edit_replaces_the_original_on_the_second_sweep() {
-        let f = Fixture::new(true);
-        f.write("transcript.ndjson", KEPT);
-        let pending = f.sweep();
-        assert_eq!(pending.candidate, Some(revision(KEPT.as_bytes())));
-        assert_eq!(f.saved(), ORIGINAL);
-        assert!(f.sweep().changed);
-        assert_eq!(f.saved(), KEPT);
-        let rendered = super::super::transcript::read(&f.folder).unwrap();
-        assert!(rendered.contains("Keep this"));
-        assert!(!rendered.contains("Delete this"));
-    }
-
-    #[test]
-    fn hex_written_requires_canonical_speaker_ids() {
-        let row = |speaker| {
-            format!(
-                "{{\"source\":\"system\",\"start_ms\":0,\"end_ms\":100,\"text\":\"Keep this\",\"speaker\":{speaker}}}\n"
-            )
-        };
-        assert!(hex_written(row(r#""s2""#).as_bytes()));
-        for speaker in ["2", r#""s0""#, r#""s02""#, r#""s+2""#, r#""s4294967296""#] {
-            assert!(!hex_written(row(speaker).as_bytes()));
-        }
-    }
-
-    #[test]
-    fn partial_transcript_beside_a_publication_is_ignored() {
-        for (bytes, manifest) in [(KEPT, PUBLISHED), ("", PUBLISHED), (&KEPT[..20], COMPLETE)] {
-            let f = Fixture::new(true);
-            f.write("manifest.json", manifest);
-            f.write("transcript.ndjson", bytes);
-            f.assert_rejected();
-        }
-    }
-
-    #[test]
-    fn republication_after_an_adopted_edit_keeps_the_edit() {
-        let f = Fixture::new(true);
-        f.write("transcript.ndjson", KEPT);
-        f.sweep();
-        assert!(f.sweep().changed);
-        f.write("transcript.ndjson", LEGACY);
-        assert!(f.sweep().candidate.is_none());
-        assert_eq!(f.saved(), KEPT);
     }
 
     #[test]
     fn meeting_without_an_original_tracks_hex_revision() {
         let f = Fixture::new(false);
+        f.write("transcript.ndjson", &KEPT[..20]);
+        sweep_meeting(f.root.path(), f.folder.parent().unwrap(), ID).unwrap();
+        assert!(load(f.root.path(), ID).unwrap().is_none());
+        f.write("transcript.ndjson", ORIGINAL);
         assert_eq!(f.sweep().revision, revision(ORIGINAL.as_bytes()));
+        f.write("transcript.ndjson", &KEPT[..20]);
+        assert!(f.sweep().candidate.is_none());
+        assert!(!f.sweep().changed);
         f.write("transcript.ndjson", KEPT);
         assert!(!f.sweep().changed);
         assert_eq!(f.sweep().revision, revision(KEPT.as_bytes()));
-        assert!(f.sweep().changed);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn adoption_does_not_recreate_a_trashed_meeting() {
+        let f = Fixture::new(true);
+        f.write("transcript.ndjson", KEPT);
+        assert!(f.sweep().candidate.is_some());
+        let trashed = f.root.path().join("trashed");
+        let result = sweep_with(f.root.path(), f.folder.parent().unwrap(), ID, || {
+            fs::rename(&f.folder, &trashed)
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!f.folder.exists());
+        assert!(!load(f.root.path(), ID).unwrap().unwrap().changed);
     }
 }

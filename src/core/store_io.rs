@@ -17,10 +17,6 @@ pub(crate) fn shared_lock(path: &Path) -> io::Result<fs::File> {
     lock_with(path, true, LOCK_RETRIES)
 }
 
-pub(super) fn try_shared_lock(path: &Path) -> io::Result<fs::File> {
-    lock_with(path, true, 0)
-}
-
 pub(crate) fn try_lock(path: &Path) -> io::Result<fs::File> {
     lock_with(path, false, 0)
 }
@@ -134,12 +130,12 @@ pub(super) struct Parent {
     _pins: Vec<fs::File>,
 }
 #[cfg(windows)]
-fn checked_parent(path: &Path) -> io::Result<Parent> {
+fn open_parent(path: &Path, create: bool) -> io::Result<Parent> {
     use std::os::windows::fs::MetadataExt;
     let parent = std::path::absolute(path.parent().ok_or_else(|| invalid("Missing parent"))?)?;
     let mut pins = Vec::new();
     for p in parent.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        if let Err(e) = fs::symlink_metadata(p) {
+        if create && let Err(e) = fs::symlink_metadata(p) {
             if e.kind() != io::ErrorKind::NotFound {
                 return Err(e);
             }
@@ -221,8 +217,8 @@ fn temporary(
     path: &Path,
     bytes: &[u8],
     check: &mut impl FnMut(WriteStage) -> io::Result<()>,
+    parent: Parent,
 ) -> io::Result<Temp> {
-    let parent = checked_parent(path)?;
     let name = parent.path.join(format!(
         ".{}.{}.tmp",
         path.file_name().unwrap_or_default().to_string_lossy(),
@@ -251,12 +247,17 @@ pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     atomic_write_checked(path, bytes, |_| Ok(()))
 }
 
+pub(super) fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (temp, target) = stage_write(path, bytes, &mut |_| Ok(()), false)?;
+    crate::platform::replace_file(&temp.path, &target)
+}
+
 pub(super) fn atomic_write_checked(
     path: &Path,
     bytes: &[u8],
     mut check: impl FnMut(WriteStage) -> io::Result<()>,
 ) -> io::Result<()> {
-    let (temp, target) = stage_write(path, bytes, &mut check)?;
+    let (temp, target) = stage_write(path, bytes, &mut check, true)?;
     crate::platform::replace_file(&temp.path, &target)?;
     check(WriteStage::Published)
 }
@@ -265,10 +266,11 @@ fn stage_write(
     path: &Path,
     bytes: &[u8],
     check: &mut impl FnMut(WriteStage) -> io::Result<()>,
+    create: bool,
 ) -> io::Result<(Temp, std::path::PathBuf)> {
     #[cfg(all(test, target_os = "linux"))]
     super::speech_sessions::tests::interrupt(path, None)?;
-    let temp = temporary(path, bytes, check)?;
+    let temp = temporary(path, bytes, check, open_parent(path, create)?)?;
     #[cfg(all(test, target_os = "linux", feature = "asr-runtime"))]
     if path.parent().is_some_and(|p| p.ends_with("input")) {
         crate::service::speech::proofs::crash(path, "input");
@@ -300,7 +302,7 @@ pub(super) fn publish_rename_checked(
     occupied: impl FnOnce(Vec<u8>) -> io::Result<()>,
 ) -> io::Result<()> {
     use super::meeting_router::inputs::Snapshot;
-    let (temp, target) = stage_write(path, bytes, &mut check)?;
+    let (temp, target) = stage_write(path, bytes, &mut check, true)?;
     #[cfg(windows)]
     let moved = crate::platform::publish_file(&temp.path, &target);
     #[cfg(target_os = "linux")]
@@ -372,7 +374,7 @@ pub(super) fn fingerprint(parts: impl IntoIterator<Item = impl AsRef<str>>) -> S
 
 /// Publish a flushed immutable file with a write-through rename that refuses replacement.
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let temp = temporary(path, bytes, &mut |_| Ok(()))?;
+    let temp = temporary(path, bytes, &mut |_| Ok(()), checked_parent(path)?)?;
     #[cfg(windows)]
     let target = path.to_owned();
     #[cfg(unix)]
@@ -449,7 +451,6 @@ pub(crate) fn read_bounded(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
     }
 }
 
-#[cfg(unix)]
 pub(super) fn checked_parent(path: &Path) -> io::Result<Parent> {
     open_parent(path, true)
 }
@@ -567,9 +568,9 @@ fn temporary(
     path: &Path,
     bytes: &[u8],
     check: &mut impl FnMut(WriteStage) -> io::Result<()>,
+    parent: Parent,
 ) -> io::Result<Temp> {
     use std::os::unix::fs::OpenOptionsExt;
-    let parent = checked_parent(path)?;
     let name = parent.path.join(format!(
         ".{}.{}.tmp",
         path.file_name().unwrap_or_default().to_string_lossy(),

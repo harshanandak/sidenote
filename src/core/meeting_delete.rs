@@ -591,8 +591,8 @@ pub(crate) fn claim_write(state: &Path, id: &str) -> io::Result<Option<MeetingCl
     claim_write_with(state, id, store_io::shared_lock)
 }
 
-pub(super) fn try_claim_write(state: &Path, id: &str) -> io::Result<Option<MeetingClaim>> {
-    claim_write_with(state, id, store_io::try_shared_lock)
+pub(super) fn try_claim_source_edit(state: &Path, id: &str) -> io::Result<Option<MeetingClaim>> {
+    claim_write_with(state, id, store_io::try_lock)
 }
 
 fn claim_write_with(
