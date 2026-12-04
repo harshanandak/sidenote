@@ -79,12 +79,8 @@ pub fn make_snippet(text: &str, query: &str) -> Snippet {
     }
 }
 impl Meeting {
-    pub fn search_hit(&self, query: &str) -> Option<SearchHit> {
-        let q = query.trim().to_lowercase();
-        if !self.search.contains(&q) {
-            return None;
-        }
-        let found = std::iter::once((self.title.as_str(), SearchSource::Title))
+    fn search_fields(&self) -> impl Iterator<Item = (&str, SearchSource)> {
+        std::iter::once((self.title.as_str(), SearchSource::Title))
             .chain(
                 self.summary
                     .texts()
@@ -94,12 +90,21 @@ impl Meeting {
             .chain(
                 self.lines
                     .iter()
-                    .map(|l| (l.text.as_str(), SearchSource::Transcript)),
+                    .map(|line| (line.text.as_str(), SearchSource::Transcript)),
             )
             .chain(std::iter::once((
                 self.transcript_raw.as_str(),
                 SearchSource::Transcript,
             )))
+    }
+
+    pub fn search_hit(&self, query: &str) -> Option<SearchHit> {
+        let q = query.trim().to_lowercase();
+        if !self.search.contains(&q) {
+            return None;
+        }
+        let found = self
+            .search_fields()
             .find(|(text, _)| text.to_lowercase().contains(&q))?;
         Some(SearchHit {
             meeting_id: self.id.clone(),
@@ -114,3 +119,107 @@ pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
         .filter_map(|m| m.search_hit(query))
         .collect()
 }
+
+/// Identifies the catalog and mutation/visibility state captured by an index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchIndexVersion {
+    pub catalog_epoch: u64,
+    pub mutation_generation: u64,
+    pub visibility_generation: u64,
+}
+
+/// Owned search documents in catalog order, built and queried by a worker.
+pub struct SearchIndex {
+    version: SearchIndexVersion,
+    documents: Vec<SearchDocument>,
+}
+
+struct SearchDocument {
+    meeting_id: String,
+    prefilter: String,
+    fields: Vec<SearchField>,
+}
+
+struct SearchField {
+    source: SearchSource,
+    text: String,
+    lowercase: Option<String>,
+}
+
+impl SearchIndex {
+    pub fn from_meetings(meetings: &[Meeting], version: SearchIndexVersion) -> Self {
+        let documents = meetings
+            .iter()
+            .map(|meeting| SearchDocument {
+                meeting_id: meeting.id.clone(),
+                // The catalog prefilter and the individual fields can disagree.
+                prefilter: meeting.search.clone(),
+                fields: meeting
+                    .search_fields()
+                    .map(|(text, source)| {
+                        let lowercase = text.to_lowercase();
+                        SearchField {
+                            source,
+                            text: text.to_owned(),
+                            lowercase: (lowercase != text).then_some(lowercase),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect();
+        Self { version, documents }
+    }
+
+    pub fn version(&self) -> SearchIndexVersion {
+        self.version
+    }
+
+    /// Matches are computed as the iterator advances, in catalog order.
+    pub fn query<'a>(&'a self, query: &'a str) -> SearchQuery<'a> {
+        SearchQuery {
+            documents: self.documents.iter(),
+            query,
+            lowercase: query.trim().to_lowercase(),
+        }
+    }
+}
+
+pub struct SearchQuery<'a> {
+    documents: std::slice::Iter<'a, SearchDocument>,
+    query: &'a str,
+    lowercase: String,
+}
+
+impl SearchQuery<'_> {
+    /// Returns up to `limit` hits and leaves later documents unvisited.
+    pub fn first_hits(&mut self, limit: usize) -> Vec<SearchHit> {
+        self.take(limit).collect()
+    }
+}
+
+impl Iterator for SearchQuery<'_> {
+    type Item = SearchHit;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.documents.find_map(|document| {
+            if !document.prefilter.contains(&self.lowercase) {
+                return None;
+            }
+            let field = document.fields.iter().find(|field| {
+                field
+                    .lowercase
+                    .as_deref()
+                    .unwrap_or(&field.text)
+                    .contains(&self.lowercase)
+            })?;
+            Some(SearchHit {
+                meeting_id: document.meeting_id.clone(),
+                source: field.source,
+                snippet: make_snippet(&field.text, self.query),
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod index_tests;
