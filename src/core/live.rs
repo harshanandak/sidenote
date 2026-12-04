@@ -136,6 +136,8 @@ pub fn find_folder(root: &Path, hint: Option<&str>, start_ms: Option<i64>) -> Op
 
 // Allow elapsed-second rounding and status request latency in Stop's identity check.
 pub(crate) const STOP_START_TOLERANCE_MS: u64 = 3_000;
+// Recovery also requires audio growth, so allow another whole-second tick of jitter.
+const RECOVERY_START_TOLERANCE_MS: u64 = STOP_START_TOLERANCE_MS + 1_000;
 
 pub(crate) fn recording_matches(root: &Path, id: &str, start_ms: i64) -> bool {
     find_recording(root, start_ms, FolderMatch::Stop)
@@ -165,7 +167,7 @@ fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathB
     let checked = !matches!(mode, FolderMatch::Feed);
     let recovering = matches!(mode, FolderMatch::Recovery);
     let folder_tolerance = if recovering {
-        STOP_START_TOLERANCE_MS
+        RECOVERY_START_TOLERANCE_MS
     } else {
         START_TOLERANCE_MS
     };
@@ -228,10 +230,15 @@ fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathB
         }
         if checked {
             let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+            let tolerance = if recovering {
+                RECOVERY_START_TOLERANCE_MS
+            } else {
+                STOP_START_TOLERANCE_MS
+            };
             if manifest.status.as_deref() != Some("recording")
                 || manifest
                     .created_at_ms
-                    .is_none_or(|made| made.abs_diff(start_ms) > STOP_START_TOLERANCE_MS)
+                    .is_none_or(|made| made.abs_diff(start_ms) > tolerance)
                 || !value
                     .get("id")
                     .map_or(!recovering, |id| id.as_str() == name.to_str())

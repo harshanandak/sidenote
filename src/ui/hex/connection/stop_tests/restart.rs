@@ -160,6 +160,17 @@ restart_test!(wire_start_estimate_can_follow_the_manifest, {
     assert_recovered(&state, &meeting.id);
 });
 
+restart_test!(owned_audio_growth_survives_whole_second_window_jitter, {
+    let (api, mut state) = restart_fixture();
+    let meeting = owned();
+    audio(44);
+    status(&api, &mut state, "recording", None, START + 2_800);
+    assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
+    audio(48);
+    status(&api, &mut state, "recording", None, START + 3_200);
+    assert_recovered(&state, &meeting.id);
+});
+
 restart_test!(old_incomplete_directories_do_not_block_recovery, {
     let (api, mut state) = restart_fixture();
     let meeting = owned();

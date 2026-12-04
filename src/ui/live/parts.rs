@@ -287,7 +287,7 @@ impl State {
             && let Some(m) = live.session.as_mut()
             && m.id == owner.id
         {
-            match m.recover_recording(&root, &part) {
+            match m.recover_recording(&root, &hex, &part) {
                 Ok(true) => {
                     live.recovering_part = false;
                     live.phase = Phase::Recording;
