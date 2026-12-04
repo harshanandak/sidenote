@@ -137,7 +137,7 @@
 
   "src/core/meeting_parts_input.rs": "8dabbdab85e3360df65b1d9a56b97c146dfd3ef0009c17eb502a20162809267b",
 
-  "src/core/meeting_parts_tests.rs": "5639f98e1d46f6f30d7322d4d3cc9b37c814a099c34bf04b9bffd0ac93f017e8",
+  "src/core/meeting_parts_tests.rs": "c6e83b77ca3475ce595e350b51aaab60b28fc455d505383c69f6d06d334bde1b",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
@@ -314,6 +314,8 @@
   "src/core/settle.rs": "4e0c799bd5dc51097fdbc1500d7d3be3ef583744727b2ed2b84d51d4bab27c27",
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
+
+  "src/core/speakers.rs": "a9ef2552ce495b06750f39de4eff77192ad6623fdf4ea47878ff7aaa6c2eec07",
 
   "src/core/speech_host.rs": "45c9013bc92a44191af909ee6e8a7c4b053b2650c930fbec3fd9f5a618ab49ef",
 

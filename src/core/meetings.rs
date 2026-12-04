@@ -194,6 +194,7 @@ pub struct Manifest {
     pub created_at_ms: Option<i64>,
     pub duration_ms: Option<f64>,
     pub export_path: Option<String>,
+    speakers: serde_json::Value,
 }
 /// quick-title.json, written seconds after Stop by hex-meeting-quick-title.ps1 while the notes are
 /// still being made. The notes' own title replaces it once english-summary.json lands.
@@ -563,8 +564,13 @@ impl Meeting {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),
         };
+        let names = super::speakers::SpeakerNames::from_rows(
+            manifest.speakers.as_array().map(Vec::as_slice),
+            manifest.status.as_deref() == Some("complete"),
+        );
+        let transcript_raw = names.render_saved(transcript_raw);
         let lines = parse_transcript(&transcript_raw);
-        let routed: Option<super::meeting_router::Transcript> = if folder
+        let mut routed: Option<super::meeting_router::Transcript> = if folder
             .parent()
             .is_some_and(|p| p == meetings_dir())
         {
@@ -581,6 +587,9 @@ impl Meeting {
             None
         };
         let routed_revision = routed.as_ref().map(|r| r.revision()).unwrap_or_default();
+        if let Some(routed) = routed.as_mut() {
+            routed.resolve_original_speakers(&names);
+        }
         let mut minutes = manifest
             .duration_ms
             .filter(|n| *n > 0.0)

@@ -252,7 +252,7 @@ impl State {
             }
             let notes_ready =
                 m.requested_parts > m.notes_parts && m.notes_ready(&root).unwrap_or(false);
-            let _ = m.refresh(&hex);
+            let manifests = m.refresh(&hex).unwrap_or_default();
             if let Some(at) = first_part_start(m) {
                 live.wall_start = at;
                 live.exact = true;
@@ -270,11 +270,11 @@ impl State {
             if notes_ready || duration.is_some() {
                 let _ = m.save_progress(&root, notes_ready, duration);
             }
-            let lines = m.live_lines(&hex);
+            let lines = m.live_lines(&hex, &manifests);
             let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(saved) = self.meetings.iter_mut().find(|saved| saved.id == m.id) {
                 saved.minutes = Some(m.elapsed_ms().div_ceil(60_000));
-                if let Ok(text) = m.view_text(&hex) {
+                if let Ok(text) = m.view_text_with_manifests(&hex, &manifests) {
                     saved.lines = core::parse_transcript(&text);
                     saved.transcript_raw = text;
                 }
@@ -622,7 +622,7 @@ impl State {
         }
         if meeting
             .refresh(&hex)
-            .and_then(|()| meeting.pause(&root))
+            .and_then(|_| meeting.pause(&root))
             .is_err()
         {
             self.hex.notes_error = Some((id.clone(), "Could not save paused meeting."));

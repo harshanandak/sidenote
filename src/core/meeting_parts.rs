@@ -758,7 +758,8 @@ impl Meeting {
             .iter()
             .fold(0u64, |total, p| total.saturating_add(p.duration_ms))
     }
-    pub fn refresh(&mut self, hex: &Path) -> io::Result<()> {
+    pub fn refresh(&mut self, hex: &Path) -> io::Result<Vec<serde_json::Value>> {
+        let mut manifests = Vec::with_capacity(self.parts.len());
         for part in &mut self.parts {
             let raw = file_reads::read(&hex.join(&part.id).join("manifest.json"), 1024 * 1024)?;
             let m: serde_json::Value = serde_json::from_slice(&raw)?;
@@ -771,8 +772,9 @@ impl Meeting {
                     part.duration_ms = duration;
                 }
             }
+            manifests.push(m);
         }
-        Ok(())
+        Ok(manifests)
     }
     /// A wire ID narrows authority only after checking every candidate in the window.
     pub fn adopt_part(

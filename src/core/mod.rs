@@ -33,6 +33,7 @@ pub mod provider;
 pub mod recording_guard;
 pub mod recording_source;
 pub mod relay_preview;
+mod speakers;
 #[cfg(windows)]
 pub mod speech_host;
 pub use config::{Capability, Config, Feature, Features};

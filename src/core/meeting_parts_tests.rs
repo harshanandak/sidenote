@@ -20,6 +20,37 @@ fn guard2_automatic(root: &Path, source: &Path, id: &str) -> io::Result<Option<A
         .map(|admission| (admission != Admission::Skipped).then_some(admission))
 }
 #[test]
+fn prepared_speaker_ids_survive_a_name_change() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let hex = root.join("hex");
+    let id = guard2_recording(root, &hex).id;
+    let physical = hex.join("100-1");
+    fs::write(
+        physical.join("transcript.ndjson"),
+        r#"{"source":"system","start_ms":1000,"end_ms":2000,"text":"Synthetic line","speaker":"s1"}"#,
+    )
+    .unwrap();
+    let manifest = physical.join("manifest.json");
+    let name = |name| {
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+        data["speakers"] = serde_json::json!([{"id":"s1","name":name,"from":"call_app"}]);
+        fs::write(&manifest, data.to_string()).unwrap();
+    };
+    name("First Name");
+    let mut ended = end_in_hex(root, &id, "200-2").unwrap().unwrap();
+    let folder = ended.prepare_notes(root, &hex).unwrap();
+    let path = folder.join("transcript.ndjson");
+    let prepared = fs::read_to_string(&path).unwrap();
+    let row: serde_json::Value = serde_json::from_str(prepared.lines().next().unwrap()).unwrap();
+    assert_eq!(row["speaker"], "s1");
+    name("New Name");
+    assert_eq!(ended.prepare_notes(root, &hex).unwrap(), folder);
+    assert_eq!(fs::read_to_string(path).unwrap(), prepared);
+}
+
+#[test]
 fn guard2_ended_preparation_waits_for_every_final_part() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
