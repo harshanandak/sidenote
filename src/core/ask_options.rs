@@ -221,10 +221,20 @@ impl Options {
                 !suppressed.contains(id.as_ref())
                     && !super::recording_guard::hidden(&state, folder, &id)
             }) {
-                match live::read_rolling(&folder, None)
+                let path = folder.join("english-transcript.md");
+                let saved = || file_reads::read(&path, live::ROLLING_MAX_BYTES);
+                let complete = super::speakers::manifest(&folder)
+                    .is_ok_and(|manifest| manifest["status"] == "complete");
+                let export = complete.then(saved).filter(
+                    |read| !matches!(read, Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+                );
+                match export
+                    .is_none()
+                    .then(|| live::read_rolling(&folder, None))
+                    .transpose()
                     .map_err(|_| "Could not read the live transcript. Try again.")?
                 {
-                    live::Read::Lines(lines, _) => {
+                    Some(live::Read::Lines(lines, _)) => {
                         for line in lines {
                             let secs = line.seconds;
                             prompt.push_str(&format!(
@@ -232,15 +242,24 @@ impl Options {
                                 secs / 3600,
                                 secs / 60 % 60,
                                 secs % 60,
-                                if line.you { "You" } else { "Them" },
+                                line.speaker.as_deref().unwrap_or(if line.you {
+                                    "You"
+                                } else {
+                                    "Them"
+                                }),
                                 line.text
                             ));
                         }
                     }
                     _ => {
-                        let path = folder.join("english-transcript.md");
-                        match file_reads::read(&path, live::ROLLING_MAX_BYTES) {
-                            Ok(bytes) => prompt.push_str(&String::from_utf8_lossy(&bytes)),
+                        let export = export.unwrap_or_else(saved);
+                        match export {
+                            Ok(bytes) => {
+                                prompt.push_str(&super::speakers::resolve_saved_transcript(
+                                    &folder,
+                                    String::from_utf8_lossy(&bytes).into_owned(),
+                                ))
+                            }
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                             Err(_) => {
                                 return Err(
@@ -492,18 +511,24 @@ mod tests {
             std::fs::write(
                 folder.join("manifest.json"),
                 serde_json::json!({
-                    "status":"complete", "created_at_ms":start, "ended_at_ms":start+60_000
+                    "status":"complete", "created_at_ms":start, "ended_at_ms":start+60_000,
+                    "speakers":[{"id":"s2","name":"Mira Fennick","from":"call_app"}]
                 })
                 .to_string(),
             )
             .unwrap();
             std::fs::write(
                 folder.join("english-transcript.md"),
-                "[00:00:44] You: Check the draft",
+                "[00:00:44] s2 (English): Check the draft",
             )
             .unwrap();
         };
         make(1);
+        std::fs::write(
+            root.join(format!("{start}-1/transcript.rolling.ndjson")),
+            r#"{"source":"system","start_ms":42000,"speaker":"s2","text":"Stale rolling transcript"}"#,
+        )
+        .unwrap();
         let mut options = Options {
             meeting: true,
             live: Some(LiveSource {
@@ -512,12 +537,9 @@ mod tests {
             }),
             ..Default::default()
         };
-        assert!(
-            options
-                .prompt_in("Question".into(), &root)
-                .unwrap()
-                .contains("Check the draft")
-        );
+        let prompt = options.prompt_in("Question".into(), &root).unwrap();
+        assert!(prompt.contains("Mira_Fennick (English): Check the draft"));
+        assert!(!prompt.contains("Stale rolling transcript"));
         make(2);
         assert!(
             !options

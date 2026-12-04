@@ -591,6 +591,10 @@ impl Meeting {
         } else {
             None
         };
+        let routed = routed.map(|mut transcript| {
+            transcript.resolve_original_speakers(&names);
+            transcript
+        });
         let routed_revision = routed.as_ref().map(|r| r.revision()).unwrap_or_default();
         let mut minutes = manifest
             .duration_ms
@@ -1120,6 +1124,44 @@ pub fn nice_date(date: &str) -> String {
     NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map(|d| d.format("%-d %b").to_string())
         .unwrap_or_else(|_| date.into())
+}
+
+#[cfg(test)]
+#[test]
+fn original_speaker_rename_changes_catalog_revision_without_english_transcript() {
+    use super::meeting_router::{english_fallback, jobs};
+
+    let id = "1800000000000-949";
+    let folder = meetings_dir().join(id);
+    let routed_dir = state_dir().join("local/transcripts").join(id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(&routed_dir).unwrap();
+    let baseline =
+        jobs::read_baseline(br#"{"source":"system","speaker":"s1","text":"Original words"}"#)
+            .unwrap();
+    let routed = english_fallback(&baseline, &Default::default(), "fixture".into(), "fixture");
+    fs::write(
+        routed_dir.join("transcript.segments.v1.json"),
+        serde_json::to_vec(&routed).unwrap(),
+    )
+    .unwrap();
+    let load = |name: &str| {
+        let manifest = serde_json::json!({
+            "status": "complete",
+            "speakers": [{"id": "s1", "name": name, "from": "user"}],
+        });
+        fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        let meeting = Meeting::load_pending(&folder).unwrap();
+        assert_eq!(
+            meeting.routed.as_ref().unwrap().original_lines()[0].who,
+            name
+        );
+        meeting
+    };
+    let before = load("Alice");
+    let after = load("Bob");
+    assert!(before.transcript_raw.is_empty() && after.transcript_raw.is_empty());
+    assert_ne!(before.routed_revision, after.routed_revision);
 }
 
 #[cfg(test)]

@@ -784,7 +784,7 @@ fn consent(settings: &NotesSettings, manual: bool, end: Option<i64>) -> Option<J
 
 fn process(
     root: &Path,
-    meetings: &Path,
+    hex: &Path,
     id: &str,
     job: &mut Job,
     settings: &NotesSettings,
@@ -808,9 +808,7 @@ fn process(
         job.transcript_revision = None;
         job.routing_fallbacks.clear();
     }
-    let source = core::meeting_parts::source(root, meetings, id);
-    let meetings = source.as_path();
-    let folder = meetings.join(id);
+    let folder = core::meeting_parts::source(root, hex, id).join(id);
     store_io::reject_reparse(&folder)?;
     // Both engines hold this OS lock until publication finishes; a crash releases it immediately.
     let _claim = match meeting_job::claim(&folder) {
@@ -956,7 +954,7 @@ fn process(
             };
             let reading = joined::chosen_with(
                 root,
-                meetings,
+                hex,
                 id,
                 &folder,
                 job.transcript_revision.as_deref(),
@@ -1024,9 +1022,9 @@ fn process(
         Some(input) => Ok(transcript::render(input.transcript()?)),
         None => transcript::read(&folder),
     };
-    let mut transcript = if resume_sorting {
+    let raw = if resume_sorting {
         String::new()
-    } else if let Some(selection) = routed {
+    } else if let Some(selection) = routed.as_ref() {
         // Translation is all or nothing: a failure leaves the original text in place.
         english.map_or_else(|| selection.render(), |e| selection.render_english(&e))
     } else if let Some(saved) = saved {
@@ -1045,6 +1043,7 @@ fn process(
     } else {
         transcript::write(&folder)?
     };
+    let mut transcript = super::resolve_for_prompt(root, hex, id, &folder, routed.as_ref(), raw);
     if !resume_sorting && transcript.is_empty() {
         return write(root, id, job, JobState::Empty, "empty transcript");
     }

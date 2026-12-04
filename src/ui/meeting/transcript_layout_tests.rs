@@ -1,0 +1,256 @@
+use super::*;
+use crate::ui::{hex, isolated_process, scene_agents, theme, view};
+use rune::{Color, ElementInfo, Env, Runtime, text::TextSystem};
+use sidenote::core::meeting_parts;
+
+const ID: &str = "1800000000144-998";
+
+fn isolated() -> bool {
+    if isolated_process::run(
+        "SIDENOTE_TRANSCRIPT_LAYOUT_TEST",
+        std::thread::current().name().unwrap(),
+        |_| {},
+    ) {
+        return true;
+    }
+    crate::test_paths::isolate();
+    false
+}
+
+fn line(seconds: Option<u64>, who: &str, words: &str) -> core::Line {
+    core::Line {
+        at: seconds.map_or_else(String::new, |s| format!("{}:{:02}", s / 60, s % 60)),
+        seconds,
+        who: who.into(),
+        language: "English".into(),
+        text: words.into(),
+    }
+}
+
+fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> {
+    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+    let mut state = State::new_in(None, false);
+    hex::SKIP_INSTALL_DETECT.set(detect);
+    state.meeting_ui.tabs = false;
+    state.sidebar_open.set(size.0 >= 1000.0);
+    state.theme_mode = core::ThemeMode::System;
+    scene_agents(&mut state, &["codex"]);
+    state.meetings = vec![Meeting {
+        id: ID.into(),
+        folder: core::meetings_dir().join(ID),
+        title: "Map workshop".into(),
+        diary_title: "Map workshop".into(),
+        device: None,
+        summary: Default::default(),
+        summary_raw: String::new(),
+        draft_raw: String::new(),
+        transcript_raw: String::new(),
+        routed: None,
+        routed_revision: String::new(),
+        summary_language: None,
+        notes: String::new(),
+        lines,
+        started: None,
+        minutes: None,
+        export_path: None,
+        search: String::new(),
+    }];
+    state.selected = Some(ID.into());
+    state.load_saved();
+    let mut rt = Runtime::with_text(
+        state,
+        view,
+        size,
+        Env::default(),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+    );
+    rt.set_system_dark(dark);
+    rt.settle_all();
+    rt.frame(0.0);
+    rt.update(|s, _| s.toggle_transcript());
+    rt.settle_all();
+    rt.frame(0.0);
+    rt
+}
+
+fn element(rt: &Runtime<State>, key: &str) -> ElementInfo {
+    let (ancestor, key) = key.split_once('/').unwrap_or(("", key));
+    rt.elements()
+        .into_iter()
+        .find(|e| {
+            e.key.as_deref() == Some(key)
+                && (ancestor.is_empty() || e.path.split('/').any(|part| part == ancestor))
+        })
+        .unwrap_or_else(|| panic!("missing {key} under {ancestor:?}"))
+}
+
+fn timestamp_width(rt: &mut Runtime<State>, stamp: &str) -> f32 {
+    let style = rune::TextStyle::new(11.5, 500.0).features("'tnum' 1");
+    rt.text.measure(stamp, style, 1.0).0
+}
+
+#[test]
+fn desktop_transcript_aligns_time_speaker_and_text_columns() {
+    if isolated() {
+        return;
+    }
+    let long = "Workshop facilitator from the imaginary northern branch ".repeat(4);
+    let lines = vec![
+        line(Some(12), &long, "Print the map."),
+        line(Some(15), "You", "Add the route."),
+        line(None, "Unknown speaker", "Check the labels."),
+        line(None, "", "Bring a spare."),
+        line(Some(60_000), "Guest", "Wrap up."),
+    ];
+    assert_eq!(roles::COMPACT_READ.size, 13.0);
+    for dark in [false, true] {
+        let mut rt = page(lines.clone(), (1320.0, 820.0), dark);
+        let p = theme::palette(dark);
+        let [left, _, width, _] = element(&rt, "transcript-scroll").rect;
+        let time_width = timestamp_width(&mut rt, "1000:00").ceil().max(42.0);
+        let text_x = left + 6.0 + time_width + 106.0;
+        for (i, line) in lines.iter().enumerate() {
+            let key = format!("line-{i}");
+            let row = element(&rt, &key);
+            let time = element(&rt, &format!("{key}/transcript-time"));
+            let speaker = element(&rt, &format!("{key}/transcript-speaker"));
+            let body = element(&rt, &format!("{key}/transcript-words"));
+            let [x, y, w, h] = row.rect;
+            assert_eq!((x, w, h), (left + 6.0, width - 12.0, 35.0));
+            assert_eq!((time.rect[0], time.rect[2]), (x, time_width), "{}", line.at);
+            assert_eq!(
+                (speaker.rect[0], speaker.rect[2]),
+                (x + time_width + 14.0, 78.0)
+            );
+            assert_eq!(body.rect, [text_x, y + 7.0, x + w - text_x, 21.0]);
+            assert_eq!(body.text_color, Some(p.body));
+            assert_eq!(time.text.as_deref(), line.seconds.map(|_| line.at.as_str()));
+            assert_eq!(
+                speaker.text.as_deref(),
+                (!line.who.is_empty()).then_some(line.who.as_str())
+            );
+            if line.seconds.is_some() {
+                assert_eq!(time.text_color, Some(p.link.unwrap_or(p.ink)));
+                assert_eq!(time.rect[1], body.rect[1]);
+            }
+            if !line.who.is_empty() {
+                assert_eq!(speaker.text_color, Some(p.ink));
+                assert_eq!(speaker.rect[1], body.rect[1]);
+            }
+            assert_eq!((row.fill, row.radius), (Color::TRANSPARENT, 0.0));
+            let prefix = format!("{}/", row.path);
+            for child in rt.elements().iter().filter(|e| e.path.starts_with(&prefix)) {
+                assert_eq!((child.fill, child.radius), (Color::TRANSPARENT, 0.0));
+            }
+        }
+        let speaker = element(&rt, "line-0/transcript-speaker");
+        assert_eq!(speaker.help.as_deref(), Some(long.as_str()));
+    }
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn desktop_untimed_transcript_starts_at_the_row_edge() {
+    if isolated() {
+        return;
+    }
+    let lines = vec![line(None, "", "Bring a spare map.")];
+    let rt = page(lines, (1320.0, 820.0), false);
+    let body = element(&rt, "line-0/transcript-words");
+    assert_eq!(body.rect[0], element(&rt, "line-0").rect[0]);
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn phone_transcript_stacks_speaker_and_time_above_text() {
+    if isolated() {
+        return;
+    }
+    let long = "Wide landscape workshop 地図案内役 ".repeat(24);
+    let words = "Cartografía".repeat(10);
+    let lines = vec![line(Some(12), &long, &words)];
+    for size in [(390.0, 780.0), (360.0, 480.0)] {
+        let mut rt = page(lines.clone(), size, false);
+        let row = element(&rt, "line-0").rect;
+        let speaker = element(&rt, "transcript-speaker");
+        let time = element(&rt, "transcript-time").rect;
+        let words = element(&rt, "transcript-words");
+        let [x, y, w, h] = row;
+        assert_eq!((speaker.rect[0], speaker.rect[1]), (x, y + 6.0));
+        assert_eq!(speaker.help.as_deref(), Some(long.as_str()));
+        assert_eq!(time[0], speaker.rect[0] + speaker.rect[2] + 6.0);
+        assert_eq!(time[1], speaker.rect[1]);
+        assert!(time[2] >= timestamp_width(&mut rt, &lines[0].at));
+        assert!(time[0] + time[2] <= x + w);
+        let [body_x, body_y, body_w, body_h] = words.rect;
+        assert_eq!((body_x, body_w), (x, w));
+        assert_eq!(body_y, time[1] + time[3]);
+        assert_eq!(body_y + body_h + 6.0, y + h);
+        assert!(body_h >= 40.0 && body_h % 20.0 == 0.0);
+        assert_eq!(words.visible, words.rect);
+        assert_eq!(words.text.as_deref(), Some(lines[0].text.as_str()));
+    }
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn source_jump_still_targets_the_grouped_transcript_paragraph() {
+    if isolated() {
+        return;
+    }
+    meeting_parts::Meeting {
+        id: ID.into(),
+        phase: meeting_parts::Phase::Ended,
+        parts: [(ID, 0, 23_000), ("1800000030144-998", 30_000, 25_000)]
+            .map(|(id, offset, duration_ms)| meeting_parts::Part {
+                id: id.into(),
+                started_ms: 1_800_000_000_144 + offset,
+                duration_ms,
+            })
+            .into(),
+        ..Default::default()
+    }
+    .save(&core::state_dir())
+    .unwrap();
+    let lines = (0..48)
+        .map(|i| {
+            let (speaker, words) = match i {
+                22 => ("Guide", "Before the break."),
+                23 => ("Guide", "After the break."),
+                24 => ("Guide", "Choose the blue route."),
+                _ if i % 2 == 0 => ("You", "A note on the map."),
+                _ => ("Guest", "Another note."),
+            };
+            line(Some(i), speaker, words)
+        })
+        .collect();
+    let mut rt = page(lines, (1320.0, 820.0), false);
+    let after_break = "After the break. Choose the blue route.";
+    for (key, expected) in [
+        ("meeting-gap-23", "Recording resumed"),
+        ("line-22/transcript-words", "Before the break."),
+        ("line-23/transcript-words", after_break),
+    ] {
+        assert_eq!(element(&rt, key).text.as_deref(), Some(expected));
+    }
+    assert!(rt.find("line-24").is_none());
+
+    rt.update(|s, tx| s.jump("0:24", "meeting-source".into(), tx));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.state.highlight, Some(24));
+    assert_eq!(element(&rt, "line-24").fill, theme::palette(false).hit);
+    let target = element(&rt, "line-24/transcript-words");
+    assert_eq!(target.text.as_deref(), Some("Choose the blue route."));
+    assert_eq!(target.visible, target.rect);
+    assert!(target.scrolled[1] > 0.0);
+    let [x, y, _, h] = target.rect;
+    rt.pointer_down(x + 2.0, y + h / 2.0);
+    rt.pointer_move(x + 80.0, y + h / 2.0);
+    rt.pointer_up(x + 80.0, y + h / 2.0);
+    assert!(
+        rt.selected_text()
+            .is_some_and(|text| text.starts_with("Choose"))
+    );
+    isolated_process::acknowledge_pass();
+}

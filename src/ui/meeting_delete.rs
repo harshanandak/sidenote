@@ -4,6 +4,7 @@ use rune::{El, ScrollSpec, Tx, col, row};
 use sidenote::core::{
     self, Meeting,
     meeting_delete::{DeleteError, DeleteStage, Eligibility, Phase, Receipt, Storage, busy},
+    meeting_parts,
 };
 use std::{borrow::Cow, cmp::Reverse, io, path::Path, time::Duration};
 
@@ -11,6 +12,8 @@ const RETENTION: TimeDelta = TimeDelta::days(30);
 const UNDO_FOR: Duration = Duration::from_secs(8);
 const RECYCLE_DIR: &str = "local/deleted-meetings";
 const DELETING: &str = "Deleting…";
+const DELETED: &str = "Meeting deleted";
+const SAVED_DELETED: &str = "Meeting moved to Deleted meetings";
 const RESTORING: &str = "Restoring\u{2026}";
 const RESTORE_UNFINISHED: &str = "This restore will finish when you reopen Sidenote.";
 const RESTORE_REFUSED: &str = "Could not restore this meeting. It may have expired or be in use.";
@@ -317,16 +320,53 @@ impl State {
         self.delete_ui.error = self.start_delete(meeting.into_owned()).err();
     }
 
-    fn delete_saved(&mut self, id: &str) {
+    fn delete_saved(&mut self, id: &str, trigger: &str, tx: &mut Tx) {
         self.more_menu = None;
         if !self.delete_available() || self.delete_ui.pending.is_some() {
             return;
         }
-        if let Some(meeting) = self.current().filter(|m| m.id == id).cloned() {
-            self.notice = Some(match self.start_delete(meeting) {
-                Ok(()) => DELETING.into(),
-                Err(message) => message.into_owned(),
-            });
+        let Some(meeting) = self.current().filter(|m| m.id == id) else {
+            return;
+        };
+        if self.saved_delete_needs_confirmation(meeting) {
+            self.ask_to_delete(id, trigger);
+            return;
+        }
+        let meeting = meeting.clone();
+        let (message, live_region) = match self.start_delete(meeting) {
+            Ok(()) => (DELETING.into(), rune::LiveRegion::Polite),
+            Err(message) => (message.into_owned(), rune::LiveRegion::Assertive),
+        };
+        tx.announce(message.as_str(), live_region);
+        self.notice = Some(message);
+    }
+
+    fn saved_delete_needs_confirmation(&self, meeting: &Meeting) -> bool {
+        if meeting.device.is_some() {
+            return false;
+        }
+        // The recording controls also offer Resume for ended sessions with saved parts.
+        let resumable = |session: &meeting_parts::Meeting| {
+            session.phase != meeting_parts::Phase::Ended
+                || !session.parts.is_empty()
+                || session.pending_start_ms.is_some()
+        };
+        if self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| {
+                resumable(session)
+                    && (session.id == meeting.id
+                        || session.parts.iter().any(|p| p.id == meeting.id))
+            })
+        {
+            return true;
+        }
+        match meeting_parts::read(&self.store.root, &meeting.id) {
+            Ok(Some(session)) => resumable(&session),
+            Ok(None) => meeting.folder == meeting_parts::inputs(&self.store.root).join(&meeting.id),
+            Err(_) => true,
         }
     }
 
@@ -449,12 +489,15 @@ impl State {
                 if current {
                     let message = if saved_page {
                         tx.focus("delete-undo", true);
-                        "Meeting moved to Deleted meetings"
+                        SAVED_DELETED
                     } else {
-                        "Meeting deleted"
+                        DELETED
                     };
                     self.show_toast_for(message, UNDO_FOR, tx);
                     self.delete_ui.undo = Some(id);
+                } else if self.delete_ui.undo.take().is_some() {
+                    self.toast
+                        .take_if(|(text, _)| matches!(text.as_str(), DELETED | SAVED_DELETED));
                 }
             }
             RecycleResult::Restored(meeting) => {
@@ -480,6 +523,7 @@ impl State {
                     self.remove_deleted_from_catalog(current);
                 }
                 if current && saved_page {
+                    tx.announce(message.as_ref(), rune::LiveRegion::Assertive);
                     if self.current().is_some() {
                         self.notice = Some(message.into_owned());
                     } else {
@@ -602,7 +646,7 @@ pub(super) fn menu_row(id: &str, trigger: &str, p: Palette) -> El {
         .on_press(move |s: &mut State| s.ask_to_delete(&id, &trigger))
 }
 
-pub(super) fn saved_menu_row(s: &State, id: &str, p: Palette) -> El {
+pub(super) fn saved_menu_row(s: &State, id: &str, trigger: &str, p: Palette) -> El {
     let detail = if s.delete_available() {
         s.delete_ui.pending.as_ref().map(|pending| pending.label)
     } else {
@@ -613,8 +657,8 @@ pub(super) fn saved_menu_row(s: &State, id: &str, p: Palette) -> El {
     if detail.is_some() {
         row.disabled(true).focusable(false).layer_opacity(0.5)
     } else {
-        let id = id.to_owned();
-        row.on_press(move |s: &mut State| s.delete_saved(&id))
+        let (id, trigger) = (id.to_owned(), trigger.to_owned());
+        row.on_press_tx(move |s: &mut State, tx| s.delete_saved(&id, &trigger, tx))
     }
 }
 
@@ -1393,16 +1437,21 @@ mod tests {
         rt.update(|s, tx| s.select(&first, tx));
         rt.settle_all();
         rt.frame(0.0);
-        tap(&mut rt, &format!("more-meeting-{first}-button"));
+        let trigger = format!("more-meeting-{first}-button");
+        rt.update(|s, _| s.ask_to_delete(&first, &trigger));
+        assert!(matches!(
+            rt.state.delete_ui.dialog,
+            Some(Dialog::Confirm { .. })
+        ));
 
         let (release, held) = std::sync::mpsc::channel();
         let hex = hex_status_with("idle", &first, move || {
             held.recv_timeout(Duration::from_millis(500)).unwrap();
         });
-        tap(&mut rt, "delete-meeting");
+        rt.update(|s, _| s.confirm_delete());
         let generation = rt.state.delete_ui.generation;
         assert!(rt.state.delete_ui.pending.is_some());
-        rt.update(|s, _| s.delete_saved(&first));
+        rt.update(|s, _| s.confirm_delete());
         assert_eq!(rt.state.delete_ui.generation, generation);
         assert!(
             storage(&rt.state.store.root)

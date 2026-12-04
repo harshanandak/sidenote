@@ -160,7 +160,8 @@ pub(super) fn generate(
     let Some(helper) = settings.effective_helper().filter(|h| run.installed(*h)) else {
         return Ok(Outcome::NoHelper);
     };
-    let transcript = transcript::read(&folder)?;
+    let transcript = core::speakers::SpeakerNames::from_manifest(&manifest, false)
+        .render_saved(transcript::read(&folder)?);
     if transcript.is_empty() || transcript.chars().count() > prompt::TRANSCRIPT_CAP {
         return Ok(Outcome::Skipped);
     }

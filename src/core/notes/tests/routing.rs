@@ -1568,7 +1568,12 @@ fn routing_dependency_does_not_starve_another_meetings_notes() {
 #[test]
 fn joined_parts_keep_their_language_readings_and_pin_the_combined_text() {
     let (root, first, _) = routing_setup();
-    let (_, data) = selected(&root.0, &first);
+    let path = first.join("transcript.ndjson");
+    let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    raw["source"] = "system".into();
+    raw["speaker"] = "s1".into();
+    fs::write(&path, raw.to_string()).unwrap();
+    let (first_pin, data) = selected(&root.0, &first);
     let hex = root.0.join("meetings");
     let second_id = "1793947600000-456";
     let second = hex.join(second_id);
@@ -1576,6 +1581,19 @@ fn joined_parts_keep_their_language_readings_and_pin_the_combined_text() {
     for name in ["manifest.json", "transcript.ndjson"] {
         fs::copy(first.join(name), second.join(name)).unwrap();
     }
+    let set_name = |folder: &Path, name| {
+        let path = folder.join("manifest.json");
+        let mut raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        raw["speakers"] = serde_json::json!([{"id":"s1","name":name,"from":"call_app"}]);
+        fs::write(path, raw.to_string()).unwrap();
+    };
+    set_name(&first, "Mira Fennick");
+    set_name(&second, "Rowan Clarke");
+    let resolve = |folder: &Path, sel: &transcript::Selection| {
+        super::super::resolve_for_prompt(&root.0, &hex, ID, folder, Some(sel), sel.render())
+    };
+    let first_selection = transcript::pinned(&root.0, ID, &first_pin).unwrap();
+    assert!(resolve(&first, &first_selection).contains(" Mira_Fennick ("));
     let _selection = transcript::chosen_part(&root.0, second_id, &second, None, 0, 10000)
         .unwrap()
         .unwrap();
@@ -1598,6 +1616,11 @@ fn joined_parts_keep_their_language_readings_and_pin_the_combined_text() {
     assert!(text.contains("(Hindi)"));
     assert!(text.find("(Telugu)").unwrap() < text.find("(Hindi)").unwrap());
     assert!(text.contains("[00:05:01.000]"));
+    assert_eq!(text.matches(" s1 (").count(), 2);
+    assert_eq!(
+        fs::read_to_string(folder.join("english-transcript.md")).unwrap(),
+        text
+    );
     fs::remove_file(first.join("transcript.ndjson")).unwrap();
     fs::remove_file(second.join("transcript.ndjson")).unwrap();
     let again = super::super::joined::chosen(&root.0, &hex, ID, &folder, Some(&pin), 0, now)
@@ -1609,6 +1632,15 @@ fn joined_parts_keep_their_language_readings_and_pin_the_combined_text() {
         .unwrap();
     assert_eq!(selected.revision, pin);
     assert_eq!(selected.render(), text);
+    let prompt = resolve(&folder, &selected);
+    assert!(prompt.contains(" Mira_Fennick (Telugu):"));
+    assert!(prompt.contains(" Rowan_Clarke (Hindi):"));
+    set_name(&second, "Rowan Bell");
+    assert!(resolve(&folder, &selected).contains(" Rowan_Bell (Hindi):"));
+    assert_eq!(
+        fs::read_to_string(folder.join("english-transcript.md")).unwrap(),
+        text
+    );
     assert!(selected.transcript.is_none());
     let disposition =
         super::super::translation::prepare(&root.0, Some(&selected), None, now).unwrap();

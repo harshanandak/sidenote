@@ -8,6 +8,7 @@ use std::{
     time::Instant,
 };
 
+pub mod probe;
 pub mod recovery;
 #[derive(Clone, Copy)]
 pub struct Stage(&'static str, u8);

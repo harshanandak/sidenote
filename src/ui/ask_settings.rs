@@ -1,3 +1,5 @@
+pub(super) mod local_picker;
+
 use super::{
     State,
     hex::settings::{card, row_field_kit, setting_row, short_select_width},
@@ -26,6 +28,7 @@ pub(super) enum AskOptionsSection {
 
 pub struct AskSettings {
     pub connection: super::cloud_ask::Connection,
+    pub(super) local_picker: local_picker::LocalPicker,
     pub meeting: Thinking,
     pub meeting_agent: String,
     pub meeting_model: Option<String>,
@@ -71,6 +74,7 @@ impl AskSettings {
         );
         Self {
             connection: super::cloud_ask::Connection::new(),
+            local_picker: local_picker::LocalPicker::default(),
             meeting: if prefs.ask_meeting_thinking == Thinking::High {
                 Thinking::Medium
             } else {
@@ -396,6 +400,7 @@ impl State {
     }
     /// Back to what Settings say.
     pub fn choose_ask_default(&mut self) {
+        self.ask_settings.local_picker.invalidate();
         self.runner_open = false;
         if self.ask_live_meeting() {
             self.ask_settings.fallback_notice = None;
