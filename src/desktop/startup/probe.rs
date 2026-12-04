@@ -81,7 +81,7 @@ pub fn start(args: &[OsString], entry: Instant, get: EnvLookup) -> Result<(), &'
             return Err("STARTUP_PROBE_UNEXPECTED_ENVIRONMENT");
         }
     }
-    let root = validate_roots(Path::new(&root), &get)?;
+    let root = validate_roots(Path::new(&root), get)?;
     let cwd = std::env::current_dir().and_then(|p| p.canonicalize());
     if cwd.ok().as_ref() != Some(&root) {
         return Err("STARTUP_PROBE_INVALID_WORKING_DIRECTORY");
