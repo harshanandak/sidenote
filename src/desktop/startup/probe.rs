@@ -21,11 +21,9 @@ const ROOTS: &[(&str, &str)] = &[
     ("SIDENOTE_PEERS_DIR", "peers"),
     ("PATH", "bin"),
 ];
-
 static PROBE: OnceLock<Probe> = OnceLock::new();
 type Marks = Vec<(Stage, u128)>;
 type EnvLookup = fn(&str) -> Option<OsString>;
-
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -42,7 +40,6 @@ pub enum Stage {
     Copied,
     Shown,
 }
-
 #[derive(Serialize)]
 struct Receipt {
     schema: u8,
@@ -51,7 +48,6 @@ struct Receipt {
     expected_elements: usize,
     matched_elements: usize,
 }
-
 struct Probe {
     entry: Instant,
     output: PathBuf,
