@@ -695,6 +695,7 @@ mod tests {
             routed: None,
             routed_revision: String::new(),
             summary_language: None,
+            notes_freshness: Default::default(),
             notes: "Typed-only caf\u{e9} notes".into(),
             lines: vec![],
             started: None,

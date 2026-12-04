@@ -31,6 +31,36 @@ fn path(state: &Path, id: &str) -> PathBuf {
     state.join(format!("local/transcript-source/{id}.json"))
 }
 
+pub(super) fn capture(
+    state: &Path,
+    folder: &Path,
+    id: &str,
+) -> io::Result<(Vec<u8>, Option<String>)> {
+    let keys = || -> io::Result<_> {
+        let live = file(&folder.join("transcript.ndjson"))?;
+        let original = file(&folder.join("hex-original/transcript.ndjson"))?;
+        Ok((
+            format!("{live}:{original}"),
+            file(&folder.join("manifest.json"))?,
+        ))
+    };
+    let before = keys();
+    let bytes = super::transcript::captured(folder)?;
+    let accepted = (|| {
+        let (key, manifest_key) = before.ok()?;
+        let raw = Snapshot::read_file(&path(state, id), 4096).ok()?;
+        let record: Record = serde_json::from_slice(&raw).ok()?;
+        (record.version == 1
+            && record.candidate.is_none()
+            && record.key == key
+            && record.manifest_key == manifest_key
+            && record.revision == revision(&bytes)
+            && keys().ok()? == (key, manifest_key))
+            .then_some(record.revision)
+    })();
+    Ok((bytes, accepted))
+}
+
 fn load(state: &Path, id: &str) -> io::Result<Option<Record>> {
     // The sweep and routing worker validate the ID before taking the deletion claim.
     match store_io::read::<Option<Record>>(&path(state, id))? {

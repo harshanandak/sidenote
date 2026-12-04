@@ -2,6 +2,7 @@ use super::{
     Admission, Engine, Helper, JobState, Language, NotesSettings, Request,
     attempt::{self, Generation},
     external_baselines::{self, Capture},
+    freshness,
     helper::{self, Failure, Run},
     joined, language, prompt, schema, transcript, translation,
 };
@@ -1018,8 +1019,14 @@ fn process(
         |selection| selection.language,
     );
     let passes_revision = routed.as_ref().map(|selection| selection.revision.clone());
-    let baseline = || match captured {
+    let mut source_revision = None;
+    let mut baseline = || match captured {
         Some(input) => Ok(transcript::render(input.transcript()?)),
+        None if folder.parent() == Some(hex) => {
+            let (bytes, revision) = super::source::capture(root, &folder, id)?;
+            source_revision = revision;
+            Ok(transcript::render(&String::from_utf8_lossy(&bytes)))
+        }
         None => transcript::read(&folder),
     };
     let raw = if resume_sorting {
@@ -1036,12 +1043,13 @@ fn process(
         } else {
             existing
         }
-    } else if job.replace_summary || captured.is_some() {
-        let fresh = baseline()?;
-        store_io::atomic_write(&folder.join("english-transcript.md"), fresh.as_bytes())?;
-        fresh
     } else {
-        transcript::write(&folder)?
+        let (raw, stamp) =
+            transcript::write_with(&folder, job.replace_summary || captured.is_some(), baseline)?;
+        if let (Some(stamp), Some(revision)) = (stamp, source_revision.as_deref()) {
+            freshness::record(root, &folder, id, raw.as_bytes(), revision, stamp);
+        }
+        raw
     };
     let mut transcript = super::resolve_for_prompt(root, hex, id, &folder, routed.as_ref(), raw);
     if !resume_sorting && transcript.is_empty() {

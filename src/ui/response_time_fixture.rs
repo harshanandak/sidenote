@@ -26,6 +26,7 @@ pub fn scene(s: &mut State) {
                 routed: None,
                 routed_revision: String::new(),
                 summary_language: None,
+                notes_freshness: Default::default(),
                 notes: String::new(),
                 lines: Vec::new(),
                 started: None,

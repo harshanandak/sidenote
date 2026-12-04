@@ -286,6 +286,7 @@ pub struct Meeting {
     pub routed_revision: String,
     /// The language word stamped in the summary on screen (`made_by.language_passes`), if any.
     pub summary_language: Option<super::notes::Language>,
+    pub notes_freshness: super::notes::freshness::NotesFreshness,
     /// The user's own notes from `notes.md`, typed during the meeting (or imported). Empty when none.
     pub notes: String,
     pub lines: Vec<Line>,
@@ -450,13 +451,13 @@ impl std::error::Error for InvalidSummary {}
 
 impl Meeting {
     pub fn load(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Self::load_inner(folder, false, None)
+        Self::load_inner(folder, false, None, None)
     }
     pub fn load_pending(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         if !Self::pending_complete(folder)? {
             return Err("Meeting is not complete".into());
         }
-        Self::load_inner(folder, true, None)
+        Self::load_inner(folder, true, None, None)
     }
     fn pending_complete(folder: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
@@ -470,6 +471,7 @@ impl Meeting {
         folder: &Path,
         pending: bool,
         joined: Option<(&super::meeting_parts::Meeting, &Path)>,
+        notes_state: Option<&Path>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let id = folder
             .file_name()
@@ -565,6 +567,14 @@ impl Meeting {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),
         };
+        let local_state =
+            (notes_state.is_none() && folder.parent() == Some(&meetings_dir())).then(state_dir);
+        let notes_freshness = super::notes::freshness::observe(
+            notes_state.or(local_state.as_deref()),
+            folder,
+            &id,
+            &transcript_raw,
+        );
         let names = super::speakers::SpeakerNames::from_rows(
             manifest.speakers.as_array().map(Vec::as_slice),
             manifest.status.as_deref() == Some("complete"),
@@ -630,6 +640,7 @@ impl Meeting {
             routed,
             routed_revision,
             summary_language,
+            notes_freshness,
             notes,
             lines,
             started,
@@ -916,7 +927,7 @@ fn scan_catalog_with(
                     || (session.terminal_reason == Some(TerminalReason::EndedInHex)
                         && session.requested_parts < session.parts.len());
                 let joined = (!show_linked_text).then_some((&session, local));
-                let loaded = scan_pending(&folder, joined).inspect_err(|error| {
+                let loaded = scan_pending(&folder, joined, None).inspect_err(|error| {
                     if let Some(count) = skipped.as_deref_mut() {
                         if error.is::<InvalidSummary>() {
                             *count += 1;
@@ -1052,9 +1063,9 @@ fn scan_in_filtered(
                     }
                 };
                 let loaded = if saved {
-                    Meeting::load(&folder).map(Some)
+                    Meeting::load_inner(&folder, false, None, pending.then_some(state)).map(Some)
                 } else if pending {
-                    scan_pending(&folder, None)
+                    scan_pending(&folder, None, Some(state))
                 } else {
                     continue;
                 };
@@ -1084,9 +1095,10 @@ fn scan_in_filtered(
 fn scan_pending(
     folder: &Path,
     joined: Option<(&super::meeting_parts::Meeting, &Path)>,
+    notes_state: Option<&Path>,
 ) -> Result<Option<Meeting>, Box<dyn std::error::Error + Send + Sync>> {
     match Meeting::pending_complete(folder) {
-        Ok(true) => Meeting::load_inner(folder, true, joined).map(Some),
+        Ok(true) => Meeting::load_inner(folder, true, joined, notes_state).map(Some),
         Ok(false) => Ok(None),
         Err(error)
             if error
