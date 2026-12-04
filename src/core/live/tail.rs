@@ -89,9 +89,11 @@ impl RollingReader {
                 .cloned()
                 .map(|row| row.label(&names))
                 .collect();
-            let manifest = manifest_readable
-                .then(|| ManifestStamp::Readable(manifest_file_stamp(folder)))
-                .unwrap_or(ManifestStamp::Unreadable);
+            let manifest = if manifest_readable {
+                ManifestStamp::Readable(manifest_file_stamp(folder))
+            } else {
+                ManifestStamp::Unreadable
+            };
             let rolling = (meta.len(), meta.modified().ok());
             Read::Lines(rows, Stamp { rolling, manifest })
         };
