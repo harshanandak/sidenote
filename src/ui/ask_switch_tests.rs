@@ -373,8 +373,8 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
 }
 
 #[test]
-fn ask_picker_recovers_a_missing_agent_and_offers_local_setup() {
-    if in_parent("ask_picker_recovers_a_missing_agent_and_offers_local_setup") {
+fn ask_picker_recovers_a_missing_agent_and_offers_local_retry() {
+    if in_parent("ask_picker_recovers_a_missing_agent_and_offers_local_retry") {
         return;
     }
     let mut rt = open_draft_model_picker((360.0, 800.0));
@@ -401,10 +401,16 @@ fn ask_picker_recovers_a_missing_agent_and_offers_local_setup() {
     assert!(element(&rt, "ask-model-picker-model-0").focused);
     tap(&mut rt, "ask-model-picker-back");
     tap(&mut rt, "ask-model-picker-agent-Local");
-    let setup = element(&rt, "ask-model-picker-recovery");
-    assert_eq!(setup.label.as_deref(), Some("Set up Local"));
+    assert_open_ask_panel_fits(&mut rt, "ask-model-picker-menu", "Ask model");
+    let retry = element(&rt, ask_settings::local_picker::FOCUS_KEY);
+    assert_eq!(retry.label.as_deref(), Some("Try again"));
+    assert!(retry.focused);
+    let model = element(&rt, "ask-local-model-0");
+    assert_eq!(model.label.as_deref(), Some("Local large (30B)"));
+    assert!(!model.focusable && !element(&rt, "ask-local-model-1").focusable);
     tap(&mut rt, "ask-model-picker-use-auto");
-    assert!(element(&rt, "ask-options").focused);
+    assert!(element(&rt, "ask-input").focused);
+    assert_eq!(rt.state.question.text, "My question");
     assert!(!rt.state.runner_open);
 }
 
