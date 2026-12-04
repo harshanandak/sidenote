@@ -92,6 +92,7 @@ pub(crate) fn service_tick() -> io::Result<()> {
     if crate::service::role() == crate::service::DeviceRole::Server {
         return native_service_tick();
     }
+    crate::core::notes::source::sweep(&crate::core::state_dir(), &crate::core::meetings_dir());
     catch_up()?;
     crate::core::meeting_router::jobs::start_worker()?;
     crate::core::notes::queue::start_worker()
@@ -102,6 +103,7 @@ pub(crate) fn service_tick() -> io::Result<()> {
 fn native_service_tick() -> io::Result<()> {
     let meetings = crate::core::meetings_dir();
     fs::create_dir_all(&meetings)?;
+    crate::core::notes::source::sweep(&crate::core::state_dir(), &meetings);
     let mut failure = None;
     if crate::core::meeting_router::jobs::configured() {
         if let Err(error) = catch_up_routing_automatic(&meetings) {
