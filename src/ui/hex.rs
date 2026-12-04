@@ -22,6 +22,7 @@ use serde_json::Value;
 pub use settings::{
     nav_docked, nav_open, sidebar as settings_sidebar, tick as settings_tick, toggle_nav,
 };
+use sidenote::core::meeting_parts::{Meeting, PendingStartRecovery};
 use sidenote::hex_engine::{
     AudioRetention, Capabilities, EngineState, Feature, HexEngine, HexError, ModelInfo, ModelState,
     RecordStopResult, Recording, Setting, StartFailure, StartOutcome, StatusSample, Support,
@@ -159,7 +160,13 @@ pub enum Msg {
         session: u64,
         id: String,
         part: String,
-        result: std::io::Result<Option<sidenote::core::meeting_parts::Meeting>>,
+        result: std::io::Result<Option<Meeting>>,
+    },
+    PendingStartsRecovered {
+        worker: thread::ThreadId,
+        session: Option<u64>,
+        hidden: Vec<(String, i64)>,
+        shown: Option<(i64, Meeting, PendingStartRecovery)>,
     },
     WatcherStopped,
     StopStatus(Instant, StatusSample),
@@ -226,6 +233,7 @@ pub struct HexState {
     pub(super) last_status_request: Option<Instant>,
     pub(super) part_recovery_sample: Option<(Instant, String, [Option<u64>; 2])>,
     pub(super) restored_pending_starts: Vec<(String, i64)>,
+    pub(super) pending_recovery_in_flight: bool,
     pub(super) connection: connection::Connection,
     was_running: bool,
     settings_status_pending: bool,
@@ -300,6 +308,7 @@ impl Default for HexState {
             last_status_request: None,
             part_recovery_sample: None,
             restored_pending_starts: Vec::new(),
+            pending_recovery_in_flight: false,
             connection: connection::Connection::default(),
             was_running: false,
             settings_status_pending: false,
@@ -687,6 +696,15 @@ impl State {
                 if !matches!(&sample.1, Err(HexError::Timeout | HexError::Failed { .. })) {
                     self.hex_observed_event(sample);
                 }
+            }
+            Msg::PendingStartsRecovered {
+                worker,
+                session,
+                hidden,
+                shown,
+            } => {
+                debug_assert_ne!(worker, thread::current().id());
+                self.parts_pending_starts_recovered(session, &hidden, shown);
             }
             Msg::WatcherStopped => self.hex.visibility = None,
             Msg::StopStatus(deadline, r) => self.hex_stop_status(deadline, r),

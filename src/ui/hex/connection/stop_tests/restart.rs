@@ -68,24 +68,12 @@ fn growing_status(api: &Fixture, state: &mut State, id: Option<&'static str>, at
     status(api, state, "recording", id, at);
 }
 
-fn finish_recording_recovery(state: &mut State) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let event = state
-            .events_rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("recording recovery reply");
-        if let Event::Hex(Msg::RecordingRecovered { worker, .. }) = &event {
-            assert_ne!(*worker, std::thread::current().id());
-            state.apply_event(event);
-            return;
-        }
-        state.apply_event(event);
-    }
+fn assert_recovered(state: &mut State, id: &str) {
+    finish_part_recovery(state);
+    assert_recording(state, id);
 }
 
-fn assert_recovered(state: &mut State, id: &str) {
-    finish_recording_recovery(state);
+fn assert_recording(state: &State, id: &str) {
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.session.as_ref().unwrap().id, id);
     assert_eq!(live.phase, Phase::Recording);
@@ -213,7 +201,7 @@ restart_test!(ended_meeting_restores_an_in_flight_resume, {
     assert_eq!(saved(&meeting.id).phase, parts::Phase::Ended);
     manifest(resumed, 160_000, "recording");
     status(&api, &mut state, "recording", Some(resumed), 160_000);
-    assert_recovered(&state, &meeting.id);
+    assert_recording(&state, &meeting.id);
     let resumed = saved(&meeting.id);
     assert_eq!(resumed.parts[1].id, "160000-2");
     assert_eq!(resumed.pending_start_ms, None);
@@ -237,11 +225,26 @@ restart_test!(fresh_idle_retires_an_unshown_interrupted_start, {
     status(&api, &mut state, "unknown", None, 0);
     assert_eq!(saved(&abandoned.id).pending_start_ms, Some(160_000));
     status(&api, &mut state, "idle", None, 0);
+    finish_part_recovery(&mut state);
     assert!(parts::read(&root, &abandoned.id).unwrap().is_none());
     assert_eq!(
         state.live.as_ref().unwrap().session.as_ref().unwrap().id,
         paused.id
     );
+});
+
+restart_test!(pending_start_recovery_does_not_read_on_the_caller, {
+    let (_api, mut state) = restart_fixture();
+    let pending = parts::Meeting::pending(&core::state_dir(), 160_000).unwrap();
+    manifest("160500-2", 160_500, "complete");
+    state.parts_sync();
+    let scope = core::file_reads::Scope::begin();
+    state.parts_recover_interrupted_starts(Instant::now());
+    assert_eq!(scope.stats().reads, 0);
+    assert_eq!(scope.stats().entries, 0);
+    drop(scope);
+    finish_part_recovery(&mut state);
+    assert_eq!(saved(&pending.id).parts[0].id, "160500-2");
 });
 
 restart_test!(transient_status_and_an_empty_wire_id_allow_recovery, {
@@ -265,7 +268,7 @@ restart_test!(failed_save_keeps_both_phases_paused_and_allows_retry, {
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
     growing_status(&api, &mut state, None, START);
-    finish_recording_recovery(&mut state);
+    finish_part_recovery(&mut state);
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Paused);
     assert_eq!(live.session.as_ref().unwrap().phase, parts::Phase::Paused);
