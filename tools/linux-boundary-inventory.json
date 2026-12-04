@@ -445,6 +445,8 @@
 
   "src/ui/ask_settings.rs": "eef023454dc3d841b391440a39b83eb5c9845bfe11498e36c57c75962da5d234",
 
+  "src/ui/ask_settings/local_picker.rs": "ea705a6616ccc580945e85888acc652a729b9a6c0c24dac97339d0ad85160cdf",
+
   "src/ui/ask_switch_tests.rs": "4dd0bc2fc685f008a8c1b7032122a594bbd27e72136a5d3c7b399869b508723a",
 
   "src/ui/benchmark.rs": "7c5b6220e59d63f340be6f1355bb636a7d6dd988ad35abb8d89d1dbfa4a36581",
