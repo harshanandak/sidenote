@@ -99,7 +99,14 @@ restart_test!(different_start_cannot_revive_a_stale_part, {
         for _ in 0..2 {
             status(&api, &mut state, "recording", None, START + offset);
             assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
-            assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+            let live = state.live.as_ref().unwrap();
+            if offset == 1_000 {
+                assert_eq!(live.phase, Phase::Paused);
+                assert_eq!(live.session.as_ref().unwrap().id, meeting.id);
+            } else {
+                assert_eq!(live.phase, Phase::Recording);
+                assert!(live.session.is_none());
+            }
         }
         status(&api, &mut state, "idle", None, 0);
         assert_eq!(saved(&meeting.id).terminal_reason, None);

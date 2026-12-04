@@ -48,6 +48,25 @@ fn first_part_start(m: &Meeting) -> Option<DateTime<Local>> {
 }
 
 impl State {
+    pub(super) fn hex_starts_next_live(&self, meeting: Option<&Meeting>) -> bool {
+        if !self.hex_fresh_recording()
+            || !self.hex_can_adopt_live()
+            || meeting.is_some_and(|m| m.pending_start_ms.is_some())
+        {
+            return false;
+        }
+        let Some(part) = meeting.and_then(|m| m.parts.last()) else {
+            return true;
+        };
+        match hex::recording_id(self) {
+            Some(id) => id != part.id,
+            None => hex::recording_start_ms(self).is_some_and(|start| {
+                start > part.started_ms
+                    && start.abs_diff(part.started_ms) > feed_io::RECOVERY_START_TOLERANCE_MS
+            }),
+        }
+    }
+
     fn growing_recovery_part(&mut self, hex: &Path) -> Option<String> {
         let sent = self.hex.last_status_request?;
         if self
@@ -92,6 +111,7 @@ impl State {
             && let Some(part) = self.growing_recovery_part(&hex)
             && let Ok(Some(owner)) = meeting_parts::owner(&root, &part)
             && owner.can_recover_recording(&part)
+            && !self.hex_starts_next_live(Some(&owner))
         {
             Some((part, owner))
         } else {
@@ -99,10 +119,10 @@ impl State {
         };
         let recovered_owner = recovery.as_ref().map(|(_, owner)| owner);
         let switching = recovered_owner.filter(|owner| {
-            self.live
-                .as_ref()
-                .and_then(|l| l.session.as_ref())
-                .is_some_and(|shown| shown.id != owner.id)
+            self.live.as_ref().is_some_and(|live| match &live.session {
+                Some(shown) => shown.id != owner.id && shown.pending_start_ms.is_none(),
+                None => live.recovering_part,
+            })
         });
         if restoring || switching.is_some() {
             self.hex.parts_restore_checked = true;
@@ -160,7 +180,7 @@ impl State {
                         self.live_notes =
                             TextEdit::new(feed_io::read_notes(live.folder.as_ref().unwrap()));
                         set_wall_start(&mut live, &m);
-                        live.recovering_part = true;
+                        live.recovering_part = !self.hex_starts_next_live(Some(&m));
                         live.saved = self.live_notes.text.clone();
                         live.seen = live.saved.clone();
                         live.notes_loaded = true;

@@ -78,8 +78,7 @@ fn assert_recording(state: &State, id: &str) {
     assert_eq!(record.terminal_reason, None);
 }
 
-fn assert_ended(state: &State, id: &str) -> Meeting {
-    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+fn assert_ended(id: &str) -> Meeting {
     let record = saved(id);
     assert_eq!(record.phase, SavedPhase::Ended);
     assert_eq!(record.terminal_reason, Some(TerminalReason::EndedInHex));
@@ -121,8 +120,18 @@ fn terminal_status_saves_end_and_preserves_linked_parts_and_notes() {
         let folder = meeting_parts::inputs(&root).join(id);
         let text = "Synthetic notes\r\n";
         core::live::write_notes(&folder, text).unwrap();
+        let old_live = state.live.as_ref().unwrap().recording_id;
         report(&api, &mut state, phase, replacement);
-        let after = assert_ended(&state, id);
+        let after = assert_ended(id);
+        let live = state.live.as_ref().unwrap();
+        if replacement.is_some() {
+            assert_eq!(live.phase, Phase::Recording);
+            assert_ne!(live.recording_id, old_live);
+            assert!(live.session.is_none());
+        } else {
+            assert_eq!(live.phase, Phase::Paused);
+            assert_eq!(live.recording_id, old_live);
+        }
         assert_eq!(json!(after.parts), json!(before.parts));
         let notes = fs::read(folder.join(core::live::NOTES_FILE)).unwrap();
         assert_eq!(notes, text.as_bytes());
@@ -273,7 +282,8 @@ fn failed_save_retains_ownership_and_retries_only_a_matching_record() {
         fs::remove_dir(lock).unwrap();
         if id == FIRST {
             report(&api, &mut state, "idle", None);
-            let ended = assert_ended(&state, id);
+            assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+            let ended = assert_ended(id);
             assert_eq!(state.hex.error, None);
             report(&api, &mut state, "idle", None);
             assert_eq!(json!(saved(id)), json!(ended));

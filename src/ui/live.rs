@@ -978,6 +978,11 @@ impl State {
             }
         }
         let recording_end_owned = super::recording_end::owns_recording(self);
+        let adopt_next = self.live.as_ref().is_some_and(|live| {
+            live.phase == Phase::Paused
+                && !live.scene
+                && self.hex_starts_next_live(live.session.as_ref())
+        });
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -994,6 +999,25 @@ impl State {
                     && !recording_end_owned =>
             {
                 self.live_stopped();
+            }
+            Phase::Paused if adopt_next => {
+                // A matching audio sample can belong to another saved meeting.
+                let last_part = live
+                    .session
+                    .as_ref()
+                    .and_then(|meeting| meeting.parts.last());
+                let recovering = self
+                    .hex
+                    .part_recovery_sample
+                    .as_ref()
+                    .is_some_and(|(_, id, _)| last_part.is_none_or(|last| last.id != id.as_str()));
+                if self.live_begin(Phase::Recording, self.known_ids()) {
+                    self.live.as_mut().unwrap().recovering_part = recovering;
+                    self.live_sync_start();
+                    if confirmed {
+                        self.parts_sync();
+                    }
+                }
             }
             // A cached Stop target cannot confirm that another recording began.
             Phase::Making if matches!(&self.hex.status, Some(Ok(status)) if status.recording.is_some()) =>
