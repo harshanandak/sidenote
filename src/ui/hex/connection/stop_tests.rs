@@ -2909,6 +2909,8 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
                 ))));
             });
         }
+        ui.frame(0.0);
+        ui.frame(0.0);
         ui.settle_all();
         ui.frame(0.0);
         assert_eq!(ui.state.hex_status_unknown(), expired);
@@ -2916,19 +2918,17 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
         let keyed = |key| {
             elements
                 .iter()
-                .find(|element| element.key.as_deref() == Some(key))
-                .unwrap()
+                .find(|element| !element.exiting && element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key} (Hex status expired: {expired})"))
         };
         assert_eq!(
             keyed("recording-open").label.as_deref(),
             Some("Paused. Open the live meeting")
         );
-        assert!(
-            keyed("meeting-recorded-time")
-                .text
-                .as_deref()
-                .unwrap()
-                .starts_with("Paused")
+        assert_eq!(keyed("live-recording-fact").text.as_deref(), Some("Paused"));
+        assert_eq!(
+            keyed("live-recorded-duration").text.as_deref(),
+            Some("12:04 recorded")
         );
         assert_eq!(
             keyed("live-panel-title").text.as_deref(),
