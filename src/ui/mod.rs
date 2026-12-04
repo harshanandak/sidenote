@@ -559,7 +559,7 @@ impl State {
             row_sheet: false,
             theme_mode: prefs.theme_mode,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
-            meeting_ui: meeting::ReadingUi::new(&store.root, &prefs),
+            meeting_ui: meeting::ReadingUi::new(&store.root),
             people,
             companies,
             updates: updates::Updates::default(),

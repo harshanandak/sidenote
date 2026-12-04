@@ -1,5 +1,4 @@
 //! Finished meetings default to Reading, with a tabbed main column and an independent action rail.
-//! The previous tabbed document remains available through the layout menu.
 use super::{
     State, ask,
     list::text_title,
@@ -24,7 +23,6 @@ mod sections;
 pub struct ReadingUi {
     pub custom: bool,
     pub tabs: bool,
-    pub templates: std::collections::BTreeMap<String, String>,
     pub time_open: bool,
     pub status_open: bool,
     pub(super) rail: reading::RailVisit,
@@ -32,7 +30,7 @@ pub struct ReadingUi {
     pub window_h: std::cell::Cell<f32>,
 }
 impl ReadingUi {
-    pub fn new(root: &std::path::Path, prefs: &sidenote::core::UiPrefs) -> Self {
+    pub fn new(root: &std::path::Path) -> Self {
         let custom = sidenote::core::agent_instructions::load(root)
             .ok()
             .is_some_and(|s| {
@@ -41,8 +39,7 @@ impl ReadingUi {
             });
         Self {
             custom,
-            tabs: prefs.meeting_tabs,
-            templates: prefs.meeting_summary_templates.clone(),
+            tabs: false,
             time_open: false,
             status_open: false,
             rail: reading::RailVisit::default(),

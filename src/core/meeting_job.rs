@@ -177,6 +177,10 @@ pub fn claim(folder: &Path) -> io::Result<MeetingClaim> {
     MeetingClaim::lock(&folder.join(&contract().lock_file))
 }
 
+pub(super) fn try_claim(folder: &Path) -> io::Result<MeetingClaim> {
+    MeetingClaim::try_lock(&folder.join(&contract().lock_file))
+}
+
 /// Recheck under the claim after restart. Running is reclaimable, not proof of ownership.
 /// Existing output completes automatic work; explicit replay alone may replace it.
 pub fn preserve_summary(folder: &Path, explicit_replay: bool) -> bool {

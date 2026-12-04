@@ -294,6 +294,7 @@ pub struct Live {
     pause_save_pending: bool,
     notes_request: std::sync::Weak<()>,
     recovering_part: bool,
+    recovery_in_flight: bool,
     parts_checked: Option<Instant>,
     // Session-local recording identity; never included in timing records.
     pub(super) recording_id: u64,
@@ -429,6 +430,7 @@ impl Live {
             pause_save_pending: false,
             notes_request: Default::default(),
             recovering_part: false,
+            recovery_in_flight: false,
             parts_checked: None,
             stopped: (phase == Phase::Making).then(Instant::now),
             wall_start: Local::now(),
@@ -508,6 +510,7 @@ impl Live {
                 .map(|(seconds, you, text)| LiveLine {
                     seconds: *seconds,
                     you: *you,
+                    speaker: None,
                     text: (*text).to_string(),
                 })
                 .collect();
@@ -1610,6 +1613,9 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
         || {
             let hours = feed.lines.iter().any(|line| line.seconds >= 3600);
             let time_width = if hours { 62.0 } else { 44.0 };
+            let named_speakers = feed.lines.iter().any(|line| line.speaker.is_some());
+            let speaker_width = if named_speakers { 84.0 } else { 40.0 };
+            let row_context = (live.recording_id, hours, colors, named_speakers);
             let mut occurrences = HashMap::<_, usize>::new();
             col()
                 .w_full()
@@ -1626,7 +1632,11 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                         line.seconds, line.you, gap
                     );
                     *occurrence += 1;
-                    memo(id, (live.recording_id, &line.text, hours, colors), || {
+                    let speaker =
+                        line.speaker
+                            .as_deref()
+                            .unwrap_or(if line.you { "You" } else { "Others" });
+                    memo(id, (row_context, &line.text, speaker), || {
                         if gap {
                             return row()
                                 .w_full()
@@ -1645,11 +1655,8 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                             .child(
                                 roles::META
                                     .bold()
-                                    .wrap(
-                                        if line.you { "You" } else { "Others" },
-                                        if line.you { p.ink } else { p.soft },
-                                    )
-                                    .w(40.0),
+                                    .wrap(speaker, if line.you { p.ink } else { p.soft })
+                                    .w(speaker_width),
                             )
                             .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0))
                     })
@@ -1810,20 +1817,16 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 
 fn recording_facts(s: &State, p: Palette) -> Vec<El> {
     let live = s.live.as_ref();
-    let phase = live.map(|live| live.phase);
-    let status = RecordingStatus::for_phase(s, phase);
-    let (words, show_duration, color) = match (phase, status) {
-        (_, RecordingStatus::Paused) => ("Paused".into(), true, p.soft),
-        (Some(Phase::Making), _) => ("Recording stopped".into(), true, p.soft),
-        (_, RecordingStatus::Unknown) => (status.label().into(), false, p.warn),
-        (Some(Phase::Recording), _) if !s.hex_running() => {
-            (RecordingStatus::Unknown.label().into(), false, p.warn)
+    let status = RecordingStatus::for_live(s, live);
+    let (words, show_duration, color) = match status {
+        RecordingStatus::Unknown | RecordingStatus::StartFailed | RecordingStatus::Unidentified => {
+            (status.label().into(), false, p.warn)
         }
-        (Some(Phase::Starting), _) if live.is_some_and(|live| live.start_failed) => {
-            ("Recording did not start".into(), false, p.warn)
+        RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped => {
+            (status.label().into(), true, p.soft)
         }
-        (Some(Phase::Starting), _) => ("Starting".into(), true, p.soft),
-        _ => (super::nav::recording_words(s, false), false, p.soft),
+        RecordingStatus::Recording => (super::nav::recording_words(s, false), false, p.soft),
+        RecordingStatus::Ended => (status.label().into(), false, p.soft),
     };
     let mut facts = vec![
         roles::META
@@ -1850,7 +1853,7 @@ fn notes_view(
     k: &Kit,
     p: Palette,
     narrow: bool,
-    starting: bool,
+    recording: RecordingStatus,
     more: Option<El>,
 ) -> El {
     let saving = s.live.as_ref().map(|l| l.saving.clone());
@@ -1889,9 +1892,12 @@ fn notes_view(
         status,
     }
     .build(p);
-    let hint = if s.live.as_ref().is_some_and(|live| live.start_failed) {
+    let hint = if matches!(
+        recording,
+        RecordingStatus::StartFailed | RecordingStatus::Unidentified
+    ) {
         "Your draft notes save as you type."
-    } else if starting {
+    } else if recording == RecordingStatus::Starting {
         "Starting the recording. You can start writing now."
     } else {
         "Your notes save as you type. You can generate notes after pausing."
@@ -1933,7 +1939,7 @@ fn notes_view(
         c = c.child(roles::SMALL.medium().wrap(notice, p.warn).role("alert"));
     }
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
-        if session.phase == sidenote::core::meeting_parts::Phase::Ended {
+        if recording == RecordingStatus::Ended {
             c = c.children(parts_status(s, p));
         } else if session.stale() {
             c = c.child(
@@ -2002,7 +2008,7 @@ fn notes_view(
                         })),
                 ),
         );
-    } else if !s.live.as_ref().is_some_and(|l| l.phase == Phase::Paused) {
+    } else if !matches!(recording, RecordingStatus::Paused | RecordingStatus::Ended) {
         c = c.child(roles::META.wrap(hint, p.faint));
     }
     c = c.child(
@@ -2312,9 +2318,10 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let phase = s.live.as_ref().map_or(Phase::Recording, |l| l.phase);
+    let status = RecordingStatus::for_live(s, s.live.as_ref());
     let stopping = s.hex_stop_pending();
     let body = if s.live.as_ref().is_some_and(|l| l.close_failed) {
-        notes_view(s, k, p, narrow, phase == Phase::Starting, None)
+        notes_view(s, k, p, narrow, status, None)
     } else if stopping {
         stopping_view(s, p, s.hex_stop_unconfirmed())
     } else if phase == Phase::Making && !s.live_notes.focused {
@@ -2324,7 +2331,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .paused_delete_id()
             .filter(|_| s.delete_available())
             .map(|id| super::more::live_delete_menu(s, k, id, p, layer));
-        notes_view(s, k, p, narrow, phase == Phase::Starting, more)
+        notes_view(s, k, p, narrow, status, more)
     };
     let mut doc = col()
         .key("live")
