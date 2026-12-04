@@ -40,6 +40,14 @@ impl SpeakerNames {
     pub fn lookup(&self, id: &str) -> Option<&str> {
         self.0.as_ref()?.get(id).map(String::as_str)
     }
+
+    pub fn resolve<'a>(&'a self, speaker: &'a str) -> Option<&'a str> {
+        let speaker = speaker.trim();
+        self.lookup(speaker).or_else(|| {
+            // Before Hex's table, Sidenote also accepted literal names in this field.
+            (self.0.is_none() && !speaker.is_empty() && !hex_id(speaker)).then_some(speaker)
+        })
+    }
 }
 
 pub(super) fn hex_id(speaker: &str) -> bool {

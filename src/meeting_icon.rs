@@ -282,8 +282,8 @@ fn card_text(id: &str, recording: bool, raw: Option<&str>) -> String {
         return lines.join("\r\n\r\n");
     }
     let folder = core::meetings_dir().join(id);
-    let text = match core::live::read_rolling(&folder, None) {
-        Ok(core::live::Read::Lines(lines, _)) => lines
+    let text = match core::live::read_rolling_text(&folder) {
+        Ok(lines) => lines
             .iter()
             .rev()
             .take(12)
