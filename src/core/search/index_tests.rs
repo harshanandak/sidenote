@@ -156,11 +156,9 @@ fn stale_prefilter_excludes_new_transcript_words_like_legacy_search() {
     let mut meeting = meeting("same-id", "Title", "", "", "Old words", "Old words");
     meeting.transcript_raw = "New words".into();
     meeting.lines[0].text = "New words".into();
-    let meetings = [meeting];
-    let legacy = search(&meetings, "new words");
-    assert!(legacy.is_empty());
-    let index = SearchIndex::from_meetings(Arc::new(meetings.into()), VERSION);
-    assert_eq!(index.query("new words").count(), legacy.len());
+    assert!(search(std::slice::from_ref(&meeting), "new words").is_empty());
+    let index = SearchIndex::from_meetings(Arc::new(vec![meeting]), VERSION);
+    assert!(index.query("new words").next().is_none());
 }
 
 fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {

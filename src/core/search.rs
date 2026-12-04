@@ -1,4 +1,5 @@
 use super::Meeting;
+use memchr::memmem::Finder;
 use std::ops::Range;
 use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,7 +180,7 @@ impl SearchIndex {
             index: self,
             documents: 0..self.documents.len(),
             query,
-            lowercase: query.trim().to_lowercase(),
+            finder: Finder::new(query.trim().to_lowercase().as_bytes()).into_owned(),
         }
     }
 }
@@ -188,7 +189,7 @@ pub struct SearchQuery<'a> {
     index: &'a SearchIndex,
     documents: Range<usize>,
     query: &'a str,
-    lowercase: String,
+    finder: Finder<'static>,
 }
 
 impl SearchQuery<'_> {
@@ -204,21 +205,19 @@ impl Iterator for SearchQuery<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         self.documents.find_map(|document| {
             let meeting = &self.index.catalog[document];
-            if !meeting.search.contains(&self.lowercase) {
+            if self.finder.find(meeting.search.as_bytes()).is_none() {
                 return None;
             }
-            let (text, source) = meeting
+            let ((text, source), _) = meeting
                 .search_fields()
                 .zip(self.index.documents[document].iter())
-                .find_map(|((text, source), field)| {
+                .find(|&((text, _), field)| {
                     let lowercase = match field {
                         FoldedField::Original => text,
                         FoldedField::PrefilterSuffix(start) => &meeting.search[*start..],
                         FoldedField::Owned(lowercase) => lowercase,
                     };
-                    lowercase
-                        .contains(&self.lowercase)
-                        .then_some((text, source))
+                    self.finder.find(lowercase.as_bytes()).is_some()
                 })?;
             Some(SearchHit {
                 meeting_id: meeting.id.clone(),

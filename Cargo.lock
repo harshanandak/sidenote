@@ -4394,6 +4394,7 @@ dependencies = [
  "kaldi-fbank",
  "libc",
  "log",
+ "memchr",
  "ort",
  "parley",
  "pollster",
