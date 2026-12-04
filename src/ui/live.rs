@@ -383,7 +383,6 @@ impl Live {
         &mut self,
         root: &Path,
         text: &str,
-        writer_stopped: bool,
         write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
     ) -> bool {
         // An older save can still overwrite or remove its own recovery file.
@@ -393,10 +392,7 @@ impl Live {
             std::process::id(),
             NEXT_CLOSE_RECOVERY.fetch_add(1, Ordering::Relaxed),
         ));
-        let recovered = if writer_stopped {
-            // A crashed writer needs a durable copy without another scheduling deadline.
-            write_recovery(text, &path)
-        } else {
+        let recovered = {
             let (done, result) = mpsc::channel();
             let draft = text.to_owned();
             thread::Builder::new()
@@ -631,16 +627,14 @@ impl State {
             .live_writer
             .as_ref()
             .is_none_or(|writer| writer.drain(wait));
-        let had_writer = self.live_writer.is_some();
         self.live_saved();
-        let writer_stopped = had_writer && self.live_writer.is_none();
         if drained {
             self.live_writer = None;
         }
         let safe = self.live.as_mut().is_none_or(|live| {
             let text = &self.live_notes.text;
             let safe = live.can_close(text)
-                || live.recover_on_close(&self.store.root, text, writer_stopped, write_recovery);
+                || live.recover_on_close(&self.store.root, text, write_recovery);
             live.close_failed = !safe;
             if !safe {
                 live.saving = Saving::Failed("Could not save the latest notes.".into());
@@ -2883,7 +2877,7 @@ mod writer_tests {
     }
 
     #[test]
-    fn close_after_writer_panic_does_not_wait_for_a_recovery_thread() {
+    fn close_after_writer_panic_writes_recovery_off_thread() {
         let (root, mut state) = close_fixture();
         let (wake, woken) = mpsc::channel();
         state.waker = Some(Arc::new(move || {
@@ -2893,12 +2887,8 @@ mod writer_tests {
         woken.recv_timeout(Duration::from_secs(1)).unwrap();
 
         let closing_thread = thread::current().id();
-        let (_release, blocked) = mpsc::channel::<()>();
         let closed = state.live_close_after_with(Duration::ZERO, move |text, path| {
-            // Hold an asynchronous recovery past its deadline. Dropping the sender frees it.
-            if thread::current().id() != closing_thread && blocked.recv().is_err() {
-                return false;
-            }
+            assert_ne!(thread::current().id(), closing_thread);
             feed_io::preserve_notes(None, text, path).is_ok()
         });
         assert!(closed);
