@@ -1137,10 +1137,8 @@ fn meeting_tasks_cards_keep_every_fact() {
     let p = theme::palette(true);
     for key in ["meeting-tasks-card", "meeting-questions-card"] {
         let section = element(&rt, key);
-        assert_eq!(
-            (section.radius, section.fill),
-            (0.0, rune::Color::TRANSPARENT)
-        );
+        assert_eq!(section.radius, 0.0);
+        assert_eq!(section.fill, rune::Color::TRANSPARENT);
         assert!(rt.presented_pose(key).unwrap().shadows().is_empty());
     }
     let questions = element(&rt, "meeting-questions");
@@ -1225,11 +1223,8 @@ fn meeting_tasks_column_fits_a_narrow_window() {
     let rt = page_with_tasks((390.0, 900.0));
     for i in 0..3 {
         let row = element(&rt, &format!("meeting-task-{i}")).rect;
-        // The 14 pt card inset keeps the entire row within the phone gutters.
-        assert!(
-            (30.0..=31.0).contains(&row[0]) && (360.0..=361.0).contains(&(row[0] + row[2])),
-            "row {i}: {row:?}"
-        );
+        // meeting-ph-rail: task rows fill the column between the phone gutters.
+        assert_eq!((row[0], row[2]), (16.0, 358.0), "row {i}: {row:?}");
         let tick = rail_checkbox(&rt, i).rect;
         assert_eq!(
             (tick[0], tick[2], tick[3]),
@@ -6450,13 +6445,9 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
         28.0,
         "tasks below the notes"
     );
-    // The stacked rail card uses the same 14 pt horizontal padding.
+    // meeting-ph-rail: when stacked, task rows share the reading column edges.
     let task = r(&rt, "meeting-task-0");
-    assert_eq!(
-        (task[0], task[2]),
-        (main[0] + 14.0, 612.0),
-        "task row {task:?}"
-    );
+    assert_eq!((task[0], task[2]), (main[0], main[2]), "task row {task:?}");
     // The Ask bar and the transcript sheet start on the notes edge too.
     assert_eq!(r(&rt, "meeting-bottom-bar")[0], main[0], "Ask bar");
     rt.update(|s, _| s.transcript_open = true);

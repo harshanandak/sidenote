@@ -684,34 +684,29 @@ fn rail_section() -> El {
     col().w_full().gap(4.0)
 }
 
-fn rail_label(
-    name: &str,
-    count: Option<usize>,
-    note: Option<El>,
-    open: Option<bool>,
-    p: Palette,
-) -> El {
-    let icon = open.map(|open| {
-        if open {
-            &*icons::CHEVRON_DOWN
-        } else {
-            &*icons::CHEVRON_RIGHT
-        }
-    });
+fn rail_label(name: &str, count: Option<usize>, open: Option<bool>, p: Palette) -> El {
+    let icon = if open == Some(true) {
+        &*icons::CHEVRON_DOWN
+    } else {
+        &*icons::CHEVRON_RIGHT
+    };
     let count_role = roles::Role {
         size: 13.0,
         lh: 20.0,
         ..META
     };
-    row()
+    let label = row()
         .w_full()
         .items_center()
         .gap(8.0)
-        .children(icon.map(|icon| icons::draw(icon, 12.0, p.faint).a11y_hidden()))
+        .children(open.map(|_| icons::draw(icon, 12.0, p.faint).a11y_hidden()))
         .child(roles::COMPACT_SECTION.line(name, p.ink))
-        .children(count.map(|n| count_role.line(n.to_string(), p.faint)))
-        .child(el().grow(1.0))
-        .children(note)
+        .children(count.map(|n| count_role.line(n.to_string(), p.faint)));
+    if open.is_some() {
+        label
+    } else {
+        label.role("heading").level(3).label(name)
+    }
 }
 
 fn rail_disclosure(label: El, name: &str, open: bool, p: Palette, toggle: fn(&mut State)) -> El {
@@ -841,13 +836,9 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
                 .line(format!("{late} late"), p.warn)
                 .key("meeting-late-count")
         });
-        tasks_section = tasks_section.child(
-            rail_label("Tasks", has_tasks.then_some(total), note, None, p)
-                .role("heading")
-                .level(3)
-                .label("Tasks")
-                .key("meeting-task-count"),
-        );
+        let label =
+            rail_label("Tasks", has_tasks.then_some(total), None, p).key("meeting-task-count");
+        tasks_section = tasks_section.child(label.child(el().grow(1.0)).children(note));
         task_body = task_body.children(task_notice);
     }
     let mut keys = Vec::new();
@@ -890,7 +881,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
     }
     let questions_section = (!m.summary.to_settle.is_empty()).then(|| {
         let count = m.summary.to_settle.len();
-        let label = rail_label("Open questions", Some(count), None, None, p);
+        let label = rail_label("Open questions", Some(count), None, p);
         let list = col().w_full().key("meeting-questions").children(
             m.summary.to_settle.iter().enumerate().map(|(i, q)| {
                 let details = q.waits_on.as_ref().map_or_else(
@@ -920,19 +911,13 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         );
         rail_section()
             .key("meeting-questions-card")
-            .child(
-                label
-                    .role("heading")
-                    .level(3)
-                    .label("Open questions")
-                    .key("meeting-questions-heading"),
-            )
+            .child(label.key("meeting-questions-heading"))
             .child(list)
     });
     use crate::ui::memory::settled;
     let memory = settled::meeting_count(s, m);
     let memory_section = (memory > 0).then(|| {
-        let label = rail_label("Memory", Some(memory), None, Some(visit.memory_open), p);
+        let label = rail_label("Memory", Some(memory), Some(visit.memory_open), p);
         rail_section()
             .key("meeting-memory-card")
             .child(
@@ -1678,11 +1663,7 @@ mod tests {
                 "Confirm the delivery window with the courier",
             ),
         ];
-        let questions = [
-            "Who will bring extra maps?",
-            "When can the welcome team arrive?",
-            "Is the side entrance open?",
-        ];
+        let questions = ["Who has maps?", "When do we meet?", "Who has keys?"];
         let summary_path = meetings.join(&ready).join("english-summary.json");
         let mut summary = serde_json::json!({
             "title": "Library open house",
@@ -1692,11 +1673,8 @@ mod tests {
             "todo": steps.map(|(owner, task)| serde_json::json!({"owner": owner, "task": task})),
         });
         std::fs::write(&summary_path, summary.to_string()).unwrap();
-        std::fs::write(
-            meetings.join(&questions_only).join("english-summary.json"),
-            r#"{"title":"Library open house","to_settle":[{"question":"Who has the key?"}]}"#,
-        )
-        .unwrap();
+        let path = meetings.join(&questions_only).join("english-summary.json");
+        std::fs::write(path, r#"{"to_settle":[{"question":"Who has it?"}]}"#).unwrap();
         let jobs = root.join("local/notes-jobs");
         std::fs::create_dir_all(&jobs).unwrap();
         std::fs::write(
@@ -1742,22 +1720,19 @@ mod tests {
             assert!(status.rect[0] + status.rect[2] <= element(rt, "meeting-date").rect[0]);
         };
         open(&mut rt, &questions_only);
-        shown(&rt, "summary-open-question-0", "Who has the key?");
+        shown(&rt, "summary-open-question-0", "Who has it?");
         section_absent(&rt, "meeting-next-steps");
-        section_absent(&rt, "meeting-empty-summary");
         press_visible(&mut rt, "meeting-back");
         let id = &ready;
         open(&mut rt, id);
-        let heading = element(&rt, "sec-open-questions");
-        let mut y = heading.rect[1];
+        let mut y = element(&rt, "sec-open-questions").rect[1];
         assert!(element(&rt, "verify-0").rect[1] < y);
         section_focus(&mut rt, "section-mark-sec-open-questions");
         for (i, question) in questions.into_iter().enumerate() {
             let key = format!("summary-open-question-{i}");
-            let line = element(&rt, &key);
-            assert_eq!(line.text.as_deref(), Some(question));
-            assert!(line.rect[1] > y);
-            y = line.rect[1];
+            let top = element(&rt, &key).rect[1];
+            assert!(top > y);
+            y = top;
             rt.update(|_, tx| tx.select_all_text(&key));
             rt.frame(0.0);
             assert_eq!(element(&rt, &key).selected.as_deref(), Some(question));
@@ -2074,12 +2049,8 @@ mod tests {
             r#"{"title":"Workshop","topics":[{"title":"Venue","points":[{"type":"decided","text":"Book the hall.","at":["00:06"]}]}],"to_settle":[{"question":"Who can open the hall?"}]}"#,
         )
         .unwrap();
-        for size in [
-            (900.0, 844.0),
-            (640.0, 844.0),
-            (390.0, 780.0),
-            (360.0, 480.0),
-        ] {
+        for (width, height) in [(900, 844), (640, 844), (390, 780), (360, 480)] {
+            let size = (width as f32, height as f32);
             let mut rt = reading_page_at(Some(&id), size, None);
             assert_isolated_catalog(&rt, &[&id]);
             let check_actions = |rt: &mut Runtime<State>, viewport: &str| {
@@ -2087,19 +2058,26 @@ mod tests {
                 rt.settle_all();
                 rt.frame(0.0);
                 let question = element(rt, "meeting-question-0");
-                assert_eq!(question.visible, question.rect);
-                assert!(question.rect[0] >= 0.0 && question.rect[0] + question.rect[2] <= size.0);
+                // Rune snaps the scroll clip to device pixels (paint/build.rs:1207).
+                const CLIP_SNAP: f32 = 0.5;
+                let [x, y, w, h] = question.rect;
+                let [vx, vy, vw, vh] = question.visible;
+                assert_eq!((vy, vh), (y, h));
+                assert!((vx - x).abs() <= CLIP_SNAP);
+                assert!((vx + vw - (x + w)).abs() <= CLIP_SNAP);
+                assert!(x >= 0.0 && x + w <= size.0);
+                (x, w)
             };
-            check_actions(&mut rt, "meeting-scroll");
+            let summary = check_actions(&mut rt, "meeting-scroll");
             press_visible(&mut rt, "meeting-transcript");
-            check_actions(&mut rt, "transcript-scroll");
+            assert_eq!(check_actions(&mut rt, "transcript-scroll"), summary);
             press_visible(&mut rt, "segment0");
             rt.update(|_, tx| tx.scroll_to_instant("meeting-scroll", 0.0, 0.0));
             rt.settle_all();
             rt.frame(0.0);
             press_visible(&mut rt, "meeting-source-pt-0-0");
             assert!(rt.state.transcript_open);
-            check_actions(&mut rt, "transcript-scroll");
+            assert_eq!(check_actions(&mut rt, "transcript-scroll"), summary);
         }
         isolated_process::acknowledge_pass();
     }

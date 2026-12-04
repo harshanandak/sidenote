@@ -1,5 +1,4 @@
 //! Finished meetings default to Reading, with a tabbed main column and an independent action rail.
-//! Saved layout preferences can still open the previous tabbed document.
 use super::{
     State, ask,
     list::text_title,
