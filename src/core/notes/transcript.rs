@@ -282,6 +282,7 @@ fn routed_selection(
                     .sources
                     .first()
                     .and_then(|o| o.chunk.speaker.as_deref())
+                    .filter(|_| s.track != "microphone")
                     .unwrap_or(if s.track == "microphone" {
                         "You"
                     } else {
@@ -381,10 +382,15 @@ garbage
         set_name("Mira Fennick");
         let raw = write(folder).unwrap();
         assert!(raw.contains(" s2 (English):") && raw.contains(" s3 (English):"));
-        assert_eq!(
-            crate::core::Meeting::load(folder).unwrap().lines[0].who,
-            "Mira Fennick"
-        );
+        let meeting = crate::core::Meeting::load(folder).unwrap();
+        assert_eq!(meeting.lines[0].who, "Mira Fennick");
+        let config = br#"{"version":1,"features":{"indic_engine":true},"labs":{"after_stop_language_routing":true},"pipeline":{"profile":"experimental"}}"#;
+        std::fs::write(folder.join("config.json"), config).unwrap();
+        let routed = chosen(folder, "123-4", folder, None, 0, 1 << 60)
+            .unwrap()
+            .unwrap();
+        let prompt = crate::core::speakers::resolve_saved_transcript(folder, routed.render());
+        assert!(prompt.contains("[00:00:03.000] You (English): Local fixture"));
         set_name("Mira Stone");
         let meeting = crate::core::Meeting::load(folder).unwrap();
         assert_eq!(meeting.lines[0].who, "Mira Stone");
