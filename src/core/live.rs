@@ -87,11 +87,8 @@ fn parse_raw_line(line: &str) -> Option<LiveLine> {
 
 impl LiveLine {
     fn label(mut self, names: &SpeakerNames) -> Self {
-        self.speaker = self
-            .speaker
-            .as_deref()
-            .and_then(|id| names.lookup(id))
-            .map(str::to_owned);
+        let name = self.speaker.as_deref().and_then(|id| names.lookup(id));
+        self.speaker = name.map(str::to_owned);
         self
     }
 }

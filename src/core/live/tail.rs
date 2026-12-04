@@ -3,6 +3,7 @@ use super::{
     manifest_file_stamp, parse_raw_line,
 };
 use crate::core::{meeting_router::inputs::Snapshot, speakers};
+use serde_json::Value;
 use std::{
     io,
     path::{Path, PathBuf},
@@ -32,92 +33,81 @@ pub struct Candidate {
 }
 
 impl RollingReader {
-    /// Read against the accepted cursor. A rejected candidate leaves it untouched.
-    pub fn read(&self, folder: &Path) -> io::Result<Candidate> {
-        read(folder, self.cursor.as_ref())
-    }
-
     /// Commit only after the feed accepts the candidate's recording and generation.
     pub fn commit(&mut self, cursor: Option<Cursor>) {
         self.cursor = cursor;
     }
-}
 
-fn read(folder: &Path, accepted: Option<&Cursor>) -> io::Result<Candidate> {
-    let path = folder.join(ROLLING_FILE);
-    let file = match Snapshot::open_file(&path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return Ok(Candidate {
-                result: Read::Waiting,
-                cursor: None,
-                bytes_read: 0,
-                records_parsed: 0,
-            });
-        }
-        Err(error) => return Err(error),
-    };
-    let meta = file.metadata()?;
-    if meta.len() > ROLLING_MAX_BYTES {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let revision = Snapshot::stamp(&file)?;
-    drop(file);
-    let accepted = accepted.filter(|c| c.folder == folder);
-    let unchanged = accepted.filter(|cursor| cursor.revision == revision);
-    let manifest = speakers::manifest(folder).ok();
-    let manifest_readable = manifest.is_some();
-    let names = SpeakerNames::from_manifest(&manifest.unwrap_or_default(), true);
-    let same_mapping = accepted.filter(|cursor| cursor.names.same_labels(&names));
-    let (transcript, bytes_read, records_parsed) = if let Some(cursor) = unchanged {
-        (Arc::clone(&cursor.transcript), 0, 0)
-    } else {
-        // Hex replaces whole snapshots. Validate the whole prefix before retaining parsed rows.
-        let (bytes, current) = Snapshot::read_stamped(&path, ROLLING_MAX_BYTES)?;
-        if current != revision {
-            return Err(io::ErrorKind::WouldBlock.into());
-        }
-        let (transcript, parsed) =
-            Transcript::parse(&bytes, same_mapping.map(|c| c.transcript.as_ref()));
-        (Arc::new(transcript), bytes.len(), parsed)
-    };
-
-    let result = if same_mapping
-        .is_some_and(|c| c.revision == revision && c.manifest_readable == manifest_readable)
-    {
-        Read::Same
-    } else {
-        let rows = transcript
-            .raw_rows
-            .iter()
-            .cloned()
-            .map(|row| row.label(&names))
-            .collect();
-        let manifest = if manifest_readable {
-            ManifestStamp::Readable(manifest_file_stamp(folder))
-        } else {
-            ManifestStamp::Unreadable
+    /// Read against the accepted cursor. A rejected candidate leaves it untouched.
+    pub fn read(&self, folder: &Path) -> io::Result<Candidate> {
+        let path = folder.join(ROLLING_FILE);
+        let file = match Snapshot::open_file(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Candidate {
+                    result: Read::Waiting,
+                    cursor: None,
+                    bytes_read: 0,
+                    records_parsed: 0,
+                });
+            }
+            Err(error) => return Err(error),
         };
-        Read::Lines(
-            rows,
-            Stamp {
-                rolling: (meta.len(), meta.modified().ok()),
-                manifest,
-            },
-        )
-    };
-    Ok(Candidate {
-        result,
-        cursor: Some(Cursor {
-            folder: folder.into(),
-            revision,
-            names,
-            manifest_readable,
-            transcript,
-        }),
-        bytes_read,
-        records_parsed,
-    })
+        let meta = file.metadata()?;
+        let revision = Snapshot::stamp(&file)?;
+        drop(file);
+        let accepted = self.cursor.as_ref().filter(|c| c.folder == folder);
+        // On Windows a same-size in-place rewrite that restores mtime can match this stamp.
+        let unchanged = accepted.filter(|cursor| cursor.revision == revision);
+        let manifest = speakers::manifest(folder).ok();
+        let manifest_readable = manifest.is_some();
+        let names = SpeakerNames::from_manifest(&manifest.unwrap_or_default(), true);
+        let same_mapping = accepted.filter(|cursor| cursor.names.same_labels(&names));
+        let (transcript, bytes_read, records_parsed) = if let Some(cursor) = unchanged {
+            if Snapshot::stamp(&Snapshot::open_file(&path)?)? != revision {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            (Arc::clone(&cursor.transcript), 0, 0)
+        } else {
+            // Hex replaces whole snapshots. Validate the whole prefix before retaining parsed rows.
+            let (bytes, current) = Snapshot::read_stamped(&path, ROLLING_MAX_BYTES)?;
+            if current != revision {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let (transcript, parsed) =
+                Transcript::parse(&bytes, same_mapping.map(|c| c.transcript.as_ref()));
+            (Arc::new(transcript), bytes.len(), parsed)
+        };
+
+        let same_manifest = same_mapping.is_some_and(|c| c.manifest_readable == manifest_readable);
+        let result = if unchanged.is_some() && same_manifest {
+            Read::Same
+        } else {
+            let rows = transcript
+                .raw_rows
+                .iter()
+                .cloned()
+                .map(|row| row.label(&names))
+                .collect();
+            let manifest = manifest_readable
+                .then(|| ManifestStamp::Readable(manifest_file_stamp(folder)))
+                .unwrap_or(ManifestStamp::Unreadable);
+            let rolling = (meta.len(), meta.modified().ok());
+            Read::Lines(rows, Stamp { rolling, manifest })
+        };
+        Ok(Candidate {
+            result,
+            cursor: Some(Cursor {
+                folder: folder.into(),
+                revision,
+                names,
+                manifest_readable,
+                transcript,
+            }),
+            bytes_read,
+            records_parsed,
+        })
+    }
 }
 
 #[derive(Clone, Default)]
@@ -130,6 +120,16 @@ struct Transcript {
 
 impl Transcript {
     fn parse(bytes: &[u8], previous: Option<&Self>) -> (Self, usize) {
+        // Hex's coverage can advance while the speech rows stay byte-identical.
+        let mut lines = bytes.splitn(2, |&byte| byte == b'\n');
+        let first = lines.next().unwrap_or_default();
+        let bytes = if first.starts_with(br#"{"covered_ms":{"#)
+            && serde_json::from_slice::<Value>(first).is_ok_and(|value| value.get("text").is_none())
+        {
+            lines.next().unwrap_or(bytes)
+        } else {
+            bytes
+        };
         let mut digest = blake3::Hasher::new();
         let previous = previous.filter(|old| {
             bytes
@@ -161,16 +161,14 @@ fn parse_suffix(incomplete: &mut Vec<u8>, suffix: &[u8], rows: &mut Vec<LiveLine
         incomplete.extend_from_slice(suffix);
         incomplete.as_slice()
     };
-    let complete = bytes
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |i| i + 1);
-    rows.extend(
-        String::from_utf8_lossy(&bytes[..complete])
-            .lines()
-            .filter_map(parse_raw_line),
-    );
-    *incomplete = bytes[complete..].to_vec();
+    let mut parts = bytes.rsplitn(2, |&byte| byte == b'\n');
+    // A valid final row stays pending until its newline, which Hex writes for every row.
+    let pending = parts.next().unwrap_or_default();
+    if let Some(complete) = parts.next() {
+        let text = String::from_utf8_lossy(complete);
+        rows.extend(text.lines().filter_map(parse_raw_line));
+    }
+    *incomplete = pending.to_vec();
 }
 
 #[cfg(test)]
@@ -192,14 +190,10 @@ mod tests {
     }
 
     fn write_manifest(folder: &Path, status: &str, name: &str) {
-        fs::write(
-            folder.join("manifest.json"),
-            serde_json::json!({
-                "status": status, "speakers": [{"id": "s2", "name": name, "from": "call_app"}],
-            })
-            .to_string(),
-        )
-        .unwrap();
+        let manifest = serde_json::json!({
+            "status": status, "speakers": [{"id": "s2", "name": name, "from": "call_app"}],
+        });
+        fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
     }
 
     #[test]
@@ -256,8 +250,7 @@ mod tests {
         fs::OpenOptions::new()
             .write(true)
             .open(&path)
-            .unwrap()
-            .set_modified(SystemTime::UNIX_EPOCH)
+            .and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH))
             .unwrap();
         let rewrite = reader.read(folder).unwrap();
         assert_eq!(lines(&rewrite)[0].text, "mid");
@@ -266,17 +259,33 @@ mod tests {
         let short = reader.read(folder).unwrap();
         assert_eq!(lines(&short).len(), 1);
         assert_eq!(lines(&short)[0].text, "short");
-        reader.commit(short.cursor);
+    }
 
-        let extended = b"{\"text\":\"short\"}\n{\"text\":\"other\"}\n";
-        replace(&path, extended);
-        let replaced = reader.read(folder).unwrap();
-        assert_eq!(replaced.records_parsed, 1);
-        assert_eq!(lines(&replaced).len(), 2);
-        assert_eq!(lines(&replaced)[1].text, "other");
-        reader.commit(replaced.cursor);
-        replace(&path, extended);
-        assert_eq!(reader.read(folder).unwrap().records_parsed, 0);
+    #[test]
+    fn advancing_coverage_header_reuses_speech_rows() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(ROLLING_FILE);
+        let mut reader = RollingReader::default();
+        let row = "{\"text\":\"other\"}\n";
+        for (coverage, suffix, count, parsed) in [
+            (9, "", 1, 1),
+            (10, row, 2, 1),
+            (11, row, 2, 0),
+            (11, row, 2, 0),
+        ] {
+            let snapshot = format!(
+                "{{\"covered_ms\":{{\"system\":{coverage},\"microphone\":null}}}}\n{{\"text\":\"short\"}}\n{suffix}"
+            );
+            replace(&path, snapshot);
+            let candidate = reader.read(temp.path()).unwrap();
+            assert_eq!(candidate.records_parsed, parsed);
+            let rows = lines(&candidate);
+            assert_eq!(rows.len(), count);
+            assert_eq!(rows[0].text, "short");
+            let last = if count == 2 { "other" } else { "short" };
+            assert_eq!(rows[count - 1].text, last);
+            reader.commit(candidate.cursor);
+        }
     }
 
     #[test]
