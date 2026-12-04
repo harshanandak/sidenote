@@ -4,7 +4,11 @@ mod tests {
         State, ask_switch_tests::hex_engine_recording, hex, isolated_process, nav, view,
     };
     use rune::{ElementInfo, Env, Runtime};
-    use sidenote::core::{self, ThemeMode};
+    use sidenote::core::{
+        self, ThemeMode,
+        meeting_parts::{self, Phase as SavedPhase},
+    };
+    use std::time::Instant;
     const DRAFT: &str = "Confirm the pilot date on Friday.";
     const NAVIGATION: &str =
         "ui::live::layout::tests::live_header_uses_note_frame_through_notes_navigation";
@@ -96,6 +100,124 @@ mod tests {
         assert_eq!(rt.state.live_notes.text, DRAFT);
         isolated_process::acknowledge_pass();
     }
+
+    macro_rules! facts_fixture {
+        ($name:ident, |$rt:ident| $body:block) => {
+            #[test]
+            fn $name() {
+                if isolated_process::run(
+                    "SIDENOTE_LIVE_LAYOUT_TEST",
+                    concat!("ui::live::layout::tests::", stringify!($name)),
+                    |_| {},
+                ) {
+                    return;
+                }
+                let mut $rt = fixture();
+                $body
+                isolated_process::acknowledge_pass();
+            }
+        };
+    }
+
+    fn assert_fact(rt: &Runtime<State>, expected: &str) {
+        assert_eq!(
+            element(rt, "live-recording-fact").text.as_deref(),
+            Some(expected)
+        );
+    }
+
+    fn assert_pill(rt: &Runtime<State>, expected: &str) {
+        assert_eq!(
+            element(rt, "recording-open").label.unwrap(),
+            format!("{expected}. Open the live meeting")
+        );
+    }
+
+    facts_fixture!(external_end_agrees_with_the_live_header, |rt| {
+        rt.update(|s, _| {
+            let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();
+            saved.phase = SavedPhase::Ended;
+            saved.terminal_reason = Some(meeting_parts::TerminalReason::EndedInHex);
+            s.hex.status = None;
+            s.apply_hex_recording_end(saved);
+        });
+        settle(&mut rt);
+        assert_fact(&rt, "Ended");
+        assert!(rt.find("meeting-ended-in-hex").is_some());
+        assert!(rt.find("recording-open").is_none());
+    });
+
+    facts_fixture!(timeout_keeps_a_waveform_on_the_pause_action, |rt| {
+        rt.update(|s, _| layout_status(s, Some(760)));
+        rt.update(|s, _| layout_status(s, None));
+        settle(&mut rt);
+        assert_eq!(
+            element(&rt, "meeting-pause").label.as_deref(),
+            Some("Pause recording")
+        );
+        assert!(rt.find("recording-pill-wave").is_some());
+        assert!(rt.find("recording-pill-line").is_none());
+    });
+
+    fn observe_start(rt: &mut Runtime<State>, phase: Phase, id: Option<&str>) {
+        rt.update(|s, _| {
+            s.hex_fixture_requested_start();
+            let live = s.live.as_mut().unwrap();
+            live.phase = phase;
+            let meeting = live.session.as_mut().unwrap();
+            meeting.phase = SavedPhase::Paused;
+            meeting.pending_start_ms = Some(chrono::Utc::now().timestamp_millis());
+            if phase == Phase::Starting {
+                meeting.parts.clear();
+            }
+            let mut status = hex_engine_recording();
+            let recording = status.recording.as_mut().unwrap();
+            recording.id = id.map(str::to_owned);
+            recording.elapsed_seconds = Some(1);
+            s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), Ok(status))));
+        });
+        settle(rt);
+    }
+
+    facts_fixture!(
+        saved_resume_agrees_with_the_pill_and_keeps_the_accumulated_clock,
+        |rt| {
+            rt.update(|s, tx| s.select(&s.meetings[0].id.clone(), tx));
+            observe_start(&mut rt, Phase::Paused, Some("1800001000000-2"));
+            assert_eq!(
+                element(&rt, "meeting-recorded-time").text.as_deref(),
+                Some("Recording · 12:04 recorded")
+            );
+            assert_pill(&rt, "Recording 12:04");
+            assert!(rt.find("recording-live-dot").is_some());
+        }
+    );
+
+    facts_fixture!(
+        idless_initial_capture_updates_the_header_before_adoption,
+        |rt| {
+            observe_start(&mut rt, Phase::Starting, None);
+            assert_fact(&rt, "Recording 0:01");
+            assert!(rt.find("live-recorded-duration").is_none());
+        }
+    );
+
+    facts_fixture!(unlinked_capture_agrees_with_the_retirement_banner, |rt| {
+        observe_start(&mut rt, Phase::Starting, None);
+        let reason = "Hex recorded, but Sidenote could not identify the meeting.";
+        rt.update(|s, _| {
+            s.hex.status = None;
+            s.live_notes = TextEdit::new("Unsaved fixture draft");
+            s.hex_retire_start(reason);
+        });
+        settle(&mut rt);
+        assert_fact(&rt, "Recording could not be linked");
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(reason))
+        );
+    });
 
     #[test]
     fn live_facts_follow_start_pause_and_unknown_status() {

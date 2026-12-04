@@ -1261,6 +1261,10 @@ impl State {
             || (self.hex_recording() && !matches!(self.hex.status, Some(Ok(_))))
     }
 
+    pub(super) fn hex_start_was_unidentified(&self) -> bool {
+        self.hex.start_failure == Some(START_SOURCE_MISSING)
+    }
+
     pub(super) fn hex_has_starting_target(&self) -> bool {
         !self.hex.connection.expired()
             && matches!(&self.hex.status, Some(Ok(state)) if state.meeting_state == "starting"
@@ -1391,6 +1395,15 @@ impl State {
     pub(super) fn hex_fresh_recording(&self) -> bool {
         !self.hex.connection.expired()
             && matches!(&self.hex.status, Some(Ok(state)) if state.meeting_state == "recording")
+    }
+
+    #[cfg(test)]
+    pub(super) fn hex_fixture_requested_start(&mut self) {
+        self.hex.start_observation = Some(StartObservation {
+            requested_at: Instant::now() - Duration::from_millis(1),
+            recording_seen: false,
+            resolved: None,
+        });
     }
 
     pub(super) fn hex_start_recording_observed(&self) -> bool {

@@ -160,6 +160,9 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
         return;
     }
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
+    hex_records(&mut rt);
+    rt.settle_all();
+    rt.frame(0.0);
     // The line is the first thing in the notes: 16 above the Context heading, in its column.
     assert_eq!(note_texts(&rt), [NOTE]);
     let (note, context) = (
