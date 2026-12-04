@@ -1399,11 +1399,10 @@ pub(crate) fn isolated_test() -> bool {
     true
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn routing_claim_orders_publication_and_adoption() {
         let root = tempfile::tempdir().unwrap();
