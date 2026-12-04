@@ -781,7 +781,7 @@ pub fn recovery_pending(state: &Path) -> io::Result<bool> {
             .ok_or_else(invalid)?;
         let bytes = recovery_read(&dir.join(id).join("receipt.json"), remaining)?;
         remaining -= bytes.len() as u64;
-        let receipt = Storage::decode_receipt(id, &bytes)?;
+        let receipt = Storage::validate_receipt(id, serde_json::from_slice(&bytes)?)?;
         let suppressed = owners.remove(id);
         pending |= match receipt.phase {
             Phase::Deleting | Phase::Restoring | Phase::Purging => true,
@@ -813,11 +813,10 @@ impl Storage {
             .filter(fs::Metadata::is_file)
             .ok_or_else(invalid)?;
         identity(&path, &m)?;
-        Self::decode_receipt(id, &store_io::read_bounded(&path, file_reads::SUMMARY_MAX)?)
+        Self::validate_receipt(id, read(&path)?)
     }
 
-    fn decode_receipt(id: &str, bytes: &[u8]) -> io::Result<Receipt> {
-        let (seal, data): (String, Receipt) = serde_json::from_slice(bytes)?;
+    fn validate_receipt(id: &str, (seal, data): (String, Receipt)) -> io::Result<Receipt> {
         if seal != blake3::hash(&serde_json::to_vec(&data)?).to_hex().as_str()
             || data.transaction != id
         {

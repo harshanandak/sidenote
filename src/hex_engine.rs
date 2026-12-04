@@ -737,7 +737,10 @@ impl HexEngine {
         let elapsed = meeting["elapsed_seconds"].as_u64();
         let recording = match meeting["state"].as_str() {
             Some("recording" | "starting") => Some(Recording {
-                id: meeting["id"].as_str().map(str::to_owned),
+                id: meeting["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned),
                 title: meeting["title"].as_str().map(str::to_owned),
                 since: elapsed.and_then(|s| SystemTime::now().checked_sub(Duration::from_secs(s))),
                 elapsed_seconds: elapsed,
@@ -774,6 +777,7 @@ impl HexEngine {
                 "share_dictation_shortcut",
                 "keyboard_model_switching.enabled",
                 "meetings.enabled",
+                crate::hex_labs::LIVE_CHAPTERS_SETTING,
                 "capture.enabled",
             ] {
                 if let Ok(extra) = lab_settings(key) {

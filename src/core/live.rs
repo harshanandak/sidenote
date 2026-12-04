@@ -131,21 +131,46 @@ pub fn find_folder(root: &Path, hint: Option<&str>, start_ms: Option<i64>) -> Op
         let folder = root.join(id);
         return folder.is_dir().then_some(folder);
     }
-    find_recording(root, start_ms?, false)
+    find_recording(root, start_ms?, FolderMatch::Feed)
 }
 
 // Allow elapsed-second rounding and status request latency in Stop's identity check.
 pub(crate) const STOP_START_TOLERANCE_MS: u64 = 3_000;
 
 pub(crate) fn recording_matches(root: &Path, id: &str, start_ms: i64) -> bool {
-    find_recording(root, start_ms, true)
+    find_recording(root, start_ms, FolderMatch::Stop)
         .is_some_and(|folder| folder.file_name().and_then(|name| name.to_str()) == Some(id))
 }
 
-fn find_recording(root: &Path, start_ms: i64, checked: bool) -> Option<PathBuf> {
+pub fn recovery_part(root: &Path, start_ms: i64) -> Option<(String, [Option<u64>; 2])> {
+    let folder = find_recording(root, start_ms, FolderMatch::Recovery)?;
+    let id = folder.file_name()?.to_str()?.to_owned();
+    let audio = ["microphone.wav", "system.wav"].map(|name| {
+        super::file_reads::checked_metadata(&folder.join(name))
+            .ok()
+            .map(|meta| meta.len())
+    });
+    Some((id, audio))
+}
+
+enum FolderMatch {
+    Feed,
+    Stop,
+    Recovery,
+}
+
+fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathBuf> {
     // Hex supplies both clocks; 90 s allows startup/poll delay and elapsed-second rounding.
     const START_TOLERANCE_MS: u64 = 90_000;
+    let checked = !matches!(mode, FolderMatch::Feed);
+    let recovering = matches!(mode, FolderMatch::Recovery);
+    let folder_tolerance = if recovering {
+        STOP_START_TOLERANCE_MS
+    } else {
+        START_TOLERANCE_MS
+    };
     let mut found = None;
+    let mut nearby_folder = false;
     let mut entries = fs::read_dir(root).ok()?;
     let limit = if checked {
         super::file_reads::ENTRIES_MAX
@@ -170,7 +195,7 @@ fn find_recording(root: &Path, start_ms: i64, checked: bool) -> Option<PathBuf> 
                         && at.bytes().chain(pid.bytes()).all(|b| b.is_ascii_digit())
                         && at
                             .parse::<i64>()
-                            .is_ok_and(|at| at.abs_diff(start_ms) <= START_TOLERANCE_MS)
+                            .is_ok_and(|at| at.abs_diff(start_ms) <= folder_tolerance)
                 })
             })
         {
@@ -178,6 +203,9 @@ fn find_recording(root: &Path, start_ms: i64, checked: bool) -> Option<PathBuf> 
         }
         if !super::file_reads::directory(&folder) {
             continue;
+        }
+        if recovering && std::mem::replace(&mut nearby_folder, true) {
+            return None;
         }
         let Ok(raw) = super::file_reads::read(&folder.join("manifest.json"), 1024 * 1024) else {
             if checked {
@@ -206,7 +234,7 @@ fn find_recording(root: &Path, start_ms: i64, checked: bool) -> Option<PathBuf> 
                     .is_none_or(|made| made.abs_diff(start_ms) > STOP_START_TOLERANCE_MS)
                 || !value
                     .get("id")
-                    .is_none_or(|id| id.as_str() == name.to_str())
+                    .map_or(!recovering, |id| id.as_str() == name.to_str())
             {
                 return None;
             }

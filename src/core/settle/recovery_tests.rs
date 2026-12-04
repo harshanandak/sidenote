@@ -1,25 +1,11 @@
 use super::*;
 use crate::desktop::startup::recovery::{Admission, preflight};
 
-fn settled() -> (tempfile::TempDir, Store) {
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::new(root.path().join("state"), root.path().join("meetings"));
-    let meeting = store.meetings.join("1800000000000-1");
-    fs::create_dir_all(&meeting).unwrap();
-    fs::write(meeting.join("manifest.json"), "{}").unwrap();
-    store
-        .publish_summary(
-            "1800000000000-1",
-            &json!({"todo":[{"task":"Synthetic task","owner":"Alex"}]}),
-            true,
-        )
-        .unwrap();
-    (root, store)
-}
-
 #[test]
 fn recovery_intent_overflow_withholds_preview() {
-    let (_root, store) = settled();
+    let fixture = super::tests::Fixture::new();
+    fixture.publish(Kind::TaskProperties);
+    let store = &fixture.store;
     let mut intent = store.intents().unwrap().pop().unwrap();
     let dir = store.dir();
     fs::remove_file(dir.join(format!("{}.intent.json", intent.id))).unwrap();
@@ -60,7 +46,9 @@ fn recovery_rejects_a_damaged_orphan_outcome() {
 
 #[test]
 fn recovery_outcomes_are_required_and_verified() {
-    let (_root, store) = settled();
+    let fixture = super::tests::Fixture::new();
+    fixture.publish(Kind::TaskProperties);
+    let store = &fixture.store;
     let intent = store.intents().unwrap().pop().unwrap();
     let path = store.dir().join(format!("{}.done.json", intent.id));
     assert_eq!(preflight(&store.root), Admission::Clean);
@@ -75,9 +63,11 @@ fn recovery_outcomes_are_required_and_verified() {
 
 #[test]
 fn recovery_rejects_linked_records() {
-    let (root, store) = settled();
+    let fixture = super::tests::Fixture::new();
+    fixture.publish(Kind::TaskProperties);
+    let store = &fixture.store;
     let intent = store.intents().unwrap().pop().unwrap();
     let outcome = store.dir().join(format!("{}.done.json", intent.id));
-    fs::hard_link(outcome, root.path().join("linked-outcome")).unwrap();
+    fs::hard_link(outcome, store.root.join("linked-outcome")).unwrap();
     assert_eq!(preflight(&store.root), Admission::Unknown);
 }

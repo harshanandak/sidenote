@@ -53,6 +53,8 @@ impl NoteFrame<'_> {
                     .max_lines(2)
                     .key(key("title"))
                     .help(self.title)
+                    .focusable(true)
+                    .tab_index(-1)
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0),
@@ -100,9 +102,58 @@ pub(in crate::ui) fn tab_group(p: Palette) -> El {
 
 #[cfg(test)]
 mod tests {
+    use super::NoteFrame;
     use crate::ui::{State, hex, scene_agents, theme, view};
-    use rune::{Env, Runtime, text::TextSystem};
+    use rune::{Env, Runtime, el, text::TextSystem};
     use sidenote::core::{Meeting, StateStore};
+
+    #[test]
+    fn note_frame_clamps_the_mock_title_and_keeps_the_full_tooltip() {
+        const TITLE: &str = "Northwind Board workshop planning: paper prototypes, pilot timeline, pricing questions, courier";
+        let mut rt = Runtime::with_text(
+            (),
+            |_, _| {
+                NoteFrame {
+                    key_prefix: "note",
+                    title: TITLE,
+                    back: el().size(30.0, 30.0),
+                    pin_back: false,
+                    title_action: el(),
+                    align_action_to_top: false,
+                    gutter: 16.0,
+                    facts: Vec::new(),
+                    tabs: el(),
+                    sections: None,
+                    status: None,
+                }
+                .build(theme::palette(false))
+            },
+            (240.0, 330.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.frame(0.0);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|el| el.key.as_deref() == Some("note-title"))
+            .unwrap();
+        assert_eq!(title.rect[3], 64.0);
+        assert_eq!(title.help.as_deref(), Some(TITLE));
+        rt.key(rune::Key::Tab.into());
+        rt.frame(0.0);
+        assert!(!rt.elements().into_iter().any(|el| el.focused));
+        rt.update(|_, tx| tx.focus("note-title", true));
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .into_iter()
+                .any(|el| el.focused && el.key.as_deref() == Some("note-title"))
+        );
+    }
 
     fn meeting_page(
         store: &StateStore,

@@ -10,7 +10,6 @@ import yaml
 
 MAIN_PUSH = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
 PR_CANCEL = "${{ github.event_name == 'pull_request' }}"
-QUEUE = "${{ github.event_name == 'push' && 'max' || 'single' }}"
 SAVE_IF = f"success() && {MAIN_PUSH} && steps.cargo-cache.outputs.cache-hit != 'true'"
 SAVE_KEY = "${{ steps.cargo-cache.outputs.cache-primary-key }}"
 FIXTURE_JOB = "vad-wav"
@@ -207,7 +206,7 @@ def check(workflow):
     concurrency = workflow.get("concurrency", {})
     require(concurrency.get("group") == "ci-${{ github.ref }}", "CI must keep one concurrency group per ref")
     require(concurrency.get("cancel-in-progress") == PR_CANCEL, "only pull requests may cancel running CI")
-    require(concurrency.get("queue") == QUEUE, "main must keep the max pending queue and pull requests the single queue")
+    require(concurrency.get("queue") == "single", "CI must replace older pending runs in the single queue")
     require(re.fullmatch(r"v[1-9][0-9]*", workflow.get("env", {}).get("CARGO_CACHE_SCHEMA", "")),
             "CI must define a versioned Cargo cache schema")
 
@@ -245,8 +244,8 @@ def self_test(workflow):
     def main_cancellation(document):
         document["concurrency"]["cancel-in-progress"] = "true"
 
-    def main_queue_replacement(document):
-        document["concurrency"]["queue"] = "single"
+    def main_queue_backlog(document):
+        document["concurrency"]["queue"] = "${{ github.event_name == 'push' && 'max' || 'single' }}"
 
     def incompatible_restore_fallback(document):
         action_steps(document["jobs"]["linux"], RESTORE)[0]["with"]["restore-keys"] = "v4-"
@@ -278,7 +277,7 @@ def self_test(workflow):
 
             rejects(shard_cache_save, f"{job_id} shards must be restore-only")
     rejects(main_cancellation, "only pull requests")
-    rejects(main_queue_replacement, "max pending queue")
+    rejects(main_queue_backlog, "single queue")
     rejects(incompatible_restore_fallback, "within the compatibility key")
     rejects(included_incremental_directory, "exclude incremental directories")
 
