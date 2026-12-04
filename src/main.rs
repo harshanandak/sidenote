@@ -41,7 +41,7 @@ fn main() {
     let process_started = std::time::Instant::now();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     #[cfg(feature = "desktop")]
-    sidenote::desktop::startup::probe::start(&args, process_started)
+    sidenote::desktop::startup::probe::start(&args, process_started, |key| std::env::var_os(key))
         .unwrap_or_else(|code| sidenote::desktop::startup::probe::fail(code));
     if matches!(sidenote::core::CHANNEL, sidenote::core::Channel::Stable)
         && let Some(arg) = unavailable_in_stable(&args)

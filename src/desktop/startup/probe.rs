@@ -24,6 +24,7 @@ const ROOTS: &[(&str, &str)] = &[
 
 static PROBE: OnceLock<Probe> = OnceLock::new();
 type Marks = Vec<(Stage, u128)>;
+type EnvLookup = fn(&str) -> Option<OsString>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -62,12 +63,10 @@ pub fn active() -> bool {
     PROBE.get().is_some()
 }
 
-pub fn start(args: &[OsString], entry: Instant) -> Result<(), &'static str> {
-    let root = std::env::var_os(ROOT);
-    if root.is_none() && std::env::var_os(EXPECT).is_none() {
+pub fn start(args: &[OsString], entry: Instant, get: EnvLookup) -> Result<(), &'static str> {
+    let Some(root) = get(ROOT) else {
         return Ok(());
-    }
-    let root = root.ok_or("STARTUP_PROBE_INVALID_ROOTS")?;
+    };
     if !cfg!(windows) || !args.is_empty() {
         return Err("STARTUP_PROBE_REQUIRES_WINDOWS_DESKTOP");
     }
@@ -82,14 +81,20 @@ pub fn start(args: &[OsString], entry: Instant) -> Result<(), &'static str> {
             return Err("STARTUP_PROBE_UNEXPECTED_ENVIRONMENT");
         }
     }
-    let output = validate_roots(Path::new(&root), |name| std::env::var_os(name))?;
+    let root = validate_roots(Path::new(&root), &get)?;
     let cwd = std::env::current_dir().and_then(|p| p.canonicalize());
-    if cwd.ok().as_deref() != output.parent().and_then(Path::parent) {
+    if cwd.ok().as_ref() != Some(&root) {
         return Err("STARTUP_PROBE_INVALID_WORKING_DIRECTORY");
     }
+    let relay = crate::core::relay_preview::Settings::load(&root.join("data"))
+        .map_err(|_| "STARTUP_PROBE_RELAY_SETTINGS")?;
+    if relay.enabled {
+        return Err("STARTUP_PROBE_RELAY_SETTINGS");
+    }
     let invalid = "STARTUP_PROBE_EXPECTED_CONTENT";
-    let value = std::env::var(EXPECT).map_err(|_| invalid)?;
-    let expected: Vec<(String, String)> = serde_json::from_str(&value).map_err(|_| invalid)?;
+    let value = get(EXPECT).ok_or(invalid)?;
+    let expected: Vec<(String, String)> =
+        serde_json::from_str(value.to_str().ok_or(invalid)?).map_err(|_| invalid)?;
     if !(1..=32).contains(&expected.len())
         || expected
             .iter()
@@ -100,7 +105,7 @@ pub fn start(args: &[OsString], entry: Instant) -> Result<(), &'static str> {
     PROBE
         .set(Probe {
             entry,
-            output,
+            output: root.join("receipts").join("launch.json"),
             expected,
             marks: Mutex::new(Some(vec![(Stage::RustEntry, 0)])),
         })
@@ -139,7 +144,7 @@ fn validate_roots(
             return Err(invalid);
         }
     }
-    Ok(root.join("receipts/launch.json"))
+    Ok(root)
 }
 
 fn elapsed(entry: Instant, at: Instant) -> u128 {
@@ -200,15 +205,13 @@ pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
         expected_elements: probe.expected.len(),
         matched_elements,
     };
-    let (send, receive) = std::sync::mpsc::sync_channel(1);
-    let writer = super::spawn_writer(receive, move |receipt: &Receipt| {
-        let written = std::fs::File::create_new(&probe.output)
-            .is_ok_and(|file| serde_json::to_writer(file, receipt).is_ok());
-        std::process::exit(i32::from(!written || !receipt.valid()));
-    });
-    if writer.is_err() || send.try_send(receipt).is_err() {
-        fail("STARTUP_PROBE_RECEIPT_WRITER");
-    }
+    std::thread::Builder::new()
+        .spawn(move || {
+            let written = std::fs::File::create_new(&probe.output)
+                .is_ok_and(|file| serde_json::to_writer(file, &receipt).is_ok());
+            std::process::exit(i32::from(!written || !receipt.valid()));
+        })
+        .unwrap_or_else(|_| fail("STARTUP_PROBE_RECEIPT_WRITER"));
 }
 
 impl Receipt {
@@ -260,6 +263,13 @@ pub fn fail(code: &str) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expected_content_without_root_leaves_probe_inactive() {
+        let get = |name: &str| (name == EXPECT).then(|| OsString::from(r#"[["key","text"]]"#));
+        assert_eq!(start(&[], Instant::now(), get), Ok(()));
+        assert!(!active());
+    }
 
     fn sample(stages: &[Stage]) -> Receipt {
         Receipt {
