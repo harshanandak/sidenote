@@ -195,7 +195,7 @@ restart_test!(idless_polls_keep_the_adopted_and_recovered_clock, {
         if restart {
             state.live = None;
             growing_status(&api, &mut state, None, START);
-            assert_recovered(&state, &id);
+            assert_recovered(&mut state, &id);
         }
         for elapsed in if restart { 4..6 } else { 2..4 } {
             api.data.lock().unwrap().elapsed_seconds = elapsed;
