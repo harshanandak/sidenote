@@ -15,6 +15,7 @@ use ureq::{
 
 const MAX_BYTES: usize = 64 * 1024;
 const MAX_MODELS: usize = 64;
+const MAX_ID_CHARS: usize = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint(url::Url);
@@ -103,12 +104,17 @@ fn read_catalog(reader: impl Read) -> Result<Vec<String>, Failure> {
         .iter()
         .filter_map(|row| {
             let raw = row["id"].as_str()?;
-            if raw.chars().any(|c| {
-                c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            }) {
+            let id = raw.trim();
+            if id.is_empty()
+                || id.starts_with('<')
+                || id.chars().count() > MAX_ID_CHARS
+                || raw.chars().any(|c| {
+                    c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                })
+            {
                 return None;
             }
-            super::super::runners::reported_model(raw)
+            Some(id.to_owned())
         })
         .collect();
     ids.sort_unstable();
@@ -210,11 +216,39 @@ mod tests {
     }
 
     #[test]
+    fn catalog_model_ids_are_limited_by_characters() {
+        let id_201 = "a".repeat(201);
+        let id_256 = "b".repeat(256);
+        let unicode_id_256 = "\u{e9}".repeat(256);
+        let body = serde_json::json!({"data":[
+            {"id":id_201}, {"id":id_256}, {"id":unicode_id_256}, {"id":"c".repeat(257)},
+        ]})
+        .to_string();
+        assert_eq!(
+            read_catalog(body.as_bytes()),
+            Ok(vec![id_201, id_256, unicode_id_256])
+        );
+    }
+
+    #[test]
+    fn valid_catalog_bodies_stop_at_the_first_byte_over_the_limit() {
+        let mut body = br#"{"data":[]}"#.to_vec();
+        body.resize(65_536, b' ');
+        assert_eq!(read_catalog(body.as_slice()), Ok(vec![]));
+        body.push(b' ');
+        assert_eq!(read_catalog(body.as_slice()), Err(Failure::Incompatible));
+
+        body.push(b' ');
+        let mut reader = std::io::Cursor::new(body);
+        assert_eq!(read_catalog(&mut reader), Err(Failure::Incompatible));
+        assert_eq!(reader.position(), 65_537);
+    }
+
+    #[test]
     fn catalogs_distinguish_empty_invalid_and_bounded_model_lists() {
         let read = |body: &str| read_catalog(body.as_bytes());
         assert_eq!(read(r#"{"data":[]}"#), Ok(vec![]));
         assert_eq!(read(r#"{"error":"fixture"}"#), Err(Failure::Incompatible));
-        assert_eq!(read(&" ".repeat(MAX_BYTES + 1)), Err(Failure::Incompatible));
         let fixture = r#"{"data":[{"id":"large"},{"id":"large"},{"id":"invalid\nline"}]}"#;
         assert_eq!(read(fixture), Ok(vec!["large".into()]));
         let unsafe_ids =
