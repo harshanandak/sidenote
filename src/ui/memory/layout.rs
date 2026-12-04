@@ -51,11 +51,14 @@ pub(super) struct CachedFilterCounts {
     project: Option<String>,
     meeting: Option<String>,
     today: NaiveDate,
+    // Review dates use the current zone, which can change while `today` stays the same.
+    utc_offset: i32,
     counts: FilterCounts,
 }
 
 fn filter_counts(m: &MemState) -> FilterCounts {
     let search = m.search.text.trim();
+    let utc_offset = Local::now().offset().local_minus_utc();
     if let Some(cached) = m.filter_count_cache.borrow().as_ref()
         && cached.search == search
         && cached.kind == m.kind
@@ -63,6 +66,7 @@ fn filter_counts(m: &MemState) -> FilterCounts {
         && cached.project == m.project
         && cached.meeting == m.meeting
         && cached.today == m.today
+        && cached.utc_offset == utc_offset
     {
         return cached.counts;
     }
@@ -75,6 +79,7 @@ fn filter_counts(m: &MemState) -> FilterCounts {
         project: m.project.clone(),
         meeting: m.meeting.clone(),
         today: m.today,
+        utc_offset,
         counts,
     });
     counts
