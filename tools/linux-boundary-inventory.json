@@ -133,11 +133,11 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "ae88bd7b50920b7b8bb5c1cc586677db9a6ad289fa4a4de2a879b919088df53b",
 
-  "src/core/meeting_parts.rs": "714d962be32efd243788bfaff2c18fdb46f0ddabf9e98bb1bb1d68fb0d422165",
+  "src/core/meeting_parts.rs": "082f2d957a5dd6f94e95d9fc9b09bd1034a9ba21e11b2ec7fe776edf09a5fe59",
 
   "src/core/meeting_parts_input.rs": "8dabbdab85e3360df65b1d9a56b97c146dfd3ef0009c17eb502a20162809267b",
 
-  "src/core/meeting_parts_tests.rs": "5639f98e1d46f6f30d7322d4d3cc9b37c814a099c34bf04b9bffd0ac93f017e8",
+  "src/core/meeting_parts_tests.rs": "6b22635465907258e95fb269fca167cfa351f1fbe591b043a536dd3d96f318ae",
 
   "src/core/meeting_router/batches.rs": "a2a6fcc5e17ae3c4feeceb525ae8a38f1bf6291058d9ba7a6cfa990fb3bcf576",
 
@@ -318,6 +318,8 @@
   "src/core/settle.rs": "9bcf1d6d6ee7e2225437534c8c005515e5e8d560434d148e9e4042b196ffceec",
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
+
+  "src/core/speakers.rs": "a9ef2552ce495b06750f39de4eff77192ad6623fdf4ea47878ff7aaa6c2eec07",
 
   "src/core/speech_host.rs": "45c9013bc92a44191af909ee6e8a7c4b053b2650c930fbec3fd9f5a618ab49ef",
 
