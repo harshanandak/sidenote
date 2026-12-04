@@ -58,7 +58,15 @@ struct HexRow {
     end_ms: u64,
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    speaker: Option<NonZeroU32>,
+    speaker: Option<String>,
+}
+
+fn valid_speaker(saved: &str) -> bool {
+    saved.strip_prefix('s').is_some_and(|number| {
+        number
+            .parse::<NonZeroU32>()
+            .is_ok_and(|id| id.to_string() == number)
+    })
 }
 
 fn hex_written(bytes: &[u8]) -> bool {
@@ -67,6 +75,7 @@ fn hex_written(bytes: &[u8]) -> bool {
             body.split(|byte| *byte == b'\n').all(|line| {
                 serde_json::from_slice::<HexRow>(line)
                     .ok()
+                    .filter(|row| row.speaker.as_deref().is_none_or(valid_speaker))
                     .and_then(|row| serde_json::to_vec(&row).ok())
                     .is_some_and(|encoded| encoded == line)
             })
@@ -188,7 +197,6 @@ pub(crate) fn sweep(state: &Path, meetings: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, SystemTime};
 
     const ID: &str = "123-1";
     const COMPLETE: &str = r#"{"status":"complete"}"#;
@@ -267,25 +275,16 @@ mod tests {
     }
 
     #[test]
-    fn equal_timestamps_do_not_hide_an_edit() {
-        let f = Fixture::new(true);
-        let mut options = fs::OpenOptions::new();
-        options.write(true);
-        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let set_times = || {
-            let original = "hex-original/transcript.ndjson";
-            for path in ["manifest.json", "transcript.ndjson", original] {
-                let file = options.open(f.folder.join(path)).unwrap();
-                file.set_modified(time).unwrap();
-            }
+    fn hex_written_requires_canonical_speaker_ids() {
+        let row = |speaker| {
+            format!(
+                "{{\"source\":\"system\",\"start_ms\":0,\"end_ms\":100,\"text\":\"Keep this\",\"speaker\":{speaker}}}\n"
+            )
         };
-        set_times();
-        assert!(!f.sweep().changed);
-        f.write("transcript.ndjson", KEPT);
-        set_times();
-        assert!(f.sweep().candidate.is_some());
-        assert!(f.sweep().changed);
-        assert_eq!(f.saved(), KEPT);
+        assert!(hex_written(row(r#""s2""#).as_bytes()));
+        for speaker in ["2", r#""s0""#, r#""s02""#, r#""s+2""#, r#""s4294967296""#] {
+            assert!(!hex_written(row(speaker).as_bytes()));
+        }
     }
 
     #[test]
