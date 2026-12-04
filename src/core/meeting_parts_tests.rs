@@ -1266,6 +1266,31 @@ fn restart_paused_and_crashed_part_stay_joined() {
     assert_eq!(m.elapsed_ms(), 42000);
 }
 #[test]
+fn recovery_rechecks_manifest_after_waiting_on_the_live_note() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let hex = root.join("hex");
+    let id = "100000-1";
+    let mut meeting = Meeting::begin(root, id, 100_000).unwrap();
+    meeting.pause(root).unwrap();
+    let manifest = hex.join(id).join("manifest.json");
+    let write = |status| {
+        store_io::write(
+            &manifest,
+            &serde_json::json!({"id": id, "status": status, "created_at_ms": 100_000}),
+        )
+        .unwrap();
+    };
+    write("recording");
+    let _scope = file_reads::Scope::begin();
+    assert!(super::super::live::recovery_part(&hex, 100_000).is_some());
+    write("complete");
+    assert!(!meeting.recover_recording(root, &hex, id).unwrap());
+    assert_eq!(meeting.phase, Phase::Paused);
+    assert_eq!(read(root, id).unwrap().unwrap().phase, Phase::Paused);
+}
+
+#[test]
 fn restart_joins_resume_completed_before_status_arrived() {
     let root = tempfile::tempdir().unwrap();
     let hex = root.path().join("hex");
