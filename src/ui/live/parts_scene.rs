@@ -77,11 +77,13 @@ pub(in crate::ui) fn scene(s: &mut State, state: &str) {
         feed.lines.push(LiveLine {
             seconds: 724,
             you: false,
+            speaker: None,
             text: "Recording resumed".into(),
         });
         feed.lines.push(LiveLine {
             seconds: 730,
             you: true,
+            speaker: None,
             text: "The volume is confirmed for Friday.".into(),
         });
     }

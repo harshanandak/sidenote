@@ -24,7 +24,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui) enum RecordingStatus {
     Starting,
     Recording,
@@ -89,9 +89,8 @@ impl Live {
         match hex::recording_id(s).filter(|id| !id.is_empty()) {
             Some(id) => id == part.id,
             // Hex estimates the start from a whole-second elapsed clock.
-            None => {
-                hex::recording_start_ms(s).is_some_and(|start| start.abs_diff(part.started_ms) <= 3_000)
-            }
+            None => hex::recording_start_ms(s)
+                .is_some_and(|start| start.abs_diff(part.started_ms) <= 3_000),
         }
     }
 }
@@ -702,6 +701,7 @@ mod tests {
                     feed.lines.push(LiveLine {
                         seconds: 1,
                         you: true,
+                        speaker: None,
                         text: "An invented transcript line. ".repeat(12),
                     });
                 }
@@ -1008,6 +1008,7 @@ mod tests {
                 LiveLine {
                     seconds: 1,
                     you: true,
+                    speaker: None,
                     text: "An earlier line".into(),
                 },
             );

@@ -363,13 +363,16 @@ fn timing_lines_carry_no_title_id_or_path() {
         sent += Duration::from_millis(100);
         let sample = (sent, state.hex.engine.status());
         assert!(sample.1.is_ok(), "scripted Hex status failed");
-        state
-            .events_tx
-            .send(Event::Hex(Msg::ObservedStatus(sample)))
-            .unwrap();
+        let message = if elapsed_s == 15 {
+            Msg::SettingsStatus(sample)
+        } else {
+            Msg::ObservedStatus(sample)
+        };
+        state.events_tx.send(Event::Hex(message)).unwrap();
         ui::apply_pending(state, false, &mut Tx::default());
     };
     deliver(&mut state, "recording", 12, Some(id));
+    state.live_open = true;
     deliver(&mut state, "recording", 13, Some(id));
     deliver(&mut state, "recording", 14, None);
     deliver(&mut state, "recording", 15, None);
@@ -384,14 +387,15 @@ fn timing_lines_carry_no_title_id_or_path() {
         .filter_map(|line| line.split_once(" listener: timing "))
         .map(|(_, line)| line)
         .collect();
-    assert_eq!(timing.len(), 6);
+    assert_eq!(timing.len(), 7, "{timing:#?}");
     for (line, pattern) in timing.iter().zip([
-        r"^hex at_ms=\d+ sent_ms=\d+ state=recording has_id=true elapsed_s=12 visible=true prev_sent_ms=none prev_state=none$",
-        r"^ui at_ms=\d+ shown=Recording live=Recording session=none visible=true$",
-        r"^hex at_ms=\d+ sent_ms=\d+ state=recording has_id=false elapsed_s=14 visible=true prev_sent_ms=\d+ prev_state=recording$",
-        r"^hex at_ms=\d+ sent_ms=\d+ state=stopping has_id=false elapsed_s=0 visible=true prev_sent_ms=\d+ prev_state=recording$",
-        r"^ui at_ms=\d+ shown=Making live=Making session=none visible=true$",
-        r"^hex at_ms=\d+ sent_ms=\d+ state=unknown has_id=false elapsed_s=0 visible=true prev_sent_ms=\d+ prev_state=stopping$",
+        r"^ui at_ms=\d+ mono_ms=\d+ shown=none live=none session=none visible=true$",
+        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=recording has_id=true elapsed_s=12 visible=true prev_sent_ms=none prev_state=none$",
+        r"^ui at_ms=\d+ mono_ms=\d+ shown=Recording live=Recording session=none visible=true$",
+        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=recording has_id=false elapsed_s=14 visible=true prev_sent_ms=-?\d+ prev_state=recording$",
+        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=stopping has_id=false elapsed_s=0 visible=true prev_sent_ms=-?\d+ prev_state=recording$",
+        r"^ui at_ms=\d+ mono_ms=\d+ shown=Stopped live=Making session=none visible=true$",
+        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=unknown has_id=false elapsed_s=0 visible=true prev_sent_ms=-?\d+ prev_state=stopping$",
     ]) {
         assert!(regex::Regex::new(pattern).unwrap().is_match(line), "{line}");
         assert!(
@@ -400,13 +404,45 @@ fn timing_lines_carry_no_title_id_or_path() {
         );
     }
     let times =
-        regex::Regex::new(r" sent_ms=(\d+) .* prev_sent_ms=(\d+) prev_state=recording$").unwrap();
-    let recording = times.captures(timing[2]).unwrap();
-    let stop = times.captures(timing[3]).unwrap();
+        regex::Regex::new(r" sent_ms=(\S+) .* prev_sent_ms=(\S+) prev_state=recording$").unwrap();
+    let recording = times.captures(timing[3]).unwrap();
+    let stop = times.captures(timing[4]).unwrap();
     let prev_sent_ms: i64 = stop[2].parse().unwrap();
+    assert_eq!(prev_sent_ms, recording[1].parse::<i64>().unwrap() + 100);
     assert!(
         recording[1].parse::<i64>().unwrap() < prev_sent_ms
             && prev_sent_ms < stop[1].parse().unwrap(),
         "the stop line must bracket the change using the intervening recording sample"
     );
+}
+
+#[test]
+fn timing_ui_follows_controls_without_status_events() {
+    if is_parent() {
+        return;
+    }
+    let mut state = State::new();
+    state.hex.status = Some(Ok(ui::ask_switch_tests::hex_engine_recording()));
+    let mut live = ui::live::Live::scene(Phase::Recording, None);
+    live.session = Some(meeting_parts::Meeting {
+        phase: SessionPhase::Recording,
+        parts: vec![meeting_parts::Part {
+            id: "100-1".into(),
+            started_ms: 0,
+            duration_ms: 1000,
+        }],
+        ..Default::default()
+    });
+    state.live = Some(live);
+    state.live_open = true;
+    ui::poll(&mut state, 0.0, &mut Tx::default());
+    state.live.as_mut().unwrap().session.as_mut().unwrap().phase = SessionPhase::Ended;
+    ui::poll(&mut state, 0.0, &mut Tx::default());
+    state.hex.status = None;
+    state.live.as_mut().unwrap().start_failed = true;
+    ui::poll(&mut state, 0.0, &mut Tx::default());
+    let log = fs::read_to_string(core::log_path()).unwrap();
+    assert!(log.contains("shown=Unknown live=Recording session=Recording"));
+    assert!(log.contains("shown=Recording live=Recording session=Ended"));
+    assert!(log.contains("shown=StartFailed live=Recording session=Ended"));
 }

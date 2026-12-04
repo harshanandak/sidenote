@@ -559,7 +559,7 @@ impl State {
             row_sheet: false,
             theme_mode: prefs.theme_mode,
             annotations: annotations::Annotations::default().with_view(prefs.annotations_view),
-            meeting_ui: meeting::ReadingUi::new(&store.root, &prefs),
+            meeting_ui: meeting::ReadingUi::new(&store.root),
             people,
             companies,
             updates: updates::Updates::default(),
@@ -2141,6 +2141,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     {
         changed |= snapshot.data.is_some();
         s.apply_event(Event::Refreshed(snapshot));
+        recording_timing::observe_ui(s);
     }
     let mut events = 0;
     for _ in 0..8 {
@@ -2150,18 +2151,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
         match s.events_rx.try_recv() {
             Ok(event) => {
                 changed |= match event {
-                    Event::Hex(hex::Msg::ObservedStatus(sample)) => {
-                        let sent = sample.1.is_ok().then_some(sample.0);
-                        let changed = s.hex_observed_event(sample);
-                        recording_timing::observe(s, sent);
-                        changed
-                    }
-                    Event::Hex(hex::Msg::StopStatus(deadline, sample)) => {
-                        let sent = sample.1.is_ok().then_some(sample.0);
-                        s.hex_apply(hex::Msg::StopStatus(deadline, sample));
-                        recording_timing::observe(s, sent);
-                        true
-                    }
+                    Event::Hex(hex::Msg::ObservedStatus(sample)) => s.hex_observed_event(sample),
                     Event::Hex(hex::Msg::Installation(installation, error)) => {
                         s.hex_installation_checked(installation, error)
                     }
@@ -2170,6 +2160,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
                         true
                     }
                 };
+                recording_timing::observe_ui(s);
                 events += 1;
             }
             // A headless render has no event loop to wake, so it waits for a running Ask.
@@ -2184,6 +2175,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
             {
                 if let Ok(event) = s.events_rx.recv_timeout(Duration::from_secs(600)) {
                     apply(s, event, tx);
+                    recording_timing::observe_ui(s);
                     changed = true;
                 } else {
                     break;
@@ -2314,6 +2306,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    recording_timing::observe_ui(s);
     changed
 }
 

@@ -510,6 +510,7 @@ impl Live {
                 .map(|(seconds, you, text)| LiveLine {
                     seconds: *seconds,
                     you: *you,
+                    speaker: None,
                     text: (*text).to_string(),
                 })
                 .collect();
@@ -1636,6 +1637,9 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
         || {
             let hours = feed.lines.iter().any(|line| line.seconds >= 3600);
             let time_width = if hours { 62.0 } else { 44.0 };
+            let named_speakers = feed.lines.iter().any(|line| line.speaker.is_some());
+            let speaker_width = if named_speakers { 84.0 } else { 40.0 };
+            let row_context = (live.recording_id, hours, colors, named_speakers);
             let mut occurrences = HashMap::<_, usize>::new();
             col()
                 .w_full()
@@ -1652,7 +1656,11 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                         line.seconds, line.you, gap
                     );
                     *occurrence += 1;
-                    memo(id, (live.recording_id, &line.text, hours, colors), || {
+                    let speaker =
+                        line.speaker
+                            .as_deref()
+                            .unwrap_or(if line.you { "You" } else { "Others" });
+                    memo(id, (row_context, &line.text, speaker), || {
                         if gap {
                             return row()
                                 .w_full()
@@ -1671,11 +1679,8 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                             .child(
                                 roles::META
                                     .bold()
-                                    .wrap(
-                                        if line.you { "You" } else { "Others" },
-                                        if line.you { p.ink } else { p.soft },
-                                    )
-                                    .w(40.0),
+                                    .wrap(speaker, if line.you { p.ink } else { p.soft })
+                                    .w(speaker_width),
                             )
                             .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0))
                     })

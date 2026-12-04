@@ -49,12 +49,12 @@ const NOTES_MAX_BYTES: u64 = 1024 * 1024;
 /// A rolling transcript larger than this is not read: it would be many hours of speech.
 pub const ROLLING_MAX_BYTES: u64 = 24 * 1024 * 1024;
 
-/// One stretch of speech. Hex's live file knows which side spoke (the microphone or the other
-/// side of the call), not who, so `you` is all the speaker the page can show.
+/// One stretch of speech, with the remote speaker's name when available.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveLine {
     pub seconds: u64,
     pub you: bool,
+    pub speaker: Option<String>,
     pub text: String,
 }
 
@@ -77,6 +77,7 @@ pub fn parse_rolling(raw: &str) -> Vec<LiveLine> {
                 seconds: r.start_ms.unwrap_or(0) / 1000,
                 you: r.source.as_deref() == Some("microphone"),
                 text,
+                speaker: None,
             })
         })
         .collect();
