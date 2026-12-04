@@ -967,6 +967,16 @@ impl State {
         }
         super::recording_end::reconcile_accepted_status(self, now);
         self.live_sync();
+        if self.hex.start_observation.is_none()
+            && self.hex.start_command.is_none()
+            && !self.hex_record_busy()
+            && self.pending_recording_start()
+            && self.hex.last_status_request == Some(now)
+            && self.hex_stop_confirmed()
+            && self.start_confirmation_left_at(now) == Some(Duration::ZERO)
+        {
+            self.parts_recover_interrupted_start();
+        }
         self.hex_refresh_if_due();
         // A minimize can slip past the focus event; this catches it on the next sample.
         if !window_shown() {
@@ -1421,6 +1431,9 @@ impl State {
     }
 
     pub(super) fn hex_expire_start(&mut self) -> bool {
+        if self.hex.start_observation.is_none() && self.pending_recording_start() {
+            return false;
+        }
         if (self.hex.record_busy || self.hex_stop_pending()) && !self.hex_owns_live_start()
             || self
                 .hex

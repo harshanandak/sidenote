@@ -75,6 +75,140 @@ fn isolated_api_test(name: &str) -> bool {
 }
 
 #[test]
+fn restored_resume_waits_for_terminal_status_sampled_after_its_window() {
+    if isolated_api_test("restored_resume_waits_for_terminal_status_sampled_after_its_window") {
+        return;
+    }
+    use sidenote::core::{self, meeting_parts};
+    let (_api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let folder = core::meetings_dir().join("100-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        r#"{"status":"complete","created_at_ms":100,"duration_ms":1000}"#,
+    )
+    .unwrap();
+    let mut meeting = meeting_parts::Meeting::begin(&root, "100-1", 100).unwrap();
+    meeting.pause(&root).unwrap();
+    let idle = state.hex.engine.status_for_command().unwrap();
+    let sent = Instant::now() - Duration::from_secs(4);
+    let pending = Some(chrono::Utc::now().timestamp_millis() - 26_000);
+    meeting.pending_start_ms = pending;
+    meeting.save(&root).unwrap();
+    state.hex.parts_restore_checked = false;
+
+    let saved = || meeting_parts::read(&root, &meeting.id).unwrap().unwrap();
+    state.hex_apply(Msg::ObservedStatus((sent, Ok(idle))));
+    assert_eq!(saved().pending_start_ms, pending);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert_eq!(saved().pending_start_ms, None);
+    assert_eq!(saved().phase, meeting_parts::Phase::Paused);
+}
+
+#[test]
+fn restored_initial_start_retires_and_preserves_draft() {
+    if isolated_api_test("restored_initial_start_retires_and_preserves_draft") {
+        return;
+    }
+    use sidenote::core::{self, meeting_parts};
+    let (api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let idle = state.hex.engine.status_for_command().unwrap();
+    let sent = Instant::now() - Duration::from_secs(5);
+    let since = chrono::Utc::now().timestamp_millis() - 26_000;
+    let pending = meeting_parts::Meeting::pending(&root, since).unwrap();
+    let folder = meeting_parts::inputs(&root).join(&pending.id);
+    let draft = "Synthetic draft from before restart";
+    core::live::write_notes(&folder, draft).unwrap();
+    state.hex.parts_restore_checked = false;
+
+    state.hex_apply(Msg::ObservedStatus((sent, Ok(idle))));
+    assert!(state.pending_recording_start());
+    assert_eq!(state.live_notes.text, draft);
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(state.live.is_none());
+    assert!(!state.pending_recording_start());
+    let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
+    assert_eq!(saved.phase, meeting_parts::Phase::Ended);
+    assert_eq!(saved.pending_start_ms, None);
+    assert!(saved.parts.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(folder.join(core::live::NOTES_FILE)).unwrap(),
+        draft
+    );
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+}
+
+#[test]
+fn restored_empty_start_is_removed_and_admits_new_meeting() {
+    if isolated_api_test("restored_empty_start_is_removed_and_admits_new_meeting") {
+        return;
+    }
+    use sidenote::core::{self, meeting_parts};
+    let (api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let pending =
+        meeting_parts::Meeting::pending(&root, chrono::Utc::now().timestamp_millis() - 26_000)
+            .unwrap();
+    let folder = meeting_parts::inputs(&root).join(&pending.id);
+    assert!(folder.join("manifest.json").is_file());
+    state.hex.parts_restore_checked = false;
+
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    assert!(state.live.is_none());
+    assert!(!state.pending_recording_start());
+    assert!(meeting_parts::read(&root, &pending.id).unwrap().is_none());
+    assert!(!folder.exists());
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+
+    #[cfg(windows)]
+    {
+        crate::ui::updates::settings_fixture(&mut state);
+        state.listener_probed(
+            Some(sidenote::updates::ListenerStatus {
+                ready: true,
+                ..Default::default()
+            }),
+            None,
+        );
+        state.new_meeting();
+        Fixture::finish(&mut state);
+        assert_eq!(api.data.lock().unwrap().starts, 1);
+        let live = state.live.as_ref().unwrap().session.as_ref().unwrap();
+        assert_ne!(live.id, pending.id);
+    }
+}
+
+#[test]
+fn restored_initial_start_adopts_a_part_from_its_window() {
+    if isolated_api_test("restored_initial_start_adopts_a_part_from_its_window") {
+        return;
+    }
+    use sidenote::core::{self, meeting_parts};
+    let (api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let since = chrono::Utc::now().timestamp_millis() - 26_000;
+    let pending = meeting_parts::Meeting::pending(&root, since).unwrap();
+    let folder = core::meetings_dir().join("100-1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("manifest.json"),
+        json!({"status":"complete","created_at_ms":since + 1000,"duration_ms":1000}).to_string(),
+    )
+    .unwrap();
+    state.hex.parts_restore_checked = false;
+
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
+    assert_eq!(saved.pending_start_ms, None);
+    assert_eq!(saved.phase, meeting_parts::Phase::Paused);
+    assert_eq!(saved.parts.len(), 1);
+    assert_eq!(saved.parts[0].id, "100-1");
+    assert_eq!(api.data.lock().unwrap().starts, 0);
+}
+
+#[test]
 fn malformed_hex_status_preserves_stop_and_in_flight_recording() {
     if isolated_api_test("malformed_hex_status_preserves_stop_and_in_flight_recording") {
         return;
@@ -244,18 +378,36 @@ fn saved_removal_notes(text: &str) {
 }
 
 #[cfg(windows)]
-fn assert_recovery_close(state: &mut State, id: &str, text: &str) {
+fn assert_recovery_close(api: &Fixture, state: &mut State, id: &str, text: &str) {
     use sidenote::core::{self, meeting_parts};
     assert!(state.live_close());
     assert!(!state.on_live(), "restored storage must permit navigation");
     let root = core::state_dir();
-    assert!(meeting_parts::read(&root, id).unwrap().is_none());
-    assert!(!meeting_parts::inputs(&root).join(id).exists());
+    let record = meeting_parts::read(&root, id).unwrap().unwrap();
+    assert_eq!(record.phase, meeting_parts::Phase::Ended);
+    assert!(record.pending_start_ms.is_none() && record.parts.is_empty());
+    let notes = meeting_parts::inputs(&root)
+        .join(id)
+        .join(core::live::NOTES_FILE);
+    assert!(notes.is_dir());
     saved_removal_notes(text);
+    assert!(!state.pending_recording_start());
     let mut restarted = State::new();
     let idle = command_status_sample(state);
     restarted.hex_apply(Msg::ObservedStatus(idle));
     assert!(restarted.live.is_none());
+    assert!(!restarted.pending_recording_start());
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+
+    // Refuse the new command after admission so it cannot leave another pending fixture.
+    api.data.lock().unwrap().start_reply = Some((
+        200,
+        json!({"version":6,"status":"error","code":"unavailable"}).to_string(),
+    ));
+    state.new_meeting();
+    Fixture::finish(state);
+    assert_eq!(api.data.lock().unwrap().starts, 2);
+    assert!(!state.pending_recording_start());
 }
 
 #[cfg(windows)]
@@ -354,7 +506,7 @@ fn start_removal_cases(failed_start: bool) {
             state.live_tick();
             assert!(state.on_live() && notes.is_dir());
             saved_removal_notes(edited);
-            assert_recovery_close(&mut state, &id, edited);
+            assert_recovery_close(&api, &mut state, &id, edited);
         } else {
             assert!(state.live.is_none(), "saved or empty page may be removed");
             assert!(!state.on_live());
@@ -451,7 +603,7 @@ fn refused_start_timeout(name: &str, restore_primary: bool) {
         let live = state.live.as_ref().unwrap();
         assert_eq!(live.session.as_ref().unwrap().id, id);
         assert!(state.on_live() && notes.is_dir());
-        assert_recovery_close(&mut state, &id, text);
+        assert_recovery_close(&api, &mut state, &id, text);
         return;
     }
     assert!(

@@ -4,7 +4,7 @@ use rune::Tx;
 use sidenote::core::{
     self,
     meeting_completion::{self, NotesIntent, Record},
-    meeting_parts::{self, Draft, Meeting, Phase as SavedPhase},
+    meeting_parts::{self, Draft, Meeting, PendingStartRecovery, Phase as SavedPhase},
 };
 
 const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
@@ -54,7 +54,8 @@ impl State {
         self.hex_finish_stops();
         let root = core::state_dir();
         let hex = core::meetings_dir();
-        if self.live.is_none() && !self.hex.parts_restore_checked {
+        if self.live.as_ref().is_none_or(|l| l.session.is_none()) && !self.hex.parts_restore_checked
+        {
             self.hex.parts_restore_checked = true;
             match restore_candidates(&root) {
                 Ok((mut all, mut cleanup_failed)) => {
@@ -62,7 +63,7 @@ impl State {
                     all.reverse();
                     let mut restored = None;
                     for candidate in all {
-                        let Ok(m) = candidate.restore(&root, &hex) else {
+                        let Ok(m) = candidate.restore_view(&root, &hex) else {
                             self.hex.parts_restore_checked = false;
                             self.hex.error = Some("Could not restore the paused meeting.");
                             return;
@@ -85,6 +86,10 @@ impl State {
                         self.hex.error = Some("Could not clean up an empty meeting.");
                     }
                     if let Some(m) = restored {
+                        if !self.live_close() {
+                            self.hex.parts_restore_checked = false;
+                            return;
+                        }
                         let mut live = Live::new(Phase::Paused, self.known_ids());
                         live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
                         self.live_notes =
@@ -102,7 +107,12 @@ impl State {
                 }
                 Err(_) => {
                     self.hex.parts_restore_checked = false;
-                    self.hex.error = Some("Could not read meeting parts.");
+                    self.hex.error =
+                        Some(if self.live.is_some() && self.hex_confirmed_recording() {
+                            "Could not save meeting parts. Pause is unavailable."
+                        } else {
+                            "Could not read meeting parts."
+                        });
                     return;
                 }
             }
@@ -145,39 +155,39 @@ impl State {
             }
         }
         let start = start.or_else(|| live.session.as_ref().and_then(|m| m.pending_start_ms));
-        if let (Some(id), Some(start)) = (hint, start) {
+        {
             if confirmed
+                && let (Some(id), Some(start)) = (hint, start)
                 && live.session.is_none()
                 && hex.join(&id).join("manifest.json").is_file()
                 && matches!(live.phase, Phase::Starting | Phase::Recording)
             {
-                match Meeting::begin(&root, &id, start) {
-                    Ok(m) => {
+                match Meeting::begin_from_hex(&root, &hex, &id, start) {
+                    Ok(Some(m)) => {
                         live.folder = Some(meeting_parts::inputs(&root).join(&m.id));
                         live.session = Some(m);
                         live.notes_loaded = true;
                         live.saved.clear();
                     }
+                    Ok(None) => {}
                     Err(_) => {
                         self.hex.error =
                             Some("Could not save meeting parts. Pause is unavailable.");
                     }
                 }
-            } else if confirmed
-                && attach_pending
-                && !live.start_failed
-                && let Some(m) = &mut live.session
-                && m.pending_start_ms.is_some()
-                && !m.parts.iter().any(|p| p.id == id)
-            {
-                let mut resumed = m.clone();
-                if matches!(resumed.confirm_pending(&root, &id, start), Ok(true)) {
-                    *m = resumed;
-                    live.generate_after_pause = false;
-                    live.pause_save_pending = false;
-                    live.phase = Phase::Recording;
-                }
             }
+        }
+        if attach_pending
+            && !live.start_failed
+            && let Some(m) = &mut live.session
+            && matches!(
+                m.adopt_part(&root, &hex, active_id.as_deref(), true),
+                Ok(true)
+            )
+        {
+            live.generate_after_pause = false;
+            live.pause_save_pending = false;
+            live.phase = Phase::Recording;
         }
         live.parts_checked = Some(Instant::now());
         if let Some(m) = &mut live.session {
@@ -446,6 +456,18 @@ impl State {
             self.parts_retire_start(None);
         }
     }
+
+    pub(in crate::ui) fn parts_recover_interrupted_start(&mut self) {
+        let Some(meeting) = self.live.as_mut().and_then(|live| live.session.as_mut()) else {
+            return;
+        };
+        match meeting.recover_pending_start(&core::state_dir(), &core::meetings_dir()) {
+            Ok(PendingStartRecovery::Adopted) => self.parts_paused(),
+            Ok(PendingStartRecovery::Unmatched) => self.parts_start_failed(),
+            _ => {}
+        }
+    }
+
     pub(in crate::ui) fn parts_paused(&mut self) {
         let Some(live) = &mut self.live else {
             return;
