@@ -98,8 +98,10 @@ pub(crate) struct Capture {
 
 impl Capture {
     pub fn read(folder: &Path, saved: &Meeting) -> io::Result<Self> {
-        if transcript::capture_transcript_override(folder, 0)?.is_some() {
-            return Err(store_io::invalid("Unexpected transcript override"));
+        match std::fs::symlink_metadata(folder.join("hex-original/transcript.ndjson")) {
+            Ok(_) => return Err(store_io::invalid("Unexpected transcript override")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
         }
         let snapshot = PreparedSnapshot::new(folder);
         let manifest = snapshot.manifest()?;

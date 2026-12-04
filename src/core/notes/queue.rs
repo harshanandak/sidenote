@@ -658,11 +658,17 @@ pub(crate) fn enqueue_request(
         return Err(store_io::invalid("Meeting is not complete"));
     }
     let sorting = matches!(mode, Some(Request::SortAgain | Request::RedoTasks));
-    let changed = (mode.is_none() || core::meeting_parts::read(root, id)?.is_some())
-        && (previous
-            .as_ref()
-            .is_some_and(|job| job.input_revision.as_ref() != Some(&revision))
-            || (previous.is_none() && core::recording_source::input_changed(root, id, &revision)));
+    let stale_after_edit = !sorting
+        && transcript::current_edit(&folder)?.is_some_and(|(_, modified)| {
+            transcript::predates_edit(&folder.join("english-summary.json"), modified)
+        });
+    let changed = stale_after_edit
+        || ((mode.is_none() || core::meeting_parts::read(root, id)?.is_some())
+            && (previous
+                .as_ref()
+                .is_some_and(|job| job.input_revision.as_ref() != Some(&revision))
+                || (previous.is_none()
+                    && core::recording_source::input_changed(root, id, &revision))));
     let replace_summary = confirmed_regeneration
         || (core::meeting_parts::read(root, id)?.is_some() && mode.is_some())
         || changed
