@@ -13,6 +13,7 @@ pub(super) struct Last {
     origin: Option<Instant>,
     hex: Option<HexSample>,
     ui: Option<Ui>,
+    pub(super) deferred: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy)]
@@ -39,11 +40,22 @@ impl Last {
     }
 
     pub(super) fn observe_hex(&mut self, status: &EngineState, sent: Instant) {
-        if let Some(line) = self.hex_line(
-            status,
-            sent,
-            (Instant::now(), chrono::Utc::now().timestamp_millis()),
-        ) {
+        let observed = (Instant::now(), chrono::Utc::now().timestamp_millis());
+        if let Some(line) = self.hex_line(status, sent, observed) {
+            self.emit(line);
+        }
+    }
+
+    fn emit(&mut self, line: String) {
+        if let Some(deferred) = &mut self.deferred {
+            deferred.push(line);
+        } else {
+            log(&line);
+        }
+    }
+
+    pub(super) fn flush(&mut self) {
+        for line in self.deferred.take().into_iter().flatten() {
             log(&line);
         }
     }
@@ -91,12 +103,9 @@ impl Last {
 }
 
 pub(super) fn observe_ui(s: &mut State) {
-    let live = s.live.as_ref().map(|live| live.phase);
-    let session = s
-        .live
-        .as_ref()
-        .and_then(|live| live.session.as_ref())
-        .map(|m| m.phase);
+    let live = s.live.as_ref();
+    let session = live.and_then(|live| live.session.as_ref()).map(|m| m.phase);
+    let live = live.map(|live| live.phase);
     let shown = (nav::shown_live(s).is_some()
         || s.pending_recording_start()
         || s.hex_recording()
@@ -116,7 +125,7 @@ pub(super) fn observe_ui(s: &mut State) {
         let shown = shown.map_or_else(|| "none".into(), |status| format!("{status:?}"));
         let live = live.map_or_else(|| "none".into(), |phase| format!("{phase:?}"));
         let session = session.map_or_else(|| "none".into(), |phase| format!("{phase:?}"));
-        log(&format!(
+        s.recording_timing.emit(format!(
             "timing ui at_ms={at_ms} mono_ms={mono_ms} shown={shown} live={live} session={session} visible={visible}"
         ));
     }

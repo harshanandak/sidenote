@@ -61,11 +61,8 @@ fn hex_started_recording_shows_recording_on_first_sample() {
         return;
     }
     let (api, mut state, _) = Fixture::start_idle();
-    let polls = script(
-        &api,
-        &mut state,
-        &[("idle", 0, None), ("recording", 1, None)],
-    );
+    let steps = [("idle", 0, None), ("recording", 1, None)];
+    let polls = script(&api, &mut state, &steps);
     assert_eq!(
         polls_until(&polls, |poll| {
             poll.live == Some(Phase::Recording)
@@ -95,21 +92,16 @@ fn hex_stop_ends_owned_part_on_first_stopping_sample() {
         .to_string(),
     )
     .unwrap();
-    let polls = script(
-        &api,
-        &mut state,
-        &[
-            ("recording", 1, Some(id)),
-            ("recording", 1, Some(id)),
-            ("recording", 2, None),
-            ("stopping", 3, None),
-        ],
-    );
+    let steps = [
+        ("recording", 1, Some(id)),
+        ("recording", 1, Some(id)),
+        ("recording", 2, None),
+        ("stopping", 3, None),
+    ];
+    let polls = script(&api, &mut state, &steps);
     assert_eq!(polls[2].session, Some(SessionPhase::Recording));
-    assert_eq!(
-        polls_until(&polls, |poll| poll.session == Some(SessionPhase::Ended)),
-        Some(4)
-    );
+    let ended = polls_until(&polls, |poll| poll.session == Some(SessionPhase::Ended));
+    assert_eq!(ended, Some(4));
     assert_eq!(polls[3].live, Some(Phase::Paused));
     let saved = meeting_parts::read(&core::state_dir(), id)
         .unwrap()
@@ -124,17 +116,12 @@ fn sessionless_live_reaches_making_on_first_idle_sample() {
         return;
     }
     let (api, mut state, _) = Fixture::start_idle();
-    let polls = script(
-        &api,
-        &mut state,
-        &[("recording", 1, None), ("idle", 0, None)],
-    );
+    let steps = [("recording", 1, None), ("idle", 0, None)];
+    let polls = script(&api, &mut state, &steps);
     assert_eq!(polls[0].live, Some(Phase::Recording));
     assert_eq!(polls[0].session, None);
-    assert_eq!(
-        polls_until(&polls, |poll| poll.live == Some(Phase::Making)),
-        Some(2)
-    );
+    let making = polls_until(&polls, |poll| poll.live == Some(Phase::Making));
+    assert_eq!(making, Some(2));
     assert_eq!(polls[1].session, None);
 }
 
