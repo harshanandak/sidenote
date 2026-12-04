@@ -436,11 +436,14 @@ fn pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard() {
     assert_eq!((pause.rect[2], pause.rect[3]), (32.0, 32.0));
     assert_eq!(
         (pause.role, pause.label.as_deref(), pause.help.as_deref()),
-        ("button", Some("Pause recording"), Some("Pause recording"))
+        ("button", Some("Pause recording"), Some("Pause"))
     );
-    let dot = element(&rt, "dock-recording-dot");
-    assert!(dot.path.starts_with(&pause.path));
-    assert_eq!(dot.fill, theme::palette(true).danger);
+    let mark = element(&rt, "recording-pill-mark");
+    assert!(mark.path.starts_with(&pause.path));
+    assert_eq!(mark.rect[2..], [22.0, 22.0]);
+    assert!(rt.find("dock-recording-dot").is_none());
+    let clock = element(&rt, "recording-pill-time");
+    assert_eq!(clock.text.as_deref(), Some("12:04"));
     rt.update(|s, _| s.hex.status = None);
     rt.frame(0.0);
     let unavailable = element(&rt, "meeting-pause");
@@ -448,7 +451,7 @@ fn pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard() {
     assert_eq!(
         unavailable.help.as_deref(),
         Some(
-            "Pause recording
+            "Pause
 Hex is not running. Stop it from Hex if it is recording."
         )
     );
@@ -467,7 +470,7 @@ Hex is not running. Stop it from Hex if it is recording."
     let managed = element(&rt, "hex-pause");
     assert!(managed.label.as_deref().unwrap().starts_with("Pause"));
     assert!(rt.find("hex-stop").is_none());
-    assert!(rt.find("meeting-pause").is_none() && rt.find("dock-recording-dot").is_none());
+    assert!(rt.find("meeting-pause").is_none() && rt.find("recording-pill-mark").is_none());
 
     rt.update(|s, _| {
         let Some(Ok(status)) = &mut s.hex.status else {
@@ -481,7 +484,7 @@ Hex is not running. Stop it from Hex if it is recording."
     let stop_name = stop.label.unwrap();
     assert!(stop_name.starts_with("Stop"), "{stop_name}");
     assert!(!stop_name.contains("Pause"), "{stop_name}");
-    assert!(rt.find("meeting-pause").is_none() && rt.find("dock-recording-dot").is_none());
+    assert!(rt.find("meeting-pause").is_none() && rt.find("recording-pill-mark").is_none());
     hex_records(&mut rt);
     rt.update(|s, _| {
         s.selected = Some(MEETING.into());

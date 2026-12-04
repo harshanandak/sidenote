@@ -3633,6 +3633,27 @@ fn ask_card_fits_at_the_minimum_window_width_while_recording() {
 }
 
 #[test]
+fn ask_card_fits_on_a_saved_paused_meeting_while_another_records() {
+    if in_parent("ask_card_fits_on_a_saved_paused_meeting_while_another_records") {
+        return;
+    }
+    let mut rt = ask_page_fixture((360.0, 480.0));
+    rt.update(|s, tx| {
+        super::live::parts_scene(s, "paused");
+        s.select(MEETING, tx);
+        s.meeting_ui.tabs = false;
+        let mut status = hex_engine_recording();
+        status.recording.as_mut().unwrap().id = Some("1800000000000-2".into());
+        s.hex.status = Some(Ok(status));
+    });
+    settle_ask_bar(&mut rt);
+    focus_ask_card(&mut rt);
+    let field = rect_of(&rt, "ask-field");
+    assert!(inside(rect_of(&rt, "meeting-generate"), field));
+    assert!(inside(rect_of(&rt, "ask-send"), field));
+}
+
+#[test]
 fn ask_card_hover_does_not_take_keyboard_focus() {
     if in_parent("ask_card_hover_does_not_take_keyboard_focus") {
         return;
@@ -7395,17 +7416,19 @@ fn live_transcript_stays_above_the_dock_at_short_heights() {
                     assert!(x - right >= 8.0, "{key} at {width}");
                     assert!(y >= idle_pill[1] && y + h <= idle_pill[1] + idle_pill[3]);
                     right = x + w;
+                    if key == action {
+                        let pill = rect_of(&rt, "recording-logo-pill");
+                        assert!(inside([x, y, w, h], pill));
+                        right = pill[0] + pill[2];
+                    }
                 }
                 assert!(rect_of(&rt, "ask-input")[0] - right >= 8.0);
-                assert_eq!(
-                    rt.elements()
-                        .iter()
-                        .any(|e| e.key.as_deref() == Some("dock-recording-dot")),
-                    !paused
-                );
+                assert!(rt.find("dock-recording-dot").is_none());
+                assert_eq!(rect_of(&rt, "recording-pill-mark")[2..], [22.0, 22.0]);
                 let action = element(&rt, action);
                 assert_eq!(action.label.as_deref(), Some(label));
-                assert_eq!(action.help.as_deref().unwrap().lines().next(), Some(label));
+                let help = if paused { "Resume" } else { "Pause" };
+                assert_eq!(action.help.as_deref().unwrap().lines().next(), Some(help));
                 for answer in [false, true] {
                     if answer {
                         rt.update(|s, _| {

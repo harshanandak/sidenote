@@ -20,7 +20,7 @@ SELECTED = "a" * 40
 MAIN = "b" * 40
 OLDER = "c" * 40
 NAMES = (
-    "changes", "docs", "windows-checks", "windows-integration", "CI Gate",
+    "changes", "docs", "windows-checks", "windows-integration", "CI Gate", "public VAD wav fixture",
 )
 WINDOWS_SHARDS = (
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
@@ -112,6 +112,23 @@ class ReleaseCISelector(unittest.TestCase):
 
     def test_sharded_linux_run_passes(self):
         self.assertEqual(API(linux_jobs=LINUX_SHARDS, windows_jobs=WINDOWS_SHARDS).select()["sha"], SELECTED)
+
+    def test_main_push_requires_public_vad_wav_fixture(self):
+        api = API(linux_jobs=LINUX_SHARDS, windows_jobs=WINDOWS_SHARDS)
+        for job in api.jobs():
+            if job["name"] in {"relay", "tools", "tools-windows"}:
+                job["conclusion"] = "skipped"
+        self.assertEqual(api.select()["sha"], SELECTED)
+
+        fixture = next(job for job in api.jobs() if job["name"] == "public VAD wav fixture")
+        fixture["conclusion"] = "skipped"
+        with self.assertRaisesRegex(ValueError, "public VAD wav fixture did not pass"):
+            api.select()
+
+        for page in api.routes[JOBS, True]:
+            page["jobs"] = [job for job in page["jobs"] if job != fixture]
+        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
+            api.select()
 
     def test_sharded_linux_jobs_are_all_required(self):
         self.assert_shard_jobs_required(LINUX_SHARDS, lambda jobs: API(linux_jobs=jobs, windows_jobs=WINDOWS_SHARDS))
