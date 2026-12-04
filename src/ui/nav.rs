@@ -669,20 +669,13 @@ fn meeting_shows_pause(s: &State) -> bool {
 }
 
 fn recording_status(s: &State) -> super::live::RecordingStatus {
-    use super::live::RecordingStatus;
-    let status = RecordingStatus::for_live(s, shown_live(s));
-    if s.hex_recording()
-        && matches!(
-            status,
-            RecordingStatus::Ended
-                | RecordingStatus::Stopped
-                | RecordingStatus::StartFailed
-                | RecordingStatus::Unidentified
-        )
-    {
-        return RecordingStatus::for_live(s, None);
+    use super::live::RecordingStatus::{self, *};
+    match RecordingStatus::for_live(s, shown_live(s)) {
+        Ended | Stopped | StartFailed | Unidentified if s.hex_recording() => {
+            RecordingStatus::for_live(s, None)
+        }
+        status => status,
     }
-    status
 }
 
 pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Option<El>) {
@@ -827,13 +820,12 @@ pub(super) fn recording_words(s: &State, narrow: bool) -> String {
     let clock = s
         .live
         .as_ref()
-        .filter(|live| live.phase == super::live::Phase::Recording && !s.pending_recording_start())
-        .and_then(|live| live.session.as_ref())
-        .filter(|m| {
-            m.parts
-                .last()
-                .is_some_and(|part| hex::recording_id(s).as_ref() == Some(&part.id))
+        .filter(|live| {
+            s.pending_recording_start()
+                || (live.phase == super::live::Phase::Recording && live.owns_observation(s))
         })
+        .and_then(|live| live.session.as_ref())
+        .filter(|m| !m.parts.is_empty())
         .map(|m| {
             let seconds = m.elapsed_ms() / 1000;
             format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -860,9 +852,9 @@ fn owns_live_recording(s: &State, id: &str) -> bool {
 }
 
 fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
+    let words = recording_words(s, narrow);
     use super::live::RecordingStatus;
     let status = recording_status(s);
-    let words = recording_words(s, narrow);
     // The pill never reaches the caption buttons: its title takes what the header leaves.
     let (lead, trail, _) = s.chrome.get();
     let reserve = if !s.sidebar_docked() && !s.sidebar_is_open() {

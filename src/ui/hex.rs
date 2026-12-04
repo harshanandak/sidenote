@@ -218,6 +218,8 @@ pub struct HexState {
     pub status: Option<Result<EngineState, HexError>>,
     pub(super) last_status_request: Option<Instant>,
     pub(super) part_recovery_sample: Option<(Instant, String, [Option<u64>; 2])>,
+    // Audio growth corroborates only the status sample used to recover the part.
+    pub(super) recovered_recording: Option<(Instant, String)>,
     pub(super) connection: connection::Connection,
     was_running: bool,
     settings_status_pending: bool,
@@ -291,6 +293,7 @@ impl Default for HexState {
             status: None,
             last_status_request: None,
             part_recovery_sample: None,
+            recovered_recording: None,
             connection: connection::Connection::default(),
             was_running: false,
             settings_status_pending: false,
@@ -934,6 +937,7 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
+        self.hex.recovered_recording = None;
         if !self.hex_fresh_recording() || recording_id(self).is_some() {
             self.hex.part_recovery_sample = None;
         }

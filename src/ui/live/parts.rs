@@ -289,6 +289,8 @@ impl State {
         {
             match m.recover_recording(&root, &part) {
                 Ok(true) => {
+                    self.hex.recovered_recording =
+                        self.hex.last_status_request.map(|sent| (sent, part));
                     live.recovering_part = false;
                     live.phase = Phase::Recording;
                     self.hex

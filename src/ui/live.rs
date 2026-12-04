@@ -1817,20 +1817,15 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 fn recording_facts(s: &State, p: Palette) -> Vec<El> {
     let live = s.live.as_ref();
     let status = RecordingStatus::for_live(s, live);
-    let show_duration = matches!(
-        status,
-        RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped
-    );
-    let color = match status {
+    let (words, show_duration, color) = match status {
         RecordingStatus::Unknown | RecordingStatus::StartFailed | RecordingStatus::Unidentified => {
-            p.warn
+            (status.label().into(), false, p.warn)
         }
-        _ => p.soft,
-    };
-    let words = if status == RecordingStatus::Recording {
-        super::nav::recording_words(s, false)
-    } else {
-        status.label().into()
+        RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped => {
+            (status.label().into(), true, p.soft)
+        }
+        RecordingStatus::Recording => (super::nav::recording_words(s, false), false, p.soft),
+        RecordingStatus::Ended => (status.label().into(), false, p.soft),
     };
     let mut facts = vec![
         roles::META
@@ -1852,7 +1847,14 @@ fn recording_facts(s: &State, p: Palette) -> Vec<El> {
 }
 
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
-fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) -> El {
+fn notes_view(
+    s: &State,
+    k: &Kit,
+    p: Palette,
+    narrow: bool,
+    recording: RecordingStatus,
+    more: Option<El>,
+) -> El {
     let saving = s.live.as_ref().map(|l| l.saving.clone());
     let close_failed = s.live.as_ref().is_some_and(|live| live.close_failed);
     let status = match &saving {
@@ -1889,13 +1891,12 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
         status,
     }
     .build(p);
-    let status = RecordingStatus::for_live(s, s.live.as_ref());
     let hint = if matches!(
-        status,
+        recording,
         RecordingStatus::StartFailed | RecordingStatus::Unidentified
     ) {
         "Your draft notes save as you type."
-    } else if status == RecordingStatus::Starting {
+    } else if recording == RecordingStatus::Starting {
         "Starting the recording. You can start writing now."
     } else {
         "Your notes save as you type. You can generate notes after pausing."
@@ -1937,8 +1938,8 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
         c = c.child(roles::SMALL.medium().wrap(notice, p.warn).role("alert"));
     }
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
-        if status == RecordingStatus::Ended {
-            c = c.children(recording_control::ended_in_hex(session, p));
+        if recording == RecordingStatus::Ended {
+            c = c.children(parts_status(s, p));
         } else if session.stale() {
             c = c.child(
                 roles::SMALL
@@ -2006,7 +2007,7 @@ fn notes_view(s: &State, k: &Kit, p: Palette, narrow: bool, more: Option<El>) ->
                         })),
                 ),
         );
-    } else if !matches!(status, RecordingStatus::Paused | RecordingStatus::Ended) {
+    } else if !matches!(recording, RecordingStatus::Paused | RecordingStatus::Ended) {
         c = c.child(roles::META.wrap(hint, p.faint));
     }
     c = c.child(
@@ -2316,9 +2317,10 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let phase = s.live.as_ref().map_or(Phase::Recording, |l| l.phase);
+    let status = RecordingStatus::for_live(s, s.live.as_ref());
     let stopping = s.hex_stop_pending();
     let body = if s.live.as_ref().is_some_and(|l| l.close_failed) {
-        notes_view(s, k, p, narrow, None)
+        notes_view(s, k, p, narrow, status, None)
     } else if stopping {
         stopping_view(s, p, s.hex_stop_unconfirmed())
     } else if phase == Phase::Making && !s.live_notes.focused {
@@ -2328,7 +2330,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .paused_delete_id()
             .filter(|_| s.delete_available())
             .map(|id| super::more::live_delete_menu(s, k, id, p, layer));
-        notes_view(s, k, p, narrow, more)
+        notes_view(s, k, p, narrow, status, more)
     };
     let mut doc = col()
         .key("live")

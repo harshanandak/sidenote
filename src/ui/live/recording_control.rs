@@ -40,40 +40,31 @@ impl RecordingStatus {
     pub(in crate::ui) fn for_live(s: &State, live: Option<&Live>) -> Self {
         let starting = s.pending_recording_start();
         let observed = starting && s.hex_start_recording_observed();
-        let status = if s.hex_status_unknown() {
-            Self::Unknown
-        } else if (starting && !observed) || s.hex_has_starting_target() {
-            Self::Starting
-        } else {
-            Self::Recording
-        };
-        if let Some(live) = live {
-            if live.start_failed {
-                return if s.hex_start_was_unidentified() {
-                    Self::Unidentified
-                } else {
-                    Self::StartFailed
-                };
-            }
-            if observed {
-                return Self::Recording;
-            }
-            if live
-                .session
-                .as_ref()
-                .is_some_and(|m| m.phase == SavedPhase::Ended)
+        match live {
+            Some(l) if l.start_failed && s.hex_start_was_unidentified() => Self::Unidentified,
+            Some(l) if l.start_failed => Self::StartFailed,
+            Some(_) if observed => Self::Recording,
+            Some(live)
+                if live
+                    .session
+                    .as_ref()
+                    .is_some_and(|m| m.phase == SavedPhase::Ended) =>
             {
-                return Self::Ended;
+                Self::Ended
             }
-            return match live.phase {
-                Phase::Paused => Self::Paused,
-                Phase::Making => Self::Stopped,
-                Phase::Starting if status != Self::Unknown => Self::Starting,
-                Phase::Recording if !s.hex_running() || !owns_observation(s, live) => Self::Unknown,
-                Phase::Starting | Phase::Recording => status,
-            };
+            Some(live) if live.phase == Phase::Paused => Self::Paused,
+            Some(live) if live.phase == Phase::Making => Self::Stopped,
+            Some(live)
+                if live.phase == Phase::Recording
+                    && (!s.hex_running() || !live.owns_observation(s)) =>
+            {
+                Self::Unknown
+            }
+            _ if s.hex_status_unknown() => Self::Unknown,
+            Some(live) if live.phase == Phase::Starting => Self::Starting,
+            _ if (starting && !observed) || s.hex_has_starting_target() => Self::Starting,
+            _ => Self::Recording,
         }
-        status
     }
 
     pub(in crate::ui) fn label(self) -> &'static str {
@@ -90,16 +81,17 @@ impl RecordingStatus {
     }
 }
 
-fn owns_observation(s: &State, live: &Live) -> bool {
-    let Some(part) = live.session.as_ref().and_then(|m| m.parts.last()) else {
-        return true;
-    };
-    match hex::recording_id(s).filter(|id| !id.is_empty()) {
-        Some(id) => id == part.id,
-        // An ID-less sample cannot identify the owner. Compare the start estimate
-        // to rule out a different capture, allowing for Hex's whole-second clock.
-        None => {
-            hex::recording_start_ms(s).is_some_and(|start| start.abs_diff(part.started_ms) <= 3_000)
+impl Live {
+    pub(in crate::ui) fn owns_observation(&self, s: &State) -> bool {
+        let Some(part) = self.session.as_ref().and_then(|m| m.parts.last()) else {
+            return true;
+        };
+        let proof = &s.hex.recovered_recording;
+        match hex::recording_id(s).filter(|id| !id.is_empty()) {
+            Some(id) => id == part.id,
+            None => proof.as_ref().is_some_and(|(sent, id)| {
+                Some(*sent) == s.hex.last_status_request && id == &part.id
+            }),
         }
     }
 }
@@ -154,9 +146,6 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     let awaiting_owner = pending_start && s.hex_recording();
     let busy = s.hex_record_busy() || pending_start;
     let elapsed = || {
-        if awaiting_owner && status == RecordingStatus::Recording {
-            return hex::recording_clock(s).unwrap_or_else(|| "—".into());
-        }
         m.as_ref().map_or_else(
             || hex::recording_clock(s).unwrap_or_else(|| "—".into()),
             |meeting| stamp(meeting.elapsed_ms() / 1000),
@@ -242,15 +231,23 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
 pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
     let m = session(s)?;
     if m.phase == SavedPhase::Ended {
-        return ended_in_hex(&m, p).map(|reason| {
+        return (m.terminal_reason == Some(TerminalReason::EndedInHex)).then(|| {
+            let reason = roles::SMALL.wrap("Recording ended in Hex.", p.soft);
+            let reason = reason.key("meeting-ended-in-hex");
+            if s.on_live() {
+                return reason;
+            }
             let label = roles::META.line("Ended", p.soft);
             col()
                 .gap(8.0)
                 .child(label.key("meeting-recorded-time"))
-                .child(reason.key("meeting-ended-in-hex"))
+                .child(reason)
         });
     }
-    let phase = s
+    if m.phase == SavedPhase::Recording {
+        return None;
+    }
+    let state = s
         .live
         .as_ref()
         .filter(|live| {
@@ -258,21 +255,10 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
                 .as_ref()
                 .is_some_and(|session| session.id == m.id)
         })
-        .map(|live| live.phase)
-        .unwrap_or(if m.phase == SavedPhase::Recording {
-            Phase::Recording
-        } else {
-            Phase::Paused
-        });
-    if phase == Phase::Recording {
-        return None;
-    }
-    let state = match phase {
-        Phase::Starting => "Starting",
-        Phase::Recording => "Recording",
-        Phase::Paused => RecordingStatus::Paused.label(),
-        Phase::Making => "Recording stopped",
-    };
+        .map_or(RecordingStatus::Paused, |live| {
+            RecordingStatus::for_live(s, Some(live))
+        })
+        .label();
     let mut c = col().gap(8.0).child(
         roles::META
             .line(
@@ -289,14 +275,6 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
         );
     }
     Some(c)
-}
-
-pub(super) fn ended_in_hex(m: &meeting_parts::Meeting, p: Palette) -> Option<El> {
-    (m.terminal_reason == Some(TerminalReason::EndedInHex)).then(|| {
-        roles::SMALL
-            .wrap("Recording ended in Hex.", p.soft)
-            .key("meeting-ended-in-hex")
-    })
 }
 
 #[cfg(test)]

@@ -101,20 +101,15 @@ mod tests {
         isolated_process::acknowledge_pass();
     }
 
-    fn isolate_facts(name: &str) -> bool {
-        isolated_process::run(
-            "SIDENOTE_LIVE_LAYOUT_TEST",
-            // Test names omit the crate name that module_path! starts with.
-            &format!("{}::{name}", module_path!().split_once("::").unwrap().1),
-            |_| {},
-        )
-    }
-
     macro_rules! facts_fixture {
         ($name:ident, |$rt:ident| $body:block) => {
             #[test]
             fn $name() {
-                if isolate_facts(stringify!($name)) {
+                if isolated_process::run(
+                    "SIDENOTE_LIVE_LAYOUT_TEST",
+                    concat!("ui::live::layout::tests::", stringify!($name)),
+                    |_| {},
+                ) {
                     return;
                 }
                 let mut $rt = fixture();
@@ -128,6 +123,13 @@ mod tests {
         assert_eq!(
             element(rt, "live-recording-fact").text.as_deref(),
             Some(expected)
+        );
+    }
+
+    fn assert_pill(rt: &Runtime<State>, expected: &str) {
+        assert_eq!(
+            element(rt, "recording-open").label.unwrap(),
+            format!("{expected}. Open the live meeting")
         );
     }
 
@@ -151,16 +153,13 @@ mod tests {
             let recording = sampled.recording.as_mut().unwrap();
             recording.id = None;
             recording.since =
-                Some(std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(1_800_001_000_000));
+                Some(std::time::SystemTime::UNIX_EPOCH + Duration::from_millis(1_800_000_002_000));
             recording.elapsed_seconds = Some(1);
             s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), Ok(sampled))));
         });
         settle(&mut rt);
         assert_fact(&rt, "Recording status unknown");
-        assert_eq!(
-            element(&rt, "recording-open").label.as_deref(),
-            Some("Recording status unknown. Open the live meeting")
-        );
+        assert_pill(&rt, "Recording status unknown");
     });
 
     facts_fixture!(timeout_keeps_a_waveform_on_the_pause_action, |rt| {
@@ -196,15 +195,28 @@ mod tests {
     }
 
     facts_fixture!(
-        resume_observation_updates_both_labels_before_adoption,
+        saved_resume_agrees_with_the_pill_and_keeps_the_accumulated_clock,
         |rt| {
+            rt.update(|s, tx| s.select("1800000000000-1", tx));
             observe_start(&mut rt, Phase::Paused, Some("1800001000000-2"));
-            assert_fact(&rt, "Recording 0:01");
             assert_eq!(
-                element(&rt, "recording-open").label.as_deref(),
-                Some("Recording 0:01. Open the live meeting")
+                element(&rt, "meeting-recorded-time").text.as_deref(),
+                Some("Recording · 12:04 recorded")
             );
+            assert_pill(&rt, "Recording 12:04");
             assert!(rt.find("recording-live-dot").is_some());
+            rt.update(|s, _| {
+                s.selected = None;
+                parts_scene(s, "resumed");
+                let mut sample = hex_engine_recording();
+                sample.recording.as_mut().unwrap().id = None;
+                let sent = Instant::now();
+                s.hex_apply(hex::Msg::ObservedStatus((sent, Ok(sample))));
+                s.hex.recovered_recording = Some((sent, "1800001000000-2".into()));
+            });
+            settle(&mut rt);
+            assert_fact(&rt, "Recording 13:06");
+            assert_pill(&rt, "Recording 13:06");
         }
     );
 
