@@ -16,10 +16,6 @@ pub(super) fn manifest(folder: &Path) -> io::Result<Value> {
 pub(super) struct SpeakerNames(Option<BTreeMap<String, String>>);
 
 impl SpeakerNames {
-    pub fn read_final(folder: &Path) -> Self {
-        Self::from_manifest(&manifest(folder).unwrap_or_default(), false)
-    }
-
     pub fn from_manifest(manifest: &Value, rolling: bool) -> Self {
         Self::from_rows(
             manifest["speakers"].as_array().map(Vec::as_slice),
@@ -123,7 +119,7 @@ pub(super) fn resolve_saved_transcript(folder: &Path, raw: String) -> String {
     if !raw.contains("] s") {
         return raw;
     }
-    SpeakerNames::read_final(folder).render_saved(raw)
+    SpeakerNames::from_manifest(&manifest(folder).unwrap_or_default(), false).render_saved(raw)
 }
 
 #[cfg(test)]

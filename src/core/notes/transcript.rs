@@ -77,14 +77,17 @@ pub(super) fn render(raw: &str) -> String {
     let mut out = String::new();
     for row in rows {
         let ms = row.start_ms.min(u64::MAX as f64) as u64;
-        let speaker = if row.source == "microphone" {
-            "You"
-        } else {
-            row.speaker
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or("Them")
-        };
+        let speaker = row
+            .speaker
+            .filter(|s| row.source != "microphone" && !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if row.source == "microphone" {
+                    "You"
+                } else {
+                    "Them"
+                }
+                .into()
+            });
         // The existing transcript reader uses a single token for a speaker label.
         let speaker = speaker.split_whitespace().collect::<Vec<_>>().join("_");
         let text = row.text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -265,12 +268,28 @@ pub(super) fn chosen_part_sized<B: AsRef<[u8]>>(
 }
 type Routed = (String, Transcript, Vec<RoutingFallback>);
 
+// Sample-owned readings can carry timing in their sources and speaker IDs only in the baseline.
+fn baseline_speaker<'a>(
+    baseline: &'a [router::Chunk],
+    segment: &router::Segment,
+) -> Option<&'a str> {
+    let mut speakers = baseline
+        .iter()
+        .filter(|b| b.track == segment.track && b.start < segment.end && segment.start < b.end)
+        .map(|b| b.speaker.as_deref());
+    let speaker = speakers.next()??;
+    speakers
+        .all(|name| name == Some(speaker))
+        .then_some(speaker)
+}
+
 fn routed_selection(
     read: impl FnOnce() -> io::Result<Option<Routed>>,
 ) -> io::Result<Option<Selection>> {
     read()?
         .map(|(id, t, reasons)| {
             let (mut text, mut heads) = (String::new(), Vec::new());
+            let has_speakers = t.baseline.iter().any(|chunk| chunk.speaker.is_some());
             for s in &t.segments {
                 let lang = match s.lang.as_str() {
                     "en" => "English",
@@ -282,6 +301,11 @@ fn routed_selection(
                     .sources
                     .first()
                     .and_then(|o| o.chunk.speaker.as_deref())
+                    .or_else(|| {
+                        (has_speakers && s.track != "microphone")
+                            .then(|| baseline_speaker(&t.baseline, s))
+                            .flatten()
+                    })
                     .filter(|_| s.track != "microphone")
                     .unwrap_or(if s.track == "microphone" {
                         "You"
