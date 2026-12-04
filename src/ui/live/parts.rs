@@ -623,12 +623,10 @@ impl State {
         self.hex.pending_recovery_in_flight = self.hex_spawn(move |_| {
             let worker = std::thread::current().id();
             hidden.retain(|(id, since)| {
-                let Ok(meeting) = meeting_parts::read(&root, id) else {
-                    return false;
-                };
-                let Some(mut meeting) = meeting.filter(|m| m.pending_start_ms == Some(*since))
-                else {
-                    return true;
+                let mut meeting = match meeting_parts::read(&root, id) {
+                    Ok(Some(m)) if m.pending_start_ms == Some(*since) => m,
+                    Ok(_) => return true,
+                    Err(_) => return false,
                 };
                 match meeting.recover_pending_start(&root, &hex) {
                     Ok(PendingStartRecovery::Adopted) => meeting.restore_view(&root, &hex).is_ok(),
@@ -685,9 +683,7 @@ impl State {
                 live.session = Some(meeting);
                 self.parts_paused();
             }
-            PendingStartRecovery::Unmatched if can_retire => {
-                self.parts_start_failed();
-            }
+            PendingStartRecovery::Unmatched if can_retire => self.parts_start_failed(),
             _ => {}
         }
     }
