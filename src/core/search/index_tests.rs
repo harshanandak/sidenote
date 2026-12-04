@@ -1,4 +1,4 @@
-use super::{FoldedField, SearchIndex, SearchIndexVersion, SearchSource, search};
+use super::{SearchIndex, SearchIndexVersion, SearchSource, search};
 use crate::core::{Line, Meeting, Summary, parse_transcript};
 use std::hint::black_box;
 use std::mem::{size_of, size_of_val};
@@ -119,6 +119,7 @@ fn indexed_search_matches_legacy_search_on_synthetic_catalog() {
     let notes = format!("{}Café café{}", "界".repeat(40), "é".repeat(90));
     let meetings = Arc::new(vec![
         meeting("title", "Title-only İ and ΟΣ", "", "", "", ""),
+        meeting("expanded", "İ", "", "", "", ""),
         meeting("summary", "Meeting", "Summary-only", "", "", ""),
         meeting("notes", "Meeting", "", &notes, "", ""),
         meeting("line", "Meeting", "", "", "Speaker: Line-only", "Line-only"),
@@ -126,20 +127,13 @@ fn indexed_search_matches_legacy_search_on_synthetic_catalog() {
         meeting("miss", "Meeting", "", "", "", ""),
     ]);
     let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
-    for query in [
-        "title-only",
-        "SUMMARY-only",
-        "  CAFÉ  ",
-        "line-only",
-        "raw-only\ntwo",
-        "i\u{307}",
-        "ΟΣ",
-        "οσ",
-        "meet",
-        "missing",
-        "",
-        "  ",
-    ] {
+    let sources = ["title-only", "SUMMARY-only", "line-only", "raw-only\ntwo"];
+    let normalized = ["  CAFÉ  ", "i\u{307}", "ΟΣ", "οσ", "é"];
+    for query in sources
+        .into_iter()
+        .chain(normalized)
+        .chain(["meet", "missing", "", "  "])
+    {
         let legacy = search(&meetings, query);
         let indexed = index.query(query).collect::<Vec<_>>();
         assert_eq!(indexed.len(), legacy.len(), "{query:?}");
@@ -164,10 +158,10 @@ fn stale_prefilter_excludes_new_transcript_words_like_legacy_search() {
 fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
     let catalog = &*index.catalog;
     let mut catalog_bytes = size_of_val(catalog) + catalog.capacity() * size_of::<Meeting>();
-    let mut index_bytes = size_of_val(index)
+    let index_bytes = size_of_val(index)
         + 2 * size_of::<usize>()
-        + index.documents.capacity() * size_of::<Box<[FoldedField]>>();
-    for (meeting, fields) in catalog.iter().zip(&index.documents) {
+        + index.documents.capacity() * size_of::<[u64; 128]>();
+    for meeting in catalog.iter() {
         catalog_bytes += meeting.id.capacity()
             + meeting.title.capacity()
             + meeting.diary_title.capacity()
@@ -178,12 +172,6 @@ fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
             + meeting.lines.capacity() * size_of::<Line>();
         for line in &meeting.lines {
             catalog_bytes += line.text.capacity();
-        }
-        index_bytes += size_of_val(fields.as_ref());
-        for field in fields.as_ref() {
-            if let FoldedField::Owned(text) = field {
-                index_bytes += text.len();
-            }
         }
     }
     (catalog_bytes, index_bytes)

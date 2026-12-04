@@ -1,5 +1,4 @@
 use super::Meeting;
-use memchr::memmem::Finder;
 use std::ops::Range;
 use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,7 +47,9 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     ranges
 }
 pub fn make_snippet(text: &str, query: &str) -> Snippet {
-    let ranges = match_ranges(text, query);
+    snippet_with_ranges(text, match_ranges(text, query))
+}
+fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
     let Some(first) = ranges.first() else {
         return Snippet {
             text: text.chars().take(140).collect(),
@@ -130,17 +131,20 @@ pub struct SearchIndexVersion {
     pub visibility_generation: u64,
 }
 
-/// Case-folded fields for a shared, immutable catalog snapshot.
+/// Prefilter signatures for a shared, immutable catalog snapshot.
 pub struct SearchIndex {
     version: SearchIndexVersion,
     catalog: Arc<Vec<Meeting>>,
-    documents: Vec<Box<[FoldedField]>>,
+    documents: Vec<[u64; 128]>,
 }
 
-enum FoldedField {
-    Original,
-    PrefilterSuffix(usize),
-    Owned(Box<str>),
+// A hash collision only admits an extra candidate for the exact substring test.
+fn trigrams(text: &str) -> impl Iterator<Item = (usize, u64)> + '_ {
+    text.as_bytes().windows(3).map(|bytes| {
+        let hash =
+            (usize::from(bytes[0]) * 251 + usize::from(bytes[1])) * 251 + usize::from(bytes[2]);
+        ((hash >> 6) & 127, 1 << (hash & 63))
+    })
 }
 
 impl SearchIndex {
@@ -148,19 +152,11 @@ impl SearchIndex {
         let documents = catalog
             .iter()
             .map(|meeting| {
-                meeting
-                    .search_fields()
-                    .map(|(text, _)| {
-                        let lowercase = text.to_lowercase();
-                        if lowercase == text {
-                            FoldedField::Original
-                        } else if meeting.search.ends_with(&lowercase) {
-                            FoldedField::PrefilterSuffix(meeting.search.len() - lowercase.len())
-                        } else {
-                            FoldedField::Owned(lowercase.into_boxed_str())
-                        }
-                    })
-                    .collect()
+                let mut signature = [0; 128];
+                for (word, bit) in trigrams(&meeting.search) {
+                    signature[word] |= bit;
+                }
+                signature
             })
             .collect();
         Self {
@@ -176,11 +172,13 @@ impl SearchIndex {
 
     /// Matches are computed as the iterator advances, in catalog order.
     pub fn query<'a>(&'a self, query: &'a str) -> SearchQuery<'a> {
+        let lowercase = query.trim().to_lowercase();
         SearchQuery {
             index: self,
             documents: 0..self.documents.len(),
             query,
-            finder: Finder::new(query.trim().to_lowercase().as_bytes()).into_owned(),
+            required: trigrams(&lowercase).collect(),
+            lowercase,
         }
     }
 }
@@ -189,7 +187,8 @@ pub struct SearchQuery<'a> {
     index: &'a SearchIndex,
     documents: Range<usize>,
     query: &'a str,
-    finder: Finder<'static>,
+    lowercase: String,
+    required: Vec<(usize, u64)>,
 }
 
 impl SearchQuery<'_> {
@@ -205,24 +204,38 @@ impl Iterator for SearchQuery<'_> {
     fn next(&mut self) -> Option<Self::Item> {
         self.documents.find_map(|document| {
             let meeting = &self.index.catalog[document];
-            if self.finder.find(meeting.search.as_bytes()).is_none() {
+            let document = &self.index.documents[document];
+            if self
+                .required
+                .iter()
+                .any(|&(word, bit)| document[word] & bit == 0)
+                || !meeting.search.contains(&self.lowercase)
+            {
                 return None;
             }
-            let ((text, source), _) = meeting
-                .search_fields()
-                .zip(self.index.documents[document].iter())
-                .find(|&((text, _), field)| {
-                    let lowercase = match field {
-                        FoldedField::Original => text,
-                        FoldedField::PrefilterSuffix(start) => &meeting.search[*start..],
-                        FoldedField::Owned(lowercase) => lowercase,
-                    };
-                    self.finder.find(lowercase.as_bytes()).is_some()
+            let (text, source, lowercase) =
+                meeting.search_fields().find_map(|(text, source)| {
+                    if text.len() < self.lowercase.len() && text.is_ascii() {
+                        return None;
+                    }
+                    let lowercase = text.to_lowercase();
+                    lowercase
+                        .contains(&self.lowercase)
+                        .then_some((text, source, lowercase))
                 })?;
+            // ASCII-only casing differences preserve byte offsets.
+            let snippet = if !self.lowercase.is_empty() && text.eq_ignore_ascii_case(&lowercase) {
+                let ranges = lowercase
+                    .match_indices(&self.lowercase)
+                    .map(|(start, hit)| start..start + hit.len());
+                snippet_with_ranges(text, ranges.collect())
+            } else {
+                make_snippet(text, self.query)
+            };
             Some(SearchHit {
                 meeting_id: meeting.id.clone(),
                 source,
-                snippet: make_snippet(text, self.query),
+                snippet,
             })
         })
     }
