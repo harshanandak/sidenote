@@ -1,5 +1,8 @@
-use super::{SearchIndex, SearchIndexVersion, SearchSource, search};
-use crate::core::{Line, Meeting, Summary};
+use super::{SearchDocument, SearchField, SearchIndex, SearchIndexVersion, SearchSource, search};
+use crate::core::{Line, Meeting, Summary, parse_transcript};
+use std::hint::black_box;
+use std::mem::{size_of, size_of_val};
+use std::time::Instant;
 
 fn meeting(id: &str, title: &str, summary: &str, notes: &str, raw: &str, line: &str) -> Meeting {
     let summary = Summary {
@@ -162,5 +165,107 @@ fn indexed_search_matches_legacy_search_on_synthetic_catalog() {
             assert_eq!(left.source, right.source, "{query:?}");
             assert_eq!(left.snippet, right.snippet, "{query:?}");
         }
+    }
+}
+
+#[test]
+fn stale_prefilter_excludes_new_transcript_words_like_legacy_search() {
+    let mut meeting = meeting("same-id", "Title", "", "", "Old words", "Old words");
+    meeting.transcript_raw = "New words".into();
+    meeting.lines[0].text = "New words".into();
+    let meetings = [meeting];
+    let legacy = search(&meetings, "new words");
+    assert!(legacy.is_empty());
+    let index = SearchIndex::from_meetings(&meetings, VERSION);
+    assert_eq!(index.query("new words").count(), legacy.len());
+}
+
+fn approximate_index_bytes(index: &SearchIndex) -> usize {
+    size_of_val(index)
+        + index.documents.capacity() * size_of::<SearchDocument>()
+        + index
+            .documents
+            .iter()
+            .map(|document| {
+                document.meeting_id.capacity()
+                    + document.prefilter.capacity()
+                    + document.fields.capacity() * size_of::<SearchField>()
+                    + document
+                        .fields
+                        .iter()
+                        .map(|field| {
+                            field.text.capacity()
+                                + field.lowercase.as_ref().map_or(0, String::capacity)
+                        })
+                        .sum::<usize>()
+            })
+            .sum::<usize>()
+}
+
+#[test]
+#[ignore = "benchmark: run explicitly on InstaBox"]
+fn measure_search_index() {
+    const MEETINGS: usize = 2_000;
+    const LINES: usize = 256;
+    const QUERIES: usize = 120;
+    const TERMS: [&str; 6] = [
+        "workshop",
+        "decision memo",
+        "action tracker",
+        "CAFÉ delivery",
+        "segment 224 of archive 1739",
+        "unmatched search term",
+    ];
+    let meetings = (0..MEETINGS)
+        .map(|id| {
+            let raw = (0..LINES)
+                .map(|line| {
+                    format!(
+                        "Segment {line:03} of archive {id:04} covers café delivery, open questions, and the next milestone."
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let notes = if id.is_multiple_of(10) {
+                "Action tracker"
+            } else {
+                ""
+            };
+            let mut meeting = meeting(&id.to_string(), "Workshop", "Decision memo", notes, &raw, "");
+            meeting.lines = parse_transcript(&raw);
+            assert_eq!(meeting.lines.len(), LINES);
+            meeting
+        })
+        .collect::<Vec<_>>();
+    let started = Instant::now();
+    let index = SearchIndex::from_meetings(&meetings, VERSION);
+    let build_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    println!(
+        "meetings={MEETINGS} transcript_lines_per_meeting={LINES} build_ms={build_ms:.3} approximate_index_bytes={}",
+        approximate_index_bytes(&index)
+    );
+
+    for limit in [None, Some(6)] {
+        let mut samples = Vec::with_capacity(QUERIES);
+        for term in TERMS.iter().copied().cycle().take(QUERIES) {
+            let started = Instant::now();
+            let mut query = index.query(term);
+            let hits = black_box(match limit {
+                Some(limit) => query.first_hits(limit),
+                None => query.collect::<Vec<_>>(),
+            });
+            samples.push(started.elapsed());
+            drop(hits);
+        }
+        samples.sort_unstable();
+        let ms = |percentile: usize| {
+            samples[(samples.len() * percentile).div_ceil(100) - 1].as_secs_f64() * 1_000.0
+        };
+        println!(
+            "limit={limit:?} queries={} query_p50_ms={:.3} query_p95_ms={:.3}",
+            samples.len(),
+            ms(50),
+            ms(95)
+        );
     }
 }
