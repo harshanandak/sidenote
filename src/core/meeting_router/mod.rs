@@ -691,6 +691,23 @@ impl Transcript {
         )
     }
 
+    pub(super) fn resolve_original_speakers(&mut self, names: &super::speakers::SpeakerNames) {
+        for source in self
+            .segments
+            .iter_mut()
+            .flat_map(|segment| &mut segment.sources)
+        {
+            let chunk = &mut source.chunk;
+            if chunk.track == "microphone" {
+                chunk.speaker = Some("You".into());
+            } else if let Some(id) = &mut chunk.speaker
+                && id.as_str() != "You"
+            {
+                *id = names.resolve(id).unwrap_or("Them").into();
+            }
+        }
+    }
+
     pub fn original_lines(&self) -> Vec<super::Line> {
         self.segments
             .iter()
@@ -738,11 +755,54 @@ impl Transcript {
                     who: first
                         .filter(|_| timed)
                         .and_then(|o| o.chunk.speaker.clone())
+                        .map(|speaker| {
+                            if super::speakers::hex_id(&speaker) {
+                                "Them".into()
+                            } else {
+                                speaker
+                            }
+                        })
                         .unwrap_or_default(),
                     language: caption,
                     text: s.text_original.clone(),
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod speaker_tests {
+    use super::{english_fallback, jobs};
+    use crate::core::speakers::SpeakerNames;
+    use serde_json::json;
+
+    #[test]
+    fn original_lines_resolve_ids_and_preserve_you() {
+        let baseline = jobs::read_baseline(
+            br#"{"source":"system","start_ms":0,"end_ms":800,"text":"First","speaker":"s1"}
+{"source":"system","start_ms":800,"end_ms":1000,"text":"Second","speaker":"s2"}
+{"source":"microphone","start_ms":1000,"end_ms":1500,"text":"Local","speaker":"You"}
+{"source":"microphone","start_ms":1500,"end_ms":2000,"text":"Local with an ID","speaker":"s1"}"#,
+        )
+        .unwrap();
+        let mut routed =
+            english_fallback(&baseline, &Default::default(), "fixture".into(), "fixture");
+        let names = SpeakerNames::from_manifest(
+            &json!({"status":"complete","speakers":[
+                {"id":"s1","name":"Mira Fennick","from":"call_app"}
+            ]}),
+            false,
+        );
+        assert_eq!(routed.original_lines()[0].who, "Them");
+        routed.resolve_original_speakers(&names);
+        let lines = routed.original_lines();
+        assert_eq!(
+            [lines[0].who.as_str(), lines[1].who.as_str()],
+            ["Mira Fennick", "Them"]
+        );
+        assert_eq!(lines[2].who, "You");
+        assert_eq!(lines[3].who, "You");
+        assert_eq!(routed.baseline[0].speaker.as_deref(), Some("s1"));
     }
 }

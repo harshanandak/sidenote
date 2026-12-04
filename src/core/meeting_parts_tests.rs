@@ -49,6 +49,13 @@ fn prepared_speaker_ids_resolve_by_part_without_changing_inputs() {
     assert_eq!(meeting.lines.len(), 2);
     assert_eq!(meeting.lines[0].who, "Alice");
     assert_eq!(meeting.lines[1].who, "Bob");
+    assert_eq!(
+        ended.prepared_text(
+            &hex,
+            "[00:00:20.400] s1: First\n[00:00:20.500] s1: Second".into(),
+        ),
+        "[00:00:20.400] Alice: First\n[00:00:20.500] Bob: Second"
+    );
     named_part(&hex, "100-1", "New Name", 20_400);
     assert_eq!(ended.prepare_notes(root, &hex).unwrap(), folder);
     assert_eq!(prepared_capture_bytes(&folder), snapshot);

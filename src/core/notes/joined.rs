@@ -4,11 +4,19 @@ use crate::core::{
     self, file_reads,
     meeting_parts::Part,
     meeting_router::fallback::{Reason, RoutingFallback},
-    store_io,
+    speakers, store_io,
 };
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
-pub(super) type Chosen = Option<(String, String, Vec<RoutingFallback>, Option<Language>)>;
+pub(super) type PartSpans = Vec<(String, usize)>;
+pub(super) type Stored = (
+    String,
+    String,
+    Vec<RoutingFallback>,
+    Option<Language>,
+    PartSpans,
+);
+pub(super) type Chosen = Option<Stored>;
 pub(super) struct Retained<'a> {
     pub requested_ms: i64,
     pub parts: &'a [Part],
@@ -27,9 +35,50 @@ struct Reading {
     text: String,
     reasons: Vec<RoutingFallback>,
     parts: Vec<(String, String)>,
+    /// End byte of each part in the unmodified joined text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    part_ends: Vec<usize>,
     /// Absent in readings stored before the word existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     language: Option<Language>,
+}
+impl Reading {
+    fn stored(self, revision: String) -> Stored {
+        let spans = if self.parts.len() == self.part_ends.len() {
+            self.parts
+                .into_iter()
+                .map(|(id, _)| id)
+                .zip(self.part_ends)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        (revision, self.text, self.reasons, self.language, spans)
+    }
+}
+
+pub(super) fn resolve_part_speakers(
+    hex: &Path,
+    spans: &[(String, usize)],
+    raw: &str,
+) -> Option<String> {
+    if spans.is_empty() || spans.last()?.1 != raw.len() {
+        return None;
+    }
+    let mut rendered = String::with_capacity(raw.len());
+    let mut start = 0;
+    for (id, end) in spans {
+        let part = raw.get(start..*end)?;
+        if !queue::valid_id(id) || (!part.is_empty() && !part.ends_with('\n')) {
+            return None;
+        }
+        rendered.push_str(&speakers::resolve_saved_transcript(
+            &hex.join(id),
+            part.into(),
+        ));
+        start = *end;
+    }
+    Some(rendered)
 }
 fn waiting() -> io::Error {
     io::Error::new(
@@ -51,12 +100,7 @@ fn publish(root: &Path, id: &str, folder: &Path, reading: Reading) -> io::Result
         &folder.join("english-transcript.md"),
         reading.text.as_bytes(),
     )?;
-    Ok(Some((
-        revision,
-        reading.text,
-        reading.reasons,
-        reading.language,
-    )))
+    Ok(Some(reading.stored(revision)))
 }
 pub(super) fn pinned(root: &Path, id: &str, pin: &str) -> io::Result<Chosen> {
     if pin.len() != 64 || !pin.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -71,12 +115,7 @@ pub(super) fn pinned(root: &Path, id: &str, pin: &str) -> io::Result<Chosen> {
         && blake3::hash(&bytes).to_hex().as_str() == pin
     {
         let reading: Reading = serde_json::from_slice(&bytes)?;
-        return Ok(Some((
-            pin.into(),
-            reading.text,
-            reading.reasons,
-            reading.language,
-        )));
+        return Ok(Some(reading.stored(pin.into())));
     }
     Ok(None)
 }
@@ -146,6 +185,7 @@ pub(super) fn chosen_with(
                 },
                 reasons: vec![RoutingFallback::new(Reason::PinnedRevisionUnavailable)],
                 parts: Vec::new(),
+                part_ends: Vec::new(),
                 language: Some(Language::EnglishOnly),
             },
         );
@@ -167,6 +207,7 @@ pub(super) fn chosen_with(
         text: String::new(),
         reasons: Vec::new(),
         parts: Vec::new(),
+        part_ends: Vec::new(),
         language: None,
     };
     // As for one recording: routed if any part has Hindi or Telugu text, or every part was sure.
@@ -202,6 +243,7 @@ pub(super) fn chosen_with(
             .text
             .push_str(&core::notes::shift_transcript(&selection.render(), offset)?);
         reading.parts.push((part.id.clone(), selection.revision));
+        reading.part_ends.push(reading.text.len());
         reading.reasons.extend(selection.reasons);
         any_text |= selection
             .transcript
@@ -212,6 +254,9 @@ pub(super) fn chosen_with(
         if reading.text.len() as u64 > file_reads::STORE_MAX {
             return Err(store_io::invalid("Meeting transcript is too large"));
         }
+    }
+    if !reading.text.contains("] s") {
+        reading.part_ends.clear();
     }
     reading.language = Some(if any_text || !any_unsure {
         Language::Routed

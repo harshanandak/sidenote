@@ -238,6 +238,52 @@ fn joined_word(root: &Path, hex: &Path, folder: &Path) -> Option<Language> {
     let pinned = transcript::chosen(root, ID, folder, Some(&pin), 0, now).unwrap();
     pinned.unwrap().language
 }
+
+#[test]
+fn joined_notes_resolve_speakers_without_part_spans() {
+    for old_pin in [false, true] {
+        let (temp, first, settings) = setup();
+        let root = &temp.0;
+        if !old_pin {
+            labs_off(root);
+        }
+        let second = "1793947600000-456";
+        let row = serde_json::json!({"start_ms":1000,"end_ms":2000,"source":"system",
+            "speaker":"s1","text":vec!["synthetic"; 25].join(" ")});
+        fs::write(first.join("transcript.ndjson"), row.to_string()).unwrap();
+        let (hex, folder) = two_parts(root, &first);
+        for (part, name) in [(ID, "Alice"), (second, "Bob")] {
+            let path = hex.join(part).join("manifest.json");
+            let mut manifest: serde_json::Value = store_io::read(&path).unwrap();
+            manifest["speakers"] = serde_json::json!([{"id":"s1","name":name,"from":"call_app"}]);
+            store_io::write(&path, &manifest).unwrap();
+        }
+        let title = "quick-title.json";
+        fs::copy(first.join(title), folder.join(title)).unwrap();
+        let inputs = folder.parent().unwrap();
+        let request = Some(Request::TryAgain);
+        queue::enqueue_in(root, inputs, ID, request, &settings).unwrap();
+        if old_pin {
+            let old = serde_json::json!({"text":transcript::read(&folder).unwrap(),"reasons":[],
+                "parts":[[ID,"first"],[second,"second"]]})
+            .to_string();
+            let pin = blake3::hash(old.as_bytes()).to_hex().to_string();
+            let path = root.join(format!("local/joined-transcripts/{ID}/{pin}.json"));
+            store_io::atomic_write(&path, old.as_bytes()).unwrap();
+            let mut job = queue::read(root, ID).unwrap().unwrap();
+            job.transcript_revision = Some(pin);
+            store_io::write(&root.join(format!("local/notes-jobs/{ID}.json")), &job).unwrap();
+        }
+        let mut helper = Fake::new(vec![Ok(summary()), Ok(sorted())]);
+        drain(root, &settings, &mut helper);
+        let job = queue::read(root, ID).unwrap().unwrap();
+        assert_eq!(job.transcript_revision.is_some(), old_pin);
+        let prompt = &helper.calls[0].0;
+        assert!(prompt.contains("[00:00:01.000] Alice (English):"));
+        assert!(prompt.contains("[00:05:01.000] Bob (English):"));
+    }
+}
+
 #[test]
 fn joined_meeting_is_routed_when_one_part_has_hindi_or_telugu_text() {
     let (root, first, _) = setup();

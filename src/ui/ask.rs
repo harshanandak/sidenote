@@ -1,7 +1,7 @@
 //! The Ask pill keeps its place while prompts, scope, models and answers open above it.
 //!
 //! The panel and thread use Rune's shared motion tokens and follow the system's reduced motion setting.
-use super::ask_settings::{AskOptionsSection, PickerGroup, picker_groups};
+use super::ask_settings::{AskOptionsSection, PickerGroup, local_picker, picker_groups};
 use super::{
     AskRun, State, icons,
     meeting::COLUMN,
@@ -232,7 +232,7 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
         // The card renders its no-agent branch, which builds neither menu's anchor:
         // close both menus here so their dismissal never returns focus to a control
         // that is not built.
-        s.runner_open = false;
+        close_model_picker(s);
         s.ask_settings.scope_open = false;
         tx.focus(no_agent_focus_key(s), true);
     }
@@ -766,7 +766,10 @@ fn prompts_open(s: &State) -> bool {
 fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: usize) {
     // The no-agent branch does not build the options trigger.
     let no_agent = !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none();
-    if s.runner_open && !s.ask_settings.connection.settings.enabled && !no_agent {
+    if s.runner_open
+        && !no_agent
+        && (!s.ask_settings.connection.settings.enabled || local_picker::configured(s))
+    {
         mount_ask_menu(
             s,
             k,
@@ -774,9 +777,7 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
             layer,
             runner_choice(s, p),
             (PICKER_KEY, "Ask model", "ask-wrap", 8.0),
-            |s| {
-                s.runner_open = false;
-            },
+            close_model_picker,
         );
     } else if s.ask_settings.scope_open && !no_agent && card_open(s) {
         let placement = if prompts_open(s) {
@@ -859,7 +860,7 @@ fn options_choices(s: &State, p: Palette, shown: usize) -> AskMenu {
             } else {
                 model.on_press_tx(move |s: &mut State, tx| {
                     s.ask_settings.scope_open = false;
-                    if connected {
+                    if connected && !local_picker::configured(s) {
                         s.open_connection_settings();
                     } else {
                         open_model_picker(s, tx);
@@ -925,11 +926,19 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
     }
 }
 
+pub(super) fn close_model_picker(s: &mut State) {
+    s.ask_settings.local_picker.invalidate();
+    s.runner_open = false;
+}
+
 fn open_model_picker(s: &mut State, tx: &mut Tx) {
+    s.ask_settings.local_picker.invalidate();
     s.ask_settings.scope_open = false;
     s.ask_settings.picker_page = PickerPage::Agents;
     s.runner_open = true;
-    s.reload_runners();
+    if !local_picker::configured(s) {
+        s.reload_runners();
+    }
     if !s.has_agent() && !s.asks.contains_key(&s.ask_key()) && s.runner_error.is_none() {
         // The reload left no agent: the card renders its no-agent branch, which has
         // no options trigger for the picker to return focus to.
@@ -1110,8 +1119,12 @@ fn effort_index(group: &PickerGroup, model: Option<&str>) -> Option<usize> {
 
 fn open_picker_models(s: &mut State, tx: &mut Tx, agent: &'static str, index: usize) {
     s.ask_settings.picker_page = PickerPage::Models(agent);
-    let key =
-        picker_group(s, agent).map_or_else(|| PICKER_RECOVERY.to_owned(), |_| model_key(index));
+    let key = if agent == "Local" {
+        local_picker::FOCUS_KEY.to_owned()
+    } else {
+        s.ask_settings.local_picker.invalidate();
+        picker_group(s, agent).map_or_else(|| PICKER_RECOVERY.to_owned(), |_| model_key(index))
+    };
     tx.focus_when_shown(key, tx.by_keys());
 }
 
@@ -1129,6 +1142,7 @@ fn picker_back(s: &mut State, tx: &mut Tx) -> bool {
         PickerPage::Models(agent) => *agent,
         PickerPage::Agents => return false,
     };
+    s.ask_settings.local_picker.invalidate();
     s.ask_settings.picker_page = PickerPage::Agents;
     tx.focus_when_shown(format!("{PICKER_KEY}-agent-{agent}"), tx.by_keys());
     true
@@ -1172,7 +1186,12 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
     };
     let (default_runner, default_model) = super::ask_settings::default_choice(s);
     let mut menu = AskMenu::default();
-    let default = choice_label(s, default_runner.as_deref(), default_model.as_deref());
+    let local = local_picker::configured(s);
+    let default = if local {
+        picker_label(s)
+    } else {
+        choice_label(s, default_runner.as_deref(), default_model.as_deref())
+    };
     let auto = picker_choice("Auto", p, Some(&default), !overridden);
     let initial = selected.is_none();
     let auto = if initial { auto.autofocus() } else { auto };
@@ -1184,7 +1203,10 @@ fn picker_agents(s: &State, p: Palette, selected: Option<&str>) -> AskMenu {
     let available = picker_groups(s).into_iter().map(|g| (g.0, None));
     let missing = missing_agents(s);
     let missing = missing.iter().map(|&name| (name, Some("Not installed")));
-    let agents = available.chain(missing).chain([("Local", Some("Set up"))]);
+    let agents = available
+        .chain(missing)
+        .filter(|_| !local)
+        .chain([("Local", Some(local_picker::agent_detail(s)))]);
     for (agent, detail) in agents {
         let provider = match agent {
             "Claude Code" => "claude",
@@ -1264,7 +1286,9 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         menu.item(picker_back_row("Back to agents", p));
     }
     menu.section(format!("{agent} models"), p);
-    if let Some((_, runner, models, thinks)) = group {
+    if agent == "Local" {
+        menu.rows.extend(local_picker::rows(s, p));
+    } else if let Some((_, runner, models, thinks)) = group {
         let current = s.ask_model();
         for (index, (label, id)) in models.into_iter().enumerate() {
             let chosen = s.ask_runner_name() == Some(runner.as_str()) && current == id;
@@ -1289,27 +1313,16 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
             menu.section("E Effort · ← Back", p);
         }
     } else {
-        let local = agent == "Local";
-        let status = if local {
-            "Local Ask is not enabled on this computer."
-        } else {
-            "This agent is unavailable. Check that it is installed."
-        };
-        let action = if local { "Set up Local" } else { "Try again" };
+        let status = "This agent is unavailable. Check that it is installed.";
         let status = roles::META.wrap(status, p.warn).px(8.0).py(4.0);
         menu.item(status.role("status"));
         menu.item(
-            ask_menu_row(action, p, None)
+            ask_menu_row("Try again", p, None)
                 .key(PICKER_RECOVERY)
                 .autofocus()
                 .on_press_tx(move |s: &mut State, tx| {
-                    if local {
-                        s.runner_open = false;
-                        s.open_connection_settings();
-                    } else {
-                        s.reload_runners();
-                        open_picker_models(s, tx, agent, 0);
-                    }
+                    s.reload_runners();
+                    open_picker_models(s, tx, agent, 0);
                 }),
         );
         menu.item(
@@ -1412,7 +1425,7 @@ pub(super) fn poll_scroll(s: &mut State, tx: &mut Tx) -> bool {
     if changed {
         tx.animated();
     }
-    changed
+    local_picker::poll(s, tx) || changed
 }
 
 /// Where focus goes when the menus close because the card renders its no-agent branch:
@@ -1932,7 +1945,7 @@ fn overlay_at(
             if s.ask_settings.scope_open {
                 s.ask_settings.scope_open = false;
             } else if s.runner_open {
-                s.runner_open = false;
+                close_model_picker(s);
                 s.ask_settings.thinking_open = false;
             } else if s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open {
                 s.close_transcript_sheet();

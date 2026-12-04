@@ -383,6 +383,7 @@ impl State {
             Ok(Some(meeting)) => {
                 live.session = Some(meeting);
                 live.recovering_part = false;
+                live.audio_recovered_part = Some(part.to_owned());
                 live.phase = Phase::Recording;
                 self.hex
                     .error

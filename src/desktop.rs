@@ -3,6 +3,7 @@ use crate::platform;
 use std::io;
 
 pub mod startup;
+use startup::probe;
 
 pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     if crate::service::role() != crate::service::DeviceRole::Full {
@@ -12,11 +13,13 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     let headless = headless_args(std::env::args().skip(1));
     let offscreen_bench = crate::env_var("SIDENOTE_BENCH_OFFSCREEN").is_some();
     #[cfg(windows)]
+    let _proof_instance = probe::instance_lock();
+    #[cfg(windows)]
     let reconcile = crate::hex_reconcile::enable_startup;
     #[cfg(not(windows))]
     let reconcile = || {};
     let _instance = match launch_instance(
-        headless,
+        headless || probe::active(),
         offscreen_bench,
         platform::single_instance,
         reconcile,
@@ -35,7 +38,11 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
         }
     };
     #[cfg(windows)]
-    let _update_window = if headless || offscreen_bench {
+    let _update_window = if probe::active() {
+        let guard = crate::updates::exclusive("update-window.lock")
+            .unwrap_or_else(|_| probe::fail("STARTUP_PROBE_UPDATE_LOCK"));
+        Some(Some(guard))
+    } else if headless || offscreen_bench {
         None
     } else {
         match crate::updates::window_lock() {
@@ -55,6 +62,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
             }
         }
     };
+    probe::mark(probe::Stage::LocksAcquired, std::time::Instant::now);
     if !headless && !offscreen_bench {
         startup::start(process_started);
     }
@@ -62,6 +70,9 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
         rune::warm_gpu(Default::default());
     }
     open_screens();
+    if probe::active() {
+        probe::fail("STARTUP_PROBE_NATIVE_FRAME_UNAVAILABLE");
+    }
     // Stop Ask and Memory helpers before exiting so their processes and scratch folders go with them.
     crate::core::ask::cancel_all(std::time::Duration::from_secs(3));
     std::process::exit(0);

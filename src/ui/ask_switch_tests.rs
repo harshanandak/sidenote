@@ -373,8 +373,8 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
 }
 
 #[test]
-fn ask_picker_recovers_a_missing_agent_and_offers_local_setup() {
-    if in_parent("ask_picker_recovers_a_missing_agent_and_offers_local_setup") {
+fn ask_picker_recovers_a_missing_agent_and_offers_local_retry() {
+    if in_parent("ask_picker_recovers_a_missing_agent_and_offers_local_retry") {
         return;
     }
     let mut rt = open_draft_model_picker((360.0, 800.0));
@@ -401,10 +401,18 @@ fn ask_picker_recovers_a_missing_agent_and_offers_local_setup() {
     assert!(element(&rt, "ask-model-picker-model-0").focused);
     tap(&mut rt, "ask-model-picker-back");
     tap(&mut rt, "ask-model-picker-agent-Local");
-    let setup = element(&rt, "ask-model-picker-recovery");
+    assert_open_ask_panel_fits(&mut rt, "ask-model-picker-menu", "Ask model");
+    let retry = element(&rt, ask_settings::local_picker::FOCUS_KEY);
+    assert_eq!(retry.label.as_deref(), Some("Try again"));
+    assert!(retry.focused);
+    let model = element(&rt, "ask-local-model-0");
+    assert_eq!(model.label.as_deref(), Some("Local large (30B)"));
+    assert!(!model.focusable && !element(&rt, "ask-local-model-1").focusable);
+    let setup = element(&rt, "ask-model-picker-local-settings");
     assert_eq!(setup.label.as_deref(), Some("Set up Local"));
     tap(&mut rt, "ask-model-picker-use-auto");
-    assert!(element(&rt, "ask-options").focused);
+    assert!(ask_editor(&rt).focused); // Rune focuses the editor inside the wrapper.
+    assert_eq!(rt.state.question.text, "My question");
     assert!(!rt.state.runner_open);
 }
 
@@ -3451,7 +3459,11 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
     if in_parent("ask_card_model_chip_opens_the_picker_above_the_card") {
         return;
     }
-    for (mut rt, _) in ask_card_pages() {
+    use sidenote::core::provider::{LOCAL_URL, OPENROUTER_URL};
+    for (base, mut rt) in [LOCAL_URL, OPENROUTER_URL]
+        .into_iter()
+        .flat_map(|base| ask_card_pages().map(move |(rt, _)| (base, rt)))
+    {
         let mut runner = core::list_runners()
             .unwrap()
             .into_iter()
@@ -3495,6 +3507,7 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
         rt.update(|s, _| {
             let connection = &mut s.ask_settings.connection.settings;
             connection.enabled = true;
+            connection.base_url = base.into();
             connection.model = "local-fixture-model".into();
         });
         settle_ask_bar(&mut rt);
@@ -3502,6 +3515,11 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
         tap(&mut rt, "ask-options");
         assert_rendered(&rt, "local-fixture-model", true);
         tap(&mut rt, "ask-options-model");
+        if base == LOCAL_URL {
+            assert!(rt.state.runner_open);
+            tap(&mut rt, "ask-model-picker-agent-Local");
+            tap(&mut rt, "ask-model-picker-local-settings");
+        }
         assert!(rt.state.on_hex());
         assert_eq!(
             rt.state
