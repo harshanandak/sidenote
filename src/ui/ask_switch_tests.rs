@@ -3458,7 +3458,7 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
     if in_parent("ask_card_model_chip_opens_the_picker_above_the_card") {
         return;
     }
-    use crate::core::provider::{LOCAL_URL, OPENROUTER_URL};
+    use sidenote::core::provider::{LOCAL_URL, OPENROUTER_URL};
     for (base, mut rt) in [LOCAL_URL, OPENROUTER_URL]
         .into_iter()
         .flat_map(|base| ask_card_pages().map(move |(rt, _)| (base, rt)))
