@@ -180,14 +180,16 @@ fn timing_lines_carry_no_title_id_or_path() {
         .filter_map(|line| line.split_once(" listener: timing "))
         .map(|(_, line)| line)
         .collect();
-    assert_eq!(timing.len(), 6, "{timing:#?}");
+    // The first UI observation is the baseline, and requests sent before it have negative times.
+    assert_eq!(timing.len(), 7, "{timing:#?}");
     for (line, pattern) in timing.iter().zip([
-        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=\d+ state=recording has_id=true elapsed_s=12 visible=true prev_sent_ms=none prev_state=none$",
+        r"^ui at_ms=\d+ mono_ms=\d+ shown=none live=none session=none visible=true$",
+        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=recording has_id=true elapsed_s=12 visible=true prev_sent_ms=none prev_state=none$",
         r"^ui at_ms=\d+ mono_ms=\d+ shown=Recording live=Recording session=none visible=true$",
-        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=\d+ state=recording has_id=false elapsed_s=14 visible=true prev_sent_ms=\d+ prev_state=recording$",
-        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=\d+ state=stopping has_id=false elapsed_s=0 visible=true prev_sent_ms=\d+ prev_state=recording$",
+        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=recording has_id=false elapsed_s=14 visible=true prev_sent_ms=-?\d+ prev_state=recording$",
+        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=stopping has_id=false elapsed_s=0 visible=true prev_sent_ms=-?\d+ prev_state=recording$",
         r"^ui at_ms=\d+ mono_ms=\d+ shown=Stopped live=Making session=none visible=true$",
-        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=\d+ state=unknown has_id=false elapsed_s=0 visible=true prev_sent_ms=\d+ prev_state=stopping$",
+        r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=unknown has_id=false elapsed_s=0 visible=true prev_sent_ms=-?\d+ prev_state=stopping$",
     ]) {
         assert!(regex::Regex::new(pattern).unwrap().is_match(line), "{line}");
         assert!(
@@ -196,9 +198,10 @@ fn timing_lines_carry_no_title_id_or_path() {
         );
     }
     let times =
-        regex::Regex::new(r" sent_ms=(\d+) .* prev_sent_ms=(\d+) prev_state=recording$").unwrap();
-    let recording = times.captures(timing[2]).unwrap();
-    let stop = times.captures(timing[3]).unwrap();
+        regex::Regex::new(r" sent_ms=(-?\d+) .* prev_sent_ms=(-?\d+) prev_state=recording$")
+            .unwrap();
+    let recording = times.captures(timing[3]).unwrap();
+    let stop = times.captures(timing[4]).unwrap();
     let prev_sent_ms: i64 = stop[2].parse().unwrap();
     assert_eq!(prev_sent_ms, recording[1].parse::<i64>().unwrap() + 100);
     assert!(
