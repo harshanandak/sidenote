@@ -209,7 +209,7 @@
 
   "src/core/meeting_watch.rs": "ebbc5f6e1098ccd9a234f67fcd468ace7f0b04b42ce693cc52a8f91b38ae7e65",
 
-  "src/core/meetings.rs": "3a9d30c2309b2c533fd1abd6343f35fdb35c37a176874dbbd6aae639551ca740",
+  "src/core/meetings.rs": "8d260aa24063842ccd1f4af2862a1a85809ff4cdca280d1a0f4ff50e932dee14",
 
   "src/core/meetings/paused_delete_tests.rs": "042150a0ac662b1b349a1c0fd1f239b11fe83c785377b4e693715970d9724a9a",
 
@@ -273,7 +273,7 @@
 
   "src/core/notes/tests/translation/qualification.rs": "1c990da814a4ecd3e75ce5956636d29035d2d02058a4bf13f62b446550c632d1",
 
-  "src/core/notes/transcript.rs": "0e9bef092a0ab4ff28d51ab712bbc80f969e07d5dc6bf406c2c26753462daa1f",
+  "src/core/notes/transcript.rs": "1659017f7856b809a812a6d3c504826911eb855022ac9803f5e35f53c9982777",
 
   "src/core/people.rs": "812fb39111ed23031b8d6e573a46b7e1c8a63e061d2d616184d6ef40ac27730e",
 

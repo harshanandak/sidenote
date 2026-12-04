@@ -168,9 +168,8 @@ impl Meeting {
             }
             let raw = Snapshot::read_file(&input.join("transcript.ndjson"), TRANSCRIPT_MAX)?;
             if external {
-                let preferred =
-                    super::super::notes::capture_transcript_override(&input, TRANSCRIPT_MAX)?;
-                let baseline = preferred.as_deref().unwrap_or(&raw);
+                let captured = super::super::notes::capture_with_backup(&input, TRANSCRIPT_MAX)?;
+                let baseline = captured.as_ref().map_or(raw.as_slice(), |(bytes, _)| bytes);
                 let len = (baseline.len() as u64).to_le_bytes();
                 if (baselines.len() + len.len() + baseline.len()) as u64
                     > external_baselines::MAX_BYTES

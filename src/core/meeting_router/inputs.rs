@@ -9,13 +9,17 @@ use std::os::{
 #[cfg(windows)]
 use std::path::PathBuf;
 use std::{
+    borrow::Cow,
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 const JSON_MAX: u64 = 16 * 1024 * 1024;
 const AUDIO_MAX: u64 = 2 * 1024 * 1024 * 1024;
+const TRANSCRIPT: &str = "transcript.ndjson";
+const ORIGINAL: &str = "hex-original/transcript.ndjson";
 #[cfg(test)]
 thread_local! {static BODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
 #[cfg(all(test, target_os = "linux"))]
@@ -337,27 +341,25 @@ impl Snapshot {
     pub fn capture(folder: &Path) -> io::Result<Self> {
         Self::capture_directory(Directory::open(folder)?)
     }
-    fn capture_directory(directory: Directory) -> io::Result<Self> {
-        let mut snapshot = Self {
+    fn new(directory: Directory) -> Self {
+        Self {
             directory,
             files: Vec::new(),
             manifest: Vec::new(),
             transcript: Vec::new(),
             windows: serde_json::Value::Null,
-        };
+        }
+    }
+    fn capture_directory(directory: Directory) -> io::Result<Self> {
+        let mut snapshot = Self::new(directory);
         snapshot
             .add("manifest.json", 1024 * 1024)?
             .ok_or_else(invalid)?;
         snapshot.manifest = snapshot.bytes(0)?;
-        if snapshot
-            .add("hex-original/transcript.ndjson", JSON_MAX)?
-            .is_none()
-        {
-            snapshot
-                .add("transcript.ndjson", JSON_MAX)?
-                .ok_or_else(invalid)?;
+        snapshot.select_transcript(JSON_MAX)?;
+        if snapshot.files.len() == 1 {
+            return Err(invalid());
         }
-        snapshot.transcript = snapshot.bytes(1)?;
         if let Some(index) = snapshot.add("audio-evidence.json", JSON_MAX)? {
             snapshot.windows =
                 serde_json::from_slice(&snapshot.bytes(index)?).map_err(|_| invalid())?;
@@ -366,6 +368,59 @@ impl Snapshot {
             let _ = snapshot.add(name, AUDIO_MAX)?;
         }
         Ok(snapshot)
+    }
+    pub(crate) fn read_transcript(
+        folder: &Path,
+        cap: u64,
+    ) -> io::Result<(Vec<u8>, Option<SystemTime>)> {
+        let mut snapshot = match Directory::open(folder) {
+            Ok(directory) => Self::new(directory),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), None)),
+            Err(error) => return Err(error),
+        };
+        let edited = snapshot.select_transcript(cap)?;
+        Ok((snapshot.transcript, edited))
+    }
+    fn select_transcript(&mut self, cap: u64) -> io::Result<Option<SystemTime>> {
+        let original = self.add(ORIGINAL, cap)?;
+        let Some(original) = original else {
+            if let Some(current) = self.add(TRANSCRIPT, cap)? {
+                self.transcript = self.bytes(current)?;
+            }
+            return Ok(None);
+        };
+        if let Some(current) = self.add(TRANSCRIPT, cap)? {
+            let modified = self.files[current].file.metadata()?.modified()?;
+            if modified > self.files[original].file.metadata()?.modified()? {
+                let manifest = if self.manifest.is_empty() {
+                    match self.directory.file("manifest.json")? {
+                        Some(file) => Cow::Owned(Self::read_with(
+                            Path::new("manifest.json"),
+                            1024 * 1024,
+                            || Ok(file),
+                        )?),
+                        None => Cow::Borrowed(&[][..]),
+                    }
+                } else {
+                    Cow::Borrowed(self.manifest.as_slice())
+                };
+                if !legacy_publication(&manifest, modified) {
+                    let bytes = self.bytes(current)?;
+                    if std::str::from_utf8(&bytes).is_ok_and(|raw| {
+                        raw.lines()
+                            .filter(|line| !line.trim().is_empty())
+                            .all(crate::core::notes::valid_external_row)
+                    }) {
+                        self.files.remove(original);
+                        self.transcript = bytes;
+                        return Ok(Some(modified));
+                    }
+                }
+            }
+            self.files.pop();
+        }
+        self.transcript = self.bytes(original)?;
+        Ok(None)
     }
     fn add(&mut self, name: &'static str, cap: u64) -> io::Result<Option<usize>> {
         let Some(file) = self.directory.file(name)? else {
@@ -470,6 +525,22 @@ impl Snapshot {
         }
         Ok(copy)
     }
+}
+
+fn legacy_publication(manifest: &[u8], modified: SystemTime) -> bool {
+    // The legacy publisher records its timestamp after replacing the transcript.
+    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(manifest) else {
+        return false;
+    };
+    let notes = &manifest["notes"];
+    notes["elapsed_ms"].as_u64() == Some(0)
+        && notes["excerpt_chars"].is_u64()
+        && notes["excerpt_chars"] == notes["transcript_chars"]
+        && notes["generated_at_ms"].as_u64().is_some_and(|published| {
+            modified
+                .duration_since(UNIX_EPOCH)
+                .is_ok_and(|time| time.as_millis() <= u128::from(published))
+        })
 }
 
 #[cfg(all(test, target_os = "linux"))]

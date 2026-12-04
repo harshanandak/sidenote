@@ -4,7 +4,7 @@ use crate::core::{
     store_io,
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, io, path::Path};
+use std::{collections::BTreeMap, io, path::Path, time::SystemTime};
 
 #[derive(Deserialize)]
 struct Row {
@@ -104,25 +104,33 @@ pub(super) fn render(raw: &str) -> String {
 pub(super) fn read(folder: &Path) -> io::Result<String> {
     Ok(render(&String::from_utf8_lossy(&captured(folder)?)))
 }
-pub(crate) fn capture_transcript_override(folder: &Path, cap: u64) -> io::Result<Option<Vec<u8>>> {
-    let original = folder.join("hex-original/transcript.ndjson");
-    match Snapshot::read_file(&original, cap) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    }
-}
 pub(super) fn captured(folder: &Path) -> io::Result<Vec<u8>> {
-    if let Some(original) = capture_transcript_override(folder, file_reads::STORE_MAX)? {
-        return Ok(original);
-    }
-    let bytes = match Snapshot::read_file(&folder.join("transcript.ndjson"), file_reads::STORE_MAX)
-    {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e),
+    Snapshot::read_transcript(folder, file_reads::STORE_MAX).map(|(bytes, _)| bytes)
+}
+
+pub(crate) fn capture_with_backup(
+    folder: &Path,
+    cap: u64,
+) -> io::Result<Option<(Vec<u8>, Option<SystemTime>)>> {
+    match std::fs::symlink_metadata(folder.join("hex-original/transcript.ndjson")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        result => result?,
     };
-    Ok(bytes)
+    Snapshot::read_transcript(folder, cap).map(Some)
+}
+
+pub(crate) fn current_edit(folder: &Path) -> io::Result<Option<(String, SystemTime)>> {
+    Ok(
+        capture_with_backup(folder, file_reads::STORE_MAX)?.and_then(|(bytes, edited)| {
+            edited.map(|modified| (render(&String::from_utf8_lossy(&bytes)), modified))
+        }),
+    )
+}
+
+pub(crate) fn predates_edit(path: &Path, edited: SystemTime) -> bool {
+    file_reads::checked_metadata(path)
+        .and_then(|meta| meta.modified())
+        .map_or(true, |modified| modified < edited)
 }
 #[cfg(test)]
 pub(super) fn chosen(
@@ -156,6 +164,9 @@ pub(super) fn chosen_sized(
             now(),
         )
         .map(|reading| reading.map(joined_selection));
+    }
+    if current_edit(folder)?.is_some() {
+        return Ok(None);
     }
     chosen_part_sized(
         root,
@@ -324,6 +335,12 @@ fn routed_selection(
 }
 pub(super) fn write(folder: &Path) -> io::Result<String> {
     let path = folder.join("english-transcript.md");
+    if let Some((current, modified)) = current_edit(folder)?
+        && predates_edit(&path, modified)
+    {
+        store_io::atomic_write(&path, current.as_bytes())?;
+        return Ok(current);
+    }
     let existing = || -> io::Result<String> {
         String::from_utf8(Snapshot::read_file(&path, file_reads::STORE_MAX)?)
             .map_err(|_| store_io::invalid("Invalid text encoding"))
@@ -345,6 +362,55 @@ pub(super) fn write(folder: &Path) -> io::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hex_deletion_supersedes_saved_transcript_and_notes() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let kept = r#"{"start_ms":0,"end_ms":1000,"source":"system","text":"Keep this fixture"}"#;
+        let removed =
+            r#"{"start_ms":2000,"end_ms":3000,"source":"system","text":"Removed fixture"}"#;
+        let original = format!("{kept}\n{removed}\n");
+        let stamp = |path: &str, contents: &str, seconds| {
+            let path = folder.join(path);
+            std::fs::write(&path, contents).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds))
+                .unwrap();
+        };
+        std::fs::create_dir(folder.join("hex-original")).unwrap();
+        stamp("hex-original/transcript.ndjson", &original, 60);
+        stamp("transcript.ndjson", kept, 61);
+        stamp(
+            "manifest.json",
+            r#"{"status":"complete","notes":{"elapsed_ms":0,"excerpt_chars":32,"transcript_chars":32,"generated_at_ms":62000}}"#,
+            62,
+        );
+        assert_eq!(read(folder).unwrap(), render(&original));
+        stamp("english-transcript.md", &render(&original), 62);
+        stamp("english-summary.json", r#"{"title":"Removed fixture"}"#, 62);
+
+        stamp("manifest.json", r#"{"status":"complete"}"#, 64);
+        stamp("transcript.ndjson", kept, 63);
+        let meeting = crate::core::Meeting::load(folder).unwrap();
+        assert!(!meeting.has_summary());
+        assert!(!meeting.search.contains("removed fixture"));
+        assert_eq!(meeting.transcript_raw, render(kept));
+        assert_eq!(
+            Snapshot::capture(folder).unwrap().transcript,
+            kept.as_bytes()
+        );
+        assert_eq!(write(folder).unwrap(), render(kept));
+
+        stamp("english-transcript.md", &render(kept), 64);
+        stamp("transcript.ndjson", "", 65);
+        assert!(read(folder).unwrap().is_empty());
+        assert!(write(folder).unwrap().is_empty());
+    }
+
     #[test]
     fn sorts_labels_skips_invalid_and_round_trips() {
         let raw = r#"{"start_ms":2300,"source":"system","text":"Second"}

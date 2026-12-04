@@ -474,25 +474,32 @@ impl Meeting {
             .ok_or("Missing meeting id")?
             .to_string_lossy()
             .into_owned();
-        let summary_bytes = match super::file_reads::read(
-            &folder.join("english-summary.json"),
-            super::file_reads::SUMMARY_MAX,
-        ) {
-            Ok(raw) => Some(raw),
-            Err(e)
-                if e.kind() == io::ErrorKind::NotFound
-                    && (pending || folder.join(super::live::NOTES_FILE).is_file()) =>
-            {
-                match super::file_reads::read(
-                    &folder.join("previous-summary.json"),
-                    super::file_reads::SUMMARY_MAX,
-                ) {
-                    Ok(raw) => Some(raw),
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    Err(e) => return Err(e.into()),
+        let edit = super::notes::current_edit(folder)?;
+        let older_than_edit = |path: &Path| {
+            edit.as_ref()
+                .is_some_and(|(_, modified)| super::notes::predates_edit(path, *modified))
+        };
+        let summary_path = folder.join("english-summary.json");
+        let summary_bytes = if older_than_edit(&summary_path) {
+            None
+        } else {
+            match super::file_reads::read(&summary_path, super::file_reads::SUMMARY_MAX) {
+                Ok(raw) => Some(raw),
+                Err(e)
+                    if e.kind() == io::ErrorKind::NotFound
+                        && (pending || folder.join(super::live::NOTES_FILE).is_file()) =>
+                {
+                    match super::file_reads::read(
+                        &folder.join("previous-summary.json"),
+                        super::file_reads::SUMMARY_MAX,
+                    ) {
+                        Ok(raw) => Some(raw),
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                        Err(e) => return Err(e.into()),
+                    }
                 }
+                Err(e) => return Err(e.into()),
             }
-            Err(e) => return Err(e.into()),
         };
         let (summary, summary_raw) = match summary_bytes.as_deref() {
             Some(bytes) => {
@@ -504,7 +511,7 @@ impl Meeting {
             None => (Summary::default(), String::new()),
         };
         let summary_language = super::notes::Language::recorded(&summary_raw);
-        let draft_raw = if folder.parent().is_some_and(|p| p == meetings_dir()) {
+        let draft_raw = if folder.parent().is_some_and(|p| p == meetings_dir()) && edit.is_none() {
             super::notes::draft::read(&state_dir(), folder, &id)?
         } else {
             String::new()
@@ -555,18 +562,21 @@ impl Meeting {
             manifest.title_source.as_deref(),
             &summary_title,
         );
-        let transcript_raw = match super::file_reads::text(
-            &folder.join("english-transcript.md"),
-            super::live::ROLLING_MAX_BYTES,
-        ) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e.into()),
+        let transcript_path = folder.join("english-transcript.md");
+        let transcript_raw = if let Some((current, _)) =
+            edit.as_ref().filter(|_| older_than_edit(&transcript_path))
+        {
+            current.clone()
+        } else {
+            match super::file_reads::text(&transcript_path, super::live::ROLLING_MAX_BYTES) {
+                Ok(raw) => raw,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e.into()),
+            }
         };
         let lines = parse_transcript(&transcript_raw);
-        let routed: Option<super::meeting_router::Transcript> = if folder
-            .parent()
-            .is_some_and(|p| p == meetings_dir())
+        let routed: Option<super::meeting_router::Transcript> = if edit.is_none()
+            && folder.parent().is_some_and(|p| p == meetings_dir())
         {
             let path = state_dir()
                 .join("local/transcripts")
