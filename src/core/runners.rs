@@ -1,3 +1,5 @@
+pub mod discovery;
+
 use super::state_dir;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -71,11 +73,6 @@ pub(super) fn list_runners_at(root: &Path) -> Result<Vec<Runner>, String> {
         .lock()
         .map_err(|_| "Runner configuration lock failed")?;
     load_runners(root, true)
-}
-
-/// Read for the model picker without holding the configuration lock during I/O.
-pub fn runner_snapshot() -> Result<Vec<Runner>, String> {
-    load_runners(&state_dir(), false)
 }
 
 fn load_runners(root: &Path, persist_defaults: bool) -> Result<Vec<Runner>, String> {

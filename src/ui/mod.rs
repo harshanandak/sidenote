@@ -104,9 +104,9 @@ fn found_runners(runners: &[Runner]) -> HashSet<String> {
         .collect()
 }
 
-type RunnerDiscovery = (Vec<Runner>, HashSet<String>);
+type RunnerDiscovery = Result<(Vec<Runner>, HashSet<String>), String>;
 
-fn discover_runners(runners: Result<Vec<Runner>, String>) -> Result<RunnerDiscovery, String> {
+fn discover_runners(runners: Result<Vec<Runner>, String>) -> RunnerDiscovery {
     let runners = ask_runners(runners)?;
     let found = found_runners(&runners);
     Ok((runners, found))
@@ -1224,7 +1224,7 @@ impl State {
         self.apply_runner_discovery(discover_runners(core::list_runners()));
     }
 
-    fn apply_runner_discovery(&mut self, result: Result<RunnerDiscovery, String>) {
+    fn apply_runner_discovery(&mut self, result: RunnerDiscovery) {
         match result {
             Ok((runners, found)) => {
                 self.runner_found = found;

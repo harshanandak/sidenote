@@ -21,13 +21,10 @@ use rune::{
 };
 use rune_kit::{Kit, Markdown, MarkdownStyle, TextInput};
 use rune_motion::tokens::{SNAP, pair};
-use sidenote::core::{self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking};
-use std::{
-    cell::Cell,
-    rc::Rc,
-    sync::{LazyLock, mpsc},
-    thread,
+use sidenote::core::{
+    self, Meeting, Message, ask::SUGGESTIONS, ask_all, ask_options::Thinking, runners::discovery,
 };
+use std::{cell::Cell, rc::Rc, sync::LazyLock};
 
 #[cfg(test)]
 mod dock_tests;
@@ -937,9 +934,7 @@ pub(super) fn close_model_picker(s: &mut State) {
 }
 
 pub(super) fn discard_runner_refresh(s: &mut State) {
-    if let Some(refresh) = &mut s.ask_settings.runner_refresh {
-        refresh.request = RefreshRequest::Discard;
-    }
+    s.ask_settings.runner_refresh.discard();
 }
 
 fn open_model_picker(s: &mut State, tx: &mut Tx) {
@@ -953,118 +948,56 @@ fn open_model_picker(s: &mut State, tx: &mut Tx) {
     tx.focus_when_shown(PICKER_DEFAULT_KEY, tx.by_keys());
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum RefreshRequest {
-    Apply,
-    Discard,
-    Restart,
-}
-
-pub(super) struct RunnerRefresh {
-    pub(super) result: mpsc::Receiver<Result<super::RunnerDiscovery, String>>,
-    pub(super) request: RefreshRequest,
-    pub(super) deadline: f64,
-}
-
 #[cfg(test)]
-pub(super) type RunnerProbe =
-    std::sync::Arc<dyn Fn() -> Result<super::RunnerDiscovery, String> + Send + Sync>;
-
-pub(super) const RUNNER_REFRESH_SECONDS: f64 = 5.0;
-const RUNNER_REFRESH_LIMIT: usize = 2;
-const RUNNER_REFRESH_TIMEOUT: &str = "Checking for agents took too long.";
-
-impl RunnerRefresh {
-    // Callers have superseded the request and can discard any completed result.
-    fn pending(&self) -> bool {
-        matches!(self.result.try_recv(), Err(mpsc::TryRecvError::Empty))
-    }
-}
+pub(super) type RunnerProbe = std::sync::Arc<dyn Fn() -> discovery::Outcome + Send + Sync>;
 
 fn start_runner_refresh(s: &mut State, tx: &mut Tx) {
-    if let Some(refresh) = &mut s.ask_settings.runner_refresh
-        && refresh.pending()
-    {
-        refresh.request = RefreshRequest::Restart;
-        return;
-    }
-    s.ask_settings.runner_refresh = None;
-    s.ask_settings
-        .stalled_runner_refreshes
-        .retain(RunnerRefresh::pending);
-    if s.ask_settings.stalled_runner_refreshes.len() >= RUNNER_REFRESH_LIMIT {
-        s.runner_error = Some(format!(
-            "{RUNNER_REFRESH_TIMEOUT} Previous checks are still running."
-        ));
-        return;
-    }
-    let (send, result) = mpsc::channel();
-    let waker = s.waker.clone();
-    let deadline = tx.clock() + RUNNER_REFRESH_SECONDS;
+    let load = || super::discover_runners(discovery::snapshot());
     #[cfg(test)]
-    let probe = s.ask_settings.runner_probe.clone();
-    s.ask_settings.runner_refresh = match thread::Builder::new().spawn(move || {
-        let discover = || super::discover_runners(core::runners::runner_snapshot());
-        #[cfg(test)]
-        let discover = || probe.map_or_else(discover, |probe| probe());
-        let _ = send.send(discover());
-        if let Some(wake) = waker {
-            wake();
-        }
-    }) {
-        Ok(_) => {
+    let load = {
+        let probe = s.ask_settings.runner_probe.clone();
+        move || probe.map_or_else(load, |probe| probe())
+    };
+    let waker = s.waker.clone();
+    match s
+        .ask_settings
+        .runner_refresh
+        .start(tx.clock(), load, move || {
+            if let Some(wake) = waker {
+                wake();
+            }
+        }) {
+        Ok(Some(deadline)) => {
             s.runner_error = None;
             tx.wake_at(deadline);
-            Some(RunnerRefresh {
-                result,
-                request: RefreshRequest::Apply,
-                deadline,
-            })
         }
-        Err(error) => {
-            s.apply_runner_discovery(Err(format!("Could not start runner discovery: {error}")));
-            None
-        }
-    };
+        Ok(None) => {}
+        Err(error) => s.apply_runner_discovery(Err(error)),
+    }
 }
 
 pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
-    let Some(refresh) = &s.ask_settings.runner_refresh else {
-        return false;
-    };
     let visible = checking_runners(s) && !local_picker::configured(s);
-    if tx.clock() >= refresh.deadline {
-        let expired = s.ask_settings.runner_refresh.take().unwrap();
-        if expired.pending() {
-            s.ask_settings.stalled_runner_refreshes.push(expired);
-        }
-        if visible {
-            s.runner_error = Some(RUNNER_REFRESH_TIMEOUT.into());
-        }
-        return visible;
+    if !visible {
+        discard_runner_refresh(s);
     }
-    if visible && tx.input_waiting() {
+    let defer = visible && tx.input_waiting();
+    if defer {
         // Let queued input reach the picker before its focused row can disappear.
         tx.wake_after(std::time::Duration::ZERO);
-        return false;
     }
-    let result = match refresh.result.try_recv() {
-        Ok(result) => result,
-        Err(mpsc::TryRecvError::Empty) => return false,
-        Err(mpsc::TryRecvError::Disconnected) => Err("Runner discovery stopped.".into()),
+    let result = match s.ask_settings.runner_refresh.poll(tx.clock(), defer) {
+        Some(discovery::Update::Finished(result)) => result,
+        Some(discovery::Update::Restart) => {
+            start_runner_refresh(s, tx);
+            return true;
+        }
+        None => return false,
     };
-    let request = refresh.request;
-    s.ask_settings.runner_refresh = None;
-    if !visible {
-        return false;
-    }
-    if request == RefreshRequest::Restart {
-        start_runner_refresh(s, tx);
-        return true;
-    }
     s.apply_runner_discovery(result);
     if let PickerPage::Models(agent) = s.ask_settings.picker_page
         && tx.focused() == Some(PICKER_RECOVERY)
+        && s.runner_error.is_none()
         && picker_group(s, agent).is_some()
     {
         tx.focus_when_shown(model_key(0), tx.by_keys());
@@ -1073,11 +1006,7 @@ pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn checking_runners(s: &State) -> bool {
-    s.runner_open
-        && s.ask_settings
-            .runner_refresh
-            .as_ref()
-            .is_some_and(|refresh| refresh.request != RefreshRequest::Discard)
+    s.runner_open && s.ask_settings.runner_refresh.pending()
 }
 
 fn no_agent(s: &State, pending: bool) -> bool {

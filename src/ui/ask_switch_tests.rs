@@ -373,13 +373,15 @@ fn ask_model_picker_discards_superseded_discovery() {
         .retain(|name| !name.starts_with("Codex"));
     focus_ask_card(&mut rt);
     tap(&mut rt, "ask-options");
-    let (send, result) = mpsc::channel();
-    rt.state.ask_settings.runner_refresh = Some(ask::RunnerRefresh {
-        result,
-        request: ask::RefreshRequest::Discard,
-        deadline: f64::INFINITY,
-    });
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    rt.state.ask_settings.runner_probe = Some(std::sync::Arc::new(move || {
+        wait.lock().unwrap().recv().unwrap();
+        Err("Obsolete result".into())
+    }));
+    let first_wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-options-model");
+    rt.state.ask_settings.runner_probe = None;
     rt.key(Key::Escape.into());
     rt.frame(0.2);
     assert!(!rt.state.runner_open);
@@ -397,7 +399,8 @@ fn ask_model_picker_discards_superseded_discovery() {
     for _ in 0..3 {
         tap(&mut rt, "ask-model-picker-recovery");
     }
-    send.send(Err("Obsolete result".into())).unwrap();
+    release.send(()).unwrap();
+    first_wake.recv_timeout(Duration::from_secs(5)).unwrap();
     let wake = runner_refresh_wake(&mut rt);
     rt.update_if(ask::poll_runner_refresh);
     finish_runner_refresh(&mut rt, wake);
@@ -424,21 +427,17 @@ fn ask_model_picker_times_out_and_caps_stalled_discovery() {
     tap(&mut rt, "ask-options");
     tap(&mut rt, "ask-options-model");
     tap(&mut rt, "ask-model-picker-agent-OpenCode");
-    for stalled in 1..=2 {
+    for _ in 0..2 {
         starts.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(rt.state.runner_error.is_none());
         tap(&mut rt, "ask-model-picker-model-0");
         assert!(rt.state.ask_settings.pick.is_none());
-        rt.frame(ask::RUNNER_REFRESH_SECONDS + 0.1);
+        rt.frame(core::runners::discovery::TIMEOUT_SECONDS + 0.1);
         assert_eq!(
             rt.state.runner_error.as_deref(),
             Some("Checking for agents took too long.")
         );
-        assert!(rt.state.ask_settings.runner_refresh.is_none());
-        assert_eq!(
-            rt.state.ask_settings.stalled_runner_refreshes.len(),
-            stalled
-        );
+        assert!(!rt.state.ask_settings.runner_refresh.pending());
         assert!(rt.find("ask-model-picker-agent-OpenCode").is_some());
         assert!(rt.find("ask-model-picker-model-0").is_none());
         tap(&mut rt, "ask-model-picker-recovery");
@@ -447,7 +446,7 @@ fn ask_model_picker_times_out_and_caps_stalled_discovery() {
         rt.state.runner_error.as_deref(),
         Some("Checking for agents took too long. Previous checks are still running.")
     );
-    assert!(rt.state.ask_settings.runner_refresh.is_none());
+    assert!(!rt.state.ask_settings.runner_refresh.pending());
     assert_eq!(starts.try_recv(), Err(mpsc::TryRecvError::Empty));
 }
 

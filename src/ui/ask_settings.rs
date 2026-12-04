@@ -43,8 +43,7 @@ pub struct AskSettings {
     pub scope_open: bool,
     pub(super) options_section: Option<AskOptionsSection>,
     pub(super) picker_page: super::ask::PickerPage,
-    pub(super) runner_refresh: Option<super::ask::RunnerRefresh>,
-    pub(super) stalled_runner_refreshes: Vec<super::ask::RunnerRefresh>,
+    pub(super) runner_refresh: core::runners::discovery::Worker,
     #[cfg(test)]
     pub(super) runner_probe: Option<super::ask::RunnerProbe>,
     pub(super) runner_picker_dismissed: bool,
@@ -96,8 +95,7 @@ impl AskSettings {
             scope_open: false,
             options_section: None,
             picker_page: super::ask::PickerPage::Agents,
-            runner_refresh: None,
-            stalled_runner_refreshes: Vec::new(),
+            runner_refresh: Default::default(),
             #[cfg(test)]
             runner_probe: None,
             runner_picker_dismissed: false,
