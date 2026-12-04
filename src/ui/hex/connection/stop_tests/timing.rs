@@ -180,7 +180,7 @@ fn timing_lines_carry_no_title_id_or_path() {
         .filter_map(|line| line.split_once(" listener: timing "))
         .map(|(_, line)| line)
         .collect();
-    assert_eq!(timing.len(), 6);
+    assert_eq!(timing.len(), 6, "{timing:#?}");
     for (line, pattern) in timing.iter().zip([
         r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=\d+ state=recording has_id=true elapsed_s=12 visible=true prev_sent_ms=none prev_state=none$",
         r"^ui at_ms=\d+ mono_ms=\d+ shown=Recording live=Recording session=none visible=true$",
