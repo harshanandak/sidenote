@@ -288,7 +288,9 @@ fn draft_model_picker_fixture(size: (f32, f32)) -> Runtime<State> {
 fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
     let mut rt = draft_model_picker_fixture(size);
     tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-options-model");
+    finish_runner_refresh(&mut rt, wake);
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.state.runner_open && !rt.state.ask_settings.scope_open);
@@ -366,23 +368,37 @@ fn ask_model_picker_discards_superseded_discovery() {
     }
     let mut rt = home_ask(DEFAULT_SIZE, false);
     let path = core::state_dir().join("runners.json");
-    std::fs::write(&path, b"invalid JSON").unwrap();
     rt.state
         .runner_found
         .retain(|name| !name.starts_with("Codex"));
     focus_ask_card(&mut rt);
     tap(&mut rt, "ask-options");
-    let wake = runner_refresh_wake(&mut rt);
+    let (send, result) = mpsc::channel();
+    rt.state.ask_settings.runner_refresh = Some(ask::RunnerRefresh {
+        result,
+        request: ask::RefreshRequest::Discard,
+    });
     tap(&mut rt, "ask-options-model");
-    wake.recv_timeout(Duration::from_secs(5))
-        .expect("the first result should be ready before retrying");
+    rt.key(Key::Escape.into());
+    rt.frame(0.2);
+    assert!(!rt.state.runner_open);
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-model");
 
     let mut runners = rt.state.runners.clone();
+    runners.retain(|runner| core::ask_options::agent_name(runner) != "OpenCode");
     runners[0].name = "Synthetic replacement".into();
     std::fs::write(&path, serde_json::to_vec(&runners).unwrap()).unwrap();
+    tap(&mut rt, "ask-model-picker-agent-OpenCode");
+    tap(&mut rt, "ask-model-picker-model-0");
+    assert!(rt.state.runner_open && rt.state.ask_settings.pick.is_none());
     tap(&mut rt, "ask-model-picker-agent-Codex");
+    for _ in 0..3 {
+        tap(&mut rt, "ask-model-picker-recovery");
+    }
+    send.send(Err("Obsolete result".into())).unwrap();
     let wake = runner_refresh_wake(&mut rt);
-    tap(&mut rt, "ask-model-picker-recovery");
+    rt.update_if(ask::poll_runner_refresh);
     finish_runner_refresh(&mut rt, wake);
     assert!(rt.state.runner_error.is_none());
     assert_eq!(rt.state.runners[0].name, "Synthetic replacement");
@@ -447,7 +463,9 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
     assert_eq!(run.reported_model.as_deref(), Some("synthetic-model"));
 
     tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-options-model");
+    finish_runner_refresh(&mut rt, wake);
     tap(&mut rt, "ask-model-picker-agent-Codex");
     press(&mut rt, Key::Escape, "ask-options");
     assert!(!rt.state.runner_open);
@@ -458,7 +476,9 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
     });
     rt.settle_all();
     rt.frame(0.0);
+    let wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-error-model");
+    finish_runner_refresh(&mut rt, wake);
     assert!(element(&rt, "ask-model-picker-default").focused);
     tap(&mut rt, "ask-model-picker-agent-Codex");
     tap(&mut rt, "ask-model-picker-model-0");
@@ -543,15 +563,9 @@ fn ask_model_picker_exposes_the_full_names_of_long_variants() {
     }
 }
 
-#[test]
-fn ask_picker_closes_when_the_last_runner_disappears() {
-    if in_parent("ask_picker_closes_when_the_last_runner_disappears") {
-        return;
-    }
-    let mut rt = draft_model_picker_fixture(DEFAULT_SIZE);
-    assert!(rt.state.has_agent());
+fn remove_runner_programs(s: &State) {
     let missing = core::state_dir().join("missing-runners");
-    let mut runners = rt.state.runners.clone();
+    let mut runners = s.runners.clone();
     for runner in &mut runners {
         let executable = std::path::Path::new(&runner.program).file_name().unwrap();
         runner.program = missing.join(executable).to_str().unwrap().to_owned();
@@ -561,6 +575,16 @@ fn ask_picker_closes_when_the_last_runner_disappears() {
         serde_json::to_vec(&runners).unwrap(),
     )
     .unwrap();
+}
+
+#[test]
+fn ask_picker_closes_when_the_last_runner_disappears() {
+    if in_parent("ask_picker_closes_when_the_last_runner_disappears") {
+        return;
+    }
+    let mut rt = draft_model_picker_fixture(DEFAULT_SIZE);
+    assert!(rt.state.has_agent());
+    remove_runner_programs(&rt.state);
     tap(&mut rt, "ask-options");
     let wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-options-model");
@@ -575,6 +599,47 @@ fn ask_picker_closes_when_the_last_runner_disappears() {
     assert_ne!(key, "ask-model");
     assert_eq!(key, "ask-recheck");
     assert!(rt.find(key).is_some());
+}
+
+#[test]
+fn ask_model_picker_pending_discovery_stays_in_its_meeting() {
+    if in_parent("ask_model_picker_pending_discovery_stays_in_its_meeting") {
+        return;
+    }
+    let mut rt = draft_model_picker_fixture(DEFAULT_SIZE);
+    rt.update(|s, tx| s.select(MEETING, tx));
+    let found = rt.state.runner_found.clone();
+    remove_runner_programs(&rt.state);
+    for remove_meeting in [false, true] {
+        rt.update(|s, _| s.runner_found.clone_from(&found));
+        settle_ask_bar(&mut rt);
+        focus_ask_card(&mut rt);
+        tap(&mut rt, "ask-options");
+        let wake = runner_refresh_wake(&mut rt);
+        tap(&mut rt, "ask-options-model");
+        assert!(element(&rt, "ask-model-picker-default").focused);
+        assert!(!rt.state.question.focused);
+        wake.recv_timeout(Duration::from_secs(5)).unwrap();
+        rt.state.waker = None;
+        if remove_meeting {
+            let Event::Refreshed(mut snapshot) = navigation_snapshot(&rt.state) else {
+                unreachable!()
+            };
+            snapshot.data.as_mut().unwrap().meetings.clear();
+            rt.update(|s, _| s.apply_event(Event::Refreshed(snapshot)));
+            assert_eq!(rt.state.ask_key(), core::ALL_KEY);
+        } else {
+            rt.poll = Some(poll);
+            rt.on_key = Some(on_key);
+            rt.key(Key::Escape.into());
+            rt.frame(0.2);
+            rt.poll = None;
+            assert_eq!(rt.state.selected.as_deref(), Some(MEETING));
+        }
+        assert!(!rt.state.runner_open);
+        poll_ask_bar(&mut rt);
+        assert_eq!(rt.state.has_agent(), remove_meeting);
+    }
 }
 
 /// The meeting page over one invented meeting that has a structured summary.

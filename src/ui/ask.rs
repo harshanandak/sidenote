@@ -235,6 +235,7 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
         // The card renders its no-agent branch, which builds neither menu's anchor:
         // close both menus here so their dismissal never returns focus to a control
         // that is not built.
+        s.ask_settings.runner_picker_dismissed = s.runner_open;
         close_model_picker(s);
         s.ask_settings.scope_open = false;
         tx.focus(no_agent_focus_key(s), true);
@@ -931,8 +932,14 @@ fn scope_choices(s: &State, p: Palette, menu: &mut AskMenu) {
 
 pub(super) fn close_model_picker(s: &mut State) {
     s.ask_settings.local_picker.invalidate();
-    s.ask_settings.runner_refresh = None;
+    discard_runner_refresh(s);
     s.runner_open = false;
+}
+
+pub(super) fn discard_runner_refresh(s: &mut State) {
+    if let Some(refresh) = &mut s.ask_settings.runner_refresh {
+        refresh.request = RefreshRequest::Discard;
+    }
 }
 
 fn open_model_picker(s: &mut State, tx: &mut Tx) {
@@ -946,32 +953,67 @@ fn open_model_picker(s: &mut State, tx: &mut Tx) {
     tx.focus_when_shown(PICKER_DEFAULT_KEY, tx.by_keys());
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum RefreshRequest {
+    Apply,
+    Discard,
+    Restart,
+}
+
+pub(super) struct RunnerRefresh {
+    pub(super) result: mpsc::Receiver<Result<super::RunnerDiscovery, String>>,
+    pub(super) request: RefreshRequest,
+}
+
 fn start_runner_refresh(s: &mut State) {
-    let (send, receive) = mpsc::channel();
-    s.ask_settings.runner_refresh = Some(receive);
+    if let Some(refresh) = &mut s.ask_settings.runner_refresh
+        && matches!(refresh.result.try_recv(), Err(mpsc::TryRecvError::Empty))
+    {
+        refresh.request = RefreshRequest::Restart;
+        return;
+    }
+    let (send, result) = mpsc::channel();
     let waker = s.waker.clone();
-    thread::spawn(move || {
+    s.ask_settings.runner_refresh = match thread::Builder::new().spawn(move || {
         let _ = send.send(super::discover_runners());
         if let Some(wake) = waker {
             wake();
         }
-    });
+    }) {
+        Ok(_) => Some(RunnerRefresh {
+            result,
+            request: RefreshRequest::Apply,
+        }),
+        Err(error) => {
+            s.apply_runner_discovery(Err(format!("Could not start runner discovery: {error}")));
+            None
+        }
+    };
 }
 
 pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
-    let Some(receiver) = &s.ask_settings.runner_refresh else {
+    let Some(refresh) = &s.ask_settings.runner_refresh else {
         return false;
     };
-    if !s.runner_open || local_picker::configured(s) {
-        s.ask_settings.runner_refresh = None;
-        return true;
+    if checking_runners(s) && tx.input_waiting() {
+        // Let queued input reach the picker before its focused row can disappear.
+        tx.wake_after(std::time::Duration::ZERO);
+        return false;
     }
-    let result = match receiver.try_recv() {
+    let result = match refresh.result.try_recv() {
         Ok(result) => result,
         Err(mpsc::TryRecvError::Empty) => return false,
         Err(mpsc::TryRecvError::Disconnected) => Err("Runner discovery stopped.".into()),
     };
+    let request = refresh.request;
     s.ask_settings.runner_refresh = None;
+    if !s.runner_open || local_picker::configured(s) || request == RefreshRequest::Discard {
+        return false;
+    }
+    if request == RefreshRequest::Restart {
+        start_runner_refresh(s);
+        return true;
+    }
     s.apply_runner_discovery(result);
     if let PickerPage::Models(agent) = s.ask_settings.picker_page
         && tx.focused() == Some(PICKER_RECOVERY)
@@ -983,7 +1025,11 @@ pub(super) fn poll_runner_refresh(s: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn checking_runners(s: &State) -> bool {
-    s.runner_open && s.ask_settings.runner_refresh.is_some()
+    s.runner_open
+        && s.ask_settings
+            .runner_refresh
+            .as_ref()
+            .is_some_and(|refresh| refresh.request != RefreshRequest::Discard)
 }
 
 fn no_agent(s: &State, pending: bool) -> bool {
@@ -1288,7 +1334,10 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
         PickerPage::Effort(agent, model) => (*agent, Some(model)),
     };
     let mut menu = AskMenu::default();
-    let group = picker_group(s, agent);
+    let group = picker_group(s, agent).filter(|_| s.runner_error.is_none());
+    if group.is_some() && checking_runners(s) {
+        menu.section("Checking for agents…", p);
+    }
     if let Some((model, group)) = effort.zip(group.as_ref())
         && let Some(index) = effort_index(group, model.as_deref())
     {
@@ -1305,6 +1354,9 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
                     .focus_fill(fill)
                     .key(effort_key(level))
                     .on_press_tx(move |s: &mut State, tx| {
+                        if checking_runners(s) {
+                            return;
+                        }
                         let Some(group) = picker_group(s, agent)
                             .filter(|g| effort_index(g, model.as_deref()).is_some())
                         else {
@@ -1355,7 +1407,11 @@ fn runner_choice(s: &State, p: Palette) -> AskMenu {
                 })
             } else {
                 let runner = runner.clone();
-                row.on_press(move |s: &mut State| s.choose_ask_pick(runner.clone(), id.clone()))
+                row.on_press(move |s: &mut State| {
+                    if !checking_runners(s) {
+                        s.choose_ask_pick(runner.clone(), id.clone());
+                    }
+                })
             };
             menu.item(row.key(model_key(index)).autofocus());
         }

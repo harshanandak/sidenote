@@ -104,15 +104,12 @@ fn found_runners(runners: &[Runner]) -> HashSet<String> {
         .collect()
 }
 
-struct RunnerDiscovery {
-    runners: Vec<Runner>,
-    found: HashSet<String>,
-}
+type RunnerDiscovery = (Vec<Runner>, HashSet<String>);
 
 fn discover_runners() -> Result<RunnerDiscovery, String> {
     let runners = ask_runners()?;
     let found = found_runners(&runners);
-    Ok(RunnerDiscovery { runners, found })
+    Ok((runners, found))
 }
 
 /// The remembered runner when it can run, else the first one that can. None when no agent is
@@ -1223,13 +1220,13 @@ impl State {
 
     /// Reads the runner list again and looks for each program on PATH.
     pub fn reload_runners(&mut self) {
-        self.ask_settings.runner_refresh = None;
+        ask::discard_runner_refresh(self);
         self.apply_runner_discovery(discover_runners());
     }
 
     fn apply_runner_discovery(&mut self, result: Result<RunnerDiscovery, String>) {
         match result {
-            Ok(RunnerDiscovery { runners, found }) => {
+            Ok((runners, found)) => {
                 self.runner_found = found;
                 self.runners = runners;
                 self.runner_error = None;
@@ -1849,6 +1846,7 @@ impl State {
                     self.rebuild_nav();
                     // An open meeting that has gone away returns to the home list.
                     if self.selected.is_some() && self.current().is_none() {
+                        ask::close_model_picker(self);
                         self.selected = None;
                         self.saved = Saved::default();
                     }
@@ -2215,6 +2213,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     (changed, events)
 }
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    s.ask_settings.runner_picker_dismissed = false;
     let headless = rune::tooling::headless_run().is_some();
     if headless {
         let (_, now) = s
@@ -2335,6 +2334,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.ask_settings.runner_picker_dismissed {
+        return true;
+    }
     if e.key == Key::Escape && nav::dismiss_titlebar_start_notice(s, tx) {
         return true;
     }
