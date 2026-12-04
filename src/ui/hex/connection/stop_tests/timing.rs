@@ -147,12 +147,14 @@ fn timing_lines_carry_no_title_id_or_path() {
     let title = "Synthetic private meeting title";
     let id = "1781111111111-123";
     let path = "/synthetic/private/meeting";
-    let deliver = |state: &mut State, phase: &str, elapsed_s, id| {
+    let mut sent = Instant::now() - Duration::from_millis(600);
+    let mut deliver = |state: &mut State, phase: &str, elapsed_s, id| {
         api.data.lock().unwrap().status_reply = Some(json!({
             "version": 6, "status": "status", "app_version": "test", "model": {},
             "meeting": {"state": phase, "elapsed_seconds": elapsed_s, "id": id, "title": title, "path": path},
         }));
-        let sample = sample_status(|| state.hex.engine.status());
+        sent += Duration::from_millis(100);
+        let sample = (sent, state.hex.engine.status());
         assert!(sample.1.is_ok(), "scripted Hex status failed");
         state
             .events_tx
@@ -163,7 +165,9 @@ fn timing_lines_carry_no_title_id_or_path() {
     deliver(&mut state, "recording", 12, Some(id));
     deliver(&mut state, "recording", 13, Some(id));
     deliver(&mut state, "recording", 14, None);
-    deliver(&mut state, path, 15, Some(id));
+    deliver(&mut state, "recording", 15, None);
+    deliver(&mut state, "stopping", 16, None);
+    deliver(&mut state, path, 17, Some(id));
 
     let log_path = core::log_path();
     assert!(log_path.starts_with(std::env::var_os("SIDENOTE_DATA_DIR").unwrap()));
@@ -173,13 +177,14 @@ fn timing_lines_carry_no_title_id_or_path() {
         .filter_map(|line| line.split_once(" listener: timing "))
         .map(|(_, line)| line)
         .collect();
-    assert_eq!(timing.len(), 5);
+    assert_eq!(timing.len(), 6);
     for (line, pattern) in timing.iter().zip([
-        r"^hex at_ms=\d+ sent_ms=\d+ state=recording has_id=true elapsed_s=12 visible=true$",
+        r"^hex at_ms=\d+ sent_ms=\d+ state=recording has_id=true elapsed_s=12 visible=true prev_sent_ms=none prev_state=none$",
         r"^ui at_ms=\d+ shown=Recording live=Recording session=none visible=true$",
-        r"^hex at_ms=\d+ sent_ms=\d+ state=recording has_id=false elapsed_s=14 visible=true$",
-        r"^hex at_ms=\d+ sent_ms=\d+ state=unknown has_id=false elapsed_s=0 visible=true$",
+        r"^hex at_ms=\d+ sent_ms=\d+ state=recording has_id=false elapsed_s=14 visible=true prev_sent_ms=\d+ prev_state=recording$",
+        r"^hex at_ms=\d+ sent_ms=\d+ state=stopping has_id=false elapsed_s=0 visible=true prev_sent_ms=\d+ prev_state=recording$",
         r"^ui at_ms=\d+ shown=Making live=Making session=none visible=true$",
+        r"^hex at_ms=\d+ sent_ms=\d+ state=unknown has_id=false elapsed_s=0 visible=true prev_sent_ms=\d+ prev_state=stopping$",
     ]) {
         assert!(regex::Regex::new(pattern).unwrap().is_match(line), "{line}");
         assert!(
@@ -187,4 +192,14 @@ fn timing_lines_carry_no_title_id_or_path() {
             "{line}"
         );
     }
+    let times =
+        regex::Regex::new(r" sent_ms=(\d+) .* prev_sent_ms=(\d+) prev_state=recording$").unwrap();
+    let recording = times.captures(timing[2]).unwrap();
+    let stop = times.captures(timing[3]).unwrap();
+    let prev_sent_ms: i64 = stop[2].parse().unwrap();
+    assert!(
+        recording[1].parse::<i64>().unwrap() < prev_sent_ms
+            && prev_sent_ms < stop[1].parse().unwrap(),
+        "the stop line must bracket the change using the intervening recording sample"
+    );
 }

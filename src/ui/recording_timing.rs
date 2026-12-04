@@ -4,8 +4,15 @@ use std::time::Instant;
 
 #[derive(Default)]
 pub(super) struct Last {
-    hex: Option<(&'static str, bool)>,
+    hex: Option<HexSample>,
     ui: Option<Ui>,
+}
+
+#[derive(Clone, Copy)]
+struct HexSample {
+    state: &'static str,
+    has_id: bool,
+    sent_ms: i64,
 }
 
 #[derive(PartialEq, Eq)]
@@ -39,14 +46,20 @@ pub(super) fn observe(s: &mut State, sent: Option<Instant>) {
         };
         let recording = status.recording.as_ref();
         let has_id = recording.is_some_and(|r| r.id.is_some());
-        if s.recording_timing.hex != Some((state, has_id)) {
-            s.recording_timing.hex = Some((state, has_id));
-            let age_ms = i64::try_from(observed.saturating_duration_since(sent).as_millis())
-                .unwrap_or(i64::MAX);
-            let sent_ms = at_ms.saturating_sub(age_ms);
+        let age_ms =
+            i64::try_from(observed.saturating_duration_since(sent).as_millis()).unwrap_or(i64::MAX);
+        let sent_ms = at_ms.saturating_sub(age_ms);
+        let previous = s.recording_timing.hex.replace(HexSample {
+            state,
+            has_id,
+            sent_ms,
+        });
+        if previous.is_none_or(|sample| sample.state != state || sample.has_id != has_id) {
             let elapsed_s = recording.and_then(|r| r.elapsed_seconds).unwrap_or(0);
+            let prev_sent_ms = previous.map_or_else(|| "none".into(), |p| p.sent_ms.to_string());
+            let prev_state = previous.map_or("none", |p| p.state);
             log(&format!(
-                "timing hex at_ms={at_ms} sent_ms={sent_ms} state={state} has_id={has_id} elapsed_s={elapsed_s} visible={visible}"
+                "timing hex at_ms={at_ms} sent_ms={sent_ms} state={state} has_id={has_id} elapsed_s={elapsed_s} visible={visible} prev_sent_ms={prev_sent_ms} prev_state={prev_state}"
             ));
         }
     }
