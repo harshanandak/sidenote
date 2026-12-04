@@ -3922,13 +3922,14 @@ fn ask_card_focus_shows_quick_asks_and_more_on_every_page() {
         let field = rect_of(&rt, "ask-field");
         let row = rect_of(&rt, "ask-top-slot");
         let (height, _) = focused_card_geometry(&rt);
-        // Saved Meeting frame: the focus layer sits 16 px from the bottom, the bar 20 px.
-        let in_meeting = rt.find("meeting-pane").is_some()
-            && element(&rt, "ask-wrap")
-                .path
-                .starts_with(&element(&rt, "meeting-pane").path);
-        let below = if in_meeting { 4.0 } else { 0.0 };
-        assert_eq!((card[3], bottom(card)), (height, bottom(field) + below));
+        // Home shares the meeting-pane key, but only an open saved meeting uses reading_overlay.
+        let saved_meeting = rt.state.page() == nav::Page::Meetings && rt.state.current().is_some();
+        let below = if saved_meeting { 4.0 } else { 0.0 };
+        assert_eq!(
+            (card[3], bottom(card)),
+            (height, bottom(field) + below),
+            "size={size:?}, dark={dark}, saved_meeting={saved_meeting}"
+        );
         assert!(inside(row, card) && bottom(row) <= field[1] + 1.0);
         assert_quick_row_fits(&rt);
         assert!(inside(rect_of(&rt, "ask-more-prompts"), row));
