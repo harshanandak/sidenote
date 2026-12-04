@@ -68,7 +68,24 @@ fn growing_status(api: &Fixture, state: &mut State, id: Option<&'static str>, at
     status(api, state, "recording", id, at);
 }
 
-fn assert_recovered(state: &State, id: &str) {
+fn finish_recording_recovery(state: &mut State) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = state
+            .events_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("recording recovery reply");
+        if let Event::Hex(Msg::RecordingRecovered { worker, .. }) = &event {
+            assert_ne!(*worker, std::thread::current().id());
+            state.apply_event(event);
+            return;
+        }
+        state.apply_event(event);
+    }
+}
+
+fn assert_recovered(state: &mut State, id: &str) {
+    finish_recording_recovery(state);
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.session.as_ref().unwrap().id, id);
     assert_eq!(live.phase, Phase::Recording);
@@ -120,7 +137,7 @@ restart_test!(owned_audio_growth_needs_fresh_unambiguous_samples, {
     assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
     audio(56);
     status(&api, &mut state, "recording", None, START);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
 });
 
 restart_test!(resumed_owner_replaces_the_newer_paused_fallback, {
@@ -140,7 +157,7 @@ restart_test!(resumed_owner_replaces_the_newer_paused_fallback, {
         other.id
     );
     growing_status(&api, &mut state, None, START);
-    assert_recovered(&state, &owner.id);
+    assert_recovered(&mut state, &owner.id);
     assert_eq!(saved(&other.id).phase, parts::Phase::Paused);
 });
 
@@ -157,7 +174,18 @@ restart_test!(wire_start_estimate_can_follow_the_manifest, {
     .unwrap();
     assert_eq!(meeting.parts[0].started_ms, START + 500);
     growing_status(&api, &mut state, None, START + 500);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
+});
+
+restart_test!(owned_audio_growth_survives_whole_second_window_jitter, {
+    let (api, mut state) = restart_fixture();
+    let meeting = owned();
+    audio(44);
+    status(&api, &mut state, "recording", None, START + 2_800);
+    assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
+    audio(48);
+    status(&api, &mut state, "recording", None, START + 3_200);
+    assert_recovered(&mut state, &meeting.id);
 });
 
 restart_test!(idless_polls_keep_the_adopted_and_recovered_clock, {
@@ -201,7 +229,7 @@ restart_test!(old_incomplete_directories_do_not_block_recovery, {
     fs::create_dir_all(hex.join("2000-3")).unwrap();
     fs::write(hex.join("2000-3/manifest.json"), r#"{"status":"complete"}"#).unwrap();
     growing_status(&api, &mut state, None, START);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
 });
 
 restart_test!(transient_status_and_an_empty_wire_id_allow_recovery, {
@@ -212,7 +240,7 @@ restart_test!(transient_status_and_an_empty_wire_id_allow_recovery, {
         assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
     }
     growing_status(&api, &mut state, Some(""), START);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
 });
 
 restart_test!(failed_save_keeps_both_phases_paused_and_allows_retry, {
@@ -225,6 +253,7 @@ restart_test!(failed_save_keeps_both_phases_paused_and_allows_retry, {
     fs::remove_file(&lock).unwrap();
     fs::create_dir(&lock).unwrap();
     growing_status(&api, &mut state, None, START);
+    finish_recording_recovery(&mut state);
     let live = state.live.as_ref().unwrap();
     assert_eq!(live.phase, Phase::Paused);
     assert_eq!(live.session.as_ref().unwrap().phase, parts::Phase::Paused);
@@ -232,5 +261,13 @@ restart_test!(failed_save_keeps_both_phases_paused_and_allows_retry, {
     assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
     audio(52);
     status(&api, &mut state, "recording", None, START);
-    assert_recovered(&state, &meeting.id);
+    assert_recovered(&mut state, &meeting.id);
+});
+
+restart_test!(recording_recovery_runs_off_the_status_thread, {
+    let (api, mut state) = restart_fixture();
+    let meeting = owned();
+    growing_status(&api, &mut state, None, START);
+    assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+    assert_recovered(&mut state, &meeting.id);
 });
