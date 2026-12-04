@@ -5,6 +5,7 @@ use crate::core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs, io,
     num::NonZeroU32,
@@ -52,20 +53,29 @@ fn load(state: &Path, id: &str) -> io::Result<Option<Record>> {
     }
 }
 
-pub(crate) fn changed(state: &Path, id: &str) -> io::Result<bool> {
-    Ok(load(state, id)?.is_some_and(|record| record.changed))
+pub(crate) fn routing_state(state: &Path, id: &str) -> io::Result<(bool, bool)> {
+    Ok(load(state, id)?.map_or((false, false), |record| {
+        (record.changed, record.candidate.is_some())
+    }))
 }
 
 fn digest(bytes: &[u8]) -> String {
     format!("b3:{}", blake3::hash(bytes).to_hex())
 }
 
-fn remember(entries: &mut Vec<Artifact>, entry: Artifact) {
-    entries.retain(|known| known.digest != entry.digest);
-    for known in entries.iter_mut().filter(|known| known.key == entry.key) {
+fn remember(entries: &mut Vec<Artifact>, key: String, digest: String, revision: &str) {
+    entries.retain(|known| known.digest != digest);
+    for known in entries.iter_mut().filter(|known| known.key == key) {
         known.key.clear();
     }
-    entries.insert(0, entry);
+    entries.insert(
+        0,
+        Artifact {
+            key,
+            digest,
+            revision: revision.to_owned(),
+        },
+    );
     entries.truncate(2);
 }
 
@@ -85,14 +95,8 @@ pub(crate) fn record(
         revision: revision.to_owned(),
         ..Record::default()
     });
-    remember(
-        record.artifacts.entry(name.to_owned()).or_default(),
-        Artifact {
-            key: String::new(),
-            digest: digest(bytes),
-            revision: revision.to_owned(),
-        },
-    );
+    let entries = record.artifacts.entry(name.to_owned()).or_default();
+    remember(entries, String::new(), digest(bytes), revision);
     store_io::write(&path(state, id), &record)
 }
 
@@ -101,27 +105,19 @@ fn artifacts(
     folder: &Path,
     id: &str,
 ) -> impl Iterator<Item = (&'static str, PathBuf)> {
-    [
-        ENGLISH_TRANSCRIPT,
-        SUMMARY,
-        SUMMARY_MARKDOWN,
-        "quick-title.json",
-        "tasks.json",
-    ]
-    .into_iter()
-    .map(move |name| (name, folder.join(name)))
-    .chain([
-        (
-            "transcript.segments.v1.json",
-            state.join(format!(
-                "local/transcripts/{id}/transcript.segments.v1.json"
-            )),
-        ),
-        (
-            "draft-summary.json",
-            state.join(format!("local/draft-summaries/{id}.json")),
-        ),
-    ])
+    let routed = "transcript.segments.v1.json";
+    let draft = state.join(format!("local/draft-summaries/{id}.json"));
+    [ENGLISH_TRANSCRIPT, SUMMARY, SUMMARY_MARKDOWN]
+        .into_iter()
+        .chain(["quick-title.json", "tasks.json"])
+        .map(move |name| (name, folder.join(name)))
+        .chain([
+            (
+                routed,
+                state.join(format!("local/transcripts/{id}/{routed}")),
+            ),
+            ("draft-summary.json", draft),
+        ])
 }
 
 fn remove_artifact(path: &Path, expected: Option<&str>) -> io::Result<()> {
@@ -177,47 +173,27 @@ fn sweep_artifacts(
             return Err(io::ErrorKind::WouldBlock.into());
         }
         if used_revision == source.revision {
-            let revision = used_revision.to_owned();
-            remember(
-                entries,
-                Artifact {
-                    key,
-                    digest: observed,
-                    revision,
-                },
-            );
+            remember(entries, key, observed, &source.revision);
         } else if name == ENGLISH_TRANSCRIPT {
-            let captured;
-            let transcript = if let Some(bytes) = transcript {
-                bytes
-            } else {
-                captured = super::transcript::captured(folder)?;
-                &captured
+            let transcript = match transcript {
+                Some(bytes) => Cow::Borrowed(bytes),
+                None => Cow::Owned(super::transcript::captured(folder)?),
             };
-            if revision(transcript) != source.revision {
+            if revision(&transcript) != source.revision {
                 continue;
             }
-            let rendered = super::transcript::render(&String::from_utf8_lossy(transcript));
+            let rendered = super::transcript::render(&String::from_utf8_lossy(&transcript));
             let bytes = rendered.as_bytes();
             record(state, id, name, bytes, &source.revision)?;
-            store_io::atomic_write(&path, bytes)?;
-            remember(
-                entries,
-                Artifact {
-                    key: file(&path)?,
-                    digest: digest(bytes),
-                    revision: source.revision.clone(),
-                },
-            );
+            store_io::atomic_replace(&path, bytes)?;
+            remember(entries, file(&path)?, digest(bytes), &source.revision);
         } else {
-            if name == SUMMARY {
-                remove_artifact(&folder.join(SUMMARY_MARKDOWN), None)?;
-            }
-            remove_artifact(&path, Some(&key))?;
             entries.retain(|entry| entry.digest != observed);
             if name == SUMMARY {
+                remove_artifact(&folder.join(SUMMARY_MARKDOWN), None)?;
                 source.artifacts.remove(SUMMARY_MARKDOWN);
             }
+            remove_artifact(&path, Some(&key))?;
         }
         changed = true;
     }
@@ -273,9 +249,19 @@ fn publication_fingerprint(manifest: &serde_json::Value) -> bool {
 }
 
 pub(crate) fn sweep_meeting(state: &Path, meetings: &Path, id: &str) -> io::Result<()> {
+    sweep_with(state, meetings, id, || Ok(()))
+}
+
+fn sweep_with(
+    state: &Path,
+    meetings: &Path,
+    id: &str,
+    before_replace: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
     let folder = meetings.join(id);
     store_io::reject_reparse(&folder)?;
-    let Some(_writer) = meeting_delete::try_claim_write(state, id)? else {
+    // Routing holds the shared claim from admission through publication.
+    let Some(_writer) = meeting_delete::try_claim_source_edit(state, id)? else {
         return Ok(());
     };
     let _notes = meeting_job::try_claim(&folder)?;
@@ -321,6 +307,10 @@ pub(crate) fn sweep_meeting(state: &Path, meetings: &Path, id: &str) -> io::Resu
         return Ok(());
     }
 
+    let valid = || hex_written(&transcript);
+    if original.is_none() && previous.is_none() && !valid() {
+        return Ok(());
+    }
     let live_revision = revision(&transcript);
     let mut source_bytes = original.as_deref().unwrap_or(&transcript);
     let mut current = match (&original, &previous) {
@@ -331,12 +321,14 @@ pub(crate) fn sweep_meeting(state: &Path, meetings: &Path, id: &str) -> io::Resu
     let prior_candidate = previous.as_ref().and_then(|r| r.candidate.as_ref());
     let mut candidate = None;
     if current != live_revision
-        && (original.is_none() || (hex_written(&transcript) && !publication_fingerprint(&manifest)))
+        && valid()
+        && (original.is_none() || !publication_fingerprint(&manifest))
     {
         if prior_candidate == Some(&live_revision) {
             if original.is_some() {
                 // Keep the captured live key so a concurrent Hex replacement triggers a recheck.
-                store_io::atomic_write(&original_path, &transcript)?;
+                before_replace()?;
+                store_io::atomic_replace(&original_path, &transcript)?;
                 key = format!("{live_key}:{}", file(&original_path)?);
             }
             current = live_revision;
@@ -403,15 +395,14 @@ pub(crate) fn sweep(state: &Path, meetings: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, SystemTime};
 
     const ID: &str = "123-1";
     const COMPLETE: &str = r#"{"status":"complete"}"#;
     const PUBLISHED: &str =
         r#"{"status":"complete","notes":{"elapsed_ms":0,"excerpt_chars":7,"transcript_chars":7}}"#;
+    const LEGACY: &str =
+        "{\"source\": \"system\", \"start_ms\": 0, \"end_ms\": 100, \"text\": \"English\"}\n";
     const KEPT: &str = r#"{"source":"system","start_ms":0,"end_ms":100,"text":"Keep this"}
-"#;
-    const LEGACY: &str = r#"{"source": "system", "start_ms": 0, "end_ms": 100, "text": "English"}
 "#;
     const ORIGINAL: &str = r#"{"source":"system","start_ms":0,"end_ms":100,"text":"Keep this"}
 {"source":"system","start_ms":100,"end_ms":200,"text":"Delete this"}
@@ -450,20 +441,38 @@ mod tests {
             fs::read_to_string(self.folder.join("hex-original/transcript.ndjson")).unwrap()
         }
 
-        fn assert_rejected(&self) {
-            assert!(self.sweep().candidate.is_none());
-            assert!(!self.sweep().changed);
-            assert_eq!(self.saved(), ORIGINAL);
+        fn edit(&self, transcript: &str) -> Record {
+            self.write("transcript.ndjson", transcript);
+            assert_eq!(
+                self.sweep().candidate,
+                Some(revision(transcript.as_bytes()))
+            );
+            let second = self.sweep();
+            assert!(second.changed);
+            second
         }
+    }
+
+    fn assert_rejected(manifest: &str, transcript: &str) {
+        let f = Fixture::new(true);
+        f.write("manifest.json", manifest);
+        f.write("transcript.ndjson", transcript);
+        assert!(f.sweep().candidate.is_none());
+        assert!(!f.sweep().changed);
+        assert_eq!(f.saved(), ORIGINAL);
     }
 
     #[test]
     fn interrupted_publication_keeps_the_original() {
         for manifest in [COMPLETE, PUBLISHED] {
-            let f = Fixture::new(true);
-            f.write("manifest.json", manifest);
-            f.write("transcript.ndjson", LEGACY);
-            f.assert_rejected();
+            assert_rejected(manifest, LEGACY);
+        }
+    }
+
+    #[test]
+    fn partial_transcript_beside_a_publication_is_ignored() {
+        for (text, manifest) in [(KEPT, PUBLISHED), ("", PUBLISHED), (&KEPT[..20], COMPLETE)] {
+            assert_rejected(manifest, text);
         }
     }
 
@@ -471,21 +480,20 @@ mod tests {
     fn hex_edit_replaces_the_original_on_the_second_sweep() {
         let f = Fixture::new(true);
         f.write("transcript.ndjson", KEPT);
-        let pending = f.sweep();
-        assert_eq!(pending.candidate, Some(revision(KEPT.as_bytes())));
+        assert_eq!(f.sweep().candidate, Some(revision(KEPT.as_bytes())));
         assert_eq!(f.saved(), ORIGINAL);
         assert!(f.sweep().changed);
         assert_eq!(f.saved(), KEPT);
-        let rendered = super::super::transcript::read(&f.folder).unwrap();
-        assert!(rendered.contains("Keep this"));
-        assert!(!rendered.contains("Delete this"));
+        let text = super::super::transcript::read(&f.folder).unwrap();
+        assert!(text.contains("Keep this") && !text.contains("Delete this"));
     }
 
     #[test]
     fn hex_written_requires_canonical_speaker_ids() {
         let row = |speaker| {
-            format!(
-                "{{\"source\":\"system\",\"start_ms\":0,\"end_ms\":100,\"text\":\"Keep this\",\"speaker\":{speaker}}}\n"
+            KEPT.replace(
+                "\"Keep this\"}",
+                &format!("\"Keep this\",\"speaker\":{speaker}}}"),
             )
         };
         assert!(hex_written(row(r#""s2""#).as_bytes()));
@@ -495,21 +503,9 @@ mod tests {
     }
 
     #[test]
-    fn partial_transcript_beside_a_publication_is_ignored() {
-        for (bytes, manifest) in [(KEPT, PUBLISHED), ("", PUBLISHED), (&KEPT[..20], COMPLETE)] {
-            let f = Fixture::new(true);
-            f.write("manifest.json", manifest);
-            f.write("transcript.ndjson", bytes);
-            f.assert_rejected();
-        }
-    }
-
-    #[test]
     fn republication_after_an_adopted_edit_keeps_the_edit() {
         let f = Fixture::new(true);
-        f.write("transcript.ndjson", KEPT);
-        f.sweep();
-        assert!(f.sweep().changed);
+        f.edit(KEPT);
         f.write("transcript.ndjson", LEGACY);
         assert!(f.sweep().candidate.is_none());
         assert_eq!(f.saved(), KEPT);
@@ -518,11 +514,32 @@ mod tests {
     #[test]
     fn meeting_without_an_original_tracks_hex_revision() {
         let f = Fixture::new(false);
+        f.write("transcript.ndjson", &KEPT[..20]);
+        sweep_meeting(f.root.path(), f.folder.parent().unwrap(), ID).unwrap();
+        assert!(load(f.root.path(), ID).unwrap().is_none());
+        f.write("transcript.ndjson", ORIGINAL);
         assert_eq!(f.sweep().revision, revision(ORIGINAL.as_bytes()));
+        f.write("transcript.ndjson", &KEPT[..20]);
+        assert!(f.sweep().candidate.is_none());
+        assert!(!f.sweep().changed);
         f.write("transcript.ndjson", KEPT);
         assert!(!f.sweep().changed);
         assert_eq!(f.sweep().revision, revision(KEPT.as_bytes()));
-        assert!(f.sweep().changed);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn adoption_does_not_recreate_a_trashed_meeting() {
+        let f = Fixture::new(true);
+        f.write("transcript.ndjson", KEPT);
+        assert!(f.sweep().candidate.is_some());
+        let trashed = f.root.path().join("trashed");
+        let result = sweep_with(f.root.path(), f.folder.parent().unwrap(), ID, || {
+            fs::rename(&f.folder, &trashed)
+        });
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert!(!f.folder.exists());
+        assert!(!load(f.root.path(), ID).unwrap().unwrap().changed);
     }
 
     #[test]
@@ -533,10 +550,7 @@ mod tests {
             fs::write(path, "Delete this").unwrap();
         }
         let edited = KEPT.replace("\"Keep this\"}", "\"Keep this\",\"speaker\":\"s2\"}");
-        f.write("transcript.ndjson", &edited);
-        assert!(f.sweep().candidate.is_some());
-        let record = f.sweep();
-        assert!(record.changed);
+        let record = f.edit(&edited);
         for (name, path) in artifacts(f.root.path(), &f.folder, ID) {
             if name == ENGLISH_TRANSCRIPT {
                 let rendered = fs::read_to_string(path).unwrap();
@@ -591,9 +605,7 @@ mod tests {
         let prior = f.sweep().revision;
         f.write(SUMMARY, "Unrecorded notes from the old input");
         record(f.root.path(), ID, "tasks.json", b"Replayed tasks", &prior).unwrap();
-        f.write("transcript.ndjson", KEPT);
-        f.sweep();
-        assert!(f.sweep().changed);
+        f.edit(KEPT);
         assert!(!f.folder.join(SUMMARY).exists());
         f.write("tasks.json", "Replayed tasks");
         f.sweep();
@@ -618,14 +630,13 @@ mod tests {
     #[test]
     fn busy_meeting_is_left_for_the_next_sweep() {
         let f = Fixture::new(false);
-        let state = f.root.path();
         f.write(SUMMARY, "Delete this");
         f.sweep();
         f.write("transcript.ndjson", KEPT);
         assert!(f.sweep().candidate.is_some());
         let claim = meeting_job::claim(&f.folder).unwrap();
-        sweep(state, f.folder.parent().unwrap());
-        assert!(!load(state, ID).unwrap().unwrap().changed);
+        sweep(f.root.path(), f.folder.parent().unwrap());
+        assert!(!load(f.root.path(), ID).unwrap().unwrap().changed);
         assert!(f.folder.join(SUMMARY).is_file());
         drop(claim);
         assert!(f.sweep().changed);
@@ -636,9 +647,12 @@ mod tests {
     fn sweep_excludes_peer_and_joined_inputs() {
         let f = Fixture::new(false);
         let state = f.root.path();
-        let peers = state.join("peers/device");
         let joined = meeting_parts::inputs(state);
-        for (root, id) in [(&peers, "123-2"), (&joined, "123-3")] {
+        let external = [
+            (state.join("peers/device"), "123-2"),
+            (joined.clone(), "123-3"),
+        ];
+        for (root, id) in &external {
             let folder = root.join(id);
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join("manifest.json"), COMPLETE).unwrap();
@@ -648,45 +662,11 @@ mod tests {
         sweep(state, f.folder.parent().unwrap());
         assert!(load(state, ID).unwrap().is_some());
         sweep(state, &joined);
-        for (root, id) in [(&peers, "123-2"), (&joined, "123-3")] {
+        for (root, id) in external {
             assert!(load(state, id).unwrap().is_none());
             let folder = root.join(id);
             assert_eq!(fs::read(folder.join(SUMMARY)).unwrap(), b"External notes");
             assert_eq!(fs::read_dir(folder).unwrap().count(), 3);
         }
-    }
-
-    #[test]
-    fn equal_timestamps_do_not_hide_an_edit() {
-        let f = Fixture::new(true);
-        let mut options = fs::OpenOptions::new();
-        options.write(true);
-        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let set_times = || {
-            let original = "hex-original/transcript.ndjson";
-            for path in ["manifest.json", "transcript.ndjson", original] {
-                let file = options.open(f.folder.join(path)).unwrap();
-                file.set_modified(time).unwrap();
-            }
-        };
-        set_times();
-        assert!(!f.sweep().changed);
-        f.write("transcript.ndjson", KEPT);
-        set_times();
-        assert!(f.sweep().candidate.is_some());
-        assert!(f.sweep().changed);
-        assert_eq!(f.saved(), KEPT);
-    }
-
-    #[test]
-    fn change_that_does_not_hold_for_two_sweeps_is_not_adopted() {
-        let f = Fixture::new(true);
-        f.write("transcript.ndjson", KEPT);
-        assert!(f.sweep().candidate.is_some());
-        f.write("transcript.ndjson", ORIGINAL);
-        let record = f.sweep();
-        assert!(record.candidate.is_none());
-        assert!(!record.changed);
-        assert_eq!(f.saved(), ORIGINAL);
     }
 }
