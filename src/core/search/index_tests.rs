@@ -10,11 +10,8 @@ fn meeting(id: &str, title: &str, summary: &str, notes: &str, raw: &str, line: &
         title: summary.into(),
         ..Summary::default()
     };
-    let search = format!(
-        "{title}\n{}\n{notes}\n{raw}",
-        summary.texts().collect::<Vec<_>>().join("\n")
-    )
-    .to_lowercase();
+    let summary_text = summary.texts().collect::<Vec<_>>().join("\n");
+    let search = format!("{title}\n{summary_text}\n{notes}\n{raw}").to_lowercase();
     Meeting {
         folder: Default::default(),
         device: None,
@@ -58,12 +55,8 @@ fn limited_query_stops_after_six_hits() {
     assert!(query.first_hits(0).is_empty());
     assert_eq!(query.documents.len(), 10);
     let hits = query.first_hits(6);
-    assert_eq!(
-        hits.iter()
-            .map(|hit| hit.meeting_id.as_str())
-            .collect::<Vec<_>>(),
-        ["0", "2", "3", "5", "6", "7"]
-    );
+    let ids: Vec<_> = hits.iter().map(|hit| hit.meeting_id.as_str()).collect();
+    assert_eq!(ids, ["0", "2", "3", "5", "6", "7"]);
     assert_eq!(query.documents.len(), 2);
     assert_eq!(query.first_hits(6).len(), 2);
     assert!(query.first_hits(6).is_empty());
@@ -95,10 +88,8 @@ fn indexed_search_preserves_source_priority_unicode_ranges_and_order() {
         assert_eq!(hit.snippet.matches.as_slice(), &[range]);
     }
     let expansion = index.query("i").first_hits(1).pop().unwrap();
-    assert_eq!(
-        expansion.snippet.matches.as_slice(),
-        std::slice::from_ref(&(0..2))
-    );
+    let expected = std::slice::from_ref(&(0..2));
+    assert_eq!(expansion.snippet.matches.as_slice(), expected);
 }
 
 #[test]
@@ -200,6 +191,14 @@ fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
     (catalog_bytes, index_bytes)
 }
 
+#[cfg(target_os = "linux")]
+fn rss_kb() -> i64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("read process status");
+    let line = status.lines().find(|line| line.starts_with("VmRSS:"));
+    let kb = line.unwrap().split_ascii_whitespace().nth(1);
+    kb.unwrap().parse().expect("parse VmRSS")
+}
+
 #[test]
 #[ignore = "benchmark: run explicitly on InstaBox"]
 fn measure_search_index() {
@@ -214,14 +213,11 @@ fn measure_search_index() {
         "segment 224 of archive 1739",
         "unmatched search term",
     ];
+    let body = "covers café delivery, open questions, and the next milestone.";
     let meetings = (0..MEETINGS)
         .map(|id| {
             let raw = (0..LINES)
-                .map(|line| {
-                    format!(
-                        "Segment {line:03} of archive {id:04} covers café delivery, open questions, and the next milestone."
-                    )
-                })
+                .map(|line| format!("Segment {line:03} of archive {id:04} {body}"))
                 .collect::<Vec<_>>()
                 .join("\n");
             let notes = if id.is_multiple_of(10) {
@@ -229,14 +225,22 @@ fn measure_search_index() {
             } else {
                 ""
             };
-            let meeting = meeting(&id.to_string(), "Workshop", "Decision memo", notes, &raw, &raw);
+            let meeting_id = id.to_string();
+            let meeting = meeting(&meeting_id, "Workshop", "Decision memo", notes, &raw, &raw);
             assert_eq!(meeting.lines.len(), LINES);
             meeting
         })
         .collect::<Vec<_>>();
+    #[cfg(target_os = "linux")]
+    let rss_catalog_kb = rss_kb();
     let started = Instant::now();
     let index = SearchIndex::from_meetings(Arc::new(meetings), VERSION);
     let build_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    #[cfg(target_os = "linux")]
+    println!(
+        "rss_catalog_kb={rss_catalog_kb} rss_index_added_kb={}",
+        rss_kb() - rss_catalog_kb
+    );
     let (catalog_bytes, index_added_bytes) = approximate_bytes(&index);
     println!(
         "meetings={MEETINGS} transcript_lines_per_meeting={LINES} build_ms={build_ms:.3} approximate_catalog_bytes={catalog_bytes} approximate_index_added_bytes={index_added_bytes}"
@@ -255,14 +259,8 @@ fn measure_search_index() {
             drop(hits);
         }
         samples.sort_unstable();
-        let ms = |percentile: usize| {
-            samples[(samples.len() * percentile).div_ceil(100) - 1].as_secs_f64() * 1_000.0
-        };
-        println!(
-            "limit={limit:?} queries={} query_p50_ms={:.3} query_p95_ms={:.3}",
-            samples.len(),
-            ms(50),
-            ms(95)
-        );
+        let p50 = samples[samples.len().div_ceil(2) - 1].as_secs_f64() * 1_000.0;
+        let p95 = samples[(samples.len() * 95).div_ceil(100) - 1].as_secs_f64() * 1_000.0;
+        println!("limit={limit:?} queries={QUERIES} query_p50_ms={p50:.3} query_p95_ms={p95:.3}");
     }
 }
