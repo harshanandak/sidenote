@@ -408,6 +408,8 @@ fn ask_picker_recovers_a_missing_agent_and_offers_local_retry() {
     let model = element(&rt, "ask-local-model-0");
     assert_eq!(model.label.as_deref(), Some("Local large (30B)"));
     assert!(!model.focusable && !element(&rt, "ask-local-model-1").focusable);
+    let setup = element(&rt, "ask-model-picker-local-settings");
+    assert_eq!(setup.label.as_deref(), Some("Set up Local"));
     tap(&mut rt, "ask-model-picker-use-auto");
     assert!(ask_editor(&rt).focused); // Rune focuses the editor inside the wrapper.
     assert_eq!(rt.state.question.text, "My question");

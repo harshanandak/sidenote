@@ -153,17 +153,18 @@ pub(in crate::ui) fn rows(s: &State, p: Palette) -> Vec<El> {
         .child(roles::META.wrap(status, color).role("status"))
         .children((!detail.is_empty()).then(|| roles::META.wrap(detail, p.faint)))
         .child(row().gap(6.0).child(retry_button).child(auto));
-    let mut rows = vec![panel];
-    if configured {
-        rows.push(
-            widgets::menu_row("Connection settings", p, None, None, None)
-                .key("ask-model-picker-local-settings")
-                .on_press(|s: &mut State| {
-                    close_model_picker(s);
-                    s.open_connection_settings();
-                }),
-        );
-    }
+    let settings_label = if configured {
+        "Connection settings"
+    } else {
+        "Set up Local"
+    };
+    let setup_row = widgets::menu_row(settings_label, p, None, None, None)
+        .key("ask-model-picker-local-settings")
+        .on_press(|s: &mut State| {
+            close_model_picker(s);
+            s.open_connection_settings();
+        });
+    let mut rows = vec![panel, setup_row];
     let names = if !reachable && models.is_empty() {
         vec!["Local large (30B)", "Local small (8B)"]
     } else {
