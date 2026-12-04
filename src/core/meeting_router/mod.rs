@@ -697,7 +697,10 @@ impl Transcript {
             .iter_mut()
             .flat_map(|segment| &mut segment.sources)
         {
-            if let Some(id) = &mut source.chunk.speaker
+            let chunk = &mut source.chunk;
+            if chunk.track == "microphone" {
+                chunk.speaker = Some("You".into());
+            } else if let Some(id) = &mut chunk.speaker
                 && id.as_str() != "You"
             {
                 *id = names.resolve(id).unwrap_or("Them").into();
@@ -779,7 +782,8 @@ mod speaker_tests {
         let baseline = jobs::read_baseline(
             br#"{"source":"system","start_ms":0,"end_ms":800,"text":"First","speaker":"s1"}
 {"source":"system","start_ms":800,"end_ms":1000,"text":"Second","speaker":"s2"}
-{"source":"microphone","start_ms":1000,"end_ms":1500,"text":"Local","speaker":"You"}"#,
+{"source":"microphone","start_ms":1000,"end_ms":1500,"text":"Local","speaker":"You"}
+{"source":"microphone","start_ms":1500,"end_ms":2000,"text":"Local with an ID","speaker":"s1"}"#,
         )
         .unwrap();
         let mut routed =
@@ -798,6 +802,7 @@ mod speaker_tests {
             ["Mira Fennick", "Them"]
         );
         assert_eq!(lines[2].who, "You");
+        assert_eq!(lines[3].who, "You");
         assert_eq!(routed.baseline[0].speaker.as_deref(), Some("s1"));
     }
 }

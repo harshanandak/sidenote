@@ -105,14 +105,25 @@ fn parse_named_rolling(raw: &str, names: &SpeakerNames) -> Vec<LiveLine> {
 pub enum Read {
     /// The file is not there yet: Hex has not written a word.
     Waiting,
-    /// The transcript and speaker table have the same size and time as the last read.
+    /// The transcript stamp and manifest outcome match the last read.
     Same,
     Lines(Vec<LiveLine>, Stamp),
 }
 
-/// Size and time of the rolling transcript and manifest at a read.
+type FileStamp = (u64, Option<SystemTime>);
+
+/// Size and time of the rolling transcript, with the outcome of reading the manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stamp((u64, Option<SystemTime>), Option<(u64, Option<SystemTime>)>);
+pub struct Stamp {
+    rolling: FileStamp,
+    manifest: ManifestStamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManifestStamp {
+    Readable(Option<FileStamp>),
+    Unreadable,
+}
 
 #[cfg(any(test, all(windows, feature = "desktop")))]
 pub fn read_rolling_text(folder: &Path) -> io::Result<Vec<LiveLine>> {
@@ -136,15 +147,23 @@ pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
     let manifest_stamp = super::file_reads::checked_metadata(&folder.join("manifest.json"))
         .ok()
         .map(|meta| (meta.len(), meta.modified().ok()));
-    let stamp = Stamp((meta.len(), meta.modified().ok()), manifest_stamp);
+    let mut stamp = Stamp {
+        rolling: (meta.len(), meta.modified().ok()),
+        manifest: ManifestStamp::Readable(manifest_stamp),
+    };
     if manifest_stamp.is_some() && last == Some(stamp) {
         return Ok(Read::Same);
     }
-    let raw = super::file_reads::read(&path, ROLLING_MAX_BYTES)?;
     let manifest = super::speakers::manifest(folder).ok();
+    if manifest.is_none() {
+        stamp.manifest = ManifestStamp::Unreadable;
+        if last == Some(stamp) {
+            return Ok(Read::Same);
+        }
+    }
+    let raw = super::file_reads::read(&path, ROLLING_MAX_BYTES)?;
     let names =
         SpeakerNames::from_manifest(manifest.as_ref().unwrap_or(&serde_json::Value::Null), true);
-    let stamp = Stamp(stamp.0, manifest.and(manifest_stamp));
     Ok(Read::Lines(
         parse_named_rolling(&String::from_utf8_lossy(&raw), &names),
         stamp,
@@ -608,6 +627,9 @@ mod tests {
         ] {
             if let Some(manifest) = manifest {
                 fs::write(folder.join("manifest.json"), manifest).unwrap();
+            } else if last.is_some() {
+                // New rolling content must still be picked up while the manifest is unreadable.
+                fs::write(folder.join(ROLLING_FILE), format!("{NAMED_ROLLING}\n")).unwrap();
             }
             let Read::Lines(lines, stamp) = read_rolling(folder, last).unwrap() else {
                 panic!("expected rolling lines");
@@ -620,6 +642,28 @@ mod tests {
                 assert_eq!(read_rolling(folder, last).unwrap(), Read::Same);
             }
         }
+    }
+
+    #[test]
+    fn unchanged_rolling_does_not_refresh_while_manifest_is_unreadable() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let manifest = folder.join("manifest.json");
+        fs::write(folder.join(ROLLING_FILE), NAMED_ROLLING).unwrap();
+        fs::write(&manifest, b"{").unwrap();
+        let Read::Lines(_, stamp) = read_rolling(folder, None).unwrap() else {
+            panic!("expected initial rolling lines");
+        };
+        for _ in 0..2 {
+            let reads = super::super::file_reads::Scope::begin();
+            assert_eq!(read_rolling(folder, Some(stamp)).unwrap(), Read::Same);
+            assert_eq!(reads.stats().bytes, 1);
+        }
+        fs::write(&manifest, RECORDING_NAMES).unwrap();
+        let Read::Lines(lines, _) = read_rolling(folder, Some(stamp)).unwrap() else {
+            panic!("expected a refresh after the manifest recovered");
+        };
+        assert_eq!(lines[0].speaker.as_deref(), Some("Alice"));
     }
 
     #[test]
