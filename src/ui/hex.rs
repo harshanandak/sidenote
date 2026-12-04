@@ -22,6 +22,7 @@ use serde_json::Value;
 pub use settings::{
     nav_docked, nav_open, sidebar as settings_sidebar, tick as settings_tick, toggle_nav,
 };
+use sidenote::core::meeting_parts::{Meeting, PendingStartRecovery};
 use sidenote::hex_engine::{
     AudioRetention, Capabilities, EngineState, Feature, HexEngine, HexError, ModelInfo, ModelState,
     RecordStopResult, Recording, Setting, StartFailure, StartOutcome, StatusSample, Support,
@@ -154,6 +155,19 @@ pub enum Msg {
     Install(InstallState, Option<Installation>),
     ObservedStatus(StatusSample),
     RecoveryStatus(StatusSample),
+    RecordingRecovered {
+        worker: thread::ThreadId,
+        session: u64,
+        id: String,
+        part: String,
+        result: std::io::Result<Option<Meeting>>,
+    },
+    PendingStartsRecovered {
+        worker: thread::ThreadId,
+        session: Option<u64>,
+        hidden: Vec<(String, i64)>,
+        shown: Option<(i64, Meeting, PendingStartRecovery)>,
+    },
     WatcherStopped,
     StopStatus(Instant, StatusSample),
     RecheckStart(StatusSample),
@@ -218,6 +232,8 @@ pub struct HexState {
     pub status: Option<Result<EngineState, HexError>>,
     pub(super) last_status_request: Option<Instant>,
     pub(super) part_recovery_sample: Option<(Instant, String, [Option<u64>; 2])>,
+    pub(super) restored_pending_starts: Vec<(String, i64)>,
+    pub(super) pending_recovery_in_flight: bool,
     pub(super) connection: connection::Connection,
     was_running: bool,
     settings_status_pending: bool,
@@ -291,6 +307,8 @@ impl Default for HexState {
             status: None,
             last_status_request: None,
             part_recovery_sample: None,
+            restored_pending_starts: Vec::new(),
+            pending_recovery_in_flight: false,
             connection: connection::Connection::default(),
             was_running: false,
             settings_status_pending: false,
@@ -538,7 +556,7 @@ impl State {
     }
 
     /// Runs `work` on its own thread and delivers the result to the UI.
-    fn hex_spawn(&self, work: impl FnOnce(HexEngine) -> Msg + Send + 'static) -> bool {
+    pub(super) fn hex_spawn(&self, work: impl FnOnce(HexEngine) -> Msg + Send + 'static) -> bool {
         let engine = self.hex.engine.clone();
         let events = self.events_tx.clone();
         let waker = self.waker.clone();
@@ -663,11 +681,30 @@ impl State {
             Msg::ObservedStatus(sample) => {
                 self.hex_observed_event(sample);
             }
+            Msg::RecordingRecovered {
+                worker,
+                session,
+                id,
+                part,
+                result,
+            } => {
+                debug_assert_ne!(worker, thread::current().id());
+                self.parts_recording_recovered(session, &id, &part, result);
+            }
             Msg::RecoveryStatus(sample) => {
                 self.hex.connection.finish_recovery(Instant::now());
                 if !matches!(&sample.1, Err(HexError::Timeout | HexError::Failed { .. })) {
                     self.hex_observed_event(sample);
                 }
+            }
+            Msg::PendingStartsRecovered {
+                worker,
+                session,
+                hidden,
+                shown,
+            } => {
+                debug_assert_ne!(worker, thread::current().id());
+                self.parts_pending_starts_recovered(session, &hidden, shown);
             }
             Msg::WatcherStopped => self.hex.visibility = None,
             Msg::StopStatus(deadline, r) => self.hex_stop_status(deadline, r),
@@ -851,6 +888,9 @@ impl State {
         if !matches!(result, Err(HexError::Timeout | HexError::Failed { .. })) {
             self.hex.last_status_request = Some(*sent);
         }
+        if let Ok(status) = result {
+            self.recording_timing.observe_hex(status, *sent);
+        }
         true
     }
 
@@ -934,6 +974,17 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
+        if self
+            .hex
+            .start_recheck_after
+            .is_some_and(|after| now > after)
+            && self.hex.last_status_request.is_none_or(|last| now >= last)
+            && self.hex.start_command.is_none()
+            && !self.hex.pending_recovery_in_flight
+            && self.hex_stop_confirmed()
+        {
+            self.hex.start_recheck_after = None;
+        }
         if !self.hex_fresh_recording() || recording_id(self).is_some() {
             self.hex.part_recovery_sample = None;
         }
@@ -975,12 +1026,10 @@ impl State {
         if self.hex.start_observation.is_none()
             && self.hex.start_command.is_none()
             && !self.hex_record_busy()
-            && self.pending_recording_start()
             && self.hex.last_status_request == Some(now)
             && self.hex_stop_confirmed()
-            && self.start_confirmation_left_at(now) == Some(Duration::ZERO)
         {
-            self.parts_recover_interrupted_start();
+            self.parts_recover_interrupted_starts(now);
         }
         self.hex_refresh_if_due();
         // A minimize can slip past the focus event; this catches it on the next sample.
@@ -1226,6 +1275,10 @@ impl State {
             || (self.hex_recording() && !matches!(self.hex.status, Some(Ok(_))))
     }
 
+    pub(super) fn hex_start_was_unidentified(&self) -> bool {
+        self.hex.start_failure == Some(START_SOURCE_MISSING)
+    }
+
     pub(super) fn hex_has_starting_target(&self) -> bool {
         !self.hex.connection.expired()
             && matches!(&self.hex.status, Some(Ok(state)) if state.meeting_state == "starting"
@@ -1356,6 +1409,15 @@ impl State {
     pub(super) fn hex_fresh_recording(&self) -> bool {
         !self.hex.connection.expired()
             && matches!(&self.hex.status, Some(Ok(state)) if state.meeting_state == "recording")
+    }
+
+    #[cfg(test)]
+    pub(super) fn hex_fixture_requested_start(&mut self) {
+        self.hex.start_observation = Some(StartObservation {
+            requested_at: Instant::now() - Duration::from_millis(1),
+            recording_seen: false,
+            resolved: None,
+        });
     }
 
     pub(super) fn hex_start_recording_observed(&self) -> bool {

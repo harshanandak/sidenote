@@ -194,6 +194,7 @@ pub struct Manifest {
     pub created_at_ms: Option<i64>,
     pub duration_ms: Option<f64>,
     pub export_path: Option<String>,
+    speakers: serde_json::Value,
 }
 /// quick-title.json, written seconds after Stop by hex-meeting-quick-title.ps1 while the notes are
 /// still being made. The notes' own title replaces it once english-summary.json lands.
@@ -285,6 +286,7 @@ pub struct Meeting {
     pub routed_revision: String,
     /// The language word stamped in the summary on screen (`made_by.language_passes`), if any.
     pub summary_language: Option<super::notes::Language>,
+    pub notes_freshness: super::notes::freshness::NotesFreshness,
     /// The user's own notes from `notes.md`, typed during the meeting (or imported). Empty when none.
     pub notes: String,
     pub lines: Vec<Line>,
@@ -449,13 +451,13 @@ impl std::error::Error for InvalidSummary {}
 
 impl Meeting {
     pub fn load(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Self::load_inner(folder, false)
+        Self::load_inner(folder, false, None, None)
     }
     pub fn load_pending(folder: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         if !Self::pending_complete(folder)? {
             return Err("Meeting is not complete".into());
         }
-        Self::load_inner(folder, true)
+        Self::load_inner(folder, true, None, None)
     }
     fn pending_complete(folder: &Path) -> Result<bool, Box<dyn std::error::Error + Send + Sync>> {
         let raw = super::file_reads::text(&folder.join("manifest.json"), 1024 * 1024)?;
@@ -468,6 +470,8 @@ impl Meeting {
     fn load_inner(
         folder: &Path,
         pending: bool,
+        joined: Option<(&super::meeting_parts::Meeting, &Path)>,
+        notes_state: Option<&Path>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let id = folder
             .file_name()
@@ -563,6 +567,23 @@ impl Meeting {
             Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
             Err(e) => return Err(e.into()),
         };
+        let local_state =
+            (notes_state.is_none() && folder.parent() == Some(&meetings_dir())).then(state_dir);
+        let notes_freshness = super::notes::freshness::observe(
+            notes_state.or(local_state.as_deref()),
+            folder,
+            &id,
+            &transcript_raw,
+        );
+        let names = super::speakers::SpeakerNames::from_rows(
+            manifest.speakers.as_array().map(Vec::as_slice),
+            manifest.status.as_deref() == Some("complete"),
+        );
+        let transcript_raw = if let Some((session, hex)) = joined {
+            session.prepared_text(hex, transcript_raw)
+        } else {
+            names.render_saved(transcript_raw)
+        };
         let lines = parse_transcript(&transcript_raw);
         let routed: Option<super::meeting_router::Transcript> = if folder
             .parent()
@@ -580,6 +601,10 @@ impl Meeting {
         } else {
             None
         };
+        let routed = routed.map(|mut transcript| {
+            transcript.resolve_original_speakers(&names);
+            transcript
+        });
         let routed_revision = routed.as_ref().map(|r| r.revision()).unwrap_or_default();
         let mut minutes = manifest
             .duration_ms
@@ -615,6 +640,7 @@ impl Meeting {
             routed,
             routed_revision,
             summary_language,
+            notes_freshness,
             notes,
             lines,
             started,
@@ -897,7 +923,11 @@ fn scan_catalog_with(
                     continue;
                 }
                 let folder = super::meeting_parts::inputs(state).join(&session.id);
-                let loaded = scan_pending(&folder).inspect_err(|error| {
+                let show_linked_text = session.phase != Phase::Ended
+                    || (session.terminal_reason == Some(TerminalReason::EndedInHex)
+                        && session.requested_parts < session.parts.len());
+                let joined = (!show_linked_text).then_some((&session, local));
+                let loaded = scan_pending(&folder, joined, None).inspect_err(|error| {
                     if let Some(count) = skipped.as_deref_mut() {
                         if error.is::<InvalidSummary>() {
                             *count += 1;
@@ -908,9 +938,6 @@ fn scan_catalog_with(
                 });
                 if let Ok(Some(mut m)) = loaded {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
-                    let show_linked_text = session.phase != Phase::Ended
-                        || (session.terminal_reason == Some(TerminalReason::EndedInHex)
-                            && session.requested_parts < session.parts.len());
                     if show_linked_text && let Ok(text) = session.view_text(local) {
                         m.lines = parse_transcript(&text);
                         m.transcript_raw = text;
@@ -1036,9 +1063,9 @@ fn scan_in_filtered(
                     }
                 };
                 let loaded = if saved {
-                    Meeting::load(&folder).map(Some)
+                    Meeting::load_inner(&folder, false, None, pending.then_some(state)).map(Some)
                 } else if pending {
-                    scan_pending(&folder)
+                    scan_pending(&folder, None, Some(state))
                 } else {
                     continue;
                 };
@@ -1067,9 +1094,11 @@ fn scan_in_filtered(
 
 fn scan_pending(
     folder: &Path,
+    joined: Option<(&super::meeting_parts::Meeting, &Path)>,
+    notes_state: Option<&Path>,
 ) -> Result<Option<Meeting>, Box<dyn std::error::Error + Send + Sync>> {
     match Meeting::pending_complete(folder) {
-        Ok(true) => Meeting::load_inner(folder, true).map(Some),
+        Ok(true) => Meeting::load_inner(folder, true, joined, notes_state).map(Some),
         Ok(false) => Ok(None),
         Err(error)
             if error
@@ -1107,6 +1136,44 @@ pub fn nice_date(date: &str) -> String {
     NaiveDate::parse_from_str(date, "%Y-%m-%d")
         .map(|d| d.format("%-d %b").to_string())
         .unwrap_or_else(|_| date.into())
+}
+
+#[cfg(test)]
+#[test]
+fn original_speaker_rename_changes_catalog_revision_without_english_transcript() {
+    use super::meeting_router::{english_fallback, jobs};
+
+    let id = "1800000000000-949";
+    let folder = meetings_dir().join(id);
+    let routed_dir = state_dir().join("local/transcripts").join(id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::create_dir_all(&routed_dir).unwrap();
+    let baseline =
+        jobs::read_baseline(br#"{"source":"system","speaker":"s1","text":"Original words"}"#)
+            .unwrap();
+    let routed = english_fallback(&baseline, &Default::default(), "fixture".into(), "fixture");
+    fs::write(
+        routed_dir.join("transcript.segments.v1.json"),
+        serde_json::to_vec(&routed).unwrap(),
+    )
+    .unwrap();
+    let load = |name: &str| {
+        let manifest = serde_json::json!({
+            "status": "complete",
+            "speakers": [{"id": "s1", "name": name, "from": "user"}],
+        });
+        fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        let meeting = Meeting::load_pending(&folder).unwrap();
+        assert_eq!(
+            meeting.routed.as_ref().unwrap().original_lines()[0].who,
+            name
+        );
+        meeting
+    };
+    let before = load("Alice");
+    let after = load("Bob");
+    assert!(before.transcript_raw.is_empty() && after.transcript_raw.is_empty());
+    assert_ne!(before.routed_revision, after.routed_revision);
 }
 
 #[cfg(test)]

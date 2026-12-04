@@ -1,0 +1,202 @@
+use regex::Regex;
+use serde_json::Value;
+use std::{collections::BTreeMap, io, num::NonZeroU32, path::Path, sync::LazyLock};
+
+static SAVED_STAMP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[0-9]{2,}:[0-5][0-9]:[0-5][0-9](?:\.[0-9]{3})?$").unwrap());
+
+pub(super) fn manifest(folder: &Path) -> io::Result<Value> {
+    Ok(serde_json::from_slice(&super::file_reads::read(
+        &folder.join("manifest.json"),
+        1024 * 1024,
+    )?)?)
+}
+
+#[derive(Default)]
+pub(super) struct SpeakerNames(Option<BTreeMap<String, String>>);
+
+impl SpeakerNames {
+    pub fn from_manifest(manifest: &Value, rolling: bool) -> Self {
+        Self::from_rows(
+            manifest["speakers"].as_array().map(Vec::as_slice),
+            manifest["status"] == if rolling { "recording" } else { "complete" },
+        )
+    }
+
+    pub fn from_rows(rows: Option<&[Value]>, matching_phase: bool) -> Self {
+        Self(rows.map(|rows| {
+            let mut names = BTreeMap::new();
+            for row in rows.iter().filter(|_| matching_phase) {
+                if let (Some(id), Some(name), Some("call_app" | "calendar" | "user")) = (
+                    row["id"].as_str(),
+                    row["name"].as_str(),
+                    row["from"].as_str(),
+                ) && hex_id(id)
+                    && let Some(name) = clean_name(name)
+                {
+                    names.entry(id.to_owned()).or_insert(name);
+                }
+            }
+            names
+        }))
+    }
+
+    pub fn lookup(&self, id: &str) -> Option<&str> {
+        self.0.as_ref()?.get(id).map(String::as_str)
+    }
+
+    pub fn resolve<'a>(&'a self, speaker: &'a str) -> Option<&'a str> {
+        let speaker = speaker.trim();
+        self.lookup(speaker).or_else(|| {
+            // Before Hex's table, Sidenote also accepted literal names in this field.
+            (self.0.is_none() && !speaker.is_empty() && !hex_id(speaker)).then_some(speaker)
+        })
+    }
+}
+
+pub(super) fn hex_id(speaker: &str) -> bool {
+    speaker
+        .strip_prefix('s')
+        .and_then(|digits| digits.parse::<NonZeroU32>().ok())
+        .is_some_and(|id| format!("s{id}") == speaker)
+}
+
+fn clean_name(raw: &str) -> Option<String> {
+    let visible: String = raw
+        .chars()
+        .filter_map(|c| {
+            if c.is_whitespace() {
+                Some(' ')
+            } else if c.is_control()
+                || matches!(c, '*' | '\x60' | '[' | ']' | '<' | '>' | '\\'
+            | '\u{061C}' | '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{E0000}'..='\u{E007F}')
+            {
+                None
+            } else {
+                Some(c)
+            }
+        })
+        .collect();
+    let spaced = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name: String = spaced.chars().take(64).collect();
+    let name = name.trim_end();
+    (!name.is_empty()
+        && !["You", "Them", "Speaker", "Notes"]
+            .iter()
+            .any(|label| name.eq_ignore_ascii_case(label)))
+    .then(|| name.to_owned())
+}
+
+impl SpeakerNames {
+    pub fn render_saved(&self, raw: String) -> String {
+        render_saved(raw, |_, id| self.lookup(id))
+    }
+}
+
+pub(super) fn render_saved<'a>(
+    raw: String,
+    lookup: impl Fn(&str, &str) -> Option<&'a str>,
+) -> String {
+    if !raw.contains("] s") {
+        return raw;
+    }
+    let mut rendered = String::with_capacity(raw.len());
+    for line in raw.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if let Some((time, rest)) = trimmed
+            .strip_prefix('[')
+            .and_then(|line| line.split_once("] "))
+            && SAVED_STAMP.is_match(time)
+            && let Some((id, suffix)) = rest.find([' ', ':']).map(|end| rest.split_at(end))
+            && hex_id(id)
+            && (suffix.starts_with(" (") || suffix.starts_with(':'))
+        {
+            let name = lookup(time, id).unwrap_or("Them");
+            let label = name.split_whitespace().collect::<Vec<_>>().join("_");
+            let indent = &line[..line.len() - trimmed.len()];
+            rendered.push_str(&format!("{indent}[{time}] {label}{suffix}"));
+        } else {
+            rendered.push_str(line);
+        }
+    }
+    rendered
+}
+
+pub(super) fn resolve_saved_transcript(folder: &Path, raw: String) -> String {
+    if !raw.contains("] s") {
+        return raw;
+    }
+    SpeakerNames::from_manifest(&manifest(folder).unwrap_or_default(), false).render_saved(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn first_valid_speaker_row_wins() {
+        let names = SpeakerNames::from_manifest(
+            &json!({"status":"complete","speakers":[
+                {"id":"s1","name":"Wrong origin","from":"other"},
+                {"id":"s1","name":"You","from":"call_app"},
+                {"id":"s1","name":"[Mira]  Fennick","from":"call_app"},
+                {"id":"s1","name":"Later duplicate","from":"user"},
+                {"id":"s01","name":"Invalid ID","from":"user"}
+            ]}),
+            false,
+        );
+        assert_eq!(names.lookup("s1"), Some("Mira Fennick"));
+        assert_eq!(names.lookup("s01"), None);
+    }
+
+    #[test]
+    fn saved_speaker_labels_keep_indentation() {
+        let names = SpeakerNames::from_manifest(
+            &json!({"status":"complete","speakers":[{"id":"s1","name":"Alice","from":"call_app"}]}),
+            false,
+        );
+        assert_eq!(
+            names.render_saved("  [00:00:01] s1 (English): Hello\n".into()),
+            "  [00:00:01] Alice (English): Hello\n"
+        );
+        assert_eq!(
+            names.render_saved("  [00:00:01] s1: Hello (again)\n[00:00:02] s2: Bye".into()),
+            "  [00:00:01] Alice: Hello (again)\n[00:00:02] Them: Bye"
+        );
+        assert_eq!(
+            names.render_saved("  [example] s1: retry\n[00:00:01.234] s1: Hello".into()),
+            "  [example] s1: retry\n[00:00:01.234] Alice: Hello"
+        );
+    }
+
+    #[test]
+    fn saved_lines_resolve_known_and_unknown_speaker_ids_without_changing_baseline() {
+        use crate::core::{
+            meeting_router::{english_fallback, jobs},
+            meetings::parse_transcript,
+            notes::render_joined_transcript,
+        };
+
+        let source = r#"{"source":"system","start_ms":0,"end_ms":800,"text":"First","speaker":"s1"}
+{"source":"system","start_ms":800,"end_ms":1000,"text":"Second","speaker":"s2"}"#;
+        let baseline = jobs::read_baseline(source.as_bytes()).unwrap();
+        let routed = english_fallback(&baseline, &Default::default(), "fixture".into(), "fixture");
+        let names = SpeakerNames::from_manifest(
+            &json!({"status":"complete","speakers":[
+                {"id":"s1","name":"Mira Fennick","from":"call_app"}
+            ]}),
+            false,
+        );
+        let raw = render_joined_transcript(source);
+        let unnamed = SpeakerNames::default().render_saved(raw.clone());
+        assert_eq!(parse_transcript(&unnamed)[0].who, "Them");
+        let lines = parse_transcript(&names.render_saved(raw));
+        assert_eq!(
+            [lines[0].who.as_str(), lines[1].who.as_str()],
+            ["Mira Fennick", "Them"]
+        );
+        assert_eq!(routed.baseline[0].speaker.as_deref(), Some("s1"));
+    }
+}

@@ -294,6 +294,8 @@ pub struct Live {
     pause_save_pending: bool,
     notes_request: std::sync::Weak<()>,
     recovering_part: bool,
+    recovery_in_flight: bool,
+    audio_recovered_part: Option<String>,
     parts_checked: Option<Instant>,
     // Session-local recording identity; never included in timing records.
     pub(super) recording_id: u64,
@@ -383,7 +385,6 @@ impl Live {
         &mut self,
         root: &Path,
         text: &str,
-        writer_stopped: bool,
         write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
     ) -> bool {
         // An older save can still overwrite or remove its own recovery file.
@@ -393,10 +394,7 @@ impl Live {
             std::process::id(),
             NEXT_CLOSE_RECOVERY.fetch_add(1, Ordering::Relaxed),
         ));
-        let recovered = if writer_stopped {
-            // A crashed writer needs a durable copy without another scheduling deadline.
-            write_recovery(text, &path)
-        } else {
+        let recovered = {
             let (done, result) = mpsc::channel();
             let draft = text.to_owned();
             thread::Builder::new()
@@ -433,6 +431,8 @@ impl Live {
             pause_save_pending: false,
             notes_request: Default::default(),
             recovering_part: false,
+            recovery_in_flight: false,
+            audio_recovered_part: None,
             parts_checked: None,
             stopped: (phase == Phase::Making).then(Instant::now),
             wall_start: Local::now(),
@@ -512,6 +512,7 @@ impl Live {
                 .map(|(seconds, you, text)| LiveLine {
                     seconds: *seconds,
                     you: *you,
+                    speaker: None,
                     text: (*text).to_string(),
                 })
                 .collect();
@@ -631,16 +632,14 @@ impl State {
             .live_writer
             .as_ref()
             .is_none_or(|writer| writer.drain(wait));
-        let had_writer = self.live_writer.is_some();
         self.live_saved();
-        let writer_stopped = had_writer && self.live_writer.is_none();
         if drained {
             self.live_writer = None;
         }
         let safe = self.live.as_mut().is_none_or(|live| {
             let text = &self.live_notes.text;
             let safe = live.can_close(text)
-                || live.recover_on_close(&self.store.root, text, writer_stopped, write_recovery);
+                || live.recover_on_close(&self.store.root, text, write_recovery);
             live.close_failed = !safe;
             if !safe {
                 live.saving = Saving::Failed("Could not save the latest notes.".into());
@@ -982,6 +981,11 @@ impl State {
             }
         }
         let recording_end_owned = super::recording_end::owns_recording(self);
+        let adopt_next = self.live.as_ref().is_some_and(|live| {
+            live.phase == Phase::Paused
+                && !live.scene
+                && self.hex_starts_next_live(live.session.as_ref())
+        });
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -998,6 +1002,16 @@ impl State {
                     && !recording_end_owned =>
             {
                 self.live_stopped();
+            }
+            Phase::Paused if adopt_next => {
+                if self.live_begin(Phase::Recording, self.known_ids()) {
+                    // Wait for an owner before resolving a folder by recording time.
+                    self.live.as_mut().unwrap().recovering_part = true;
+                    self.live_sync_start();
+                    if confirmed {
+                        self.parts_sync();
+                    }
+                }
             }
             // A cached Stop target cannot confirm that another recording began.
             Phase::Making if matches!(&self.hex.status, Some(Ok(status)) if status.recording.is_some()) =>
@@ -1344,7 +1358,10 @@ impl State {
         }
         let mut changed = saved;
         live.watching.store(
-            !stopping && live.session.is_none() && (visible || live.phase == Phase::Making),
+            !stopping
+                && !live.recovering_part
+                && live.session.is_none()
+                && (visible || live.phase == Phase::Making),
             Ordering::Relaxed,
         );
         {
@@ -1428,6 +1445,7 @@ impl State {
             return false;
         }
         let folder = live.folder.clone();
+        let resolve_folder = !live.recovering_part;
         let recovery = self
             .store
             .root
@@ -1439,6 +1457,9 @@ impl State {
         let wake = self.waker.clone();
         let queued = self.live_work(move || {
             let folder = folder.or_else(|| {
+                if !resolve_folder {
+                    return None;
+                }
                 feed_io::find_folder(&sidenote::core::meetings_dir(), hint.as_deref(), start_ms)
             });
             let result = feed_io::preserve_notes(folder, &text, &recovery);
@@ -1616,6 +1637,9 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
         || {
             let hours = feed.lines.iter().any(|line| line.seconds >= 3600);
             let time_width = if hours { 62.0 } else { 44.0 };
+            let named_speakers = feed.lines.iter().any(|line| line.speaker.is_some());
+            let speaker_width = if named_speakers { 84.0 } else { 40.0 };
+            let row_context = (live.recording_id, hours, colors, named_speakers);
             let mut occurrences = HashMap::<_, usize>::new();
             col()
                 .w_full()
@@ -1632,7 +1656,11 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                         line.seconds, line.you, gap
                     );
                     *occurrence += 1;
-                    memo(id, (live.recording_id, &line.text, hours, colors), || {
+                    let speaker =
+                        line.speaker
+                            .as_deref()
+                            .unwrap_or(if line.you { "You" } else { "Others" });
+                    memo(id, (row_context, &line.text, speaker), || {
                         if gap {
                             return row()
                                 .w_full()
@@ -1651,11 +1679,8 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                             .child(
                                 roles::META
                                     .bold()
-                                    .wrap(
-                                        if line.you { "You" } else { "Others" },
-                                        if line.you { p.ink } else { p.soft },
-                                    )
-                                    .w(40.0),
+                                    .wrap(speaker, if line.you { p.ink } else { p.soft })
+                                    .w(speaker_width),
                             )
                             .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0))
                     })
@@ -1816,20 +1841,16 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 
 fn recording_facts(s: &State, p: Palette) -> Vec<El> {
     let live = s.live.as_ref();
-    let phase = live.map(|live| live.phase);
-    let status = RecordingStatus::for_phase(s, phase);
-    let (words, show_duration, color) = match (phase, status) {
-        (_, RecordingStatus::Paused) => ("Paused".into(), true, p.soft),
-        (Some(Phase::Making), _) => ("Recording stopped".into(), true, p.soft),
-        (_, RecordingStatus::Unknown) => (status.label().into(), false, p.warn),
-        (Some(Phase::Recording), _) if !s.hex_running() => {
-            (RecordingStatus::Unknown.label().into(), false, p.warn)
+    let status = RecordingStatus::for_live(s, live);
+    let (words, show_duration, color) = match status {
+        RecordingStatus::Unknown | RecordingStatus::StartFailed | RecordingStatus::Unidentified => {
+            (status.label().into(), false, p.warn)
         }
-        (Some(Phase::Starting), _) if live.is_some_and(|live| live.start_failed) => {
-            ("Recording did not start".into(), false, p.warn)
+        RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped => {
+            (status.label().into(), true, p.soft)
         }
-        (Some(Phase::Starting), _) => ("Starting".into(), true, p.soft),
-        _ => (super::nav::recording_words(s, false), false, p.soft),
+        RecordingStatus::Recording => (super::nav::recording_words(s, false), false, p.soft),
+        RecordingStatus::Ended => (status.label().into(), false, p.soft),
     };
     let mut facts = vec![
         roles::META
@@ -1856,7 +1877,7 @@ fn notes_view(
     k: &Kit,
     p: Palette,
     narrow: bool,
-    starting: bool,
+    recording: RecordingStatus,
     more: Option<El>,
 ) -> El {
     let saving = s.live.as_ref().map(|l| l.saving.clone());
@@ -1895,9 +1916,12 @@ fn notes_view(
         status,
     }
     .build(p);
-    let hint = if s.live.as_ref().is_some_and(|live| live.start_failed) {
+    let hint = if matches!(
+        recording,
+        RecordingStatus::StartFailed | RecordingStatus::Unidentified
+    ) {
         "Your draft notes save as you type."
-    } else if starting {
+    } else if recording == RecordingStatus::Starting {
         "Starting the recording. You can start writing now."
     } else {
         "Your notes save as you type. You can generate notes after pausing."
@@ -1939,7 +1963,7 @@ fn notes_view(
         c = c.child(roles::SMALL.medium().wrap(notice, p.warn).role("alert"));
     }
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
-        if session.phase == sidenote::core::meeting_parts::Phase::Ended {
+        if recording == RecordingStatus::Ended {
             c = c.children(parts_status(s, p));
         } else if session.stale() {
             c = c.child(
@@ -2008,7 +2032,7 @@ fn notes_view(
                         })),
                 ),
         );
-    } else if !s.live.as_ref().is_some_and(|l| l.phase == Phase::Paused) {
+    } else if !matches!(recording, RecordingStatus::Paused | RecordingStatus::Ended) {
         c = c.child(roles::META.wrap(hint, p.faint));
     }
     c = c.child(
@@ -2318,9 +2342,10 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let phase = s.live.as_ref().map_or(Phase::Recording, |l| l.phase);
+    let status = RecordingStatus::for_live(s, s.live.as_ref());
     let stopping = s.hex_stop_pending();
     let body = if s.live.as_ref().is_some_and(|l| l.close_failed) {
-        notes_view(s, k, p, narrow, phase == Phase::Starting, None)
+        notes_view(s, k, p, narrow, status, None)
     } else if stopping {
         stopping_view(s, p, s.hex_stop_unconfirmed())
     } else if phase == Phase::Making && !s.live_notes.focused {
@@ -2330,7 +2355,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .paused_delete_id()
             .filter(|_| s.delete_available())
             .map(|id| super::more::live_delete_menu(s, k, id, p, layer));
-        notes_view(s, k, p, narrow, phase == Phase::Starting, more)
+        notes_view(s, k, p, narrow, status, more)
     };
     let mut doc = col()
         .key("live")
@@ -2883,7 +2908,7 @@ mod writer_tests {
     }
 
     #[test]
-    fn close_after_writer_panic_does_not_wait_for_a_recovery_thread() {
+    fn close_after_writer_panic_writes_recovery_off_thread() {
         let (root, mut state) = close_fixture();
         let (wake, woken) = mpsc::channel();
         state.waker = Some(Arc::new(move || {
@@ -2893,12 +2918,8 @@ mod writer_tests {
         woken.recv_timeout(Duration::from_secs(1)).unwrap();
 
         let closing_thread = thread::current().id();
-        let (_release, blocked) = mpsc::channel::<()>();
         let closed = state.live_close_after_with(Duration::ZERO, move |text, path| {
-            // Hold an asynchronous recovery past its deadline. Dropping the sender frees it.
-            if thread::current().id() != closing_thread && blocked.recv().is_err() {
-                return false;
-            }
+            assert_ne!(thread::current().id(), closing_thread);
             feed_io::preserve_notes(None, text, path).is_ok()
         });
         assert!(closed);

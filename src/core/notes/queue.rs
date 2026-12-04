@@ -2,6 +2,7 @@ use super::{
     Admission, Engine, Helper, JobState, Language, NotesSettings, Request,
     attempt::{self, Generation},
     external_baselines::{self, Capture},
+    freshness,
     helper::{self, Failure, Run},
     joined, language, prompt, schema, transcript, translation,
 };
@@ -784,7 +785,7 @@ fn consent(settings: &NotesSettings, manual: bool, end: Option<i64>) -> Option<J
 
 fn process(
     root: &Path,
-    meetings: &Path,
+    hex: &Path,
     id: &str,
     job: &mut Job,
     settings: &NotesSettings,
@@ -808,9 +809,7 @@ fn process(
         job.transcript_revision = None;
         job.routing_fallbacks.clear();
     }
-    let source = core::meeting_parts::source(root, meetings, id);
-    let meetings = source.as_path();
-    let folder = meetings.join(id);
+    let folder = core::meeting_parts::source(root, hex, id).join(id);
     store_io::reject_reparse(&folder)?;
     // Both engines hold this OS lock until publication finishes; a crash releases it immediately.
     let _claim = match meeting_job::claim(&folder) {
@@ -956,7 +955,7 @@ fn process(
             };
             let reading = joined::chosen_with(
                 root,
-                meetings,
+                hex,
                 id,
                 &folder,
                 job.transcript_revision.as_deref(),
@@ -1020,13 +1019,19 @@ fn process(
         |selection| selection.language,
     );
     let passes_revision = routed.as_ref().map(|selection| selection.revision.clone());
-    let baseline = || match captured {
+    let mut source_revision = None;
+    let mut baseline = || match captured {
         Some(input) => Ok(transcript::render(input.transcript()?)),
+        None if folder.parent() == Some(hex) => {
+            let (bytes, revision) = super::source::capture(root, &folder, id)?;
+            source_revision = revision;
+            Ok(transcript::render(&String::from_utf8_lossy(&bytes)))
+        }
         None => transcript::read(&folder),
     };
-    let mut transcript = if resume_sorting {
+    let raw = if resume_sorting {
         String::new()
-    } else if let Some(selection) = routed {
+    } else if let Some(selection) = routed.as_ref() {
         // Translation is all or nothing: a failure leaves the original text in place.
         english.map_or_else(|| selection.render(), |e| selection.render_english(&e))
     } else if let Some(saved) = saved {
@@ -1038,13 +1043,15 @@ fn process(
         } else {
             existing
         }
-    } else if job.replace_summary || captured.is_some() {
-        let fresh = baseline()?;
-        store_io::atomic_write(&folder.join("english-transcript.md"), fresh.as_bytes())?;
-        fresh
     } else {
-        transcript::write(&folder)?
+        let (raw, stamp) =
+            transcript::write_with(&folder, job.replace_summary || captured.is_some(), baseline)?;
+        if let (Some(stamp), Some(revision)) = (stamp, source_revision.as_deref()) {
+            freshness::record(root, &folder, id, raw.as_bytes(), revision, stamp);
+        }
+        raw
     };
+    let mut transcript = super::resolve_for_prompt(root, hex, id, &folder, routed.as_ref(), raw);
     if !resume_sorting && transcript.is_empty() {
         return write(root, id, job, JobState::Empty, "empty transcript");
     }

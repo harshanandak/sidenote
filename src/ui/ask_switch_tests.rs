@@ -373,8 +373,8 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
 }
 
 #[test]
-fn ask_picker_recovers_a_missing_agent_and_offers_local_setup() {
-    if in_parent("ask_picker_recovers_a_missing_agent_and_offers_local_setup") {
+fn ask_picker_recovers_a_missing_agent_and_offers_local_retry() {
+    if in_parent("ask_picker_recovers_a_missing_agent_and_offers_local_retry") {
         return;
     }
     let mut rt = open_draft_model_picker((360.0, 800.0));
@@ -401,10 +401,18 @@ fn ask_picker_recovers_a_missing_agent_and_offers_local_setup() {
     assert!(element(&rt, "ask-model-picker-model-0").focused);
     tap(&mut rt, "ask-model-picker-back");
     tap(&mut rt, "ask-model-picker-agent-Local");
-    let setup = element(&rt, "ask-model-picker-recovery");
+    assert_open_ask_panel_fits(&mut rt, "ask-model-picker-menu", "Ask model");
+    let retry = element(&rt, ask_settings::local_picker::FOCUS_KEY);
+    assert_eq!(retry.label.as_deref(), Some("Try again"));
+    assert!(retry.focused);
+    let model = element(&rt, "ask-local-model-0");
+    assert_eq!(model.label.as_deref(), Some("Local large (30B)"));
+    assert!(!model.focusable && !element(&rt, "ask-local-model-1").focusable);
+    let setup = element(&rt, "ask-model-picker-local-settings");
     assert_eq!(setup.label.as_deref(), Some("Set up Local"));
     tap(&mut rt, "ask-model-picker-use-auto");
-    assert!(element(&rt, "ask-options").focused);
+    assert!(ask_editor(&rt).focused); // Rune focuses the editor inside the wrapper.
+    assert_eq!(rt.state.question.text, "My question");
     assert!(!rt.state.runner_open);
 }
 
@@ -1133,11 +1141,13 @@ fn meeting_tasks_cards_keep_every_fact() {
     rt.update(|s, _| s.tasks.today = chrono::NaiveDate::from_ymd_opt(2026, 11, 27).unwrap());
     rt.settle_all();
     rt.frame(0.0);
-    // S4 card change: the lists were plain rows with no fill; they now sit in radius-12 soft cards.
+    // meeting-summary, owner picks 10 and 11: the sections sit flush with the rail.
     let p = theme::palette(true);
     for key in ["meeting-tasks-card", "meeting-questions-card"] {
         let card = element(&rt, key);
-        assert_eq!((card.radius, card.fill), (12.0, p.card), "{key}");
+        assert_eq!(card.radius, 0.0);
+        assert_eq!(card.fill, rune::Color::TRANSPARENT);
+        assert!(rt.presented_pose(key).unwrap().shadows().is_empty());
     }
     let questions = element(&rt, "meeting-questions");
     let tasks = element(&rt, "meeting-tasks");
@@ -1167,7 +1177,7 @@ fn meeting_tasks_cards_keep_every_fact() {
             (24.0, 0.0),
             "title {i}"
         );
-        assert_eq!(row(i)[2], 276.0, "row width {i}");
+        assert_eq!(row(i)[2], 304.0, "row width {i}");
     }
     // Only the late task's due date uses warning colour.
     let warn = p.warn.premul(1.0);
@@ -1180,10 +1190,10 @@ fn meeting_tasks_cards_keep_every_fact() {
     };
     assert!(has_warn(0), "late row has no warning text");
     assert!(!has_warn(1), "on-time row uses warning text");
-    // Questions and tasks align inside cards with the same heading-to-row gap.
+    // meeting-summary: 13/20 headings with 4 px before the body.
     let label = element(&rt, "meeting-task-count").rect;
-    assert_eq!(label[3], 18.0);
-    assert_eq!(row(0)[1] - (label[1] + label[3]), 8.0);
+    assert_eq!(label[3], 20.0);
+    assert_eq!(row(0)[1] - (label[1] + label[3]), 4.0);
     assert_eq!(element(&rt, "meeting-question-0").rect[0], row(0)[0]);
     // The rail shows the title and plain metadata. The description lives in detail.
     let elements = rt.elements();
@@ -1221,11 +1231,8 @@ fn meeting_tasks_column_fits_a_narrow_window() {
     let rt = page_with_tasks((390.0, 900.0));
     for i in 0..3 {
         let row = element(&rt, &format!("meeting-task-{i}")).rect;
-        // The 14 pt card inset keeps the entire row within the phone gutters.
-        assert!(
-            (30.0..=31.0).contains(&row[0]) && (360.0..=361.0).contains(&(row[0] + row[2])),
-            "row {i}: {row:?}"
-        );
+        // meeting-ph-rail: task rows fill the column between the phone gutters.
+        assert_eq!((row[0], row[2]), (16.0, 358.0), "row {i}: {row:?}");
         let tick = rail_checkbox(&rt, i).rect;
         assert_eq!(
             (tick[0], tick[2], tick[3]),
@@ -1353,14 +1360,14 @@ fn meeting_tasks_label_names_the_sides_only_when_they_will_has_tasks() {
         inside(&rt, "meeting-external-task-count"),
         ["They will", "1"]
     );
-    // The card uses 8 pt between the heading and each group.
+    // meeting-summary: 4 px below the heading, with the existing inter-group gap.
     let (tasks, ours, theirs) = (
         element(&rt, "meeting-task-count").rect,
         element(&rt, "meeting-ours-task-count").rect,
         element(&rt, "meeting-external-task-count").rect,
     );
     let list = element(&rt, "meeting-tasks").rect;
-    assert_eq!(ours[1] - (tasks[1] + tasks[3]), 8.0);
+    assert_eq!(ours[1] - (tasks[1] + tasks[3]), 4.0);
     assert_eq!(
         theirs[1] - (list[1] + list[3]),
         8.0,
@@ -3452,7 +3459,11 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
     if in_parent("ask_card_model_chip_opens_the_picker_above_the_card") {
         return;
     }
-    for (mut rt, _) in ask_card_pages() {
+    use sidenote::core::provider::{LOCAL_URL, OPENROUTER_URL};
+    for (base, mut rt) in [LOCAL_URL, OPENROUTER_URL]
+        .into_iter()
+        .flat_map(|base| ask_card_pages().map(move |(rt, _)| (base, rt)))
+    {
         let mut runner = core::list_runners()
             .unwrap()
             .into_iter()
@@ -3496,6 +3507,7 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
         rt.update(|s, _| {
             let connection = &mut s.ask_settings.connection.settings;
             connection.enabled = true;
+            connection.base_url = base.into();
             connection.model = "local-fixture-model".into();
         });
         settle_ask_bar(&mut rt);
@@ -3503,6 +3515,11 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
         tap(&mut rt, "ask-options");
         assert_rendered(&rt, "local-fixture-model", true);
         tap(&mut rt, "ask-options-model");
+        if base == LOCAL_URL {
+            assert!(rt.state.runner_open);
+            tap(&mut rt, "ask-model-picker-agent-Local");
+            tap(&mut rt, "ask-model-picker-local-settings");
+        }
         assert!(rt.state.on_hex());
         assert_eq!(
             rt.state
@@ -6446,13 +6463,9 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
         28.0,
         "tasks below the notes"
     );
-    // The stacked rail card uses the same 14 pt horizontal padding.
+    // meeting-ph-rail: when stacked, task rows share the reading column edges.
     let task = r(&rt, "meeting-task-0");
-    assert_eq!(
-        (task[0], task[2]),
-        (main[0] + 14.0, 612.0),
-        "task row {task:?}"
-    );
+    assert_eq!((task[0], task[2]), (main[0], main[2]), "task row {task:?}");
     // The Ask bar and the transcript sheet start on the notes edge too.
     assert_eq!(r(&rt, "meeting-bottom-bar")[0], main[0], "Ask bar");
     rt.update(|s, _| s.transcript_open = true);
@@ -7677,8 +7690,9 @@ fn meeting_rail_sections_match_design() {
     let memory = rect("meeting-memory-card");
     assert!(rt.find("meeting-rail-caption").is_none());
     assert_eq!(questions[1], rail[1]);
-    assert_eq!(tasks[1] - (questions[1] + questions[3]), 10.0);
-    assert_eq!(memory[1] - (tasks[1] + tasks[3]), 10.0);
+    // meeting-summary and meeting-transcript, owner pick 9: identical plain sections.
+    assert_eq!(tasks[1] - (questions[1] + questions[3]), 24.0);
+    assert_eq!(memory[1] - (tasks[1] + tasks[3]), 24.0);
     assert_eq!(questions[2], 304.0);
     assert_eq!(element(&rt, "meeting-memory-toggle").expanded, Some(false));
     assert!(rt.find("meeting-settle-memory").is_none());
@@ -7691,9 +7705,13 @@ fn meeting_rail_sections_match_design() {
             item.path.starts_with(&question_path) && item.key.as_deref() == Some("question-text")
         })
         .unwrap();
-    assert_eq!(question.rect[0] - questions[0], 14.0);
+    assert_eq!(question.rect[0], questions[0]);
     assert_eq!(copy.rect[0] - question.rect[0], 12.0);
-    assert_eq!(copy.rect[1] - question.rect[1], 2.0);
+    assert_eq!(copy.rect[1] - question.rect[1], 3.0);
+    let heading = rect("meeting-questions-heading");
+    let [_, y, _, h] = question.rect;
+    assert_eq!(y - heading[1] - heading[3], 5.0);
+    assert_eq!(rect("meeting-question-1")[1] - y - h, 5.0);
     let first = rect("meeting-task-0");
     assert_eq!(rect("meeting-task-1")[1] - (first[1] + first[3]), 8.0);
 

@@ -13,6 +13,11 @@ pub(super) fn configure(app: rune::App<State>) -> rune::App<State> {
     let close_handle = app.handle();
     let _ = WINDOW.set(close_handle.clone());
     let app = app.keep_running().on_close(rune_close);
+    let app = if super::startup::probe::active() {
+        app.open_inactive()
+    } else {
+        app
+    };
     #[cfg(target_os = "linux")]
     let app = app.turn_scope(
         |state| state.turn_lock_budget = Some(sidenote::core::UiLockBudget::begin()),
