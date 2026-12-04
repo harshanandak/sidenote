@@ -75,6 +75,25 @@ fn isolated_api_test(name: &str) -> bool {
     true
 }
 
+fn finish_part_recovery(state: &mut State) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = state
+            .events_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("part recovery reply");
+        if let Event::Hex(
+            Msg::RecordingRecovered { worker, .. } | Msg::PendingStartsRecovered { worker, .. },
+        ) = &event
+        {
+            assert_ne!(*worker, std::thread::current().id());
+            state.apply_event(event);
+            return;
+        }
+        state.apply_event(event);
+    }
+}
+
 #[test]
 fn restored_resume_waits_for_terminal_status_sampled_after_its_window() {
     if isolated_api_test("restored_resume_waits_for_terminal_status_sampled_after_its_window") {
@@ -103,6 +122,7 @@ fn restored_resume_waits_for_terminal_status_sampled_after_its_window() {
     state.hex_apply(Msg::ObservedStatus((sent, Ok(idle))));
     assert_eq!(saved().pending_start_ms, pending);
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    finish_part_recovery(&mut state);
     assert_eq!(saved().pending_start_ms, None);
     assert_eq!(saved().phase, meeting_parts::Phase::Paused);
 }
@@ -128,6 +148,7 @@ fn restored_initial_start_retires_and_preserves_draft() {
     assert!(state.pending_recording_start());
     assert_eq!(state.live_notes.text, draft);
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    finish_part_recovery(&mut state);
     assert!(state.live.is_none());
     assert!(!state.pending_recording_start());
     let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
@@ -157,6 +178,7 @@ fn restored_empty_start_is_removed_and_admits_new_meeting() {
     state.hex.parts_restore_checked = false;
 
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    finish_part_recovery(&mut state);
     assert!(state.live.is_none());
     assert!(!state.pending_recording_start());
     assert!(meeting_parts::read(&root, &pending.id).unwrap().is_none());
@@ -201,6 +223,7 @@ fn restored_initial_start_adopts_a_part_from_its_window() {
     state.hex.parts_restore_checked = false;
 
     state.hex_apply(Msg::ObservedStatus(command_status_sample(&state)));
+    finish_part_recovery(&mut state);
     let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
     assert_eq!(saved.pending_start_ms, None);
     assert_eq!(saved.phase, meeting_parts::Phase::Paused);
@@ -2909,6 +2932,8 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
                 ))));
             });
         }
+        ui.frame(0.0);
+        ui.frame(0.0);
         ui.settle_all();
         ui.frame(0.0);
         assert_eq!(ui.state.hex_status_unknown(), expired);
@@ -2916,19 +2941,17 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
         let keyed = |key| {
             elements
                 .iter()
-                .find(|element| element.key.as_deref() == Some(key))
-                .unwrap()
+                .find(|element| !element.exiting && element.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing {key} (Hex status expired: {expired})"))
         };
         assert_eq!(
             keyed("recording-open").label.as_deref(),
             Some("Paused. Open the live meeting")
         );
-        assert!(
-            keyed("meeting-recorded-time")
-                .text
-                .as_deref()
-                .unwrap()
-                .starts_with("Paused")
+        assert_eq!(keyed("live-recording-fact").text.as_deref(), Some("Paused"));
+        assert_eq!(
+            keyed("live-recorded-duration").text.as_deref(),
+            Some("12:04 recorded")
         );
         assert_eq!(
             keyed("live-panel-title").text.as_deref(),

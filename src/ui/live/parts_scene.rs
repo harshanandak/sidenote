@@ -1,5 +1,20 @@
 use super::*;
 use sidenote::core::meeting_parts::{self, Meeting, Phase as SavedPhase};
+
+#[cfg(test)]
+pub(super) fn layout_status(s: &mut State, elapsed: Option<u64>) {
+    let status = elapsed
+        .map(|elapsed| {
+            let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
+            let recording = status.recording.as_mut().unwrap();
+            let session = s.live.as_ref().unwrap().session.as_ref().unwrap();
+            recording.id = Some(session.parts[0].id.clone());
+            recording.elapsed_seconds = Some(elapsed);
+            status
+        })
+        .ok_or(sidenote::hex_engine::HexError::Timeout);
+    s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), status)));
+}
 pub(in crate::ui) fn scene(s: &mut State, state: &str) {
     if state == "failed" {
         crate::ui::notes_scene::meeting(s, "helper-missing");
@@ -62,11 +77,13 @@ pub(in crate::ui) fn scene(s: &mut State, state: &str) {
         feed.lines.push(LiveLine {
             seconds: 724,
             you: false,
+            speaker: None,
             text: "Recording resumed".into(),
         });
         feed.lines.push(LiveLine {
             seconds: 730,
             you: true,
+            speaker: None,
             text: "The volume is confirmed for Friday.".into(),
         });
     }

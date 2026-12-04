@@ -160,6 +160,9 @@ fn the_notes_say_they_update_on_pause_only_while_recording() {
         return;
     }
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
+    hex_records(&mut rt);
+    rt.settle_all();
+    rt.frame(0.0);
     // The line is the first thing in the notes: 16 above the Context heading, in its column.
     assert_eq!(note_texts(&rt), [NOTE]);
     let (note, context) = (
@@ -219,8 +222,8 @@ fn caption(rt: &Runtime<State>) -> Option<String> {
 }
 
 #[test]
-fn the_recorded_caption_is_hidden_while_recording_and_back_on_pause_on_both_pages() {
-    if in_parent("the_recorded_caption_is_hidden_while_recording_and_back_on_pause_on_both_pages") {
+fn saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers() {
+    if in_parent("saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers") {
         return;
     }
     // The pill already shows the clock, so the meeting page says "recording" in two places only.
@@ -235,7 +238,6 @@ fn the_recorded_caption_is_hidden_while_recording_and_back_on_pause_on_both_page
     rt.frame(0.2);
     let paused = caption(&rt).expect("no caption after Pause (meeting page)");
     assert!(paused.starts_with("Paused \u{b7} "), "{paused}");
-    // The live page takes its status from the same function.
     let mut rt = page(SavedPhase::Recording, DEFAULT_SIZE);
     rt.update(|s, _| {
         s.selected = None;
@@ -246,15 +248,21 @@ fn the_recorded_caption_is_hidden_while_recording_and_back_on_pause_on_both_page
         rt.find("live-notes-input").is_some(),
         "the live page is not shown"
     );
+    hex_records(&mut rt);
     assert_eq!(
-        caption(&rt),
-        None,
-        "caption shown while recording (live page)"
+        element(&rt, "live-recording-fact").text.as_deref(),
+        Some("Recording 12:04")
     );
     rt.update(|s, _| s.parts_paused());
     rt.frame(0.2);
-    let paused = caption(&rt).expect("no caption after Pause (live page)");
-    assert!(paused.starts_with("Paused \u{b7} "), "{paused}");
+    assert_eq!(
+        element(&rt, "live-recording-fact").text.as_deref(),
+        Some("Paused")
+    );
+    assert_eq!(
+        element(&rt, "live-recorded-duration").text.as_deref(),
+        Some("12:04 recorded")
+    );
 }
 
 #[test]

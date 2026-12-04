@@ -669,14 +669,13 @@ fn meeting_shows_pause(s: &State) -> bool {
 }
 
 fn recording_status(s: &State) -> super::live::RecordingStatus {
-    let phase = shown_live(s)
-        .filter(|live| {
-            live.session
-                .as_ref()
-                .is_none_or(|session| session.phase != core::meeting_parts::Phase::Ended)
-        })
-        .map(|live| live.phase);
-    super::live::RecordingStatus::for_phase(s, phase)
+    use super::live::RecordingStatus::{self, *};
+    match RecordingStatus::for_live(s, shown_live(s)) {
+        Ended | Stopped | StartFailed | Unidentified if s.hex_recording() => {
+            RecordingStatus::for_live(s, None)
+        }
+        status => status,
+    }
 }
 
 pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Option<El>) {
@@ -807,9 +806,6 @@ fn start_meeting_control<'a>(
 
 pub(super) fn recording_words(s: &State, narrow: bool) -> String {
     let status = recording_status(s);
-    if status == super::live::RecordingStatus::Paused {
-        return status.label().into();
-    }
     if status == super::live::RecordingStatus::Unknown {
         return if narrow {
             "Status unknown"
@@ -818,14 +814,18 @@ pub(super) fn recording_words(s: &State, narrow: bool) -> String {
         }
         .into();
     }
-    if s.pending_recording_start() && !s.hex_start_recording_observed() {
-        return "Starting".into();
+    if status != super::live::RecordingStatus::Recording {
+        return status.label().into();
     }
     let clock = s
         .live
         .as_ref()
-        .filter(|live| live.phase == super::live::Phase::Recording)
+        .filter(|live| {
+            s.pending_recording_start()
+                || (live.phase == super::live::Phase::Recording && live.owns_observation(s))
+        })
         .and_then(|live| live.session.as_ref())
+        .filter(|m| !m.parts.is_empty())
         .map(|m| {
             let seconds = m.elapsed_ms() / 1000;
             format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -879,16 +879,10 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
         (RecordingStatus::Unknown, _) if narrow => "Unknown".into(),
         _ => words.clone(),
     };
-    let dot = if s.pending_recording_start() && !s.hex_start_recording_observed() {
-        None
-    } else {
-        match status {
-            RecordingStatus::Paused => None,
-            RecordingStatus::Recording => {
-                Some(live_recording_dot(8.0, p).key("recording-live-dot"))
-            }
-            RecordingStatus::Unknown => Some(dot(8.0, p.warn).key("recording-live-dot")),
-        }
+    let dot = match status {
+        RecordingStatus::Recording => Some(live_recording_dot(8.0, p).key("recording-live-dot")),
+        RecordingStatus::Unknown => Some(dot(8.0, p.warn).key("recording-live-dot")),
+        _ => None,
     };
     let open = super::widgets::button("", "recording-open", super::widgets::ButtonRole::Ghost, p)
         .h(26.0)

@@ -4,10 +4,13 @@
 use super::{
     State,
     ask::{self, raised},
-    hex, icons, roles,
+    hex, icons,
+    meeting::{self, note_frame::NoteFrame},
+    roles,
     theme::Palette,
     widgets::{
-        dot, hairline, label, link, page_shell, quiet_button, screen_header,
+        ButtonRole, dot, hairline, icon_button, label, link, page_shell, quiet_button,
+        screen_header,
         state::{empty_state, error_state},
     },
 };
@@ -291,6 +294,7 @@ pub struct Live {
     pause_save_pending: bool,
     notes_request: std::sync::Weak<()>,
     recovering_part: bool,
+    recovery_in_flight: bool,
     parts_checked: Option<Instant>,
     // Session-local recording identity; never included in timing records.
     pub(super) recording_id: u64,
@@ -380,7 +384,6 @@ impl Live {
         &mut self,
         root: &Path,
         text: &str,
-        writer_stopped: bool,
         write_recovery: impl FnOnce(&str, &Path) -> bool + Send + 'static,
     ) -> bool {
         // An older save can still overwrite or remove its own recovery file.
@@ -390,10 +393,7 @@ impl Live {
             std::process::id(),
             NEXT_CLOSE_RECOVERY.fetch_add(1, Ordering::Relaxed),
         ));
-        let recovered = if writer_stopped {
-            // A crashed writer needs a durable copy without another scheduling deadline.
-            write_recovery(text, &path)
-        } else {
+        let recovered = {
             let (done, result) = mpsc::channel();
             let draft = text.to_owned();
             thread::Builder::new()
@@ -430,6 +430,7 @@ impl Live {
             pause_save_pending: false,
             notes_request: Default::default(),
             recovering_part: false,
+            recovery_in_flight: false,
             parts_checked: None,
             stopped: (phase == Phase::Making).then(Instant::now),
             wall_start: Local::now(),
@@ -509,6 +510,7 @@ impl Live {
                 .map(|(seconds, you, text)| LiveLine {
                     seconds: *seconds,
                     you: *you,
+                    speaker: None,
                     text: (*text).to_string(),
                 })
                 .collect();
@@ -628,16 +630,14 @@ impl State {
             .live_writer
             .as_ref()
             .is_none_or(|writer| writer.drain(wait));
-        let had_writer = self.live_writer.is_some();
         self.live_saved();
-        let writer_stopped = had_writer && self.live_writer.is_none();
         if drained {
             self.live_writer = None;
         }
         let safe = self.live.as_mut().is_none_or(|live| {
             let text = &self.live_notes.text;
             let safe = live.can_close(text)
-                || live.recover_on_close(&self.store.root, text, writer_stopped, write_recovery);
+                || live.recover_on_close(&self.store.root, text, write_recovery);
             live.close_failed = !safe;
             if !safe {
                 live.saving = Saving::Failed("Could not save the latest notes.".into());
@@ -1613,6 +1613,9 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
         || {
             let hours = feed.lines.iter().any(|line| line.seconds >= 3600);
             let time_width = if hours { 62.0 } else { 44.0 };
+            let named_speakers = feed.lines.iter().any(|line| line.speaker.is_some());
+            let speaker_width = if named_speakers { 84.0 } else { 40.0 };
+            let row_context = (live.recording_id, hours, colors, named_speakers);
             let mut occurrences = HashMap::<_, usize>::new();
             col()
                 .w_full()
@@ -1629,7 +1632,11 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                         line.seconds, line.you, gap
                     );
                     *occurrence += 1;
-                    memo(id, (live.recording_id, &line.text, hours, colors), || {
+                    let speaker =
+                        line.speaker
+                            .as_deref()
+                            .unwrap_or(if line.you { "You" } else { "Others" });
+                    memo(id, (row_context, &line.text, speaker), || {
                         if gap {
                             return row()
                                 .w_full()
@@ -1648,11 +1655,8 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                             .child(
                                 roles::META
                                     .bold()
-                                    .wrap(
-                                        if line.you { "You" } else { "Others" },
-                                        if line.you { p.ink } else { p.soft },
-                                    )
-                                    .w(40.0),
+                                    .wrap(speaker, if line.you { p.ink } else { p.soft })
+                                    .w(speaker_width),
                             )
                             .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0))
                     })
@@ -1811,13 +1815,45 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     ask::overlay_with(s, k, p, layer, parts_control(s, p), panel).focus_return("live-title")
 }
 
+fn recording_facts(s: &State, p: Palette) -> Vec<El> {
+    let live = s.live.as_ref();
+    let status = RecordingStatus::for_live(s, live);
+    let (words, show_duration, color) = match status {
+        RecordingStatus::Unknown | RecordingStatus::StartFailed | RecordingStatus::Unidentified => {
+            (status.label().into(), false, p.warn)
+        }
+        RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped => {
+            (status.label().into(), true, p.soft)
+        }
+        RecordingStatus::Recording => (super::nav::recording_words(s, false), false, p.soft),
+        RecordingStatus::Ended => (status.label().into(), false, p.soft),
+    };
+    let mut facts = vec![
+        roles::META
+            .wrap(words, color)
+            .key("live-recording-fact")
+            .role("status"),
+    ];
+    if show_duration && let Some(session) = live.and_then(|live| live.session.as_ref()) {
+        facts.push(
+            roles::META
+                .wrap(
+                    format!("{} recorded", stamp(session.elapsed_ms() / 1000)),
+                    p.soft,
+                )
+                .key("live-recorded-duration"),
+        );
+    }
+    facts
+}
+
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
 fn notes_view(
     s: &State,
     k: &Kit,
     p: Palette,
     narrow: bool,
-    starting: bool,
+    recording: RecordingStatus,
     more: Option<El>,
 ) -> El {
     let saving = s.live.as_ref().map(|l| l.saving.clone());
@@ -1833,15 +1869,35 @@ fn notes_view(
             .key("live-saved")
             .role("status")
     });
-    let head = screen_header(
-        focusable_heading(heading(s)),
+    let head = NoteFrame {
+        key_prefix: "live",
+        title: &heading(s),
+        back: icon_button(
+            &icons::CHEVRON_LEFT,
+            "Back to Notes",
+            "live-back",
+            ButtonRole::Ghost,
+            p,
+        )
+        .size(30.0, 30.0)
+        .px(0.0)
+        .on_press(State::leave_live),
+        pin_back: meeting::strip(s),
+        title_action: more.unwrap_or_else(el),
+        align_action_to_top: meeting::phone(s),
+        gutter: 0.0,
+        facts: recording_facts(s, p),
+        tabs: el(),
+        sections: None,
         status,
-        more.into_iter().collect(),
-        p,
-    );
-    let hint = if s.live.as_ref().is_some_and(|live| live.start_failed) {
+    }
+    .build(p);
+    let hint = if matches!(
+        recording,
+        RecordingStatus::StartFailed | RecordingStatus::Unidentified
+    ) {
         "Your draft notes save as you type."
-    } else if starting {
+    } else if recording == RecordingStatus::Starting {
         "Starting the recording. You can start writing now."
     } else {
         "Your notes save as you type. You can generate notes after pausing."
@@ -1868,8 +1924,31 @@ fn notes_view(
         .w_full()
         .items_start()
         .gap(if narrow { 10.0 } else { 12.0 })
-        .child(head)
-        .children(parts_status(s, p));
+        .child(head);
+    if !s.hex_stop_pending()
+        && s.live
+            .as_ref()
+            .is_some_and(|live| live.phase == Phase::Recording)
+        && !s.hex_running()
+    {
+        let notice = if s.hex_status_unknown() {
+            "Sidenote is checking Hex. Pause will check the recording before stopping it."
+        } else {
+            "Hex is not answering. The recording may still be running in Hex."
+        };
+        c = c.child(roles::SMALL.medium().wrap(notice, p.warn).role("alert"));
+    }
+    if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
+        if recording == RecordingStatus::Ended {
+            c = c.children(parts_status(s, p));
+        } else if session.stale() {
+            c = c.child(
+                roles::SMALL
+                    .wrap("New audio since these notes", p.soft)
+                    .key("meeting-notes-stale"),
+            );
+        }
+    }
     if close_failed || matches!(&saving, Some(Saving::Failed(_))) {
         let recovered = s
             .live
@@ -1929,7 +2008,7 @@ fn notes_view(
                         })),
                 ),
         );
-    } else if !s.live.as_ref().is_some_and(|l| l.phase == Phase::Paused) {
+    } else if !matches!(recording, RecordingStatus::Paused | RecordingStatus::Ended) {
         c = c.child(roles::META.wrap(hint, p.faint));
     }
     c = c.child(
@@ -2239,9 +2318,10 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
 
 pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
     let phase = s.live.as_ref().map_or(Phase::Recording, |l| l.phase);
+    let status = RecordingStatus::for_live(s, s.live.as_ref());
     let stopping = s.hex_stop_pending();
     let body = if s.live.as_ref().is_some_and(|l| l.close_failed) {
-        notes_view(s, k, p, narrow, phase == Phase::Starting, None)
+        notes_view(s, k, p, narrow, status, None)
     } else if stopping {
         stopping_view(s, p, s.hex_stop_unconfirmed())
     } else if phase == Phase::Making && !s.live_notes.focused {
@@ -2251,10 +2331,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .paused_delete_id()
             .filter(|_| s.delete_available())
             .map(|id| super::more::live_delete_menu(s, k, id, p, layer));
-        notes_view(s, k, p, narrow, phase == Phase::Starting, more)
+        notes_view(s, k, p, narrow, status, more)
     };
-    let lost = !stopping && phase == Phase::Recording && !s.hex_running();
-    let unknown = RecordingStatus::for_phase(s, Some(phase)) == RecordingStatus::Unknown;
     let mut doc = col()
         .key("live")
         .focus_return("meetings-title-more")
@@ -2263,17 +2341,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .pb(if phase == Phase::Making { 56.0 } else { 12.0 })
         .items_start()
         .gap(16.0);
-    if lost {
-        doc = doc.child(
-            roles::SMALL
-                .medium()
-                .wrap(
-                    if unknown { "Recording status unknown. Sidenote is checking Hex. Pause will check the recording before stopping it." } else { "Hex is not answering. The recording may still be running in Hex." },
-                    p.warn,
-                )
-                .role("alert"),
-        );
-    }
     if phase == Phase::Making
         && let Some(live) = &s.live
         && let Saving::Failed(error) = &live.saving
@@ -2817,7 +2884,7 @@ mod writer_tests {
     }
 
     #[test]
-    fn close_after_writer_panic_does_not_wait_for_a_recovery_thread() {
+    fn close_after_writer_panic_writes_recovery_off_thread() {
         let (root, mut state) = close_fixture();
         let (wake, woken) = mpsc::channel();
         state.waker = Some(Arc::new(move || {
@@ -2827,12 +2894,8 @@ mod writer_tests {
         woken.recv_timeout(Duration::from_secs(1)).unwrap();
 
         let closing_thread = thread::current().id();
-        let (_release, blocked) = mpsc::channel::<()>();
         let closed = state.live_close_after_with(Duration::ZERO, move |text, path| {
-            // Hold an asynchronous recovery past its deadline. Dropping the sender frees it.
-            if thread::current().id() != closing_thread && blocked.recv().is_err() {
-                return false;
-            }
+            assert_ne!(thread::current().id(), closing_thread);
             feed_io::preserve_notes(None, text, path).is_ok()
         });
         assert!(closed);
@@ -2996,6 +3059,9 @@ mod writer_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "live/layout.rs"]
+mod layout;
 #[path = "live/parts.rs"]
 mod parts;
 #[path = "live/parts_scene.rs"]

@@ -1,4 +1,6 @@
 //! Answer-only OpenAI-compatible transport. Provider responses never become diagnostics.
+pub mod local_models;
+
 use super::{AskProgress, ask, store_io};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

@@ -1,13 +1,13 @@
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 static NEXT: AtomicU64 = AtomicU64::new(0);
-struct Fixture {
+pub(super) struct Fixture {
     base: PathBuf,
-    store: Store,
+    pub(super) store: Store,
 }
 const ID: &str = "1800000000000-1";
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let base = std::env::temp_dir().join(format!(
             "sidenote-settle-{}-{}",
             std::process::id(),
@@ -26,7 +26,7 @@ impl Fixture {
     fn summary(&self) -> Value {
         json!({"title":"Workshop","todo":[{"id":"task-1","title":"Send the sample pack","task":"Send the sample pack","owner":"Alex","due":"2026-11-12","due_default":false,"status":"todo","at":["00:05"]}]})
     }
-    fn publish(&self, kind: Kind) -> Entry {
+    pub(super) fn publish(&self, kind: Kind) -> Entry {
         match kind {Kind::TaskProperties=>self.store.publish_summary(ID,&self.summary(),true).unwrap(),Kind::ProjectAssignment=>self.store.publish_projects(ID,"Workshop",&json!({"meeting_project":"Atlas","tasks":[{"i":0,"project":"Atlas","mine":true}]})).unwrap()}
         self.store.history().unwrap()[0].entry.clone()
     }

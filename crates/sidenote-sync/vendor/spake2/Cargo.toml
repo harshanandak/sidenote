@@ -11,7 +11,7 @@
 
 [package]
 edition = "2021"
-rust-version = "1.60"
+rust-version = "1.85"
 name = "spake2"
 version = "0.4.0"
 authors = ["Brian Warner <warner@lothar.com>"]
@@ -40,8 +40,8 @@ rustdoc-args = [
 ]
 
 [dependencies.curve25519-dalek]
-version = "4"
-features = ["rand_core", "zeroize"]
+version = "5.1"
+features = ["zeroize"]
 default-features = false
 
 [dependencies.hkdf]

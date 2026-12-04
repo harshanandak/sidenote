@@ -178,8 +178,6 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
         s.more_menu = (!same).then(|| toggle.clone());
     });
     if open {
-        let has_decisions = !export::decisions_markdown(m).is_empty();
-        let has_todos = !m.summary.todo.is_empty();
         let copy = |label: &str, part: Part, enabled: bool| {
             let id = m.id.clone();
             let detail = (!enabled).then_some("None in this meeting");
@@ -191,33 +189,44 @@ pub fn menu(s: &State, k: &Kit, m: &Meeting, scope: &str, p: Palette, layer: &mu
         };
         let folder_id = m.id.clone();
         let export_id = m.id.clone();
-        let mut menu = col()
-            .child(copy("Copy summary", Part::Notes, true))
-            .child(copy("Copy decisions", Part::Decisions, has_decisions))
-            .child(copy("Copy tasks", Part::Todos, has_todos))
-            .child(menu_separator(p))
-            .child(
-                menu_row("Open meeting folder", p, None, None, None)
-                    .on_press(move |s: &mut State| s.open_meeting_folder(&folder_id)),
-            )
-            .child(
-                menu_row(
-                    "Export this meeting (Markdown)",
-                    p,
-                    Some("Summary and your notes, no transcript"),
-                    None,
-                    None,
-                )
-                .on_press_tx(move |s: &mut State, tx| s.export_meeting(&export_id, tx)),
-            );
-        if s.delete_available() {
-            menu = menu
+        let folder = menu_row("Open meeting folder", p, None, None, None)
+            .on_press(move |s: &mut State| s.open_meeting_folder(&folder_id));
+        let export = |label: &str, detail: Option<&str>| {
+            menu_row(label, p, detail, None, None)
+                .on_press_tx(move |s: &mut State, tx| s.export_meeting(&export_id, tx))
+        };
+        let summary = col().child(copy("Copy summary", Part::Notes, true));
+        let menu = if scope == "meeting" {
+            super::meeting::reading::menu_items(s, m, summary, p)
+                .child(export("Export as Markdown", None))
+                .child(folder)
                 .child(menu_separator(p))
-                .child(super::meeting_delete::menu_row(&m.id, &trigger_key, p));
-        }
-        if scope == "meeting" {
-            menu = super::meeting::reading::menu_items(s, m, menu, p);
-        }
+                .child(super::meeting_delete::saved_menu_row(
+                    s,
+                    &m.id,
+                    &trigger_key,
+                    p,
+                ))
+        } else {
+            summary
+                .child(copy(
+                    "Copy decisions",
+                    Part::Decisions,
+                    !export::decisions_markdown(m).is_empty(),
+                ))
+                .child(copy("Copy tasks", Part::Todos, !m.summary.todo.is_empty()))
+                .child(menu_separator(p))
+                .child(folder)
+                .child(export(
+                    "Export this meeting (Markdown)",
+                    Some("Summary and your notes, no transcript"),
+                ))
+                .children(s.delete_available().then(|| menu_separator(p)))
+                .children(
+                    s.delete_available()
+                        .then(|| super::meeting_delete::menu_row(&m.id, &trigger_key, p)),
+                )
+        };
         menu_surface(
             k,
             p,

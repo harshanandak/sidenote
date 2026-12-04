@@ -1,4 +1,4 @@
-use super::{El, Palette, State, roles};
+use super::{El, Palette, RecordingStatus, State, roles};
 use crate::ui::widgets::{ButtonRole, button};
 use rune::{Icon, el, icon, row, text};
 
@@ -33,29 +33,38 @@ static TIP: Icon = Icon {
         fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
 };
 
-fn mark(p: Palette, active: bool) -> El {
+fn mark(p: Palette, status: RecordingStatus) -> El {
+    let wave = matches!(
+        status,
+        RecordingStatus::Recording | RecordingStatus::Unknown
+    );
     el().key("recording-pill-mark")
         .size(MARK_SIZE, MARK_SIZE)
         .a11y_hidden()
         .inert()
         .child(
-            icon(if active { &WAVE } else { &LINE }, MARK_SIZE)
-                .color(p.ink)
+            icon(if wave { &WAVE } else { &LINE }, MARK_SIZE)
+                .key(if wave { WAVE.name } else { LINE.name })
+                .color(if status == RecordingStatus::Unknown {
+                    p.warn
+                } else {
+                    p.ink
+                })
                 .absolute(0.0, 0.0),
         )
         .child(
             icon(&TIP, MARK_SIZE)
-                .color(p.warn.alpha(if active { 1.0 } else { 0.6 }))
+                .color(p.warn.alpha(if wave { 1.0 } else { 0.6 }))
                 .absolute(0.0, 0.0),
         )
         .absolute(LEADING, (HEIGHT - MARK_SIZE) / 2.0)
 }
 
-pub(super) fn held_logo(p: Palette) -> El {
-    el().size(HEIGHT, HEIGHT).child(mark(p, false))
+pub(super) fn held_logo(p: Palette, status: RecordingStatus) -> El {
+    el().size(HEIGHT, HEIGHT).child(mark(p, status))
 }
 
-pub(super) fn logo(p: Palette, paused: bool, active: bool) -> El {
+pub(super) fn logo(p: Palette, paused: bool, status: RecordingStatus) -> El {
     let (key, label, help) = if paused {
         ("meeting-resume", "Resume recording", "Resume")
     } else {
@@ -68,10 +77,10 @@ pub(super) fn logo(p: Palette, paused: bool, active: bool) -> El {
         .label(label)
         .help(help)
         .help_above()
-        .child(mark(p, active))
+        .child(mark(p, status))
 }
 
-pub(super) fn view(p: Palette, active: bool, elapsed: String, logo: El) -> El {
+pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: El) -> El {
     let style = roles::CONTROL.bold().style().lh(16.0).tracking(0.0);
     let (text_width, _) = rune::text::measure(&elapsed, &[], style, None);
     let natural_width = TIMER_START + text_width + TRAILING;
@@ -94,7 +103,11 @@ pub(super) fn view(p: Palette, active: bool, elapsed: String, logo: El) -> El {
             text(elapsed)
                 .key("recording-pill-time")
                 .font(style)
-                .color(if active { p.ink } else { p.soft })
+                .color(match status {
+                    RecordingStatus::Recording => p.ink,
+                    RecordingStatus::Unknown => p.warn,
+                    _ => p.soft,
+                })
                 .on_press(|_: &mut State| {})
                 .preserve_focus_on_press(true),
         )
