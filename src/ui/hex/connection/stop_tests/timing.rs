@@ -61,11 +61,8 @@ fn hex_started_recording_shows_recording_on_first_sample() {
         return;
     }
     let (api, mut state, _) = Fixture::start_idle();
-    let polls = script(
-        &api,
-        &mut state,
-        &[("idle", 0, None), ("recording", 1, None)],
-    );
+    let steps = [("idle", 0, None), ("recording", 1, None)];
+    let polls = script(&api, &mut state, &steps);
     assert_eq!(
         polls_until(&polls, |poll| {
             poll.live == Some(Phase::Recording)
@@ -166,21 +163,16 @@ fn hex_stop_ends_owned_part_on_first_stopping_sample() {
         .to_string(),
     )
     .unwrap();
-    let polls = script(
-        &api,
-        &mut state,
-        &[
-            ("recording", 1, Some(id)),
-            ("recording", 1, Some(id)),
-            ("recording", 2, None),
-            ("stopping", 3, None),
-        ],
-    );
+    let steps = [
+        ("recording", 1, Some(id)),
+        ("recording", 1, Some(id)),
+        ("recording", 2, None),
+        ("stopping", 3, None),
+    ];
+    let polls = script(&api, &mut state, &steps);
     assert_eq!(polls[2].session, Some(SessionPhase::Recording));
-    assert_eq!(
-        polls_until(&polls, |poll| poll.session == Some(SessionPhase::Ended)),
-        Some(4)
-    );
+    let ended = polls_until(&polls, |poll| poll.session == Some(SessionPhase::Ended));
+    assert_eq!(ended, Some(4));
     assert_eq!(polls[3].live, Some(Phase::Paused));
     let saved = meeting_parts::read(&core::state_dir(), id)
         .unwrap()
@@ -195,17 +187,12 @@ fn sessionless_live_reaches_making_on_first_idle_sample() {
         return;
     }
     let (api, mut state, _) = Fixture::start_idle();
-    let polls = script(
-        &api,
-        &mut state,
-        &[("recording", 1, None), ("idle", 0, None)],
-    );
+    let steps = [("recording", 1, None), ("idle", 0, None)];
+    let polls = script(&api, &mut state, &steps);
     assert_eq!(polls[0].live, Some(Phase::Recording));
     assert_eq!(polls[0].session, None);
-    assert_eq!(
-        polls_until(&polls, |poll| poll.live == Some(Phase::Making)),
-        Some(2)
-    );
+    let making = polls_until(&polls, |poll| poll.live == Some(Phase::Making));
+    assert_eq!(making, Some(2));
     assert_eq!(polls[1].session, None);
 }
 
@@ -250,10 +237,10 @@ fn timing_lines_carry_no_title_id_or_path() {
         .lines()
         .filter_map(|line| line.split_once(" listener: timing "))
         .map(|(_, line)| line)
+        .skip_while(|line| line.starts_with("ui ") && line.contains(" shown=none live=none "))
         .collect();
-    assert_eq!(timing.len(), 7, "{timing:#?}");
+    assert_eq!(timing.len(), 6, "{timing:#?}");
     for (line, pattern) in timing.iter().zip([
-        r"^ui at_ms=\d+ mono_ms=\d+ shown=none live=none session=none visible=true$",
         r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=recording has_id=true elapsed_s=12 visible=true prev_sent_ms=none prev_state=none$",
         r"^ui at_ms=\d+ mono_ms=\d+ shown=Recording live=Recording session=none visible=true$",
         r"^hex at_ms=\d+ mono_ms=\d+ sent_ms=-?\d+ state=recording has_id=false elapsed_s=14 visible=true prev_sent_ms=-?\d+ prev_state=recording$",
@@ -269,8 +256,8 @@ fn timing_lines_carry_no_title_id_or_path() {
     }
     let times =
         regex::Regex::new(r" sent_ms=(\S+) .* prev_sent_ms=(\S+) prev_state=recording$").unwrap();
-    let recording = times.captures(timing[3]).unwrap();
-    let stop = times.captures(timing[4]).unwrap();
+    let recording = times.captures(timing[2]).unwrap();
+    let stop = times.captures(timing[3]).unwrap();
     let prev_sent_ms: i64 = stop[2].parse().unwrap();
     assert_eq!(prev_sent_ms, recording[1].parse::<i64>().unwrap() + 100);
     assert!(

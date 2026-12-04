@@ -2135,6 +2135,8 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     };
     let mut changed =
         !s.asks.is_empty() && s.cancel_stale_asks(*core::meeting_delete::read_visibility());
+    // Keep timing log writes outside the event drain's budget.
+    s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
     if !s.edit_busy
         && let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take())
@@ -2189,6 +2191,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     {
         waker();
     }
+    s.recording_timing.flush();
     (changed, events)
 }
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
