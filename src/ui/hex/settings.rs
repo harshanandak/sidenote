@@ -3493,6 +3493,8 @@ pub fn scene(s: &mut State, name: &str) {
             s.hex.settings.push(serde_json::from_value(serde_json::json!({
                 "key": "meetings.enabled", "value": false, "kind": "bool", "writable": true, "available": true
             })).unwrap());
+            // The manual setup row appears after two automatic attempts have failed.
+            s.hex.meetings_auto_failures = 2;
         }
         // Hex answered once, then went quiet past the freshness limit: unknown, not stopped.
         "settings-hex-stale" | "settings-hex-update" => {
