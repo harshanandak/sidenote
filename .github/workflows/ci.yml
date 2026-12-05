@@ -348,6 +348,7 @@ jobs:
           "$RUNNER_TEMP/ci-cache-contract/bin/python" -m pip install --disable-pip-version-check 'PyYAML==6.0.3'
           "$RUNNER_TEMP/ci-cache-contract/bin/python" -I tools/ci_cache_contract.py --self-test
       - run: python3 -I tools/test_ci_test_inventory.py
+      - run: python3 -I tools/test_frame_contracts.py
 
   tools-windows:
     needs: changes
@@ -362,6 +363,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pwsh -NoProfile -File tools/hex_proof_tests.ps1
+      - run: python -I tools/test_frame_contracts.py
 
   windows:
     name: windows (${{ matrix.shard }})
