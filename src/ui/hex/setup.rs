@@ -480,7 +480,7 @@ mod tests {
             Some("Getting recording ready...")
         );
         discard_auto_call(&mut state);
-        state.hex_apply(Msg::Meetings(Ok(sample_status(|| Ok(on())))));
+        state.hex_apply(Msg::Meetings(Ok((std::time::Instant::now(), on()))));
         assert!(!state.hex.busy_keys.contains("meetings.enabled"));
         assert_eq!(state.hex.meetings_auto_failures, 0);
         assert!(state.hex.row_errors.get("meetings.enabled").is_none());
