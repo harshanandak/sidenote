@@ -9,9 +9,9 @@ const OWNER_PATHS: Rule[] = [
   [/^\.github\//, "CI, release or ownership config"],
   [/(^|\/)CODEOWNERS$/, "code ownership"],
   [/^tools\/(pack_release\.ps1|release_publish\.sh|release_update_proof\.ps1|pack_linux\.py|qualify_hex_artifact_signature\.ps1)$/, "release or signing tool"],
-  [/^(src\/(main\.rs|updates_windows.*|hex_install\.rs)|assets\/hex-dependency\.json)$/, "updater trust"],
-  [/^src\/(core\/(annotations\/(media|note)\.rs|meeting_router\/hex\.rs)|hex_(engine|probe)\.rs|mcp\/(access|network)\.rs|service\/speech\/listener\.rs)$/, "redaction or access boundary"],
-  [/^(relay\/src\/index\.ts|crates\/sidenote-sync\/src\/identity\.rs|SECURITY\.md)$/, "redaction or access boundary"],
+  [/^(src\/(main\.rs|updates_windows.*|hex_(install|dependency)\.rs)|assets\/hex-dependency\.json)$/, "updater trust"],
+  [/^src\/(core\/(annotations\/(media|note)\.rs|meeting_router\/hex\.rs|knowledge_scope(\.rs|\/consent\.rs))|hex_(engine|probe)\.rs|mcp\/(access|network)\.rs|service\/speech\/listener\.rs)$/, "redaction or access boundary"],
+  [/^(relay\/src\/index\.ts|crates\/sidenote-sync\/src\/(identity|linux_secret)\.rs|SECURITY\.md)$/, "redaction or access boundary"],
 ];
 
 const FLAGGED_PATHS: Rule[] = [

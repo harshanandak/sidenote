@@ -50,6 +50,7 @@ const ownerPaths = [
   "src/core/annotations/media.rs", "src/core/annotations/note.rs", "src/core/meeting_router/hex.rs",
   "src/hex_engine.rs", "src/hex_probe.rs", "src/mcp/access.rs", "src/mcp/network.rs",
   "src/service/speech/listener.rs", "relay/src/index.ts", "crates/sidenote-sync/src/identity.rs", "SECURITY.md",
+  "src/hex_dependency.rs", "src/core/knowledge_scope.rs", "src/core/knowledge_scope/consent.rs", "crates/sidenote-sync/src/linux_secret.rs",
 ];
 const flaggedPaths = [
   "crates/sidenote-sync/src/store.rs", "crates/sidenote-sync/src/wire.rs",
