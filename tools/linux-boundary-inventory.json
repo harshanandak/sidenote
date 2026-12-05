@@ -317,6 +317,8 @@
 
   "src/core/runners.rs": "2d90c95a143dbaef917a192ddd944f02e43f6221cbbaee56a7e2af7eb0da8737",
 
+  "src/core/runners/discovery.rs": "d08424bbe74cd159cf1b563d814d17926559a67efe93d8b9dff119da15131a6f",
+
   "src/core/search/index_tests.rs": "aea9519fdee11436be88beaa3822758c833149989e5c70d299edf5c645d448c0",
 
   "src/core/search/worker.rs": "2d90629d8e373334dfea4f3c08b8adfd0b14fc190adcfc4a55f22a646731d8d5",
