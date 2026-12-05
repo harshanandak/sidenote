@@ -43,6 +43,10 @@ pub struct AskSettings {
     pub scope_open: bool,
     pub(super) options_section: Option<AskOptionsSection>,
     pub(super) picker_page: super::ask::PickerPage,
+    pub(super) runner_refresh: core::runners::discovery::Worker,
+    #[cfg(test)]
+    pub(super) runner_probe: Option<super::ask::RunnerProbe>,
+    pub(super) runner_picker_dismissed: bool,
     #[cfg(test)]
     pub(super) omit_codex_model: Option<usize>,
     pub reduced_motion: Cell<bool>,
@@ -91,6 +95,10 @@ impl AskSettings {
             scope_open: false,
             options_section: None,
             picker_page: super::ask::PickerPage::Agents,
+            runner_refresh: Default::default(),
+            #[cfg(test)]
+            runner_probe: None,
+            runner_picker_dismissed: false,
             #[cfg(test)]
             omit_codex_model: None,
             reduced_motion: Cell::default(),
@@ -195,7 +203,7 @@ impl State {
         self.ask_settings.fallback_notice = None;
         self.ask_settings.meeting_epoch += 1;
         self.ask_settings.meeting_override = Some((name, model));
-        self.runner_open = false;
+        super::ask::close_model_picker(self);
         self.ask_settings.warm_signature.clear();
         core::ask_session::release();
     }
@@ -211,7 +219,7 @@ impl State {
         self.ask_settings.meeting_override = None;
         self.ask_settings.meeting_level = None;
         self.ask_settings.warm_signature.clear();
-        self.runner_open = false;
+        super::ask::close_model_picker(self);
         self.ask_settings.thinking_open = false;
     }
 
@@ -343,7 +351,7 @@ impl State {
     }
     pub fn choose_normal_ask_runner(&mut self, name: String) {
         self.runner = Some(name);
-        self.runner_open = false;
+        super::ask::close_model_picker(self);
         if let Some(name) = &self.runner
             && core::runners::remember_runner(name).is_err()
         {
@@ -395,13 +403,12 @@ impl State {
             self.choose_meeting_model(name, model);
         } else {
             self.ask_settings.pick = Some((name, model));
-            self.runner_open = false;
+            super::ask::close_model_picker(self);
         }
     }
     /// Back to what Settings say.
     pub fn choose_ask_default(&mut self) {
-        self.ask_settings.local_picker.invalidate();
-        self.runner_open = false;
+        super::ask::close_model_picker(self);
         if self.ask_live_meeting() {
             self.ask_settings.fallback_notice = None;
             self.ask_settings.meeting_epoch += 1;
