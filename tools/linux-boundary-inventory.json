@@ -135,7 +135,7 @@
 
   "src/core/meeting_job/checkpoint/tests.rs": "ae88bd7b50920b7b8bb5c1cc586677db9a6ad289fa4a4de2a879b919088df53b",
 
-  "src/core/meeting_parts.rs": "082f2d957a5dd6f94e95d9fc9b09bd1034a9ba21e11b2ec7fe776edf09a5fe59",
+  "src/core/meeting_parts.rs": "db3c7b1778142fa1c7b457b11c407051927a9e7e513e3098943ad375e901e269",
 
   "src/core/meeting_parts_input.rs": "8dabbdab85e3360df65b1d9a56b97c146dfd3ef0009c17eb502a20162809267b",
 
@@ -371,9 +371,11 @@
 
   "src/hex_engine/audio_retention/tests.rs": "effbc0ab5e61fca1cfc6d4c8991ddc191f44c52dd83f089251a0d363eab79aa3",
 
+  "src/hex_engine/compatibility_tests.rs": "a97d38da3efa22916fc4f2fcddcdb9127e8055e814f9436fdbc6b4311dce670d",
+
   "src/hex_install.rs": "cb9b4146f07b1ec8b2d70ccdacec6a3f294b3fe26d57862930741285b3371eed",
 
-  "src/hex_probe.rs": "6c44c679e757edef2d7c4f01b58fd58016af6f21c68012cf054cc08fb72209cf",
+  "src/hex_probe.rs": "d436e9aca626223ed1c5fa5938b79341dff07d915cdb6b497770703dd0ff62be",
 
   "src/hex_reconcile.rs": "7af5a0e17c7162572e6a1047909a3bdcaca6fe078f98a7ae149fe67e93b34934",
 
