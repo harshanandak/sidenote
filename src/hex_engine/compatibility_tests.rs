@@ -132,3 +132,63 @@ fn protocol_6_without_recorder_fix() {
     assert_eq!(caps[&Feature::RecorderScopedStop], Support::Unsupported);
     assert_eq!(caps[&Feature::LifecycleEvents], Support::Supported);
 }
+
+#[test]
+fn raw_control_reads_replies_up_to_the_callers_limit() {
+    use std::{io::Read as _, net::TcpListener};
+    // A 2 MiB reply: over the engine's 1 MiB limit, under the probe's 4 MiB.
+    let body = json!({"status": "ok", "pad": "x".repeat(2 * 1024 * 1024)}).to_string();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0; 4096];
+            while !(request.windows(4).any(|w| w == b"\r\n\r\n") && request.ends_with(b"}")) {
+                let n = socket.read(&mut buffer).unwrap();
+                assert!(n > 0, "request closed early");
+                request.extend_from_slice(&buffer[..n]);
+            }
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            // The over-limit read stops early, so its writes may fail.
+            let _ = socket.write_all(head.as_bytes());
+            let _ = socket.write_all(body.as_bytes());
+        }
+    });
+    let d = Discovery {
+        port,
+        token: "synthetic".into(),
+    };
+    let request = || json!({"command": "list"});
+    let timeout = Duration::from_secs(10);
+    assert_eq!(
+        raw_control(&d, request(), timeout, LIMIT),
+        Err("control failed")
+    );
+    let reply = raw_control(&d, request(), timeout, 4 * 1024 * 1024).unwrap();
+    assert_eq!(reply["status"], "ok");
+    server.join().unwrap();
+}
+
+#[test]
+fn capture_list_reads_only_bundle_paths() {
+    let reply = json!({"version": 6, "status": "scrawl-captures", "captures": [
+        {"id": "a.scrawl", "bundle": "/synthetic/a.scrawl", "created_at_ms": 1,
+         "transcript": "synthetic words", "note": "synthetic note", "window_title": "synthetic"},
+        {"id": "b.hexannotation", "bundle": "/synthetic/b.hexannotation"}]});
+    assert_eq!(
+        bundles_from_list(reply).unwrap(),
+        [
+            PathBuf::from("/synthetic/a.scrawl"),
+            PathBuf::from("/synthetic/b.hexannotation"),
+        ]
+    );
+    for bad in [
+        json!({"status": "done"}),
+        json!({"status": "scrawl-captures"}),
+        json!({"status": "scrawl-captures", "captures": [{"id": "x"}]}),
+    ] {
+        assert!(bundles_from_list(bad).is_err());
+    }
+}
