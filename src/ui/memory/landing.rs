@@ -4,24 +4,16 @@ use crate::ui::widgets::ButtonDisabled;
 use crate::ui::{cards, icons};
 
 pub(super) fn count(s: &State, p: Palette) -> El {
-    let mut waiting = s.memory.comments_not_used.len();
-    let mut disagree = 0;
-    for pp in &s.memory.proposals {
-        if proposal_tab(pp) == Tab::Conflicts {
-            disagree += 1;
-        } else {
-            waiting += 1;
-        }
-    }
-    let remembered = s
-        .memory
-        .records
-        .iter()
-        .filter(|r| r.status == RecordStatus::Active)
-        .count();
+    let n = s.memory.proposals.len() + s.memory.comments_not_used.len();
     roles::SMALL
         .wrap(
-            format!("{waiting} waiting · {disagree} disagree · {remembered} remembered"),
+            if n == 0 {
+                "Nothing needs you right now.".into()
+            } else if n == 1 {
+                "1 thing needs you".into()
+            } else {
+                format!("{n} things need you")
+            },
             p.soft,
         )
         .key("memory-count")
@@ -33,7 +25,7 @@ pub(super) fn search(s: &State, k: &Kit, p: Palette) -> El {
         .plain()
         .leading_icon(&icons::SEARCH)
         .leading_icon_size(icons::ROW)
-        .placeholder("Search memory")
+        .placeholder("Ask or search what Sidenote remembers")
         .on_edit(|s: &mut State| &mut s.memory.search)
         .on_change(|s: &mut State, _| s.clear_diary_claim_scope())
         .on_key(search_key)

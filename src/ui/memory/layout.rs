@@ -131,25 +131,19 @@ fn layout_control(s: &State, p: Palette) -> El {
         .children(forced.then(|| dot(6.0, p.warn).key("memory-layout-forced")))
         .children(
             [
-                ("Auto", MemoryLayout::Auto, None),
-                (
-                    "Deck",
-                    MemoryLayout::Deck,
-                    (!pending_only(s.memory.tab)).then_some("available in Pending or Review"),
-                ),
-                ("Matrix", MemoryLayout::Matrix, Some("not yet available")),
-                ("Ledger", MemoryLayout::Ledger, Some("not yet available")),
+                ("Auto", MemoryLayout::Auto, false),
+                ("Deck", MemoryLayout::Deck, !pending_only(s.memory.tab)),
             ]
-            .map(|(name, layout, reason)| {
+            .map(|(name, layout, unavailable)| {
                 let option = button(
                     name,
                     format!("memory-layout-{name}"),
                     s.memory.layout == layout,
                     p,
                 );
-                if let Some(reason) = reason {
+                if unavailable {
                     option
-                        .label(format!("Layout {name}, {reason}"))
+                        .label(format!("Layout {name}, available in Pending or Review"))
                         .disabled(true)
                         .dim(0.5)
                 } else {
