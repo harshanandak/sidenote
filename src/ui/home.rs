@@ -164,12 +164,16 @@ fn collect_brief_items(meetings: &[&Meeting], kind: &str, questions: bool) -> Ve
         }
         if questions {
             for item in &meeting.summary.to_settle {
+                // waits_on names who must answer, not who asked.
+                let waits = item.waits_on.as_deref().map(tidy);
+                let waits = waits.filter(|name| !name.is_empty());
+                let waits = waits.map(|name| format!("Waiting on {name}"));
                 push_brief_item(
                     &mut items,
                     &mut seen,
                     meeting,
                     &item.question,
-                    item.waits_on.as_deref(),
+                    waits.as_deref(),
                 );
             }
         }
@@ -507,7 +511,9 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
         )
     } else {
         let recent: Vec<_> = recent_meetings(&s.meetings, now).collect();
-        let can_read_check = s.config.features.daily_check && s.config.features.memory;
+        // Without a saved check there is no full brief to open; the more row opens the meeting.
+        let can_read_check =
+            s.config.features.daily_check && s.config.features.memory && summary.is_some();
         let (brief, decisions, questions) =
             daily_brief(&recent, summary.map(String::as_str), can_read_check, p);
         let (mut needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
@@ -1312,7 +1318,7 @@ mod tests {
             for row in [
                 "Ravi · Vendor pilot sync",
                 "Vendor pilot sync",
-                "Priya · Vendor pilot sync",
+                "Waiting on Priya · Vendor pilot sync",
                 "5 more in the brief",
             ] {
                 assert!(text.contains(&row), "{row} at {width}");
