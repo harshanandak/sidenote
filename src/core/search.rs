@@ -287,3 +287,4 @@ impl Iterator for SearchQuery<'_> {
 
 #[cfg(test)]
 mod index_tests;
+pub mod worker;
