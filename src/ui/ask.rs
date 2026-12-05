@@ -966,7 +966,9 @@ fn begin_discovery(
         .arg("--discover-runners")
         .arg("--data-dir")
         .arg(core::state_dir());
-    s.ask_settings.runner_refresh.start_child(now, command, wake)
+    s.ask_settings
+        .runner_refresh
+        .start_child(now, command, wake)
 }
 
 #[cfg(test)]
