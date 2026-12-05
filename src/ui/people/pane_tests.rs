@@ -101,8 +101,15 @@ fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
     rt.update(|s, _| s.tasks.all.clear());
     settle(&mut rt);
     let card = pane(&rt);
-    assert!(!card.iter().any(|el| el.text.as_deref() == Some("OPEN TASKS")));
-    assert!(card.iter().any(|el| el.text.as_deref() == Some("RECENT MEETINGS")));
+    assert!(
+        !card
+            .iter()
+            .any(|el| el.text.as_deref() == Some("OPEN TASKS"))
+    );
+    assert!(
+        card.iter()
+            .any(|el| el.text.as_deref() == Some("RECENT MEETINGS"))
+    );
     assert!(rows(&card, "tasks").is_empty());
 }
 

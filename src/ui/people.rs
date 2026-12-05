@@ -3,9 +3,7 @@ use super::widgets::{
     ButtonRole, COLUMN, SIDE_GUTTER, button, page_shell, pressable, row_button, screen_header,
     state::{empty_state, error_state, loading_state},
 };
-use super::{
-    State, cards, hex::settings::Page, icons, nav, roles, tasks, teams, theme::Palette,
-};
+use super::{State, cards, hex::settings::Page, icons, nav, roles, tasks, teams, theme::Palette};
 use crate::ui::widgets::{ButtonDisabled, menu_row, menu_separator, menu_surface, menu_trigger};
 use rune::{Align, El, Side as Edge, TextEdit, col, row};
 use rune_kit::{Kit, SegmentedControl, TextInput};
@@ -1202,16 +1200,8 @@ mod tests {
         });
         for (name, heading, count) in [
             ("Unassigned", "Unassigned", "2"),
-            (
-                "Unassigned (no team)",
-                "Team: Unassigned (no team)",
-                "2",
-            ),
-            (
-                "UNASSIGNED (NO TEAM)",
-                "Team: UNASSIGNED (NO TEAM)",
-                "2",
-            ),
+            ("Unassigned (no team)", "Team: Unassigned (no team)", "2"),
+            ("UNASSIGNED (NO TEAM)", "Team: UNASSIGNED (NO TEAM)", "2"),
         ] {
             rt.update(|s, _| s.tasks.teams.teams[5].name = name.into());
             rt.frame(0.2);
@@ -1243,9 +1233,10 @@ mod tests {
         let elements = rt.elements();
         // Benchmark people-tp: team headers with a count, plain 36px rows, no cards.
         assert!(
-            !elements
-                .iter()
-                .any(|e| e.key.as_deref().is_some_and(|k| k.starts_with("people-card-"))),
+            !elements.iter().any(|e| e
+                .key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("people-card-"))),
             "list rows are flat, not in cards"
         );
         for (key, name, count) in [
@@ -1299,7 +1290,9 @@ mod tests {
             rt.update(|s| s.open_people_tab(tab));
             rt.frame(0.2);
             assert!(
-                rt.elements().iter().any(|e| e.text.as_deref() == Some(expected)),
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(expected)),
                 "{expected}"
             );
         }

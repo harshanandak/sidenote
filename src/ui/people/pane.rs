@@ -150,11 +150,10 @@ fn task_row(task: &TaskItem, p: Palette) -> El {
         (_, TaskStatus::Waiting) => (&icons::CIRCLE, p.warn),
         (_, TaskStatus::Review) => (&icons::CIRCLE_DOT, p.task_status),
     };
-    let mut meta = row().gap(4.0).items_center().child(
-        roles::META
-            .bold()
-            .line(task.status_label(), status_ink),
-    );
+    let mut meta = row()
+        .gap(4.0)
+        .items_center()
+        .child(roles::META.bold().line(task.status_label(), status_ink));
     if let Some(raw) = &task.due {
         let date = task
             .due_date
@@ -327,19 +326,14 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .child(property("Meetings", meetings, p))
         .child(property("Open tasks", person.open.to_string(), p))
         .child(
-            col()
-                .w_full()
-                .gap(6.0)
-                .mt(14.0)
-                .child(ask_field)
-                .child(
-                    row()
-                        .w_full()
-                        .gap(6.0)
-                        .flex_wrap()
-                        .child(prompt(format!("Prep my next meeting with {first}")))
-                        .child(prompt(format!("What am I waiting on from {first}?"))),
-                ),
+            col().w_full().gap(6.0).mt(14.0).child(ask_field).child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .child(prompt(format!("Prep my next meeting with {first}")))
+                    .child(prompt(format!("What am I waiting on from {first}?"))),
+            ),
         )
         .children(history_section(History::Tasks, shown, task_rows, p))
         .children(history_section(History::Meetings, shown, meeting_rows, p))
