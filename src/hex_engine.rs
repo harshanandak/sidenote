@@ -322,8 +322,9 @@ fn read_bytes(
     mut len: usize,
     deadline: Instant,
     out: &mut Vec<u8>,
+    limit: usize,
 ) -> std::result::Result<(), ControlReadError> {
-    if len > LIMIT.saturating_sub(out.len()) {
+    if len > limit.saturating_sub(out.len()) {
         return Err(ControlReadError::Malformed("control reply too large"));
     }
     let mut buffer = [0; 8192];
@@ -361,7 +362,7 @@ fn control_response(request: Value, timeout: Duration) -> Result<Value> {
     control_response_at(request, &d, deadline)
 }
 fn control_response_at(request: Value, d: &Discovery, deadline: Instant) -> Result<Value> {
-    let response = read_control_reply(request, d, deadline)?;
+    let response = read_control_reply(request, d, deadline, LIMIT)?;
     check_control_error(&response)?;
     Ok(response)
 }
@@ -372,8 +373,9 @@ pub fn raw_control(
     d: &Discovery,
     request: Value,
     timeout: Duration,
+    limit: usize,
 ) -> std::result::Result<Value, &'static str> {
-    read_control_reply(request, d, Instant::now() + timeout).map_err(|e| match e {
+    read_control_reply(request, d, Instant::now() + timeout, limit).map_err(|e| match e {
         ControlReadError::Http(404) => "control unavailable",
         _ => "control failed",
     })
@@ -383,6 +385,7 @@ fn read_control_reply(
     mut request: Value,
     d: &Discovery,
     deadline: Instant,
+    limit: usize,
 ) -> std::result::Result<Value, ControlReadError> {
     use ControlReadError::Malformed;
     request["version"] = json!(PROTOCOL);
@@ -458,13 +461,13 @@ fn read_control_reply(
             if size == 0 {
                 break;
             }
-            read_bytes(&mut reader, size, deadline, &mut bytes)?;
+            read_bytes(&mut reader, size, deadline, &mut bytes, limit)?;
             if line(&mut reader, deadline)? != "\r\n" {
                 return Err(Malformed("invalid chunk ending"));
             }
         }
     } else if let Some(n) = length {
-        read_bytes(&mut reader, n, deadline, &mut bytes)?;
+        read_bytes(&mut reader, n, deadline, &mut bytes, limit)?;
     } else {
         loop {
             reader
@@ -476,7 +479,7 @@ fn read_control_reply(
             if n == 0 {
                 break;
             }
-            if bytes.len() + n > LIMIT {
+            if bytes.len() + n > limit {
                 return Err(Malformed("control reply too large"));
             }
             bytes.extend_from_slice(&buffer[..n]);
@@ -1117,7 +1120,7 @@ impl HexEngine {
         let deadline = Instant::now() + CALL_TIMEOUT;
         let reply = match discovery()
             .map_err(ControlReadError::from)
-            .and_then(|endpoint| read_control_reply(v, &endpoint, deadline))
+            .and_then(|endpoint| read_control_reply(v, &endpoint, deadline, LIMIT))
         {
             Ok(reply) => reply,
             Err(error) => {

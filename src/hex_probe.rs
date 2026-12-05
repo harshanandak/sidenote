@@ -11,6 +11,8 @@ use std::{
 
 // Old probe output() had no cap; keep it generous so a long `history --json` still counts.
 const HELP_LIMIT: usize = 16 * 1024 * 1024;
+// The old probe read control replies up to 4 MiB; a large vocabulary list can exceed the engine's 1 MiB.
+const CONTROL_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Discovery {
@@ -26,7 +28,7 @@ fn control(d: &Discovery, command: &str, key: Option<&str>) -> Result<Value, &'s
     if let Some(key) = key {
         request["key"] = json!(key);
     }
-    raw_control(&d.endpoint, request, CALL_TIMEOUT)
+    raw_control(&d.endpoint, request, CALL_TIMEOUT, CONTROL_LIMIT)
 }
 
 fn result(v: &Result<Value, &'static str>, expected: &str) -> &'static str {
