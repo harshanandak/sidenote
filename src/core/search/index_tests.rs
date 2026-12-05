@@ -27,7 +27,7 @@ fn meeting(id: &str, title: &str, summary: &str, notes: &str, raw: &str, line: &
         summary_language: None,
         notes_freshness: Default::default(),
         notes: notes.into(),
-        lines: parse_transcript(line),
+        lines: parse_transcript(line).into(),
         started: None,
         minutes: None,
         export_path: None,
@@ -97,7 +97,7 @@ fn empty_replacement_removes_old_transcript_hits() {
     let mut meeting = meeting("same-id", "Title", "", "", "Old words", "Old words");
     let old = SearchIndex::from_meetings(Arc::new(vec![meeting.clone()]), VERSION);
     meeting.transcript_raw.clear();
-    meeting.lines.clear();
+    meeting.lines = Vec::new().into();
     // A catalog replacement can update transcript fields while keeping the old prefilter.
     let replacement_version = SearchIndexVersion {
         catalog_epoch: VERSION.catalog_epoch + 1,
@@ -149,7 +149,9 @@ fn indexed_search_matches_legacy_search_on_synthetic_catalog() {
 fn stale_prefilter_excludes_new_transcript_words_like_legacy_search() {
     let mut meeting = meeting("same-id", "Title", "", "", "Old words", "Old words");
     meeting.transcript_raw = "New words".into();
-    meeting.lines[0].text = "New words".into();
+    let mut lines = meeting.lines.to_vec();
+    lines[0].text = "New words".into();
+    meeting.lines = lines.into();
     assert!(search(std::slice::from_ref(&meeting), "new words").is_empty());
     let index = SearchIndex::from_meetings(Arc::new(vec![meeting]), VERSION);
     assert!(index.query("new words").next().is_none());
@@ -169,8 +171,8 @@ fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
             + meeting.notes.capacity()
             + meeting.transcript_raw.capacity()
             + meeting.search.capacity()
-            + meeting.lines.capacity() * size_of::<Line>();
-        for line in &meeting.lines {
+            + meeting.lines.len() * size_of::<Line>();
+        for line in meeting.lines.iter() {
             catalog_bytes += line.text.capacity();
         }
     }
