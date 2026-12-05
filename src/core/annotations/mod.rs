@@ -250,6 +250,61 @@ pub fn annotation_roots() -> Vec<PathBuf> {
         )
     }
 }
+const LIVE_ROOTS_MAX: usize = 16;
+
+/// The folders of the bundles Hex itself lists. Reading stays with `scan_roots`.
+pub fn roots_of(bundles: &[PathBuf]) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    for bundle in bundles {
+        let named = is_hex_package(bundle)
+            || bundle
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("scrawl"));
+        let Some(root) = bundle.parent().filter(|_| named && plain_local(bundle)) else {
+            continue;
+        };
+        if roots.len() < LIVE_ROOTS_MAX && !roots.iter().any(|known| known.as_path() == root) {
+            roots.push(root.to_owned());
+        }
+    }
+    roots
+}
+/// A drive or `/` rooted path with no `..`. Verbatim (`\\?\`) and UNC spellings are skipped:
+/// a second spelling of a guessed root would move its captures' note-storage key.
+fn plain_local(path: &Path) -> bool {
+    path.is_absolute()
+        && path.components().all(|part| match part {
+            Component::Prefix(prefix) => matches!(prefix.kind(), std::path::Prefix::Disk(_)),
+            Component::RootDir | Component::Normal(_) => true,
+            Component::CurDir | Component::ParentDir => false,
+        })
+}
+/// The guessed roots, then any other folder Hex reports. Hex lists one copy of
+/// a duplicated id (the `.hexannotation`), so its list alone could hide the
+/// legacy root; the guessed spelling also stays first because a capture's saved
+/// note location is keyed by its folder path. Hex unavailable adds nothing.
+pub fn discovered_roots(listed: Option<Vec<PathBuf>>) -> Vec<PathBuf> {
+    let overridden = crate::env_var("SIDENOTE_CAPTURES_DIR").is_some();
+    let live = listed
+        .filter(|_| !overridden)
+        .map(|bundles| roots_of(&bundles))
+        .unwrap_or_default();
+    merge_roots(annotation_roots(), live)
+}
+fn merge_roots(mut roots: Vec<PathBuf>, live: Vec<PathBuf>) -> Vec<PathBuf> {
+    for root in live {
+        if !roots.iter().any(|known| same_root(known, &root)) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+fn same_root(a: &Path, b: &Path) -> bool {
+    a.components().count() == b.components().count()
+        && a.components().zip(b.components()).all(|(x, y)| {
+            x == y || (cfg!(windows) && x.as_os_str().eq_ignore_ascii_case(y.as_os_str()))
+        })
+}
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
