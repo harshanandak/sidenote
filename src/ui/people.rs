@@ -1263,7 +1263,7 @@ mod tests {
         let row = rt
             .elements()
             .into_iter()
-            .find(|e| e.key.as_deref() == Some("person-design person 00"))
+            .find(|e| e.key.as_deref() == Some("person-design person 01"))
             .unwrap();
         assert_eq!(row.rect[3], 36.0);
     }
