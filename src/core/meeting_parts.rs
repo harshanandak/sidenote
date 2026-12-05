@@ -183,6 +183,34 @@ pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
     }
     Ok(result)
 }
+
+fn restore_skips_path(root: &Path) -> PathBuf {
+    root.join("local/meeting-parts-restore-skips.json")
+}
+
+/// Meeting ids whose paused view could not be restored. A missing or
+/// unreadable file means nothing is skipped yet.
+pub fn restore_skips(root: &Path) -> std::collections::BTreeSet<String> {
+    let stored: std::collections::BTreeSet<String> =
+        store_io::read(&restore_skips_path(root)).unwrap_or_default();
+    stored.into_iter().filter(|id| valid(id)).collect()
+}
+
+/// Remember an unrestorable meeting so later launches skip it.
+/// Never touches the meeting's own record or inputs.
+pub fn mark_restore_skipped(root: &Path, id: &str) -> io::Result<bool> {
+    if !valid(id) {
+        return Err(store_io::invalid("Invalid meeting id"));
+    }
+    let path = restore_skips_path(root);
+    let _lock = store_io::lock(&path.with_extension("lock"))?;
+    let mut skipped = restore_skips(root);
+    if !skipped.insert(id.to_owned()) {
+        return Ok(false);
+    }
+    store_io::write(&path, &skipped)?;
+    Ok(true)
+}
 pub fn owner(root: &Path, part: &str) -> io::Result<Option<Meeting>> {
     scan_owner(root, part, true)
 }
