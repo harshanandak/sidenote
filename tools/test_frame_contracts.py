@@ -157,15 +157,17 @@ class ContractRunnerTests(unittest.TestCase):
 
     def test_rejects_element_fully_clipped_by_ancestor(self):
         frame = case(expected=[dict(key="field", visible=True)])
-        field = dict(path="clip/#0/field", key="field", rect=[4, 8, 60, 20])
-        self.check_frame(frame, elements=[field, dict(path="clip", rect=[0, 0, 8, 10])])
-        for clip in (dict(rect=[0, 0, 8, 8]), dict(rect=[-10, 0, 8, 10]),
-                     dict(rect=[0, 0, 8, 10], opacity=0)):
-            with self.subTest(clip=clip):
-                self.check_frame(frame, elements=[field, dict(path="clip", **clip)],
+        field = dict(path="clip/#0/field", key="field", rect=[4, 8, 60, 20], opacity=1)
+        clip = dict(path="clip", rect=[0, 0, 8, 10], opacity=1)
+        self.check_frame(frame, elements=[field, clip])
+        for change in (dict(rect=[0, 0, 8, 8]), dict(rect=[-10, 0, 8, 10]), dict(opacity=0)):
+            with self.subTest(change=change):
+                self.check_frame(frame, elements=[field, clip | change],
                                  error="expected one matching element")
-        self.check_frame(frame, elements=[field, dict(path="clip", rect=[0, 0, 8, 10]),
-                                         dict(field, path="other/field", opacity=0)],
+        for incomplete in (dict(path="clip", rect=clip["rect"]), clip | dict(rect=[0, 0, 8, float("nan")])):
+            with self.subTest(incomplete=incomplete):
+                self.check_frame(frame, elements=[field, incomplete], error="invalid visibility geometry")
+        self.check_frame(frame, elements=[field, clip, dict(field, path="other/field", opacity=0)],
                          error="duplicate key")
 
     def test_rejects_fractional_crop_coordinates(self):
@@ -186,7 +188,7 @@ class ContractRunnerTests(unittest.TestCase):
         png(root / OUTPUTS["png"], *physical, image_data=image_data, marker=(x, y))
         png(root / OUTPUTS["crop"], w, h, image_data=crop_data)
         tree = dict(viewport=frame["size"], scale=frame["scale"], dark_system=frame["theme"] == "dark", t=frame["at"],
-                    warnings=[], elements=[dict(path="field", key="field", rect=[4, 8, 60, 20])])
+                    warnings=[], elements=[dict(path="field", key="field", rect=[4, 8, 60, 20], opacity=1)])
         (root / OUTPUTS["tree"]).write_text(json.dumps(tree | overrides), encoding="utf-8")
         return dict(case=frame, returncode=0,
                     artifacts={key: sha256(root / name) for key, name in OUTPUTS.items()})

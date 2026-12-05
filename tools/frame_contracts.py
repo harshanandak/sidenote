@@ -13,6 +13,7 @@ MATRIX = {(size, scale, theme) for size in ((1320, 820), (390, 780))
           for scale in (1, 1.25) for theme in ("light", "dark")}
 OUTPUTS = {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"}
 FPS = 60
+VISIBILITY_SCOPE = "Rounded or custom clip masks are not checked."
 EDGES = {
     "left": lambda r: r[0], "top": lambda r: r[1],
     "right": lambda r: r[0] + r[2], "bottom": lambda r: r[1] + r[3],
@@ -183,19 +184,19 @@ def unfilter(rows, stride):
 
 
 def visible_in(item, by_path, size):
-    # Rune's tree omits clips. Use every exported ancestor's bounds as a
-    # conservative clip for contract visibility, not as a paint/hit test.
-    if item.get("opacity", 1) <= 0:
-        return False
-    bounds = [item["rect"], [0, 0, *size]]
+    # Rune exports bounds and opacity, not clip masks. Some path prefixes have no node.
+    bounds = [[0, 0, *size]]
     path = item["path"]
-    while "/" in path:
-        path = path.rsplit("/", 1)[0]
-        if path in by_path:
-            ancestor = by_path[path]
-            if ancestor.get("opacity", 1) <= 0:
+    while True:
+        if (node := by_path.get(path)) is not None:
+            box, opacity = node.get("rect"), node.get("opacity")
+            require(rect(box) and number(opacity), f"{path}: invalid visibility geometry. {VISIBILITY_SCOPE}")
+            if opacity <= 0:
                 return False
-            bounds.append(ancestor["rect"])
+            bounds.append(box)
+        if "/" not in path:
+            break
+        path = path.rsplit("/", 1)[0]
     return (max(map(EDGES["left"], bounds)) < min(map(EDGES["right"], bounds))
             and max(map(EDGES["top"], bounds)) < min(map(EDGES["bottom"], bounds)))
 
