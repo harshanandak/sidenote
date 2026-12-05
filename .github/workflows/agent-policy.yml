@@ -15,6 +15,11 @@ concurrency:
 # Labels survive new commits, so a flagged synchronize run may pass with a label
 # applied to an older head. The lead removes and re-applies agent-strict-review
 # per head after a gate PASS on that head.
+# A re-run reuses its original event payload, labels included.
+# The scripts that judge come from the base SHA, but pull_request runs this
+# workflow file from the PR itself, so a PR can rewrite it. Keep this check
+# advisory until the trust root moves (pull_request_target or a base-pinned
+# reusable workflow).
 jobs:
   policy:
     name: Advisory agent policy
