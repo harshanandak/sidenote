@@ -551,6 +551,7 @@ mod tests {
         assert_no_auto_call(&mut state);
         // The failure shows during the backoff instead of "Getting recording ready...".
         assert!(!meetings_auto_pending(&state.hex));
+        assert!(!state.hex.meetings_setup_checked);
         state.hex.meetings_auto_retry_at =
             Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));

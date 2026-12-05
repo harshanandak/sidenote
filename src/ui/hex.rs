@@ -963,8 +963,10 @@ impl State {
         {
             self.hex.error = None;
         }
+        // A failure in its retry backoff shows on the card but does not open Hex settings.
         let show_meetings_setup = !self.hex.meetings_setup_checked
             && !setup::meetings_auto_pending(&self.hex)
+            && !self.hex.meetings_auto_retry_at.is_some_and(|at| now < at)
             && r.as_ref()
                 .is_ok_and(|state| state.labs.state("meetings") == Some(false));
         if show_meetings_setup {
