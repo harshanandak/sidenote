@@ -21,6 +21,7 @@ pub const PROTOCOL: u64 = 6;
 const LIMIT: usize = 1024 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_millis(750);
 const CALL_TIMEOUT: Duration = Duration::from_secs(12);
+const ANNOTATION_LIST_LIMIT: usize = 200;
 #[cfg(windows)]
 const POLL: Duration = Duration::from_millis(1500);
 
@@ -1283,6 +1284,15 @@ impl HexEngine {
         )?;
         decode(v, "settings")
     }
+    /// Bundle paths from Hex's own capture list, newest first. Only `bundle` is
+    /// read; the reply's words, note and title never enter Sidenote here.
+    pub fn annotation_bundles(&self) -> Result<Vec<PathBuf>> {
+        let v = control(
+            json!({"command":"scrawl-capture-list","limit":ANNOTATION_LIST_LIMIT}),
+            STATUS_TIMEOUT,
+        )?;
+        bundles_from_list(v)
+    }
     pub fn settings_get(&self, key: &str) -> Result<Vec<Setting>> {
         let v = self.call(
             Feature::SettingsGet,
@@ -1350,6 +1360,17 @@ impl HexEngine {
 fn decode<T: serde::de::DeserializeOwned>(v: Value, field: &str) -> Result<T> {
     serde_json::from_value(v[field].clone())
         .map_err(|_| failed("invalid control data; values suppressed"))
+}
+fn bundles_from_list(v: Value) -> Result<Vec<PathBuf>> {
+    #[derive(Deserialize)]
+    struct Row {
+        bundle: PathBuf,
+    }
+    if v["status"] != "scrawl-captures" {
+        return Err(failed("unexpected control reply; values suppressed"));
+    }
+    let rows: Vec<Row> = decode(v, "captures")?;
+    Ok(rows.into_iter().map(|row| row.bundle).collect())
 }
 fn lab_settings(key: &str) -> Result<Vec<Setting>> {
     if let Ok(v) = control(json!({"command":"settings-get", "key":key}), STATUS_TIMEOUT)
