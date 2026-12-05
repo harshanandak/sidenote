@@ -124,3 +124,35 @@ fn freshness_replaced_publication_writes_no_receipt() {
         assert!(!receipt_path(folder, "123-1").try_exists().unwrap());
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn freshness_accepts_publication_and_rejects_rewrite_with_restored_modified_time() {
+    use crate::core::meeting_router::inputs::windows_tests::rewrite_preserving_modified;
+
+    for replace in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        let path = transcript(folder);
+        if replace {
+            std::fs::write(&path, b"previous").unwrap();
+        }
+        let stamp = store_io::publish_artifact(&path, b"same", replace, true)
+            .unwrap()
+            .unwrap();
+        record(folder, folder, "123-1", b"same", "old", stamp);
+        let [receipt, _]: [Option<Receipt>; 2] =
+            store_io::read(&receipt_path(folder, "123-1")).unwrap();
+        let receipt = receipt.expect("published stamp must match the final file");
+        assert_eq!(
+            receipt.classify(folder, "same", "new"),
+            Some(Freshness::Stale {
+                made_from: "old".into()
+            }),
+        );
+
+        // Identical bytes keep the digest and size unchanged.
+        rewrite_preserving_modified(&path, b"same");
+        assert_eq!(receipt.classify(folder, "same", "new"), None);
+    }
+}

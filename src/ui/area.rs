@@ -129,7 +129,7 @@ impl State {
                     summary_language: None,
                     notes_freshness: Default::default(),
                     notes: String::new(),
-                    lines: Vec::new(),
+                    lines: Default::default(),
                     minutes: m.minutes,
                     export_path: None,
                     search: String::new(),

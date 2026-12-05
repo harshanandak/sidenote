@@ -491,6 +491,153 @@ fn assert_ask_usable(rt: &mut Runtime<State>) {
     assert!(editor.focused);
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn recorded_hex_reply_adopts_live_notes_and_ask() {
+    use sidenote::core;
+
+    if isolated_api_test("start::recorded_hex_reply_adopts_live_notes_and_ask") {
+        return;
+    }
+    crate::test_paths::isolate();
+    *core::ask_session::STAND_IN.lock().unwrap() = Some(|_, prompt, _| Ok(prompt.into()));
+    let root = core::state_dir();
+    // A different Ask target exists without a second Hex manifest.
+    meeting_parts::Meeting {
+        id: "1700000000000-9".into(),
+        phase: meeting_parts::Phase::Ended,
+        ..Default::default()
+    }
+    .save(&root)
+    .unwrap();
+    for variant in ["omitted", "present", "null"] {
+        check_recorded_hex_reply(variant);
+    }
+}
+
+#[cfg(debug_assertions)]
+fn check_recorded_hex_reply(variant: &str) {
+    use sidenote::core;
+
+    const NOTES: &str = "Synthetic notes from the new meeting";
+    const TRANSCRIPT: &str = "The synthetic recording chose Tuesday for the rehearsal.";
+    let (api, mut rt) = fixture_runtime();
+    rt.update(|s, _| crate::ui::scene_agents(s, crate::ui::ALL_AGENTS));
+    start_fixture(&api, "idle", None);
+    begin_idle(&mut rt);
+    assert!(rt.state.on_live());
+    let pending = session(&rt);
+    assert!(pending.parts.is_empty());
+    let started_ms = pending.pending_start_ms.unwrap();
+    write_notes(&mut rt, NOTES);
+
+    let part_id = format!("{started_ms}-3");
+    let meetings_dir = core::meetings_dir();
+    std::fs::create_dir_all(&meetings_dir).unwrap();
+    let part = tempfile::Builder::new()
+        .prefix(part_id.as_str())
+        .rand_bytes(0)
+        .tempdir_in(meetings_dir)
+        .unwrap();
+    write_pause_manifest(&part_id, started_ms);
+    let transcript = json!({"source": "microphone", "start_ms": 0, "text": TRANSCRIPT});
+    std::fs::write(
+        part.path().join("transcript.rolling.ndjson"),
+        format!("{transcript}\n"),
+    )
+    .unwrap();
+    let mut meeting = json!({"state": "recording", "elapsed_seconds": 1});
+    let version = match variant {
+        "omitted" => "0.0.0-dev-1770",
+        "present" => {
+            meeting["id"] = json!(part_id);
+            "0.0.0-dev-1947"
+        }
+        "null" => {
+            meeting["id"] = serde_json::Value::Null;
+            "0.0.0-dev-1947"
+        }
+        _ => panic!("unknown Hex reply variant {variant}"),
+    };
+    api.data.lock().unwrap().status_reply = Some(json!({
+        "version": 6, "status": "status", "app_version": version,
+        "model": {}, "capture": {"state": "idle"}, "capabilities": {"meetings": true},
+        "features": {"meetings": true}, "meeting": meeting,
+    }));
+    deliver_status(&mut rt);
+    assert_eq!(
+        crate::ui::hex::recording_id(&rt.state).as_deref(),
+        (variant == "present").then_some(part_id.as_str())
+    );
+
+    let root = core::state_dir();
+    let live = session(&rt);
+    let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
+    for adopted in [&live, &saved] {
+        assert_eq!(adopted.id, pending.id);
+        assert_eq!(
+            adopted.parts.len(),
+            1,
+            "ID {variant}: recording was not adopted"
+        );
+        assert_eq!(adopted.pending_start_ms, None);
+        assert_eq!(adopted.parts[0].id, part_id);
+        assert_eq!(adopted.parts[0].started_ms, started_ms);
+    }
+    assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
+
+    rt.update(|s, _| s.meetings = crate::ui::refresh::Data::read(s.refresh_options()).meetings);
+    meetings_pointer(&mut rt);
+    assert!(!rt.state.on_live());
+    tap(&mut rt, &format!("meeting-{}", pending.id));
+    assert_eq!(rt.state.selected.as_deref(), Some(pending.id.as_str()));
+    assert_eq!(rt.state.ask_meeting_id(), Some(pending.id.as_str()));
+    if rt.state.sidebar_is_open() {
+        tap(&mut rt, "nav-collapse");
+    }
+    tap(&mut rt, "rail-recording");
+    assert!(rt.state.on_live());
+    assert_eq!(session(&rt).id, pending.id);
+    assert_editor_notes(&mut rt, NOTES);
+
+    assert!(rt.state.ask_current_live());
+    assert_ask_usable(&mut rt);
+    let scope = rt.state.ask_key();
+    type_text(&mut rt, "What did this meeting decide?");
+    tap(&mut rt, "ask-send");
+    assert!(rt.state.asks.contains_key(&scope), "Ask did not start");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while rt.state.asks.contains_key(&scope) {
+        let event = rt
+            .state
+            .events_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("Ask completion");
+        rt.update(|s, _| s.apply_event(event));
+    }
+    let answer = rt
+        .state
+        .saved
+        .messages
+        .last()
+        .expect("Ask prompt echoed by stand-in");
+    assert_eq!(answer.role, "assistant");
+    assert!(answer.text.contains(NOTES));
+    assert!(
+        answer.text.contains(TRANSCRIPT),
+        "Ask did not use the adopted part"
+    );
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+    api.assert_stops(0);
+
+    // Retire the saved fixture before the next case, with no recorder command.
+    meeting_parts::end_in_hex(&root, &pending.id, &part_id)
+        .unwrap()
+        .unwrap();
+    drop(rt);
+    part.close().unwrap();
+}
+
 fn reopen_pending(rt: &mut Runtime<State>, meeting_id: &str, notes: &str) {
     meetings_pointer(rt);
     assert!(!rt.state.on_live());
