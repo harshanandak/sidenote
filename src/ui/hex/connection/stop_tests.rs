@@ -1269,6 +1269,19 @@ fn capable_stop_replies_confirm_only_changed() {
     assert_eq!(api.data.lock().unwrap().id, Some("100-1"));
     assert_eq!(api.data.lock().unwrap().commands, ["meeting-stop"]);
 
+    for body in [
+        r#"{"version":6,"status":"done"}"#,
+        r#"{"version":6,"status":"done","changed":"true"}"#,
+    ] {
+        reset();
+        api.data.lock().unwrap().stop_reply = Some((200, body.into()));
+        let (_, result) = engine.record_stop("100-1", &caps);
+        assert!(
+            result.is_err(),
+            "Stop without changed: true was accepted: {body}"
+        );
+    }
+
     reset();
     api.data.lock().unwrap().stop_busy = true;
     let (_, result) = engine.record_stop("100-1", &caps);

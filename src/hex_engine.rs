@@ -1244,13 +1244,11 @@ impl HexEngine {
                 return Err(refused("stop-unconfirmed"));
             }
             let reply = request(json!({"command":"meeting-stop","id":expected_id}))?;
-            if reply["status"] == "meeting-mismatch" {
-                return Err(refused("meeting-mismatch"));
-            }
             if reply["status"] != "done" {
                 return Err(refused("stop-unconfirmed"));
             }
-            if reply["changed"] == false {
+            // Only an explicit `changed: true` proves this recording stopped.
+            if reply["changed"] != true {
                 return Err(refused("not-recording"));
             }
             return Ok(());
