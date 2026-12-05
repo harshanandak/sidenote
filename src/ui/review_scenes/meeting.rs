@@ -1,3 +1,158 @@
 use super::Scene;
+use crate::ui::{ALL_AGENTS, State, hex, meeting, scene_agents, sync_scene};
+use sidenote::core::{Meeting, Summary};
 
-pub(in crate::ui) const SCENES: &[Scene] = &[];
+const NAME: &str = "saved-meeting-baseline";
+const ID: &str = "1793955600000-666";
+const SUMMARY: &str = r#"{
+    "schema": 2,
+    "title": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners",
+    "people": ["Noé Vale", "Mira Sen"],
+    "context": ["Review the route maps and the café welcome desk before the open house. स्वागत!"],
+    "topics": [{"title": "Route maps", "points": [{"text": "Print the revised map for both entrances."}]}],
+    "todo": [{"id": "map-copy", "task": "Share the revised map", "owner": "Mira Sen"}]
+}"#;
+
+pub(in crate::ui) const SCENES: &[Scene] = &[(NAME, baseline)];
+
+fn baseline(s: &mut State) {
+    assert!(
+        crate::ui::isolated(),
+        "the Saved Meeting scene requires isolated state"
+    );
+    let summary: Summary = serde_json::from_str(SUMMARY).unwrap();
+    s.meetings.push(Meeting {
+        folder: s.store.root.join("review-saved-meeting").join(ID),
+        device: None,
+        id: ID.into(),
+        title: summary.title.clone(),
+        diary_title: summary.title.clone(),
+        summary,
+        summary_raw: SUMMARY.into(),
+        draft_raw: String::new(),
+        transcript_raw: String::new(),
+        routed: None,
+        routed_revision: String::new(),
+        summary_language: None,
+        notes_freshness: Default::default(),
+        notes: String::new(),
+        lines: Default::default(),
+        started: chrono::DateTime::from_timestamp_millis(1_793_955_600_000)
+            .map(|date| date.with_timezone(&chrono::Local)),
+        minutes: Some(22),
+        export_path: None,
+        search: String::new(),
+    });
+    hex::scene(s, false);
+    scene_agents(s, ALL_AGENTS);
+    s.config.features.tasks = true;
+    s.config.features.projects = false;
+    s.config.features.memory = false;
+    s.go_meetings();
+    s.selected = Some(ID.into());
+    s.meeting_tab = meeting::Tab::Summary;
+    s.meeting_ui.tabs = false;
+    s.sidebar_open.set(true);
+    s.sidebar_sized.set(false);
+    s.refresh_areas();
+    sync_scene::settle(s);
+    s.load_saved();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{isolated_process, poll, spec, theme, view};
+    use rune::{Env, Runtime, text::TextSystem};
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+
+    #[test]
+    fn saved_meeting_baseline_uses_the_composed_scene() {
+        let scene = spec()
+            .scenes
+            .iter()
+            .find(|(name, _)| *name == NAME)
+            .expect("saved-meeting-baseline is not registered")
+            .1;
+        const TEST: &str = concat!(
+            module_path!(),
+            "::saved_meeting_baseline_uses_the_composed_scene"
+        );
+        if isolated_process::run("SIDENOTE_SAVED_MEETING_BASELINE_TEST", TEST, |_| {}) {
+            return;
+        }
+        let contract: Value = serde_json::from_str(include_str!(
+            "../../../tools/frame-contracts/saved-meeting.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            contract["scene_summary_sha256"],
+            format!("{:x}", Sha256::digest(SUMMARY))
+        );
+        let cases = contract["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 8);
+        for case in cases {
+            assert_eq!(case["scene"], NAME);
+            let point = |v: &Value| v.as_f64().unwrap() as f32;
+            let width = point(&case["size"][0]);
+            let desktop = width == 1320.0;
+            let mut s = State::new();
+            scene(&mut s);
+            let mut rt = Runtime::with_text(
+                s,
+                view,
+                (width, point(&case["size"][1])),
+                Env::new(case["theme"] == "dark", point(&case["scale"])),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            rt.set_system_reduced_motion(true);
+            let settle = |rt: &mut Runtime<State>| {
+                rt.update_if(|s, tx| poll(s, 0.0, tx));
+                rt.frame(0.0);
+                rt.settle_all();
+                rt.frame(0.0);
+            };
+            settle(&mut rt);
+            for key in ["meeting-next-step-title-0", "meeting-task-count"] {
+                assert!(rt.find(key).is_some(), "{key} must be visible at {width}");
+            }
+            assert_eq!(rt.find("meeting-sections").is_none(), desktop);
+            let expected = case["expected"].as_array().unwrap();
+            let field = &expected.iter().find(|e| e["key"] == "ask-field").unwrap()["rect"];
+            let focus = &contract["focused_ask_wrap"][if desktop { "1320" } else { "390" }];
+            let rect = |value: &Value| std::array::from_fn(|index| point(&value[index]));
+            let (field, focus) = (rect(field), rect(focus));
+            let height = point(&case["size"][1]);
+            assert_eq!(height - field[1] - field[3], 20.0);
+            assert_eq!(height - focus[1] - focus[3], 16.0);
+            let bounds = |rt: &Runtime<State>, key, expect: [f32; 4]| {
+                let actual = rt
+                    .presented(key)
+                    .unwrap_or_else(|| panic!("missing {key}"))
+                    .0;
+                assert!(
+                    actual.iter().zip(expect).all(|(a, b)| (a - b).abs() <= 1.0),
+                    "{key} at {width}: expected {expect:?}, got {actual:?}"
+                );
+            };
+            for tabs in [false, true] {
+                rt.update(|s, tx| {
+                    tx.blur();
+                    s.meeting_ui.tabs = tabs;
+                });
+                settle(&mut rt);
+                bounds(&rt, "ask-field", field);
+                let (x, y) = rt.find("ask-input").unwrap();
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                rt.frame(0.2);
+                settle(&mut rt);
+                bounds(&rt, "ask-field", field);
+                bounds(&rt, "ask-wrap", focus);
+            }
+        }
+        isolated_process::acknowledge_pass();
+    }
+}
