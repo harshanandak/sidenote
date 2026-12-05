@@ -1,58 +1,32 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sidenote::hex_engine::{PROTOCOL, supports_protocol};
+use sidenote::hex_engine::{
+    CALL_TIMEOUT, Discovery as Endpoint, hidden_help_in, raw_control, supports_protocol,
+};
 use std::{
     fs,
-    io::{Read, Write},
-    net::{SocketAddr, TcpStream},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
+    time::Instant,
 };
+
+// Old probe output() had no cap; keep it generous so a long `history --json` still counts.
+const HELP_LIMIT: usize = 16 * 1024 * 1024;
 
 #[derive(Deserialize)]
 struct Discovery {
-    port: u16,
-    token: String,
+    #[serde(flatten)]
+    endpoint: Endpoint,
     #[serde(rename = "apiVersion")]
     api_version: Option<String>,
     pid: Option<u32>,
 }
 
 fn control(d: &Discovery, command: &str, key: Option<&str>) -> Result<Value, &'static str> {
-    let mut request = json!({"version": PROTOCOL, "command": command});
+    let mut request = json!({"command": command});
     if let Some(key) = key {
         request["key"] = json!(key);
     }
-    let body = request.to_string();
-    let addr: SocketAddr = ([127, 0, 0, 1], d.port).into();
-    let mut socket = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
-        .map_err(|_| "connection failed")?;
-    socket
-        .set_read_timeout(Some(Duration::from_secs(5)))
-        .map_err(|_| "timeout setup failed")?;
-    socket
-        .set_write_timeout(Some(Duration::from_secs(5)))
-        .map_err(|_| "timeout setup failed")?;
-    write!(socket, "POST /control HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", d.port, d.token, body.len(), body).map_err(|_| "request failed")?;
-    let mut response = Vec::new();
-    socket
-        .take(4 * 1024 * 1024)
-        .read_to_end(&mut response)
-        .map_err(|_| "response failed")?;
-    let split = response
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or("invalid HTTP response")?;
-    let header = std::str::from_utf8(&response[..split]).map_err(|_| "invalid HTTP response")?;
-    if header.lines().next().unwrap_or("").contains(" 404 ") {
-        return Err("control unavailable");
-    }
-    if !header.lines().next().unwrap_or("").contains(" 200 ") {
-        return Err("control HTTP error");
-    }
-    serde_json::from_slice(&response[split + 4..]).map_err(|_| "invalid control response")
+    raw_control(&d.endpoint, request, CALL_TIMEOUT)
 }
 
 fn result(v: &Result<Value, &'static str>, expected: &str) -> &'static str {
@@ -71,20 +45,12 @@ fn result(v: &Result<Value, &'static str>, expected: &str) -> &'static str {
 fn row(name: &str, status: &str, detail: &str) {
     println!("{name:<32} {status:<10} {detail}");
 }
-fn cli(path: &Path, args: &[&str]) -> Option<std::process::Output> {
-    Command::new(path)
-        .args(args)
-        .creation_flags(0x08000000)
-        .output()
-        .ok()
+fn cli(hex: &Path, exe: &Path, args: &[&str]) -> Option<String> {
+    hidden_help_in(hex, exe, args, Instant::now() + CALL_TIMEOUT, HELP_LIMIT).ok()
 }
-fn help_has(out: &Option<std::process::Output>, text: &str) -> bool {
-    out.as_ref().is_some_and(|o| {
-        o.status.success()
-            && String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
-                .any(|w| w == text)
-    })
+fn help_has(out: &Option<String>, text: &str) -> bool {
+    out.as_deref()
+        .is_some_and(|o| o.split_whitespace().any(|w| w == text))
 }
 fn advertised(yes: bool) -> &'static str {
     if yes { "supported" } else { "error" }
@@ -92,9 +58,8 @@ fn advertised(yes: bool) -> &'static str {
 
 pub fn run() -> i32 {
     println!("Hex compatibility probe (read-only)");
-    let path =
-        PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("hex/local-api.json");
-    let d: Discovery = match fs::read(path)
+    let hex = PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default()).join("hex");
+    let d: Discovery = match fs::read(hex.join("local-api.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
     {
@@ -104,7 +69,7 @@ pub fn run() -> i32 {
             return 1;
         }
     };
-    if d.token.contains(['\r', '\n']) {
+    if d.endpoint.token.contains(['\r', '\n']) {
         eprintln!("Invalid discovery credential (redacted)");
         return 1;
     }
@@ -135,12 +100,7 @@ pub fn run() -> i32 {
     });
     println!("Hex version: {}", app_version.unwrap_or("unknown"));
     let exe = app_version
-        .map(|v| {
-            PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
-                .join("hex/versions")
-                .join(v)
-                .join("hex.com")
-        })
+        .map(|v| hex.join("versions").join(v).join("hex.com"))
         .or_else(|| {
             let pid = d.pid?;
             let output = sidenote::platform::windows_powershell()
@@ -161,37 +121,26 @@ pub fn run() -> i32 {
             }
             Some(path.with_file_name("hex.com"))
         });
-    let exe = exe.filter(|_| {
-        !PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
-            .join("hex/gpu-draw.pending")
-            .exists()
-    });
-    let root_help = exe.as_deref().and_then(|p| cli(p, &["--help"]));
-    let meetings_help = exe.as_deref().and_then(|p| cli(p, &["meetings", "--help"]));
-    let dictation_help = exe
-        .as_deref()
-        .and_then(|p| cli(p, &["dictation", "--help"]));
-    let settings_help = exe.as_deref().and_then(|p| cli(p, &["settings", "--help"]));
-    let vocabulary_help = exe
-        .as_deref()
-        .and_then(|p| cli(p, &["vocabulary", "--help"]));
-    let history = exe
-        .as_deref()
-        .filter(|_| help_has(&root_help, "history"))
-        .and_then(|p| cli(p, &["history", "--json"]));
+    let help = |args: &[&str]| exe.as_deref().and_then(|p| cli(&hex, p, args));
+    let root_help = help(&["--help"]);
+    let meetings_help = help(&["meetings", "--help"]);
+    let dictation_help = help(&["dictation", "--help"]);
+    let settings_help = help(&["settings", "--help"]);
+    let vocabulary_help = help(&["vocabulary", "--help"]);
+    let history = help_has(&root_help, "history")
+        .then(|| help(&["history", "--json"]))
+        .flatten();
     let history_count = history
-        .as_ref()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+        .as_deref()
+        .and_then(|o| serde_json::from_str::<Value>(o).ok())
         .and_then(|v| {
             v.as_array()
                 .map(Vec::len)
                 .or_else(|| v["entries"].as_array().map(Vec::len))
         });
-    let model_status = exe
-        .as_deref()
-        .filter(|_| help_has(&root_help, "model"))
-        .and_then(|p| cli(p, &["model", "status"]));
+    let model_status = help_has(&root_help, "model")
+        .then(|| help(&["model", "status"]))
+        .flatten();
     let settings = control(&d, "settings-get", None);
     let get = control(&d, "settings-get", Some("meetings"));
     let models = control(&d, "model-list", None);
@@ -268,7 +217,7 @@ pub fn run() -> i32 {
     );
     row(
         "Models status",
-        advertised(model_status.as_ref().is_some_and(|o| o.status.success())),
+        advertised(model_status.is_some()),
         "CLI output suppressed",
     );
     row(
@@ -295,11 +244,7 @@ pub fn run() -> i32 {
     );
     row(
         "CLI output capture",
-        advertised(
-            root_help
-                .as_ref()
-                .is_some_and(|o| o.status.success() && !o.stdout.is_empty()),
-        ),
+        advertised(root_help.as_deref().is_some_and(|o| !o.is_empty())),
         "hex.com --help; hidden process, piped stdout",
     );
     if let Some(caps) = report.and_then(|v| v["capabilities"].as_object()) {

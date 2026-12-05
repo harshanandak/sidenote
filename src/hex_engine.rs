@@ -7,7 +7,7 @@ use std::{
     fmt, fs,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
     thread,
@@ -20,7 +20,7 @@ pub use audio_retention::AudioRetention;
 pub const PROTOCOL: u64 = 6;
 const LIMIT: usize = 1024 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_millis(750);
-const CALL_TIMEOUT: Duration = Duration::from_secs(12);
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(12);
 #[cfg(windows)]
 const POLL: Duration = Duration::from_millis(1500);
 
@@ -228,9 +228,9 @@ fn io_error(e: std::io::Error) -> HexError {
     }
 }
 #[derive(Deserialize)]
-struct Discovery {
-    port: u16,
-    token: String,
+pub struct Discovery {
+    pub port: u16,
+    pub token: String,
 }
 fn discovery() -> Result<Discovery> {
     let d: Discovery =
@@ -364,6 +364,19 @@ fn control_response_at(request: Value, d: &Discovery, deadline: Instant) -> Resu
     let response = read_control_reply(request, d, deadline)?;
     check_control_error(&response)?;
     Ok(response)
+}
+
+/// Read-only probe transport: any HTTP 200 JSON reply is returned unjudged so the caller grades
+/// `status: error` replies itself. Only a 404 is told apart from other failures.
+pub fn raw_control(
+    d: &Discovery,
+    request: Value,
+    timeout: Duration,
+) -> std::result::Result<Value, &'static str> {
+    read_control_reply(request, d, Instant::now() + timeout).map_err(|e| match e {
+        ControlReadError::Http(404) => "control unavailable",
+        _ => "control failed",
+    })
 }
 
 fn read_control_reply(
@@ -1382,9 +1395,19 @@ fn newest_cli() -> Result<PathBuf> {
         .ok_or(HexError::HexNotRunning)
 }
 fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<String> {
+    hidden_help_in(&hex_dir()?, path, args, deadline, LIMIT)
+}
+/// Runs a Hex CLI help read; a `gpu-draw.pending` marker in `dir` blocks the launch.
+pub fn hidden_help_in(
+    dir: &Path,
+    path: &Path,
+    args: &[&str],
+    deadline: Instant,
+    limit: usize,
+) -> Result<String> {
     crate::platform::require_process_support().map_err(|_| failed(crate::platform::UNAVAILABLE))?;
     remaining(deadline)?;
-    if hex_dir()?.join("gpu-draw.pending").exists() {
+    if dir.join("gpu-draw.pending").exists() {
         return Err(failed("Hex maintenance pending; CLI not launched"));
     }
     let mut child = crate::platform::worker_command(path)
@@ -1414,12 +1437,12 @@ fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<Strin
         .ok_or_else(|| failed("missing help errors"))?;
     let out = thread::spawn(move || {
         let mut b = Vec::new();
-        let r = stdout.take((LIMIT + 1) as u64).read_to_end(&mut b);
+        let r = stdout.take((limit + 1) as u64).read_to_end(&mut b);
         (r, b)
     });
     let err = thread::spawn(move || {
         let mut b = Vec::new();
-        let _ = stderr.take((LIMIT + 1) as u64).read_to_end(&mut b);
+        let _ = stderr.take((limit + 1) as u64).read_to_end(&mut b);
     });
     let result = loop {
         match child.try_wait() {
@@ -1440,7 +1463,7 @@ fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<Strin
     let (read, b) = out.join().map_err(|_| failed("help reader failed"))?;
     result?;
     read.map_err(io_error)?;
-    if b.len() > LIMIT {
+    if b.len() > limit {
         return Err(failed("CLI help too large"));
     }
     String::from_utf8(b).map_err(|_| failed("invalid help encoding"))
