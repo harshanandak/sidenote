@@ -798,6 +798,82 @@ fn prompts_request_plain_explanations_and_one_place_for_uncertainty() {
     assert!(super::generation::uses_frame_drafts(4));
 }
 
+#[test]
+fn live_roots_come_from_listed_bundles_and_feed_the_unchanged_reader() {
+    let temp = Temp::new();
+    let live = temp.bundle("live", r#"{"id":"live","createdAtMs":2}"#);
+    fs::write(live.join("audio.wav"), "must not read").unwrap();
+    fs::write(live.join("recording.mp4"), "must not read").unwrap();
+    let _audio = deny_media_read(&live.join("audio.wav"));
+    let _video = deny_media_read(&live.join("recording.mp4"));
+    let hex = Temp::new();
+    let packed = hex.hex_bundle(
+        "packed",
+        r#"{"formatVersion":1,"annotation":{"id":"packed"}}"#,
+    );
+    let listed = [
+        live.clone(),
+        live,
+        packed,
+        PathBuf::from("relative.scrawl"),
+        temp.0.join("notes.txt"),
+    ];
+    let roots = roots_of(&listed);
+    assert_eq!(roots, [temp.0.clone(), hex.0.clone()]);
+    let scan = scan_roots(&roots);
+    assert_eq!(scan.captures.len(), 2);
+    assert!(scan.errors.is_empty());
+    assert!(
+        scan.captures
+            .iter()
+            .all(|c| c.data.transcript.words.is_empty())
+    );
+}
+
+#[test]
+fn listed_bundles_outside_a_plain_local_path_add_no_root() {
+    let temp = Temp::new();
+    let mut listed = vec![temp.0.join("..").join("up.scrawl")];
+    if cfg!(windows) {
+        listed.push(PathBuf::from(r"\\?\C:\captures\a.scrawl"));
+        listed.push(PathBuf::from(r"\\host\share\b.scrawl"));
+    }
+    assert!(roots_of(&listed).is_empty());
+}
+
+#[test]
+fn hex_listing_one_copy_of_a_duplicate_id_does_not_hide_the_legacy_root() {
+    let legacy_root = Temp::new();
+    let hex_root = Temp::new();
+    let legacy = legacy_root.bundle("x", r#"{"id":"duplicate","createdAtMs":2}"#);
+    let packed = hex_root.hex_bundle(
+        "x",
+        r#"{"formatVersion":1,"annotation":{"id":"duplicate","createdAtMs":1}}"#,
+    );
+    let live = roots_of(&[packed]);
+    assert_eq!(live, std::slice::from_ref(&hex_root.0));
+    let roots = merge_roots(vec![legacy_root.0.clone()], live);
+    assert_eq!(roots, [legacy_root.0.clone(), hex_root.0.clone()]);
+    let scan = scan_roots(&roots);
+    assert_eq!(scan.captures.len(), 1);
+    assert_eq!(scan.captures[0].folder, legacy);
+}
+
+#[test]
+fn guessed_roots_keep_their_spelling_and_order_when_hex_reports_them_too() {
+    let guessed = PathBuf::from("guessed").join("hex/annotations");
+    let spelled = PathBuf::from("guessed").join("hex").join("annotations");
+    let extra = PathBuf::from("extra");
+    let roots = merge_roots(vec![guessed.clone()], vec![spelled, extra.clone()]);
+    assert_eq!(roots.len(), 2);
+    assert_eq!(roots[0].to_string_lossy(), guessed.to_string_lossy());
+    assert_eq!(roots[1], extra);
+    let unusable = vec![PathBuf::from("a.scrawl")];
+    for listed in [None, Some(Vec::new()), Some(unusable)] {
+        assert_eq!(discovered_roots(listed), annotation_roots());
+    }
+}
+
 fn deny_media_read(path: &Path) -> Option<File> {
     #[cfg(windows)]
     {
