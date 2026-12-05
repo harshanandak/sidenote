@@ -371,6 +371,8 @@
 
   "src/hex_engine/audio_retention/tests.rs": "effbc0ab5e61fca1cfc6d4c8991ddc191f44c52dd83f089251a0d363eab79aa3",
 
+  "src/hex_engine/compatibility_tests.rs": "a97d38da3efa22916fc4f2fcddcdb9127e8055e814f9436fdbc6b4311dce670d",
+
   "src/hex_install.rs": "cb9b4146f07b1ec8b2d70ccdacec6a3f294b3fe26d57862930741285b3371eed",
 
   "src/hex_probe.rs": "d436e9aca626223ed1c5fa5938b79341dff07d915cdb6b497770703dd0ff62be",
