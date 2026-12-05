@@ -543,10 +543,7 @@ mod tests {
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert!(!state.hex.busy_keys.contains("meetings.enabled"));
         assert_no_auto_call(&mut state);
-        assert!(
-            !meetings_auto_pending(&state.hex),
-            "the failure shows during the backoff"
-        );
+        assert!(!meetings_auto_pending(&state.hex));
         assert!(!state.hex.meetings_setup_checked);
         state.hex.meetings_auto_retry_at =
             Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
