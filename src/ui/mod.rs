@@ -112,6 +112,17 @@ fn discover_runners(runners: Result<Vec<Runner>, String>) -> RunnerDiscovery {
     Ok((runners, found))
 }
 
+/// The `--discover-runners` child: prints the discovery result as JSON for the picker to read.
+/// The picker kills this process when it hangs on a slow disk or PATH entry.
+pub(crate) fn run_runner_discovery() -> i32 {
+    use std::io::Write;
+    let outcome = discover_runners(core::runners::discovery::snapshot());
+    let written = serde_json::to_writer(std::io::stdout(), &outcome)
+        .map_err(std::io::Error::from)
+        .and_then(|()| std::io::stdout().flush());
+    i32::from(written.is_err())
+}
+
 /// The remembered runner when it can run, else the first one that can. None when no agent is
 /// installed, which is when the Ask bar says so.
 fn default_runner(
