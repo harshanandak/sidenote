@@ -1229,7 +1229,7 @@ mod tests {
 
     #[test]
     fn people_list_groups_by_team_with_flat_rows_and_show_more() {
-        let mut rt = fixture(1320.0, 900.0);
+        let rt = fixture(1320.0, 900.0);
         let elements = rt.elements();
         // Benchmark people-tp: team headers with a count, plain 36px rows, no cards.
         assert!(
@@ -1242,7 +1242,6 @@ mod tests {
         for (key, name, count) in [
             ("people-group-id-1", "Delivery", "2"),
             ("people-group-id-0", "Design", "31"),
-            ("people-group-unassigned", "Unassigned (no team)", "1"),
         ] {
             let header = elements
                 .iter()

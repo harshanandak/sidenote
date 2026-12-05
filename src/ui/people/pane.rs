@@ -187,7 +187,7 @@ fn meeting_row(meeting: &Meeting, p: Palette) -> El {
     let title = wrap(roles::SMALL, &meeting.diary_title, p.ink);
     row()
         .w_full()
-        .h(30.0)
+        .min_h(30.0)
         .gap(8.0)
         .items_center()
         .children(date.map(|date| roles::META.wrap(date, p.soft).w(56.0)))

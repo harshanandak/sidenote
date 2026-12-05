@@ -84,6 +84,9 @@ fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
     rt.update(|s, _| seed(s, name, "Design", &titles, "priya@brightside.example"));
     rt.on_key = Some(ui::on_key);
     settle(&mut rt);
+    if !rt.state.sidebar_is_open() {
+        tap(&mut rt, "sidebar-toggle");
+    }
     tap(&mut rt, "nav-people");
     tap(&mut rt, "person-open-priya nair");
     settle(&mut rt);
