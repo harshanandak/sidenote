@@ -15,7 +15,8 @@ const OWNER_PATHS: Rule[] = [
 ];
 
 const FLAGGED_PATHS: Rule[] = [
-  [/(^|\/)(Cargo\.toml|Cargo\.lock|\.cargo\/config\.toml)$/, "Cargo dependencies or config"],
+  [/(^|\/)(Cargo\.toml|Cargo\.lock)$|(^|\/)\.cargo\//, "Cargo dependencies or config"],
+  [/(^|\/)(package\.json|bun\.lockb?|package-lock\.json)$/, "JavaScript dependencies"],
   [/(^|\/)build\.rs$/, "build script"],
   [/^(crates\/sidenote-sync\/src\/(store|wire)\.rs|src\/core\/(sync_state\.rs|notes\/schema\.rs))$/, "storage or sync schema"],
   [/^relay\/(migrations\/|(?:harness\/)?wrangler\.toml$)/, "relay schema or migration config"],
@@ -23,9 +24,12 @@ const FLAGGED_PATHS: Rule[] = [
 
 const LINE_RULES: Rule[] = [
   [/\b(?:https?|wss?):\/\//i, "new URL"],
-  [/\b(?:Command::new|std::process|process::Command|Bun\.spawn|child_process|Deno\.Command|ShellExecute|CreateProcess|posix_spawn|execv)\b|\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?)\s*\(/, "process spawning"],
-  [/\b(?:reqwest|ureq|hyper|TcpStream|TcpListener|UdpSocket|tokio::net|std::net|curl|wget|WebSocket|XMLHttpRequest|node:(?:net|tls|https?))\b|\b(?:fetch|https?\.(?:get|request))\s*\(/, "network API"],
+  [/["'`][^"'`\s]*\b[a-z0-9-]+\.(com|net|org|io|dev|ai|ly|xyz|app|co|sh|me|cloud|rs|gg|so|to|tk|ru|cn)\b[^"'`]*["'`]/i, "new host string"],
+  [/\b(?:Command::new|std::process|process::Command|child_process|Deno\.Command|osascript|NSTask)\b|\b(?:Bun\.spawn|ShellExecute|CreateProcess|posix_spawn|execv)|["'`](\/bin\/)?(ba|z)?sh["'`]\s*,\s*["'`]-c|\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?)\s*\(/, "process spawning"],
+  [/\b(?:reqwest|ureq|hyper|TcpStream|TcpListener|UdpSocket|tokio::net|std::net|curl|wget|WebSocket|URLSession|XMLHttpRequest|node:(?:net|tls|https?))\b|\b(?:NSURL|WinHttp)|\b(?:fetch|https?\.(?:get|request))\s*\(/, "network API"],
   [/\bunsafe\b/, "unsafe code"],
+  [/[A-Za-z0-9+/]{100,}={0,2}|\b[0-9a-fA-F]{64,}\b|(\\x[0-9a-fA-F]{2}){16,}|(0x[0-9a-fA-F]{2}\s*,\s*){32,}/, "encoded blob"],
+  [/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u00AD]/, "bidi or zero-width character"],
   [/\b(?:env::var(?:_os)?|getenv|process\.env|Deno\.env\.get|Bun\.env)\b.*(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL)/i, "secret environment read"],
 ];
 
@@ -44,16 +48,26 @@ function diff(base: string, head: string, ...format: string[]) {
   return result.stdout;
 }
 
-function* numstat(output: Buffer) {
+function* changes(output: Buffer, metadata: (file: string, rule: string) => void) {
   const fields = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(output).split("\0");
   if (fields.pop() !== "") throw new Error("truncated git numstat");
-  for (let i = 0; i < fields.length; i++) {
+  let i = 0;
+  // --raw reports file modes even when the patch has no hunks. Both formats use literal NUL-delimited paths.
+  for (; fields[i]?.startsWith(":"); i++) {
+    const [, oldMode, newMode, status] = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/.exec(fields[i]) ?? [];
+    const from = fields[++i], to = /^[CR]$/.test(status) ? fields[++i] : from;
+    if (!status || !from || !to) throw new Error("invalid git raw row");
+    if (oldMode !== newMode && (oldMode === "120000" || newMode === "120000")) metadata(to, "symlink");
+    if (oldMode !== newMode && newMode === "100755") metadata(to, "executable file");
+  }
+  for (; i < fields.length; i++) {
     const row = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(fields[i]);
     if (!row) throw new Error("invalid git numstat row");
     // A rename leaves the row's path empty, followed by two NUL-delimited paths.
     const from = row[3] || fields[++i];
     const to = row[3] || fields[++i];
     if (!from || !to) throw new Error("missing git numstat path");
+    if (row[1] === "-") metadata(to, "binary file");
     yield { from, to, changed: (Number(row[1]) || 0) + (Number(row[2]) || 0) };
   }
 }
@@ -86,7 +100,7 @@ function check(base: string, head: string) {
 
   const files: string[] = [];
   let changed = 0;
-  for (const row of numstat(diff(base, head, "--numstat", "-z"))) {
+  for (const row of changes(diff(base, head, "--raw", "--numstat", "-z"), (file, rule) => add({ tier: "flagged", file, rule }))) {
     files.push(row.to);
     changed += row.changed;
     classify(row.from);

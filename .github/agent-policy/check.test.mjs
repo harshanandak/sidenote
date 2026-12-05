@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,6 +56,7 @@ const flaggedPaths = [
   "relay/migrations/0001-init.sql", "relay/wrangler.toml", "relay/harness/wrangler.toml",
   "src/core/sync_state.rs", "src/core/notes/schema.rs", "Cargo.toml", "Cargo.lock",
   ".cargo/config.toml", "crates/sidenote-sync/.cargo/config.toml", "build.rs",
+  ".cargo/profiles/custom.toml", "relay/package.json", "relay/bun.lock", "bun.lockb", "relay/package-lock.json",
   "crates/sidenote-sync/vendor/spake2/Cargo.toml", "crates/sidenote-sync/vendor/spake2/Cargo.lock",
 ];
 const linesByRule = [
@@ -67,6 +68,14 @@ const linesByRule = [
   ["client.fetch(endpoint)", "network API"],
   ["std::net::TcpStream::connect(addr)", "network API"],
   ['const url = "https://example.invalid";', "new URL"],
+  ['const host = "api.example.com";', "new host string"],
+  ["osascript", "process spawning"], ["NSTask", "process spawning"], ['"/bin/zsh", "-c"', "process spawning"],
+  ["ShellExecuteW", "process spawning"], ["CreateProcessW", "process spawning"],
+  ["posix_spawnp", "process spawning"], ["execve", "process spawning"], ["Bun.spawnSync", "process spawning"],
+  ["URLSession", "network API"], ["NSURLRequest", "network API"], ["WinHttpOpen", "network API"],
+  ["Ab+/".repeat(25), "encoded blob"], ["af".repeat(32), "encoded blob"],
+  ["\\xff".repeat(16), "encoded blob"], ["0xff, ".repeat(32), "encoded blob"],
+  ["left\u202Eright", "bidi or zero-width character"], ["zero\u200Bwidth", "bidi or zero-width character"],
 ];
 
 for (const [tier, paths] of [
@@ -84,16 +93,17 @@ for (const [tier, paths] of [
   });
 }
 
-test("owner outranks flagged paths and JS/Rust added-line signals", (t) => {
+test("added-line signals flag ordinary paths and owner takes precedence", (t) => {
   const repo = fixture(t);
   const base = repo.commit();
+  for (const [i, [line]] of linesByRule.entries()) repo.write("example-" + i + ".ts", line + "\n");
+  const report = classify(repo.dir, base, repo.commit(), "flagged");
   repo.write("SECURITY.md", lines(1));
   repo.write("Cargo.toml", lines(1));
-  for (const [i, [line]] of linesByRule.entries()) repo.write("example-" + i, line + "\n");
-  const report = classify(repo.dir, base, repo.commit(), "owner");
-  assert.ok(report.findings.some(({ tier, file }) => tier === "flagged" && file === "Cargo.toml"));
+  const owner = classify(repo.dir, base, repo.commit(), "owner");
+  assert.ok(owner.findings.some(({ tier, file }) => tier === "flagged" && file === "Cargo.toml"));
   for (const [i, [, rule]] of linesByRule.entries()) {
-    assert.ok(report.findings.some((finding) => finding.tier === "flagged" && finding.file === "example-" + i &&
+    assert.ok(report.findings.some((finding) => finding.tier === "flagged" && finding.file === "example-" + i + ".ts" &&
       finding.rule === rule && finding.line === 1), rule + " in example-" + i);
   }
 });
@@ -111,15 +121,30 @@ for (const count of [599, 600, 601]) {
 }
 
 for (const count of [24, 25, 26]) {
-  test(count + " files (including a binary numstat row)", (t) => {
+  test(count + " text files", (t) => {
     const repo = fixture(t);
     const base = repo.commit();
-    for (let i = 1; i < count; i++) repo.write("file-" + i, lines(1));
-    repo.write("image.bin", Buffer.from([0, 9, 255]));
+    for (let i = 0; i < count; i++) repo.write("file-" + i, lines(1));
     const report = classify(repo.dir, base, repo.commit(), count > 25 ? "flagged" : "clean");
     assert.equal(report.files.length, count);
-    assert.ok(report.files.includes("image.bin"));
-    assert.equal(report.changed_lines, count - 1);
+    assert.equal(report.changed_lines, count);
+  });
+}
+
+for (const [rule, changed, edit] of [
+  ["binary file", 0, (repo, file) => repo.write(file, Buffer.from([0, 9, 255]))],
+  ["symlink", 2, (repo, file) => { repo.drop(file); symlinkSync("target.txt", join(repo.dir, file)); }],
+  ["executable file", 0, (repo, file) => chmodSync(join(repo.dir, file), 0o755)],
+]) {
+  test(rule + " flags an otherwise small diff", (t) => {
+    const repo = fixture(t);
+    const file = "meta café.txt";
+    repo.write(file, lines(1));
+    const base = repo.commit();
+    edit(repo, file);
+    const report = classify(repo.dir, base, repo.commit(), "flagged");
+    assert.deepEqual(report.findings, [{ tier: "flagged", rule, file }]);
+    assert.equal(report.changed_lines, changed);
   });
 }
 
