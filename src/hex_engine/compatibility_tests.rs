@@ -1,0 +1,134 @@
+use super::*;
+use crate::hex_labs::{LabAvailability, Snapshot};
+
+const SIX_PR_PIN: &str = "cf880cfd52dbbfab8a06407f37b6d2dae463b88f";
+const BEFORE_RECORDER_FIX: &str = "912edffc0302bb66b0586d3e9161f62504b08adc";
+const NATIVE: [Feature; 6] = [
+    Feature::ConfirmedStartId,
+    Feature::RecorderScopedStop,
+    Feature::LifecycleEvents,
+    Feature::MeetingLevels,
+    Feature::FinalPassProgress,
+    Feature::AnnotateJson,
+];
+
+fn expects_pin(source: Option<&str>, support: Support) {
+    let caps = native_capabilities(source);
+    for feature in NATIVE {
+        assert_eq!(caps.get(&feature), Some(&support), "{feature:?}");
+    }
+}
+
+#[test]
+fn old_pin() {
+    let manifest: Value = serde_json::from_str(crate::hex_dependency::PACKAGED).unwrap();
+    assert_eq!(manifest["version"].as_str(), Some("0.0.0-dev-1770"));
+    assert!(supports_protocol(&manifest["protocol"]));
+    expects_pin(manifest["source_commit"].as_str(), Support::Unsupported);
+}
+
+#[test]
+fn six_pr_pin() {
+    expects_pin(Some(SIX_PR_PIN), Support::Supported);
+}
+
+#[test]
+fn unknown_pin() {
+    expects_pin(None, Support::Unknown);
+    expects_pin(
+        Some("0123456789012345678901234567890123456789"),
+        Support::Unknown,
+    );
+}
+
+#[test]
+fn endpoint_replacement() {
+    let engine = HexEngine::new();
+    let status = json!({"version": 6, "status": "status", "app_version": "fixture",
+                        "pid": 42, "meeting": {"state": "idle"}, "model": {}});
+    let endpoint = |port, token: &str| Discovery {
+        port,
+        token: token.into(),
+    };
+    let apply = |reply: &Value, server: &Discovery, at| {
+        engine
+            .parse_status(reply.clone(), Some((server, at)))
+            .unwrap();
+    };
+    let original = endpoint(1234, "synthetic-a");
+    let at = Instant::now();
+    apply(&status, &original, at);
+    let seed = || engine.cache.lock().unwrap().capabilities = Some(Capabilities::new());
+    let cached = || engine.cache.lock().unwrap().capabilities.is_some();
+    seed();
+    apply(&status, &original, at);
+    assert!(cached(), "same server and version preserve the cache");
+    let replaced = endpoint(1235, "synthetic-b");
+    for replacement in [&endpoint(1234, "synthetic-b"), &replaced] {
+        apply(&status, replacement, at + Duration::from_secs(1));
+        assert!(!cached(), "a new endpoint invalidates same-version results");
+        seed();
+    }
+    apply(&status, &original, at);
+    assert!(
+        cached(),
+        "an older reply must not restore the superseded lease"
+    );
+    let mut changed = status;
+    for (field, value) in [
+        ("pid", json!(43)),
+        ("app_version", json!("fixture-next")),
+        ("capabilities", json!({"meetings": false})),
+    ] {
+        changed[field] = value;
+        apply(&changed, &replaced, at + Duration::from_secs(2));
+        assert!(!cached(), "changed {field} invalidates the cache");
+        seed();
+    }
+}
+
+#[test]
+fn labs_off() {
+    let labs = Snapshot::list(
+        "meeting-lifecycle-events off (hex settings labs.meeting_lifecycle_events)\n\
+         meeting-api-status off (hex settings labs.meeting_api_status)\n\
+         annotate-agent-tools off (hex settings labs.annotate_agent_tools)",
+    );
+    let on = Snapshot::status(&json!({"labs": [
+        "meeting-lifecycle-events", "meeting-api-status", "annotate-agent-tools"
+    ]}));
+    let binary = native_capabilities(Some(SIX_PR_PIN));
+    let unknown = Snapshot::default();
+    for feature in [
+        Feature::LifecycleEvents,
+        Feature::MeetingLevels,
+        Feature::FinalPassProgress,
+        Feature::AnnotateJson,
+    ] {
+        assert_eq!(labs.availability_for(feature), LabAvailability::Off);
+        assert_eq!(on.availability_for(feature), LabAvailability::On);
+        assert_eq!(unknown.availability_for(feature), LabAvailability::Unknown);
+        assert_eq!(binary[&feature], Support::Supported);
+    }
+    for feature in [Feature::ConfirmedStartId, Feature::RecorderScopedStop] {
+        assert_eq!(labs.availability_for(feature), LabAvailability::NotRequired);
+    }
+}
+
+#[test]
+fn protocol_6_without_recorder_fix() {
+    let helps = BTreeMap::from([("meetings", Some("hex meetings stop --id <id>".into()))]);
+    let reported = BTreeMap::from([("meetings".into(), true), ("meeting_stop_id".into(), true)]);
+    assert!(supports_protocol(&json!(6)));
+    let live = HexEngine::capabilities_from_help(&helps, &reported);
+    assert_eq!(live[&Feature::RecordStop], Support::Supported);
+    assert_eq!(
+        live.get(&Feature::RecorderScopedStop),
+        Some(&Support::Unknown),
+        "protocol, advertised capabilities and help are not source provenance"
+    );
+
+    let caps = native_capabilities(Some(BEFORE_RECORDER_FIX));
+    assert_eq!(caps[&Feature::RecorderScopedStop], Support::Unsupported);
+    assert_eq!(caps[&Feature::LifecycleEvents], Support::Supported);
+}

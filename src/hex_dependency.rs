@@ -1,13 +1,51 @@
-//! The release-owned Hex pin is embedded in the application.
+//! Release-owned Hex installation pin and reviewed source compatibility.
+use crate::hex_engine::{Feature, Support};
+
+pub(crate) const NATIVE_FEATURES: [Feature; 6] = [
+    Feature::ConfirmedStartId,
+    Feature::RecorderScopedStop,
+    Feature::LifecycleEvents,
+    Feature::MeetingLevels,
+    Feature::FinalPassProgress,
+    Feature::AnnotateJson,
+];
+
+// Exact source revisions, not version ranges. The six-PR revision ends at #3467
+// and contains #3425, #3427, #3428, #3465 and #3466. The pre-fix revision
+// already accepts a Stop ID (#3425) but doesn't enforce it in the recorder.
+const BEFORE_RECORDER_FIX: &str = "912edffc0302bb66b0586d3e9161f62504b08adc";
+const SIX_PR_SOURCE: &str = "cf880cfd52dbbfab8a06407f37b6d2dae463b88f";
+
+pub(crate) fn native_support(source: Option<&str>, feature: Feature) -> Support {
+    match source {
+        Some(SOURCE) => Support::Unsupported,
+        Some(SIX_PR_SOURCE) => Support::Supported,
+        Some(BEFORE_RECORDER_FIX) => match feature {
+            Feature::LifecycleEvents | Feature::MeetingLevels | Feature::FinalPassProgress => {
+                Support::Supported
+            }
+            _ => Support::Unsupported,
+        },
+        _ => Support::Unknown,
+    }
+}
+
+#[cfg(any(windows, test))]
 use serde::Deserialize;
 
+#[cfg(any(windows, test))]
 pub(crate) const PACKAGED: &str = include_str!("../assets/hex-dependency.json");
+#[cfg(any(windows, test))]
 const VERSION: &str = "0.0.0-dev-1770";
 const SOURCE: &str = "4e1d826481ff101fb39b6f459beda896005ff8f4";
+#[cfg(any(windows, test))]
 const SIGNER: &str = "Anomaly Innovations, Inc https://anoma.ly/";
+#[cfg(any(windows, test))]
 const MAX_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(any(windows, test))]
 const INVALID: &str = "Sidenote's packaged Hex dependency is invalid.";
 
+#[cfg(any(windows, test))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Artifact {
@@ -15,6 +53,7 @@ pub(crate) struct Artifact {
     pub sha256: String,
 }
 
+#[cfg(any(windows, test))]
 impl Artifact {
     fn valid(&self) -> bool {
         (1..=MAX_BYTES).contains(&self.bytes)
@@ -23,6 +62,7 @@ impl Artifact {
     }
 }
 
+#[cfg(any(windows, test))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Asset {
@@ -32,6 +72,7 @@ pub(crate) struct Asset {
     pub console: Artifact,
 }
 
+#[cfg(any(windows, test))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -43,12 +84,14 @@ struct Manifest {
     windows_aarch64: Asset,
 }
 
+#[cfg(any(windows, test))]
 pub(crate) struct HexDependency {
     pub version: String,
     pub signer: String,
     pub asset: Asset,
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn select_asset(manifest: &str, arch: &str) -> Result<HexDependency, &'static str> {
     let pin: Manifest = serde_json::from_str(manifest).map_err(|_| INVALID)?;
     if pin.version != VERSION
@@ -79,6 +122,7 @@ pub(crate) fn select_asset(manifest: &str, arch: &str) -> Result<HexDependency, 
     })
 }
 
+#[cfg(any(windows, test))]
 fn installer_url(sha256: &str) -> String {
     format!("https://anoma.ly/release/hex/files/{sha256}/HexSetup.exe")
 }

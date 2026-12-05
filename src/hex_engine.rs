@@ -344,7 +344,9 @@ fn read_bytes(
     Ok(())
 }
 fn control(request: Value, timeout: Duration) -> Result<Value> {
-    let response = control_response(request, timeout)?;
+    require_control_protocol(control_response(request, timeout)?)
+}
+fn require_control_protocol(response: Value) -> Result<Value> {
     if !supports_protocol(&response["version"]) {
         return Err(CompatibilityDetail::from_reply(
             CompatibilityReason::ResponseVersion,
@@ -511,6 +513,12 @@ pub enum Feature {
     Status,
     RecordStart,
     RecordStop,
+    ConfirmedStartId,
+    RecorderScopedStop,
+    LifecycleEvents,
+    MeetingLevels,
+    FinalPassProgress,
+    AnnotateJson,
     DictationStop,
     DictationToggle,
     PasteLast,
@@ -527,6 +535,17 @@ pub enum Feature {
     WindowShow,
 }
 pub type Capabilities = BTreeMap<Feature, Support>;
+
+/// Compatibility of a source pin, not a probe of the running binary. Only pass a
+/// revision independently verified for the artifact in use, never a status field,
+/// version string or CLI flag. Without that provenance these features are unknown.
+pub fn native_capabilities(verified_source: Option<&str>) -> Capabilities {
+    BTreeMap::from(crate::hex_dependency::NATIVE_FEATURES.map(|feature| {
+        let support = crate::hex_dependency::native_support(verified_source, feature);
+        (feature, support)
+    }))
+}
+
 const FEATURES: [Feature; 17] = [
     Feature::Status,
     Feature::RecordStart,
@@ -639,8 +658,18 @@ private_debug!(
     ModelInfo
 );
 
+#[derive(PartialEq, Eq)]
+struct ServerLease {
+    port: u16,
+    token_hash: blake3::Hash,
+    pid: Option<u64>,
+}
+
 #[derive(Default)]
 struct Cache {
+    observed_at: Option<Instant>,
+    lease: Option<ServerLease>,
+    generation: u64,
     version: String,
     cli: Option<PathBuf>,
     capabilities: Option<Capabilities>,
@@ -658,6 +687,7 @@ enum StopScope {
     ObservedStart(Option<i64>),
 }
 pub type StatusSample = (Instant, Result<EngineState>);
+type StatusObservation<'a> = Option<(&'a Discovery, Instant)>;
 
 pub fn sample_status(read: impl FnOnce() -> Result<EngineState>) -> StatusSample {
     (Instant::now(), read())
@@ -676,11 +706,19 @@ impl HexEngine {
     }
     #[cfg(windows)]
     pub(crate) fn status_for_maintenance(&self) -> Result<EngineState> {
-        self.parse_maintenance_status(control(json!({"command":"status"}), CALL_TIMEOUT)?)
+        let (v, endpoint, sent) = Self::status_reply(CALL_TIMEOUT)?;
+        Self::validate_maintenance_status(&v)?;
+        self.parse_status(v, Some((&endpoint, sent)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parse_maintenance_status(&self, v: Value) -> Result<EngineState> {
+        Self::validate_maintenance_status(&v)?;
+        self.parse_status(v, None)
     }
 
     #[cfg(any(windows, test))]
-    pub(crate) fn parse_maintenance_status(&self, v: Value) -> Result<EngineState> {
+    fn validate_maintenance_status(v: &Value) -> Result<()> {
         if !v["meeting"]["state"].is_string()
             || !v["capture"]["state"].is_string()
             || !matches!(
@@ -690,14 +728,24 @@ impl HexEngine {
         {
             return Err(failed("incomplete maintenance status"));
         }
-        self.parse_status(v)
+        Ok(())
     }
 
-    fn status_with_budget(&self, budget: Duration) -> Result<EngineState> {
-        let v = control(json!({"command":"status"}), budget)?;
-        self.parse_status(v)
+    fn status_reply(budget: Duration) -> Result<(Value, Discovery, Instant)> {
+        let sent = Instant::now();
+        let endpoint = discovery()?;
+        let reply = require_control_protocol(control_response_at(
+            json!({"command":"status"}),
+            &endpoint,
+            sent + budget,
+        )?)?;
+        Ok((reply, endpoint, sent))
     }
-    fn parse_status(&self, v: Value) -> Result<EngineState> {
+    fn status_with_budget(&self, budget: Duration) -> Result<EngineState> {
+        let (v, endpoint, sent) = Self::status_reply(budget)?;
+        self.parse_status(v, Some((&endpoint, sent)))
+    }
+    fn parse_status(&self, v: Value, observation: StatusObservation<'_>) -> Result<EngineState> {
         if v["status"] != "status" {
             return Err(failed("unexpected status reply"));
         }
@@ -710,28 +758,10 @@ impl HexEngine {
             })
             .ok_or_else(|| failed("invalid app version"))?
             .to_owned();
-        {
-            let mut cache = self
-                .cache
-                .lock()
-                .map_err(|_| failed("engine cache unavailable"))?;
-            if cache.version != version {
-                cache.cli = Some(hex_dir()?.join("versions").join(&version).join("hex.com"));
-                cache.version = version.clone();
-                cache.capabilities = None;
-            }
-            let reported = v["capabilities"]
-                .as_object()
-                .map(|o| {
-                    o.iter()
-                        .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if cache.reported != reported {
-                cache.capabilities = None;
-            }
-            cache.reported = reported;
+        let model = serde_json::from_value(v["model"].clone())
+            .map_err(|_| failed("invalid model state"))?;
+        if let Some((endpoint, sent)) = observation {
+            self.observe_capability_scope(&v, &version, endpoint, sent)?;
         }
         let meeting = &v["meeting"];
         let elapsed = meeting["elapsed_seconds"].as_u64();
@@ -765,10 +795,55 @@ impl HexEngine {
             meeting_state: meeting["state"].as_str().unwrap_or("unknown").into(),
             dictating,
             capture_state,
-            model: serde_json::from_value(v["model"].clone())
-                .map_err(|_| failed("invalid model state"))?,
+            model,
         })
     }
+
+    fn observe_capability_scope(
+        &self,
+        reply: &Value,
+        version: &str,
+        endpoint: &Discovery,
+        sent: Instant,
+    ) -> Result<()> {
+        let lease = ServerLease {
+            port: endpoint.port,
+            token_hash: blake3::hash(endpoint.token.as_bytes()),
+            pid: reply["pid"].as_u64(),
+        };
+        let reported = reply["capabilities"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| failed("engine cache unavailable"))?;
+        if cache.observed_at.is_some_and(|latest| sent < latest) {
+            return Ok(());
+        }
+        if cache.version != version {
+            cache.cli = Some(hex_dir()?.join("versions").join(version).join("hex.com"));
+        }
+        // The first lease seen is an observation, not a replacement.
+        if cache.lease.as_ref().is_some_and(|old| *old != lease)
+            || cache.version != version
+            || cache.reported != reported
+        {
+            cache.capabilities = None;
+            cache.generation += 1;
+            cache.version = version.to_owned();
+            cache.reported = reported;
+        }
+        cache.lease = Some(lease);
+        cache.observed_at = Some(sent);
+        Ok(())
+    }
+
     pub fn labs(&self) -> Result<crate::hex_labs::Snapshot> {
         let settings = lab_settings("labs");
         if let Ok(mut settings) = settings {
@@ -878,13 +953,13 @@ impl HexEngine {
     }
     pub fn capabilities(&self) -> Result<Capabilities> {
         self.status()?;
-        let (version, cli, reported, cached) = {
+        let (generation, cli, reported, cached) = {
             let cache = self
                 .cache
                 .lock()
                 .map_err(|_| failed("engine cache unavailable"))?;
             (
-                cache.version.clone(),
+                cache.generation,
                 cache.cli.clone(),
                 cache.reported.clone(),
                 cache.capabilities.clone(),
@@ -913,6 +988,29 @@ impl HexEngine {
             let help = hidden_help(&cli, &args, deadline);
             helps.insert(group, help.ok());
         }
+        let caps = Self::capabilities_from_help(&helps, &reported);
+        let complete = FEATURES
+            .iter()
+            .all(|feature| caps[feature] != Support::Unknown);
+        // Help reads can span a server replacement. Publish only if no status sample
+        // observed one meanwhile; a later sample that sees a new lease clears the cache.
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| failed("engine cache unavailable"))?;
+        if cache.generation != generation {
+            return Err(failed("Hex capabilities changed while reading CLI help"));
+        }
+        if complete {
+            cache.capabilities = Some(caps.clone());
+        }
+        Ok(caps)
+    }
+
+    fn capabilities_from_help(
+        helps: &BTreeMap<&str, Option<String>>,
+        reported: &BTreeMap<String, bool>,
+    ) -> Capabilities {
         let mut caps = Capabilities::new();
         for (feature, group, word, capability) in [
             (Feature::RecordStart, "meetings", "record", Some("meetings")),
@@ -949,7 +1047,7 @@ impl HexEngine {
             let support = if capability.is_some_and(|c| reported.get(c) == Some(&false)) {
                 Support::Unsupported
             } else {
-                match helps[group].as_ref() {
+                match helps.get(group).and_then(Option::as_deref) {
                     Some(h)
                         if h.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
                             .any(|w| w == word) =>
@@ -964,15 +1062,11 @@ impl HexEngine {
         }
         caps.insert(Feature::Status, Support::Supported);
         caps.insert(Feature::ModelStatus, Support::Supported);
-        let mut cache = self
-            .cache
-            .lock()
-            .map_err(|_| failed("engine cache unavailable"))?;
-        if cache.version == version && caps.values().all(|s| *s != Support::Unknown) {
-            cache.capabilities = Some(caps.clone());
-        }
-        Ok(caps)
+        // Status and help do not attest to a source revision.
+        caps.extend(native_capabilities(None));
+        caps
     }
+
     fn call(&self, feature: Feature, request: Value, expected: &str) -> Result<Value> {
         if feature == Feature::WindowShow && !crate::service::ui_allowed() {
             return Err(failed(crate::platform::UNAVAILABLE));
@@ -1100,7 +1194,8 @@ impl HexEngine {
                 CompatibilityReason::RecordStopCapability,
             ));
         }
-        let deadline = Instant::now() + CALL_TIMEOUT;
+        let lease_at = Instant::now();
+        let deadline = lease_at + CALL_TIMEOUT;
         // Pin both calls to one server lease; never rediscover a replacement between them.
         let endpoint = discovery().map_err(|_| refused("stop-unconfirmed"))?;
         let request = |command| {
@@ -1127,7 +1222,7 @@ impl HexEngine {
         let missing_id = meeting["id"].is_null();
         let unsupported = current["capabilities"]["meetings"] == false;
         let status = self
-            .parse_status(current)
+            .parse_status(current, Some((&endpoint, lease_at)))
             .map_err(|_| refused("stop-unconfirmed"))?;
         let fresh_start = status.recording.as_ref().and_then(Recording::start_ms);
         let verified = !missing_id
@@ -1155,7 +1250,7 @@ impl HexEngine {
                 CompatibilityReason::MeetingsCapabilityFalse,
             ));
         }
-        // Hex has no atomic ID-scoped stop. This is the caller-requested status-check fallback.
+        // This is the legacy status-check fallback, not a recorder-enforced scoped Stop.
         let reply = request("meeting-stop")?;
         if reply["status"] != "done" {
             return Err(refused("stop-unconfirmed"));
@@ -1576,3 +1671,6 @@ fn newest_cli() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod maintenance_tests;
+
+#[cfg(test)]
+mod compatibility_tests;
