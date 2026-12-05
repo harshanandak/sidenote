@@ -917,6 +917,10 @@ impl HexEngine {
         if state.labs.state("meetings") == Some(true) {
             return Ok((sent, state));
         }
+        // The caller's check can be stale; never change settings during a recording.
+        if state.recording.is_some() {
+            return Err(failed("Finish recording, then turn on Meetings."));
+        }
         if state.labs.state("meetings") != Some(false)
             || self.capabilities()?.get(&Feature::SettingsSet) != Some(&Support::Supported)
             || !crate::hex_labs::meetings_setting_can_enable(

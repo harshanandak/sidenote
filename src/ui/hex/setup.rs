@@ -197,9 +197,13 @@ pub(super) fn meetings_can_try(h: &HexState) -> bool {
 /// Sidenote may still turn Meetings on by itself, so the manual steps stay hidden:
 /// an enable is in flight, or this lease still has an automatic try left.
 /// Unknown capabilities count as pending; an unsupported write does not.
+/// During the retry backoff the failure stays visible.
 pub(super) fn meetings_auto_pending(h: &HexState) -> bool {
     h.busy_keys.contains("meetings.enabled")
         || (h.meetings_auto_failures < 2
+            && !h
+                .meetings_auto_retry_at
+                .is_some_and(|at| std::time::Instant::now() < at)
             && h.meetings_auto_lease != Some(h.meetings_auto_lease_id())
             && (meetings_can_try(h) || h.caps.is_none() || h.caps_loading))
 }
@@ -545,7 +549,8 @@ mod tests {
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert!(!state.hex.busy_keys.contains("meetings.enabled"));
         assert_no_auto_call(&mut state);
-        assert!(meetings_auto_pending(&state.hex));
+        // The failure shows during the backoff instead of "Getting recording ready...".
+        assert!(!meetings_auto_pending(&state.hex));
         state.hex.meetings_auto_retry_at =
             Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
