@@ -686,6 +686,7 @@ struct ServerLease {
 struct Cache {
     observed_at: Option<Instant>,
     lease: Option<ServerLease>,
+    lease_seq: u64,
     generation: u64,
     version: String,
     cli: Option<PathBuf>,
@@ -713,6 +714,10 @@ pub fn sample_status(read: impl FnOnce() -> Result<EngineState>) -> StatusSample
 impl HexEngine {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Opaque identity of the current Hex server lease. Zero means no lease observed yet.
+    pub fn lease_seq(&self) -> u64 {
+        self.cache.lock().map(|cache| cache.lease_seq).unwrap_or(0)
     }
     pub fn status(&self) -> Result<EngineState> {
         self.status_with_budget(STATUS_TIMEOUT)
@@ -847,6 +852,11 @@ impl HexEngine {
             cache.cli = Some(hex_dir()?.join("versions").join(version).join("hex.com"));
         }
         // The first lease seen is an observation, not a replacement.
+        if cache.lease.as_ref().is_some_and(|old| *old != lease) {
+            cache.lease_seq += 1;
+        } else if cache.lease.is_none() {
+            cache.lease_seq = 1;
+        }
         if cache.lease.as_ref().is_some_and(|old| *old != lease)
             || cache.version != version
             || cache.reported != reported
@@ -923,6 +933,10 @@ impl HexEngine {
         let state = self.status()?;
         if state.labs.state("meetings") == Some(true) {
             return Ok((sent, state));
+        }
+        // The caller's check can be stale; never change settings during a recording.
+        if state.recording.is_some() {
+            return Err(failed("Finish recording, then turn on Meetings."));
         }
         if state.labs.state("meetings") != Some(false)
             || self.capabilities()?.get(&Feature::SettingsSet) != Some(&Support::Supported)

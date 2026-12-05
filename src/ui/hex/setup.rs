@@ -10,16 +10,17 @@ fn install_scene() -> bool {
 }
 
 impl State {
-    fn enable_hex_meetings(&mut self) {
+    pub(super) fn enable_hex_meetings(&mut self) -> bool {
         if super::super::isolated()
-            || meetings_step(&self.hex) != Some(true)
+            || !meetings_can_try(&self.hex)
             || self.hex.busy_keys.contains("meetings.enabled")
         {
-            return;
+            return false;
         }
         self.hex.busy_keys.insert("meetings.enabled".into());
         self.hex.row_errors.remove("meetings.enabled");
         self.hex_spawn(|engine| Msg::Meetings(engine.enable_meetings()));
+        true
     }
 
     fn recheck_hex_meetings(&mut self) {
@@ -173,7 +174,7 @@ impl State {
 }
 
 /// None means no step, false means manual instructions, true allows an explicit supported write.
-fn meetings_step(h: &HexState) -> Option<bool> {
+pub(super) fn meetings_step(h: &HexState) -> Option<bool> {
     (h.state()?.labs.state("meetings") == Some(false)).then(|| {
         h.can(Feature::SettingsGet)
             && h.can(Feature::SettingsSet)
@@ -181,7 +182,33 @@ fn meetings_step(h: &HexState) -> Option<bool> {
     })
 }
 
+/// Meetings is off and the write may work; `enable_meetings` checks an unloaded settings list.
+pub(super) fn meetings_can_try(h: &HexState) -> bool {
+    match meetings_step(h) {
+        Some(true) => true,
+        Some(false) => {
+            h.settings.is_empty() && h.can(Feature::SettingsGet) && h.can(Feature::SettingsSet)
+        }
+        None => false,
+    }
+}
+
+/// The manual steps stay hidden while Sidenote may still turn Meetings on: an enable is in
+/// flight, or this lease has a try left and no backoff, unsupported write or failed lookup.
+pub(super) fn meetings_auto_pending(h: &HexState) -> bool {
+    let backoff = h.meetings_auto_retry_at > Some(Instant::now());
+    let unknown = h.caps_loading || h.caps.is_none() && h.caps_retry_at.is_none();
+    h.busy_keys.contains("meetings.enabled")
+        || (h.meetings_auto_failures < 2
+            && !backoff
+            && h.meetings_auto_lease != Some(h.meetings_auto_lease_id())
+            && (meetings_can_try(h) || unknown))
+}
+
 fn meetings_card(s: &State, p: Palette) -> Option<El> {
+    if meetings_auto_pending(&s.hex) {
+        return None;
+    }
     let can_enable = meetings_step(&s.hex)?;
     let busy = s.hex.busy_keys.contains("meetings.enabled");
     let mut actions = row().w_full().flex_wrap().gap(8.0);
@@ -194,7 +221,9 @@ fn meetings_card(s: &State, p: Palette) -> Option<El> {
                 p,
             )
             .disabled(busy)
-            .on_press(|s: &mut State| s.enable_hex_meetings()),
+            .on_press(|s: &mut State| {
+                s.enable_hex_meetings();
+            }),
         );
     }
     actions = actions.child(
@@ -377,5 +406,225 @@ mod tests {
         assert_eq!(meetings_step(&hex), None);
         hex.status = Some(Err(HexError::HexNotRunning));
         assert_eq!(meetings_step(&hex), None);
+    }
+
+    fn auto_state() -> State {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
+        state.hex.caps = Some(
+            [
+                (Feature::SettingsGet, Support::Supported),
+                (Feature::SettingsSet, Support::Supported),
+            ]
+            .into(),
+        );
+        state.hex.caps_version = Some("test".into());
+        state.hex.installation = hex_install::Installation::Incomplete;
+        state.hex.settings = vec![
+            serde_json::from_value(serde_json::json!({
+                "key": "meetings.enabled", "value": false,
+                "kind": "bool", "writable": true, "available": true
+            }))
+            .unwrap(),
+        ];
+        state
+    }
+
+    fn off(recording: bool) -> EngineState {
+        EngineState {
+            running: true,
+            version: "test".into(),
+            protocol: sidenote::hex_engine::PROTOCOL,
+            recording: recording.then(|| Recording {
+                id: Some("100-1".into()),
+                title: None,
+                since: None,
+                elapsed_seconds: Some(1),
+            }),
+            meeting_state: if recording { "recording" } else { "idle" }.into(),
+            dictating: Some(false),
+            capture_state: "idle".into(),
+            model: serde_json::from_str("{}").unwrap(),
+            labs: Box::new(sidenote::hex_labs::Snapshot::status(&serde_json::json!({
+                "features": {"meetings": false}, "labs": []
+            }))),
+        }
+    }
+
+    fn on() -> EngineState {
+        let mut state = off(false);
+        state.labs = Box::new(sidenote::hex_labs::Snapshot::status(&serde_json::json!({
+            "features": {"meetings": true}, "labs": []
+        })));
+        state
+    }
+
+    /// Waits for the spawned enable call's result; other Hex calls may post events too.
+    fn discard_auto_call(state: &mut State) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let event = state.events_rx.recv_timeout(left).unwrap();
+            if matches!(event, Event::Hex(Msg::Meetings(_))) {
+                return;
+            }
+        }
+    }
+
+    /// No enable call started: busy is set synchronously when one does, and none is queued.
+    fn assert_no_auto_call(state: &mut State) {
+        assert!(!state.hex.busy_keys.contains("meetings.enabled"));
+        while let Ok(event) = state.events_rx.try_recv() {
+            assert!(!matches!(event, Event::Hex(Msg::Meetings(_))));
+        }
+    }
+
+    #[test]
+    fn auto_enable_turns_meetings_off_into_on_with_one_call() {
+        let mut state = auto_state();
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(state.hex.busy_keys.contains("meetings.enabled"));
+        assert!(state.hex.meetings_auto_lease.is_some());
+        let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
+        assert_eq!(words, "Getting recording ready...");
+        assert!(!words.contains("Hex"));
+        assert_eq!(
+            super::super::recorder_start_block_reason(&state),
+            Some("Getting recording ready...")
+        );
+        discard_auto_call(&mut state);
+        state.hex_apply(Msg::Meetings(Ok((std::time::Instant::now(), on()))));
+        assert!(!state.hex.busy_keys.contains("meetings.enabled"));
+        assert_eq!(state.hex.meetings_auto_failures, 0);
+        assert!(!state.hex.row_errors.contains_key("meetings.enabled"));
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(!state.hex.busy_keys.contains("meetings.enabled"));
+        // Turned off again on the same lease: no second call, and no false "getting ready".
+        assert_no_auto_call(&mut state);
+        assert!(!meetings_auto_pending(&state.hex));
+        let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
+        assert_eq!(words, "Recording needs setup");
+    }
+
+    #[test]
+    fn auto_runs_before_the_settings_list_loads() {
+        let mut state = auto_state();
+        state.hex.settings.clear();
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(state.hex.busy_keys.contains("meetings.enabled"));
+        assert!(meetings_auto_pending(&state.hex));
+        discard_auto_call(&mut state);
+        state.hex_apply(Msg::Meetings(Err(HexError::unsupported(
+            sidenote::hex_engine::CompatibilityReason::MeetingsSetupUnavailable,
+        ))));
+        assert_eq!(state.hex.meetings_auto_failures, 2);
+        assert!(!meetings_auto_pending(&state.hex));
+    }
+
+    #[test]
+    fn auto_failure_is_plain_and_backs_off_until_retry_ends() {
+        let mut state = auto_state();
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(state.hex.busy_keys.contains("meetings.enabled"));
+        discard_auto_call(&mut state);
+        state.hex_apply(Msg::Meetings(Err(HexError::Failed {
+            code: None,
+            stderr_summary: "synthetic",
+        })));
+        assert_eq!(state.hex.meetings_auto_failures, 1);
+        assert_eq!(
+            state.hex.row_errors["meetings.enabled"],
+            "Hex could not do that."
+        );
+        assert!(state.hex.meetings_auto_retry_at.is_some());
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(!state.hex.busy_keys.contains("meetings.enabled"));
+        assert_no_auto_call(&mut state);
+        assert!(!meetings_auto_pending(&state.hex));
+        assert!(!state.hex.meetings_setup_checked);
+        state.hex.meetings_auto_retry_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(state.hex.busy_keys.contains("meetings.enabled"));
+    }
+
+    #[test]
+    fn auto_skips_active_and_pending_recordings() {
+        let mut active = auto_state();
+        active.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(true)))));
+        assert!(!active.hex.busy_keys.contains("meetings.enabled"));
+        assert!(active.hex.meetings_auto_lease.is_none());
+
+        let mut pending = auto_state();
+        pending.live = Some(crate::ui::live::Live::scene(
+            crate::ui::live::Phase::Starting,
+            None,
+        ));
+        pending.live.as_mut().unwrap().session = Some(sidenote::core::meeting_parts::Meeting {
+            id: "100-1".into(),
+            pending_start_ms: Some(1),
+            ..Default::default()
+        });
+        assert!(pending.pending_recording_start());
+        pending.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(!pending.hex.busy_keys.contains("meetings.enabled"));
+        assert!(pending.hex.meetings_auto_lease.is_none());
+    }
+
+    #[test]
+    fn second_auto_failure_stops_retrying_and_shows_manual_setup() {
+        let mut state = auto_state();
+        for attempt in 1..=2 {
+            state.hex.meetings_auto_retry_at =
+                Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+            state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+            assert!(
+                state.hex.busy_keys.contains("meetings.enabled"),
+                "attempt {attempt}"
+            );
+            discard_auto_call(&mut state);
+            state.hex_apply(Msg::Meetings(Err(HexError::Failed {
+                code: None,
+                stderr_summary: "synthetic",
+            })));
+        }
+        assert_eq!(state.hex.meetings_auto_failures, 2);
+        state.hex.meetings_auto_retry_at =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(!state.hex.busy_keys.contains("meetings.enabled"));
+        assert_no_auto_call(&mut state);
+        assert!(!meetings_auto_pending(&state.hex));
+        let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
+        assert_eq!(words, "Recording needs setup");
+    }
+
+    #[test]
+    fn manual_only_hex_never_claims_to_get_ready() {
+        let mut state = auto_state();
+        state.hex.caps = Some([(Feature::SettingsGet, Support::Supported)].into());
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(!state.hex.busy_keys.contains("meetings.enabled"));
+        assert!(!meetings_auto_pending(&state.hex));
+        assert_eq!(
+            super::super::recorder_start_block_reason(&state),
+            Some("Recording needs setup. Open Settings > Hex and dictation.")
+        );
+        state.hex.caps = None;
+        state.hex.caps_retry_at = Some(std::time::Instant::now());
+        assert!(!meetings_auto_pending(&state.hex));
+    }
+
+    #[test]
+    fn auto_runs_at_most_once_per_lease() {
+        let mut state = auto_state();
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(state.hex.busy_keys.contains("meetings.enabled"));
+        discard_auto_call(&mut state);
+        // Even with the first call's result lost, the same lease never gets a second call.
+        state.hex.busy_keys.remove("meetings.enabled");
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert_no_auto_call(&mut state);
     }
 }
