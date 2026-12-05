@@ -533,7 +533,7 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
         let recent: Vec<_> = recent_meetings(&s.meetings, now).collect();
         // Without a saved check there is no full brief to open; the more row opens the meeting.
         let can_read_check =
-            s.config.features.daily_check && s.config.features.memory && summary.is_some();
+            s.config.features.daily_check && s.config.features.memory && !s.check.dates.is_empty();
         let (brief, decisions, questions) =
             daily_brief(&recent, summary.map(String::as_str), can_read_check, p);
         let (mut needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
