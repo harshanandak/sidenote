@@ -14,13 +14,8 @@ function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "sidenote-policy-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   git(dir, "init", "-q");
-  git(dir, "config", "user.name", "Policy Tests");
-  git(dir, "config", "user.email", "policy@example.invalid");
-  const write = (file, value) => {
-    const path = join(dir, file);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, value);
-  };
+  git(dir, "config", "user.name", "Policy Tests"); git(dir, "config", "user.email", "policy@example.invalid");
+  const write = (file, value) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), value); };
   const commit = () => {
     git(dir, "add", "-A");
     git(dir, "commit", "-qm", "fixture", "--allow-empty");
@@ -134,6 +129,11 @@ for (const count of [24, 25, 26]) {
   });
 }
 
+test("retargeting an existing symlink flags it", (t) => {
+  const repo = fixture(t), link = join(repo.dir, "link.txt");
+  symlinkSync("safe.txt", link); const base = repo.commit(); repo.drop("link.txt"); symlinkSync("../../outside.txt", link);
+  assert.deepEqual(classify(repo.dir, base, repo.commit(), "flagged").findings, [{ tier: "flagged", rule: "symlink", file: "link.txt" }]);
+});
 for (const [rule, changed, edit] of [
   ["binary file", 0, (repo, file) => repo.write(file, Buffer.from([0, 9, 255]))],
   ["symlink", 2, (repo, file) => { repo.drop(file); symlinkSync("target.txt", join(repo.dir, file)); }],

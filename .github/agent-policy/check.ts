@@ -57,7 +57,7 @@ function* changes(output: Buffer, metadata: (file: string, rule: string) => void
     const [, oldMode, newMode, status] = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/.exec(fields[i]) ?? [];
     const from = fields[++i], to = /^[CR]$/.test(status) ? fields[++i] : from;
     if (!status || !from || !to) throw new Error("invalid git raw row");
-    if (oldMode !== newMode && (oldMode === "120000" || newMode === "120000")) metadata(to, "symlink");
+    if (oldMode === "120000" || newMode === "120000") metadata(to, "symlink");
     if (oldMode !== newMode && newMode === "100755") metadata(to, "executable file");
   }
   for (; i < fields.length; i++) {
