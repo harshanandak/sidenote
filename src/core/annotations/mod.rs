@@ -260,7 +260,7 @@ pub fn roots_of(bundles: &[PathBuf]) -> Vec<PathBuf> {
             || bundle
                 .extension()
                 .is_some_and(|s| s.eq_ignore_ascii_case("scrawl"));
-        let Some(root) = bundle.parent().filter(|_| named && bundle.is_absolute()) else {
+        let Some(root) = bundle.parent().filter(|_| named && plain_local(bundle)) else {
             continue;
         };
         if roots.len() < LIVE_ROOTS_MAX && !roots.iter().any(|known| known.as_path() == root) {
@@ -268,6 +268,16 @@ pub fn roots_of(bundles: &[PathBuf]) -> Vec<PathBuf> {
         }
     }
     roots
+}
+/// A drive or `/` rooted path with no `..`. Verbatim (`\\?\`) and UNC spellings are skipped:
+/// a second spelling of a guessed root would move its captures' note-storage key.
+fn plain_local(path: &Path) -> bool {
+    path.is_absolute()
+        && path.components().all(|part| match part {
+            Component::Prefix(prefix) => matches!(prefix.kind(), std::path::Prefix::Disk(_)),
+            Component::RootDir | Component::Normal(_) => true,
+            Component::CurDir | Component::ParentDir => false,
+        })
 }
 /// The guessed roots, then any other folder Hex reports. Hex lists one copy of
 /// a duplicated id (the `.hexannotation`), so its list alone could hide the

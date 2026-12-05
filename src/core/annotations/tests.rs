@@ -831,6 +831,17 @@ fn live_roots_come_from_listed_bundles_and_feed_the_unchanged_reader() {
 }
 
 #[test]
+fn listed_bundles_outside_a_plain_local_path_add_no_root() {
+    let temp = Temp::new();
+    let mut listed = vec![temp.0.join("..").join("up.scrawl")];
+    if cfg!(windows) {
+        listed.push(PathBuf::from(r"\\?\C:\captures\a.scrawl"));
+        listed.push(PathBuf::from(r"\\host\share\b.scrawl"));
+    }
+    assert!(roots_of(&listed).is_empty());
+}
+
+#[test]
 fn hex_listing_one_copy_of_a_duplicate_id_does_not_hide_the_legacy_root() {
     let legacy_root = Temp::new();
     let hex_root = Temp::new();
