@@ -1,4 +1,3 @@
-#[cfg(test)]
 pub mod discovery;
 
 use super::state_dir;
