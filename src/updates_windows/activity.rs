@@ -35,6 +35,19 @@ impl ActivityKind {
             Self::HelperCommand => "Helper command",
         }
     }
+
+    fn routine(self) -> bool {
+        matches!(
+            self,
+            Self::ListenerCatchUp
+                | Self::ListenerPipeline
+                | Self::NotesCatchUp
+                | Self::NotesEnqueue
+                | Self::NotesWorker
+                | Self::RoutingEnqueue
+                | Self::RoutingWorker
+        )
+    }
 }
 
 const STAGES: [&str; 8] = [
@@ -251,8 +264,18 @@ fn write(path: &Path, record: &Record) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) enum AdmissionRefusal {
+    Background,
+    User(String),
+}
+
+#[cfg(test)]
 pub(super) fn admit(root: &Path) -> Result<File, String> {
     exclusive_at(&root.join(LOCK)).map_err(|_| refusal(root))
+}
+
+pub(super) fn admit_once(root: &Path) -> Result<File, AdmissionRefusal> {
+    exclusive_at(&root.join(LOCK)).map_err(|_| classified_refusal(root))
 }
 
 fn live_record(path: PathBuf) -> Option<Record> {
@@ -275,10 +298,31 @@ fn scan(dir: &Path) -> impl Iterator<Item = Record> {
         .filter_map(|entry| live_record(entry.path()))
 }
 
-fn refusal(root: &Path) -> String {
+fn live_records(root: &Path) -> Vec<Record> {
     let mut live: Vec<_> = scan(&root.join(RECORDS)).collect();
     live.sort_by_key(|record| record.start_ms);
+    live
+}
 
+fn classified_refusal(root: &Path) -> AdmissionRefusal {
+    let live = live_records(root);
+    if !live.is_empty() && live.iter().all(|record| record.kind.routine()) {
+        AdmissionRefusal::Background
+    } else {
+        let user: Vec<_> = live
+            .into_iter()
+            .filter(|record| !record.kind.routine())
+            .collect();
+        AdmissionRefusal::User(describe_refusal(&user))
+    }
+}
+
+#[cfg(test)]
+fn refusal(root: &Path) -> String {
+    describe_refusal(&live_records(root))
+}
+
+fn describe_refusal(live: &[Record]) -> String {
     let now = now_ms();
     let mut shown = Vec::new();
     for record in live.iter().take(3) {

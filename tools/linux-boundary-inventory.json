@@ -543,7 +543,7 @@
 
   "src/ui/window.rs": "9cfd35ea51a591439715cb51196734c225321884e1c4446bc9e0f405208cef46",
 
-  "src/updates_windows.rs": "592591960ee729961358b1ca0fab8d4e4ccc5ece314763f2ef487947d8e6ba13",
+  "src/updates_windows.rs": "2dfa246d2fee14d06f6a6d69b1b8ae97a57c9d8bf5123e5b34194e96d173a0a1",
 
   "src/updates_windows/activity.rs": "558fec6f2c9661b0591bf45c0d3ba0aef40c5d988c2c2498637605766a1cdd8e",
 
@@ -552,6 +552,8 @@
   "src/updates_windows/auto_apply.rs": "b99e9dd4784fd99abbcf077842709442066ceae902f1f39a9d80d743b036f7cf",
 
   "src/updates_windows/auto_apply_wiring_tests.rs": "e173c1659c3d6b5fa82a44e10dd0f38c38a4dd858d06223770e3491f678d2ecc",
+
+  "src/updates_windows/drain_tests.rs": "f8f53474de22841d30080967909c21c3a9792a2c53190cefb5b1796aa29d5621",
 
   "src/updates_windows/install_record.rs": "b2147efe6bfe2addf3dc9d1abc8ad1a5e89e3d515158bb2286974d18ba89d158",
 
