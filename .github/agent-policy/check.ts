@@ -18,6 +18,8 @@ const FLAGGED_PATHS: Rule[] = [
   [/(^|\/)(Cargo\.toml|Cargo\.lock)$|(^|\/)\.cargo\//, "Cargo dependencies or config"],
   [/(^|\/)(package\.json|bun\.lockb?|package-lock\.json)$/, "JavaScript dependencies"],
   [/(^|\/)build\.rs$/, "build script"],
+  [/^packaging\//, "packaging"],
+  [/(^|\/)(?:(?:AGENTS|CLAUDE)\.md$|opencode\.jsonc?$|\.opencode\/)/, "agent instructions or config"],
   [/^(crates\/sidenote-sync\/src\/(store|wire)\.rs|src\/core\/(sync_state\.rs|notes\/schema\.rs))$/, "storage or sync schema"],
   [/^relay\/(migrations\/|(?:harness\/)?wrangler\.toml$)/, "relay schema or migration config"],
 ];
@@ -36,6 +38,25 @@ const LINE_RULES: Rule[] = [
 const MAX_CHANGED_LINES = 600;
 const MAX_FILES = 25;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+const GIT_REPOSITORY_ENV = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+]);
+
+function gitEnv() {
+  const env: Record<string, string | undefined> = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (GIT_REPOSITORY_ENV.has(key.toUpperCase())) delete env[key];
+  }
+  return env;
+}
 
 function diff(base: string, head: string, ...format: string[]) {
   const result = spawnSync("git", [
@@ -43,7 +64,7 @@ function diff(base: string, head: string, ...format: string[]) {
     "--no-textconv", "--no-relative", "--ignore-submodules=none", "--submodule=short",
     "--find-renames=50%", "-l0", "--diff-algorithm=myers", "--no-indent-heuristic",
     ...format, base + "..." + head, "--",
-  ], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, GIT_ATTR_SOURCE: base } });
+  ], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, env: { ...gitEnv(), GIT_ATTR_SOURCE: base } });
   if (result.error || result.status !== 0) throw new Error("git diff failed");
   return result.stdout;
 }

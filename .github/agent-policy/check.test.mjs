@@ -7,7 +7,32 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 const policy = fileURLToPath(new URL("./check.ts", import.meta.url));
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+const GIT_REPOSITORY_ENV = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+]);
+
+function gitEnv(env = process.env) {
+  const clean = { ...env };
+  for (const key of Object.keys(clean)) {
+    if (GIT_REPOSITORY_ENV.has(key.toUpperCase())) delete clean[key];
+  }
+  return clean;
+}
+
+const git = (cwd, ...args) => {
+  const options = typeof args[args.length - 1] === "object" ? args.pop() : {};
+  return execFileSync("git", args, {
+    cwd, encoding: "utf8", env: gitEnv({ ...process.env, ...(options.env ?? {}) }),
+  }).trim();
+};
 const lines = (count) => "ordinary line\n".repeat(count);
 
 function fixture(t) {
@@ -28,8 +53,10 @@ function fixture(t) {
   };
 }
 
-function classify(cwd, base, head, verdict, script = policy) {
-  const result = spawnSync(process.execPath, [script, base, head], { cwd, encoding: "utf8" });
+function classify(cwd, base, head, verdict, script = policy, env = {}) {
+  const result = spawnSync(process.execPath, [script, base, head], {
+    cwd, encoding: "utf8", env: { ...gitEnv(), ...env },
+  });
   assert.ifError(result.error);
   assert.equal(result.status, { clean: 0, flagged: 1, owner: 2 }[verdict], result.stderr + result.stdout);
   const report = JSON.parse(result.stdout);
@@ -55,6 +82,26 @@ const flaggedPaths = [
   ".cargo/profiles/custom.toml", "relay/package.json", "relay/bun.lock", "bun.lockb", "relay/package-lock.json",
   "crates/sidenote-sync/vendor/spake2/Cargo.toml", "crates/sidenote-sync/vendor/spake2/Cargo.lock",
 ];
+
+for (const [path, rule] of [
+  ["packaging/systemd/sidenote.service", "packaging"],
+  ["AGENTS.md", "agent instructions or config"],
+  ["docs/AGENTS.md", "agent instructions or config"],
+  ["CLAUDE.md", "agent instructions or config"],
+  [".opencode/x.json", "agent instructions or config"],
+  ["opencode.json", "agent instructions or config"],
+  ["opencode.jsonc", "agent instructions or config"],
+]) {
+  test(`${path} is flagged as ${rule}`, (t) => {
+    const repo = fixture(t);
+    repo.write(path, lines(1));
+    const base = repo.commit();
+    repo.write(path, lines(2));
+    const report = classify(repo.dir, base, repo.commit(), "flagged");
+    assert.deepEqual(report.findings, [{ tier: "flagged", rule, file: path }]);
+  });
+}
+
 const linesByRule = [
   ["Command::new(program)", "process spawning"],
   ["spawnSync(program)", "process spawning"],
@@ -219,6 +266,22 @@ test("git failure fails closed for missing objects and an invalid repository", (
     assert.deepEqual(classify(cwd, base, head, "owner").findings,
       [{ tier: "owner", rule: "diff classification failed", file: "*" }]);
   }
+});
+
+test("repository-location environment cannot redirect the classifier or fixture git", (t) => {
+  const repo = fixture(t);
+  const decoy = fixture(t);
+  const base = repo.commit();
+  const decoyHead = decoy.commit();
+  const env = { GIT_DIR: join(decoy.dir, ".git"), GIT_WORK_TREE: decoy.dir };
+  repo.write("README.md", "ordinary change\n");
+  git(repo.dir, "add", "-A", { env });
+  git(repo.dir, "commit", "-qm", "fixture", { env });
+  const head = git(repo.dir, "rev-parse", "HEAD", { env });
+  const report = classify(repo.dir, base, head, "clean", policy, env);
+  assert.deepEqual(report.files, ["README.md"]);
+  assert.equal(git(decoy.dir, "rev-parse", "HEAD"), decoyHead);
+  assert.equal(git(decoy.dir, "status", "--porcelain"), "");
 });
 
 test("head attributes cannot hide a network addition from the base copy", (t) => {
