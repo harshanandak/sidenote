@@ -419,6 +419,7 @@ mod tests {
             .into(),
         );
         state.hex.caps_version = Some("test".into());
+        state.hex.installation = hex_install::Installation::Incomplete;
         state.hex.settings = vec![
             serde_json::from_value(serde_json::json!({
                 "key": "meetings.enabled", "value": false,
@@ -458,12 +459,24 @@ mod tests {
         state
     }
 
+    /// Waits for the spawned enable call's result; other Hex calls may post events too.
     fn discard_auto_call(state: &mut State) {
-        let event = state
-            .events_rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .unwrap();
-        assert!(matches!(event, Event::Hex(Msg::Meetings(_))));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let event = state.events_rx.recv_timeout(left).unwrap();
+            if matches!(event, Event::Hex(Msg::Meetings(_))) {
+                return;
+            }
+        }
+    }
+
+    /// No enable call started: busy is set synchronously when one does, and none is queued.
+    fn assert_no_auto_call(state: &mut State) {
+        assert!(!state.hex.busy_keys.contains("meetings.enabled"));
+        while let Ok(event) = state.events_rx.try_recv() {
+            assert!(!matches!(event, Event::Hex(Msg::Meetings(_))));
+        }
     }
 
     #[test]
@@ -483,11 +496,11 @@ mod tests {
         state.hex_apply(Msg::Meetings(Ok((std::time::Instant::now(), on()))));
         assert!(!state.hex.busy_keys.contains("meetings.enabled"));
         assert_eq!(state.hex.meetings_auto_failures, 0);
-        assert!(state.hex.row_errors.get("meetings.enabled").is_none());
+        assert!(!state.hex.row_errors.contains_key("meetings.enabled"));
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert!(!state.hex.busy_keys.contains("meetings.enabled"));
         // Turned off again on the same lease: no second call, and no false "getting ready".
-        assert!(state.events_rx.try_recv().is_err());
+        assert_no_auto_call(&mut state);
         assert!(!meetings_auto_pending(&state.hex));
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
         assert_eq!(words, "Recording needs setup");
@@ -531,7 +544,7 @@ mod tests {
         assert!(state.hex.meetings_auto_retry_at.is_some());
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert!(!state.hex.busy_keys.contains("meetings.enabled"));
-        assert!(state.events_rx.try_recv().is_err());
+        assert_no_auto_call(&mut state);
         assert!(meetings_auto_pending(&state.hex));
         state.hex.meetings_auto_retry_at =
             Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
@@ -584,7 +597,7 @@ mod tests {
             Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert!(!state.hex.busy_keys.contains("meetings.enabled"));
-        assert!(state.events_rx.try_recv().is_err());
+        assert_no_auto_call(&mut state);
         assert!(!meetings_auto_pending(&state.hex));
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
         assert_eq!(words, "Recording needs setup");
@@ -608,8 +621,10 @@ mod tests {
         let mut state = auto_state();
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert!(state.hex.busy_keys.contains("meetings.enabled"));
-        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         discard_auto_call(&mut state);
-        assert!(state.events_rx.try_recv().is_err());
+        // Even with the first call's result lost, the same lease never gets a second call.
+        state.hex.busy_keys.remove("meetings.enabled");
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert_no_auto_call(&mut state);
     }
 }
