@@ -10,7 +10,6 @@ use std::{
     sync::Arc,
 };
 
-/// The accepted position and rows for one rolling transcript.
 #[derive(Default)]
 pub struct RollingReader {
     cursor: Option<Cursor>,
@@ -38,7 +37,6 @@ impl RollingReader {
         self.cursor = cursor;
     }
 
-    /// Read against the accepted cursor. A rejected candidate leaves it untouched.
     pub fn read(&self, folder: &Path) -> io::Result<Candidate> {
         let path = folder.join(ROLLING_FILE);
         let file = match Snapshot::open_file(&path) {
@@ -57,7 +55,6 @@ impl RollingReader {
         let revision = Snapshot::stamp(&file)?;
         drop(file);
         let accepted = self.cursor.as_ref().filter(|c| c.folder == folder);
-        // On Windows a same-size in-place rewrite that restores mtime can match this stamp.
         let unchanged = accepted.filter(|cursor| cursor.revision == revision);
         let manifest = speakers::manifest(folder).ok();
         let manifest_readable = manifest.is_some();
@@ -78,7 +75,6 @@ impl RollingReader {
                 Transcript::parse(&bytes, same_mapping.map(|c| c.transcript.as_ref()));
             (Arc::new(transcript), bytes.len(), parsed)
         };
-
         let same_manifest = same_mapping.is_some_and(|c| c.manifest_readable == manifest_readable);
         let result = if unchanged.is_some() && same_manifest {
             Read::Same
@@ -143,7 +139,6 @@ impl Transcript {
         let before = next.raw_rows.len();
         parse_suffix(&mut next.incomplete, suffix, &mut next.raw_rows);
         let parsed = next.raw_rows.len() - before;
-        // Stable order keeps existing rows first when late records have the same timestamp.
         if parsed > 0 {
             next.raw_rows.sort_by_key(|row| row.seconds);
         }
@@ -173,7 +168,9 @@ fn parse_suffix(incomplete: &mut Vec<u8>, suffix: &[u8], rows: &mut Vec<LiveLine
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, io::Write as _, time::SystemTime};
+    #[cfg(windows)]
+    use crate::core::meeting_router::inputs::windows_tests::rewrite_preserving_modified;
+    use std::{fs, io::Write as _};
 
     fn lines(candidate: &Candidate) -> &[LiveLine] {
         let Read::Lines(lines, _) = &candidate.result else {
@@ -196,7 +193,7 @@ mod tests {
     }
 
     #[test]
-    fn append_reads_only_suffix_and_keeps_split_utf8_record() {
+    fn append_parses_only_suffix_and_keeps_split_utf8_record() {
         let temp = tempfile::tempdir().unwrap();
         let folder = temp.path();
         let path = folder.join(ROLLING_FILE);
@@ -213,11 +210,8 @@ mod tests {
             .unwrap()
             .write_all(suffix)
             .unwrap();
-
         for _ in 0..2 {
             let candidate = reader.read(folder).unwrap();
-            // The parser consumes only the suffix plus the pending line. Disk reads
-            // include the prefix because the pinned writer has no append contract.
             assert_eq!(candidate.bytes_read, prefix.len() + suffix.len());
             assert_eq!(candidate.records_parsed, 2);
             let text: Vec<_> = lines(&candidate)
@@ -245,12 +239,15 @@ mod tests {
         assert_eq!(growth.records_parsed, 2);
         assert_eq!(lines(&growth)[0].text, "new");
         reader.commit(growth.cursor);
-        fs::write(&path, snapshot("mid") + "{\"text\":\"extra\"}\n").unwrap();
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .and_then(|file| file.set_modified(SystemTime::UNIX_EPOCH))
-            .unwrap();
+        let edited = snapshot("mid") + "{\"text\":\"extra\"}\n";
+        #[cfg(windows)]
+        rewrite_preserving_modified(&path, edited.as_bytes());
+        #[cfg(not(windows))]
+        {
+            let mut file = fs::File::create(&path).unwrap();
+            file.write_all(edited.as_bytes()).unwrap();
+            file.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        }
         let rewrite = reader.read(folder).unwrap();
         assert_eq!(lines(&rewrite)[0].text, "mid");
         reader.commit(rewrite.cursor);
