@@ -10,12 +10,42 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, SyncSender},
     },
     time::{Duration, Instant, SystemTime},
 };
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
+static CATALOG_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+fn index_catalog(
+    meetings: &[Meeting],
+    generation: u64,
+    panicked: bool,
+) -> Option<Arc<core::SearchIndex>> {
+    (!panicked).then(|| {
+        Arc::new(core::SearchIndex::from_meetings(
+            Arc::new(meetings.to_vec()),
+            core::SearchIndexVersion {
+                catalog_epoch: CATALOG_EPOCH.fetch_add(1, Ordering::Relaxed) + 1,
+                mutation_generation: generation,
+                visibility_generation: 0,
+            },
+        ))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn successful_empty_catalog_replaces_the_index_but_failed_read_does_not() {
+    let old = index_catalog(&[], 6, false).unwrap();
+    assert!(index_catalog(&[], 7, true).is_none());
+    let replacement = index_catalog(&[], 7, false).expect("publish a successful zero-row scan");
+    assert!(replacement.version().catalog_epoch > old.version().catalog_epoch);
+    assert_eq!(replacement.version().mutation_generation, 7);
+    assert!(replacement.query("abc").next().is_none());
+}
+
 pub(super) fn first_frame() {
     FIRST_FRAME.store(true, Ordering::Release);
 }
@@ -42,6 +72,8 @@ impl Default for Options {
 }
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
+    // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
+    pub search_index: Option<Arc<core::SearchIndex>>,
     pub short_recordings: Option<Vec<core::recording_guard::ShortRecording>>,
     pub recent_meeting: Option<(i64, core::ask_options::LiveSource)>,
     pub notes_jobs: std::collections::BTreeMap<String, super::notes_status::Job>,
@@ -167,6 +199,7 @@ impl Data {
                 chrono::Utc::now().timestamp_millis(),
             ),
             meetings,
+            search_index: None,
             short_recordings,
             notes_jobs,
             retained: scope.failed(),
@@ -490,7 +523,13 @@ impl Handle {
         self.dirty.store(true, Ordering::Release);
     }
     pub fn take(&self) -> Option<Result> {
-        self.slot.lock().unwrap().take()
+        let mut result = self.slot.lock().unwrap().take()?;
+        if result.generation != core::mutation_generation()
+            && let Some(data) = result.data.as_mut()
+        {
+            data.search_index.take();
+        }
+        Some(result)
     }
 }
 fn visible() -> bool {
@@ -551,6 +590,7 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     recent_meeting: None,
                     short_recordings: None,
                     meetings: vec![],
+                    search_index: None,
                     notes_jobs: Default::default(),
                     retained: vec![core::meetings_dir(), core::peers_dir()],
                     temporary: false,
@@ -624,8 +664,9 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
                 next_background = now + EVERY;
             }
             let data = if refresh_needed(force, changed, &retry) {
-                let (data, panicked) = read_caught(options);
+                let (mut data, panicked) = read_caught(options);
                 retry.complete(panicked || temporary || data.temporary);
+                data.search_index = index_catalog(&data.meetings, generation, panicked);
                 Some(Box::new(data))
             } else {
                 None

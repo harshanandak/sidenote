@@ -319,6 +319,10 @@
 
   "src/core/search/index_tests.rs": "aea9519fdee11436be88beaa3822758c833149989e5c70d299edf5c645d448c0",
 
+  "src/core/search/worker.rs": "2d90629d8e373334dfea4f3c08b8adfd0b14fc190adcfc4a55f22a646731d8d5",
+
+  "src/core/search/worker/tests.rs": "47eb7087827f6936e31b0103b09ceee1ae51e6efc5fc61112b00920e0df346a0",
+
   "src/core/settle.rs": "9bcf1d6d6ee7e2225437534c8c005515e5e8d560434d148e9e4042b196ffceec",
 
   "src/core/settle/tests.rs": "5d4fd71a75b21409da057c04e6df61f5618255521c52905203d2fc1ae729dcfd",
