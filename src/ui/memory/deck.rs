@@ -8,7 +8,7 @@ const ACTIONS: [(&str, &str); 4] = [
     ("Accept", "a"),
 ];
 
-fn note(pp: &PendingProposal) -> &str {
+pub(super) fn note(pp: &PendingProposal) -> &str {
     pp.proposal
         .sources
         .iter()

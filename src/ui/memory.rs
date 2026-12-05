@@ -114,7 +114,6 @@ pub struct MemState {
     pub preview_running: bool,
     pub legacy: String,
     pub tab: Tab,
-    layout: sidenote::core::MemoryLayout,
     pub(super) kind: Option<RecordType>,
     pub scope: Scope,
     pub before: Before,
@@ -181,7 +180,6 @@ impl Default for MemState {
             preview_running: false,
             legacy: String::new(),
             tab: Tab::All,
-            layout: sidenote::core::MemoryLayout::Auto,
             kind: None,
             scope: Scope::Active,
             before: Before::Text,
@@ -599,9 +597,12 @@ impl MemState {
                 _ => Vec::new(),
             };
         }
-        let mut ids: Vec<_> = layout::proposals(self, self.kind)
-            .map(|pp| pp.proposal.id.clone())
-            .collect();
+        let mut waiting: Vec<_> = layout::proposals(self, self.kind).collect();
+        if layout::pending_only(self.tab) {
+            // Keyboard order is the deck's order.
+            waiting.sort_by_key(|pp| deck::note(pp));
+        }
+        let mut ids: Vec<_> = waiting.iter().map(|pp| pp.proposal.id.clone()).collect();
         if !layout::pending_only(self.tab) {
             ids.extend(
                 self.sorted_records()
@@ -731,10 +732,6 @@ impl State {
                 Tab::All
             };
             self.memory.kind = prefs.memory_kind;
-            self.memory.layout = match prefs.memory_layout {
-                sidenote::core::MemoryLayout::Deck => prefs.memory_layout,
-                _ => sidenote::core::MemoryLayout::Auto,
-            };
             self.memory.scope = match prefs.memory_scope.as_str() {
                 "review" => Scope::NeedsReview,
                 "retired" => Scope::Retired,
@@ -3475,7 +3472,12 @@ mod refresh_tests {
         for (name, tab) in [("Pending", Tab::Review), ("All", Tab::All)] {
             let mut rt = launch();
             press_memory_button(&mut rt, &format!("memory-view-{name}"));
-            assert!(has_text(&rt, "Auto") && rt.find("memory-layout-forced").is_none());
+            let label = if tab == Tab::Review {
+                "Auto · Deck"
+            } else {
+                "Auto · List"
+            };
+            assert!(has_text(&rt, label));
             assert_eq!(
                 sidenote::core::UiPrefs::load(root.path()).memory_pending,
                 tab == Tab::Review,
@@ -3484,24 +3486,13 @@ mod refresh_tests {
         }
         let mut rt = launch();
         press_memory_button(&mut rt, "memory-view-Review");
-        assert!(has_text(&rt, "Auto") && rt.find("memory-layout-forced").is_none());
+        assert!(has_text(&rt, "Auto · Deck"));
         assert_eq!(rt.state.memory.shown_ids(), ["conflict"]);
         assert!(rt.find("memory-deck-card").is_some());
         assert_eq!(launch().state.memory.tab, Tab::All);
 
-        use sidenote::core::{MemoryLayout, UiPrefs};
-        press_memory_button(&mut rt, "memory-view-Pending");
-        assert_eq!(rt.state.memory.layout, MemoryLayout::Auto);
-        press_memory_button(&mut rt, "memory-layout-Deck");
-        assert_eq!(UiPrefs::load(root.path()).memory_layout, MemoryLayout::Deck);
-        assert!(rt.find("memory-layout-forced").is_some());
-        let mut rt = launch();
-        assert_eq!(rt.state.memory.layout, MemoryLayout::Deck);
         press_memory_button(&mut rt, "memory-view-All");
         assert!(rt.find("mprop-sample").is_some() && rt.find("memory-deck-card").is_none());
-        press_memory_button(&mut rt, "memory-layout-Auto");
-        assert_eq!(UiPrefs::load(root.path()).memory_layout, MemoryLayout::Auto);
-        assert!(rt.find("memory-layout-forced").is_none());
     }
 
     #[test]
