@@ -1215,16 +1215,20 @@ impl Drop for ActivityDrain {
     }
 }
 
-fn stop_marker_current(path: &Path) -> bool {
-    let Ok(bytes) = fs::read(path) else {
-        return false;
-    };
-    let current = serde_json::from_slice::<StopMarker>(&bytes)
+fn marker_current(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<StopMarker>(bytes)
         .ok()
         .is_some_and(|marker| {
             let age = chrono::Utc::now().timestamp() - marker.created;
             age < 600 && crate::platform::process_running(marker.pid)
-        });
+        })
+}
+
+fn stop_marker_current(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let current = marker_current(&bytes);
     if !current {
         // Do not remove a fresh request that replaced the stale marker while it was read.
         if fs::read(path).ok().as_deref() == Some(bytes.as_slice()) {
@@ -1235,7 +1239,8 @@ fn stop_marker_current(path: &Path) -> bool {
 }
 
 fn activity_draining(root: &Path) -> bool {
-    stop_marker_current(&root.join(ACTIVITY_DRAIN))
+    // Readers never remove a stale drain marker: the installer may publish a fresh one in between.
+    fs::read(root.join(ACTIVITY_DRAIN)).is_ok_and(|bytes| marker_current(&bytes))
 }
 
 pub fn listener_stopping() -> bool {
@@ -2092,6 +2097,8 @@ fn apply_install_attempt(
     restart_args: Vec<String>,
     publish: &mut dyn FnMut(Phase),
 ) -> Result<(), String> {
+    // A recording refuses at once; the drain wait is only for routine work.
+    recording_idle()?;
     apply_installed(
         &directory(),
         from_window,
