@@ -2530,8 +2530,8 @@ pub(crate) fn narrow_drawer_open(s: &State) -> bool {
 
 /// The first row of the content column, with no bar over an open sidebar. Whenever no docked
 /// sidebar carries them, the row holds the compact mark (only while no full workspace row is
-/// visible) and the toggle and search icons at the top left, where the docked sidebar keeps
-/// the same two in its own top row, and then spans the whole window. The page's actions (the recording pill,
+/// visible) and the toggle and search icons at the top left. The docked sidebar carries the
+/// toggle in its top row and search as a field below it. The page's actions (the recording pill,
 /// New meeting and New annotation) sit at the trailing side, clear of the Windows caption buttons
 /// (`State::chrome`). Empty parts of the row drag the window.
 fn page_header(
