@@ -2111,19 +2111,26 @@ fn apply_install_attempt(
     )
 }
 
+/// Only refusals by routine background work are retried, and only for automatic installs.
 fn retrying_background_busy(
     intent: ApplyIntent,
-    wait: impl FnOnce(Duration),
+    mut wait: impl FnMut(Duration),
     mut attempt: impl FnMut() -> Result<(), String>,
 ) -> Result<(), String> {
-    let first = attempt();
-    let retry = intent == ApplyIntent::Automatic
-        && matches!(&first, Err(error) if error.as_str() == BACKGROUND_FINISHING);
-    if !retry {
-        return first;
+    for retry in 0..=BACKGROUND_RETRIES {
+        match attempt() {
+            Err(error) if error == BACKGROUND_FINISHING => {
+                if intent != ApplyIntent::Automatic {
+                    return Err(BACKGROUND_TRY_AGAIN.into());
+                }
+                if retry < BACKGROUND_RETRIES {
+                    wait(BACKGROUND_RETRY_AFTER);
+                }
+            }
+            other => return other,
+        }
     }
-    wait(BACKGROUND_RETRY_AFTER);
-    attempt()
+    Err(BACKGROUND_LATER.into())
 }
 
 fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
@@ -2134,9 +2141,19 @@ fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
 
 const ACTIVITY_DRAIN_WAIT: Duration = Duration::from_secs(8);
 const ACTIVITY_DRAIN_POLL: Duration = Duration::from_millis(100);
-const BACKGROUND_RETRY_AFTER: Duration = Duration::from_secs(5);
+const BACKGROUND_RETRY_AFTER: Duration = Duration::from_secs(60);
+const BACKGROUND_RETRIES: usize = 10;
 const BACKGROUND_FINISHING: &str =
     "Sidenote is finishing background work and will install shortly.";
+const BACKGROUND_TRY_AGAIN: &str =
+    "Sidenote is finishing background work. Choose Install again in a minute.";
+const BACKGROUND_LATER: &str = "Sidenote is still busy. The update will install the next time Sidenote starts, or when you choose Install.";
+
+struct DrainTiming<S> {
+    wait: Duration,
+    poll: Duration,
+    sleep: S,
+}
 
 fn apply_installed(
     directory: &Path,
@@ -2151,9 +2168,11 @@ fn apply_installed(
         listener_stopping,
         make_report,
         apply_ready,
-        ACTIVITY_DRAIN_WAIT,
-        ACTIVITY_DRAIN_POLL,
-        std::thread::sleep,
+        DrainTiming {
+            wait: ACTIVITY_DRAIN_WAIT,
+            poll: ACTIVITY_DRAIN_POLL,
+            sleep: std::thread::sleep,
+        },
     )
 }
 
@@ -2163,9 +2182,7 @@ fn apply_installed_with_timing(
     listener_stopping: impl FnOnce() -> bool,
     make_report: impl FnOnce(&Status) -> serde_json::Value,
     apply_ready: impl FnOnce(&InstallGuard<'_>) -> Result<(), String>,
-    drain_wait: Duration,
-    drain_poll: Duration,
-    drain_sleep: impl FnMut(Duration),
+    drain: DrainTiming<impl FnMut(Duration)>,
 ) -> Result<(), String> {
     let _check = exclusive_at(&directory.join("update-check.lock"))
         .map_err(|_| "Wait for the update download to finish.")?;
@@ -2180,7 +2197,7 @@ fn apply_installed_with_timing(
     let _gate = {
         let _drain = ActivityDrain::start(directory)
             .map_err(|_| "Could not prepare the update.".to_string())?;
-        admit_for_install(directory, drain_wait, drain_poll, drain_sleep)?
+        admit_for_install(directory, drain)?
     };
     let guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
     let _listener = LISTENER_CHECK.lock().unwrap_or_else(|e| e.into_inner());
@@ -2204,11 +2221,9 @@ fn apply_installed_with_timing(
 
 fn admit_for_install(
     root: &Path,
-    wait: Duration,
-    poll: Duration,
-    mut sleep: impl FnMut(Duration),
+    mut drain: DrainTiming<impl FnMut(Duration)>,
 ) -> Result<File, String> {
-    let deadline = Instant::now() + wait;
+    let deadline = Instant::now() + drain.wait;
     loop {
         match activity::admit_once(root) {
             Ok(file) => return Ok(file),
@@ -2217,7 +2232,7 @@ fn admit_for_install(
                 if Instant::now() >= deadline {
                     return Err(BACKGROUND_FINISHING.into());
                 }
-                sleep(poll);
+                (drain.sleep)(drain.poll);
             }
         }
     }

@@ -306,7 +306,8 @@ fn live_records(root: &Path) -> Vec<Record> {
 
 fn classified_refusal(root: &Path) -> AdmissionRefusal {
     let live = live_records(root);
-    if !live.is_empty() && live.iter().all(|record| record.kind.routine()) {
+    // A hold whose record is not written yet counts as background until the drain deadline.
+    if live.iter().all(|record| record.kind.routine()) {
         AdmissionRefusal::Background
     } else {
         let user: Vec<_> = live
