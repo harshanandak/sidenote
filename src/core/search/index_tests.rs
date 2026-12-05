@@ -1,4 +1,4 @@
-use super::{SearchIndex, SearchIndexVersion, SearchSource, search};
+use super::{DocumentGrams, SearchIndex, SearchIndexVersion, SearchSource, search};
 use crate::core::{Line, Meeting, Summary, parse_transcript};
 use std::hint::black_box;
 use std::mem::{size_of, size_of_val};
@@ -51,6 +51,48 @@ fn short_queries_require_a_candidate_gram_after_normalization() {
         assert_eq!(index.query(query).required.len(), 1, "{query:?}");
     }
     assert!(index.query(" \t ").required.is_empty());
+}
+
+#[test]
+fn short_queries_match_linear_search_across_sources_and_byte_boundaries() {
+    let meetings = Arc::new(vec![
+        meeting("title", "Éé AB AB İ E\u{301}", "ab", "ab", "ab", "ab"),
+        meeting("summary", "X", "aB", "ab", "ab", "ab"),
+        meeting("notes", "X", "", "אַב ab", "ab", "ab"),
+        meeting("line", "X", "", "", "Log: ab", "ab"),
+        meeting("raw", "X", "", "", "Log: ab", ""),
+        meeting("joined", "a", "", "", "b", ""),
+        meeting("miss", "X", "", "", "", ""),
+    ]);
+    let index = SearchIndex::from_meetings(Arc::clone(&meetings), VERSION);
+    for query in [
+        "", " \t ", " a ", "AB", "É", "א", "i", "\u{307}", "\u{301}", "E\u{301}", "AB AB", "zz",
+    ] {
+        let expected = search(&meetings, query);
+        let actual = index.query(query).collect::<Vec<_>>();
+        assert_eq!(actual.len(), expected.len(), "{query:?}");
+        for (actual, expected) in actual.iter().zip(&expected) {
+            assert_eq!(actual.meeting_id, expected.meeting_id, "{query:?}");
+            assert_eq!(actual.source, expected.source, "{query:?}");
+            assert_eq!(actual.snippet, expected.snippet, "{query:?}");
+            for range in &actual.snippet.matches {
+                assert!(actual.snippet.text.get(range.clone()).is_some());
+            }
+        }
+    }
+    let hits = index.query("AB").first_hits(6);
+    let actual: Vec<_> = hits.iter().map(|hit| hit.source).collect();
+    assert_eq!(
+        actual,
+        [
+            SearchSource::Title,
+            SearchSource::Summary,
+            SearchSource::Notes,
+            SearchSource::Transcript,
+            SearchSource::Transcript,
+        ]
+    );
+    assert_eq!(hits[0].snippet.matches, [5..7, 8..10]);
 }
 
 #[test]
@@ -127,6 +169,25 @@ fn empty_replacement_removes_old_transcript_hits() {
 }
 
 #[test]
+fn empty_catalog_replacement_clears_short_hits() {
+    let old = SearchIndex::from_meetings(
+        Arc::new(vec![meeting("old", "X", "", "", "qz", "")]),
+        VERSION,
+    );
+    let replacement = SearchIndex::from_meetings(
+        Arc::new(Vec::new()),
+        SearchIndexVersion {
+            catalog_epoch: VERSION.catalog_epoch + 1,
+            ..VERSION
+        },
+    );
+    for query in ["q", "qz"] {
+        assert_eq!(old.query(query).first_hits(1).len(), 1);
+        assert!(replacement.query(query).first_hits(1).is_empty());
+    }
+}
+
+#[test]
 fn indexed_search_matches_legacy_search_on_synthetic_catalog() {
     let notes = format!("{}Café café{}", "界".repeat(40), "é".repeat(90));
     let meetings = Arc::new(vec![
@@ -174,7 +235,7 @@ fn approximate_bytes(index: &SearchIndex) -> (usize, usize) {
     let mut catalog_bytes = size_of_val(catalog) + catalog.capacity() * size_of::<Meeting>();
     let index_bytes = size_of_val(index)
         + 2 * size_of::<usize>()
-        + index.documents.capacity() * size_of::<[u64; 128]>();
+        + index.documents.capacity() * size_of::<DocumentGrams>();
     for meeting in catalog.iter() {
         catalog_bytes += meeting.id.capacity()
             + meeting.title.capacity()
@@ -262,5 +323,99 @@ fn measure_search_index() {
         let p50 = samples[samples.len().div_ceil(2) - 1].as_secs_f64() * 1_000.0;
         let p95 = samples[(samples.len() * 95).div_ceil(100) - 1].as_secs_f64() * 1_000.0;
         println!("limit={limit:?} queries={QUERIES} query_p50_ms={p50:.3} query_p95_ms={p95:.3}");
+    }
+}
+
+#[test]
+#[ignore = "benchmark: run explicitly on InstaBox"]
+fn measure_short_query_index() {
+    const MEETINGS: usize = 2_000;
+    const LINES: usize = 256;
+    const SAMPLES: usize = 35;
+    const TERMS: [&str; 7] = ["a", "z", "ab", "zz", "తెలుగు", "हिन्दी", "🛰"];
+    const TOPICS: [&str; 8] = [
+        "Rotor inspection",
+        "Orchard inventory",
+        "Reservoir levels",
+        "Café garden",
+        "Zinc shipment",
+        "Puzzle club",
+        "Notebook binding",
+        "Cable reuse",
+    ];
+    const UPDATES: [&str; 8] = [
+        "crew checks the instruments before the next shift",
+        "counts differ from the estimate, revisit next month",
+        "confirm the next lot with the workshop",
+        "review the draft diagram and gather comments",
+        "old equipment is ready for pickup",
+        "place the marked boxes in the storeroom",
+        "continue with the second option",
+        "compare notes with the previous run",
+    ];
+    let mut digest = blake3::Hasher::new();
+    let meetings = (0..MEETINGS)
+        .map(|id| {
+            let topic = TOPICS[id % TOPICS.len()];
+            let title = format!("{topic} {id:04}");
+            let summary = if id % 7 == 0 { "Schedule review" } else { "" };
+            let notes = if id % 11 == 0 {
+                "Abbreviated notes"
+            } else {
+                ""
+            };
+            let term = TERMS[(id / 13) % TERMS.len()];
+            let raw = (0..LINES)
+                .map(|line| {
+                    let update = UPDATES[(id / 8 + line / 32) % UPDATES.len()];
+                    let marker = if id % 13 == 0 && line == (id * 17) % LINES {
+                        term
+                    } else {
+                        ""
+                    };
+                    format!("{line:03} {update} {marker}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let meeting_id = id.to_string();
+            let parsed = if id % 10 == 0 { "" } else { &raw };
+            for field in [&*meeting_id, &title, summary, notes, &raw, parsed] {
+                digest.update(&(field.len() as u64).to_le_bytes());
+                digest.update(field.as_bytes());
+            }
+            meeting(&meeting_id, &title, summary, notes, &raw, parsed)
+        })
+        .collect::<Vec<_>>();
+    let index = SearchIndex::from_meetings(Arc::new(meetings), VERSION);
+    let (_, index_bytes) = approximate_bytes(&index);
+    println!(
+        "meetings={MEETINGS} transcript_lines={LINES} corpus_blake3={} index_added_bytes={index_bytes}",
+        digest.finalize().to_hex()
+    );
+    assert!(index_bytes <= 4 * 1024 * 1024);
+
+    for limit in [Some(6), None] {
+        let mut samples = [const { Vec::new() }; TERMS.len()];
+        let mut hit_counts = [0; TERMS.len()];
+        for _ in 0..SAMPLES {
+            for (slot, term) in TERMS.into_iter().enumerate() {
+                let started = Instant::now();
+                let mut query = index.query(term);
+                let hits = black_box(match limit {
+                    Some(limit) => query.first_hits(limit),
+                    None => query.collect::<Vec<_>>(),
+                });
+                samples[slot].push(started.elapsed());
+                hit_counts[slot] = hits.len();
+            }
+        }
+        for ((term, mut times), hits) in TERMS.into_iter().zip(samples).zip(hit_counts) {
+            times.sort_unstable();
+            let p50 = times[SAMPLES.div_ceil(2) - 1].as_secs_f64() * 1_000.0;
+            let p95 = times[(SAMPLES * 95).div_ceil(100) - 1].as_secs_f64() * 1_000.0;
+            println!(
+                "limit={limit:?} term={term:?} hits={hits} samples={SAMPLES} p50_ms={p50:.3} p95_ms={p95:.3}"
+            );
+        }
     }
 }
