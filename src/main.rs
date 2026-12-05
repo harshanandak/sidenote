@@ -79,6 +79,14 @@ fn main() {
         println!("{policy}");
         return;
     }
+    // Ask picker probe child: needs only the data folder, so it runs before updater hooks.
+    #[cfg(feature = "desktop")]
+    if args.iter().any(|a| a == "--discover-runners") {
+        if sidenote::core::configure_paths(&args).is_err() {
+            std::process::exit(2);
+        }
+        std::process::exit(ui::run_runner_discovery());
+    }
     #[cfg(all(windows, feature = "desktop"))]
     if args.iter().any(|a| a == "--render-meeting-indicator") {
         if sidenote::core::configure_paths(&args).is_err()
