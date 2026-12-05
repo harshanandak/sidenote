@@ -1703,7 +1703,7 @@ fn status_style(
         (true, _) => (&super::icons::DONE, p.ok, "Done"),
         (_, Todo) => (&super::icons::CIRCLE, p.faint, "To do"),
         (_, Waiting) => (&WAITING_RING, p.warn, "Waiting"),
-        (_, Review) => (&REVIEW_RING, p.accent, "In review"),
+        (_, Review) => (&REVIEW_RING, p.task_status, "In review"),
     }
 }
 
@@ -2099,7 +2099,7 @@ fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
     }
     let (ink, weight) = match urgency {
         Urgency::Late => (p.warn, 600.0),
-        Urgency::Today => (p.accent, 600.0),
+        Urgency::Today => (p.task_status, 600.0),
         Urgency::Soon | Urgency::Calm => (p.soft, 500.0),
     };
     Some(
@@ -2251,6 +2251,7 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
         .label(format!("Open the task: {}", t.task))
         .w_full()
         .min_w(0.0)
+        .min_h(36.0)
         .on_press(open.clone());
     let toggle = (!t.subtasks.is_empty()).then(|| {
         let row_id = (id.clone(), index);
@@ -5349,7 +5350,7 @@ mod tests {
             };
             for (mark, word, date, ink) in [
                 ("task-waiting-ring", "Waiting", "1 day late", p.warn),
-                ("task-review-ring", "In review", "Today", p.accent),
+                ("task-review-ring", "In review", "Today", p.task_status),
             ] {
                 assert!(
                     elements
