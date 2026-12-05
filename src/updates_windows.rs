@@ -2082,9 +2082,8 @@ fn apply_with_intent(
     }) {
         restart_args.extend(pair.iter().cloned());
     }
-    retrying_background_busy(intent, std::thread::sleep, || {
-        apply_install_attempt(intent, from_window, restart_args.clone(), &mut publish)
-    })
+    let result = apply_install_attempt(intent, from_window, restart_args, &mut publish);
+    deferred_when_busy(intent, result)
 }
 
 fn apply_install_attempt(
@@ -2111,26 +2110,16 @@ fn apply_install_attempt(
     )
 }
 
-/// Only refusals by routine background work are retried, and only for automatic installs.
-fn retrying_background_busy(
-    intent: ApplyIntent,
-    mut wait: impl FnMut(Duration),
-    mut attempt: impl FnMut() -> Result<(), String>,
-) -> Result<(), String> {
-    for retry in 0..=BACKGROUND_RETRIES {
-        match attempt() {
-            Err(error) if error == BACKGROUND_FINISHING => {
-                if intent != ApplyIntent::Automatic {
-                    return Err(BACKGROUND_TRY_AGAIN.into());
-                }
-                if retry < BACKGROUND_RETRIES {
-                    wait(BACKGROUND_RETRY_AFTER);
-                }
-            }
-            other => return other,
-        }
+/// The worker never sleeps between attempts: the UI blocks meetings while an install runs.
+/// An automatic install retries at the next start; a manual one asks the user to try again.
+fn deferred_when_busy(intent: ApplyIntent, result: Result<(), String>) -> Result<(), String> {
+    match result {
+        Err(error) if error == BACKGROUND_FINISHING => Err(match intent {
+            ApplyIntent::Automatic => BACKGROUND_LATER.into(),
+            ApplyIntent::Manual => BACKGROUND_TRY_AGAIN.into(),
+        }),
+        other => other,
     }
-    Err(BACKGROUND_LATER.into())
 }
 
 fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
@@ -2141,10 +2130,7 @@ fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
 
 const ACTIVITY_DRAIN_WAIT: Duration = Duration::from_secs(8);
 const ACTIVITY_DRAIN_POLL: Duration = Duration::from_millis(100);
-const BACKGROUND_RETRY_AFTER: Duration = Duration::from_secs(60);
-const BACKGROUND_RETRIES: usize = 10;
-const BACKGROUND_FINISHING: &str =
-    "Sidenote is finishing background work and will install shortly.";
+const BACKGROUND_FINISHING: &str = "Sidenote is finishing background work.";
 const BACKGROUND_TRY_AGAIN: &str =
     "Sidenote is finishing background work. Choose Install again in a minute.";
 const BACKGROUND_LATER: &str = "Sidenote is still busy. The update will install the next time Sidenote starts, or when you choose Install.";

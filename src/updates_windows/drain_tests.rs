@@ -1,5 +1,5 @@
 use super::*;
-use std::{cell::Cell, thread};
+use std::thread;
 
 fn hold(root: &Path, kind: ActivityKind) -> (activity::Writer, ActivityGuard) {
     let writer = activity::Writer::start(root).unwrap();
@@ -36,38 +36,16 @@ fn timing(wait_ms: u64, poll_ms: u64) -> DrainTiming<fn(Duration)> {
     }
 }
 
-fn scripted(intent: ApplyIntent, replies: &[Result<(), &str>]) -> (Result<(), String>, usize) {
-    let attempts = Cell::new(0);
-    let result = retrying_background_busy(
-        intent,
-        |_| {},
-        || {
-            attempts.set(attempts.get() + 1);
-            replies[attempts.get() - 1].map_err(str::to_owned)
-        },
-    );
-    (result, attempts.get())
-}
-
 #[test]
-fn background_work_ending_on_the_third_attempt_installs() {
-    let busy = Err(BACKGROUND_FINISHING);
-    let result = scripted(ApplyIntent::Automatic, &[busy, busy, Ok(())]);
-    assert_eq!(result, (Ok(()), 3));
-}
-
-#[test]
-fn user_work_mid_schedule_stops_the_retries() {
-    let busy = Err(BACKGROUND_FINISHING);
-    let ask = "Finish Ask in Sidenote first.";
-    let result = scripted(ApplyIntent::Automatic, &[busy, busy, Err(ask)]);
-    assert_eq!(result, (Err(ask.to_owned()), 3));
-}
-
-#[test]
-fn manual_install_refused_by_background_work_does_not_promise_an_install() {
-    let result = scripted(ApplyIntent::Manual, &[Err(BACKGROUND_FINISHING)]);
-    assert_eq!(result, (Err(BACKGROUND_TRY_AGAIN.to_owned()), 1));
+fn background_refusals_defer_without_promising_a_retry_loop() {
+    let busy = || Err(BACKGROUND_FINISHING.to_owned());
+    let automatic = deferred_when_busy(ApplyIntent::Automatic, busy());
+    assert_eq!(automatic.unwrap_err(), BACKGROUND_LATER);
+    let manual = deferred_when_busy(ApplyIntent::Manual, busy());
+    assert_eq!(manual.unwrap_err(), BACKGROUND_TRY_AGAIN);
+    let ask = Err("Finish Ask in Sidenote first.".to_owned());
+    assert_eq!(deferred_when_busy(ApplyIntent::Automatic, ask.clone()), ask);
+    assert_eq!(deferred_when_busy(ApplyIntent::Automatic, Ok(())), Ok(()));
 }
 
 #[test]
@@ -101,41 +79,24 @@ fn a_stale_drain_marker_does_not_block_new_holds() {
 }
 
 #[test]
-fn catch_up_outliving_every_retry_gives_the_later_message_and_clears_the_signal() {
+fn catch_up_outliving_the_wait_defers_once_and_clears_the_signal() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let (_writer, _hold) = hold(root, ActivityKind::ListenerCatchUp);
-    let attempts = Cell::new(0);
-    let retries = Cell::new(0);
-    let retry_delay = Cell::new(None);
-
-    let result = retrying_background_busy(
-        ApplyIntent::Automatic,
-        |delay| {
-            retries.set(retries.get() + 1);
-            retry_delay.set(Some(delay));
-        },
-        || {
-            attempts.set(attempts.get() + 1);
-            apply_installed_with_timing(
-                root,
-                true,
-                || panic!("admission refusal inspected the listener"),
-                |_| panic!("admission refusal wrote a report"),
-                |_| panic!("admission refusal reached handoff"),
-                DrainTiming {
-                    wait: Duration::from_millis(1),
-                    poll: Duration::ZERO,
-                    sleep: |_: Duration| {},
-                },
-            )
+    let result = apply_installed_with_timing(
+        root,
+        true,
+        || panic!("admission refusal inspected the listener"),
+        |_| panic!("admission refusal wrote a report"),
+        |_| panic!("admission refusal reached handoff"),
+        DrainTiming {
+            wait: Duration::from_millis(1),
+            poll: Duration::ZERO,
+            sleep: |_: Duration| {},
         },
     );
-
+    let result = deferred_when_busy(ApplyIntent::Automatic, result);
     assert_eq!(result.unwrap_err(), BACKGROUND_LATER);
-    assert_eq!(attempts.get(), BACKGROUND_RETRIES + 1);
-    assert_eq!(retries.get(), BACKGROUND_RETRIES);
-    assert_eq!(retry_delay.get(), Some(BACKGROUND_RETRY_AFTER));
     assert!(!root.join(ACTIVITY_DRAIN).exists());
 }
 
