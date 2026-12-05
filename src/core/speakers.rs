@@ -45,6 +45,12 @@ impl SpeakerNames {
         self.0.as_ref()?.get(id).map(String::as_str)
     }
 
+    pub(super) fn same_labels(&self, other: &Self) -> bool {
+        let left = self.0.as_ref().filter(|names| !names.is_empty());
+        let right = other.0.as_ref().filter(|names| !names.is_empty());
+        left == right
+    }
+
     pub fn resolve<'a>(&'a self, speaker: &'a str) -> Option<&'a str> {
         let speaker = speaker.trim();
         self.lookup(speaker).or_else(|| {
