@@ -196,8 +196,7 @@ pub(super) fn meetings_can_try(h: &HexState) -> bool {
 
 /// Sidenote may still turn Meetings on by itself, so the manual steps stay hidden:
 /// an enable is in flight, or this lease still has an automatic try left.
-/// Unknown capabilities count as pending; an unsupported write does not.
-/// During the retry backoff the failure stays visible.
+/// Unknown capabilities count as pending; an unsupported write or a retry backoff does not.
 pub(super) fn meetings_auto_pending(h: &HexState) -> bool {
     h.busy_keys.contains("meetings.enabled")
         || (h.meetings_auto_failures < 2
@@ -537,12 +536,7 @@ mod tests {
         })));
         assert_eq!(state.hex.meetings_auto_failures, 1);
         assert_eq!(
-            state
-                .hex
-                .row_errors
-                .get("meetings.enabled")
-                .cloned()
-                .unwrap(),
+            state.hex.row_errors["meetings.enabled"],
             "Hex could not do that."
         );
         assert!(state.hex.meetings_auto_retry_at.is_some());
