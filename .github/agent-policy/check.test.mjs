@@ -67,7 +67,7 @@ const linesByRule = [
   ['const host = "api.example.com";', "new host string"],
   ["osascript", "process spawning"], ["NSTask", "process spawning"], ['"/bin/zsh", "-c"', "process spawning"],
   ["ShellExecuteW", "process spawning"], ["CreateProcessW", "process spawning"],
-  ["posix_spawnp", "process spawning"], ["execve", "process spawning"], ["Bun.spawnSync", "process spawning"],
+  ["posix_spawnp", "process spawning"], ["execve", "process spawning"], ["Bun.spawnSync", "process spawning"], ["subprocess.run([program])", "process spawning"], ["Popen(args)", "process spawning"], ["os.system(command)", "process spawning"], ["os.execvp(program, args)", "process spawning"],
   ["URLSession", "network API"], ["NSURLRequest", "network API"], ["WinHttpOpen", "network API"],
   ["Ab+/".repeat(25), "encoded blob"], ["af".repeat(32), "encoded blob"],
   ["\\xff".repeat(16), "encoded blob"], ["0xff, ".repeat(32), "encoded blob"],

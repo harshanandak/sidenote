@@ -25,7 +25,7 @@ const FLAGGED_PATHS: Rule[] = [
 const LINE_RULES: Rule[] = [
   [/\b(?:https?|wss?):\/\//i, "new URL"],
   [/["'`][^"'`\s]*\b[a-z0-9-]+\.(com|net|org|io|dev|ai|ly|xyz|app|co|sh|me|cloud|rs|gg|so|to|tk|ru|cn)\b[^"'`]*["'`]/i, "new host string"],
-  [/\b(?:Command::new|std::process|process::Command|child_process|Deno\.Command|osascript|NSTask)\b|\b(?:Bun\.spawn|ShellExecute|CreateProcess|posix_spawn|execv)|["'`](\/bin\/)?(ba|z)?sh["'`]\s*,\s*["'`]-c|\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?)\s*\(/, "process spawning"],
+  [/\b(?:Command::new|std::process|process::Command|child_process|Deno\.Command|osascript|NSTask|subprocess|Popen|os\.(?:system|popen|exec\w*|spawn\w*))\b|\b(?:Bun\.spawn|ShellExecute|CreateProcess|posix_spawn|execv)|["'`](\/bin\/)?(ba|z)?sh["'`]\s*,\s*["'`]-c|\b(?:spawn(?:Sync)?|exec(?:File)?(?:Sync)?)\s*\(/, "process spawning"],
   [/\b(?:reqwest|ureq|hyper|TcpStream|TcpListener|UdpSocket|tokio::net|std::net|curl|wget|WebSocket|URLSession|XMLHttpRequest|node:(?:net|tls|https?))\b|\b(?:NSURL|WinHttp)|\b(?:fetch|https?\.(?:get|request))\s*\(/, "network API"],
   [/\bunsafe\b/, "unsafe code"],
   [/[A-Za-z0-9+/]{100,}={0,2}|\b[0-9a-fA-F]{64,}\b|(\\x[0-9a-fA-F]{2}){16,}|(0x[0-9a-fA-F]{2}\s*,\s*){32,}/, "encoded blob"],
