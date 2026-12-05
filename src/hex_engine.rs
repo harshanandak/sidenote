@@ -1394,7 +1394,7 @@ fn newest_cli() -> Result<PathBuf> {
         .map(|(_, path)| path)
         .ok_or(HexError::HexNotRunning)
 }
-fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<String> {
+fn hidden_help(path: &Path, args: &[&str], deadline: Instant) -> Result<String> {
     hidden_help_in(&hex_dir()?, path, args, deadline, LIMIT)
 }
 /// Runs a Hex CLI help read; a `gpu-draw.pending` marker in `dir` blocks the launch.
