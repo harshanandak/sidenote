@@ -7,7 +7,7 @@ use std::{
     fmt, fs,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
     thread,
@@ -20,7 +20,8 @@ pub use audio_retention::AudioRetention;
 pub const PROTOCOL: u64 = 6;
 const LIMIT: usize = 1024 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_millis(750);
-const CALL_TIMEOUT: Duration = Duration::from_secs(12);
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(12);
+const ANNOTATION_LIST_LIMIT: usize = 200;
 #[cfg(windows)]
 const POLL: Duration = Duration::from_millis(1500);
 
@@ -228,9 +229,9 @@ fn io_error(e: std::io::Error) -> HexError {
     }
 }
 #[derive(Deserialize)]
-struct Discovery {
-    port: u16,
-    token: String,
+pub struct Discovery {
+    pub port: u16,
+    pub token: String,
 }
 fn discovery() -> Result<Discovery> {
     let d: Discovery =
@@ -322,8 +323,9 @@ fn read_bytes(
     mut len: usize,
     deadline: Instant,
     out: &mut Vec<u8>,
+    limit: usize,
 ) -> std::result::Result<(), ControlReadError> {
-    if len > LIMIT.saturating_sub(out.len()) {
+    if len > limit.saturating_sub(out.len()) {
         return Err(ControlReadError::Malformed("control reply too large"));
     }
     let mut buffer = [0; 8192];
@@ -361,15 +363,30 @@ fn control_response(request: Value, timeout: Duration) -> Result<Value> {
     control_response_at(request, &d, deadline)
 }
 fn control_response_at(request: Value, d: &Discovery, deadline: Instant) -> Result<Value> {
-    let response = read_control_reply(request, d, deadline)?;
+    let response = read_control_reply(request, d, deadline, LIMIT)?;
     check_control_error(&response)?;
     Ok(response)
+}
+
+/// Read-only probe transport: any HTTP 200 JSON reply is returned unjudged so the caller grades
+/// `status: error` replies itself. Only a 404 is told apart from other failures.
+pub fn raw_control(
+    d: &Discovery,
+    request: Value,
+    timeout: Duration,
+    limit: usize,
+) -> std::result::Result<Value, &'static str> {
+    read_control_reply(request, d, Instant::now() + timeout, limit).map_err(|e| match e {
+        ControlReadError::Http(404) => "control unavailable",
+        _ => "control failed",
+    })
 }
 
 fn read_control_reply(
     mut request: Value,
     d: &Discovery,
     deadline: Instant,
+    limit: usize,
 ) -> std::result::Result<Value, ControlReadError> {
     use ControlReadError::Malformed;
     request["version"] = json!(PROTOCOL);
@@ -445,13 +462,13 @@ fn read_control_reply(
             if size == 0 {
                 break;
             }
-            read_bytes(&mut reader, size, deadline, &mut bytes)?;
+            read_bytes(&mut reader, size, deadline, &mut bytes, limit)?;
             if line(&mut reader, deadline)? != "\r\n" {
                 return Err(Malformed("invalid chunk ending"));
             }
         }
     } else if let Some(n) = length {
-        read_bytes(&mut reader, n, deadline, &mut bytes)?;
+        read_bytes(&mut reader, n, deadline, &mut bytes, limit)?;
     } else {
         loop {
             reader
@@ -463,7 +480,7 @@ fn read_control_reply(
             if n == 0 {
                 break;
             }
-            if bytes.len() + n > LIMIT {
+            if bytes.len() + n > limit {
                 return Err(Malformed("control reply too large"));
             }
             bytes.extend_from_slice(&buffer[..n]);
@@ -1104,7 +1121,7 @@ impl HexEngine {
         let deadline = Instant::now() + CALL_TIMEOUT;
         let reply = match discovery()
             .map_err(ControlReadError::from)
-            .and_then(|endpoint| read_control_reply(v, &endpoint, deadline))
+            .and_then(|endpoint| read_control_reply(v, &endpoint, deadline, LIMIT))
         {
             Ok(reply) => reply,
             Err(error) => {
@@ -1283,6 +1300,15 @@ impl HexEngine {
         )?;
         decode(v, "settings")
     }
+    /// Bundle paths from Hex's own capture list, newest first. Only `bundle` is
+    /// read; the reply's words, note and title never enter Sidenote here.
+    pub fn annotation_bundles(&self) -> Result<Vec<PathBuf>> {
+        let v = control(
+            json!({"command":"scrawl-capture-list","limit":ANNOTATION_LIST_LIMIT}),
+            STATUS_TIMEOUT,
+        )?;
+        bundles_from_list(v)
+    }
     pub fn settings_get(&self, key: &str) -> Result<Vec<Setting>> {
         let v = self.call(
             Feature::SettingsGet,
@@ -1351,6 +1377,17 @@ fn decode<T: serde::de::DeserializeOwned>(v: Value, field: &str) -> Result<T> {
     serde_json::from_value(v[field].clone())
         .map_err(|_| failed("invalid control data; values suppressed"))
 }
+fn bundles_from_list(v: Value) -> Result<Vec<PathBuf>> {
+    #[derive(Deserialize)]
+    struct Row {
+        bundle: PathBuf,
+    }
+    if v["status"] != "scrawl-captures" {
+        return Err(failed("unexpected control reply; values suppressed"));
+    }
+    let rows: Vec<Row> = decode(v, "captures")?;
+    Ok(rows.into_iter().map(|row| row.bundle).collect())
+}
 fn lab_settings(key: &str) -> Result<Vec<Setting>> {
     if let Ok(v) = control(json!({"command":"settings-get", "key":key}), STATUS_TIMEOUT)
         && let Ok(settings) = decode(v, "settings")
@@ -1381,10 +1418,20 @@ fn newest_cli() -> Result<PathBuf> {
         .map(|(_, path)| path)
         .ok_or(HexError::HexNotRunning)
 }
-fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<String> {
+fn hidden_help(path: &Path, args: &[&str], deadline: Instant) -> Result<String> {
+    hidden_help_in(&hex_dir()?, path, args, deadline, LIMIT)
+}
+/// Runs a Hex CLI help read; a `gpu-draw.pending` marker in `dir` blocks the launch.
+pub fn hidden_help_in(
+    dir: &Path,
+    path: &Path,
+    args: &[&str],
+    deadline: Instant,
+    limit: usize,
+) -> Result<String> {
     crate::platform::require_process_support().map_err(|_| failed(crate::platform::UNAVAILABLE))?;
     remaining(deadline)?;
-    if hex_dir()?.join("gpu-draw.pending").exists() {
+    if dir.join("gpu-draw.pending").exists() {
         return Err(failed("Hex maintenance pending; CLI not launched"));
     }
     let mut child = crate::platform::worker_command(path)
@@ -1414,12 +1461,12 @@ fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<Strin
         .ok_or_else(|| failed("missing help errors"))?;
     let out = thread::spawn(move || {
         let mut b = Vec::new();
-        let r = stdout.take((LIMIT + 1) as u64).read_to_end(&mut b);
+        let r = stdout.take((limit + 1) as u64).read_to_end(&mut b);
         (r, b)
     });
     let err = thread::spawn(move || {
         let mut b = Vec::new();
-        let _ = stderr.take((LIMIT + 1) as u64).read_to_end(&mut b);
+        let _ = stderr.take((limit + 1) as u64).read_to_end(&mut b);
     });
     let result = loop {
         match child.try_wait() {
@@ -1440,7 +1487,7 @@ fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<Strin
     let (read, b) = out.join().map_err(|_| failed("help reader failed"))?;
     result?;
     read.map_err(io_error)?;
-    if b.len() > LIMIT {
+    if b.len() > limit {
         return Err(failed("CLI help too large"));
     }
     String::from_utf8(b).map_err(|_| failed("invalid help encoding"))

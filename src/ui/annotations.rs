@@ -290,7 +290,8 @@ impl State {
         let sender = self.events_tx.clone();
         let wake = self.waker.clone();
         std::thread::spawn(move || {
-            let roots = annotations::annotation_roots();
+            let engine = HexEngine::new();
+            let roots = annotations::discovered_roots(engine.annotation_bundles().ok());
             let scan = if roots.is_empty() {
                 Scan {
                     captures: Vec::new(),
@@ -299,7 +300,6 @@ impl State {
             } else {
                 annotations::scan_roots(&roots)
             };
-            let engine = HexEngine::new();
             let settings = engine.settings_list().unwrap_or_default();
             let (shortcut, disabled) = hex_hints(&settings);
             let can_record = hex_program().is_ok();

@@ -143,6 +143,9 @@ const TASK_TITLE: roles::Role = roles::Role {
     ..roles::SMALL
 };
 const OVERVIEW_GAP: f32 = 16.0;
+// Home is an overview: the rest of each list sits behind a row that opens Tasks.
+const NEEDS_CAP: usize = 5;
+const WAITING_CAP: usize = 3;
 
 fn overview_card(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
     cards::panel(p).key(key).px(16.0).py(14.0).gap(10.0).child(
@@ -201,15 +204,15 @@ fn task_sections<'a>(
             needs.push(task);
         }
     }
-    needs.sort_by_key(|task| {
-        if task.is_overdue(today) {
-            0
-        } else if task.due_date == Some(today) {
-            1
-        } else {
-            2
-        }
-    });
+    // Most late first, then soonest due, so each list's cap keeps its most urgent rows.
+    let urgency = |task: &&TaskItem| match task.due_date {
+        Some(date) if task.is_overdue(today) => (0, Some(date)),
+        Some(date) if date == today => (1, None),
+        Some(date) => (2, Some(date)),
+        None => (3, None),
+    };
+    needs.sort_by_key(urgency);
+    waiting.sort_by_key(urgency);
     (needs, waiting)
 }
 
@@ -260,6 +263,22 @@ fn task_row(task: &TaskItem, waiting: bool, projects: bool, today: NaiveDate, p:
     row().items_start().py(5.0).gap(9.0).child(mark).child(copy)
 }
 
+fn open_tasks(s: &mut State) {
+    s.set_view(View::Tasks);
+    s.nav_done();
+}
+
+fn more_row(key: &str, hidden: usize, p: Palette) -> Option<El> {
+    (hidden > 0).then(|| {
+        // Lines up with the task titles: the 16px mark and 9px gap, less the link's own padding.
+        let more = link(format!("{hidden} more"), p)
+            .key(key)
+            .focus_ring(1.0, 0.0, p.accent)
+            .on_press(open_tasks);
+        row().ml(21.0).child(more)
+    })
+}
+
 fn tasks_card(
     s: &State,
     needs: &[&TaskItem],
@@ -270,25 +289,26 @@ fn tasks_card(
     let open = link("Open Tasks", p)
         .key("home-open-tasks")
         .focus_ring(1.0, 0.0, p.accent)
-        .on_press(|s: &mut State| {
-            s.set_view(View::Tasks);
-            s.nav_done();
-        });
+        .on_press(open_tasks);
     let projects = s.config.features.projects && s.areas.has_projects_snapshot();
     let render = |task: &&TaskItem, waiting| task_row(task, waiting, projects, today, p);
     let empty = needs
         .is_empty()
         .then(|| roles::SMALL.wrap("No tasks", p.soft));
+    let (needs, needs_hidden) = needs.split_at(needs.len().min(NEEDS_CAP));
+    let (waiting, waiting_hidden) = waiting.split_at(waiting.len().min(WAITING_CAP));
     let waiting = (!waiting.is_empty()).then(|| {
         col()
             .key("home-waiting")
             .mt(4.0)
             .child(roles::META.bold().wrap("Waiting on others", p.faint))
             .children(waiting.iter().map(|task| render(task, true)))
+            .children(more_row("home-waiting-more", waiting_hidden.len(), p))
     });
     let body = col()
         .children(empty)
         .children(needs.iter().map(|task| render(task, false)))
+        .children(more_row("home-needs-more", needs_hidden.len(), p))
         .children(waiting);
     overview_card("home-needs-you", "Needs you", Some(open), p).child(body)
 }
@@ -772,6 +792,107 @@ mod tests {
         settle(&mut rt);
         assert!(rt.find("home-needs-you").is_some() && rt.find("home-waiting").is_none());
         assert!(texts(&rt).iter().any(|text| text == "No tasks"));
+        isolated_process::acknowledge_pass();
+    }
+
+    fn crowded(root: &std::path::Path, needs: usize, waiting: usize) -> rune::Runtime<State> {
+        // Most late first in each list, but written last first so the sort has to do the work.
+        let tasks = |name: &'static str, owner: &'static str, count: usize| {
+            (0..count).rev().map(move |i| {
+                let due = TODAY - chrono::Days::new((count - i) as u64);
+                format!(r#"{{"task":"{name} {i:02} review","owner":"{owner}","due":"{due}"}}"#)
+            })
+        };
+        let todo: Vec<_> = tasks("Own", "Casey", needs)
+            .chain(tasks("Other", "Lee", waiting))
+            .collect();
+        let todo = todo.join(",");
+        let mut s = State::new();
+        s.ai_notes.settings = Some(profile("Casey"));
+        let summary = format!(r#"{{"title":"Workshop","todo":[{todo}]}}"#);
+        s.meetings = vec![meeting(root, TODAY, &summary)];
+        s.refresh_areas();
+        wait_for_areas(&mut s);
+        enter_overview(s)
+    }
+
+    #[test]
+    fn needs_you_and_waiting_are_capped_and_the_rest_opens_tasks() {
+        if in_parent("needs_you_and_waiting_are_capped_and_the_rest_opens_tasks") {
+            return;
+        }
+        let texts = |rt: &rune::Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .filter_map(|e| e.text)
+                .collect::<Vec<_>>()
+        };
+        let rect = |rt: &rune::Runtime<State>, key| rt.presented(key).expect(key).0;
+        // Brief and Needs-you heights at a wide pane, the stacking breakpoint and a phone.
+        let heights = |rt: &mut rune::Runtime<State>| {
+            let sidebar = rect(&*rt, "meeting-pane")[0];
+            let windows = [1300.0, 780.0 + sidebar, 390.0];
+            let cards = ["home-daily-brief", "home-needs-you"];
+            let sizes = windows.map(|window| {
+                rt.set_viewport((window, 900.0), 1.0);
+                settle(rt);
+                cards.map(|key| rect(&*rt, key)[3])
+            });
+            rt.set_viewport((1300.0, 900.0), 1.0);
+            settle(rt);
+            sizes
+        };
+        let mut all = Vec::new();
+        for (needs, waiting) in [(0, 0), (5, 3), (6, 4), (40, 40)] {
+            let root = tempfile::tempdir().unwrap();
+            let mut rt = crowded(root.path(), needs, waiting);
+            let text = texts(&rt);
+            let rows = |prefix: &str| {
+                let rows = text.iter().map(String::as_str);
+                let rows = rows.filter(|row| row.starts_with(prefix));
+                rows.collect::<Vec<_>>()
+            };
+            let first = |name: &str, count: usize| -> Vec<String> {
+                (0..count)
+                    .map(|i| format!("{name} {i:02} review"))
+                    .collect()
+            };
+            let load = format!("{needs} needs, {waiting} waiting");
+            assert_eq!(rows("Own "), first("Own", needs.min(5)), "{load}: {text:?}");
+            assert_eq!(rows("Other "), first("Other", waiting.min(3)), "{load}");
+            let empty = text.iter().any(|row| row == "No tasks");
+            assert_eq!(empty, needs == 0, "{load}");
+            let more = [
+                ("home-needs-more", needs.saturating_sub(5)),
+                ("home-waiting-more", waiting.saturating_sub(3)),
+            ];
+            for (key, hidden) in more {
+                assert_eq!(rt.find(key).is_some(), hidden > 0, "{key}, {load}");
+                let label = format!("{hidden} more");
+                assert_eq!(text.contains(&label), hidden > 0, "{label}, {load}");
+            }
+            all.push(heights(&mut rt));
+            if needs == 40 {
+                let has = |label: &str| text.iter().any(|row| row == label);
+                assert!(has("35 more") && has("37 more"));
+                click(&mut rt, "home-needs-more");
+                rt.update(|s, _| assert!(s.page() == Page::Tasks));
+                settle_areas(&mut rt);
+                click(&mut rt, "nav-home");
+                rt.update(|s, tx| {
+                    assert!(s.page() == Page::Home);
+                    tx.focus("home-waiting-more", true);
+                });
+                settle(&mut rt);
+                rt.key(rune::Key::Text(" ".into()).into());
+                settle(&mut rt);
+                rt.update(|s, _| assert!(s.page() == Page::Tasks));
+            }
+        }
+        // 40 tasks take no more room than 6: the cards stop growing at the cap.
+        for (just_over, crowd) in all[2].iter().flatten().zip(all[3].iter().flatten()) {
+            assert!((just_over - crowd).abs() <= 1.0, "{all:?}");
+        }
         isolated_process::acknowledge_pass();
     }
 
