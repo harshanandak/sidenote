@@ -5,120 +5,189 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import render_settings_build as runner
-from frame_contracts import MATRIX, OUTPUTS, assert_composed, load_contract, sha256
+from frame_contracts import MATRIX, OUTPUTS, assert_composed, load_contract, sha256, validate_case
 
 
-def case(size=(390, 780), scale=1.25, theme="dark"):
+def case(size=(390, 780), scale=1.25, theme="dark", **changes):
     return dict(issue=666, nx_frames=["synthetic"], fixture_revision="synthetic-v1",
                 fixture_sha256="a" * 64, size=list(size), scale=scale, theme=theme,
-                scene="screens-summary", state="idle", events=[], at=0.5,
+                scene="settings-general", state="idle", events=[], at=0.5,
                 geometry="adapted", expected=[dict(key="field", rect=[4, 8, 60, 20])],
-                relationships=[], crop=[4, 8, 60, 20], outputs=OUTPUTS)
+                relationships=[], crop=[4, 8, 60, 20], outputs=OUTPUTS) | changes
 
 
-def png(path, width, height):
-    def chunk(tag, data):
-        return (struct.pack(">I", len(data)) + tag + data
-                + struct.pack(">I", zlib.crc32(tag + data)))
-
-    path.write_bytes(b"\x89PNG\r\n\x1a\n"
-                     + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0))
-                     + chunk(b"IDAT", zlib.compress(bytes((width + 1) * height)))
-                     + chunk(b"IEND", b""))
+def png(path, width, height, image_data="valid", marker=(0, 0)):
+    chunks = [(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)),
+              (b"sRGB", bytes(1))]
+    if image_data:
+        x, y = marker
+        # Sub gives the marked row one red pixel. Up copies that row down.
+        row = b"\x01" + bytes(x * 4) + b"\x07\0\0\0\xf9\0\0\0" + bytes((width - x - 2) * 4)
+        rows = {"valid": bytes((width * 4 + 1) * y) + row
+                + (b"\x02" + bytes(width * 4)) * (height - y - 1),
+                "blank": bytes((width * 4 + 1) * height), "empty": b""}
+        compressed = b"not a zlib stream" if image_data == "corrupt" else zlib.compress(rows[image_data])
+        middle = len(compressed) // 2
+        chunks.extend((b"IDAT", part) for part in (compressed[:middle], compressed[middle:]))
+    chunks.append((b"IEND", b""))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + b"".join(
+        struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data))
+        for tag, data in chunks))
 
 
 class ContractRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
     def test_preserves_exact_viewport_at_125_percent(self):
         for size, physical in [((1320, 820), (1650, 1025)), ((390, 780), (488, 975))]:
-            with self.subTest(size=size), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                args = runner.contract_render_args(case(size), root)
-                self.assertEqual(args[args.index("--size") + 1], f"{size[0]}x{size[1]}")
-                self.assertEqual(args[args.index("--scale") + 1], "1.25")
-                receipt = self.write_frame(root, case(size), physical)
-                assert_composed(root, receipt)
-                receipt = self.write_frame(root, case(size), (size[0], size[1]))
-                with self.assertRaisesRegex(ValueError, "dimensions"):
-                    assert_composed(root, receipt)
+            with self.subTest(size=size):
+                args = runner.contract_render_args(case(size), self.root)
+                self.assertEqual(args[:4], ["--size", f"{size[0]}x{size[1]}", "--scale", "1.25"])
+                self.check_frame(case(size), physical=physical)
+                self.check_frame(case(size), physical=size, error="dimensions")
+
+    def test_integer_crop_rounds_origin_and_size_at_both_scales(self):
+        for scale, physical, region in [(1, (390, 780), (2, 6, 6, 4)),
+                                        (1.25, (488, 975), (3, 8, 8, 5))]:
+            with self.subTest(scale=scale):
+                frame = case(scale=scale, crop=[2, 6, 6, 4])
+                validate_case(frame)
+                self.check_frame(frame, physical=physical, region=region)
+                self.check_frame(frame, physical=physical, region=region, crop_data="blank",
+                                 error="crop pixels differ")
 
     def test_rejects_missing_png_stale_tree_and_skipped_scene(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            receipt = self.write_frame(root, case(), (488, 975))
-            (root / OUTPUTS["png"]).unlink()
-            with self.assertRaisesRegex(ValueError, "png"):
-                assert_composed(root, receipt)
-            receipt = self.write_frame(root, case(), (488, 975))
-            stale_tree = json.loads((root / OUTPUTS["tree"]).read_text(encoding="utf-8"))
-            stale_tree["t"] = 0
-            (root / OUTPUTS["tree"]).write_text(json.dumps(stale_tree), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "tree"):
-                assert_composed(root, receipt)
-            receipt["returncode"] = 2
-            with self.assertRaisesRegex(ValueError, "failed or skipped"):
-                assert_composed(root, receipt)
-            with patch.object(sys, "argv", ["render", "--contract", "ask",
-                                            "--allow-missing-scenes", "--validate-only"]):
-                with self.assertRaises(SystemExit) as exit_status:
-                    runner.main()
-            self.assertEqual(exit_status.exception.code, 2)
+        png_path, tree_path = (self.root / OUTPUTS[key] for key in ("png", "tree"))
+        receipt = self.write_frame(self.root, case())
+        tree_path.write_text(tree_path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "stale artifact tree"):
+            assert_composed(self.root, receipt)
+        png_path.unlink()
+        with self.assertRaisesRegex(ValueError, "missing artifact frame.png"):
+            assert_composed(self.root, receipt)
+        receipt["returncode"] = 2
+        with self.assertRaisesRegex(ValueError, "failed or skipped"):
+            assert_composed(self.root, receipt)
+        with patch.object(sys, "argv", ["render", "--contract", "ask", "--allow-missing-scenes"]):
+            with self.assertRaises(SystemExit) as exit_status:
+                runner.main()
+        self.assertEqual(exit_status.exception.code, 2)
 
-            frame = dict(case(), scene="settings-general")
-            exe = root / "fixture.exe"
-            exe.write_bytes(b"synthetic executable identity")
-            output = root / "runs"
+    def test_failed_child_cannot_reuse_a_prior_run(self):
+        frame = case()
+        exe, output = self.root / "fixture.exe", self.root / "runs"
+        exe.touch()
+        child_time = frame["at"]
 
-            def render_child(args, **options):
-                destination = Path(args[args.index("--snap") + 1]).parent
-                self.assertEqual(args[args.index("--size") + 1], "390x780")
-                self.assertEqual(args[args.index("--scale") + 1], "1.25")
-                self.write_frame(destination, frame, (488, 975))
-                return subprocess.CompletedProcess(args, 0)
+        def render_child(args, **options):
+            self.assertEqual(args[args.index("--size") + 1], "390x780")
+            self.assertEqual(args[args.index("--scale") + 1], "1.25")
+            self.assertEqual([args[args.index(flag) + 1] for flag in ("--at", "--start", "--frames")],
+                             ["0.5", "0.5", "1"])
+            self.assertTrue(options["creationflags"] & subprocess.CREATE_NO_WINDOW)
+            self.assertTrue(options["startupinfo"].dwFlags & subprocess.STARTF_USESHOWWINDOW)
+            self.assertEqual(options["startupinfo"].wShowWindow, subprocess.SW_HIDE)
+            self.write_frame(Path(args[args.index("--snap") + 1]).parent, frame, t=child_time)
+            return subprocess.CompletedProcess(args, 0)
 
-            with (patch.object(runner, "EXE", exe),
-                  patch.object(runner, "gnu_bin", return_value=root),
-                  patch.object(runner, "hash_bytes") as fixture_hash,
-                  patch.object(runner, "load_contract", return_value=dict(
-                      version=1, sha256="b" * 64, cases=[frame])),
-                  patch.object(subprocess, "run", side_effect=render_child) as child):
-                fixture_hash.return_value.hexdigest.return_value = frame["fixture_sha256"]
+        windows = SimpleNamespace(**(vars(runner.os) | {"name": "nt"}))
+        with (patch.object(runner, "os", windows),
+              patch.multiple(subprocess, create=True, CREATE_NO_WINDOW=0x08000000,
+                             STARTF_USESHOWWINDOW=1, SW_HIDE=0,
+                             STARTUPINFO=getattr(subprocess, "STARTUPINFO", lambda: SimpleNamespace(dwFlags=0))),
+              patch.object(runner, "EXE", exe), patch.object(runner, "gnu_bin", return_value=self.root),
+              patch.object(runner, "hash_bytes") as fixture_hash,
+              patch.object(runner, "load_contract", return_value=dict(cases=[frame], version=1, sha256="b" * 64)),
+              patch.object(subprocess, "run", side_effect=render_child) as child):
+            fixture_hash.return_value.hexdigest.return_value = frame["fixture_sha256"]
+            runner.render_contract("ask", output)
+            child.side_effect = None
+            child.return_value = subprocess.CompletedProcess([], 2)
+            with self.assertRaises(RuntimeError):
                 runner.render_contract("ask", output)
-                child.side_effect = None
-                child.return_value = subprocess.CompletedProcess([], 2)
-                with self.assertRaises(RuntimeError):
-                    runner.render_contract("ask", output)
-            self.assertEqual(len(list(output.iterdir())), 2)
-            self.assertEqual(len(list(output.glob("*/manifest.json"))), 1)
+            child.return_value = subprocess.CompletedProcess([], 0)
+            with self.assertRaisesRegex(ValueError, "missing artifact"):
+                runner.render_contract("ask", output)
+            child_time = 0
+            child.side_effect = render_child
+            with self.assertRaisesRegex(ValueError, "tree frame metadata"):
+                runner.render_contract("ask", output)
+        self.assertEqual(len(list(output.iterdir())), 4)
+        index, = output.glob("*/manifest.json")
+        relative, = json.loads(index.read_text(encoding="utf-8"))
+        receipts = list(output.glob("*/*/manifest.json"))
+        self.assertEqual(len(receipts), 1)
+        manifest, = receipts
+        self.assertEqual(manifest, index.parent / relative)
+        receipt = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual(receipt["case"], frame)
+        assert_composed(manifest.parent, receipt)
 
     def test_each_registered_screen_has_composed_cases(self):
         self.assertEqual(set(runner.FRAME_CONTRACTS), {"saved-meeting", "ask", "live-pill"})
-        with tempfile.TemporaryDirectory() as directory:
-            for screen, path in runner.FRAME_CONTRACTS.items():
-                with self.subTest(screen=screen):
-                    self.assertEqual(path.name, f"{screen}.json")
-                    contract = Path(directory) / path.name
-                    cases = [case(size, scale, theme) for size, scale, theme in MATRIX]
-                    for rows in ([], cases[:-1], cases):
-                        contract.write_text(json.dumps(dict(version=1, cases=rows)), encoding="utf-8")
-                        if rows == cases:
-                            self.assertEqual(load_contract(contract)["cases"], cases)
-                        else:
-                            with self.assertRaisesRegex(ValueError, "cases|matrix"):
-                                load_contract(contract)
+        cases = [case(size, scale, theme) for size, scale, theme in MATRIX]
+        for screen, path in runner.FRAME_CONTRACTS.items():
+            self.assertEqual(path.name, f"{screen}.json")
+            contract = self.root / path.name
+            for rows in ([], cases[:-1], cases):
+                contract.write_text(json.dumps(dict(version=1, cases=rows)), encoding="utf-8")
+                if rows == cases:
+                    self.assertEqual(load_contract(contract)["cases"], cases)
+                else:
+                    with self.assertRaisesRegex(ValueError, "cases|matrix"):
+                        load_contract(contract)
 
-    def write_frame(self, root, frame, physical):
-        png(root / OUTPUTS["png"], *physical)
-        png(root / OUTPUTS["crop"], 75, 25)
-        (root / OUTPUTS["tree"]).write_text(json.dumps(dict(
-            viewport=frame["size"], scale=frame["scale"], dark_system=True,
-            t=frame["at"], warnings=[], elements=[dict(key="field", rect=[4, 8, 60, 20])],
-        )), encoding="utf-8")
+    def test_rejects_png_without_decodable_pixels(self):
+        for image_data in (None, "empty", "corrupt"):
+            for artifact in ("image_data", "crop_data"):
+                with self.subTest(image_data=image_data, artifact=artifact):
+                    self.check_frame(case(), **{artifact: image_data}, error="PNG image data")
+
+    def test_rejects_adjacent_frame_at_half_frame(self):
+        self.check_frame(case(at=0.025), t=2 / 60)
+        self.check_frame(case(at=0.025), t=1 / 60, error="tree frame metadata")
+
+    def test_rejects_element_fully_clipped_by_ancestor(self):
+        frame = case(expected=[dict(key="field", visible=True)])
+        field = dict(path="clip/#0/field", key="field", rect=[4, 8, 60, 20])
+        self.check_frame(frame, elements=[field, dict(path="clip", rect=[0, 0, 8, 10])])
+        for clip in (dict(rect=[0, 0, 8, 8]), dict(rect=[-10, 0, 8, 10]),
+                     dict(rect=[0, 0, 8, 10], opacity=0)):
+            with self.subTest(clip=clip):
+                self.check_frame(frame, elements=[field, dict(path="clip", **clip)],
+                                 error="expected one matching element")
+        self.check_frame(frame, elements=[field, dict(path="clip", rect=[0, 0, 8, 10]),
+                                         dict(field, path="other/field", opacity=0)],
+                         error="duplicate key")
+
+    def test_rejects_fractional_crop_coordinates(self):
+        with self.assertRaisesRegex(ValueError, "crop must use integers"):
+            validate_case(case(crop=[3.59999999, 8, 60, 20]))
+
+    def check_frame(self, frame, *, error=None, **options):
+        receipt = self.write_frame(self.root, frame, **options)
+        if error:
+            with self.assertRaisesRegex(ValueError, error):
+                assert_composed(self.root, receipt)
+        else:
+            assert_composed(self.root, receipt)
+
+    def write_frame(self, root, frame, physical=(488, 975), region=(5, 10, 75, 25),
+                    image_data="valid", crop_data="valid", **overrides):
+        x, y, w, h = region
+        png(root / OUTPUTS["png"], *physical, image_data=image_data, marker=(x, y))
+        png(root / OUTPUTS["crop"], w, h, image_data=crop_data)
+        tree = dict(viewport=frame["size"], scale=frame["scale"], dark_system=frame["theme"] == "dark", t=frame["at"],
+                    warnings=[], elements=[dict(path="field", key="field", rect=[4, 8, 60, 20])])
+        (root / OUTPUTS["tree"]).write_text(json.dumps(tree | overrides), encoding="utf-8")
         return dict(case=frame, returncode=0,
                     artifacts={key: sha256(root / name) for key, name in OUTPUTS.items()})
 

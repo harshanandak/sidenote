@@ -212,9 +212,9 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
    require(not path.is_symlink() and path.is_file(),f'missing artifact {filename}')
    artifacts[key]=sha256(path)
   receipt=dict(contract,returncode=result.returncode,artifacts=artifacts)
+  assert_composed(base,receipt)
   manifest=base/'manifest.json'
   manifest.write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8')
-  assert_composed(base,json.loads(manifest.read_text(encoding='utf-8')))
   return base.name
  if flow_at is not None:
   return json.loads(flow_tree.read_text(encoding='utf-8-sig'))
