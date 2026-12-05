@@ -56,12 +56,33 @@ fn stamp(file: &fs::File, directory: bool) -> io::Result<String> {
         m.creation_time().to_string()
     } else {
         format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}",
             m.creation_time(),
             m.last_write_time(),
-            m.file_size()
+            m.file_size(),
+            change_time(file)?
         )
     })
+}
+#[cfg(windows)]
+fn change_time(file: &fs::File) -> io::Result<i64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    let mut info: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    if unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            (&raw mut info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.ChangeTime)
 }
 #[cfg(unix)]
 fn open(parent: &fs::File, name: &std::ffi::OsStr, directory: bool) -> io::Result<fs::File> {
@@ -203,7 +224,7 @@ impl MeetingScan {
         let current = Directory::open(path)?;
         #[cfg(windows)]
         {
-            Ok(directory_id(&current.base)? == directory_id(&self.directory.base)?)
+            Ok(file_id(&current.base)? == file_id(&self.directory.base)?)
         }
         #[cfg(unix)]
         {
@@ -250,7 +271,7 @@ impl MeetingScan {
         #[cfg(windows)]
         let directory = {
             let root = Directory::open(&self.directory.path)?;
-            if directory_id(&root.base)? != directory_id(&self.directory.base)? {
+            if file_id(&root.base)? != file_id(&self.directory.base)? {
                 return Err(invalid());
             }
             // Both root walks retain handles without delete sharing through the child open.
@@ -260,7 +281,7 @@ impl MeetingScan {
     }
 }
 #[cfg(windows)]
-fn directory_id(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
+pub(in crate::core) fn file_id(file: &fs::File) -> io::Result<(u64, [u8; 16])> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
@@ -290,7 +311,7 @@ impl Snapshot {
     pub(crate) fn stamp(file: &fs::File) -> io::Result<String> {
         let stamp = stamp(file, false)?;
         #[cfg(windows)]
-        let stamp = format!("{:?}:{stamp}", directory_id(file)?);
+        let stamp = format!("{:?}:{stamp}", file_id(file)?);
         Ok(stamp)
     }
 
@@ -310,7 +331,7 @@ impl Snapshot {
         #[cfg(unix)]
         drop(file);
         #[cfg(windows)]
-        let stamp = format!("{:?}:{stamp}", directory_id(&file)?);
+        let stamp = format!("{:?}:{stamp}", file_id(&file)?);
         Ok((bytes, stamp))
     }
     #[cfg(all(test, target_os = "linux"))]
@@ -485,6 +506,44 @@ impl Snapshot {
             }
         }
         Ok(copy)
+    }
+}
+
+#[cfg(all(test, windows))]
+pub(in crate::core) mod windows_tests {
+    use super::*;
+    use std::time::Duration;
+
+    pub(in crate::core) fn rewrite_preserving_modified(path: &Path, bytes: &[u8]) {
+        let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        let metadata = file.metadata().unwrap();
+        assert_eq!(metadata.len(), bytes.len() as u64);
+        let modified = metadata.modified().unwrap();
+        // Separate the original and rewritten NTFS timestamps across Windows clock ticks.
+        std::thread::sleep(Duration::from_millis(32));
+        file.write_all(bytes).unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
+    }
+
+    #[test]
+    fn stamp_detects_same_size_rewrite_with_restored_modified_time() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("input.txt");
+        fs::write(&path, b"old").unwrap();
+        let before = Snapshot::stamp(&Snapshot::open_file(&path).unwrap()).unwrap();
+        assert_eq!(Snapshot::read_stamped(&path, 3).unwrap().1, before);
+
+        rewrite_preserving_modified(&path, b"new");
+
+        let (bytes, after) = Snapshot::read_stamped(&path, 3).unwrap();
+        assert_eq!(bytes, b"new");
+        assert_ne!(after, before);
+        assert_eq!(
+            Snapshot::stamp(&Snapshot::open_file(&path).unwrap()).unwrap(),
+            after
+        );
     }
 }
 

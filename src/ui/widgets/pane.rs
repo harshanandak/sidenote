@@ -363,7 +363,9 @@ mod tests {
         s.transcript_open = false;
         assert!(!pane_open(&s));
         s.transcript_open = true;
-        s.meetings.iter_mut().for_each(|m| m.lines.clear());
+        s.meetings
+            .iter_mut()
+            .for_each(|m| m.lines = Default::default());
         assert!(!pane_open(&s), "no transcript to show");
 
         let meetings = s.meetings;
@@ -414,7 +416,7 @@ mod tests {
         assert!(memory.find("memory-panel").is_some() && pane_open(&memory.state));
         memory.update(|s, _| {
             s.cancel_memory_edit();
-            s.memory.records.clear();
+            s.memory.replace_entries(Default::default());
         });
         memory.frame(0.0);
         assert!(memory.state.memory.panel && memory.find("memory-panel").is_none());

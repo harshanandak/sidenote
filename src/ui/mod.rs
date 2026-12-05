@@ -1898,7 +1898,7 @@ impl State {
                 if let Some(projects) = projects {
                     content_changed |= different(&self.tasks.projects, &projects);
                     if !self.memory.refresh_pending {
-                        self.memory.projects = projects.clone();
+                        content_changed |= self.memory.replace_projects(projects.clone());
                     }
                     self.tasks.projects = projects;
                 }
@@ -1926,14 +1926,7 @@ impl State {
                     && !self.memory.refresh_pending
                 {
                     let file = &view.file;
-                    let pending: Vec<_> = file
-                        .proposals
-                        .iter()
-                        .filter(|p| p.status == core::memory::ProposalStatus::Pending)
-                        .collect();
-                    content_changed |= different(&self.memory.records, &file.records)
-                        || different(&self.memory.proposals, &pending)
-                        || different(&self.memory.events, &file.events)
+                    content_changed |= different(&self.memory.events, &file.events)
                         || self.memory.migrated != file.migration.is_some();
                     content_changed |= self.memory.apply_file(view);
                 }

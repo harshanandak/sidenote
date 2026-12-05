@@ -37,7 +37,7 @@ fn saved_more_orders_its_actions_and_keeps_gated_delete_visible() {
     saved_page(&mut rt, &id);
     rt.update(|s, _| {
         s.delete_ui.enabled_in_fixture = false;
-        s.meetings[0].lines = core::parse_transcript("A synthetic transcript line");
+        s.meetings[0].lines = core::parse_transcript("A synthetic transcript line").into();
     });
     open_more(&mut rt, &id);
     let mut expected = [

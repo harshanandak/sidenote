@@ -1,4 +1,8 @@
 //! Focus and visible-window timer refresh. One worker, no filesystem watcher.
+// The polling worker stays in use until the event-led refresh integration.
+#[cfg(test)]
+mod coalesce;
+
 use super::{Waker, check, memory};
 use sidenote::core::{self, Meeting, Saved};
 use std::{
