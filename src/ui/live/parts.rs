@@ -345,7 +345,7 @@ impl State {
             if let Some(saved) = self.meetings.iter_mut().find(|saved| saved.id == m.id) {
                 saved.minutes = Some(m.elapsed_ms().div_ceil(60_000));
                 if let Ok(text) = m.view_text_with_manifests(&hex, &manifests) {
-                    saved.lines = core::parse_transcript(&text);
+                    saved.lines = core::parse_transcript(&text).into();
                     saved.transcript_raw = text;
                 }
             }

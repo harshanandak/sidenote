@@ -229,7 +229,7 @@ pub fn meeting(s: &mut State, name: &str) {
         m.summary = Default::default();
     }
     if name == "empty" {
-        m.lines.clear();
+        m.lines = Default::default();
         m.transcript_raw.clear();
     }
     if name == "too-long" {

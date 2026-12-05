@@ -1,7 +1,7 @@
 use chrono::{DateTime, Local, NaiveDate};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::{
     collections::BTreeSet,
     fmt, fs, io,
@@ -289,7 +289,7 @@ pub struct Meeting {
     pub notes_freshness: super::notes::freshness::NotesFreshness,
     /// The user's own notes from `notes.md`, typed during the meeting (or imported). Empty when none.
     pub notes: String,
-    pub lines: Vec<Line>,
+    pub lines: Arc<[Line]>,
     pub started: Option<DateTime<Local>>,
     pub minutes: Option<u64>,
     pub export_path: Option<String>,
@@ -642,7 +642,7 @@ impl Meeting {
             summary_language,
             notes_freshness,
             notes,
-            lines,
+            lines: lines.into(),
             started,
             minutes,
             export_path: manifest.export_path,
@@ -939,7 +939,7 @@ fn scan_catalog_with(
                 if let Ok(Some(mut m)) = loaded {
                     m.minutes = Some(session.elapsed_ms().div_ceil(60_000));
                     if show_linked_text && let Ok(text) = session.view_text(local) {
-                        m.lines = parse_transcript(&text);
+                        m.lines = parse_transcript(&text).into();
                         m.transcript_raw = text;
                     }
                     meetings.push(m);
