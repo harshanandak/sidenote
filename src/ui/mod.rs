@@ -2530,8 +2530,8 @@ pub(crate) fn narrow_drawer_open(s: &State) -> bool {
 
 /// The first row of the content column, with no bar over an open sidebar. Whenever no docked
 /// sidebar carries them, the row holds the compact mark (only while no full workspace row is
-/// visible) and the toggle and search icons at the top left, where the docked sidebar keeps
-/// the same two in its own top row, and then spans the whole window. The page's actions (the recording pill,
+/// visible) and the toggle and search icons at the top left. The docked sidebar carries the
+/// toggle in its top row and search as a field below it. The page's actions (the recording pill,
 /// New meeting and New annotation) sit at the trailing side, clear of the Windows caption buttons
 /// (`State::chrome`). Empty parts of the row drag the window.
 fn page_header(
@@ -2553,7 +2553,7 @@ fn page_header(
     };
     let docked = s.sidebar_docked();
     let drawer = narrow_drawer_open(s);
-    // The drawer's toggle and search sit in the title bar while it is open, so they use
+    // The drawer's toggle sits in the title bar while it is open, so it uses
     // the sidebar inks; everything trailing keeps the page palette.
     let tools_p = if drawer { sidebar } else { p };
     let show_compact = !docked && !s.sidebar_is_open();
@@ -2562,7 +2562,7 @@ fn page_header(
         .gap(2.0)
         .items_center()
         .children((!docked).then(|| nav::toggle(s, tools_p)))
-        .children((!docked).then(|| nav::search(tools_p)))
+        .children((!docked && !(drawer && !s.on_hex())).then(|| nav::search(tools_p)))
         .children(show_compact.then(|| nav::compact_mark(tools_p)));
     let h = TITLEBAR_H.max(caption_h);
     let mut header = row()
