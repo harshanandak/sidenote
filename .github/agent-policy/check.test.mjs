@@ -82,9 +82,11 @@ const linesByRule = [
 for (const [tier, paths] of [
   ["clean", ["README.md", "src/main_test.rs", "src/core/annotations/notebook.rs", "relay/src/index.test.ts"]],
   ["flagged", flaggedPaths],
-  ["owner", ownerPaths],
+  // Stay under the 25-file threshold so the size rule does not add a finding.
+  ["owner", ownerPaths.slice(0, 14)],
+  ["owner", ownerPaths.slice(14)],
 ]) {
-  test(tier + " paths", (t) => {
+  test(`${tier} paths from ${paths[0]}`, (t) => {
     const repo = fixture(t);
     const base = repo.commit();
     for (const path of paths) repo.write(path, lines(1));
