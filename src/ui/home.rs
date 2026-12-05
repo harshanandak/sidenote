@@ -204,13 +204,15 @@ fn task_sections<'a>(
             needs.push(task);
         }
     }
-    // Most late first, then soonest due, so the cap keeps the most urgent rows.
-    needs.sort_by_key(|task| match task.due_date {
+    // Most late first, then soonest due, so each list's cap keeps its most urgent rows.
+    let urgency = |task: &&TaskItem| match task.due_date {
         Some(date) if task.is_overdue(today) => (0, Some(date)),
         Some(date) if date == today => (1, None),
         Some(date) => (2, Some(date)),
         None => (3, None),
-    });
+    };
+    needs.sort_by_key(urgency);
+    waiting.sort_by_key(urgency);
     (needs, waiting)
 }
 
@@ -794,13 +796,16 @@ mod tests {
     }
 
     fn crowded(root: &std::path::Path, needs: usize, waiting: usize) -> rune::Runtime<State> {
-        // Most late first in the list, but written last first so the sort has to do the work.
-        let owned = (0..needs).rev().map(|i| {
-            let due = TODAY - chrono::Days::new((needs - i) as u64);
-            format!(r#"{{"task":"Own {i:02}","owner":"Casey","due":"{due}"}}"#)
-        });
-        let other = |i: usize| format!(r#"{{"task":"Other {i:02}","owner":"Lee"}}"#);
-        let todo: Vec<_> = owned.chain((0..waiting).map(other)).collect();
+        // Most late first in each list, but written last first so the sort has to do the work.
+        let tasks = |name: &'static str, owner: &'static str, count: usize| {
+            (0..count).rev().map(move |i| {
+                let due = TODAY - chrono::Days::new((count - i) as u64);
+                format!(r#"{{"task":"{name} {i:02}","owner":"{owner}","due":"{due}"}}"#)
+            })
+        };
+        let todo: Vec<_> = tasks("Own", "Casey", needs)
+            .chain(tasks("Other", "Lee", waiting))
+            .collect();
         let todo = todo.join(",");
         let mut s = State::new();
         s.ai_notes.settings = Some(profile("Casey"));
