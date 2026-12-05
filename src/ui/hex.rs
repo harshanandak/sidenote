@@ -41,6 +41,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 
 /// How long after a failed capability lookup the next status sample may try again.
 const CAPS_RETRY: Duration = Duration::from_secs(30);
+/// How long after a failed automatic Meetings enable the next lease may try again.
+const MEETINGS_AUTO_RETRY: Duration = Duration::from_secs(60);
+const MEETINGS_GETTING_READY: &str = "Getting recording ready...";
 /// How often the forwarder looks for a visibility change while the window is visible.
 const FORWARD_TICK: Duration = Duration::from_millis(500);
 
@@ -220,6 +223,9 @@ fn plain(e: &HexError) -> &'static str {
 pub struct HexState {
     pub(super) parts_restore_checked: bool,
     meetings_setup_checked: bool,
+    pub(super) meetings_auto_lease: Option<(u64, String)>,
+    pub(super) meetings_auto_failures: u32,
+    pub(super) meetings_auto_retry_at: Option<Instant>,
     installation: Installation,
     install_check_pending: bool,
     pub(super) setup_on_missing: bool,
@@ -297,6 +303,9 @@ impl Default for HexState {
         Self {
             parts_restore_checked: false,
             meetings_setup_checked: false,
+            meetings_auto_lease: None,
+            meetings_auto_failures: 0,
+            meetings_auto_retry_at: None,
             installation,
             install_check_pending: false,
             setup_on_missing: true,
@@ -659,12 +668,23 @@ impl State {
                 match result {
                     Ok((sent, state)) => {
                         self.hex.row_errors.remove("meetings.enabled");
+                        self.hex.meetings_auto_failures = 0;
+                        self.hex.meetings_auto_retry_at = None;
                         self.hex.data_dirty = true;
                         self.hex_observed_event((sent, Ok(state)));
                     }
-                    Err(_) => {
-                        self.hex.row_errors.insert("meetings.enabled".into(),
-                            "Could not confirm that Meetings is on. Open Hex > Settings > Labs > Meetings, then check again.".into());
+                    Err(error) => {
+                        self.hex
+                            .row_errors
+                            .insert("meetings.enabled".into(), plain(&error).into());
+                        self.hex.meetings_auto_failures =
+                            self.hex.meetings_auto_failures.saturating_add(1);
+                        self.hex.meetings_auto_retry_at =
+                            Some(Instant::now() + MEETINGS_AUTO_RETRY);
+                        // One more automatic try on this lease once the backoff ends.
+                        if self.hex.meetings_auto_failures < 2 {
+                            self.hex.meetings_auto_lease = None;
+                        }
                     }
                 }
             }
@@ -934,9 +954,12 @@ impl State {
             self.hex.error = None;
         }
         let show_meetings_setup = !self.hex.meetings_setup_checked
+            && !setup::meetings_auto_pending(&self.hex)
             && r.as_ref()
                 .is_ok_and(|state| state.labs.state("meetings") == Some(false));
-        self.hex.meetings_setup_checked |= r.is_ok();
+        if show_meetings_setup {
+            self.hex.meetings_setup_checked = true;
+        }
         if self.waker.is_some() {
             self.hex_refresh_installation();
         }
@@ -974,6 +997,16 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
+        let stopped = matches!(
+            self.hex.status,
+            Some(Err(HexError::HexNotRunning | HexError::Unsupported(_)))
+        ) || self.hex.connection.expired();
+        if stopped {
+            self.hex.meetings_auto_lease = None;
+            self.hex.meetings_auto_failures = 0;
+            self.hex.meetings_auto_retry_at = None;
+        }
+        self.maybe_auto_enable_meetings();
         if self
             .hex
             .start_recheck_after
@@ -1047,6 +1080,66 @@ impl State {
                 vocabulary: e.vocabulary_list(),
                 models: e.models_list(),
             });
+        }
+    }
+
+    fn meetings_auto_lease_id(&self) -> (u64, String) {
+        let version = self
+            .hex
+            .status
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map(|state| state.version.clone())
+            .unwrap_or_default();
+        (self.hex.engine.lease_seq(), version)
+    }
+
+    /// Whether a status sample may trigger one automatic Meetings enable.
+    fn should_auto_enable_meetings(&self) -> bool {
+        if super::isolated() {
+            return false;
+        }
+        let off = self
+            .hex
+            .status
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .is_some_and(|state| state.labs.state("meetings") == Some(false));
+        if !off || self.hex.connection.expired() {
+            return false;
+        }
+        if setup::meetings_step(&self.hex) != Some(true) {
+            return false;
+        }
+        if self.hex.busy_keys.contains("meetings.enabled") || self.hex.meetings_auto_failures >= 2 {
+            return false;
+        }
+        if self.hex_recording()
+            || self.pending_recording_start()
+            || self.hex.record_busy
+            || self.hex.start_command.is_some()
+            || self.hex.start_observation.is_some()
+            || self.hex_stop_pending()
+        {
+            return false;
+        }
+        if self
+            .hex
+            .meetings_auto_retry_at
+            .is_some_and(|at| Instant::now() < at)
+        {
+            return false;
+        }
+        self.hex.meetings_auto_lease != Some(self.meetings_auto_lease_id())
+    }
+
+    fn maybe_auto_enable_meetings(&mut self) {
+        if !self.should_auto_enable_meetings() {
+            return;
+        }
+        let lease = self.meetings_auto_lease_id();
+        if self.enable_hex_meetings() {
+            self.hex.meetings_auto_lease = Some(lease);
         }
     }
 
@@ -1874,7 +1967,13 @@ fn indicator(s: &State, p: Palette) -> (Color, String) {
         Some(Err(HexError::HexNotRunning)) => (p.faint, "Hex not running".into()),
         Some(Err(HexError::Timeout)) => (p.warn, "Hex not answering".into()),
         Some(Err(_)) => (p.warn, "Hex unavailable".into()),
-        Some(Ok(st)) if st.labs.state("meetings") == Some(false) => (p.warn, "Meetings off".into()),
+        Some(Ok(st)) if st.labs.state("meetings") == Some(false) => {
+            if setup::meetings_auto_pending(&s.hex) {
+                (p.warn, MEETINGS_GETTING_READY.into())
+            } else {
+                (p.warn, "Recording needs setup".into())
+            }
+        }
         Some(Ok(st)) => match (&st.recording, st.dictating) {
             (Some(r), _) => (
                 p.warn,
@@ -1997,7 +2096,11 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
         .state()
         .is_some_and(|state| state.labs.state("meetings") == Some(false))
     {
-        Some("Turn on Meetings in Hex. Open Settings > Hex and dictation.")
+        Some(if setup::meetings_auto_pending(h) {
+            MEETINGS_GETTING_READY
+        } else {
+            "Recording needs setup. Open Settings > Hex and dictation."
+        })
     } else if h.recording().is_some() {
         Some("Already recording")
     } else if h.record_busy {
