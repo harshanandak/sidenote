@@ -13,6 +13,7 @@ MATRIX = {(size, scale, theme) for size in ((1320, 820), (390, 780))
           for scale in (1, 1.25) for theme in ("light", "dark")}
 OUTPUTS = {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"}
 FPS = 60
+VISIBILITY_SCOPE = "Rune does not export ancestor clips or masks, so only viewport clipping is provable."
 EDGES = {
     "left": lambda r: r[0], "top": lambda r: r[1],
     "right": lambda r: r[0] + r[2], "bottom": lambda r: r[1] + r[3],
@@ -182,22 +183,25 @@ def unfilter(rows, stride):
         prev = row
 
 
-def visible_in(item, by_path, size):
-    # Rune's tree omits clips. Use every exported ancestor's bounds as a
-    # conservative clip for contract visibility, not as a paint/hit test.
-    if item.get("opacity", 1) <= 0:
-        return False
-    bounds = [item["rect"], [0, 0, *size]]
+def visible_rect(item, by_path, size):
     path = item["path"]
-    while "/" in path:
+    while True:
+        if (node := by_path.get(path)) is not None:
+            box, opacity = node.get("rect"), node.get("opacity")
+            require(rect(box) and number(opacity), f"{path}: invalid visibility geometry")
+            if opacity <= 0:
+                return None
+        if "/" not in path:
+            break
         path = path.rsplit("/", 1)[0]
-        if path in by_path:
-            ancestor = by_path[path]
-            if ancestor.get("opacity", 1) <= 0:
-                return False
-            bounds.append(ancestor["rect"])
-    return (max(map(EDGES["left"], bounds)) < min(map(EDGES["right"], bounds))
-            and max(map(EDGES["top"], bounds)) < min(map(EDGES["bottom"], bounds)))
+    x, y, w, h = item["rect"]
+    right, bottom = min(size[0], x + w), min(size[1], y + h)
+    x, y = max(x, 0), max(y, 0)
+    if right <= x or bottom <= y:
+        return None
+    ancestor = by_path.get(path, {}).get("key", path)
+    require(path == item["path"], f"visibility unprovable: {ancestor} has no exported clip shape. {VISIBILITY_SCOPE}")
+    return [x, y, right - x, bottom - y]
 
 
 def assert_composed(directory, receipt):
@@ -226,21 +230,23 @@ def assert_composed(directory, receipt):
     for expected in case["expected"]:
         key = expected["key"]
         found = elements[key]
-        visible = [e for e in found if visible_in(e, by_path, case["size"])]
         if expected.get("visible") is False:
-            require(not visible, f"{key}: element is visible")
+            require(not any(visible_rect(e, by_path, case["size"]) for e in found), f"{key}: element is visible")
             if expected.keys() == {"key", "visible"}:
                 continue
         require(len(found) <= 1, f"{key}: duplicate key")
-        matches = visible if expected.get("visible") is True else found
-        require(len(matches) == 1, f"{key}: expected one matching element")
-        item = matches[0]
+        require(len(found) == 1, f"{key}: expected one matching element")
+        item = found[0]
         require(all(prop in item and item[prop] == value
                     for prop, value in expected.get("props", {}).items()), f"{key}: wrong element state")
-        if "rect" in expected:
-            require(rect(item["rect"]) and all(abs(a - b) <= 1 for a, b in zip(item["rect"], expected["rect"])),
-                    f"{key}: wrong bounds {item['rect']}")
+        if expected.get("visible") is True or "rect" in expected:
+            bounds = visible_rect(item, by_path, case["size"])
+            require(bounds is not None, f"{key}: expected one matching element with visible bounds")
+            if "rect" in expected:
+                require(all(abs(a - b) <= 1 for a, b in zip(bounds, expected["rect"])), f"{key}: wrong bounds {bounds}")
     for lhs, first, rhs, second, delta in case["relationships"]:
         require(len(elements[lhs]) == len(elements[rhs]) == 1, f"missing or ambiguous {lhs}/{rhs}")
-        gap = EDGES[first](elements[lhs][0]["rect"]) - EDGES[second](elements[rhs][0]["rect"])
+        a, b = (visible_rect(elements[key][0], by_path, case["size"]) for key in (lhs, rhs))
+        require(a is not None and b is not None, f"no visible bounds for {lhs}/{rhs}")
+        gap = EDGES[first](a) - EDGES[second](b)
         require(abs(gap - delta) <= 1, f"{lhs}.{first} to {rhs}.{second}: wrong offset {gap}")

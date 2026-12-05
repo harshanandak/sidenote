@@ -10,7 +10,7 @@ OUT=ROOT/'artifacts/settings-build'
 STATE=ROOT/'target/settings-build-render'
 EXE=Path(os.environ.get('CARGO_TARGET_DIR',str(ROOT/'target')))/'x86_64-pc-windows-gnu/debug/sidenote.exe'
 sys.path.insert(0,str(ROOT/'tools'))
-from frame_contracts import FPS, OUTPUTS, assert_composed, load_contract, require, sha256
+from frame_contracts import FPS, OUTPUTS, VISIBILITY_SCOPE, assert_composed, load_contract, require, sha256
 from gnu_toolchain import gnu_bin
 from prepare_people_fixture import prepare
 FRAME_CONTRACTS={
@@ -809,7 +809,7 @@ def main():
  parser.add_argument('--picker-phase',choices=('before','after'),default=None,help='before or after pictures for picker aliases and notes input refusal')
  parser.add_argument('--channel', choices=('stable','dev'), default='dev')
  modes=parser.add_mutually_exclusive_group()
- modes.add_argument('--contract',choices=FRAME_CONTRACTS,help='render the composed frames for a registered screen')
+ modes.add_argument('--contract',choices=FRAME_CONTRACTS,help='render composed frames. '+VISIBILITY_SCOPE)
  modes.add_argument('--video-flow',choices=VIDEO_FLOWS,help='render a scripted synthetic flow as MP4')
  modes.add_argument('--self-test-video',action='store_true',help='check video duration and picker assertions without rendering')
  modes.add_argument('--meeting-lift',choices=['before','after'])
