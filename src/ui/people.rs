@@ -1278,7 +1278,7 @@ mod tests {
                 .iter()
                 .any(|e| e.text.as_deref() == Some("No matching people"))
         );
-        rt.update(|s| {
+        rt.update(|s, _| {
             s.meetings.clear();
             s.people.search = TextEdit::default();
         });
@@ -1287,7 +1287,7 @@ mod tests {
             (1, "No external people yet"),
             (EVERYONE, "No people yet"),
         ] {
-            rt.update(|s| s.open_people_tab(tab));
+            rt.update(|s, _| s.open_people_tab(tab));
             rt.frame(0.2);
             assert!(
                 rt.elements()
