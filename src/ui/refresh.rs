@@ -17,12 +17,25 @@ use std::{
 };
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
 static CATALOG_EPOCH: AtomicU64 = AtomicU64::new(0);
+type Index = Arc<core::SearchIndex>;
+fn reclaimer(dispose: impl Fn(Index) + Send + 'static) -> mpsc::Sender<Index> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || rx.into_iter().for_each(dispose));
+    tx
+}
 
-fn index_catalog(
-    meetings: &[Meeting],
-    generation: u64,
-    panicked: bool,
-) -> Option<Arc<core::SearchIndex>> {
+pub(super) struct SearchCandidate(Option<Index>, mpsc::Sender<Index>);
+impl AsRef<Index> for SearchCandidate {
+    fn as_ref(&self) -> &Index {
+        self.0.as_ref().unwrap()
+    }
+}
+impl Drop for SearchCandidate {
+    fn drop(&mut self) {
+        let _ = self.1.send(self.0.take().unwrap());
+    }
+}
+fn index_catalog(meetings: &[Meeting], generation: u64, panicked: bool) -> Option<Index> {
     (!panicked).then(|| {
         Arc::new(core::SearchIndex::from_meetings(
             Arc::new(meetings.to_vec()),
@@ -44,6 +57,38 @@ fn successful_empty_catalog_replaces_the_index_but_failed_read_does_not() {
     assert!(replacement.version().catalog_epoch > old.version().catalog_epoch);
     assert_eq!(replacement.version().mutation_generation, 7);
     assert!(replacement.query("abc").next().is_none());
+}
+
+#[test]
+fn unused_search_candidates_do_not_drop_on_the_caller() {
+    let (retired, done) = mpsc::channel();
+    let caller = std::thread::current().id();
+    let reclaim = reclaimer(move |index| {
+        assert!(Arc::try_unwrap(index).is_ok());
+        retired.send(std::thread::current().id()).unwrap();
+    });
+    let (handle, _) = observing_handle();
+    for stale in [true, false] {
+        let index = index_catalog(&[], u64::MAX, false).unwrap();
+        let (mut data, _) = read_caught_with(|| panic!("synthetic blank refresh"));
+        data.search_index = Some(SearchCandidate(Some(index), reclaim.clone()));
+        {
+            let data = if stale {
+                *handle.slot.lock().unwrap() = Some(Result {
+                    generation: u64::MAX,
+                    options: Options::default(),
+                    data: Some(Box::new(data)),
+                });
+                handle.take().unwrap().data.unwrap()
+            } else {
+                Box::new(data)
+            };
+            assert_eq!(data.search_index.is_none(), stale);
+            let Data { meetings, .. } = *data;
+            drop(meetings);
+        }
+        assert_ne!(done.recv_timeout(Duration::from_secs(10)).unwrap(), caller);
+    }
 }
 
 pub(super) fn first_frame() {
@@ -73,7 +118,7 @@ impl Default for Options {
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
-    pub search_index: Option<Arc<core::SearchIndex>>,
+    pub search_index: Option<SearchCandidate>,
     pub short_recordings: Option<Vec<core::recording_guard::ShortRecording>>,
     pub recent_meeting: Option<(i64, core::ask_options::LiveSource)>,
     pub notes_jobs: std::collections::BTreeMap<String, super::notes_status::Job>,
@@ -524,10 +569,9 @@ impl Handle {
     }
     pub fn take(&self) -> Option<Result> {
         let mut result = self.slot.lock().unwrap().take()?;
-        if result.generation != core::mutation_generation()
-            && let Some(data) = result.data.as_mut()
-        {
-            data.search_index.take();
+        if let Some(data) = result.data.as_mut() {
+            data.search_index
+                .take_if(|_| result.generation != core::mutation_generation());
         }
         Some(result)
     }
@@ -630,6 +674,7 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
     let watched = Arc::new(Mutex::new(Watched::default()));
     let worker_watched = watched.clone();
     std::thread::spawn(move || {
+        let reclaim = reclaimer(drop);
         let mut previous_meetings = None;
         let mut previous_background = None;
         let mut retry = Retry::default();
@@ -666,7 +711,8 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
             let data = if refresh_needed(force, changed, &retry) {
                 let (mut data, panicked) = read_caught(options);
                 retry.complete(panicked || temporary || data.temporary);
-                data.search_index = index_catalog(&data.meetings, generation, panicked);
+                data.search_index = index_catalog(&data.meetings, generation, panicked)
+                    .map(|index| SearchCandidate(Some(index), reclaim.clone()));
                 Some(Box::new(data))
             } else {
                 None
