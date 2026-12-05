@@ -2236,7 +2236,13 @@ mod tests {
             let collapse = el(rt, "nav-collapse");
             let search = el(rt, "nav-search");
             assert!(right <= collapse.rect[0] + 0.5);
-            assert!(search.rect[1] >= workspace.rect[1] + workspace.rect[3] - 0.5);
+            if search.path.starts_with(&format!("{}/", workspace.path)) {
+                // Hex Settings keeps the compact search button in the header, after the name.
+                assert!(right <= search.rect[0] + 0.5);
+            } else {
+                // Elsewhere the search field sits under the header row.
+                assert!(search.rect[1] >= workspace.rect[1] + workspace.rect[3] - 0.5);
+            }
         }
     }
     fn assert_compact_identity(rt: &rune::Runtime<State>) {
