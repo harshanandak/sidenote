@@ -1,6 +1,6 @@
 use super::super::fixture::{fixture, tap};
 use crate::ui::{self, State, isolated_process};
-use rune::{ElementInfo, Key, Runtime};
+use rune::{ElementInfo, Key, Runtime, TextEdit};
 use serde_json::json;
 use sidenote::core::{self, companies::Companies};
 
@@ -105,6 +105,9 @@ fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
     settle(&mut rt);
     assert_eq!(rt.state.question.text, "What am I waiting on from Priya?");
     assert!(rt.state.question.focused);
+    rt.update(|s, _| s.question = TextEdit::new("my draft"));
+    tap(&mut rt, "person-prompt-prep my next meeting with priya");
+    assert_eq!(rt.state.question.text, "my draft");
     rt.update(|s, _| s.tasks.all.clear());
     settle(&mut rt);
     let card = pane(&rt);

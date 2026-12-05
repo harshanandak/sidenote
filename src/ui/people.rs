@@ -1020,6 +1020,17 @@ mod tests {
         rect("Saving changes...");
     }
 
+    /// The texts inside a group header, which must be a heading.
+    fn header_texts(rt: &Runtime<State>, key: &str) -> Vec<String> {
+        let elements = rt.elements();
+        let header = elements.iter().find(|e| e.key.as_deref() == Some(key));
+        let header = header.unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!(header.role, "heading", "{key}");
+        let prefix = format!("{}/", header.path);
+        let inside = elements.iter().filter(|e| e.path.starts_with(&prefix));
+        inside.filter_map(|e| e.text.clone()).collect()
+    }
+
     fn press(rt: &mut Runtime<State>, key: &str, action: Key) {
         rt.update(|_, tx| tx.focus(key, true));
         rt.frame(0.2);
@@ -1147,19 +1158,6 @@ mod tests {
             assert_eq!(headers.len(), 6);
             assert_eq!(headers[0].key.as_deref(), Some("people-group-id-1"));
             assert_eq!(headers[0].role, "heading");
-            let header_texts = |rt: &Runtime<State>, key: &str| {
-                let header = rt
-                    .elements()
-                    .into_iter()
-                    .find(|e| e.key.as_deref() == Some(key))
-                    .expect("group header");
-                let prefix = format!("{}/", header.path);
-                rt.elements()
-                    .into_iter()
-                    .filter(|e| e.path.starts_with(&prefix))
-                    .filter_map(|e| e.text.clone())
-                    .collect::<Vec<_>>()
-            };
             assert_eq!(
                 header_texts(&rt, "people-group-id-1"),
                 vec!["Delivery".to_string(), "2".to_string()]
@@ -1210,19 +1208,7 @@ mod tests {
                 (&*named, [heading, count]),
                 ("people-group-unassigned", ["Unassigned (no team)", "1"]),
             ] {
-                let header = rt
-                    .elements()
-                    .into_iter()
-                    .find(|e| e.key.as_deref() == Some(key))
-                    .unwrap_or_else(|| panic!("missing {key}"));
-                let prefix = format!("{}/", header.path);
-                let found = rt
-                    .elements()
-                    .into_iter()
-                    .filter(|e| e.path.starts_with(&prefix))
-                    .filter_map(|e| e.text.clone())
-                    .collect::<Vec<_>>();
-                assert_eq!(found, texts.map(str::to_owned).to_vec(), "{key}");
+                assert_eq!(header_texts(&rt, key), texts.map(str::to_owned), "{key}");
             }
         }
     }
@@ -1243,18 +1229,11 @@ mod tests {
             ("people-group-id-1", "Delivery", "2"),
             ("people-group-id-0", "Design", "31"),
         ] {
-            let header = elements
-                .iter()
-                .find(|e| e.key.as_deref() == Some(key))
-                .unwrap_or_else(|| panic!("missing {key}"));
-            assert_eq!(header.role, "heading");
-            let prefix = format!("{}/", header.path);
-            let found = elements
-                .iter()
-                .filter(|e| e.path.starts_with(&prefix))
-                .filter_map(|e| e.text.clone())
-                .collect::<Vec<_>>();
-            assert_eq!(found, [name, count].map(str::to_owned).to_vec(), "{key}");
+            assert_eq!(
+                header_texts(&rt, key),
+                [name, count].map(str::to_owned),
+                "{key}"
+            );
         }
         assert!(rt.find("person-delivery person 00").is_some());
         // The 31st Design row waits behind the group's show-more control.

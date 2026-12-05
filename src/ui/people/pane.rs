@@ -200,7 +200,10 @@ fn focus_ask_input(_: &mut State, tx: &mut Tx) {
 
 fn prefill_ask(question: String) -> impl Fn(&mut State, &mut Tx) + Clone + 'static {
     move |s, tx| {
-        s.question = TextEdit::new(&question);
+        // Like the Ask dock's own chips, never replace a draft the user is typing.
+        if s.question.text.trim().is_empty() {
+            s.question = TextEdit::new(&question);
+        }
         s.question.focused = true;
         focus_ask_input(s, tx);
     }
