@@ -1788,35 +1788,30 @@ fn input_h(
 // ---- the top of the page -----------------------------------------------------------------
 
 /// Counts stay on one line so the header leaves room for the list.
-fn summary_line(s: &State, narrow: bool, p: Palette) -> El {
+fn summary_line(s: &State, p: Palette) -> El {
     let t = &s.tasks;
-    let late = t
-        .items
-        .iter()
-        .filter(|x| !x.done && core::due_bucket(x, t.today) == DueBucket::Overdue)
-        .count();
-    let meetings = t
-        .items
-        .iter()
-        .filter(|x| !x.manual)
-        .map(|x| x.meeting_id.as_str())
-        .collect::<BTreeSet<_>>()
-        .len();
-    let line = if narrow {
-        format!(
-            "{} open \u{b7} {} late \u{b7} {} meetings",
-            t.counts.open, late, meetings
-        )
-    } else {
-        format!(
-            "{} open \u{b7} {} done \u{b7} {} late \u{b7} across {} meetings",
-            t.counts.open, t.counts.done, late, meetings
-        )
+    let count = |b: DueBucket| {
+        t.items
+            .iter()
+            .filter(|x| {
+                !x.done && !core::is_cleared(x, t.cutoff) && core::due_bucket(x, t.today) == b
+            })
+            .count()
     };
-    roles::SMALL.line(line, p.soft).key("tasks-counts")
+    roles::SMALL
+        .line(
+            format!(
+                "{} overdue \u{b7} {} due today \u{b7} {} open",
+                count(DueBucket::Overdue),
+                count(DueBucket::Today),
+                t.counts.open
+            ),
+            p.soft,
+        )
+        .key("tasks-counts")
 }
 
-fn tasks_header(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -> El {
+fn tasks_header(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let mut actions = Vec::with_capacity(2);
     if !s.tasks.items.is_empty() {
         actions.push(
@@ -1831,7 +1826,7 @@ fn tasks_header(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El
         );
     }
     actions.push(redo_older_menu(s, k, p, layer));
-    screen_header(text("Tasks"), Some(summary_line(s, narrow, p)), actions, p).key("tasks-header")
+    screen_header(text("Tasks"), Some(summary_line(s, p)), actions, p).key("tasks-header")
 }
 
 pub(crate) fn group_label(by: TaskGrouping) -> &'static str {
@@ -2065,30 +2060,39 @@ fn owner_name(t: &TaskItem) -> Option<(String, bool)> {
     }
 }
 
-fn avatar(name: &str, _me: bool, size: f32, p: Palette) -> El {
-    let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+fn avatar(name: &str, me: bool, size: f32, p: Palette) -> El {
+    let initial: String = if me {
+        "Me".into()
+    } else {
+        name.chars().take(1).flat_map(char::to_uppercase).collect()
+    };
+    let (fill, ink) = if me {
+        (p.ink, p.card)
+    } else {
+        (p.card, p.soft)
+    };
     col()
-        .size(size, size)
+        .w(if me { size + 12.0 } else { size })
+        .h(size)
         .radius(size / 2.0)
         .center()
-        .fill(p.chip)
+        .fill(fill)
+        .border(1.0, if me { p.ink } else { p.faint })
         .label(name)
         .help(name)
         .child(
             text(initial)
-                .font(TextStyle::new(10.0, 600.0).lh(size))
-                .color(p.ink),
+                .font(TextStyle::new(12.0, 600.0).lh(size))
+                .color(ink),
         )
 }
 
-/// The due date as plain right-aligned metadata: late in amber, today in the accent, every
-/// other date soft. A guessed date keeps that fact in its help text rather than a second line.
+/// The due date as a short pill: late in amber, today in the accent. A date the summary
+/// guessed is drawn softer than one somebody chose.
 fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
     let (phrase, urgency) = core::due_phrase(t, today)?;
-    let dated = if urgency == Urgency::Soon {
-        t.due_date
-            .map(|d| d.format("%a").to_string())
-            .unwrap_or_else(|| phrase.clone())
+    let dated = if matches!(urgency, Urgency::Soon | Urgency::Calm) && phrase != "Due tomorrow" {
+        t.due_date.map(due_text).unwrap_or_else(|| phrase.clone())
     } else {
         phrase.clone()
     };
@@ -2097,28 +2101,38 @@ fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
     if let Some(first) = shown.get(..1) {
         shown = format!("{}{}", first.to_uppercase(), &shown[1..]);
     }
-    let (ink, weight) = match urgency {
-        Urgency::Late => (p.warn, 600.0),
-        Urgency::Today => (p.task_status, 600.0),
-        Urgency::Soon | Urgency::Calm => (p.soft, 500.0),
+    let guessed = t.due_default;
+    let (ink, weight, fill) = match urgency {
+        Urgency::Late => (p.warn, 600.0, Some(p.warnbg)),
+        Urgency::Today if guessed => (p.task_status, 500.0, None),
+        Urgency::Today => (p.task_status, 600.0, Some(p.chip)),
+        Urgency::Soon if guessed => (p.faint, 500.0, None),
+        Urgency::Soon => (p.soft, 500.0, None),
+        Urgency::Calm => (p.faint, 400.0, None),
     };
-    Some(
-        text(shown)
-            .font(
-                roles::Role {
-                    weight,
-                    ..roles::META
-                }
-                .style(),
-            )
-            .color(ink)
-            .truncate()
-            .help(if t.due_default {
-                format!("{phrase}. Guessed date.")
-            } else {
-                phrase
-            }),
-    )
+    let chip = text(shown)
+        .font(
+            roles::Role {
+                weight,
+                ..roles::META
+            }
+            .style(),
+        )
+        .color(ink)
+        .truncate()
+        .help(if guessed {
+            format!("{phrase}. Guessed date.")
+        } else {
+            phrase
+        })
+        .px(8.0)
+        .py(1.0)
+        .radius(999.0);
+    let chip = match fill {
+        Some(f) => chip.fill(f),
+        None => chip,
+    };
+    Some(chip)
 }
 
 fn due_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
@@ -2130,23 +2144,47 @@ fn due_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
     )
 }
 
-fn compact_meta(t: &TaskItem, status: Option<El>, p: Palette) -> El {
-    row()
+fn compact_meta(t: &TaskItem, today: NaiveDate, p: Palette) -> El {
+    let owner = owner_name(t)
+        .map(|(name, _)| name)
+        .unwrap_or_else(|| "No owner".into());
+    let mut meta = row()
         .key(format!("task-meta-{}-{}", t.meeting_id, t.index))
         .min_w(0.0)
-        .gap(6.0)
+        .gap(4.0)
         .items_center()
-        .children(status)
-        .child(
-            roles::META
-                .line(&t.meeting_title, p.faint)
-                .help(&t.meeting_title),
-        )
+        .child(roles::META.line(&owner, p.soft).max_w(144.0).help(&owner));
+    if let Some(date) = date_chip(t, today, p) {
+        meta = meta
+            .child(roles::META.wrap("\u{b7}", p.faint))
+            .child(date)
+            .children(
+                t.due_default
+                    .then(|| roles::META.line("\u{b7} guessed", p.soft)),
+            );
+    }
+    if let Some(wait) = t.waiting_label.as_deref() {
+        meta = meta
+            .child(roles::META.wrap("\u{b7}", p.faint))
+            .child(roles::META.line(format!("Waiting on {wait}"), p.soft));
+    } else if t.status == core::TaskStatus::Waiting && !t.done {
+        meta = meta
+            .child(roles::META.wrap("\u{b7}", p.faint))
+            .child(roles::META.line("Waiting", p.soft));
+    }
+    if t.status == core::TaskStatus::Review && !t.done {
+        meta = meta
+            .child(roles::META.wrap("\u{b7}", p.faint))
+            .child(roles::META.line("In review", p.soft));
+    }
+    meta
 }
 
-/// Whether the row uses the phone layout.
+/// How much of the row the properties take, which depends on the room the list has.
 #[derive(Clone, Copy)]
 struct RowLayout {
+    /// The project column's width; zero hides it.
+    project_w: f32,
     compact: bool,
 }
 
@@ -2190,10 +2228,9 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
     let at_cursor = tasks.keyboard && tasks.cursor == me && !selected;
     let hovered = tasks.hovered == me;
     let (mark, status_ink, status) = status_style(on, t.status, p);
-    let row_h = if lay.compact { 54.0 } else { 36.0 };
     let tick = pressable(
         col()
-            .size(20.0, row_h)
+            .size(32.0, 36.0)
             .center()
             .child(super::icons::draw(mark, 16.0, status_ink).trace_name(mark.name)),
     )
@@ -2204,13 +2241,13 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
     .key(format!("ttick-{id}-{index}"))
     .on_press(move |s: &mut State| s.toggle_list_tick(&key));
     let name = shown_title(s, t);
-    let role = if on {
-        roles::TITLE.regular()
-    } else {
-        roles::TITLE
-    };
+    let role = if on { roles::SMALL } else { roles::NAME };
     let ink = if on { p.faint } else { p.ink };
-    let title = role.line(name, ink);
+    let title = if lay.compact {
+        role.wrap(name, ink).wrap_anywhere().max_lines(2)
+    } else {
+        role.line(name, ink)
+    };
     let title = if on {
         title.strike(0, name.len(), None)
     } else {
@@ -2223,26 +2260,31 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
             s.open_task(&id, index);
         }
     };
-    let owner = owner_name(t);
-    let has_status = !on && t.status != core::TaskStatus::Todo;
-    let narrow_status = has_status.then(|| roles::META.bold().wrap(status, status_ink));
+    let owner = owner_name(t)
+        .map(|(name, _)| name)
+        .unwrap_or_else(|| "No owner".into());
+    let status_word = (!on && t.status != core::TaskStatus::Todo)
+        .then(|| roles::META.bold().wrap(status, status_ink));
     let conflict = core::task_conflict_versions(&s.relay_ui.conflicts, t).map(|count| {
         roles::META
             .bold()
             .wrap(format!("{count} versions"), p.warn)
             .role("status")
     });
+    let meta = row()
+        .min_w(0.0)
+        .gap(8.0)
+        .items_center()
+        .children(status_word)
+        .children(conflict);
     let content = row()
         .min_w(0.0)
         .gap(8.0)
         .items_center()
         .child(title.grow(1.0))
-        .children(conflict);
+        .child(meta);
     let content = if lay.compact {
-        col()
-            .gap(1.0)
-            .child(content)
-            .child(compact_meta(t, narrow_status, p))
+        col().child(content).child(compact_meta(t, tasks.today, p))
     } else {
         content
     };
@@ -2279,29 +2321,29 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
         })
     });
     let copy = col().grow(1.0).min_w(0.0).child(open_title);
-    let due_cell = row()
-        .w(76.0)
-        .justify_end()
+    let mut props = row()
         .items_center()
-        .children(date_chip(t, tasks.today, p));
-    let props = if lay.compact {
-        due_cell
-    } else {
-        let status_cell = row()
-            .w(62.0)
+        .gap(8.0)
+        .child(roles::META.line(&owner, p.soft).w(120.0).help(&owner));
+    if !lay.compact && lay.project_w > 0.0 {
+        props = props.child(
+            row()
+                .w(lay.project_w)
+                .items_center()
+                .gap(6.0)
+                .help(&t.project)
+                .label(format!("Project: {}", t.project))
+                .child(project_dot(&t.project, p))
+                .children((lay.project_w > 30.0).then(|| roles::META.line(&t.project, p.faint))),
+        );
+    }
+    props = props.child(
+        row()
+            .w(96.0)
             .justify_end()
             .items_center()
-            .children(has_status.then(|| roles::META.bold().wrap(status, status_ink)));
-        let owner_cell = row()
-            .w(22.0)
-            .children(owner.map(|(name, me)| avatar(&name, me, 20.0, p)));
-        row()
-            .items_center()
-            .gap(12.0)
-            .child(status_cell)
-            .child(owner_cell)
-            .child(due_cell)
-    };
+            .children(due_chip(t, tasks.today, p)),
+    );
     let props = pressable(props)
         .key(format!("tmeta-{id}-{index}"))
         .focusable(false)
@@ -2309,16 +2351,16 @@ fn task_row(s: &State, t: &TaskItem, lay: RowLayout, p: Palette) -> El {
     let mut line = row()
         .w_full()
         .items_center()
-        .gap(if lay.compact { 10.0 } else { 12.0 })
-        .px(10.0)
-        .mx(-10.0)
+        .gap(6.0)
+        .px(6.0)
         .key(format!("trow-{id}-{index}"))
-        .min_h(row_h)
-        .radius(8.0)
+        .min_h(36.0)
+        .py(if lay.compact { 4.0 } else { 0.0 })
+        .radius(6.0)
         .child(tick)
         .child(copy)
         .children(toggle)
-        .child(props)
+        .children((!lay.compact).then_some(props))
         .on_hover_change({
             let id = id.clone();
             move |s: &mut State, inside, _| {
@@ -2447,21 +2489,20 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
     }
     let open = !s.tasks.collapsed.contains(&g.key);
     let key = g.key.clone();
-    let warn = g.kind == GroupKind::Due(DueBucket::Overdue);
     let mut fold = row()
         .gap(8.0)
         .items_center()
         .min_w(0.0)
+        .child(chevron(open, p))
         .child(roles::GROUP.line(
             if g.kind == GroupKind::Status && g.label == "Waiting on" {
                 "Waiting"
             } else {
                 &g.label
             },
-            if warn { p.warn } else { p.ink },
+            p.ink,
         ))
-        .child(roles::META.wrap(g.rows.len().to_string(), p.faint))
-        .child(el().grow(1.0).h(1.0).fill(p.line).ml(6.0));
+        .child(roles::META.medium().wrap(g.rows.len().to_string(), p.faint));
     if let Some(d) = &g.detail {
         fold = fold.child(roles::META.wrap(d, p.faint).ml(4.0));
     }
@@ -2476,13 +2517,14 @@ fn group_header(s: &State, k: &Kit, g: &TaskGroup, n: usize, p: Palette) -> El {
         .grow(1.0)
         .min_w(0.0)
         .h_full()
-        .radius(8.0)
+        .px(8.0)
+        .radius(6.0)
         .on_press(move |s: &mut State| {
             if !s.tasks.collapsed.remove(&key) {
                 s.tasks.collapsed.insert(key.clone());
             }
         });
-    let mut head = row().w_full().h(34.0).gap(6.0).items_center().child(toggle);
+    let mut head = row().w_full().h(32.0).gap(6.0).items_center().child(toggle);
     match &g.kind {
         GroupKind::Project(name) if name != UNSORTED => {
             let merge_name = name.clone();
@@ -2526,13 +2568,15 @@ fn group_card(s: &State, k: &Kit, g: &TaskGroup, n: usize, lay: RowLayout, p: Pa
     let mut card = col()
         .key(format!("tgroup-{n}"))
         .w_full()
-        .mt(8.0)
+        .mt(roles::GROUP_TOP)
         .child(group_header(s, k, g, n, p));
     if s.tasks.collapsed.contains(&g.key) {
         return card;
     }
     for &row_index in &g.rows {
-        card = card.child(task_row(s, &s.tasks.items[row_index], lay, p));
+        card = card
+            .child(hairline(p))
+            .child(task_row(s, &s.tasks.items[row_index], lay, p));
     }
     card
 }
@@ -3781,7 +3825,22 @@ fn list_column(
     let t = &s.tasks;
     // Phone rows put the source meeting under the title; wider rows keep one dense line.
     let compact = narrow || list_w < 720.0;
-    let lay = RowLayout { compact };
+    let several_projects = t
+        .items
+        .first()
+        .is_some_and(|first| t.items.iter().any(|item| item.project != first.project));
+    let project_w = if !s.config.features.projects
+        || !several_projects
+        || t.grouping == TaskGrouping::Project
+        || compact
+    {
+        0.0
+    } else if t.grouping == TaskGrouping::Status {
+        14.0
+    } else {
+        140.0
+    };
+    let lay = RowLayout { project_w, compact };
     let board_mode = t.layout == core::TasksLayout::Board;
     let wide_board = board_mode && list_w >= board::WIDE_MIN;
     t.board_single.set(board_mode && !wide_board);
@@ -3793,7 +3852,7 @@ fn list_column(
     let mut doc = col()
         .key("tasks-top")
         .w_full()
-        .pt(if compact { 6.0 } else { 8.0 })
+        .pt(if narrow { 8.0 } else { 30.0 })
         .children(if let super::nav::Filter::Project(name) = &s.filter {
             Some(
                 super::widgets::breadcrumb("Tasks", name, "tasks-project-breadcrumb", p, |s| {
@@ -3805,7 +3864,7 @@ fn list_column(
         } else {
             None
         })
-        .child(tasks_header(s, k, p, narrow, layer))
+        .child(tasks_header(s, k, p, layer))
         .children((!t.items.is_empty()).then(|| redo_older_control(s, k, p, layer)))
         .child(toolbar(s, k, p, list_w < 700.0, layer).mb(10.0))
         .child(board::filter_row(s, k, p, layer))
@@ -3857,8 +3916,10 @@ fn list_column(
     } else if board_mode {
         page_shell(doc, None, p)
     } else {
-        let side = if compact { 16.0 } else { 36.0 };
-        doc.pl(side).pr(if split { 28.0 } else { side })
+        col()
+            .w_full()
+            .items_center()
+            .child(doc.max_w(900.0).w_full())
     };
     let viewport = super::ask::page_scroll(s, content, "tasks-scroll");
     col().grow(1.0).min_w(0.0).min_h(0.0).child(viewport)
@@ -4330,15 +4391,21 @@ mod tests {
     #[test]
     fn tasks_list_uses_the_shared_page_width() {
         let mut rt = tasks_page();
-        for width in [1320.0, 360.0] {
-            rt.set_viewport((width, 900.0), 1.0);
-            rt.settle_all();
-            rt.frame(0.0);
-            let body = rt.presented("tasks-top").unwrap().0;
-            let scroll = rt.presented("tasks-scroll").unwrap().0;
-            assert_eq!(body[2], scroll[2]);
-            assert_eq!(body[0], scroll[0]);
-        }
+        // Wide list is a 900px centered column (benchmark listFrame); narrow fills the scroll.
+        rt.set_viewport((1320.0, 900.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let body = rt.presented("tasks-top").unwrap().0;
+        let scroll = rt.presented("tasks-scroll").unwrap().0;
+        assert_eq!(body[2], 900.0);
+        assert_eq!(body[0], scroll[0] + (scroll[2] - 900.0) / 2.0);
+        rt.set_viewport((360.0, 900.0), 1.0);
+        rt.settle_all();
+        rt.frame(0.0);
+        let body = rt.presented("tasks-top").unwrap().0;
+        let scroll = rt.presented("tasks-scroll").unwrap().0;
+        assert_eq!(body[2], scroll[2]);
+        assert_eq!(body[0], scroll[0]);
     }
 
     #[test]
@@ -5218,8 +5285,8 @@ mod tests {
                 );
                 rt.update(|s, _| assert!(s.close_panel()));
             } else {
-                assert_eq!(row.rect[3], 54.0);
-                assert_eq!(title.rect[3], roles::TITLE.lh + 1.0 + roles::META.lh);
+                assert!(row.rect[3] > 36.0);
+                assert!(title.rect[3] >= 2.0 * roles::SMALL.lh);
             }
         }
         assert_dense_rows_with_details();
@@ -5277,16 +5344,16 @@ mod tests {
         rt.frame(0.0);
         let key = format!("tmeta-{MEETING}-0");
         assert!(
-            !rt.elements()
+            rt.elements()
                 .iter()
-                .any(|e| e.label.as_deref() == Some("Project: Samples"))
+                .any(|e| e.label.as_deref() == Some("Project: Samples") && e.rect[2] == 140.0)
         );
         assert_eq!(
             rt.elements()
                 .iter()
                 .filter(|e| e.text.as_deref() == Some("Guessed date") && e.visible[3] > 0.0)
                 .count(),
-            0
+            1
         );
         assert!(rt.elements().iter().any(|e| {
             e.help
@@ -5299,17 +5366,16 @@ mod tests {
         assert!(rt.find("tasks-panel").is_some() && rt.find(&key).is_some());
         let button = task_element(&rt, &format!("ttask-{MEETING}-0"));
         let elements = rt.elements();
-        let [title, conflict] = ["Collect samples", "2 versions"].map(|text| {
-            elements
-                .iter()
-                .find(|e| e.path.starts_with(&button.path) && e.text.as_deref() == Some(text))
-                .unwrap()
-        });
+        let [title, status, conflict] =
+            ["Collect samples", "In review", "2 versions"].map(|text| {
+                elements
+                    .iter()
+                    .find(|e| e.path.starts_with(&button.path) && e.text.as_deref() == Some(text))
+                    .unwrap()
+            });
         let toggle = task_element(&rt, &format!("subtasks-toggle-{MEETING}-0"));
-        let meta = task_element(&rt, &key);
         assert!(title.rect[2] >= 120.0);
-        assert_eq!(meta.rect[2], 184.0);
-        for (left, right) in [(title, conflict), (conflict, &toggle), (&toggle, &meta)] {
+        for (left, right) in [(title, status), (status, conflict), (conflict, &toggle)] {
             assert_eq!(left.visible, left.rect);
             assert!(left.rect[0] + left.rect[2] <= right.rect[0]);
         }
@@ -5329,7 +5395,8 @@ mod tests {
                     r#"[
                     {"id":"waiting","task":"Pack samples","status":"waiting","due":"2026-11-22"},
                     {"id":"review","task":"Check samples","status":"review","due":"2026-11-23"},
-                    {"id":"todo","task":"File samples","due":"2026-11-24"}
+                    {"id":"todo","task":"File samples","due":"2026-11-24"},
+                    {"id":"later","task":"File later","due":"2026-11-25"}
                 ]"#,
                 );
             });
@@ -5341,7 +5408,7 @@ mod tests {
             };
             assert_eq!(label(0), "Fold Late, 1 open");
             assert_eq!(label(1), "Fold Today, 1 open");
-            assert_eq!(label(2), "Fold This week, 1 open");
+            assert_eq!(label(2), "Fold This week, 2 open");
             let elements = rt.elements();
             let has_ink = |label, ink| {
                 elements
@@ -5360,7 +5427,8 @@ mod tests {
                 assert!(has_ink(word, ink) && has_ink(date, ink));
             }
             assert!(!elements.iter().any(|e| e.text.as_deref() == Some("To do")));
-            assert!(has_ink("Tue", p.soft));
+            assert!(has_ink("Tomorrow", p.soft));
+            assert!(has_ink("Wed 25 Nov", p.soft));
         }
     }
 
