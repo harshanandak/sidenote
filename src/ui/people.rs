@@ -459,7 +459,7 @@ pub fn person_row(
                     }),
                 ),
         );
-    } else if person.side.is_none() {
+    } else if person.side.is_none() && !on_people_page {
         name = name.child(roles::META.line("Relationship not set", p.faint));
     }
     let size = if on_people_page { 24.0 } else { 34.0 };

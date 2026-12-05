@@ -101,6 +101,10 @@ fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
     assert!(!rows(&card, "tasks").is_empty());
     assert!(!rows(&card, "meetings").is_empty());
     assert!(rt.find("person-ask-priya nair").is_some());
+    tap(&mut rt, "person-prompt-what am i waiting on from priya?");
+    settle(&mut rt);
+    assert_eq!(rt.state.question.text, "What am I waiting on from Priya?");
+    assert!(rt.state.question.focused);
     rt.update(|s, _| s.tasks.all.clear());
     settle(&mut rt);
     let card = pane(&rt);

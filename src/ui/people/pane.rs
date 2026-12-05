@@ -6,7 +6,7 @@ use crate::ui::{
         ButtonDisabled, ButtonRole, button, chip, pane_edge, pane_layout, pressable, spaced_caps,
     },
 };
-use rune::{Color, El, Tx, col, row};
+use rune::{Color, El, TextEdit, Tx, col, row};
 use rune_kit::Kit;
 use sidenote::core::{
     Meeting, TaskItem, TaskStatus, Teams,
@@ -198,6 +198,14 @@ fn focus_ask_input(_: &mut State, tx: &mut Tx) {
     tx.focus("ask-input", tx.by_keys() || tx.focus_visible());
 }
 
+fn prefill_ask(question: String) -> impl Fn(&mut State, &mut Tx) + Clone + 'static {
+    move |s, tx| {
+        s.question = TextEdit::new(&question);
+        s.question.focused = true;
+        focus_ask_input(s, tx);
+    }
+}
+
 fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2]) -> El {
     let id = key(&person.name);
     let links = &s.companies.data.catalog.people;
@@ -280,6 +288,7 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
     .on_press_tx(focus_ask_input)
     .on_key(plain_enter(focus_ask_input));
     let prompt = |label: String| {
+        let ask = prefill_ask(label.clone());
         pressable(
             row()
                 .gap(6.0)
@@ -291,9 +300,10 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
                 .child(icons::draw(&icons::PROMPTS, 12.0, p.soft))
                 .child(roles::CONTROL.line(label.clone(), p.soft)),
         )
+        .key(format!("person-prompt-{}", label.to_lowercase()))
         .label(label)
-        .on_press_tx(focus_ask_input)
-        .on_key(plain_enter(focus_ask_input))
+        .on_press_tx(ask.clone())
+        .on_key(plain_enter(ask))
     };
     col()
         .key("person-card")
