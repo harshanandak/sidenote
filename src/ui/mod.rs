@@ -822,7 +822,7 @@ impl State {
     pub fn focus_search(&mut self) {
         // An open Ask menu or model picker would sit above the search and keep its focus.
         self.ask_settings.scope_open = false;
-        self.runner_open = false;
+        ask::close_model_picker(self);
         if self.annotations.open {
             self.reset_navigation();
         }
@@ -893,7 +893,7 @@ impl State {
             self.meeting_tab = meeting::Tab::Summary;
             self.highlight = None;
             self.question = TextEdit::new("");
-            self.runner_open = false;
+            ask::close_model_picker(self);
             self.load_saved();
         }
     }
@@ -940,7 +940,7 @@ impl State {
         self.citation_returns.clear();
         self.question = TextEdit::new("");
         self.notice = None;
-        self.runner_open = false;
+        ask::close_model_picker(self);
         self.project_menu = None;
         self.project_form = None;
         self.thread_hidden = false;
@@ -1220,6 +1220,7 @@ impl State {
 
     /// Reads the runner list again and looks for each program on PATH.
     pub fn reload_runners(&mut self) {
+        ask::discard_runner_refresh(self);
         self.apply_runner_discovery(discover_runners(core::list_runners()));
     }
 
@@ -1845,6 +1846,7 @@ impl State {
                     self.rebuild_nav();
                     // An open meeting that has gone away returns to the home list.
                     if self.selected.is_some() && self.current().is_none() {
+                        ask::close_model_picker(self);
                         self.selected = None;
                         self.saved = Saved::default();
                     }
@@ -2204,6 +2206,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     (changed, events)
 }
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    s.ask_settings.runner_picker_dismissed = false;
     let headless = rune::tooling::headless_run().is_some();
     if headless {
         let (_, now) = s
@@ -2245,6 +2248,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         .unwrap_or(0);
     changed |= minute != s.footer_minute;
     s.footer_minute = minute;
+    changed |= ask::poll_runner_refresh(s, tx);
     let ask_open = ask::focus_open(s, tx);
     changed |= ask::poll_scroll(s, tx);
     if s.ask_open != ask_open {
@@ -2323,6 +2327,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.ask_settings.runner_picker_dismissed {
+        return true;
+    }
     if e.key == Key::Escape && nav::dismiss_titlebar_start_notice(s, tx) {
         return true;
     }

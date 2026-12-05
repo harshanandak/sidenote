@@ -1,4 +1,6 @@
 """Synthetic tests of the frame runner. No executable is launched."""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import struct
@@ -198,6 +200,48 @@ class ContractRunnerTests(unittest.TestCase):
         frame["expected"][0]["rect"] = [4, 8, 4, 2]
         frame["relationships"][0][4] = 0
         self.check_frame(frame, **image)
+
+    def test_layout_claims_use_unclipped_nested_bounds(self):
+        elements = [
+            dict(path="app", key="app", rect=[0, 0, 390, 780], opacity=1),
+            dict(path="app/pane", key="meeting-pane", rect=[0, 10, 390, 800], opacity=1),
+            dict(path="app/pane/ask", key="ask-field", rect=[4, 760, 60, 30], opacity=1),
+        ]
+        compare = ["ask-field", "bottom", "meeting-pane", "bottom", -20]
+        frame = case(
+            expected=[dict(key="ask-field", layout_rect=[4, 760, 60, 30])],
+            relationships=[dict(basis="layout", compare=compare)],
+        )
+        validate_case(frame)
+        with redirect_stdout(StringIO()) as output:
+            self.check_frame(frame, elements=elements)
+        self.assertIn("layout-only: ask-field", output.getvalue())
+        self.assertIn("layout-only: ask-field.bottom to meeting-pane.bottom: offset -20", output.getvalue())
+
+        for claim in (dict(visible=True), dict(rect=[4, 760, 60, 20])):
+            with self.subTest(claim=claim):
+                combined = dict(frame, expected=[frame["expected"][0] | claim])
+                self.check_frame(combined, elements=elements, error="visibility unprovable: app")
+        self.check_frame(dict(frame, relationships=[compare]), elements=elements,
+                         error="visibility unprovable: app")
+
+        wrong_offset = dict(frame, relationships=[dict(basis="layout", compare=[*compare[:4], 0])])
+        self.check_frame(wrong_offset, elements=elements, error="layout-only: .*wrong offset -20")
+        wrong_rect = dict(frame, expected=[dict(key="ask-field", layout_rect=[4, 760, 60, 20])])
+        self.check_frame(wrong_rect, elements=elements, error="layout-only: .*wrong bounds")
+        invalid_rect = [elements[0], elements[1], dict(elements[2], rect=[4, 760, 60, -30])]
+        self.check_frame(frame, elements=invalid_rect, error="layout-only: .*invalid exported bounds")
+
+    def test_rejects_malformed_relationship_basis(self):
+        compare = ["field", "top", "field", "top", 0]
+        for relation in [dict(compare=compare), [*compare, "layout"], *(
+            dict(basis=basis, compare=compare) for basis in (None, True, [], "Layout", "visible")
+        )]:
+            with self.subTest(relation=relation):
+                frame = case(relationships=[relation])
+                with self.assertRaisesRegex(ValueError, "invalid bounds relationships"):
+                    validate_case(frame)
+                self.check_frame(frame, error="invalid bounds relationships")
 
     def test_rejects_fractional_crop_coordinates(self):
         with self.assertRaisesRegex(ValueError, "crop must use integers"):
