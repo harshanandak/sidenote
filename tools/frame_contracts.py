@@ -1,16 +1,19 @@
 """Declarative frame cases and checks for their Rune snapshot, tree and crop."""
 from collections import defaultdict
 import hashlib
+from io import BytesIO
 import json
 import math
 import re
 import struct
+import zlib
 
 
 MATRIX = {(size, scale, theme) for size in ((1320, 820), (390, 780))
           for scale in (1, 1.25) for theme in ("light", "dark")}
 OUTPUTS = {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"}
 FPS = 60
+VISIBILITY_SCOPE = "Rune does not export ancestor clips or masks, so only viewport clipping is provable."
 EDGES = {
     "left": lambda r: r[0], "top": lambda r: r[1],
     "right": lambda r: r[0] + r[2], "bottom": lambda r: r[1] + r[3],
@@ -46,6 +49,20 @@ def pixels(values, scale):
     return tuple(math.floor(value * scale + 0.5) for value in values)
 
 
+def snap_time(at):
+    fraction, frame = math.modf(at * FPS)
+    return (frame + (fraction >= 0.5)) * (1 / FPS)
+
+
+def crop_pixels(case):
+    crop = case.get("crop")
+    require(rect(crop) and min(crop) >= 0 and all(type(v) is int for v in crop), "crop must use integers")
+    x, y, w, h = pixels(crop, case["scale"])
+    width, height = pixels(case["size"], case["scale"])
+    require(w > 0 and h > 0 and x + w <= width and y + h <= height, "crop outside frame")
+    return x, y, w, h
+
+
 def validate_case(case):
     require(isinstance(case, dict), "expected a frame case object")
     size, scale, theme = (case.get(key) for key in ("size", "scale", "theme"))
@@ -59,19 +76,15 @@ def validate_case(case):
             and named(case.get("fixture_revision")) and isinstance(digest, str)
             and re.fullmatch(r"[a-f0-9]{64}", digest), "invalid source or fixture identity")
     at, events = case.get("at"), case.get("events")
-    require(number(at) and at >= 0 and isinstance(events, list) and all(
+    require(number(at) and at >= 0 and math.isfinite(at * FPS) and isinstance(events, list) and all(
         isinstance(event, dict) and named(event.get("type"))
         and number(event.get("t"))
-        and 0 <= event["t"] <= min(at, math.floor(at * FPS + 0.5) / FPS + 1e-9)
+        and 0 <= event["t"] <= min(at, snap_time(at) + 1e-9)
         for event in events
     ), "invalid script or snapshot time")
     require(case.get("geometry") in ("exact", "adapted", "unspecified")
             and case.get("outputs") == OUTPUTS, "invalid geometry provenance or outputs")
-    crop = case.get("crop")
-    require(rect(crop) and min(crop) >= 0, "invalid crop")
-    x, y, w, h = pixels(crop, scale)
-    width, height = pixels(size, scale)
-    require(w > 0 and h > 0 and x + w <= width and y + h <= height, "crop outside frame")
+    crop_pixels(case)
     expected, relationships = case.get("expected"), case.get("relationships")
     require(isinstance(expected, list) and expected and all(
         isinstance(item, dict) and isinstance(item.get("key"), str) and item["key"]
@@ -106,14 +119,89 @@ def load_contract(path):
     return dict(contract, sha256=hashlib.sha256(raw).hexdigest())
 
 
-def png_size(path):
-    with path.open("rb") as stream:
-        header = stream.read(24)
-        require(len(header) == 24 and header[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR",
-                f"{path.name}: invalid PNG header")
-        stream.seek(-12, 2)
-        require(stream.read() == b"\x00\x00\x00\x00IEND\xaeB`\x82", f"{path.name}: incomplete PNG")
-    return struct.unpack(">II", header[16:])
+def png_chunk(stream):
+    prefix = stream.read(8)
+    require(len(prefix) == 8, "truncated PNG chunk")
+    size, tag = struct.unpack(">I4s", prefix)
+    payload, crc = stream.read(size), stream.read(4)
+    require(len(payload) == size and crc == struct.pack(">I", zlib.crc32(tag + payload)),
+            "invalid PNG chunk")
+    return tag, payload
+
+
+def png_pixels(path, size):
+    with BytesIO(path.read_bytes()) as stream:
+        require(stream.read(8) == b"\x89PNG\r\n\x1a\n", f"{path.name}: invalid PNG signature")
+        require(png_chunk(stream) == (b"IHDR", struct.pack(">IIBBBBB", *size, 8, 6, 0, 0, 0)),
+                f"{path.name}: wrong PNG format or dimensions")
+        tag, payload = png_chunk(stream)
+        while tag[:1].islower():
+            tag, payload = png_chunk(stream)
+        compressed = bytearray()
+        while tag == b"IDAT":
+            compressed.extend(payload)
+            tag, payload = png_chunk(stream)
+        while tag[:1].islower():
+            tag, payload = png_chunk(stream)
+        require(tag == b"IEND" and not payload and not stream.read(1), "invalid PNG ending")
+    stride = 1 + size[0] * 4
+    length = stride * size[1]
+    decoder = zlib.decompressobj()
+    try:
+        rows = decoder.decompress(compressed, length + 1)
+    except zlib.error as error:
+        raise ValueError("invalid PNG image data") from error
+    require(decoder.eof and not decoder.unused_data and len(rows) == length
+            and max(rows[::stride]) <= 4, "invalid PNG image data")
+    return list(unfilter(rows, stride))
+
+
+def paeth(left, up, corner):
+    a, b, c = abs(up - corner), abs(left - corner), abs(left + up - 2 * corner)
+    return left if a <= b and a <= c else up if b <= c else corner
+
+
+def unfilter(rows, stride):
+    # RGBA8 uses the previous pixel four bytes back, not the previous byte.
+    prev = bytes(stride - 1)
+    for i in range(0, len(rows), stride):
+        kind, row = rows[i], bytearray(rows[i + 1:i + stride])
+        if kind:
+            for x, value in enumerate(row):
+                left = row[x - 4] if x >= 4 else 0
+                up = prev[x]
+                if kind == 1:
+                    predict = left
+                elif kind == 2:
+                    predict = up
+                elif kind == 3:
+                    predict = (left + up) // 2
+                else:
+                    predict = paeth(left, up, prev[x - 4] if x >= 4 else 0)
+                row[x] = (value + predict) & 255
+        yield row
+        prev = row
+
+
+def visible_rect(item, by_path, size):
+    path = item["path"]
+    while True:
+        if (node := by_path.get(path)) is not None:
+            box, opacity = node.get("rect"), node.get("opacity")
+            require(rect(box) and number(opacity), f"{path}: invalid visibility geometry")
+            if opacity <= 0:
+                return None
+        if "/" not in path:
+            break
+        path = path.rsplit("/", 1)[0]
+    x, y, w, h = item["rect"]
+    right, bottom = min(size[0], x + w), min(size[1], y + h)
+    x, y = max(x, 0), max(y, 0)
+    if right <= x or bottom <= y:
+        return None
+    ancestor = by_path.get(path, {}).get("key", path)
+    require(path == item["path"], f"visibility unprovable: {ancestor} has no exported clip shape. {VISIBILITY_SCOPE}")
+    return [x, y, right - x, bottom - y]
 
 
 def assert_composed(directory, receipt):
@@ -123,39 +211,42 @@ def assert_composed(directory, receipt):
         path = directory / name
         require(not path.is_symlink() and path.is_file(), f"missing artifact {name}")
         require(sha256(path) == receipt["artifacts"].get(key), f"stale artifact {name}")
-    require(png_size(directory / OUTPUTS["png"]) == pixels(case["size"], case["scale"]),
-            "frame PNG dimensions differ from the requested viewport")
-    require(png_size(directory / OUTPUTS["crop"]) == pixels(case["crop"][2:], case["scale"]),
-            "crop PNG dimensions differ from the requested region")
+    x, y, w, h = crop_pixels(case)
+    frame_rows = png_pixels(directory / OUTPUTS["png"], pixels(case["size"], case["scale"]))
+    crop_rows = png_pixels(directory / OUTPUTS["crop"], (w, h))
+    require(all(crop == row[x * 4:(x + w) * 4]
+                for crop, row in zip(crop_rows, frame_rows[y:y + h])), "crop pixels differ from frame")
     tree = json.loads((directory / OUTPUTS["tree"]).read_text(encoding="utf-8"))
     require(tree["warnings"] == [], f"tree warnings: {tree['warnings']}")
     require(tree["viewport"] == case["size"] and tree["scale"] == case["scale"]
             and tree["dark_system"] == (case["theme"] == "dark")
-            and abs(tree["t"] - case["at"]) <= 0.5 / FPS + 1e-6, "tree frame metadata differs")
+            and number(tree["t"]) and tree["t"] == snap_time(case["at"]), "tree frame metadata differs")
     # Rune reports logical points. A scale of 1.25 does not change these coordinates.
     elements = defaultdict(list)
     for item in tree["elements"]:
         elements[item.get("key")].append(item)
-    width, height = case["size"]
+    by_path = {item["path"]: item for item in tree["elements"]}
+    require(len(by_path) == len(tree["elements"]), "duplicate element path")
     for expected in case["expected"]:
         key = expected["key"]
         found = elements[key]
-        visible = [e for e in found if e.get("opacity", 1) > 0 and e["rect"][2] > 0
-                   and e["rect"][3] > 0 and e["rect"][0] < width and e["rect"][1] < height
-                   and EDGES["right"](e["rect"]) > 0 and EDGES["bottom"](e["rect"]) > 0]
         if expected.get("visible") is False:
-            require(not visible, f"{key}: element is visible")
+            require(not any(visible_rect(e, by_path, case["size"]) for e in found), f"{key}: element is visible")
             if expected.keys() == {"key", "visible"}:
                 continue
-        matches = visible if expected.get("visible") is True else found
-        require(len(matches) == 1, f"{key}: expected one matching element")
-        item = matches[0]
+        require(len(found) <= 1, f"{key}: duplicate key")
+        require(len(found) == 1, f"{key}: expected one matching element")
+        item = found[0]
         require(all(prop in item and item[prop] == value
                     for prop, value in expected.get("props", {}).items()), f"{key}: wrong element state")
-        if "rect" in expected:
-            require(rect(item["rect"]) and all(abs(a - b) <= 1 for a, b in zip(item["rect"], expected["rect"])),
-                    f"{key}: wrong bounds {item['rect']}")
+        if expected.get("visible") is True or "rect" in expected:
+            bounds = visible_rect(item, by_path, case["size"])
+            require(bounds is not None, f"{key}: expected one matching element with visible bounds")
+            if "rect" in expected:
+                require(all(abs(a - b) <= 1 for a, b in zip(bounds, expected["rect"])), f"{key}: wrong bounds {bounds}")
     for lhs, first, rhs, second, delta in case["relationships"]:
         require(len(elements[lhs]) == len(elements[rhs]) == 1, f"missing or ambiguous {lhs}/{rhs}")
-        gap = EDGES[first](elements[lhs][0]["rect"]) - EDGES[second](elements[rhs][0]["rect"])
+        a, b = (visible_rect(elements[key][0], by_path, case["size"]) for key in (lhs, rhs))
+        require(a is not None and b is not None, f"no visible bounds for {lhs}/{rhs}")
+        gap = EDGES[first](a) - EDGES[second](b)
         require(abs(gap - delta) <= 1, f"{lhs}.{first} to {rhs}.{second}: wrong offset {gap}")
