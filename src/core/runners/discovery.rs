@@ -55,13 +55,25 @@ fn lock(probe: &Shared) -> MutexGuard<'_, Probe> {
 fn cancel(probe: &Shared) {
     let mut probe = lock(probe);
     probe.cancelled = true;
+    stop(&mut probe);
+}
+
+/// Kills the child and anything it started, so no descendant holds its stdout open.
+fn stop(probe: &mut Probe) {
     if let Some(child) = &mut probe.child {
+        // Linux children lead their own group (containment::configure). The unreaped leader
+        // keeps the group id from being reused.
+        #[cfg(target_os = "linux")]
+        if matches!(child.try_wait(), Ok(None)) {
+            sidenote_sync::containment::kill_group(child.id());
+        }
         let _ = child.kill();
     }
+    probe.job = None;
 }
 
 /// Windows closes the child with this process: its job kills everything in it on close. Unix
-/// containment needs the namespace launcher, which this probe of our own executable doesn't use.
+/// job attach needs the namespace launcher; `stop` kills the child's process group instead.
 #[cfg(windows)]
 fn contain(child: &mut Child) -> Result<Option<crate::platform::ProcessJob>, String> {
     match crate::platform::ProcessJob::attach(child) {
@@ -95,11 +107,11 @@ fn run_child(mut command: Command, shared: &Shared) -> Outcome {
     let stdout = child.stdout.take().ok_or(STOPPED)?;
     {
         let mut probe = lock(shared);
-        if probe.cancelled {
-            let _ = child.kill();
-        }
         probe.child = Some(child);
         probe.job = job;
+        if probe.cancelled {
+            stop(&mut probe);
+        }
     }
     let mut output = Vec::new();
     let read = stdout.take(MAX_OUTPUT).read_to_end(&mut output);
@@ -385,6 +397,30 @@ mod tests {
         }
         let job = lock(&probe).job.take();
         drop(job);
+        exited.recv_timeout(Duration::from_secs(30)).unwrap();
+    }
+
+    // A descendant that inherits stdout would keep the probe thread reading after the kill.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn deadline_kills_descendants_that_hold_the_output_open() {
+        let mut worker = Worker::default();
+        let (wake, exited) = woken();
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 300 & exec sleep 300"]);
+        worker.start_child(0.0, command, wake).unwrap();
+        let probe = worker.active.as_ref().unwrap().probe.clone();
+        let give_up = Instant::now() + Duration::from_secs(30);
+        while lock(&probe).child.is_none() {
+            assert!(Instant::now() < give_up, "probe child never started");
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Let the shell start its background sleep before the deadline.
+        thread::sleep(Duration::from_millis(300));
+        assert!(matches!(
+            worker.poll(TIMEOUT_SECONDS, true),
+            Some(Update::Finished(Err(error))) if error == TIMEOUT
+        ));
         exited.recv_timeout(Duration::from_secs(30)).unwrap();
     }
 
