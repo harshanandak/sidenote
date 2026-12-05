@@ -170,3 +170,25 @@ fn raw_control_reads_replies_up_to_the_callers_limit() {
     assert_eq!(reply["status"], "ok");
     server.join().unwrap();
 }
+
+#[test]
+fn capture_list_reads_only_bundle_paths() {
+    let reply = json!({"version": 6, "status": "scrawl-captures", "captures": [
+        {"id": "a.scrawl", "bundle": "/synthetic/a.scrawl", "created_at_ms": 1,
+         "transcript": "synthetic words", "note": "synthetic note", "window_title": "synthetic"},
+        {"id": "b.hexannotation", "bundle": "/synthetic/b.hexannotation"}]});
+    assert_eq!(
+        bundles_from_list(reply).unwrap(),
+        [
+            PathBuf::from("/synthetic/a.scrawl"),
+            PathBuf::from("/synthetic/b.hexannotation"),
+        ]
+    );
+    for bad in [
+        json!({"status": "done"}),
+        json!({"status": "scrawl-captures"}),
+        json!({"status": "scrawl-captures", "captures": [{"id": "x"}]}),
+    ] {
+        assert!(bundles_from_list(bad).is_err());
+    }
+}
