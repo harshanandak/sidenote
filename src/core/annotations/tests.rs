@@ -851,7 +851,7 @@ fn hex_listing_one_copy_of_a_duplicate_id_does_not_hide_the_legacy_root() {
         r#"{"formatVersion":1,"annotation":{"id":"duplicate","createdAtMs":1}}"#,
     );
     let live = roots_of(&[packed]);
-    assert_eq!(live, [hex_root.0.clone()]);
+    assert_eq!(live, std::slice::from_ref(&hex_root.0));
     let roots = merge_roots(vec![legacy_root.0.clone()], live);
     assert_eq!(roots, [legacy_root.0.clone(), hex_root.0.clone()]);
     let scan = scan_roots(&roots);
