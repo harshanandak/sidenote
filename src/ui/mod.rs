@@ -2553,7 +2553,7 @@ fn page_header(
     };
     let docked = s.sidebar_docked();
     let drawer = narrow_drawer_open(s);
-    // The drawer's toggle sits in the title bar while it is open, so it uses
+    // The drawer's toggle and search sit in the title bar while it is open, so they use
     // the sidebar inks; everything trailing keeps the page palette.
     let tools_p = if drawer { sidebar } else { p };
     let show_compact = !docked && !s.sidebar_is_open();
@@ -2562,7 +2562,7 @@ fn page_header(
         .gap(2.0)
         .items_center()
         .children((!docked).then(|| nav::toggle(s, tools_p)))
-        .children((!docked && !(drawer && !s.on_hex())).then(|| nav::search(tools_p)))
+        .children((!docked).then(|| nav::search(tools_p)))
         .children(show_compact.then(|| nav::compact_mark(tools_p)));
     let h = TITLEBAR_H.max(caption_h);
     let mut header = row()

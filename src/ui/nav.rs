@@ -576,9 +576,11 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         .px(PAD);
     if wide {
         let controls = !s.narrow.get();
-        pane = pane
-            .child(workspace_header(p, controls, true).w(WIDE).mx(-PAD))
-            .child(search_field(p).mb(8.0));
+        pane = pane.child(workspace_header(p, controls, true).w(WIDE).mx(-PAD));
+        // A phone drawer keeps search in the title bar beside its toggle, so focus stays put.
+        if controls {
+            pane = pane.child(search_field(p).mb(8.0));
+        }
     } else {
         pane = pane.pt(10.0);
     }
@@ -2361,7 +2363,7 @@ mod tests {
                     assert_eq!(count(rt, other_toggle), 0, "{context}");
                     for key in [toggle, "nav-search"] {
                         assert_eq!(count(rt, key), 1, "{context}: {key}");
-                        let expected = if narrow && key == "nav-search" {
+                        let expected = if !narrow && key == "nav-search" {
                             &sidebar
                         } else {
                             &parent
@@ -2676,8 +2678,8 @@ mod tests {
         assert!(toggle.rect[0] + toggle.rect[2] <= WIDE + 0.5, "{context}");
         let search = el(rt, "nav-search");
         assert!(
-            search.path.starts_with(&format!("{}/", drawer_el.path)),
-            "{context}: the search field stays in the drawer"
+            search.path.starts_with(&format!("{}/", header.path)),
+            "{context}: the search stays in the header"
         );
         assert!(search.rect[0] + search.rect[2] <= WIDE + 0.5, "{context}");
     }
