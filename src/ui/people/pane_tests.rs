@@ -77,6 +77,36 @@ fn rows(pane: &[ElementInfo], section: &str) -> Vec<String> {
 }
 
 #[test]
+fn person_pane_orders_open_tasks_before_meetings_and_hides_empty_sections() {
+    let mut rt = fixture(1320.0, 820.0);
+    let name = "Priya Nair";
+    let titles = ["Kickoff", "Kickoff", "Review", "Kickoff", "Kickoff"];
+    rt.update(|s, _| seed(s, name, "Design", &titles, "priya@brightside.example"));
+    rt.on_key = Some(ui::on_key);
+    settle(&mut rt);
+    tap(&mut rt, "nav-people");
+    tap(&mut rt, "person-open-priya nair");
+    settle(&mut rt);
+    let card = pane(&rt);
+    let y = |text: &str| {
+        card.iter()
+            .find(|el| el.text.as_deref() == Some(text))
+            .unwrap_or_else(|| panic!("missing {text}"))
+            .rect[1]
+    };
+    assert!(y("OPEN TASKS") < y("RECENT MEETINGS"));
+    assert!(!rows(&card, "tasks").is_empty());
+    assert!(!rows(&card, "meetings").is_empty());
+    assert!(rt.find("person-ask-priya nair").is_some());
+    rt.update(|s, _| s.tasks.all.clear());
+    settle(&mut rt);
+    let card = pane(&rt);
+    assert!(!card.iter().any(|el| el.text.as_deref() == Some("OPEN TASKS")));
+    assert!(card.iter().any(|el| el.text.as_deref() == Some("RECENT MEETINGS")));
+    assert!(rows(&card, "tasks").is_empty());
+}
+
+#[test]
 fn person_history() {
     let name = "ui::people::pane::tests::person_history";
     if isolated_process::run("SIDENOTE_PEOPLE_HISTORY_TEST", name, |_| {}) {
@@ -135,8 +165,10 @@ fn person_history() {
             "Our team",
             &chip,
             &last,
-            "Open tasks 3",
-            "Recent meetings 5",
+            "OPEN TASKS",
+            "3",
+            "RECENT MEETINGS",
+            "5",
         ] {
             assert!(texts.contains(&text), "{text}");
         }
@@ -174,7 +206,7 @@ fn person_history() {
     let empty = pane(&rt);
     let extra = |el: &ElementInfo| {
         let text = el.text.as_deref().unwrap_or_default();
-        el.key.as_deref() == Some("person-email-address") || text.starts_with("Open tasks ")
+        el.key.as_deref() == Some("person-email-address") || text.starts_with("OPEN TASKS")
     };
     assert!(rows(&empty, "tasks").is_empty() && !empty.iter().any(extra));
     rt.update(|s, _| s.meetings.clear());
