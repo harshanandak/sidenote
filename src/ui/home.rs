@@ -1238,21 +1238,18 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut state = State::new();
         state.meetings = vec![meeting(root.path(), TODAY, r#"{"title":"Quiet sync"}"#)];
-        let mut rt = enter_overview(state);
-        let text: Vec<_> = rt
-            .elements()
-            .iter()
-            .filter_map(|el| el.text.as_deref())
-            .collect();
+        let rt = enter_overview(state);
+        let text: Vec<_> = rt.elements().into_iter().filter_map(|el| el.text).collect();
+        let has = |row: &str| text.iter().any(|text| text == row);
         for row in [
             "A quiet page since yesterday: no new decisions or open questions.",
             "Decisions and open questions will land here after your next meeting.",
             "From 1 meeting since yesterday",
         ] {
-            assert!(text.contains(&row), "{row}");
+            assert!(has(row), "{row}");
         }
         for excluded in ["Decided", "Still open"] {
-            assert!(!text.contains(&excluded), "{excluded}");
+            assert!(!has(excluded), "{excluded}");
         }
         assert_eq!(
             brief_opener(0, 1),
