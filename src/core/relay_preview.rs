@@ -29,6 +29,13 @@ pub use versions::{Choice, Conflict, Resolution, current as conflicts};
 const STABLE_UNAVAILABLE: &str = "Relay sync is unavailable in Sidenote Stable.";
 
 fn require_dev() -> io::Result<()> {
+    #[cfg(feature = "desktop")]
+    if crate::desktop::startup::probe::active() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Relay is disabled for startup probes",
+        ));
+    }
     if matches!(super::CHANNEL, super::Channel::Stable) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -178,6 +185,10 @@ pub struct Settings {
 
 impl Settings {
     pub fn load(root: &Path) -> io::Result<Self> {
+        #[cfg(feature = "desktop")]
+        if crate::desktop::startup::probe::active() {
+            return Ok(Self::default());
+        }
         if matches!(super::CHANNEL, super::Channel::Stable) {
             return Ok(Self::default());
         }
