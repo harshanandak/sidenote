@@ -17,7 +17,8 @@ use std::{
 
 const RECORDS: &str = "update-activity.d";
 const LOCK: &str = "update-activity.lock";
-const WAITING: &str = "Wait for Ask, routing and notes jobs to finish before installing.";
+pub(super) const WAITING: &str =
+    "Wait for Ask, routing and notes jobs to finish before installing.";
 impl ActivityKind {
     fn label(self) -> &'static str {
         match self {
@@ -266,6 +267,8 @@ fn write(path: &Path, record: &Record) -> io::Result<()> {
 
 pub(super) enum AdmissionRefusal {
     Background,
+    /// Held, but with no record: the record is not written yet, or the holder keeps none.
+    Unknown,
     User(String),
 }
 
@@ -306,8 +309,9 @@ fn live_records(root: &Path) -> Vec<Record> {
 
 fn classified_refusal(root: &Path) -> AdmissionRefusal {
     let live = live_records(root);
-    // A hold whose record is not written yet counts as background until the drain deadline.
-    if live.iter().all(|record| record.kind.routine()) {
+    if live.is_empty() {
+        AdmissionRefusal::Unknown
+    } else if live.iter().all(|record| record.kind.routine()) {
         AdmissionRefusal::Background
     } else {
         let user: Vec<_> = live

@@ -2214,9 +2214,16 @@ fn admit_for_install(
         match activity::admit_once(root) {
             Ok(file) => return Ok(file),
             Err(activity::AdmissionRefusal::User(message)) => return Err(message),
-            Err(activity::AdmissionRefusal::Background) => {
+            // An unrecorded hold may be user work, so outliving the wait keeps the plain refusal.
+            Err(
+                refusal @ (activity::AdmissionRefusal::Background
+                | activity::AdmissionRefusal::Unknown),
+            ) => {
                 if Instant::now() >= deadline {
-                    return Err(BACKGROUND_FINISHING.into());
+                    return Err(match refusal {
+                        activity::AdmissionRefusal::Unknown => activity::WAITING.into(),
+                        _ => BACKGROUND_FINISHING.into(),
+                    });
                 }
                 (drain.sleep)(drain.poll);
             }

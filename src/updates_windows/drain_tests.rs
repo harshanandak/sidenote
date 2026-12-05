@@ -49,14 +49,19 @@ fn background_refusals_defer_without_promising_a_retry_loop() {
 }
 
 #[test]
-fn a_hold_without_a_record_is_drained_as_background() {
+fn a_hold_without_a_record_is_waited_on_then_refused_plainly() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
     let hold = activity_at(root, ActivityKind::Ask, None).unwrap();
     assert!(matches!(
         activity::admit_once(root),
-        Err(activity::AdmissionRefusal::Background)
+        Err(activity::AdmissionRefusal::Unknown)
     ));
+    // Its kind is unknown, so outliving the wait refuses like user work, not "background".
+    assert_eq!(
+        admit_for_install(root, timing(20, 5)).unwrap_err(),
+        activity::WAITING
+    );
     let release = thread::spawn(move || {
         thread::sleep(Duration::from_millis(20));
         drop(hold);
