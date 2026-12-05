@@ -2,7 +2,7 @@
   "version": 1,
   "scene_summary_sha256": "1e7acb605a272f3046c34f381cc7ccd6a98028787d6dcfbf4cb4d79ea0176aa1",
   "focused_ask_wrap": {"1320": [262, 714, 648, 90], "390": [12, 674, 366, 90]},
-  "provenance": "The Saved Meeting frames supply the desktop and stacked layouts. The approved Ask frame resolution uses a 20-point dock inset on both. Scroll and rail offsets are app-specific. Open-answer geometry is unspecified.",
+  "provenance": "The Saved Meeting frames supply the desktop and stacked layouts. The approved Ask frame resolution uses a 20-point dock inset on both. Scroll and rail offsets are app-specific. Nested bounds are layout-only. The scene test checks visibility. Open-answer geometry is unspecified.",
   "cases": [
     {
       "issue": 666, "nx_frames": ["meeting-summary"], "scene": "saved-meeting-baseline", "state": "idle",
@@ -11,26 +11,24 @@
       "at": 1, "events": [{"t": 0.5, "type": "mark", "name": "idle"}], "crop": [204, 48, 1116, 772],
       "outputs": {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"},
       "expected": [
-        {"key": "meeting-pane", "visible": true, "rect": [204, 48, 1116, 772]},
-        {"key": "ask-field", "visible": true, "rect": [266, 752, 640, 48]},
-        {"key": "meeting-title", "visible": true, "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "visible": true}, {"key": "meeting-duration", "visible": true},
-        {"key": "segment0", "visible": true, "props": {"label": "Summary", "itemSelected": true}},
-        {"key": "ctx-0", "visible": true, "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
-        {"key": "sec-next-steps", "visible": true, "props": {"text": "Next steps"}},
-        {"key": "meeting-next-step-title-0", "visible": true, "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "visible": true, "props": {"label": "Tasks"}}, {"key": "ask-input", "visible": true, "props": {"label": "Ask about this meeting"}},
-        {"key": "ask-thread", "visible": false}, {"key": "thread-scroll", "visible": false},
-        {"key": "sidebar-divider", "visible": true}, {"key": "meeting-rail-scroll", "visible": true},
-        {"key": "meeting-sections", "visible": false}
+        {"key": "meeting-pane", "layout_rect": [204, 48, 1116, 772]},
+        {"key": "ask-field", "layout_rect": [266, 752, 640, 48]},
+        {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
+        {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
+        {"key": "sec-next-steps", "props": {"text": "Next steps"}},
+        {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
+        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "sidebar-divider", "props": {"role": "group"}}, {"key": "meeting-rail-scroll", "props": {"role": "group"}}
       ],
       "relationships": [
-        ["meeting-pane", "bottom", "ask-field", "bottom", 20], ["meeting-scroll", "top", "meeting-header", "bottom", 0],
-        ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0], ["meeting-scroll", "left", "meeting-header", "left", 0],
-        ["meeting-scroll", "right", "meeting-header", "right", 0], ["meeting-pane", "left", "sidebar-divider", "right", 0],
-        ["meeting-title", "left", "ask-field", "left", 0], ["meeting-rail-scroll", "left", "ask-field", "right", 48],
-        ["meeting-rail-scroll", "width", "meeting-actions", "width", 0], ["meeting-pane", "right", "meeting-rail-scroll", "right", 62],
-        ["meeting-rail-scroll", "top", "meeting-pane", "top", 6], ["meeting-back", "left", "meeting-pane", "left", 24]
+        {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-pane", "left", "sidebar-divider", "right", 0]},
+        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "width", "meeting-actions", "width", 0]}, {"basis": "layout", "compare": ["meeting-pane", "right", "meeting-rail-scroll", "right", 62]},
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 24]}
       ]
     },
     {
@@ -40,26 +38,24 @@
       "at": 1, "events": [{"t": 0.5, "type": "mark", "name": "idle"}], "crop": [204, 48, 1116, 772],
       "outputs": {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"},
       "expected": [
-        {"key": "meeting-pane", "visible": true, "rect": [204, 48, 1116, 772]},
-        {"key": "ask-field", "visible": true, "rect": [266, 752, 640, 48]},
-        {"key": "meeting-title", "visible": true, "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "visible": true}, {"key": "meeting-duration", "visible": true},
-        {"key": "segment0", "visible": true, "props": {"label": "Summary", "itemSelected": true}},
-        {"key": "ctx-0", "visible": true, "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
-        {"key": "sec-next-steps", "visible": true, "props": {"text": "Next steps"}},
-        {"key": "meeting-next-step-title-0", "visible": true, "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "visible": true, "props": {"label": "Tasks"}}, {"key": "ask-input", "visible": true, "props": {"label": "Ask about this meeting"}},
-        {"key": "ask-thread", "visible": false}, {"key": "thread-scroll", "visible": false},
-        {"key": "sidebar-divider", "visible": true}, {"key": "meeting-rail-scroll", "visible": true},
-        {"key": "meeting-sections", "visible": false}
+        {"key": "meeting-pane", "layout_rect": [204, 48, 1116, 772]},
+        {"key": "ask-field", "layout_rect": [266, 752, 640, 48]},
+        {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
+        {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
+        {"key": "sec-next-steps", "props": {"text": "Next steps"}},
+        {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
+        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "sidebar-divider", "props": {"role": "group"}}, {"key": "meeting-rail-scroll", "props": {"role": "group"}}
       ],
       "relationships": [
-        ["meeting-pane", "bottom", "ask-field", "bottom", 20], ["meeting-scroll", "top", "meeting-header", "bottom", 0],
-        ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0], ["meeting-scroll", "left", "meeting-header", "left", 0],
-        ["meeting-scroll", "right", "meeting-header", "right", 0], ["meeting-pane", "left", "sidebar-divider", "right", 0],
-        ["meeting-title", "left", "ask-field", "left", 0], ["meeting-rail-scroll", "left", "ask-field", "right", 48],
-        ["meeting-rail-scroll", "width", "meeting-actions", "width", 0], ["meeting-pane", "right", "meeting-rail-scroll", "right", 62],
-        ["meeting-rail-scroll", "top", "meeting-pane", "top", 6], ["meeting-back", "left", "meeting-pane", "left", 24]
+        {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-pane", "left", "sidebar-divider", "right", 0]},
+        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "width", "meeting-actions", "width", 0]}, {"basis": "layout", "compare": ["meeting-pane", "right", "meeting-rail-scroll", "right", 62]},
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 24]}
       ]
     },
     {
@@ -69,26 +65,24 @@
       "at": 1, "events": [{"t": 0.5, "type": "mark", "name": "idle"}], "crop": [204, 48, 1116, 772],
       "outputs": {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"},
       "expected": [
-        {"key": "meeting-pane", "visible": true, "rect": [204, 48, 1116, 772]},
-        {"key": "ask-field", "visible": true, "rect": [266, 752, 640, 48]},
-        {"key": "meeting-title", "visible": true, "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "visible": true}, {"key": "meeting-duration", "visible": true},
-        {"key": "segment0", "visible": true, "props": {"label": "Summary", "itemSelected": true}},
-        {"key": "ctx-0", "visible": true, "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
-        {"key": "sec-next-steps", "visible": true, "props": {"text": "Next steps"}},
-        {"key": "meeting-next-step-title-0", "visible": true, "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "visible": true, "props": {"label": "Tasks"}}, {"key": "ask-input", "visible": true, "props": {"label": "Ask about this meeting"}},
-        {"key": "ask-thread", "visible": false}, {"key": "thread-scroll", "visible": false},
-        {"key": "sidebar-divider", "visible": true}, {"key": "meeting-rail-scroll", "visible": true},
-        {"key": "meeting-sections", "visible": false}
+        {"key": "meeting-pane", "layout_rect": [204, 48, 1116, 772]},
+        {"key": "ask-field", "layout_rect": [266, 752, 640, 48]},
+        {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
+        {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
+        {"key": "sec-next-steps", "props": {"text": "Next steps"}},
+        {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
+        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "sidebar-divider", "props": {"role": "group"}}, {"key": "meeting-rail-scroll", "props": {"role": "group"}}
       ],
       "relationships": [
-        ["meeting-pane", "bottom", "ask-field", "bottom", 20], ["meeting-scroll", "top", "meeting-header", "bottom", 0],
-        ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0], ["meeting-scroll", "left", "meeting-header", "left", 0],
-        ["meeting-scroll", "right", "meeting-header", "right", 0], ["meeting-pane", "left", "sidebar-divider", "right", 0],
-        ["meeting-title", "left", "ask-field", "left", 0], ["meeting-rail-scroll", "left", "ask-field", "right", 48],
-        ["meeting-rail-scroll", "width", "meeting-actions", "width", 0], ["meeting-pane", "right", "meeting-rail-scroll", "right", 62],
-        ["meeting-rail-scroll", "top", "meeting-pane", "top", 6], ["meeting-back", "left", "meeting-pane", "left", 24]
+        {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-pane", "left", "sidebar-divider", "right", 0]},
+        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "width", "meeting-actions", "width", 0]}, {"basis": "layout", "compare": ["meeting-pane", "right", "meeting-rail-scroll", "right", 62]},
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 24]}
       ]
     },
     {
@@ -98,26 +92,24 @@
       "at": 1, "events": [{"t": 0.5, "type": "mark", "name": "idle"}], "crop": [204, 48, 1116, 772],
       "outputs": {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"},
       "expected": [
-        {"key": "meeting-pane", "visible": true, "rect": [204, 48, 1116, 772]},
-        {"key": "ask-field", "visible": true, "rect": [266, 752, 640, 48]},
-        {"key": "meeting-title", "visible": true, "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "visible": true}, {"key": "meeting-duration", "visible": true},
-        {"key": "segment0", "visible": true, "props": {"label": "Summary", "itemSelected": true}},
-        {"key": "ctx-0", "visible": true, "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
-        {"key": "sec-next-steps", "visible": true, "props": {"text": "Next steps"}},
-        {"key": "meeting-next-step-title-0", "visible": true, "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "visible": true, "props": {"label": "Tasks"}}, {"key": "ask-input", "visible": true, "props": {"label": "Ask about this meeting"}},
-        {"key": "ask-thread", "visible": false}, {"key": "thread-scroll", "visible": false},
-        {"key": "sidebar-divider", "visible": true}, {"key": "meeting-rail-scroll", "visible": true},
-        {"key": "meeting-sections", "visible": false}
+        {"key": "meeting-pane", "layout_rect": [204, 48, 1116, 772]},
+        {"key": "ask-field", "layout_rect": [266, 752, 640, 48]},
+        {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
+        {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
+        {"key": "sec-next-steps", "props": {"text": "Next steps"}},
+        {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
+        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "sidebar-divider", "props": {"role": "group"}}, {"key": "meeting-rail-scroll", "props": {"role": "group"}}
       ],
       "relationships": [
-        ["meeting-pane", "bottom", "ask-field", "bottom", 20], ["meeting-scroll", "top", "meeting-header", "bottom", 0],
-        ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0], ["meeting-scroll", "left", "meeting-header", "left", 0],
-        ["meeting-scroll", "right", "meeting-header", "right", 0], ["meeting-pane", "left", "sidebar-divider", "right", 0],
-        ["meeting-title", "left", "ask-field", "left", 0], ["meeting-rail-scroll", "left", "ask-field", "right", 48],
-        ["meeting-rail-scroll", "width", "meeting-actions", "width", 0], ["meeting-pane", "right", "meeting-rail-scroll", "right", 62],
-        ["meeting-rail-scroll", "top", "meeting-pane", "top", 6], ["meeting-back", "left", "meeting-pane", "left", 24]
+        {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-pane", "left", "sidebar-divider", "right", 0]},
+        {"basis": "layout", "compare": ["meeting-title", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-rail-scroll", "left", "ask-field", "right", 48]},
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "width", "meeting-actions", "width", 0]}, {"basis": "layout", "compare": ["meeting-pane", "right", "meeting-rail-scroll", "right", 62]},
+        {"basis": "layout", "compare": ["meeting-rail-scroll", "top", "meeting-pane", "top", 6]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 24]}
       ]
     },
     {
@@ -127,25 +119,23 @@
       "at": 1, "events": [{"t": 0.5, "type": "mark", "name": "idle"}], "crop": [0, 48, 390, 732],
       "outputs": {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"},
       "expected": [
-        {"key": "meeting-pane", "visible": true, "rect": [0, 48, 390, 732]},
-        {"key": "ask-field", "visible": true, "rect": [16, 712, 358, 48]},
-        {"key": "meeting-title", "visible": true, "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "visible": true}, {"key": "meeting-duration", "visible": true},
-        {"key": "segment0", "visible": true, "props": {"label": "Summary", "itemSelected": true}},
-        {"key": "ctx-0", "visible": true, "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
-        {"key": "sec-next-steps", "visible": true, "props": {"text": "Next steps"}},
-        {"key": "meeting-next-step-title-0", "visible": true, "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "visible": true, "props": {"label": "Tasks"}}, {"key": "ask-input", "visible": true, "props": {"label": "Ask about this meeting"}},
-        {"key": "ask-thread", "visible": false}, {"key": "thread-scroll", "visible": false},
-        {"key": "meeting-sections", "visible": true, "props": {"label": "Sections"}},
-        {"key": "sidebar-divider", "visible": false}, {"key": "meeting-rail-scroll", "visible": false}
+        {"key": "meeting-pane", "layout_rect": [0, 48, 390, 732]},
+        {"key": "ask-field", "layout_rect": [16, 712, 358, 48]},
+        {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
+        {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
+        {"key": "sec-next-steps", "props": {"text": "Next steps"}},
+        {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
+        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-sections", "props": {"label": "Sections"}}
       ],
       "relationships": [
-        ["meeting-pane", "bottom", "ask-field", "bottom", 20], ["meeting-scroll", "top", "meeting-header", "bottom", 0],
-        ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0], ["meeting-scroll", "left", "meeting-header", "left", 0],
-        ["meeting-scroll", "right", "meeting-header", "right", 0], ["meeting-back", "left", "meeting-pane", "left", 16],
-        ["meeting-actions", "left", "ask-field", "left", 0], ["meeting-actions", "right", "ask-field", "right", 0],
-        ["meeting-actions", "top", "meeting-next-steps", "bottom", 28], ["more-meeting-1793955600000-666-button", "right", "ask-field", "right", 0]
+        {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 16]},
+        {"basis": "layout", "compare": ["meeting-actions", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-actions", "right", "ask-field", "right", 0]},
+        {"basis": "layout", "compare": ["meeting-actions", "top", "meeting-next-steps", "bottom", 28]}, {"basis": "layout", "compare": ["more-meeting-1793955600000-666-button", "right", "ask-field", "right", 0]}
       ]
     },
     {
@@ -155,25 +145,23 @@
       "at": 1, "events": [{"t": 0.5, "type": "mark", "name": "idle"}], "crop": [0, 48, 390, 732],
       "outputs": {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"},
       "expected": [
-        {"key": "meeting-pane", "visible": true, "rect": [0, 48, 390, 732]},
-        {"key": "ask-field", "visible": true, "rect": [16, 712, 358, 48]},
-        {"key": "meeting-title", "visible": true, "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "visible": true}, {"key": "meeting-duration", "visible": true},
-        {"key": "segment0", "visible": true, "props": {"label": "Summary", "itemSelected": true}},
-        {"key": "ctx-0", "visible": true, "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
-        {"key": "sec-next-steps", "visible": true, "props": {"text": "Next steps"}},
-        {"key": "meeting-next-step-title-0", "visible": true, "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "visible": true, "props": {"label": "Tasks"}}, {"key": "ask-input", "visible": true, "props": {"label": "Ask about this meeting"}},
-        {"key": "ask-thread", "visible": false}, {"key": "thread-scroll", "visible": false},
-        {"key": "meeting-sections", "visible": true, "props": {"label": "Sections"}},
-        {"key": "sidebar-divider", "visible": false}, {"key": "meeting-rail-scroll", "visible": false}
+        {"key": "meeting-pane", "layout_rect": [0, 48, 390, 732]},
+        {"key": "ask-field", "layout_rect": [16, 712, 358, 48]},
+        {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
+        {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
+        {"key": "sec-next-steps", "props": {"text": "Next steps"}},
+        {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
+        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-sections", "props": {"label": "Sections"}}
       ],
       "relationships": [
-        ["meeting-pane", "bottom", "ask-field", "bottom", 20], ["meeting-scroll", "top", "meeting-header", "bottom", 0],
-        ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0], ["meeting-scroll", "left", "meeting-header", "left", 0],
-        ["meeting-scroll", "right", "meeting-header", "right", 0], ["meeting-back", "left", "meeting-pane", "left", 16],
-        ["meeting-actions", "left", "ask-field", "left", 0], ["meeting-actions", "right", "ask-field", "right", 0],
-        ["meeting-actions", "top", "meeting-next-steps", "bottom", 28], ["more-meeting-1793955600000-666-button", "right", "ask-field", "right", 0]
+        {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 16]},
+        {"basis": "layout", "compare": ["meeting-actions", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-actions", "right", "ask-field", "right", 0]},
+        {"basis": "layout", "compare": ["meeting-actions", "top", "meeting-next-steps", "bottom", 28]}, {"basis": "layout", "compare": ["more-meeting-1793955600000-666-button", "right", "ask-field", "right", 0]}
       ]
     },
     {
@@ -183,25 +171,23 @@
       "at": 1, "events": [{"t": 0.5, "type": "mark", "name": "idle"}], "crop": [0, 48, 390, 732],
       "outputs": {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"},
       "expected": [
-        {"key": "meeting-pane", "visible": true, "rect": [0, 48, 390, 732]},
-        {"key": "ask-field", "visible": true, "rect": [16, 712, 358, 48]},
-        {"key": "meeting-title", "visible": true, "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "visible": true}, {"key": "meeting-duration", "visible": true},
-        {"key": "segment0", "visible": true, "props": {"label": "Summary", "itemSelected": true}},
-        {"key": "ctx-0", "visible": true, "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
-        {"key": "sec-next-steps", "visible": true, "props": {"text": "Next steps"}},
-        {"key": "meeting-next-step-title-0", "visible": true, "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "visible": true, "props": {"label": "Tasks"}}, {"key": "ask-input", "visible": true, "props": {"label": "Ask about this meeting"}},
-        {"key": "ask-thread", "visible": false}, {"key": "thread-scroll", "visible": false},
-        {"key": "meeting-sections", "visible": true, "props": {"label": "Sections"}},
-        {"key": "sidebar-divider", "visible": false}, {"key": "meeting-rail-scroll", "visible": false}
+        {"key": "meeting-pane", "layout_rect": [0, 48, 390, 732]},
+        {"key": "ask-field", "layout_rect": [16, 712, 358, 48]},
+        {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
+        {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
+        {"key": "sec-next-steps", "props": {"text": "Next steps"}},
+        {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
+        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-sections", "props": {"label": "Sections"}}
       ],
       "relationships": [
-        ["meeting-pane", "bottom", "ask-field", "bottom", 20], ["meeting-scroll", "top", "meeting-header", "bottom", 0],
-        ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0], ["meeting-scroll", "left", "meeting-header", "left", 0],
-        ["meeting-scroll", "right", "meeting-header", "right", 0], ["meeting-back", "left", "meeting-pane", "left", 16],
-        ["meeting-actions", "left", "ask-field", "left", 0], ["meeting-actions", "right", "ask-field", "right", 0],
-        ["meeting-actions", "top", "meeting-next-steps", "bottom", 28], ["more-meeting-1793955600000-666-button", "right", "ask-field", "right", 0]
+        {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 16]},
+        {"basis": "layout", "compare": ["meeting-actions", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-actions", "right", "ask-field", "right", 0]},
+        {"basis": "layout", "compare": ["meeting-actions", "top", "meeting-next-steps", "bottom", 28]}, {"basis": "layout", "compare": ["more-meeting-1793955600000-666-button", "right", "ask-field", "right", 0]}
       ]
     },
     {
@@ -211,25 +197,23 @@
       "at": 1, "events": [{"t": 0.5, "type": "mark", "name": "idle"}], "crop": [0, 48, 390, 732],
       "outputs": {"png": "frame.png", "tree": "tree.json", "crop": "crop.png"},
       "expected": [
-        {"key": "meeting-pane", "visible": true, "rect": [0, 48, 390, 732]},
-        {"key": "ask-field", "visible": true, "rect": [16, 712, 358, 48]},
-        {"key": "meeting-title", "visible": true, "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
-        {"key": "meeting-facts", "visible": true}, {"key": "meeting-duration", "visible": true},
-        {"key": "segment0", "visible": true, "props": {"label": "Summary", "itemSelected": true}},
-        {"key": "ctx-0", "visible": true, "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
-        {"key": "sec-next-steps", "visible": true, "props": {"text": "Next steps"}},
-        {"key": "meeting-next-step-title-0", "visible": true, "props": {"text": "Share the revised map"}},
-        {"key": "meeting-task-count", "visible": true, "props": {"label": "Tasks"}}, {"key": "ask-input", "visible": true, "props": {"label": "Ask about this meeting"}},
-        {"key": "ask-thread", "visible": false}, {"key": "thread-scroll", "visible": false},
-        {"key": "meeting-sections", "visible": true, "props": {"label": "Sections"}},
-        {"key": "sidebar-divider", "visible": false}, {"key": "meeting-rail-scroll", "visible": false}
+        {"key": "meeting-pane", "layout_rect": [0, 48, 390, 732]},
+        {"key": "ask-field", "layout_rect": [16, 712, 358, 48]},
+        {"key": "meeting-title", "props": {"help": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners"}},
+        {"key": "meeting-facts", "props": {"role": "text"}}, {"key": "meeting-duration", "props": {"role": "group"}},
+        {"key": "segment0", "props": {"label": "Summary", "itemSelected": true}},
+        {"key": "ctx-0", "props": {"text": "Review the route maps and the café welcome desk before the open house. स्वागत!"}},
+        {"key": "sec-next-steps", "props": {"text": "Next steps"}},
+        {"key": "meeting-next-step-title-0", "props": {"text": "Share the revised map"}},
+        {"key": "meeting-task-count", "props": {"label": "Tasks"}}, {"key": "input", "props": {"label": "Ask about this meeting"}},
+        {"key": "meeting-sections", "props": {"label": "Sections"}}
       ],
       "relationships": [
-        ["meeting-pane", "bottom", "ask-field", "bottom", 20], ["meeting-scroll", "top", "meeting-header", "bottom", 0],
-        ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0], ["meeting-scroll", "left", "meeting-header", "left", 0],
-        ["meeting-scroll", "right", "meeting-header", "right", 0], ["meeting-back", "left", "meeting-pane", "left", 16],
-        ["meeting-actions", "left", "ask-field", "left", 0], ["meeting-actions", "right", "ask-field", "right", 0],
-        ["meeting-actions", "top", "meeting-next-steps", "bottom", 28], ["more-meeting-1793955600000-666-button", "right", "ask-field", "right", 0]
+        {"basis": "layout", "compare": ["ask-field", "bottom", "meeting-pane", "bottom", -20]}, {"basis": "layout", "compare": ["meeting-scroll", "top", "meeting-header", "bottom", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "bottom", "meeting-bottom-bar", "top", 0]}, {"basis": "layout", "compare": ["meeting-scroll", "left", "meeting-header", "left", 0]},
+        {"basis": "layout", "compare": ["meeting-scroll", "right", "meeting-header", "right", 0]}, {"basis": "layout", "compare": ["meeting-back", "left", "meeting-pane", "left", 16]},
+        {"basis": "layout", "compare": ["meeting-actions", "left", "ask-field", "left", 0]}, {"basis": "layout", "compare": ["meeting-actions", "right", "ask-field", "right", 0]},
+        {"basis": "layout", "compare": ["meeting-actions", "top", "meeting-next-steps", "bottom", 28]}, {"basis": "layout", "compare": ["more-meeting-1793955600000-666-button", "right", "ask-field", "right", 0]}
       ]
     }
   ]

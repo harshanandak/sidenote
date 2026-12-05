@@ -96,13 +96,14 @@ mod tests {
             assert_eq!(case["scene"], NAME);
             let point = |v: &Value| v.as_f64().unwrap() as f32;
             let width = point(&case["size"][0]);
+            let height = point(&case["size"][1]);
             let desktop = width == 1320.0;
             let mut s = State::new();
             scene(&mut s);
             let mut rt = Runtime::with_text(
                 s,
                 view,
-                (width, point(&case["size"][1])),
+                (width, height),
                 Env::new(case["theme"] == "dark", point(&case["scale"])),
                 TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
             );
@@ -114,16 +115,30 @@ mod tests {
                 rt.frame(0.0);
             };
             settle(&mut rt);
-            for key in ["meeting-next-step-title-0", "meeting-task-count"] {
-                assert!(rt.find(key).is_some(), "{key} must be visible at {width}");
-            }
-            assert_eq!(rt.find("meeting-sections").is_none(), desktop);
             let expected = case["expected"].as_array().unwrap();
-            let field = &expected.iter().find(|e| e["key"] == "ask-field").unwrap()["rect"];
+            let elements = rt.elements();
+            let shown = |key: &str| {
+                elements.iter().any(|e| {
+                    let [x, y, w, h] = e.visible;
+                    e.key.as_deref() == Some(key)
+                        && e.opacity > 0.0
+                        && !e.exiting
+                        && x.max(0.0) < (x + w).min(width)
+                        && y.max(0.0) < (y + h).min(height)
+                })
+            };
+            for e in expected {
+                let key = e["key"].as_str().unwrap();
+                assert!(shown(key), "{key} must be visible at {width}");
+            }
+            assert!(shown("meeting-sections") != desktop);
+            assert!(shown("sidebar-divider") == desktop);
+            assert!(shown("meeting-rail-scroll") == desktop);
+            assert!(!shown("ask-thread") && !shown("thread-scroll"));
+            let field = &expected.iter().find(|e| e["key"] == "ask-field").unwrap()["layout_rect"];
             let focus = &contract["focused_ask_wrap"][if desktop { "1320" } else { "390" }];
             let rect = |value: &Value| std::array::from_fn(|index| point(&value[index]));
             let (field, focus) = (rect(field), rect(focus));
-            let height = point(&case["size"][1]);
             assert_eq!(height - field[1] - field[3], 20.0);
             assert_eq!(height - focus[1] - focus[3], 16.0);
             let bounds = |rt: &Runtime<State>, key, expect: [f32; 4]| {
