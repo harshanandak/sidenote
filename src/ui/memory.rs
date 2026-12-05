@@ -17,11 +17,11 @@ use chrono::{DateTime, Local, NaiveDate};
 use rune::{El, Key, KeyEvent, TextEdit, Transition, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea, TextInput};
 use sidenote::core::memory::{
-    AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryRecord, MemorySource, MemoryStore,
-    MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp, RecordStatus, RecordType,
-    RevisionRequest,
+    AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryFile, MemoryRecord, MemorySource,
+    MemoryStore, MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp, RecordStatus,
+    RecordType, RevisionRequest,
 };
-use std::{collections::HashMap, io, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
 mod landing;
 mod layout;
 pub(super) mod settled;
@@ -99,9 +99,11 @@ pub struct MemState {
     rewrites: HashMap<String, Rewrite>,
     earlier_wording: Option<String>,
     pub result: Option<String>,
-    pub projects: sidenote::core::Projects,
+    // The replacement methods invalidate the toolbar counts when these inputs change.
+    projects: sidenote::core::Projects,
     pub records: Vec<MemoryRecord>,
     pub proposals: Vec<PendingProposal>,
+    filter_count_cache: RefCell<Option<layout::CachedFilterCounts>>,
     pub events: Vec<MemoryEvent>,
     history: Vec<HistoryRow>,
     comments_not_used: Vec<(String, String)>,
@@ -167,6 +169,7 @@ impl Default for MemState {
             projects: sidenote::core::Projects::default(),
             records: Vec::new(),
             proposals: Vec::new(),
+            filter_count_cache: RefCell::new(None),
             events: Vec::new(),
             history: Vec::new(),
             comments_not_used: Vec::new(),
@@ -424,7 +427,7 @@ impl MemState {
     fn apply_snapshot(&mut self, snapshot: Snapshot) {
         self.today = Local::now().date_naive();
         self.settled = snapshot.settled;
-        self.projects = snapshot.projects;
+        self.replace_projects(snapshot.projects);
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
         self.apply_file(snapshot.file);
         self.preview = snapshot.preview;
@@ -449,13 +452,7 @@ impl MemState {
         let file = view.file;
         self.migrated = file.migration.is_some();
         self.accepted_at = file.migration.as_ref().map(|m| m.accepted_at.clone());
-        self.records = file.records;
-        self.events = file.events;
-        self.proposals = file
-            .proposals
-            .into_iter()
-            .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
-            .collect();
+        let changed = self.replace_entries(file) || changed;
         if let Some(id) = &self.comment_for
             && !self.proposals.iter().any(|p| p.proposal.id == *id)
         {
@@ -463,6 +460,44 @@ impl MemState {
             return true;
         }
         changed
+    }
+
+    pub(super) fn replace_entries(&mut self, file: MemoryFile) -> bool {
+        let proposals: Vec<_> = file
+            .proposals
+            .into_iter()
+            .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
+            .collect();
+        let changed = self.records != file.records || self.proposals != proposals;
+        if changed {
+            self.invalidate_filter_counts();
+        }
+        self.records = file.records;
+        self.proposals = proposals;
+        self.events = file.events;
+        changed
+    }
+
+    pub(super) fn replace_record(&mut self, id: &str, record: &MemoryRecord) {
+        if let Some(existing) = self.records.iter_mut().find(|r| r.id == id)
+            && *existing != *record
+        {
+            *existing = record.clone();
+            self.invalidate_filter_counts();
+        }
+    }
+
+    pub(super) fn replace_projects(&mut self, projects: sidenote::core::Projects) -> bool {
+        let changed = super::different(&self.projects, &projects);
+        self.projects = projects;
+        if changed {
+            self.invalidate_filter_counts();
+        }
+        changed
+    }
+
+    fn invalidate_filter_counts(&mut self) {
+        *self.filter_count_cache.get_mut() = None;
     }
 
     fn dirty_proposal(&self) -> Option<&PendingProposal> {
@@ -3726,7 +3761,16 @@ mod refresh_tests {
         assert!(rt.state.memory.panel);
         rt.update(|s, _| {
             s.close_record();
-            s.memory.proposals.retain(|pp| pp.proposal.id != "sample");
+            s.memory.replace_entries(MemoryFile {
+                proposals: s
+                    .memory
+                    .proposals
+                    .iter()
+                    .filter(|pp| pp.proposal.id != "sample")
+                    .cloned()
+                    .collect(),
+                ..Default::default()
+            });
         });
         rt.frame(0.0);
         assert!(has_text(&rt, "No proposals match these filters"));
@@ -3734,7 +3778,9 @@ mod refresh_tests {
         click_memory_key(&mut rt, "memory-clear-type");
         assert_eq!(rt.state.memory.shown_ids(), ["people-proposal"]);
         assert!(rt.find("mprop-people-proposal").is_some());
-        rt.update(|s, _| s.memory.proposals.clear());
+        rt.update(|s, _| {
+            s.memory.replace_entries(MemoryFile::default());
+        });
         rt.frame(0.0);
         assert!(has_text(&rt, "No proposals waiting"));
     }

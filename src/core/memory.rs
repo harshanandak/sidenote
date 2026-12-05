@@ -68,7 +68,7 @@ pub fn source_fingerprint(sources: &[MemorySource]) -> String {
     fingerprint(canonical)
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignment: Option<super::areas::Target>,
@@ -99,7 +99,7 @@ pub enum ProposalOp {
     Supersede,
     Retire,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MemoryProposal {
     #[serde(default)]
@@ -134,7 +134,7 @@ pub enum ProposalStatus {
     Accepted,
     Rejected,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingProposal {
     #[serde(flatten)]
     pub proposal: MemoryProposal,
@@ -146,7 +146,7 @@ pub struct PendingProposal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revision: Option<ProposalRevision>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposalRevision {
     basis: String,
     text: String,
