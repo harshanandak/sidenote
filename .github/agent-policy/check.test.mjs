@@ -138,7 +138,7 @@ for (const [rule, changed, edit] of [
   ["binary file", 0, (repo, file) => repo.write(file, Buffer.from([0, 9, 255]))],
   ["symlink", 2, (repo, file) => { repo.drop(file); symlinkSync("target.txt", join(repo.dir, file)); }],
   ["executable file", 0, (repo, file) => chmodSync(join(repo.dir, file), 0o755)],
-  ["submodule", 2, (repo, file) => { repo.drop(file); mkdirSync(join(repo.dir, file)); git(repo.dir, "update-index", "--cacheinfo", "160000," + "a".repeat(40) + "," + file); }],
+  ["submodule", 2, (repo, file) => { repo.drop(file); mkdirSync(join(repo.dir, file)); git(repo.dir, "update-index", "--cacheinfo", "160000," + git(repo.dir, "rev-parse", "HEAD") + "," + file); }],
 ]) {
   test(rule + " flags an otherwise small diff", (t) => {
     const repo = fixture(t);
