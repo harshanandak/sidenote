@@ -951,22 +951,49 @@ fn open_model_picker(s: &mut State, tx: &mut Tx) {
 #[cfg(test)]
 pub(super) type RunnerProbe = std::sync::Arc<dyn Fn() -> discovery::Outcome + Send + Sync>;
 
-fn start_runner_refresh(s: &mut State, tx: &mut Tx) {
-    let load = || super::discover_runners(discovery::snapshot());
-    #[cfg(test)]
-    let load = {
-        let probe = s.ask_settings.runner_probe.clone();
-        move || probe.map_or_else(load, |probe| probe())
-    };
-    let waker = s.waker.clone();
-    match s
-        .ask_settings
+// Real discovery runs as a child the worker can kill at its deadline. Unit tests stay in-process:
+// their binary has no `--discover-runners`.
+#[cfg(not(test))]
+fn begin_discovery(
+    s: &mut State,
+    now: f64,
+    wake: impl FnOnce() + Send + 'static,
+) -> Result<Option<f64>, String> {
+    let program = std::env::current_exe()
+        .map_err(|error| format!("Could not start runner discovery: {error}"))?;
+    let mut command = std::process::Command::new(program);
+    command
+        .arg("--discover-runners")
+        .arg("--data-dir")
+        .arg(core::state_dir());
+    s.ask_settings
         .runner_refresh
-        .start(tx.clock(), load, move || {
-            if let Some(wake) = waker {
-                wake();
-            }
-        }) {
+        .start_child(now, command, wake)
+}
+
+#[cfg(test)]
+fn begin_discovery(
+    s: &mut State,
+    now: f64,
+    wake: impl FnOnce() + Send + 'static,
+) -> Result<Option<f64>, String> {
+    let probe = s.ask_settings.runner_probe.clone();
+    let load = move || {
+        probe.map_or_else(
+            || super::discover_runners(discovery::snapshot()),
+            |probe| probe(),
+        )
+    };
+    s.ask_settings.runner_refresh.start(now, load, wake)
+}
+
+fn start_runner_refresh(s: &mut State, tx: &mut Tx) {
+    let waker = s.waker.clone();
+    match begin_discovery(s, tx.clock(), move || {
+        if let Some(wake) = waker {
+            wake();
+        }
+    }) {
         Ok(Some(deadline)) => {
             s.runner_error = None;
             tx.wake_at(deadline);
