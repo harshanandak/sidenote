@@ -18,6 +18,10 @@ const JSON_MAX: u64 = 16 * 1024 * 1024;
 const AUDIO_MAX: u64 = 2 * 1024 * 1024 * 1024;
 #[cfg(test)]
 thread_local! {static BODY_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };}
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FIXED_FILE_STAMP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 #[cfg(all(test, target_os = "linux"))]
 thread_local! {
     static AFTER_FILE_READ: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
@@ -35,6 +39,10 @@ fn stamp(file: &fs::File, directory: bool) -> io::Result<String> {
     #[cfg(unix)]
     if !directory && m.nlink() != 1 {
         return Err(invalid());
+    }
+    #[cfg(test)]
+    if !directory && FIXED_FILE_STAMP.get() {
+        return Ok("fixed".into());
     }
     #[cfg(unix)]
     return Ok(if directory {

@@ -115,7 +115,7 @@ fn parse_named_rolling(raw: &str, names: &SpeakerNames) -> Vec<LiveLine> {
 pub enum Read {
     /// The file is not there yet: Hex has not written a word.
     Waiting,
-    /// The transcript stamp and manifest outcome match the last read.
+    /// No change was detected in the transcript or manifest since the last read.
     Same,
     Lines(Vec<LiveLine>, Stamp),
 }
