@@ -1,0 +1,49 @@
+name: Agent policy
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: agent-policy-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Labels survive new commits, so a flagged synchronize run may pass with a label
+# applied to an older head. The lead removes and re-applies agent-strict-review
+# per head after a gate PASS on that head.
+jobs:
+  policy:
+    name: Advisory agent policy
+    runs-on: ${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+    steps:
+      - name: Check out head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out trusted base policy
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: policy-base
+          sparse-checkout: .github/agent-policy
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with: { node-version: '24', package-manager-cache: false }
+      - name: Run trusted policy gate
+        working-directory: head
+        shell: bash
+        run: |
+          test -f ../policy-base/.github/agent-policy/gate.ts || { echo "::error::missing trusted base policy gate; failing closed"; exit 2; }
+          node ../policy-base/.github/agent-policy/gate.ts "$BASE_SHA" "$HEAD_SHA"

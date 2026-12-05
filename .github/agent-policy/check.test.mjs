@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
 const policy = fileURLToPath(new URL("./check.ts", import.meta.url));
+const gate = fileURLToPath(new URL("./gate.ts", import.meta.url));
 const GIT_REPOSITORY_ENV = new Set([
   "GIT_DIR",
   "GIT_WORK_TREE",
@@ -303,4 +304,98 @@ test("base_copy_survives_head_edit", (t) => {
   repo.write("trusted-check.ts", git(repo.dir, "show", base + ":" + path) + "\n");
   const report = classify(repo.dir, base, head, "owner", join(repo.dir, "trusted-check.ts"));
   assert.deepEqual(report.files, [path]);
+});
+
+function runGate(cwd, base, head, names = [], env = {}) {
+  const result = spawnSync(process.execPath, [gate, base, head], {
+    cwd, encoding: "utf8", env: { ...gitEnv(), PR_LABELS_JSON: JSON.stringify(names), ...env },
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+function gateFixture(t) {
+  const repo = fixture(t);
+  repo.write(".github/agent-policy/check.ts", readFileSync(policy));
+  return { repo, base: repo.commit() };
+}
+
+test("gate clean passes without review label", (t) => {
+  const { repo, base } = gateFixture(t);
+  repo.write("README.md", lines(1));
+  const result = runGate(repo.dir, base, repo.commit());
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /"verdict": "clean"/);
+  assert.match(result.stdout, /agent policy: clean; pass/);
+});
+
+test("gate flagged fails without agent-strict-review and names the label", (t) => {
+  const { repo, base } = gateFixture(t);
+  repo.write("Cargo.toml", lines(1));
+  const result = runGate(repo.dir, base, repo.commit());
+  assert.equal(result.status, 1, result.stderr + result.stdout);
+  assert.match(result.stdout, /"verdict": "flagged"/);
+  assert.match(result.stderr, /agent-strict-review/);
+});
+
+test("gate flagged passes with agent-strict-review", (t) => {
+  const { repo, base } = gateFixture(t);
+  repo.write("Cargo.toml", lines(1));
+  const result = runGate(repo.dir, base, repo.commit(), ["agent-strict-review"]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /"verdict": "flagged"/);
+  assert.match(result.stdout, /pass because agent-strict-review is present/);
+});
+
+test("gate owner fails even with agent-strict-review", (t) => {
+  const { repo, base } = gateFixture(t);
+  repo.write("SECURITY.md", lines(1));
+  const result = runGate(repo.dir, base, repo.commit(), ["agent-strict-review"]);
+  assert.equal(result.status, 2, result.stderr + result.stdout);
+  assert.match(result.stdout, /"verdict": "owner"/);
+  assert.match(result.stderr, /human merge required/);
+});
+
+test("gate base_copy_survives_head_edit", (t) => {
+  const { repo, base } = gateFixture(t);
+  const path = ".github/agent-policy/check.ts";
+  repo.write(path, "console.log(JSON.stringify({ verdict: \"clean\", changed_lines: 0, files: [], findings: [] }));\n");
+  const result = runGate(repo.dir, base, repo.commit());
+  assert.equal(result.status, 2, result.stderr + result.stdout);
+  const report = JSON.parse(result.stdout);
+  assert.equal(report.verdict, "owner");
+  assert.deepEqual(report.files, [path]);
+});
+
+test("gate missing base copy fails closed", (t) => {
+  const repo = fixture(t);
+  const base = repo.commit();
+  repo.write("README.md", lines(1));
+  const result = runGate(repo.dir, base, repo.commit());
+  assert.equal(result.status, 2, result.stderr + result.stdout);
+  assert.match(result.stderr, /missing trusted base copy \.github\/agent-policy\/check\.ts/);
+  assert.match(result.stderr, /failing closed/);
+});
+
+test("gate missing commit objects fail closed", (t) => {
+  const { repo, base } = gateFixture(t);
+  const missing = "f".repeat(base.length);
+  for (const [baseSha, headSha, role] of [[missing, base, "base"], [base, missing, "head"]]) {
+    const result = runGate(repo.dir, baseSha, headSha);
+    assert.equal(result.status, 2, result.stderr + result.stdout);
+    assert.match(result.stderr, new RegExp("missing " + role + " commit object"));
+  }
+});
+
+test("label_on_stale_head_documented_behaviour", (t) => {
+  const { repo, base } = gateFixture(t);
+  repo.write("Cargo.toml", lines(1));
+  const labelledHead = repo.commit();
+  repo.write("README.md", "later commit\n");
+  const laterHead = repo.commit();
+  assert.notEqual(laterHead, labelledHead);
+  const result = runGate(repo.dir, base, laterHead, ["agent-strict-review"]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /"verdict": "flagged"/);
+  assert.match(result.stdout, /pass because agent-strict-review is present/);
 });
