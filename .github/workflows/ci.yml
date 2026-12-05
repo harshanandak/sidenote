@@ -743,7 +743,7 @@ jobs:
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
           SIDENOTE_SYNC_TEST_ARTIFACT_DIR="$(cygpath -aw "target/$CARGO_BUILD_TARGET/debug")" \
             inventory run sync --locked -p sidenote-sync --lib -- worker::tests::
-          inventory run integration --locked --features dev,asr-runtime -p sidenote --test idle_cpu --test relay_preview --test meeting_delete_storage --test meeting_delete_visibility
+          inventory run integration --locked --features dev,asr-runtime -p sidenote --test idle_cpu --test relay_preview --test meeting_delete_storage --test meeting_delete_visibility --test fs_notify_contract
           inventory verify
       - name: Publish test inventory
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
