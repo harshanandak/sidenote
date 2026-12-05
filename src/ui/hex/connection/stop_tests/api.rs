@@ -21,6 +21,8 @@ pub(super) struct Data {
     pub stop_changed: bool,
     pub stop_busy: bool,
     pub stop_state: Option<&'static str>,
+    pub stop_reply: Option<(u16, String)>,
+    pub stop_requests: Vec<serde_json::Value>,
     pub commands: Vec<String>,
     pub delay: Duration,
     pub stops: usize,
@@ -38,9 +40,49 @@ pub(super) struct Fixture {
     shutdown: Arc<AtomicBool>,
     worker: Option<JoinHandle<()>>,
 }
+fn stop_outcome(data: &mut Data, expected: Option<&str>, custom: bool) -> Value {
+    if custom {
+        return Value::Null;
+    }
+    let mismatched =
+        expected.is_some_and(|expected| data.id.is_some_and(|current| current != expected));
+    if data.stop_busy {
+        serde_json::json!({"version":6,"status":"error","code":"busy"})
+    } else if mismatched {
+        serde_json::json!({"version":6,"status":"error","code":"meeting-mismatch"})
+    } else if data.id.is_none() {
+        serde_json::json!({"version":6,"status":"done","changed":false})
+    } else {
+        if data.stop_changed {
+            data.id = None;
+            data.meeting_state = data.stop_state;
+        }
+        serde_json::json!({"version":6,"status":"done","changed":data.stop_changed})
+    }
+}
+pub(super) fn scoped_caps() -> Capabilities {
+    Capabilities::from([
+        (Feature::RecordStart, Support::Supported),
+        (Feature::RecordStop, Support::Supported),
+        (Feature::RecorderScopedStop, Support::Supported),
+    ])
+}
+
+fn legacy_caps() -> Capabilities {
+    Capabilities::from([
+        (Feature::RecordStart, Support::Supported),
+        (Feature::RecordStop, Support::Supported),
+    ])
+}
+
 impl Fixture {
     pub fn start() -> (Self, State, Instant) {
         Self::with_recording(Some("100-1"))
+    }
+    pub fn start_scoped() -> (Self, State, Instant) {
+        let (fixture, mut state, now) = Self::start();
+        state.hex_apply(Msg::Caps("test".into(), Ok(scoped_caps())));
+        (fixture, state, now)
     }
     pub fn start_idle() -> (Self, State, Instant) {
         Self::with_recording(None)
@@ -71,6 +113,8 @@ impl Fixture {
             stop_changed: true,
             stop_busy: false,
             stop_state: None,
+            stop_reply: None,
+            stop_requests: Vec::new(),
             commands: Vec::new(),
             delay: Duration::ZERO,
             stops: 0,
@@ -177,25 +221,38 @@ impl Fixture {
                         }
                     }
                     "meeting-stop" => {
-                        let (gate, reply) = {
+                        let expected = request["id"].as_str();
+                        let scoped = expected.is_some();
+                        let (gate, custom, reply) = {
                             let mut data = shared.lock().unwrap();
                             data.stops += 1;
+                            data.stop_requests.push(request.clone());
                             assert!(!data.stop_in_flight, "overlapping Hex Stop commands");
                             data.stop_in_flight = true;
-                            let reply = if data.stop_busy {
-                                serde_json::json!({"version":6,"status":"error","code":"busy"})
-                            } else {
-                                data.id = None;
-                                data.meeting_state = data.stop_state;
-                                serde_json::json!({"version":6,"status":"done","changed":data.stop_changed})
-                            };
-                            (data.stop_gate.take(), reply)
+                            let custom = data.stop_reply.take();
+                            let reply = (!scoped)
+                                .then(|| stop_outcome(&mut data, expected, custom.is_some()));
+                            (data.stop_gate.take(), custom, reply)
                         };
                         if let Some((received, release)) = gate {
                             let _ = received.send(());
                             let _ = release.recv_timeout(Duration::from_secs(5));
                         }
-                        shared.lock().unwrap().stop_in_flight = false;
+                        let reply = {
+                            let mut data = shared.lock().unwrap();
+                            data.stop_in_flight = false;
+                            reply.unwrap_or_else(|| {
+                                stop_outcome(&mut data, expected, custom.is_some())
+                            })
+                        };
+                        if let Some((status, body)) = custom {
+                            let _ = write!(
+                                reader.get_mut(),
+                                "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            return;
+                        }
                         reply
                     }
                     other => panic!("unexpected fake API command: {other}"),
@@ -224,13 +281,7 @@ impl Fixture {
             serde_json::json!({"port":port,"token":"fixture"}).to_string(),
         )
         .unwrap();
-        state.hex_apply(Msg::Caps(
-            "test".into(),
-            Ok(Capabilities::from([
-                (Feature::RecordStart, Support::Supported),
-                (Feature::RecordStop, Support::Supported),
-            ])),
-        ));
+        state.hex_apply(Msg::Caps("test".into(), Ok(legacy_caps())));
         let now = Instant::now() + Duration::from_secs(3600);
         let good = state.hex.engine.status_for_command().unwrap();
         state.hex_status_at(Ok(good), now);
