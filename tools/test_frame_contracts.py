@@ -48,11 +48,16 @@ class ContractRunnerTests(unittest.TestCase):
 
     def test_preserves_exact_viewport_at_125_percent(self):
         for size, physical in [((1320, 820), (1650, 1025)), ((390, 780), (488, 975))]:
-            with self.subTest(size=size):
-                args = runner.contract_render_args(case(size), self.root)
-                self.assertEqual(args[:4], ["--size", f"{size[0]}x{size[1]}", "--scale", "1.25"])
-                self.check_frame(case(size), physical=physical)
-                self.check_frame(case(size), physical=size, error="dimensions")
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                args = runner.contract_render_args(case(size), root)
+                self.assertEqual(args[args.index("--size") + 1], f"{size[0]}x{size[1]}")
+                self.assertEqual(args[args.index("--scale") + 1], "1.25")
+                receipt = self.write_frame(root, case(size), physical)
+                assert_composed(root, receipt)
+                receipt = self.write_frame(root, case(size), (size[0], size[1]))
+                with self.assertRaisesRegex(ValueError, "dimensions"):
+                    assert_composed(root, receipt)
 
     def test_integer_crop_rounds_origin_and_size_at_both_scales(self):
         for scale, physical, region in [(1, (390, 780), (2, 6, 6, 4)),
@@ -133,17 +138,19 @@ class ContractRunnerTests(unittest.TestCase):
 
     def test_each_registered_screen_has_composed_cases(self):
         self.assertEqual(set(runner.FRAME_CONTRACTS), {"saved-meeting", "ask", "live-pill"})
-        cases = [case(size, scale, theme) for size, scale, theme in MATRIX]
-        for screen, path in runner.FRAME_CONTRACTS.items():
-            self.assertEqual(path.name, f"{screen}.json")
-            contract = self.root / path.name
-            for rows in ([], cases[:-1], cases):
-                contract.write_text(json.dumps(dict(version=1, cases=rows)), encoding="utf-8")
-                if rows == cases:
-                    self.assertEqual(load_contract(contract)["cases"], cases)
-                else:
-                    with self.assertRaisesRegex(ValueError, "cases|matrix"):
-                        load_contract(contract)
+        with tempfile.TemporaryDirectory() as directory:
+            for screen, path in runner.FRAME_CONTRACTS.items():
+                with self.subTest(screen=screen):
+                    self.assertEqual(path.name, f"{screen}.json")
+                    contract = Path(directory) / path.name
+                    cases = [case(size, scale, theme) for size, scale, theme in MATRIX]
+                    for rows in ([], cases[:-1], cases):
+                        contract.write_text(json.dumps(dict(version=1, cases=rows)), encoding="utf-8")
+                        if rows == cases:
+                            self.assertEqual(load_contract(contract)["cases"], cases)
+                        else:
+                            with self.assertRaisesRegex(ValueError, "cases|matrix"):
+                                load_contract(contract)
 
     def test_rejects_png_without_decodable_pixels(self):
         for image_data in (None, "empty", "corrupt"):
@@ -159,16 +166,38 @@ class ContractRunnerTests(unittest.TestCase):
         frame = case(expected=[dict(key="field", visible=True)])
         field = dict(path="clip/#0/field", key="field", rect=[4, 8, 60, 20], opacity=1)
         clip = dict(path="clip", rect=[0, 0, 8, 10], opacity=1)
-        self.check_frame(frame, elements=[field, clip])
+        self.check_frame(case(), elements=[field, clip], error="visibility unprovable: clip")
         for change in (dict(rect=[0, 0, 8, 8]), dict(rect=[-10, 0, 8, 10]), dict(opacity=0)):
             with self.subTest(change=change):
                 self.check_frame(frame, elements=[field, clip | change],
-                                 error="expected one matching element")
+                                 error="expected one matching element|visibility unprovable")
         for incomplete in (dict(path="clip", rect=clip["rect"]), clip | dict(rect=[0, 0, 8, float("nan")])):
             with self.subTest(incomplete=incomplete):
                 self.check_frame(frame, elements=[field, incomplete], error="invalid visibility geometry")
         self.check_frame(frame, elements=[field, clip, dict(field, path="other/field", opacity=0)],
                          error="duplicate key")
+
+    def test_rejects_circular_clip_without_exported_shape(self):
+        # Rune exports the same bounds with or without clip_rounded(50).
+        clip = dict(path="clip", key="clip", rect=[0, 0, 100, 100], opacity=1)
+        field = dict(path="clip/field", key="field", rect=[0, 0, 5, 5], opacity=1)
+        self.check_frame(case(expected=[dict(key="field", visible=True)]),
+                         elements=[clip, field], error="visibility unprovable: clip")
+
+    def test_rect_and_relationships_use_viewport_intersection(self):
+        frame = case((8, 10), 1, crop=[1, 2, 4, 4])
+        field = dict(path="field", key="field", rect=[4, 8, 60, 20], opacity=1)
+        anchor = dict(path="anchor", key="anchor", rect=[0, 0, 8, 10], opacity=1)
+        image = dict(physical=(8, 10), region=(1, 2, 4, 4), elements=[field, anchor])
+        with self.subTest(check="rect"):
+            self.check_frame(frame, **image, error=r"wrong bounds \[4, 8, 4, 2\]")
+        frame["expected"] = [dict(key="field", visible=True)]
+        frame["relationships"] = [["field", "right", "anchor", "right", 56]]
+        with self.subTest(check="relationship"):
+            self.check_frame(frame, **image, error="wrong offset 0")
+        frame["expected"][0]["rect"] = [4, 8, 4, 2]
+        frame["relationships"][0][4] = 0
+        self.check_frame(frame, **image)
 
     def test_rejects_fractional_crop_coordinates(self):
         with self.assertRaisesRegex(ValueError, "crop must use integers"):
