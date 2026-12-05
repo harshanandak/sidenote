@@ -167,18 +167,34 @@ impl State {
                     });
                     all.reverse();
                     let mut restored = None;
+                    let mut retry = false;
                     for candidate in all {
                         if meeting_parts::restore_skips(&root).contains(&candidate.id) {
                             continue;
                         }
                         let id = candidate.id.clone();
-                        let Ok(m) = candidate.restore_view(&root, &hex) else {
-                            let newly =
-                                meeting_parts::mark_restore_skipped(&root, &id).unwrap_or(true);
-                            if newly && self.hex.error.is_none() {
-                                self.hex.error = Some("Could not restore the paused meeting.");
+                        let m = match candidate.restore_view(&root, &hex) {
+                            Ok(m) => m,
+                            // Only unreadable saved data is remembered. A busy claim (NotFound),
+                            // lock or file is retried quietly on a later check.
+                            Err(error)
+                                if matches!(
+                                    error.kind(),
+                                    std::io::ErrorKind::InvalidData
+                                        | std::io::ErrorKind::UnexpectedEof
+                                ) =>
+                            {
+                                let newly =
+                                    meeting_parts::mark_restore_skipped(&root, &id).unwrap_or(true);
+                                if newly && self.hex.error.is_none() {
+                                    self.hex.error = Some("Could not restore the paused meeting.");
+                                }
+                                continue;
                             }
-                            continue;
+                            Err(_) => {
+                                retry = true;
+                                continue;
+                            }
                         };
                         if m.is_empty() {
                             match meeting_parts::restore_empty(&root, &m.id) {
@@ -193,6 +209,9 @@ impl State {
                             restored = Some(m);
                             break;
                         }
+                    }
+                    if retry && restored.is_none() {
+                        self.hex.parts_restore_checked = false;
                     }
                     if cleanup_failed && self.hex.error.is_none() {
                         self.hex.error = Some("Could not clean up an empty meeting.");

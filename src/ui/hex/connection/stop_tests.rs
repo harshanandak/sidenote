@@ -234,6 +234,43 @@ fn restored_initial_start_adopts_a_part_from_its_window() {
 }
 
 #[test]
+fn busy_candidate_is_retried_quietly_and_not_remembered() {
+    if isolated_api_test("busy_candidate_is_retried_quietly_and_not_remembered") {
+        return;
+    }
+    use sidenote::core::{self, meeting_parts};
+    let (_api, mut state, _) = Fixture::start_idle();
+    let root = core::state_dir();
+    let busy = meeting_parts::Meeting::begin(&root, "100-1", 100).unwrap();
+    let busy_hex = core::meetings_dir().join("100-1");
+    std::fs::create_dir_all(&busy_hex).unwrap();
+    std::fs::write(
+        busy_hex.join("manifest.json"),
+        r#"{"status":"complete","created_at_ms":100,"duration_ms":1000}"#,
+    )
+    .unwrap();
+    // A directory at the record's lock path fails the lock without unreadable data.
+    let lock = root
+        .join("local/meeting-parts")
+        .join(format!("{}.lock", busy.id));
+    let _ = std::fs::remove_file(&lock);
+    std::fs::create_dir_all(&lock).unwrap();
+    state.hex.parts_restore_checked = false;
+    state.parts_sync();
+    assert!(state.hex.error.is_none());
+    assert!(!state.hex.parts_restore_checked);
+    assert!(!meeting_parts::restore_skips(&root).contains(&busy.id));
+
+    std::fs::remove_dir(&lock).unwrap();
+    state.parts_sync();
+    assert!(state.hex.error.is_none());
+    assert_eq!(
+        state.live.as_ref().unwrap().session.as_ref().unwrap().id,
+        busy.id
+    );
+}
+
+#[test]
 fn unrestorable_candidate_is_skipped_once_and_good_one_restores() {
     if isolated_api_test("unrestorable_candidate_is_skipped_once_and_good_one_restores") {
         return;
