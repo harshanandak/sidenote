@@ -518,6 +518,8 @@ fn search_field(p: Palette) -> El {
     .radius(8.0)
     .fill(p.chip)
     .hover(p.chip)
+    // Inset so the sidebar edge does not clip it.
+    .focus_ring(2.0, -2.0, p.accent)
     .on_press(|s: &mut State| s.toggle_finder())
 }
 
@@ -2790,6 +2792,45 @@ mod tests {
             tap(&mut rt, "sidebar-toggle");
             assert!(rt.state.sidebar_is_open());
             assert_eq!(count(&rt, "phone-drawer-titlebar-patch"), 0);
+        }
+    }
+
+    #[test]
+    fn docked_search_field_shows_a_focus_ring() {
+        for dark in [false, true] {
+            let mut rt = identity_rt(1334.0, 900.0, dark);
+            rt.set_full_keyboard_access(true);
+            settle(&mut rt);
+            for _ in 0..20 {
+                let on_search = rt
+                    .elements()
+                    .into_iter()
+                    .any(|e| e.focus_visible && e.key.as_deref() == Some("nav-search"));
+                if on_search {
+                    break;
+                }
+                rt.key(rune::Key::Tab.into());
+                settle(&mut rt);
+            }
+            let field = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.focus_visible)
+                .expect("a focused element");
+            assert_eq!(field.key.as_deref(), Some("nav-search"), "dark={dark}");
+            let ring = crate::ui::theme::palette(dark).accent.premul(1.0);
+            let inside = |rect: [f32; 4]| {
+                rect[0] >= field.rect[0] - 1.0
+                    && rect[1] >= field.rect[1] - 1.0
+                    && rect[0] + rect[2] <= field.rect[0] + field.rect[2] + 1.0
+                    && rect[1] + rect[3] <= field.rect[1] + field.rect[3] + 1.0
+            };
+            assert!(
+                rt.instances
+                    .iter()
+                    .any(|i| inside(i.rect) && i.border == ring),
+                "dark={dark}"
+            );
         }
     }
 
