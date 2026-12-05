@@ -63,6 +63,20 @@ def crop_pixels(case):
     return x, y, w, h
 
 
+def relationship_parts(relation):
+    """A bare comparison uses visible bounds. Only the layout wrapper opts out."""
+    layout_only = isinstance(relation, dict)
+    if layout_only:
+        require(relation.keys() == {"basis", "compare"} and relation["basis"] == "layout",
+                "invalid bounds relationships: expected basis 'layout' and compare")
+        relation = relation["compare"]
+    require(isinstance(relation, list) and len(relation) == 5
+            and all(isinstance(v, str) and v for v in relation[:4])
+            and relation[1] in EDGES and relation[3] in EDGES and number(relation[4]),
+            "invalid bounds relationships")
+    return layout_only, relation
+
+
 def validate_case(case):
     require(isinstance(case, dict), "expected a frame case object")
     size, scale, theme = (case.get(key) for key in ("size", "scale", "theme"))
@@ -88,17 +102,15 @@ def validate_case(case):
     expected, relationships = case.get("expected"), case.get("relationships")
     require(isinstance(expected, list) and expected and all(
         isinstance(item, dict) and isinstance(item.get("key"), str) and item["key"]
-        and item.keys() <= {"key", "rect", "visible", "props"} and len(item) > 1
+        and item.keys() <= {"key", "rect", "layout_rect", "visible", "props"} and len(item) > 1
         and ("rect" not in item or rect(item["rect"]))
+        and ("layout_rect" not in item or rect(item["layout_rect"]))
         and type(item.get("visible", True)) is bool and isinstance(item.get("props", {}), dict)
         for item in expected
     ), "invalid expected elements")
-    require(isinstance(relationships, list) and all(
-        isinstance(relation, list) and len(relation) == 5
-        and all(isinstance(v, str) and v for v in relation[:4])
-        and relation[1] in EDGES and relation[3] in EDGES and number(relation[4])
-        for relation in relationships
-    ), "invalid bounds relationships")
+    require(isinstance(relationships, list), "invalid bounds relationships")
+    for relation in relationships:
+        relationship_parts(relation)
 
 
 def load_contract(path):
@@ -204,6 +216,13 @@ def visible_rect(item, by_path, size):
     return [x, y, right - x, bottom - y]
 
 
+def layout_rect(item):
+    """Return raw Rune bounds, without inferring anything about visibility."""
+    bounds = item.get("rect")
+    require(rect(bounds), f"layout-only: {item['key']}: invalid exported bounds")
+    return bounds
+
+
 def assert_composed(directory, receipt):
     require(receipt["returncode"] == 0, "child failed or skipped scene")
     case = receipt["case"]
@@ -227,6 +246,7 @@ def assert_composed(directory, receipt):
         elements[item.get("key")].append(item)
     by_path = {item["path"]: item for item in tree["elements"]}
     require(len(by_path) == len(tree["elements"]), "duplicate element path")
+    layout_results = []
     for expected in case["expected"]:
         key = expected["key"]
         found = elements[key]
@@ -244,9 +264,25 @@ def assert_composed(directory, receipt):
             require(bounds is not None, f"{key}: expected one matching element with visible bounds")
             if "rect" in expected:
                 require(all(abs(a - b) <= 1 for a, b in zip(bounds, expected["rect"])), f"{key}: wrong bounds {bounds}")
-    for lhs, first, rhs, second, delta in case["relationships"]:
-        require(len(elements[lhs]) == len(elements[rhs]) == 1, f"missing or ambiguous {lhs}/{rhs}")
-        a, b = (visible_rect(elements[key][0], by_path, case["size"]) for key in (lhs, rhs))
-        require(a is not None and b is not None, f"no visible bounds for {lhs}/{rhs}")
+        if "layout_rect" in expected:
+            target, bounds = expected["layout_rect"], layout_rect(item)
+            label = f"layout-only: {key}"
+            require(rect(target), f"{label}: invalid expected bounds")
+            require(all(abs(a - b) <= 1 for a, b in zip(bounds, target)), f"{label}: wrong bounds {bounds}")
+            layout_results.append(f"{label}: bounds {bounds}")
+    for relation in case["relationships"]:
+        layout_only, (lhs, first, rhs, second, delta) = relationship_parts(relation)
+        prefix = "layout-only: " if layout_only else ""
+        require(len(elements[lhs]) == len(elements[rhs]) == 1, f"{prefix}missing or ambiguous {lhs}/{rhs}")
+        if layout_only:
+            a, b = (layout_rect(elements[key][0]) for key in (lhs, rhs))
+        else:
+            a, b = (visible_rect(elements[key][0], by_path, case["size"]) for key in (lhs, rhs))
+            require(a is not None and b is not None, f"no visible bounds for {lhs}/{rhs}")
         gap = EDGES[first](a) - EDGES[second](b)
-        require(abs(gap - delta) <= 1, f"{lhs}.{first} to {rhs}.{second}: wrong offset {gap}")
+        label = f"{prefix}{lhs}.{first} to {rhs}.{second}"
+        require(abs(gap - delta) <= 1, f"{label}: wrong offset {gap}")
+        if layout_only:
+            layout_results.append(f"{label}: offset {gap}")
+    for result in layout_results:
+        print(f"PASS: {result}", flush=True)
