@@ -829,16 +829,17 @@ impl HexEngine {
         if cache.version != version {
             cache.cli = Some(hex_dir()?.join("versions").join(version).join("hex.com"));
         }
-        if cache.lease.as_ref() != Some(&lease)
+        // The first lease seen is an observation, not a replacement.
+        if cache.lease.as_ref().is_some_and(|old| *old != lease)
             || cache.version != version
             || cache.reported != reported
         {
             cache.capabilities = None;
             cache.generation += 1;
-            cache.lease = Some(lease);
             cache.version = version.to_owned();
             cache.reported = reported;
         }
+        cache.lease = Some(lease);
         cache.observed_at = Some(sent);
         Ok(())
     }
@@ -991,9 +992,8 @@ impl HexEngine {
         let complete = FEATURES
             .iter()
             .all(|feature| caps[feature] != Support::Unknown);
-        // Help reads can span a server replacement. Confirm their scope again
-        // before publishing the result, including changes another sampler observed.
-        self.status()?;
+        // Help reads can span a server replacement. Publish only if no status sample
+        // observed one meanwhile; a later sample that sees a new lease clears the cache.
         let mut cache = self
             .cache
             .lock()
