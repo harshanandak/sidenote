@@ -135,7 +135,36 @@ pub struct SearchIndexVersion {
 pub struct SearchIndex {
     version: SearchIndexVersion,
     catalog: Arc<Vec<Meeting>>,
-    documents: Vec<[u64; 128]>,
+    documents: Vec<DocumentGrams>,
+}
+
+const UNIGRAM_WORDS: usize = 4;
+const BIGRAM_WORDS: usize = 64;
+
+struct DocumentGrams {
+    short: [u64; UNIGRAM_WORDS + BIGRAM_WORDS],
+    long: [u64; 128],
+}
+
+fn unigram(byte: u8) -> (usize, u64) {
+    let byte = usize::from(byte);
+    (byte >> 6, 1 << (byte & 63))
+}
+
+fn bigram(first: u8, second: u8) -> (usize, u64) {
+    let hash = usize::from(first) * 251 + usize::from(second);
+    (
+        UNIGRAM_WORDS + ((hash >> 6) & (BIGRAM_WORDS - 1)),
+        1 << (hash & 63),
+    )
+}
+
+fn required_grams(lowercase: &str) -> Vec<(usize, u64)> {
+    match *lowercase.as_bytes() {
+        [byte] => vec![unigram(byte)],
+        [first, second] => vec![bigram(first, second)],
+        _ => trigrams(lowercase).collect(),
+    }
 }
 
 // A hash collision only admits an extra candidate for the exact substring test.
@@ -152,11 +181,23 @@ impl SearchIndex {
         let documents = catalog
             .iter()
             .map(|meeting| {
-                let mut signature = [0; 128];
-                for (word, bit) in trigrams(&meeting.search) {
-                    signature[word] |= bit;
+                let mut short = [0; UNIGRAM_WORDS + BIGRAM_WORDS];
+                let mut long = [0; 128];
+                // Both signatures use the same lowercase cache as linear search.
+                // Folding individual fields here could disagree with its Unicode casing.
+                let bytes = meeting.search.as_bytes();
+                for &byte in bytes {
+                    let (word, bit) = unigram(byte);
+                    short[word] |= bit;
                 }
-                signature
+                for pair in bytes.windows(2) {
+                    let (word, bit) = bigram(pair[0], pair[1]);
+                    short[word] |= bit;
+                }
+                for (word, bit) in trigrams(&meeting.search) {
+                    long[word] |= bit;
+                }
+                DocumentGrams { short, long }
             })
             .collect();
         Self {
@@ -177,7 +218,7 @@ impl SearchIndex {
             index: self,
             documents: 0..self.documents.len(),
             query,
-            required: trigrams(&lowercase).collect(),
+            required: required_grams(&lowercase),
             lowercase,
         }
     }
@@ -205,11 +246,14 @@ impl Iterator for SearchQuery<'_> {
         self.documents.find_map(|document| {
             let meeting = &self.index.catalog[document];
             let document = &self.index.documents[document];
-            if self
-                .required
-                .iter()
-                .any(|&(word, bit)| document[word] & bit == 0)
-                || !meeting.search.contains(&self.lowercase)
+            let signature: &[u64] = if self.lowercase.len() < 3 {
+                &document.short
+            } else {
+                &document.long
+            };
+            if self.required.iter().any(|&(word, bit)| signature[word] & bit == 0)
+                // A unigram hit is exact for the cache. Hashed hits still need verification.
+                || (self.lowercase.len() >= 2 && !meeting.search.contains(&self.lowercase))
             {
                 return None;
             }
