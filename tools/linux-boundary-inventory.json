@@ -111,6 +111,8 @@
 
   "src/core/live.rs": "6ead76a70a3e304dd84051c6c6df737b7ef46302dd461bd09f8329cc3f95cb41",
 
+  "src/core/live/tail.rs": "37cd714e4293cb10734f267d6366d7bfd8d016096c5129fb866bfd9076fd6ab8",
+
   "src/core/live_edit.rs": "a6aa79a9dc3e77333b9a154bccd8f4e2653dd9615c415683ba6d0690b1b266be",
 
   "src/core/mcp_connect.rs": "9b36f449c4e1df0c0a520dbfb3dcebb940e1d18a7cd26504f7b5c8ccba779a01",
@@ -317,7 +319,13 @@
 
   "src/core/runners.rs": "2d90c95a143dbaef917a192ddd944f02e43f6221cbbaee56a7e2af7eb0da8737",
 
+  "src/core/runners/discovery.rs": "d08424bbe74cd159cf1b563d814d17926559a67efe93d8b9dff119da15131a6f",
+
   "src/core/search/index_tests.rs": "aea9519fdee11436be88beaa3822758c833149989e5c70d299edf5c645d448c0",
+
+  "src/core/search/worker.rs": "2d90629d8e373334dfea4f3c08b8adfd0b14fc190adcfc4a55f22a646731d8d5",
+
+  "src/core/search/worker/tests.rs": "47eb7087827f6936e31b0103b09ceee1ae51e6efc5fc61112b00920e0df346a0",
 
   "src/core/settle.rs": "9bcf1d6d6ee7e2225437534c8c005515e5e8d560434d148e9e4042b196ffceec",
 
@@ -519,7 +527,7 @@
 
   "src/ui/recording_state_tests.rs": "3191269db1c9695ed3436d1f3ceb28edfccae3c2e5d178bbec0eff9c613130a2",
 
-  "src/ui/refresh.rs": "f32c8f9255f89d095df6614a1f86e3c4f76f1fae6ef5bf1c70d694250e58d7ec",
+  "src/ui/refresh.rs": "cfc18fd7a894fe0f38dc896d777936e43f1dca5a9a3a9b1b185c0f0b9c276e5c",
 
   "src/ui/refresh_delivery_tests.rs": "3191269db1c9695ed3436d1f3ceb28edfccae3c2e5d178bbec0eff9c613130a2",
 

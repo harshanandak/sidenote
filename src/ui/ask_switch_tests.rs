@@ -250,7 +250,7 @@ fn ask_options_menu_closes_without_an_agent() {
     assert!(rt.find(key).is_some());
 }
 
-fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
+fn draft_model_picker_fixture(size: (f32, f32)) -> Runtime<State> {
     let mut rt = page_with(size, || {
         std::fs::create_dir_all(core::state_dir()).unwrap();
         let defaults: Vec<core::Runner> =
@@ -282,14 +282,172 @@ fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
     rt.settle_all();
     rt.frame(0.0);
     focus_ask_card(&mut rt);
+    rt
+}
+
+fn open_draft_model_picker(size: (f32, f32)) -> Runtime<State> {
+    let mut rt = draft_model_picker_fixture(size);
     tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-options-model");
+    finish_runner_refresh(&mut rt, wake);
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.state.runner_open && !rt.state.ask_settings.scope_open);
     assert!(rt.find("ask-model-picker-menu").is_some());
     assert!(rt.find("ask-options-menu").is_none());
     rt
+}
+
+fn runner_refresh_wake(rt: &mut Runtime<State>) -> mpsc::Receiver<()> {
+    let (send, receive) = mpsc::channel();
+    let ui = std::thread::current().id();
+    rt.state.waker = Some(std::sync::Arc::new(move || {
+        if std::thread::current().id() != ui {
+            let _ = send.send(());
+        }
+    }));
+    receive
+}
+
+fn finish_runner_refresh(rt: &mut Runtime<State>, wake: mpsc::Receiver<()>) {
+    wake.recv_timeout(Duration::from_secs(5))
+        .expect("runner discovery should wake the UI");
+    rt.state.waker = None;
+    poll_ask_bar(rt);
+}
+
+#[test]
+fn ask_model_picker_opens_with_cached_runners_before_applying_discovery() {
+    if in_parent("ask_model_picker_opens_with_cached_runners_before_applying_discovery") {
+        return;
+    }
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    std::fs::write(core::state_dir().join("runners.json"), b"invalid JSON").unwrap();
+    focus_ask_card(&mut rt);
+    tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
+    tap(&mut rt, "ask-options-model");
+    assert!(rt.state.runner_error.is_none());
+    assert!(rt.find("ask-model-picker-agent-Codex").is_some());
+    assert!(element(&rt, "ask-model-picker-default").focused);
+
+    finish_runner_refresh(&mut rt, wake);
+    assert_eq!(
+        rt.state.runner_error.as_deref(),
+        Some("runners.json is not a valid runner list")
+    );
+    assert!(rt.find("ask-model-picker-agent-Codex").is_some());
+}
+
+#[test]
+fn ask_model_picker_discards_discovery_after_close() {
+    if in_parent("ask_model_picker_discards_discovery_after_close") {
+        return;
+    }
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    std::fs::write(core::state_dir().join("runners.json"), b"invalid JSON").unwrap();
+    focus_ask_card(&mut rt);
+    tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
+    tap(&mut rt, "ask-options-model");
+    rt.key(Key::Escape.into());
+    rt.frame(0.2);
+    assert!(!rt.state.runner_open);
+    assert!(rt.state.runner_error.is_none());
+
+    finish_runner_refresh(&mut rt, wake);
+    assert!(rt.state.runner_error.is_none());
+    assert!(element(&rt, "ask-options").focused);
+}
+
+#[test]
+fn ask_model_picker_discards_superseded_discovery() {
+    if in_parent("ask_model_picker_discards_superseded_discovery") {
+        return;
+    }
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    let path = core::state_dir().join("runners.json");
+    rt.state
+        .runner_found
+        .retain(|name| !name.starts_with("Codex"));
+    focus_ask_card(&mut rt);
+    tap(&mut rt, "ask-options");
+    let (release, wait) = mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    rt.state.ask_settings.runner_probe = Some(std::sync::Arc::new(move || {
+        wait.lock().unwrap().recv().unwrap();
+        Err("Obsolete result".into())
+    }));
+    let first_wake = runner_refresh_wake(&mut rt);
+    tap(&mut rt, "ask-options-model");
+    rt.state.ask_settings.runner_probe = None;
+    rt.key(Key::Escape.into());
+    rt.frame(0.2);
+    assert!(!rt.state.runner_open);
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-model");
+
+    let mut runners = rt.state.runners.clone();
+    runners.retain(|runner| core::ask_options::agent_name(runner) != "OpenCode");
+    runners[0].name = "Synthetic replacement".into();
+    std::fs::write(&path, serde_json::to_vec(&runners).unwrap()).unwrap();
+    tap(&mut rt, "ask-model-picker-agent-OpenCode");
+    tap(&mut rt, "ask-model-picker-model-0");
+    assert!(rt.state.runner_open && rt.state.ask_settings.pick.is_none());
+    tap(&mut rt, "ask-model-picker-agent-Codex");
+    for _ in 0..3 {
+        tap(&mut rt, "ask-model-picker-recovery");
+    }
+    release.send(()).unwrap();
+    first_wake.recv_timeout(Duration::from_secs(5)).unwrap();
+    let wake = runner_refresh_wake(&mut rt);
+    rt.update_if(ask::poll_runner_refresh);
+    finish_runner_refresh(&mut rt, wake);
+    assert!(rt.state.runner_error.is_none());
+    assert_eq!(rt.state.runners[0].name, "Synthetic replacement");
+}
+
+#[test]
+fn ask_model_picker_times_out_and_caps_stalled_discovery() {
+    if in_parent("ask_model_picker_times_out_and_caps_stalled_discovery") {
+        return;
+    }
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    let (started, starts) = mpsc::channel();
+    let (_release, waiting) = mpsc::channel::<()>();
+    let waiting = std::sync::Mutex::new(waiting);
+    rt.state.ask_settings.runner_probe = Some(std::sync::Arc::new(move || {
+        started.send(()).unwrap();
+        let _ = waiting.lock().unwrap().recv();
+        Err("Test worker released".into())
+    }));
+    focus_ask_card(&mut rt);
+    rt.poll = Some(poll);
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-model");
+    tap(&mut rt, "ask-model-picker-agent-OpenCode");
+    for _ in 0..2 {
+        starts.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(rt.state.runner_error.is_none());
+        tap(&mut rt, "ask-model-picker-model-0");
+        assert!(rt.state.ask_settings.pick.is_none());
+        rt.frame(core::runners::discovery::TIMEOUT_SECONDS + 0.1);
+        assert_eq!(
+            rt.state.runner_error.as_deref(),
+            Some("Checking for agents took too long.")
+        );
+        assert!(!rt.state.ask_settings.runner_refresh.pending());
+        assert!(rt.find("ask-model-picker-agent-OpenCode").is_some());
+        assert!(rt.find("ask-model-picker-model-0").is_none());
+        tap(&mut rt, "ask-model-picker-recovery");
+    }
+    assert_eq!(
+        rt.state.runner_error.as_deref(),
+        Some("Checking for agents took too long. Previous checks are still running.")
+    );
+    assert!(!rt.state.ask_settings.runner_refresh.pending());
+    assert_eq!(starts.try_recv(), Err(mpsc::TryRecvError::Empty));
 }
 
 #[test]
@@ -351,7 +509,9 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
     assert_eq!(run.reported_model.as_deref(), Some("synthetic-model"));
 
     tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-options-model");
+    finish_runner_refresh(&mut rt, wake);
     tap(&mut rt, "ask-model-picker-agent-Codex");
     press(&mut rt, Key::Escape, "ask-options");
     assert!(!rt.state.runner_open);
@@ -362,7 +522,9 @@ fn ask_model_picker_click_starts_arrow_navigation_at_default() {
     });
     rt.settle_all();
     rt.frame(0.0);
+    let wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-error-model");
+    finish_runner_refresh(&mut rt, wake);
     assert!(element(&rt, "ask-model-picker-default").focused);
     tap(&mut rt, "ask-model-picker-agent-Codex");
     tap(&mut rt, "ask-model-picker-model-0");
@@ -385,7 +547,9 @@ fn ask_picker_recovers_a_missing_agent_and_offers_local_retry() {
     tap(&mut rt, "ask-model-picker-agent-Codex");
     assert!(rt.find("ask-model-picker-model-0").is_none());
     assert!(element(&rt, "ask-model-picker-recovery").focused);
+    let wake = runner_refresh_wake(&mut rt);
     tap(&mut rt, "ask-model-picker-recovery");
+    finish_runner_refresh(&mut rt, wake);
     assert!(element(&rt, "ask-model-picker-model-0").focused);
     tap(&mut rt, "ask-model-picker-model-0");
     assert!(rt.find("ask-model-picker-thinking-Medium").is_some());
@@ -445,20 +609,35 @@ fn ask_model_picker_exposes_the_full_names_of_long_variants() {
     }
 }
 
+fn remove_runner_programs(s: &State) {
+    let missing = core::state_dir().join("missing-runners");
+    let mut runners = s.runners.clone();
+    for runner in &mut runners {
+        let executable = std::path::Path::new(&runner.program).file_name().unwrap();
+        runner.program = missing.join(executable).to_str().unwrap().to_owned();
+    }
+    std::fs::write(
+        core::state_dir().join("runners.json"),
+        serde_json::to_vec(&runners).unwrap(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn ask_picker_closes_when_the_last_runner_disappears() {
     if in_parent("ask_picker_closes_when_the_last_runner_disappears") {
         return;
     }
-    let mut rt = open_draft_model_picker(DEFAULT_SIZE);
+    let mut rt = draft_model_picker_fixture(DEFAULT_SIZE);
+    assert!(rt.state.has_agent());
+    remove_runner_programs(&rt.state);
+    tap(&mut rt, "ask-options");
+    let wake = runner_refresh_wake(&mut rt);
+    tap(&mut rt, "ask-options-model");
     assert!(rt.find("ask-model-picker-menu").is_some());
-    // The reload emptied the runner list with no error, as losing the last agent reports.
-    rt.update(|s, _| {
-        s.runners.clear();
-        s.runner_found.clear();
-        s.runner_error = None;
-    });
-    poll_ask_bar(&mut rt);
+    finish_runner_refresh(&mut rt, wake);
+    assert!(rt.state.runner_found.is_empty());
+    assert!(rt.state.runner_error.is_none());
     assert!(!rt.state.runner_open);
     assert!(rt.find("ask-model-picker-menu").is_none());
     let focused = rt.elements().into_iter().find(|e| e.focused).unwrap();
@@ -466,6 +645,47 @@ fn ask_picker_closes_when_the_last_runner_disappears() {
     assert_ne!(key, "ask-model");
     assert_eq!(key, "ask-recheck");
     assert!(rt.find(key).is_some());
+}
+
+#[test]
+fn ask_model_picker_pending_discovery_stays_in_its_meeting() {
+    if in_parent("ask_model_picker_pending_discovery_stays_in_its_meeting") {
+        return;
+    }
+    let mut rt = draft_model_picker_fixture(DEFAULT_SIZE);
+    rt.update(|s, tx| s.select(MEETING, tx));
+    let found = rt.state.runner_found.clone();
+    remove_runner_programs(&rt.state);
+    for remove_meeting in [false, true] {
+        rt.update(|s, _| s.runner_found.clone_from(&found));
+        settle_ask_bar(&mut rt);
+        focus_ask_card(&mut rt);
+        tap(&mut rt, "ask-options");
+        let wake = runner_refresh_wake(&mut rt);
+        tap(&mut rt, "ask-options-model");
+        assert!(element(&rt, "ask-model-picker-default").focused);
+        assert!(!rt.state.question.focused);
+        wake.recv_timeout(Duration::from_secs(5)).unwrap();
+        rt.state.waker = None;
+        if remove_meeting {
+            let Event::Refreshed(mut snapshot) = navigation_snapshot(&rt.state) else {
+                unreachable!()
+            };
+            snapshot.data.as_mut().unwrap().meetings.clear();
+            rt.update(|s, _| s.apply_event(Event::Refreshed(snapshot)));
+            assert_eq!(rt.state.ask_key(), core::ALL_KEY);
+        } else {
+            rt.poll = Some(poll);
+            rt.on_key = Some(on_key);
+            rt.key(Key::Escape.into());
+            rt.frame(0.2);
+            rt.poll = None;
+            assert_eq!(rt.state.selected.as_deref(), Some(MEETING));
+        }
+        assert!(!rt.state.runner_open);
+        poll_ask_bar(&mut rt);
+        assert_eq!(rt.state.has_agent(), remove_meeting);
+    }
 }
 
 /// The meeting page over one invented meeting that has a structured summary.

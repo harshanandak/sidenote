@@ -85,8 +85,8 @@ const NARROW: f32 = 820.0;
 const COMPACT: f32 = 760.0;
 
 /// Background check and migration runners do not belong in the Ask picker.
-fn ask_runners() -> Result<Vec<Runner>, String> {
-    core::list_runners().map(|v| {
+fn ask_runners(runners: Result<Vec<Runner>, String>) -> Result<Vec<Runner>, String> {
+    runners.map(|v| {
         v.into_iter()
             .filter(|r| {
                 !r.name.starts_with("Daily check") && !r.name.starts_with("Memory migration")
@@ -102,6 +102,14 @@ fn found_runners(runners: &[Runner]) -> HashSet<String> {
         .filter(|r| core::runners::installed(r))
         .map(|r| r.name.clone())
         .collect()
+}
+
+type RunnerDiscovery = Result<(Vec<Runner>, HashSet<String>), String>;
+
+fn discover_runners(runners: Result<Vec<Runner>, String>) -> RunnerDiscovery {
+    let runners = ask_runners(runners)?;
+    let found = found_runners(&runners);
+    Ok((runners, found))
 }
 
 /// The remembered runner when it can run, else the first one that can. None when no agent is
@@ -523,7 +531,7 @@ impl State {
         let (meetings, scan_errors) = core::scan();
         let (events_tx, events_rx) = mpsc::channel();
         let store = store.unwrap_or_default();
-        let (runners, runner_error) = match ask_runners() {
+        let (runners, runner_error) = match ask_runners(core::list_runners()) {
             Ok(r) => (r, None),
             Err(e) => (Vec::new(), Some(e)),
         };
@@ -814,7 +822,7 @@ impl State {
     pub fn focus_search(&mut self) {
         // An open Ask menu or model picker would sit above the search and keep its focus.
         self.ask_settings.scope_open = false;
-        self.runner_open = false;
+        ask::close_model_picker(self);
         if self.annotations.open {
             self.reset_navigation();
         }
@@ -885,7 +893,7 @@ impl State {
             self.meeting_tab = meeting::Tab::Summary;
             self.highlight = None;
             self.question = TextEdit::new("");
-            self.runner_open = false;
+            ask::close_model_picker(self);
             self.load_saved();
         }
     }
@@ -932,7 +940,7 @@ impl State {
         self.citation_returns.clear();
         self.question = TextEdit::new("");
         self.notice = None;
-        self.runner_open = false;
+        ask::close_model_picker(self);
         self.project_menu = None;
         self.project_form = None;
         self.thread_hidden = false;
@@ -1212,10 +1220,15 @@ impl State {
 
     /// Reads the runner list again and looks for each program on PATH.
     pub fn reload_runners(&mut self) {
-        match ask_runners() {
-            Ok(r) => {
-                self.runner_found = found_runners(&r);
-                self.runners = r;
+        ask::discard_runner_refresh(self);
+        self.apply_runner_discovery(discover_runners(core::list_runners()));
+    }
+
+    fn apply_runner_discovery(&mut self, result: RunnerDiscovery) {
+        match result {
+            Ok((runners, found)) => {
+                self.runner_found = found;
+                self.runners = runners;
                 self.runner_error = None;
                 if !self
                     .runner
@@ -1833,6 +1846,7 @@ impl State {
                     self.rebuild_nav();
                     // An open meeting that has gone away returns to the home list.
                     if self.selected.is_some() && self.current().is_none() {
+                        ask::close_model_picker(self);
                         self.selected = None;
                         self.saved = Saved::default();
                     }
@@ -2192,6 +2206,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     (changed, events)
 }
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    s.ask_settings.runner_picker_dismissed = false;
     let headless = rune::tooling::headless_run().is_some();
     if headless {
         let (_, now) = s
@@ -2233,6 +2248,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         .unwrap_or(0);
     changed |= minute != s.footer_minute;
     s.footer_minute = minute;
+    changed |= ask::poll_runner_refresh(s, tx);
     let ask_open = ask::focus_open(s, tx);
     changed |= ask::poll_scroll(s, tx);
     if s.ask_open != ask_open {
@@ -2311,6 +2327,9 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.ask_settings.runner_picker_dismissed {
+        return true;
+    }
     if e.key == Key::Escape && nav::dismiss_titlebar_start_notice(s, tx) {
         return true;
     }
