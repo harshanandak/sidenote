@@ -448,13 +448,13 @@ fn find_all(text_: &str, needle: &str) -> Vec<Range<usize>> {
 
 /// Speakers keep one grey each, in the order they first speak. "You" is always the strongest.
 /// Status colours are not used here: a name is not a status.
-fn speaker_ink(m: &Meeting, who: &str, p: Palette) -> rune::Color {
+fn speaker_ink(lines: &[core::Line], who: &str, p: Palette) -> rune::Color {
     if who == "You" {
         return p.ink;
     }
     let ring = [p.soft, p.faint];
     let mut seen: Vec<&str> = Vec::new();
-    for l in m.lines.as_ref() {
+    for l in lines {
         if l.who != "You" && !l.who.is_empty() && !seen.contains(&l.who.as_str()) {
             seen.push(&l.who);
         }
@@ -468,7 +468,7 @@ fn reading_time_style() -> rune::TextStyle {
 }
 
 fn reading_transcript_row(
-    s: &State,
+    (phone, original): (bool, bool),
     line: &core::Line,
     words: &str,
     show_time: bool,
@@ -476,7 +476,6 @@ fn reading_transcript_row(
     hit: bool,
     p: Palette,
 ) -> El {
-    let phone = phone(s);
     let time = (show_time && !line.at.is_empty()).then(|| {
         text(super::widgets::recording_time(&line.at))
             .font(reading_time_style())
@@ -498,7 +497,7 @@ fn reading_transcript_row(
         .w_full()
         .min_w(0.0)
         .key("transcript-words");
-    let language = (s.transcript_original && !line.language.is_empty()).then(|| {
+    let language = (original && !line.language.is_empty()).then(|| {
         roles::META
             .wrap(&line.language, p.faint)
             .w_full()
@@ -537,6 +536,8 @@ fn reading_transcript_row(
 mod paragraph_cache_tests;
 #[cfg(test)]
 mod transcript_layout_tests;
+#[cfg(test)]
+mod transcript_row_tests;
 
 fn transcript_lines(s: &State, m: &Meeting, p: Palette) -> (El, usize, Arc<[core::Line]>) {
     let filter = if s.meeting_ui.tabs {
@@ -592,89 +593,12 @@ fn transcript_lines(s: &State, m: &Meeting, p: Palette) -> (El, usize, Arc<[core
         None
     };
     let columns = (time_width, prepared.has_speaker);
+    let builder = TranscriptRowBuilder::new(s, m, lines, &filter, has_time, columns, p);
     for para in &prepared.paragraphs {
-        if para.resumed {
-            out = out.child(
-                row().w_full().justify_center().py(8.0).child(
-                    roles::META
-                        .line("Recording resumed", p.faint)
-                        .key(format!("meeting-gap-{}", para.first)),
-                ),
-            );
+        out = out.children(builder.paragraph(para).into_iter().flatten());
+        if para.matches_filter {
+            shown += para.last - para.first + 1;
         }
-        if !para.matches_filter {
-            continue;
-        }
-        let (i, line) = (para.first, para.line(lines));
-        shown += para.last - para.first + 1;
-        let hit = s
-            .highlight
-            .is_some_and(|h| (para.first..=para.last).contains(&h));
-        let show_time = has_time && (!original || line.seconds.is_some());
-        if !s.meeting_ui.tabs {
-            out = out.child(
-                reading_transcript_row(s, line, &para.text, show_time, columns, hit, p)
-                    .key(format!("line-{i}")),
-            );
-            continue;
-        }
-        let near = s
-            .highlight
-            .is_some_and(|h| h + 1 == para.first || para.last + 1 == h);
-        let mut meta = row().gap(10.0).items_center();
-        if show_time {
-            meta = meta.child(
-                text(super::widgets::recording_time(&line.at))
-                    .font(roles::TIME.style())
-                    .color(p.faint),
-            );
-        }
-        if !line.who.is_empty() {
-            meta = meta.child(
-                text(line.who.clone())
-                    .font(roles::GROUP.style())
-                    .color(speaker_ink(m, &line.who, p))
-                    .truncate()
-                    .min_w(0.0),
-            );
-        }
-        let spans: Vec<Span> = find_all(&para.text, &filter)
-            .into_iter()
-            .map(|r| Span::new(r.start, r.end).weight(600.0).bg(p.hit, 1.5))
-            .collect();
-        let body = roles::SMALL
-            .wrap(&para.text, p.ink)
-            .font(roles::SMALL.style().lh(22.0))
-            .spans(spans)
-            .selectable(true)
-            .w_full()
-            .min_w(0.0);
-        let mut item = col()
-            .key(format!("line-{i}"))
-            .w_full()
-            .gap(2.0)
-            .px(10.0)
-            .py(7.0)
-            .radius(8.0)
-            .fill(if hit {
-                p.hit
-            } else if near {
-                p.chip
-            } else {
-                p.card
-            });
-        if show_time || !line.who.is_empty() {
-            item = item.child(meta);
-        }
-        if s.transcript_original && m.routed.is_some() && !line.language.is_empty() {
-            item = item.child(
-                roles::META
-                    .wrap(&line.language, p.faint)
-                    .w_full()
-                    .min_w(0.0),
-            );
-        }
-        out = out.child(item.child(body));
     }
     if shown == 0 {
         out = out.child(
@@ -692,6 +616,136 @@ fn transcript_lines(s: &State, m: &Meeting, p: Palette) -> (El, usize, Arc<[core
         );
     }
     (out, shown, Arc::clone(&prepared.lines))
+}
+
+// The gap and paragraph are siblings. Filtering can hide the paragraph without hiding its gap.
+struct TranscriptRowBuilder<'a> {
+    lines: &'a [core::Line],
+    meeting_lines: &'a [core::Line],
+    filter: &'a str,
+    original: bool,
+    tabs: bool,
+    phone: bool,
+    has_time: bool,
+    has_routed: bool,
+    columns: (Option<f32>, bool),
+    highlight: Option<usize>,
+    palette: Palette,
+}
+
+impl<'a> TranscriptRowBuilder<'a> {
+    fn new(
+        s: &State,
+        m: &'a Meeting,
+        lines: &'a [core::Line],
+        filter: &'a str,
+        has_time: bool,
+        columns: (Option<f32>, bool),
+        palette: Palette,
+    ) -> Self {
+        Self {
+            lines,
+            meeting_lines: &m.lines,
+            filter,
+            original: s.transcript_original,
+            tabs: s.meeting_ui.tabs,
+            phone: phone(s),
+            has_time,
+            has_routed: m.routed.is_some(),
+            columns,
+            highlight: s.highlight,
+            palette,
+        }
+    }
+
+    fn paragraph(&self, para: &paragraphs::Paragraph) -> [Option<El>; 2] {
+        let p = self.palette;
+        let gap = para.resumed.then(|| {
+            row().w_full().justify_center().py(8.0).child(
+                roles::META
+                    .line("Recording resumed", p.faint)
+                    .key(format!("meeting-gap-{}", para.first)),
+            )
+        });
+        if !para.matches_filter {
+            return [gap, None];
+        }
+        let line = para.line(self.lines);
+        let hit = self
+            .highlight
+            .is_some_and(|h| (para.first..=para.last).contains(&h));
+        let show_time = self.has_time && (!self.original || line.seconds.is_some());
+        let key = format!("line-{}", para.first);
+        if !self.tabs {
+            let row = reading_transcript_row(
+                (self.phone, self.original),
+                line,
+                &para.text,
+                show_time,
+                self.columns,
+                hit,
+                p,
+            );
+            return [gap, Some(row.key(key))];
+        }
+        let near = self
+            .highlight
+            .is_some_and(|h| h + 1 == para.first || para.last + 1 == h);
+        let mut meta = row().gap(10.0).items_center();
+        if show_time {
+            meta = meta.child(
+                text(super::widgets::recording_time(&line.at))
+                    .font(roles::TIME.style())
+                    .color(p.faint),
+            );
+        }
+        if !line.who.is_empty() {
+            meta = meta.child(
+                text(line.who.clone())
+                    .font(roles::GROUP.style())
+                    .color(speaker_ink(self.meeting_lines, &line.who, p))
+                    .truncate()
+                    .min_w(0.0),
+            );
+        }
+        let spans: Vec<Span> = find_all(&para.text, self.filter)
+            .into_iter()
+            .map(|r| Span::new(r.start, r.end).weight(600.0).bg(p.hit, 1.5))
+            .collect();
+        let body = roles::SMALL
+            .wrap(&para.text, p.ink)
+            .font(roles::SMALL.style().lh(22.0))
+            .spans(spans)
+            .selectable(true)
+            .w_full()
+            .min_w(0.0);
+        let mut item = col()
+            .key(key)
+            .w_full()
+            .gap(2.0)
+            .px(10.0)
+            .py(7.0)
+            .radius(8.0)
+            .fill(if hit {
+                p.hit
+            } else if near {
+                p.chip
+            } else {
+                p.card
+            });
+        if show_time || !line.who.is_empty() {
+            item = item.child(meta);
+        }
+        if self.original && self.has_routed && !line.language.is_empty() {
+            item = item.child(
+                roles::META
+                    .wrap(&line.language, p.faint)
+                    .w_full()
+                    .min_w(0.0),
+            );
+        }
+        [gap, Some(item.child(body))]
+    }
 }
 
 fn transcript_key(s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
