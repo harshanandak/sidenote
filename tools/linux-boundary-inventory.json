@@ -319,7 +319,7 @@
 
   "src/core/runners.rs": "2d90c95a143dbaef917a192ddd944f02e43f6221cbbaee56a7e2af7eb0da8737",
 
-  "src/core/runners/discovery.rs": "b56ced21147a8d5f2dcc104e81570c97296d348e020605d664a25638c7161fc9",
+  "src/core/runners/discovery.rs": "217848464db37a612013607699aa16ec169ec60977277188abee63f93f0d7e8b",
 
   "src/core/search/index_tests.rs": "aea9519fdee11436be88beaa3822758c833149989e5c70d299edf5c645d448c0",
 
