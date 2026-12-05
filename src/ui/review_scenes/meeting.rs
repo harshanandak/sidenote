@@ -88,7 +88,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             contract["scene_summary_sha256"],
-            format!("{:x}", Sha256::digest(SUMMARY))
+            ::hex::encode(Sha256::digest(SUMMARY))
         );
         let cases = contract["cases"].as_array().unwrap();
         assert_eq!(cases.len(), 8);
