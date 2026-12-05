@@ -423,6 +423,12 @@ impl HexState {
     }
 
     /// Hex is up and this build has the command.
+    /// One automatic Meetings enable is allowed per Hex server lease and version.
+    pub(super) fn meetings_auto_lease_id(&self) -> (u64, String) {
+        let version = self.state().map(|state| state.version.clone());
+        (self.engine.lease_seq(), version.unwrap_or_default())
+    }
+
     fn can(&self, f: Feature) -> bool {
         self.running() && self.caps.as_ref().and_then(|c| c.get(&f)) == Some(&Support::Supported)
     }
@@ -681,6 +687,10 @@ impl State {
                             self.hex.meetings_auto_failures.saturating_add(1);
                         self.hex.meetings_auto_retry_at =
                             Some(Instant::now() + MEETINGS_AUTO_RETRY);
+                        // Unsupported will not change by retrying; show the manual steps.
+                        if matches!(error, HexError::Unsupported(_)) {
+                            self.hex.meetings_auto_failures = 2;
+                        }
                         // One more automatic try on this lease once the backoff ends.
                         if self.hex.meetings_auto_failures < 2 {
                             self.hex.meetings_auto_lease = None;
@@ -1083,17 +1093,6 @@ impl State {
         }
     }
 
-    fn meetings_auto_lease_id(&self) -> (u64, String) {
-        let version = self
-            .hex
-            .status
-            .as_ref()
-            .and_then(|r| r.as_ref().ok())
-            .map(|state| state.version.clone())
-            .unwrap_or_default();
-        (self.hex.engine.lease_seq(), version)
-    }
-
     /// Whether a status sample may trigger one automatic Meetings enable.
     fn should_auto_enable_meetings(&self) -> bool {
         if super::isolated() {
@@ -1108,7 +1107,7 @@ impl State {
         if !off || self.hex.connection.expired() {
             return false;
         }
-        if setup::meetings_step(&self.hex) != Some(true) {
+        if !setup::meetings_can_try(&self.hex) {
             return false;
         }
         if self.hex.busy_keys.contains("meetings.enabled") || self.hex.meetings_auto_failures >= 2 {
@@ -1130,14 +1129,14 @@ impl State {
         {
             return false;
         }
-        self.hex.meetings_auto_lease != Some(self.meetings_auto_lease_id())
+        self.hex.meetings_auto_lease != Some(self.hex.meetings_auto_lease_id())
     }
 
     fn maybe_auto_enable_meetings(&mut self) {
         if !self.should_auto_enable_meetings() {
             return;
         }
-        let lease = self.meetings_auto_lease_id();
+        let lease = self.hex.meetings_auto_lease_id();
         if self.enable_hex_meetings() {
             self.hex.meetings_auto_lease = Some(lease);
         }

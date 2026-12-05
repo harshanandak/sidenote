@@ -12,7 +12,7 @@ fn install_scene() -> bool {
 impl State {
     pub(super) fn enable_hex_meetings(&mut self) -> bool {
         if super::super::isolated()
-            || meetings_step(&self.hex) != Some(true)
+            || !meetings_can_try(&self.hex)
             || self.hex.busy_keys.contains("meetings.enabled")
         {
             return false;
@@ -182,14 +182,26 @@ pub(super) fn meetings_step(h: &HexState) -> Option<bool> {
     })
 }
 
-/// Sidenote may still turn Meetings on by itself, so the manual steps stay hidden.
-/// Unknown capabilities or settings count as pending; an unsupported write does not.
+/// Meetings is off and the build accepts the settings write. A settings list that is not
+/// loaded yet (it loads only on the Hex page) is left to `enable_meetings`, which checks it.
+pub(super) fn meetings_can_try(h: &HexState) -> bool {
+    match meetings_step(h) {
+        Some(true) => true,
+        Some(false) => {
+            h.settings.is_empty() && h.can(Feature::SettingsGet) && h.can(Feature::SettingsSet)
+        }
+        None => false,
+    }
+}
+
+/// Sidenote may still turn Meetings on by itself, so the manual steps stay hidden:
+/// an enable is in flight, or this lease still has an automatic try left.
+/// Unknown capabilities count as pending; an unsupported write does not.
 pub(super) fn meetings_auto_pending(h: &HexState) -> bool {
-    h.meetings_auto_failures < 2
-        && (meetings_step(h) == Some(true)
-            || h.caps.is_none()
-            || h.caps_loading
-            || h.settings.is_empty())
+    h.busy_keys.contains("meetings.enabled")
+        || (h.meetings_auto_failures < 2
+            && h.meetings_auto_lease != Some(h.meetings_auto_lease_id())
+            && (meetings_can_try(h) || h.caps.is_none() || h.caps_loading))
 }
 
 fn meetings_card(s: &State, p: Palette) -> Option<El> {
@@ -474,6 +486,26 @@ mod tests {
         assert!(state.hex.row_errors.get("meetings.enabled").is_none());
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert!(!state.hex.busy_keys.contains("meetings.enabled"));
+        // Turned off again on the same lease: no second call, and no false "getting ready".
+        assert!(state.events_rx.try_recv().is_err());
+        assert!(!meetings_auto_pending(&state.hex));
+        let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
+        assert_eq!(words, "Recording needs setup");
+    }
+
+    #[test]
+    fn auto_runs_before_the_settings_list_loads() {
+        let mut state = auto_state();
+        state.hex.settings.clear();
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert!(state.hex.busy_keys.contains("meetings.enabled"));
+        assert!(meetings_auto_pending(&state.hex));
+        discard_auto_call(&mut state);
+        state.hex_apply(Msg::Meetings(Err(HexError::unsupported(
+            sidenote::hex_engine::CompatibilityReason::MeetingsSetupUnavailable,
+        ))));
+        assert_eq!(state.hex.meetings_auto_failures, 2);
+        assert!(!meetings_auto_pending(&state.hex));
     }
 
     #[test]
@@ -500,9 +532,7 @@ mod tests {
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert!(!state.hex.busy_keys.contains("meetings.enabled"));
         assert!(state.events_rx.try_recv().is_err());
-        state.hex_apply(Msg::ObservedStatus(sample_status(|| {
-            Err(HexError::HexNotRunning)
-        })));
+        assert!(meetings_auto_pending(&state.hex));
         state.hex.meetings_auto_retry_at =
             Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
