@@ -31,10 +31,9 @@ WINDOWS_FULL_SHARDS = ("library-asr", *WINDOWS_UI_SHARDS, "admission-stress", "b
 # - tools/prove_linux_boundaries.py: the linux boundary-check step.
 # - tools/pipeline-tests.py, tools/pipeline-install-dryrun.py: the windows
 #   baseline-pipeline shard steps.
-# No relay/** path is read: Rust only touches local/relay runtime data, and
-# tests/relay_preview.rs only needs relay/ for the windows-integration job,
-# which relay-only PRs skip by design (the relay job's bun tests cover relay).
-RUST_KEPT_PREFIXES = ("scripts/meeting-pipeline/", "tools/ui-fixtures/", "tools/frame-contracts/")
+# - relay/**: tests/relay_preview.rs runs the real worker through relay's
+#   wrangler in windows-integration, so a relay change can break the Rust client.
+RUST_KEPT_PREFIXES = ("relay/", "scripts/meeting-pipeline/", "tools/ui-fixtures/", "tools/frame-contracts/")
 RUST_KEPT_FILES = frozenset({
     "tools/ci_test_inventory.py",
     "tools/prove_linux_boundaries.py",
@@ -121,7 +120,8 @@ def self_test():
         assert result["tools"] == tools_flag, result
 
     relay = classify({"relay/index.ts"}, "pull_request", main_pr)
-    check_skips_rust(relay, True, False)
+    check_full(relay)
+    assert relay["relay"] and not relay["tools"]
     norust_tool = classify({"tools/check.py"}, "pull_request", main_pr)
     check_skips_rust(norust_tool, False, True)
     tools = classify({"tools/pipeline-tests.py"}, "pull_request", main_pr)
