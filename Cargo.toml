@@ -102,6 +102,9 @@ tempfile = "3"
 # The font tests read glyph ids from Rune's layout; Rune already pulls in this version.
 parley = { version = "0.12", default-features = false, features = ["std"] }
 
+[target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
+notify = { version = "=9.0.0", default-features = false }
+
 [patch.crates-io]
 spake2 = { path = "crates/sidenote-sync/vendor/spake2" }
 parley_engine = { git = "https://github.com/anomalyco/rune", rev = "3d037b49e459cd45d9438a46d50be3b20d53542a" }
