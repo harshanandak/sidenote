@@ -1257,7 +1257,8 @@ mod tests {
             assert_eq!(found, [name, count].map(str::to_owned).to_vec(), "{key}");
         }
         assert!(rt.find("person-delivery person 00").is_some());
-        assert!(rt.find("person-design person 30").is_some());
+        // The 31st Design row waits behind the group's show-more control.
+        assert!(rt.find("person-design person 30").is_none());
         assert!(rt.find("people-more-id-0").is_some());
         let row = rt
             .elements()
