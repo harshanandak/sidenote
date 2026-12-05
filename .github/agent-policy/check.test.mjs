@@ -13,7 +13,7 @@ const lines = (count) => "ordinary line\n".repeat(count);
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "sidenote-policy-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  git(dir, "init", "-q");
+  git(dir, "init", "-q", "--object-format=sha1");
   git(dir, "config", "user.name", "Policy Tests"); git(dir, "config", "user.email", "policy@example.invalid");
   const write = (file, value) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), value); };
   const commit = () => {
