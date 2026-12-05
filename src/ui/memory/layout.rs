@@ -1,4 +1,5 @@
 use super::*;
+use sidenote::core::{MemoryLayout, UiPrefs};
 
 pub(super) fn pending_only(tab: Tab) -> bool {
     matches!(tab, Tab::Review | Tab::Conflicts)
@@ -120,6 +121,53 @@ fn compute_filter_counts(m: &MemState, query: &str) -> FilterCounts {
     ]
 }
 
+fn layout_control(s: &State, p: Palette) -> El {
+    let forced = s.memory.layout == MemoryLayout::Deck;
+    row()
+        .gap(8.0)
+        .items_center()
+        .flex_wrap()
+        .child(roles::CONTROL.wrap("Layout", p.soft))
+        .children(forced.then(|| dot(6.0, p.warn).key("memory-layout-forced")))
+        .children(
+            [
+                ("Auto", MemoryLayout::Auto, None),
+                (
+                    "Deck",
+                    MemoryLayout::Deck,
+                    (!pending_only(s.memory.tab)).then_some("available in Pending or Review"),
+                ),
+                ("Matrix", MemoryLayout::Matrix, Some("not yet available")),
+                ("Ledger", MemoryLayout::Ledger, Some("not yet available")),
+            ]
+            .map(|(name, layout, reason)| {
+                let option = button(
+                    name,
+                    format!("memory-layout-{name}"),
+                    s.memory.layout == layout,
+                    p,
+                );
+                if let Some(reason) = reason {
+                    option
+                        .label(format!("Layout {name}, {reason}"))
+                        .disabled(true)
+                        .dim(0.5)
+                } else {
+                    option
+                        .label(format!("Layout {name}"))
+                        .on_press(move |s: &mut State| {
+                            if UiPrefs::save_memory_layout(&s.store.root, layout).is_ok() {
+                                s.memory.layout = layout;
+                            } else {
+                                s.memory.notice =
+                                    Some("Could not remember the Memory layout on this PC.".into());
+                            }
+                        })
+                }
+            }),
+        )
+}
+
 pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let m = &s.memory;
     let filters = row().w_full().flex_wrap().gap(8.0).items_center().children(
@@ -134,7 +182,7 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
         }),
     );
     landing::toolbar(s, k, p, layer)
-        .child(roles::CONTROL.wrap("Auto · List", p.soft))
+        .child(layout_control(s, p))
         .child(filters)
         .children(s.memory.diary_claim_only.then(|| {
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
@@ -392,8 +440,9 @@ mod tests {
         check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
 
         check_view(&mut rt, "Pending", &["sample"]);
-        press(&mut rt, "mprop-sample");
-        press(&mut rt, "prop-accept");
+        assert!(rt.find("memory-deck-card").is_some());
+        assert!(rt.find("memory-deck-Accept").is_some());
+        press(&mut rt, "memory-deck-Accept");
         wait_for_refresh(&mut rt);
         check_view(&mut rt, "Pending", &[]);
         check_view(&mut rt, "Accepted", &["memory-sample", "saved"]);
