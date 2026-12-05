@@ -75,10 +75,8 @@ mod tests {
             .find(|(name, _)| *name == NAME)
             .expect("saved-meeting-baseline is not registered")
             .1;
-        const TEST: &str = concat!(
-            module_path!(),
-            "::saved_meeting_baseline_uses_the_composed_scene"
-        );
+        const TEST: &str =
+            "ui::review_scenes::meeting::tests::saved_meeting_baseline_uses_the_composed_scene";
         if isolated_process::run("SIDENOTE_SAVED_MEETING_BASELINE_TEST", TEST, |_| {}) {
             return;
         }
