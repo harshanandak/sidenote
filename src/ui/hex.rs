@@ -963,15 +963,6 @@ impl State {
         {
             self.hex.error = None;
         }
-        // A failure in its retry backoff shows on the card but does not open Hex settings.
-        let show_meetings_setup = !self.hex.meetings_setup_checked
-            && !setup::meetings_auto_pending(&self.hex)
-            && !self.hex.meetings_auto_retry_at.is_some_and(|at| now < at)
-            && r.as_ref()
-                .is_ok_and(|state| state.labs.state("meetings") == Some(false));
-        if show_meetings_setup {
-            self.hex.meetings_setup_checked = true;
-        }
         if self.waker.is_some() {
             self.hex_refresh_installation();
         }
@@ -1019,6 +1010,18 @@ impl State {
             self.hex.meetings_auto_retry_at = None;
         }
         self.maybe_auto_enable_meetings();
+        // Checked after the automatic enable could start, against the stored status.
+        // A failure in its retry backoff shows on the card but does not open Hex settings.
+        let show_meetings_setup = !self.hex.meetings_setup_checked
+            && !setup::meetings_auto_pending(&self.hex)
+            && !self.hex.meetings_auto_retry_at.is_some_and(|at| now < at)
+            && self
+                .hex
+                .state()
+                .is_some_and(|state| state.labs.state("meetings") == Some(false));
+        if show_meetings_setup {
+            self.hex.meetings_setup_checked = true;
+        }
         if self
             .hex
             .start_recheck_after
