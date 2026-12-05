@@ -11,12 +11,16 @@ const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
 
 fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
+    let skipped = meeting_parts::restore_skips(root);
     let mut candidates = Vec::new();
     let mut cleanup_failed = false;
     for m in meeting_parts::list(root)?
         .into_iter()
         .filter(|m| m.phase != SavedPhase::Ended || m.pending_start_ms.is_some())
     {
+        if skipped.contains(&m.id) {
+            continue;
+        }
         if !m.is_empty() {
             candidates.push(m);
             continue;
@@ -163,11 +167,34 @@ impl State {
                     });
                     all.reverse();
                     let mut restored = None;
+                    let mut retry = false;
                     for candidate in all {
-                        let Ok(m) = candidate.restore_view(&root, &hex) else {
-                            self.hex.parts_restore_checked = false;
-                            self.hex.error = Some("Could not restore the paused meeting.");
-                            return;
+                        if meeting_parts::restore_skips(&root).contains(&candidate.id) {
+                            continue;
+                        }
+                        let id = candidate.id.clone();
+                        let m = match candidate.restore_view(&root, &hex) {
+                            Ok(m) => m,
+                            // Only unreadable saved data is remembered. A busy claim (NotFound),
+                            // lock or file is retried quietly on a later check.
+                            Err(error)
+                                if matches!(
+                                    error.kind(),
+                                    std::io::ErrorKind::InvalidData
+                                        | std::io::ErrorKind::UnexpectedEof
+                                ) =>
+                            {
+                                let newly =
+                                    meeting_parts::mark_restore_skipped(&root, &id).unwrap_or(true);
+                                if newly && self.hex.error.is_none() {
+                                    self.hex.error = Some("Could not restore the paused meeting.");
+                                }
+                                continue;
+                            }
+                            Err(_) => {
+                                retry = true;
+                                continue;
+                            }
                         };
                         if m.is_empty() {
                             match meeting_parts::restore_empty(&root, &m.id) {
@@ -183,7 +210,10 @@ impl State {
                             break;
                         }
                     }
-                    if cleanup_failed {
+                    if retry && restored.is_none() {
+                        self.hex.parts_restore_checked = false;
+                    }
+                    if cleanup_failed && self.hex.error.is_none() {
                         self.hex.error = Some("Could not clean up an empty meeting.");
                     }
                     if let Some(m) = restored {

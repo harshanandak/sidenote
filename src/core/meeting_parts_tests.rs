@@ -2065,3 +2065,48 @@ fn restoring_ended_meeting_keeps_a_resume_with_a_live_candidate() {
     assert_eq!(restored.pending_start_ms, None);
     assert_eq!(restored.parts.last().unwrap().id, "200-2");
 }
+
+#[test]
+fn unrestorable_meeting_is_remembered_without_touching_its_data() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let hex = root.join("hex");
+    part(&hex, "100-1", 12_000, "complete");
+    part(&hex, "200-2", 30_000, "complete");
+    let bad = Meeting::begin(root, "100-1", 200).unwrap();
+    let good = Meeting::begin(root, "200-2", 100).unwrap();
+    let bad_parts = read(root, &bad.id).unwrap().unwrap().parts.len();
+    std::fs::write(hex.join("100-1/manifest.json"), b"{").unwrap();
+    assert!(
+        read(root, &bad.id)
+            .unwrap()
+            .unwrap()
+            .restore_view(root, &hex)
+            .is_err()
+    );
+    assert!(
+        read(root, &good.id)
+            .unwrap()
+            .unwrap()
+            .restore_view(root, &hex)
+            .is_ok()
+    );
+    assert!(mark_restore_skipped(root, &bad.id).unwrap());
+    assert!(!mark_restore_skipped(root, &bad.id).unwrap());
+    assert!(mark_restore_skipped(root, "../escape").is_err());
+    let skipped = restore_skips(root);
+    assert!(skipped.contains(&bad.id));
+    assert!(!skipped.contains(&good.id));
+    let saved_bad = read(root, &bad.id).unwrap().unwrap();
+    assert_eq!(saved_bad.parts.len(), bad_parts);
+    assert!(
+        std::fs::metadata(hex.join("100-1/manifest.json"))
+            .unwrap()
+            .is_file()
+    );
+    assert!(
+        std::fs::metadata(root.join(format!("local/meeting-parts/{}.json", bad.id)))
+            .unwrap()
+            .is_file()
+    );
+}
