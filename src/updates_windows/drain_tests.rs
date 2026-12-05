@@ -80,7 +80,8 @@ fn a_stale_drain_marker_does_not_block_new_holds() {
     let stale = serde_json::to_vec(&StopMarker { pid, created }).unwrap();
     std::fs::write(root.join(ACTIVITY_DRAIN), stale).unwrap();
     assert!(activity_at(root, ActivityKind::ListenerCatchUp, None).is_ok());
-    assert!(!root.join(ACTIVITY_DRAIN).exists());
+    // Readers leave it for the installer to replace.
+    assert!(root.join(ACTIVITY_DRAIN).exists());
 }
 
 #[test]
