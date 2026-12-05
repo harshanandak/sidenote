@@ -42,6 +42,18 @@ const VERSION: SearchIndexVersion = SearchIndexVersion {
 };
 
 #[test]
+fn short_queries_require_a_candidate_gram_after_normalization() {
+    let index = SearchIndex::from_meetings(
+        Arc::new(vec![meeting("one", "AB É", "", "", "", "")]),
+        VERSION,
+    );
+    for query in [" A ", "AB", "É", "\u{307}"] {
+        assert_eq!(index.query(query).required.len(), 1, "{query:?}");
+    }
+    assert!(index.query(" \t ").required.is_empty());
+}
+
+#[test]
 fn limited_query_stops_after_six_hits() {
     let meetings = (0..10)
         .map(|i| {
