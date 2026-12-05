@@ -697,7 +697,7 @@ mod tests {
             summary_language: None,
             notes_freshness: Default::default(),
             notes: "Typed-only caf\u{e9} notes".into(),
-            lines: vec![],
+            lines: Default::default(),
             started: None,
             minutes: None,
             export_path: None,

@@ -50,7 +50,7 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
         summary_language: None,
         notes_freshness: Default::default(),
         notes: String::new(),
-        lines,
+        lines: lines.into(),
         started: None,
         minutes: None,
         export_path: None,

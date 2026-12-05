@@ -2129,7 +2129,7 @@ mod tests {
             summary_language: None,
             notes_freshness: Default::default(),
             notes: String::new(),
-            lines: Vec::new(),
+            lines: Default::default(),
             started: None,
             minutes: None,
             export_path: None,

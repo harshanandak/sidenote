@@ -28,7 +28,7 @@ pub fn scene(s: &mut State) {
                 summary_language: None,
                 notes_freshness: Default::default(),
                 notes: String::new(),
-                lines: Vec::new(),
+                lines: Default::default(),
                 started: None,
                 minutes: Some(60),
                 export_path: None,

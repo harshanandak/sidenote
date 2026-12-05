@@ -1,38 +1,144 @@
 //! Speech comes in short fragments ("what data", "okay", "you need there"). The transcript shows
 //! a run from one speaker as one paragraph, under one time and one name.
-use sidenote::core::Line;
+use sidenote::core::{Line, meeting_parts::Part, meeting_router::Transcript};
+use std::{borrow::Cow, sync::Arc};
 
 /// A fragment more than this many seconds after the one before starts a new paragraph.
 const MAX_GAP_SECONDS: u64 = 30;
 /// A paragraph stops growing near this many characters, so a long monologue still has breaks.
 const MAX_CHARS: usize = 600;
 
-pub struct Paragraph<'a> {
+pub struct Paragraph {
     /// The first and last transcript line in the paragraph.
     pub first: usize,
     pub last: usize,
-    /// The first line: its time, speaker and language stand for the paragraph.
-    pub line: &'a Line,
     pub text: String,
+    pub resumed: bool,
+    pub matches_filter: bool,
+}
+
+impl Paragraph {
+    /// The first line's time, speaker and language stand for the paragraph.
+    pub fn line<'a>(&self, lines: &'a [Line]) -> &'a Line {
+        &lines[self.first]
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct TranscriptInput<'a> {
+    pub id: Cow<'a, str>,
+    pub routed_revision: Cow<'a, str>,
+    // Retaining this snapshot makes its allocation identity the line revision.
+    pub lines: Arc<[Line]>,
+    pub parts: Cow<'a, [Part]>,
+    pub original: bool,
+    pub filter: Cow<'a, str>,
+    pub cited_line: Option<usize>,
+}
+
+impl TranscriptInput<'_> {
+    fn into_owned(self) -> TranscriptInput<'static> {
+        TranscriptInput {
+            id: Cow::Owned(self.id.into_owned()),
+            routed_revision: Cow::Owned(self.routed_revision.into_owned()),
+            lines: self.lines,
+            parts: Cow::Owned(self.parts.into_owned()),
+            original: self.original,
+            filter: Cow::Owned(self.filter.into_owned()),
+            cited_line: self.cited_line,
+        }
+    }
+
+    fn matches(&self, other: &TranscriptInput<'_>) -> bool {
+        self.id == other.id
+            && self.routed_revision == other.routed_revision
+            && self.original == other.original
+            && self.filter == other.filter
+            && self.cited_line == other.cited_line
+            && Arc::ptr_eq(&self.lines, &other.lines)
+            && self.parts.len() == other.parts.len()
+            && self
+                .parts
+                .iter()
+                .zip(other.parts.iter())
+                .all(|(a, b)| a.id == b.id && a.duration_ms == b.duration_ms)
+    }
+}
+
+pub(super) struct PreparedTranscript {
+    pub lines: Arc<[Line]>,
+    pub paragraphs: Vec<Paragraph>,
+    pub has_speaker: bool,
+}
+
+impl PreparedTranscript {
+    fn new(input: &TranscriptInput<'_>, routed: Option<&Transcript>) -> Self {
+        let lines = routed.filter(|_| input.original).map_or_else(
+            || Arc::clone(&input.lines),
+            |routed| routed.original_lines().into(),
+        );
+        let mut offset = 0u64;
+        let boundaries: Vec<_> = input
+            .parts
+            .iter()
+            .take(input.parts.len().saturating_sub(1))
+            .filter_map(|part| {
+                offset = offset.saturating_add(part.duration_ms);
+                lines
+                    .iter()
+                    .position(|line| line.seconds.is_some_and(|s| s >= offset / 1000))
+            })
+            .collect();
+        let mut paragraphs = paragraphs_between(&lines, input.cited_line, &boundaries);
+        if !input.filter.is_empty() {
+            for paragraph in &mut paragraphs {
+                paragraph.matches_filter =
+                    format!("{} {}", paragraph.line(&lines).who, paragraph.text)
+                        .to_lowercase()
+                        .contains(input.filter.as_ref());
+            }
+        }
+        Self {
+            has_speaker: lines.iter().any(|line| !line.who.is_empty()),
+            lines,
+            paragraphs,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct ParagraphCache {
+    entry: Option<(TranscriptInput<'static>, Arc<PreparedTranscript>)>,
+}
+
+impl ParagraphCache {
+    pub fn prepare(
+        &mut self,
+        routed: Option<&Transcript>,
+        input: TranscriptInput<'_>,
+    ) -> Arc<PreparedTranscript> {
+        if let Some((accepted, prepared)) = &self.entry
+            && accepted.matches(&input)
+        {
+            return Arc::clone(prepared);
+        }
+        let prepared = Arc::new(PreparedTranscript::new(&input, routed));
+        self.entry = Some((input.into_owned(), Arc::clone(&prepared)));
+        prepared
+    }
 }
 
 /// Groups consecutive lines of one speaker and language. `apart` is a line that must stand on its
 /// own, such as the one a summary point cites: it is found by its own key and highlight.
-pub fn paragraphs(lines: &[Line], apart: Option<usize>) -> Vec<Paragraph<'_>> {
-    paragraphs_between(lines, apart, &[])
-}
-pub fn paragraphs_between<'a>(
-    lines: &'a [Line],
-    apart: Option<usize>,
-    breaks: &[usize],
-) -> Vec<Paragraph<'a>> {
+fn paragraphs_between(lines: &[Line], apart: Option<usize>, breaks: &[usize]) -> Vec<Paragraph> {
     let mut out: Vec<Paragraph> = Vec::new();
     for (i, line) in lines.iter().enumerate() {
+        let resumed = breaks.contains(&i);
         if let Some(open) = out.last_mut()
-            && !breaks.contains(&i)
+            && !resumed
             && !line.who.is_empty()
-            && line.who == open.line.who
-            && line.language == open.line.language
+            && line.who == open.line(lines).who
+            && line.language == open.line(lines).language
             && apart != Some(i)
             && apart != Some(open.last)
             && open.text.chars().count() + line.text.chars().count() < MAX_CHARS
@@ -49,8 +155,9 @@ pub fn paragraphs_between<'a>(
         out.push(Paragraph {
             first: i,
             last: i,
-            line,
             text: line.text.trim().to_string(),
+            resumed,
+            matches_filter: true,
         });
     }
     out
@@ -59,6 +166,10 @@ pub fn paragraphs_between<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn paragraphs(lines: &[Line], apart: Option<usize>) -> Vec<Paragraph> {
+        paragraphs_between(lines, apart, &[])
+    }
 
     fn line(seconds: u64, who: &str, text: &str) -> Line {
         Line {
@@ -82,7 +193,7 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!((out[0].first, out[0].last), (0, 2));
         assert_eq!(out[0].text, "Okay what data okay");
-        assert_eq!(out[0].line.at, "0:00");
+        assert_eq!(out[0].line(&lines).at, "0:00");
         assert_eq!(
             (out[1].first, out[1].last, out[1].text.as_str()),
             (3, 3, "Sure")
