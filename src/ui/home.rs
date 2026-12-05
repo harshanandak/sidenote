@@ -800,7 +800,7 @@ mod tests {
         let tasks = |name: &'static str, owner: &'static str, count: usize| {
             (0..count).rev().map(move |i| {
                 let due = TODAY - chrono::Days::new((count - i) as u64);
-                format!(r#"{{"task":"{name} {i:02}","owner":"{owner}","due":"{due}"}}"#)
+                format!(r#"{{"task":"{name} {i:02} review","owner":"{owner}","due":"{due}"}}"#)
             })
         };
         let todo: Vec<_> = tasks("Own", "Casey", needs)
@@ -853,10 +853,12 @@ mod tests {
                 rows.collect::<Vec<_>>()
             };
             let first = |name: &str, count: usize| -> Vec<String> {
-                (0..count).map(|i| format!("{name} {i:02}")).collect()
+                (0..count)
+                    .map(|i| format!("{name} {i:02} review"))
+                    .collect()
             };
             let load = format!("{needs} needs, {waiting} waiting");
-            assert_eq!(rows("Own "), first("Own", needs.min(5)), "{load}");
+            assert_eq!(rows("Own "), first("Own", needs.min(5)), "{load}: {text:?}");
             assert_eq!(rows("Other "), first("Other", waiting.min(3)), "{load}");
             let empty = text.iter().any(|row| row == "No tasks");
             assert_eq!(empty, needs == 0, "{load}");
