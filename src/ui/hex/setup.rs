@@ -182,8 +182,7 @@ pub(super) fn meetings_step(h: &HexState) -> Option<bool> {
     })
 }
 
-/// Meetings is off and the build accepts the settings write. A settings list that is not
-/// loaded yet (it loads only on the Hex page) is left to `enable_meetings`, which checks it.
+/// Meetings is off and the write may work; `enable_meetings` checks an unloaded settings list.
 pub(super) fn meetings_can_try(h: &HexState) -> bool {
     match meetings_step(h) {
         Some(true) => true,
@@ -194,17 +193,16 @@ pub(super) fn meetings_can_try(h: &HexState) -> bool {
     }
 }
 
-/// Sidenote may still turn Meetings on by itself, so the manual steps stay hidden:
-/// an enable is in flight, or this lease still has an automatic try left.
-/// Unknown capabilities count as pending; an unsupported write or a retry backoff does not.
+/// The manual steps stay hidden while Sidenote may still turn Meetings on: an enable is in
+/// flight, or this lease has a try left and no backoff, unsupported write or failed lookup.
 pub(super) fn meetings_auto_pending(h: &HexState) -> bool {
+    let backoff = h.meetings_auto_retry_at > Some(Instant::now());
+    let unknown = h.caps_loading || h.caps.is_none() && h.caps_retry_at.is_none();
     h.busy_keys.contains("meetings.enabled")
         || (h.meetings_auto_failures < 2
-            && !h
-                .meetings_auto_retry_at
-                .is_some_and(|at| std::time::Instant::now() < at)
+            && !backoff
             && h.meetings_auto_lease != Some(h.meetings_auto_lease_id())
-            && (meetings_can_try(h) || h.caps.is_none() || h.caps_loading))
+            && (meetings_can_try(h) || unknown))
 }
 
 fn meetings_card(s: &State, p: Palette) -> Option<El> {
@@ -613,6 +611,9 @@ mod tests {
             super::super::recorder_start_block_reason(&state),
             Some("Recording needs setup. Open Settings > Hex and dictation.")
         );
+        state.hex.caps = None;
+        state.hex.caps_retry_at = Some(std::time::Instant::now());
+        assert!(!meetings_auto_pending(&state.hex));
     }
 
     #[test]

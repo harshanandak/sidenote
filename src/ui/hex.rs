@@ -1010,8 +1010,7 @@ impl State {
             self.hex.meetings_auto_retry_at = None;
         }
         self.maybe_auto_enable_meetings();
-        // Checked after the automatic enable could start, against the stored status.
-        // A failure in its retry backoff shows on the card but does not open Hex settings.
+        // Decided after the auto enable could start; a backoff failure stays on the card.
         let show_meetings_setup = !self.hex.meetings_setup_checked
             && !setup::meetings_auto_pending(&self.hex)
             && !self.hex.meetings_auto_retry_at.is_some_and(|at| now < at)
