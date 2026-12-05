@@ -426,7 +426,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
             .min_h(0.0)
             .min_w(0.0)
             .fill(p.card)
-            .child(top.child(close))
+            .child(top)
             .child(viewport.child(scroll));
         if covering {
             // Match the live list height so a focused or expanded Ask stays below the detail.

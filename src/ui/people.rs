@@ -1271,7 +1271,7 @@ mod tests {
     #[test]
     fn people_empty_states_name_the_active_filter() {
         let mut rt = fixture(1320.0, 900.0);
-        rt.update(|s| s.people.search = TextEdit::new("no matching fixture person"));
+        rt.update(|s, _| s.people.search = TextEdit::new("no matching fixture person"));
         rt.frame(0.2);
         assert!(
             rt.elements()
