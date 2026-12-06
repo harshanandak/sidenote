@@ -19,6 +19,7 @@ pub(crate) mod failure;
 pub mod growing_wav;
 #[cfg(any(windows, test))]
 pub(crate) mod hex_pin;
+pub mod home_rows;
 pub(crate) mod idle_pass;
 pub mod knowledge_scope;
 pub mod lid;
