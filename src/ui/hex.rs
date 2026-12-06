@@ -2221,11 +2221,15 @@ const START_SOURCE_MISSING: &str = "Hex recorded, but Sidenote could not identif
 
 /// Why Record or Stop failed, with an action below the title bar.
 pub fn error_bar(s: &State, p: Palette) -> Option<El> {
-    let recheck = s.hex_stop_unconfirmed() && !s.on_live();
+    let abandon = s.hex_stop_wait_abandonable() && !s.on_live();
+    let recheck = s.hex_stop_unconfirmed() && !s.on_live() && !abandon;
     let receipt_error = s.hex_receipt_error();
-    let retirement_error = receipt_error.is_none() && !recheck && s.parts_has_failed_retirement();
+    let retirement_error =
+        receipt_error.is_none() && !recheck && !abandon && s.parts_has_failed_retirement();
     let note = if let Some(error) = receipt_error {
         error
+    } else if abandon {
+        stop::STOP_WAIT_MESSAGE
     } else if recheck {
         stop::UNCONFIRMED
     } else if retirement_error {
@@ -2244,11 +2248,14 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
             .find_map(|(id, error)| (meeting == Some(id)).then_some(*error))?
     };
     let retry = !recheck
+        && !abandon
         && receipt_error.is_none()
         && s.hex.retry_start == Some(note)
         && s.hex.start_command.is_none()
         && !s.hex_recording();
-    let action = if recheck || receipt_error.is_some() {
+    let action = if abandon {
+        stop::STOP_WAIT_ACTION
+    } else if recheck || receipt_error.is_some() {
         "Check again"
     } else if retirement_error {
         "Try again"
@@ -2274,7 +2281,9 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
             )
             .child(
                 crate::ui::widgets::action(action, p)
-                    .key(if retirement_error {
+                    .key(if abandon {
+                        "hex-stop-abandon"
+                    } else if retirement_error {
                         "hex-retirement-retry"
                     } else if retry {
                         "hex-start-retry"
@@ -2282,7 +2291,9 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
                         "hex-error-dismiss"
                     })
                     .on_press(move |s: &mut State| {
-                        if recheck {
+                        if abandon {
+                            s.hex_abandon_stop_wait();
+                        } else if recheck {
                             s.hex_recheck_stop();
                         } else if receipt_error.is_some() {
                             s.hex_retry_stop_receipts();

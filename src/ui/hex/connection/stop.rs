@@ -11,6 +11,8 @@ const WAIT: Duration = Duration::from_secs(30);
 pub(super) const FINISHING: &str = "Recording stopped. Hex is still transcribing.";
 const RECEIPT_ERROR: &str = "Could not save the Hex stop receipt.";
 pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishing in Hex.";
+pub(in crate::ui) const STOP_WAIT_MESSAGE: &str = "Sidenote couldn't confirm the recording stopped. It will check again when the recorder is back.";
+pub(in crate::ui) const STOP_WAIT_ACTION: &str = "Stop waiting";
 
 pub(super) struct Completion {
     pub(super) recording: u64,
@@ -344,6 +346,41 @@ impl State {
         stop.deadline = Some(Instant::now() + WAIT);
         stop.rechecking = true;
         self.hex_check_stop();
+    }
+
+    /// A scoped Stop may wait forever while the recorder stays down with its Stop
+    /// receipt unacknowledged. After the recheck deadline expires the user gets a
+    /// way out that ends the wait without claiming the recording stopped.
+    pub(in crate::ui) fn hex_stop_wait_abandonable(&self) -> bool {
+        self.hex.stop.as_ref().is_some_and(|stop| {
+            stop.scoped
+                && stop.rechecking
+                && stop.deadline.is_none()
+                && !matches!(stop.receipt, Some(Receipt::Acknowledged(_)))
+        }) && matches!(self.hex.status, Some(Err(HexError::HexNotRunning)))
+    }
+
+    /// Ends the wait above: clears the foreground stop so recording can start
+    /// again, keeps the pending receipt write for a later return, and never marks
+    /// the meeting stopped or ended.
+    pub(in crate::ui) fn hex_abandon_stop_wait(&mut self) {
+        if !self.hex_stop_wait_abandonable() {
+            return;
+        }
+        if let Some(stop) = self.hex.stop.as_mut()
+            && let Some(Receipt::Pending(write)) = stop.receipt.take()
+        {
+            if !self
+                .hex
+                .pending_stop_receipts
+                .iter()
+                .any(|pending| pending.started == write.started)
+            {
+                self.hex.pending_stop_receipts.push(write);
+            }
+        }
+        self.hex.stop = None;
+        self.live_sync();
     }
 
     pub(super) fn hex_stop_status(&mut self, deadline: Instant, sample: StatusSample) {
