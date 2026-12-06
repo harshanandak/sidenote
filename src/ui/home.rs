@@ -8,7 +8,7 @@ use chrono::{DateTime, Local, NaiveDate, Timelike};
 use rune::{Color, El, col, el, row, text};
 use rune_kit::Kit;
 use sidenote::core::{Meeting, TaskItem, TaskStatus, Teams, UNSORTED, is_cleared, people};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 fn greeting(hour: u32, owner: &str) -> String {
     let hello = match hour {
@@ -134,23 +134,40 @@ fn brief_attribution(meeting: &Meeting, who: Option<&str>) -> String {
 
 fn push_brief_item(
     items: &mut Vec<BriefItem>,
-    seen: &mut HashSet<String>,
+    seen: &mut HashMap<String, bool>,
     meeting: &Meeting,
     text: &str,
     who: Option<&str>,
 ) {
     let text = tidy(text);
-    if !text.is_empty() && seen.insert(text.clone()) {
-        items.push(BriefItem {
-            text,
-            attribution: brief_attribution(meeting, who),
-            meeting_id: meeting.id.clone(),
-        });
+    if text.is_empty() {
+        return;
+    }
+    let who = who.map(tidy).filter(|name| !name.is_empty());
+    let attribution = brief_attribution(meeting, who.as_deref());
+    let has_person = who.is_some();
+    match seen.get(&text) {
+        None => {
+            seen.insert(text.clone(), has_person);
+            items.push(BriefItem {
+                text,
+                attribution,
+                meeting_id: meeting.id.clone(),
+            });
+        }
+        Some(kept_has_person) if !kept_has_person && has_person => {
+            if let Some(kept) = items.iter_mut().find(|item| item.text == text) {
+                kept.attribution = attribution;
+                kept.meeting_id = meeting.id.clone();
+            }
+            seen.insert(text, true);
+        }
+        _ => {}
     }
 }
 
 fn collect_brief_items(meetings: &[&Meeting], kind: &str, questions: bool) -> Vec<BriefItem> {
-    let mut seen = HashSet::new();
+    let mut seen = HashMap::new();
     let mut items = Vec::new();
     for meeting in meetings {
         for point in meeting.points().filter(|point| point.kind == kind) {
@@ -1485,6 +1502,60 @@ mod tests {
         settle(&mut rt);
         assert_eq!(rt.state.selected.as_deref(), Some(id.as_str()));
         assert!(rt.state.page() == Page::Meetings);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn brief_duplicate_question_keeps_waiting_on_and_speaker_order() {
+        if in_parent("brief_duplicate_question_keeps_waiting_on_and_speaker_order") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new();
+        state.meetings = vec![meeting(
+            root.path(),
+            TODAY,
+            r#"{"title":"Brief dedup sync","topics":[{"points":[
+                {"type":"open","text":"Who signs the consent form at each clinic?"},
+                {"type":"open","text":"Which courier covers rural clinics?","who":"Ravi"}
+            ]}],"to_settle":[
+                {"question":"Who signs the consent form at each clinic?","waits_on":"Priya"},
+                {"question":"Which courier covers rural clinics?","waits_on":"Ana"}]}"#,
+        )];
+        let rt = enter_overview(state);
+        let text: Vec<_> = rt
+            .elements()
+            .iter()
+            .filter_map(|el| el.text.as_deref())
+            .collect();
+        for row in [
+            "Who signs the consent form at each clinic?",
+            "Which courier covers rural clinics?",
+        ] {
+            assert_eq!(
+                text.iter().filter(|&&value| value == row).count(),
+                1,
+                "{row} duplicated"
+            );
+        }
+        assert!(
+            text.contains(&"Waiting on Priya · Brief dedup sync"),
+            "missing Waiting on Priya attribution"
+        );
+        assert!(
+            text.contains(&"Ravi · Brief dedup sync"),
+            "speaker attribution lost"
+        );
+        assert!(
+            !text.iter().any(|value| value.contains("Waiting on Ana")),
+            "speaker item should keep its own attribution"
+        );
+        let position = |value| text.iter().position(|&text| text == value).unwrap();
+        assert!(
+            position("Who signs the consent form at each clinic?")
+                < position("Which courier covers rural clinics?"),
+            "brief order changed"
+        );
         isolated_process::acknowledge_pass();
     }
 
