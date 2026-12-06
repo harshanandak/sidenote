@@ -130,9 +130,11 @@ impl State {
             .as_ref()
             .filter(|live| {
                 self.on_live()
-                    && (live.phase == super::live::Phase::Paused
-                        || (live.phase == super::live::Phase::Recording
-                            && !self.ask_live_meeting()))
+                    && (matches!(
+                        live.phase,
+                        super::live::Phase::Paused | super::live::Phase::Making
+                    ) || (live.phase == super::live::Phase::Recording
+                        && !self.ask_live_meeting()))
             })?
             .session
             .as_ref()
