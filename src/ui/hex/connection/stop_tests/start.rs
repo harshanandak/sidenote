@@ -2195,3 +2195,103 @@ fn scoped_stop_waits_for_receipt_when_hex_disappears() {
     );
     assert!(legacy.hex.stop.is_some());
 }
+
+#[test]
+fn scoped_stop_offers_a_way_out_when_hex_stays_down() {
+    use sidenote::hex_engine::{EngineState, HexError};
+    use std::time::{Duration, Instant};
+
+    fn scoped_pending() -> State {
+        use sidenote::hex_engine::{Capabilities, Feature, HexError, Support};
+        use std::time::{Duration, Instant};
+
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.hex.caps = Some(Capabilities::from([
+            (Feature::RecordStart, Support::Supported),
+            (Feature::RecordStop, Support::Supported),
+            (Feature::RecorderScopedStop, Support::Supported),
+        ]));
+        let rec = 7;
+        let now = Instant::now();
+        state.hex_begin_stop(rec, now, true);
+        let finished = now + Duration::from_millis(1);
+        assert!(state.hex_stop_command_finished(rec, now, finished));
+        let mut live = crate::ui::live::Live::scene(Phase::Recording, None);
+        live.session = Some(meeting_parts::Meeting {
+            id: "100-1".into(),
+            phase: meeting_parts::Phase::Recording,
+            parts: vec![meeting_parts::Part {
+                id: "100-1".into(),
+                started_ms: 100,
+                duration_ms: 1000,
+            }],
+            ..Default::default()
+        });
+        state.live = Some(live);
+        state.hex_bind_stop_input("100-1", 0, false);
+        // The Stop command fails but the scoped wait stays pending.
+        state.hex_stop_failed(rec, &HexError::Timeout, false, false);
+        assert!(state.hex.stop.is_some());
+        state.hex.status = Some(Err(HexError::HexNotRunning));
+        state
+    }
+
+    // A scoped Stop whose command fails stays pending while Hex is down.
+    let mut state = scoped_pending();
+    // No way out while the first deadline is still running.
+    assert!(!state.hex_stop_wait_abandonable());
+    assert!(state.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    assert!(state.hex.stop.is_some());
+    // The first expiry alone does not offer the way out: no recheck ran yet.
+    assert!(!state.hex_stop_wait_abandonable());
+    state.hex_recheck_stop();
+    assert!(
+        state
+            .hex
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.deadline.is_some())
+    );
+    // No way out while the recheck deadline is still running.
+    assert!(!state.hex_stop_wait_abandonable());
+    assert!(state.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    // After one recheck expiry with Hex still down and no acknowledgement,
+    // the exit action is offered.
+    assert!(state.hex_stop_wait_abandonable());
+    assert_eq!(stop::STOP_WAIT_ACTION, "Stop waiting");
+    assert!(
+        !stop::STOP_WAIT_MESSAGE.contains("Hex"),
+        "the way-out copy must not name Hex"
+    );
+
+    // Invoking it clears the stop so Start is possible again, leaves no
+    // receipt error behind, and never marks the meeting stopped or ended.
+    let phase_before = state.live.as_ref().map(|live| live.phase);
+    state.hex_abandon_stop_wait();
+    assert!(state.hex.stop.is_none());
+    assert!(!state.hex_record_busy());
+    assert!(state.hex.pending_stop_receipts.is_empty());
+    assert_eq!(state.hex_receipt_error(), None);
+    assert_eq!(state.live.as_ref().map(|live| live.phase), phase_before);
+    assert_eq!(
+        state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref().map(|m| m.id.as_str())),
+        Some("100-1")
+    );
+
+    // An acknowledged receipt never offers the way out, even after the same
+    // deadline and recheck expiries.
+    let mut acked = scoped_pending();
+    acked.hex_acknowledge_stop(None);
+    assert!(acked.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    acked.hex_recheck_stop();
+    assert!(acked.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    assert!(acked.hex.stop.is_some());
+    assert!(!acked.hex_stop_wait_abandonable());
+    let gone: Result<EngineState, HexError> = Err(HexError::HexNotRunning);
+    let sent = Instant::now() + Duration::from_secs(1);
+    assert!(acked.hex_observed_stop(sent, &gone, true).is_some());
+}
