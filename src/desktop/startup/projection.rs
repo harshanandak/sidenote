@@ -240,7 +240,7 @@ mod tests {
             title: "t".repeat(len),
             meta: Some("m".repeat(len / 2)),
             due_label: Some("d".repeat(len / 2)),
-            overdue: i % 2 == 0,
+            overdue: i.is_multiple_of(2),
         }
     }
 
