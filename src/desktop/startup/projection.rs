@@ -223,7 +223,8 @@ mod publisher {
         // Validation rejects bad caller rows instead of silently truncating.
         match write_atomic_checked(state, req.preview, |_| Ok(())) {
             Ok(()) => Ok(PublishOutcome::Published),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            // Windows reports a held lock as sharing errors 32/33, not WouldBlock.
+            Err(error) if meeting_delete::busy(&error) => {
                 Ok(PublishOutcome::Cancelled(PublishCancel::Locked))
             }
             Err(error) => Err(error),
