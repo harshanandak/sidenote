@@ -1368,6 +1368,7 @@ impl State {
         let visible = self.on_live() && hex::window_shown();
         let hint = hex::recording_id(self);
         let start_ms = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
+        let explicit_only = self.hex_explicit_id_only();
         let Some(live) = self.live.as_mut() else {
             return false;
         };
@@ -1384,7 +1385,7 @@ impl State {
         );
         {
             let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
-            feed.explicit_only = self.hex_explicit_id_only();
+            feed.explicit_only = explicit_only;
             if feed.hint.is_none() {
                 feed.hint = hint;
             }
