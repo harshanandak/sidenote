@@ -330,6 +330,10 @@ jobs:
       - if: needs.changes.outputs.linux == 'false'
         run: python3 -I tools/prove_linux_boundaries.py . --self-test
       - run: python3 -I .github/ci_changes.py --self-test
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with: { node-version: '24', package-manager-cache: false }
+      - name: Test agent policy classifier
+        run: node --test .github/agent-policy/check.test.mjs
       - name: Test Latest publish ordering
         run: bash tools/test_release_publish.sh
       - name: Run portable pipeline tests
@@ -348,6 +352,7 @@ jobs:
           "$RUNNER_TEMP/ci-cache-contract/bin/python" -m pip install --disable-pip-version-check 'PyYAML==6.0.3'
           "$RUNNER_TEMP/ci-cache-contract/bin/python" -I tools/ci_cache_contract.py --self-test
       - run: python3 -I tools/test_ci_test_inventory.py
+      - run: python3 -I tools/test_frame_contracts.py
 
   tools-windows:
     needs: changes
@@ -362,6 +367,7 @@ jobs:
         with:
           python-version: '3.11'
       - run: pwsh -NoProfile -File tools/hex_proof_tests.ps1
+      - run: python -I tools/test_frame_contracts.py
 
   windows:
     name: windows (${{ matrix.shard }})
@@ -403,21 +409,12 @@ jobs:
         with:
           path: *cargo-cache-paths
           key: &windows-cargo-cache-key ${{ env.CARGO_CACHE_SCHEMA }}-${{ runner.os }}-${{ runner.arch }}-windows-latest-${{ env.CARGO_BUILD_TARGET }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}-${{ hashFiles('Cargo.lock', '**/Cargo.toml', '.cargo/config.toml') }}
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: '1.4.4'
-          no-cache: *disable-bun-cache
-      - name: Install Wrangler for headless Windows integration tests
-        working-directory: relay
-        run: bun install --frozen-lockfile
       - name: Run Windows pipeline tests
         if: matrix.shard == 'baseline-pipeline' && needs.changes.outputs.tools == 'true'
         run: python -I tools/pipeline-tests.py
       - name: Test Windows pipeline installer diagnostics
         if: matrix.shard == 'baseline-pipeline'
         run: python -I tools/pipeline-install-dryrun.py
-      - name: Build the sync worker and fault-test fixture
-        run: cargo build --locked -p sidenote-sync --bin sidenote-sync-worker --example worker_fault
       - name: Test Windows routing CLI recording admission
         if: matrix.shard == 'admission-stress'
         run: python -I tools/ci_test_inventory.py run routing --locked -p sidenote --features dev,asr-runtime --test public_cpu_audio
@@ -492,6 +489,7 @@ jobs:
             preparation_file_io_fails_without_retry_and_preserves_content_free_os_diagnostic \
             core::mcp_connect::isolated_tests:: legacy_adapter_contends_with_the_core_claim_and_reclaims_after_release \
             core::meeting_router::batches::worker:: core::meeting_router::hex_bridge::tests::fake_process_timeout \
+            core::live:: core::meeting_router::inputs::windows_tests:: core::notes::freshness:: \
             core::meeting_router::hex_http::status_tests:: \
             core::meeting_router::jobs::handoff::tests:: core::meeting_router::jobs::r1_tests:: \
             core::meeting_router::production::fixture_tools:: core::meeting_router::production::pipeline:: \
@@ -740,7 +738,7 @@ jobs:
           inventory() { python -I tools/ci_test_inventory.py "$@"; }
           SIDENOTE_SYNC_TEST_ARTIFACT_DIR="$(cygpath -aw "target/$CARGO_BUILD_TARGET/debug")" \
             inventory run sync --locked -p sidenote-sync --lib -- worker::tests::
-          inventory run integration --locked --features dev,asr-runtime -p sidenote --test idle_cpu --test relay_preview --test meeting_delete_storage --test meeting_delete_visibility
+          inventory run integration --locked --features dev,asr-runtime -p sidenote --test idle_cpu --test relay_preview --test meeting_delete_storage --test meeting_delete_visibility --test fs_notify_contract
           inventory verify
       - name: Publish test inventory
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

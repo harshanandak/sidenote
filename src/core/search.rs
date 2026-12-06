@@ -1,5 +1,6 @@
 use super::Meeting;
 use std::ops::Range;
+use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snippet {
     pub text: String,
@@ -46,7 +47,9 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     ranges
 }
 pub fn make_snippet(text: &str, query: &str) -> Snippet {
-    let ranges = match_ranges(text, query);
+    snippet_with_ranges(text, match_ranges(text, query))
+}
+fn snippet_with_ranges(text: &str, ranges: Vec<Range<usize>>) -> Snippet {
     let Some(first) = ranges.first() else {
         return Snippet {
             text: text.chars().take(140).collect(),
@@ -79,12 +82,8 @@ pub fn make_snippet(text: &str, query: &str) -> Snippet {
     }
 }
 impl Meeting {
-    pub fn search_hit(&self, query: &str) -> Option<SearchHit> {
-        let q = query.trim().to_lowercase();
-        if !self.search.contains(&q) {
-            return None;
-        }
-        let found = std::iter::once((self.title.as_str(), SearchSource::Title))
+    fn search_fields(&self) -> impl Iterator<Item = (&str, SearchSource)> {
+        std::iter::once((self.title.as_str(), SearchSource::Title))
             .chain(
                 self.summary
                     .texts()
@@ -94,12 +93,21 @@ impl Meeting {
             .chain(
                 self.lines
                     .iter()
-                    .map(|l| (l.text.as_str(), SearchSource::Transcript)),
+                    .map(|line| (line.text.as_str(), SearchSource::Transcript)),
             )
             .chain(std::iter::once((
                 self.transcript_raw.as_str(),
                 SearchSource::Transcript,
             )))
+    }
+
+    pub fn search_hit(&self, query: &str) -> Option<SearchHit> {
+        let q = query.trim().to_lowercase();
+        if !self.search.contains(&q) {
+            return None;
+        }
+        let found = self
+            .search_fields()
             .find(|(text, _)| text.to_lowercase().contains(&q))?;
         Some(SearchHit {
             meeting_id: self.id.clone(),
@@ -114,3 +122,169 @@ pub fn search(meetings: &[Meeting], query: &str) -> Vec<SearchHit> {
         .filter_map(|m| m.search_hit(query))
         .collect()
 }
+
+/// Identifies the catalog and mutation/visibility state captured by an index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchIndexVersion {
+    pub catalog_epoch: u64,
+    pub mutation_generation: u64,
+    pub visibility_generation: u64,
+}
+
+/// Prefilter signatures for a shared, immutable catalog snapshot.
+pub struct SearchIndex {
+    version: SearchIndexVersion,
+    catalog: Arc<Vec<Meeting>>,
+    documents: Vec<DocumentGrams>,
+}
+
+const UNIGRAM_WORDS: usize = 4;
+const BIGRAM_WORDS: usize = 64;
+
+struct DocumentGrams {
+    short: [u64; UNIGRAM_WORDS + BIGRAM_WORDS],
+    long: [u64; 128],
+}
+
+fn unigram(byte: u8) -> (usize, u64) {
+    let byte = usize::from(byte);
+    (byte >> 6, 1 << (byte & 63))
+}
+
+fn bigram(first: u8, second: u8) -> (usize, u64) {
+    let hash = usize::from(first) * 251 + usize::from(second);
+    (
+        UNIGRAM_WORDS + ((hash >> 6) & (BIGRAM_WORDS - 1)),
+        1 << (hash & 63),
+    )
+}
+
+fn required_grams(lowercase: &str) -> Vec<(usize, u64)> {
+    match *lowercase.as_bytes() {
+        [byte] => vec![unigram(byte)],
+        [first, second] => vec![bigram(first, second)],
+        _ => trigrams(lowercase).collect(),
+    }
+}
+
+// A hash collision only admits an extra candidate for the exact substring test.
+fn trigrams(text: &str) -> impl Iterator<Item = (usize, u64)> + '_ {
+    text.as_bytes().windows(3).map(|bytes| {
+        let hash =
+            (usize::from(bytes[0]) * 251 + usize::from(bytes[1])) * 251 + usize::from(bytes[2]);
+        ((hash >> 6) & 127, 1 << (hash & 63))
+    })
+}
+
+impl SearchIndex {
+    pub fn from_meetings(catalog: Arc<Vec<Meeting>>, version: SearchIndexVersion) -> Self {
+        let documents = catalog
+            .iter()
+            .map(|meeting| {
+                let mut short = [0; UNIGRAM_WORDS + BIGRAM_WORDS];
+                let mut long = [0; 128];
+                // Both signatures use the same lowercase cache as linear search.
+                // Folding individual fields here could disagree with its Unicode casing.
+                let bytes = meeting.search.as_bytes();
+                for &byte in bytes {
+                    let (word, bit) = unigram(byte);
+                    short[word] |= bit;
+                }
+                for pair in bytes.windows(2) {
+                    let (word, bit) = bigram(pair[0], pair[1]);
+                    short[word] |= bit;
+                }
+                for (word, bit) in trigrams(&meeting.search) {
+                    long[word] |= bit;
+                }
+                DocumentGrams { short, long }
+            })
+            .collect();
+        Self {
+            version,
+            catalog,
+            documents,
+        }
+    }
+
+    pub fn version(&self) -> SearchIndexVersion {
+        self.version
+    }
+
+    /// Matches are computed as the iterator advances, in catalog order.
+    pub fn query<'a>(&'a self, query: &'a str) -> SearchQuery<'a> {
+        let lowercase = query.trim().to_lowercase();
+        SearchQuery {
+            index: self,
+            documents: 0..self.documents.len(),
+            query,
+            required: required_grams(&lowercase),
+            lowercase,
+        }
+    }
+}
+
+pub struct SearchQuery<'a> {
+    index: &'a SearchIndex,
+    documents: Range<usize>,
+    query: &'a str,
+    lowercase: String,
+    required: Vec<(usize, u64)>,
+}
+
+impl SearchQuery<'_> {
+    /// Returns up to `limit` hits and leaves later documents unvisited.
+    pub fn first_hits(&mut self, limit: usize) -> Vec<SearchHit> {
+        self.take(limit).collect()
+    }
+}
+
+impl Iterator for SearchQuery<'_> {
+    type Item = SearchHit;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.documents.find_map(|document| {
+            let meeting = &self.index.catalog[document];
+            let document = &self.index.documents[document];
+            let signature: &[u64] = if self.lowercase.len() < 3 {
+                &document.short
+            } else {
+                &document.long
+            };
+            if self.required.iter().any(|&(word, bit)| signature[word] & bit == 0)
+                // A unigram hit is exact for the cache. Hashed hits still need verification.
+                || (self.lowercase.len() >= 2 && !meeting.search.contains(&self.lowercase))
+            {
+                return None;
+            }
+            let (text, source, lowercase) =
+                meeting.search_fields().find_map(|(text, source)| {
+                    if text.len() < self.lowercase.len() && text.is_ascii() {
+                        return None;
+                    }
+                    let lowercase = text.to_lowercase();
+                    lowercase
+                        .contains(&self.lowercase)
+                        .then_some((text, source, lowercase))
+                })?;
+            // ASCII-only casing differences preserve byte offsets.
+            let snippet = if !self.lowercase.is_empty() && text.eq_ignore_ascii_case(&lowercase) {
+                let ranges = lowercase
+                    .match_indices(&self.lowercase)
+                    .map(|(start, hit)| start..start + hit.len());
+                snippet_with_ranges(text, ranges.collect())
+            } else {
+                make_snippet(text, self.query)
+            };
+            Some(SearchHit {
+                meeting_id: meeting.id.clone(),
+                source,
+                snippet,
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod index_tests;
+pub mod worker;

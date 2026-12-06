@@ -1,13 +1,18 @@
 use super::*;
-use sidenote::core::{
-    self,
-    meeting_completion::{self, NotesIntent, Record, Stop, Wait},
+use sidenote::{
+    core::{
+        self,
+        meeting_completion::{self, NotesIntent, Record, Stop, Wait},
+    },
+    hex_engine::{Capabilities, Feature, Support},
 };
 
 const WAIT: Duration = Duration::from_secs(30);
 pub(super) const FINISHING: &str = "Recording stopped. Hex is still transcribing.";
 const RECEIPT_ERROR: &str = "Could not save the Hex stop receipt.";
 pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishing in Hex.";
+pub(in crate::ui) const STOP_WAIT_MESSAGE: &str = "Sidenote couldn't confirm the recording stopped. It will check again when the recorder is back.";
+pub(in crate::ui) const STOP_WAIT_ACTION: &str = "Stop waiting";
 
 pub(super) struct Completion {
     pub(super) recording: u64,
@@ -16,6 +21,11 @@ pub(super) struct Completion {
     rechecking: bool,
     pub(super) deadline: Option<Instant>,
     receipt: Option<Receipt>,
+    scoped: bool,
+}
+
+fn scoped_stop_supported(caps: Option<&Capabilities>) -> bool {
+    caps.and_then(|caps| caps.get(&Feature::RecorderScopedStop)) == Some(&Support::Supported)
 }
 
 enum Receipt {
@@ -75,6 +85,7 @@ pub(in crate::ui) fn scene(s: &mut State, timed_out: bool) {
         rechecking: false,
         deadline: (!timed_out).then_some(now + WAIT),
         receipt: None,
+        scoped: scoped_stop_supported(s.hex.caps.as_ref()),
     });
 }
 
@@ -102,7 +113,7 @@ impl State {
             .is_some_and(|stop| stop.deadline.is_none())
     }
 
-    pub(super) fn hex_begin_stop(&mut self, recording: u64, now: Instant) {
+    pub(super) fn hex_begin_stop(&mut self, recording: u64, now: Instant, has_expected_id: bool) {
         if let Some(live) = &self.live {
             live.pause_feed();
         }
@@ -113,6 +124,7 @@ impl State {
             rechecking: false,
             deadline: Some(now + WAIT),
             receipt: None,
+            scoped: has_expected_id && scoped_stop_supported(self.hex.caps.as_ref()),
         });
     }
 
@@ -166,7 +178,8 @@ impl State {
         let Some(Receipt::Pending(write)) = stop.receipt.take() else {
             return;
         };
-        if confirmed_id != Some(write.record.stop.part_id.as_str()) {
+        let confirmed = stop.scoped || confirmed_id == Some(write.record.stop.part_id.as_str());
+        if !confirmed {
             return;
         }
         self.hex.finishing_stops.push(write.clone());
@@ -280,7 +293,15 @@ impl State {
         }
         let refused = matches!(error, HexError::Unsupported(_))
             || matches!(error, HexError::Failed { code: Some(code), .. }
-                if matches!(code.as_str(), "recording-changed" | "not-recording" | "busy"));
+            if matches!(
+                code.as_str(),
+                "recording-changed" | "not-recording" | "busy" | "meeting-mismatch"
+            ));
+        let wait_for_scoped = self
+            .hex
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.recording == recording && stop.scoped);
         let status = self.hex.status.as_ref().and_then(|r| r.as_ref().ok());
         if status.is_some_and(terminal)
             && self.hex.stop.as_ref().is_some_and(|stop| {
@@ -296,7 +317,7 @@ impl State {
         } else if matches!(status, Some(s) if s.meeting_state == "transcribing") {
             self.hex.error = Some(FINISHING);
             self.hex_check_stop();
-        } else if refused || !checked {
+        } else if refused || (!checked && !wait_for_scoped) {
             self.hex.stop = None;
             self.live_sync();
             if checked && !applied {
@@ -325,6 +346,29 @@ impl State {
         stop.deadline = Some(Instant::now() + WAIT);
         stop.rechecking = true;
         self.hex_check_stop();
+    }
+
+    /// A scoped Stop may wait forever while the recorder stays down with its Stop
+    /// receipt unacknowledged. After the recheck deadline expires the user gets a
+    /// way out that ends the wait without claiming the recording stopped.
+    pub(in crate::ui) fn hex_stop_wait_abandonable(&self) -> bool {
+        self.hex.stop.as_ref().is_some_and(|stop| {
+            stop.scoped
+                && stop.rechecking
+                && stop.deadline.is_none()
+                && !matches!(stop.receipt, Some(Receipt::Acknowledged(_)))
+        }) && matches!(self.hex.status, Some(Err(HexError::HexNotRunning)))
+    }
+
+    /// Ends the wait above: clears the foreground stop so recording can start
+    /// again, and never marks the meeting stopped or ended. The unacknowledged
+    /// write is dropped: only acknowledged stops are retried or finished.
+    pub(in crate::ui) fn hex_abandon_stop_wait(&mut self) {
+        if !self.hex_stop_wait_abandonable() {
+            return;
+        }
+        self.hex.stop = None;
+        self.live_sync();
     }
 
     pub(super) fn hex_stop_status(&mut self, deadline: Instant, sample: StatusSample) {
@@ -372,6 +416,7 @@ impl State {
                 Ok(state) => (direct || stop.deadline.is_none()) && terminal(state),
                 Err(HexError::HexNotRunning) => {
                     (direct || stop.deadline.is_none() || stop.rechecking)
+                        && (!stop.scoped || matches!(stop.receipt, Some(Receipt::Acknowledged(_))))
                         && stop
                             .command_finished
                             .is_some_and(|finished| sent >= finished)

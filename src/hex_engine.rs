@@ -7,7 +7,7 @@ use std::{
     fmt, fs,
     io::{BufRead, BufReader, Read, Write},
     net::{SocketAddr, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex},
     thread,
@@ -17,10 +17,14 @@ use std::{
 mod audio_retention;
 pub use audio_retention::AudioRetention;
 
+mod meeting_levels;
+pub use meeting_levels::{LevelWarning, LevelsRead, LevelsSnapshot, MeetingLevelsReader};
+
 pub const PROTOCOL: u64 = 6;
 const LIMIT: usize = 1024 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_millis(750);
-const CALL_TIMEOUT: Duration = Duration::from_secs(12);
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(12);
+const ANNOTATION_LIST_LIMIT: usize = 200;
 #[cfg(windows)]
 const POLL: Duration = Duration::from_millis(1500);
 
@@ -140,6 +144,7 @@ pub type Result<T> = std::result::Result<T, HexError>;
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartOutcome {
     Accepted,
+    AcceptedConfirmed(String),
     Unchanged,
     Failed { kind: StartFailure, error: HexError },
 }
@@ -160,7 +165,7 @@ pub enum StartFailure {
 impl StartOutcome {
     pub fn stage(&self) -> &'static str {
         match self {
-            Self::Accepted => "command_accepted",
+            Self::Accepted | Self::AcceptedConfirmed(_) => "command_accepted",
             Self::Unchanged => "command_unchanged",
             Self::Failed { kind, .. } => match kind {
                 StartFailure::Busy => "command_refused:busy",
@@ -178,7 +183,7 @@ impl StartOutcome {
 
     pub fn reported_protocol(&self) -> Option<u64> {
         match self {
-            Self::Accepted | Self::Unchanged => Some(PROTOCOL),
+            Self::Accepted | Self::AcceptedConfirmed(_) | Self::Unchanged => Some(PROTOCOL),
             Self::Failed {
                 error: HexError::Unsupported(detail),
                 ..
@@ -228,9 +233,9 @@ fn io_error(e: std::io::Error) -> HexError {
     }
 }
 #[derive(Deserialize)]
-struct Discovery {
-    port: u16,
-    token: String,
+pub struct Discovery {
+    pub port: u16,
+    pub token: String,
 }
 fn discovery() -> Result<Discovery> {
     let d: Discovery =
@@ -322,8 +327,9 @@ fn read_bytes(
     mut len: usize,
     deadline: Instant,
     out: &mut Vec<u8>,
+    limit: usize,
 ) -> std::result::Result<(), ControlReadError> {
-    if len > LIMIT.saturating_sub(out.len()) {
+    if len > limit.saturating_sub(out.len()) {
         return Err(ControlReadError::Malformed("control reply too large"));
     }
     let mut buffer = [0; 8192];
@@ -344,7 +350,9 @@ fn read_bytes(
     Ok(())
 }
 fn control(request: Value, timeout: Duration) -> Result<Value> {
-    let response = control_response(request, timeout)?;
+    require_control_protocol(control_response(request, timeout)?)
+}
+fn require_control_protocol(response: Value) -> Result<Value> {
     if !supports_protocol(&response["version"]) {
         return Err(CompatibilityDetail::from_reply(
             CompatibilityReason::ResponseVersion,
@@ -359,15 +367,30 @@ fn control_response(request: Value, timeout: Duration) -> Result<Value> {
     control_response_at(request, &d, deadline)
 }
 fn control_response_at(request: Value, d: &Discovery, deadline: Instant) -> Result<Value> {
-    let response = read_control_reply(request, d, deadline)?;
+    let response = read_control_reply(request, d, deadline, LIMIT)?;
     check_control_error(&response)?;
     Ok(response)
+}
+
+/// Read-only probe transport: any HTTP 200 JSON reply is returned unjudged so the caller grades
+/// `status: error` replies itself. Only a 404 is told apart from other failures.
+pub fn raw_control(
+    d: &Discovery,
+    request: Value,
+    timeout: Duration,
+    limit: usize,
+) -> std::result::Result<Value, &'static str> {
+    read_control_reply(request, d, Instant::now() + timeout, limit).map_err(|e| match e {
+        ControlReadError::Http(404) => "control unavailable",
+        _ => "control failed",
+    })
 }
 
 fn read_control_reply(
     mut request: Value,
     d: &Discovery,
     deadline: Instant,
+    limit: usize,
 ) -> std::result::Result<Value, ControlReadError> {
     use ControlReadError::Malformed;
     request["version"] = json!(PROTOCOL);
@@ -375,16 +398,53 @@ fn read_control_reply(
     if body.len() > 64 * 1024 {
         return Err(failed("control request too large").into());
     }
+    let response = read_http_reply(
+        "POST",
+        "/control",
+        body.as_bytes(),
+        d,
+        deadline,
+        limit,
+        false,
+    )?;
+    if response.status != 200 {
+        return Err(ControlReadError::Http(response.status));
+    }
+    serde_json::from_slice(&response.body)
+        .map_err(|_| Malformed("invalid control JSON; body suppressed"))
+}
+
+struct HttpReply {
+    status: u16,
+    body: Vec<u8>,
+}
+
+fn read_http_reply(
+    method: &str,
+    path: &str,
+    body: &[u8],
+    d: &Discovery,
+    deadline: Instant,
+    limit: usize,
+    error_body: bool,
+) -> std::result::Result<HttpReply, ControlReadError> {
+    use ControlReadError::Malformed;
     let addr: SocketAddr = ([127, 0, 0, 1], d.port).into();
     let mut socket = TcpStream::connect_timeout(&addr, remaining(deadline)?).map_err(io_error)?;
-    let request = format!(
-        "POST /control HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        d.port,
-        d.token,
-        body.len(),
-        body
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n",
+        d.port, d.token,
     );
-    let mut pending = request.as_bytes();
+    if !body.is_empty() {
+        head.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    head.push_str("\r\n");
+    let mut request = head.into_bytes();
+    request.extend_from_slice(body);
+    let mut pending = request.as_slice();
     while !pending.is_empty() {
         socket
             .set_write_timeout(Some(remaining(deadline)?))
@@ -402,7 +462,7 @@ fn read_control_reply(
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or(Malformed("invalid HTTP status"))?;
-    if status != 200 {
+    if status != 200 && !error_body {
         return Err(ControlReadError::Http(status));
     }
     let mut length = None;
@@ -443,13 +503,13 @@ fn read_control_reply(
             if size == 0 {
                 break;
             }
-            read_bytes(&mut reader, size, deadline, &mut bytes)?;
+            read_bytes(&mut reader, size, deadline, &mut bytes, limit)?;
             if line(&mut reader, deadline)? != "\r\n" {
                 return Err(Malformed("invalid chunk ending"));
             }
         }
     } else if let Some(n) = length {
-        read_bytes(&mut reader, n, deadline, &mut bytes)?;
+        read_bytes(&mut reader, n, deadline, &mut bytes, limit)?;
     } else {
         loop {
             reader
@@ -461,13 +521,16 @@ fn read_control_reply(
             if n == 0 {
                 break;
             }
-            if bytes.len() + n > LIMIT {
+            if bytes.len() + n > limit {
                 return Err(Malformed("control reply too large"));
             }
             bytes.extend_from_slice(&buffer[..n]);
         }
     }
-    serde_json::from_slice(&bytes).map_err(|_| Malformed("invalid control JSON; body suppressed"))
+    Ok(HttpReply {
+        status,
+        body: bytes,
+    })
 }
 
 fn check_control_error(response: &Value) -> Result<()> {
@@ -490,7 +553,7 @@ fn check_control_error(response: &Value) -> Result<()> {
                 code: match code {
                     "unknown-setting" | "read-only" | "invalid-value" | "shortcut-in-use"
                     | "feature-off" | "not-ready" | "busy" | "not-recording" | "failed"
-                    | "internal" | "unavailable" => Some(code.into()),
+                    | "internal" | "unavailable" | "meeting-mismatch" => Some(code.into()),
                     _ => None,
                 },
                 stderr_summary: "Hex refused the command; message and values suppressed",
@@ -511,6 +574,12 @@ pub enum Feature {
     Status,
     RecordStart,
     RecordStop,
+    ConfirmedStartId,
+    RecorderScopedStop,
+    LifecycleEvents,
+    MeetingLevels,
+    FinalPassProgress,
+    AnnotateJson,
     DictationStop,
     DictationToggle,
     PasteLast,
@@ -527,6 +596,17 @@ pub enum Feature {
     WindowShow,
 }
 pub type Capabilities = BTreeMap<Feature, Support>;
+
+/// Compatibility of a source pin, not a probe of the running binary. Only pass a
+/// revision independently verified for the artifact in use, never a status field,
+/// version string or CLI flag. Without that provenance these features are unknown.
+pub fn native_capabilities(verified_source: Option<&str>) -> Capabilities {
+    BTreeMap::from(crate::hex_dependency::NATIVE_FEATURES.map(|feature| {
+        let support = crate::hex_dependency::native_support(verified_source, feature);
+        (feature, support)
+    }))
+}
+
 const FEATURES: [Feature; 17] = [
     Feature::Status,
     Feature::RecordStart,
@@ -639,8 +719,19 @@ private_debug!(
     ModelInfo
 );
 
+#[derive(PartialEq, Eq)]
+struct ServerLease {
+    port: u16,
+    token_hash: blake3::Hash,
+    pid: Option<u64>,
+}
+
 #[derive(Default)]
 struct Cache {
+    observed_at: Option<Instant>,
+    lease: Option<ServerLease>,
+    lease_seq: u64,
+    generation: u64,
     version: String,
     cli: Option<PathBuf>,
     capabilities: Option<Capabilities>,
@@ -658,6 +749,7 @@ enum StopScope {
     ObservedStart(Option<i64>),
 }
 pub type StatusSample = (Instant, Result<EngineState>);
+type StatusObservation<'a> = Option<(&'a Discovery, Instant)>;
 
 pub fn sample_status(read: impl FnOnce() -> Result<EngineState>) -> StatusSample {
     (Instant::now(), read())
@@ -666,6 +758,10 @@ pub fn sample_status(read: impl FnOnce() -> Result<EngineState>) -> StatusSample
 impl HexEngine {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// Opaque identity of the current Hex server lease. Zero means no lease observed yet.
+    pub fn lease_seq(&self) -> u64 {
+        self.cache.lock().map(|cache| cache.lease_seq).unwrap_or(0)
     }
     pub fn status(&self) -> Result<EngineState> {
         self.status_with_budget(STATUS_TIMEOUT)
@@ -676,11 +772,19 @@ impl HexEngine {
     }
     #[cfg(windows)]
     pub(crate) fn status_for_maintenance(&self) -> Result<EngineState> {
-        self.parse_maintenance_status(control(json!({"command":"status"}), CALL_TIMEOUT)?)
+        let (v, endpoint, sent) = Self::status_reply(CALL_TIMEOUT)?;
+        Self::validate_maintenance_status(&v)?;
+        self.parse_status(v, Some((&endpoint, sent)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn parse_maintenance_status(&self, v: Value) -> Result<EngineState> {
+        Self::validate_maintenance_status(&v)?;
+        self.parse_status(v, None)
     }
 
     #[cfg(any(windows, test))]
-    pub(crate) fn parse_maintenance_status(&self, v: Value) -> Result<EngineState> {
+    fn validate_maintenance_status(v: &Value) -> Result<()> {
         if !v["meeting"]["state"].is_string()
             || !v["capture"]["state"].is_string()
             || !matches!(
@@ -690,14 +794,24 @@ impl HexEngine {
         {
             return Err(failed("incomplete maintenance status"));
         }
-        self.parse_status(v)
+        Ok(())
     }
 
-    fn status_with_budget(&self, budget: Duration) -> Result<EngineState> {
-        let v = control(json!({"command":"status"}), budget)?;
-        self.parse_status(v)
+    fn status_reply(budget: Duration) -> Result<(Value, Discovery, Instant)> {
+        let sent = Instant::now();
+        let endpoint = discovery()?;
+        let reply = require_control_protocol(control_response_at(
+            json!({"command":"status"}),
+            &endpoint,
+            sent + budget,
+        )?)?;
+        Ok((reply, endpoint, sent))
     }
-    fn parse_status(&self, v: Value) -> Result<EngineState> {
+    fn status_with_budget(&self, budget: Duration) -> Result<EngineState> {
+        let (v, endpoint, sent) = Self::status_reply(budget)?;
+        self.parse_status(v, Some((&endpoint, sent)))
+    }
+    fn parse_status(&self, v: Value, observation: StatusObservation<'_>) -> Result<EngineState> {
         if v["status"] != "status" {
             return Err(failed("unexpected status reply"));
         }
@@ -710,28 +824,10 @@ impl HexEngine {
             })
             .ok_or_else(|| failed("invalid app version"))?
             .to_owned();
-        {
-            let mut cache = self
-                .cache
-                .lock()
-                .map_err(|_| failed("engine cache unavailable"))?;
-            if cache.version != version {
-                cache.cli = Some(hex_dir()?.join("versions").join(&version).join("hex.com"));
-                cache.version = version.clone();
-                cache.capabilities = None;
-            }
-            let reported = v["capabilities"]
-                .as_object()
-                .map(|o| {
-                    o.iter()
-                        .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if cache.reported != reported {
-                cache.capabilities = None;
-            }
-            cache.reported = reported;
+        let model = serde_json::from_value(v["model"].clone())
+            .map_err(|_| failed("invalid model state"))?;
+        if let Some((endpoint, sent)) = observation {
+            self.observe_capability_scope(&v, &version, endpoint, sent)?;
         }
         let meeting = &v["meeting"];
         let elapsed = meeting["elapsed_seconds"].as_u64();
@@ -765,10 +861,60 @@ impl HexEngine {
             meeting_state: meeting["state"].as_str().unwrap_or("unknown").into(),
             dictating,
             capture_state,
-            model: serde_json::from_value(v["model"].clone())
-                .map_err(|_| failed("invalid model state"))?,
+            model,
         })
     }
+
+    fn observe_capability_scope(
+        &self,
+        reply: &Value,
+        version: &str,
+        endpoint: &Discovery,
+        sent: Instant,
+    ) -> Result<()> {
+        let lease = ServerLease {
+            port: endpoint.port,
+            token_hash: blake3::hash(endpoint.token.as_bytes()),
+            pid: reply["pid"].as_u64(),
+        };
+        let reported = reply["capabilities"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .filter_map(|(k, v)| v.as_bool().map(|b| (k.clone(), b)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| failed("engine cache unavailable"))?;
+        if cache.observed_at.is_some_and(|latest| sent < latest) {
+            return Ok(());
+        }
+        if cache.version != version {
+            cache.cli = Some(hex_dir()?.join("versions").join(version).join("hex.com"));
+        }
+        // The first lease seen is an observation, not a replacement.
+        if cache.lease.as_ref().is_some_and(|old| *old != lease) {
+            cache.lease_seq += 1;
+        } else if cache.lease.is_none() {
+            cache.lease_seq = 1;
+        }
+        if cache.lease.as_ref().is_some_and(|old| *old != lease)
+            || cache.version != version
+            || cache.reported != reported
+        {
+            cache.capabilities = None;
+            cache.generation += 1;
+            cache.version = version.to_owned();
+            cache.reported = reported;
+        }
+        cache.lease = Some(lease);
+        cache.observed_at = Some(sent);
+        Ok(())
+    }
+
     pub fn labs(&self) -> Result<crate::hex_labs::Snapshot> {
         let settings = lab_settings("labs");
         if let Ok(mut settings) = settings {
@@ -832,6 +978,10 @@ impl HexEngine {
         if state.labs.state("meetings") == Some(true) {
             return Ok((sent, state));
         }
+        // The caller's check can be stale; never change settings during a recording.
+        if state.recording.is_some() {
+            return Err(failed("Finish recording, then turn on Meetings."));
+        }
         if state.labs.state("meetings") != Some(false)
             || self.capabilities()?.get(&Feature::SettingsSet) != Some(&Support::Supported)
             || !crate::hex_labs::meetings_setting_can_enable(
@@ -855,8 +1005,12 @@ impl HexEngine {
     pub(crate) fn stop_forgotten(&self, id: &str) -> Result<()> {
         // Recheck immediately before the CLI call, including after a slow file read.
         let status = self.status()?;
-        if crate::core::meeting_watch::recording_id(&status, &crate::core::meetings_dir())
-            .as_deref()
+        if crate::core::meeting_watch::recording_id(
+            &status,
+            &crate::core::meetings_dir(),
+            self.confirmed_start_cached(),
+        )
+        .as_deref()
             != Some(id)
         {
             return Err(failed("recording changed before auto-stop"));
@@ -878,13 +1032,13 @@ impl HexEngine {
     }
     pub fn capabilities(&self) -> Result<Capabilities> {
         self.status()?;
-        let (version, cli, reported, cached) = {
+        let (generation, cli, reported, cached) = {
             let cache = self
                 .cache
                 .lock()
                 .map_err(|_| failed("engine cache unavailable"))?;
             (
-                cache.version.clone(),
+                cache.generation,
                 cache.cli.clone(),
                 cache.reported.clone(),
                 cache.capabilities.clone(),
@@ -913,6 +1067,29 @@ impl HexEngine {
             let help = hidden_help(&cli, &args, deadline);
             helps.insert(group, help.ok());
         }
+        let caps = Self::capabilities_from_help(&helps, &reported);
+        let complete = FEATURES
+            .iter()
+            .all(|feature| caps[feature] != Support::Unknown);
+        // Help reads can span a server replacement. Publish only if no status sample
+        // observed one meanwhile; a later sample that sees a new lease clears the cache.
+        let mut cache = self
+            .cache
+            .lock()
+            .map_err(|_| failed("engine cache unavailable"))?;
+        if cache.generation != generation {
+            return Err(failed("Hex capabilities changed while reading CLI help"));
+        }
+        if complete {
+            cache.capabilities = Some(caps.clone());
+        }
+        Ok(caps)
+    }
+
+    fn capabilities_from_help(
+        helps: &BTreeMap<&str, Option<String>>,
+        reported: &BTreeMap<String, bool>,
+    ) -> Capabilities {
         let mut caps = Capabilities::new();
         for (feature, group, word, capability) in [
             (Feature::RecordStart, "meetings", "record", Some("meetings")),
@@ -949,7 +1126,7 @@ impl HexEngine {
             let support = if capability.is_some_and(|c| reported.get(c) == Some(&false)) {
                 Support::Unsupported
             } else {
-                match helps[group].as_ref() {
+                match helps.get(group).and_then(Option::as_deref) {
                     Some(h)
                         if h.split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
                             .any(|w| w == word) =>
@@ -964,15 +1141,11 @@ impl HexEngine {
         }
         caps.insert(Feature::Status, Support::Supported);
         caps.insert(Feature::ModelStatus, Support::Supported);
-        let mut cache = self
-            .cache
-            .lock()
-            .map_err(|_| failed("engine cache unavailable"))?;
-        if cache.version == version && caps.values().all(|s| *s != Support::Unknown) {
-            cache.capabilities = Some(caps.clone());
-        }
-        Ok(caps)
+        // Status and help do not attest to a source revision.
+        caps.extend(native_capabilities(None));
+        caps
     }
+
     fn call(&self, feature: Feature, request: Value, expected: &str) -> Result<Value> {
         if feature == Feature::WindowShow && !crate::service::ui_allowed() {
             return Err(failed(crate::platform::UNAVAILABLE));
@@ -995,6 +1168,48 @@ impl HexEngine {
     fn change(&self, feature: Feature, request: Value) -> Result<()> {
         self.call(feature, request, "done").map(|_| ())
     }
+    /// A Hex recording id is a short run of digits and dashes: never empty,
+    /// path-like or overlong. These are the same rules Sidenote applies to
+    /// status ids before they may name a meeting folder.
+    pub fn valid_recording_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 100
+            && id.bytes().any(|b| b.is_ascii_digit())
+            && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    }
+    /// Whether cached capabilities confirm Start ids, without probing Hex.
+    /// Unknown (never fetched) means legacy time inference.
+    pub(crate) fn confirmed_start_cached(&self) -> bool {
+        self.cache.lock().is_ok_and(|cache| {
+            cache.capabilities.as_ref().is_some_and(|caps| {
+                caps.get(&Feature::ConfirmedStartId) == Some(&Support::Supported)
+            })
+        })
+    }
+    /// Whether Hex confirms Start ids, reading CLI help once when no
+    /// capabilities are cached yet. A failed read means legacy time inference.
+    pub(crate) fn confirmed_start(&self) -> bool {
+        let cached = self
+            .cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.capabilities.clone());
+        cached
+            .or_else(|| self.capabilities().ok())
+            .is_some_and(|caps| caps.get(&Feature::ConfirmedStartId) == Some(&Support::Supported))
+    }
+    /// The recording Hex confirms in a Start reply. Only a new enough pin
+    /// sends one (see `Feature::ConfirmedStartId`); the reply sent after 8 s
+    /// without a confirmed recording has no id.
+    fn confirmed_start_id(reply: &Value, cached: &Capabilities) -> Option<String> {
+        if cached.get(&Feature::ConfirmedStartId) != Some(&Support::Supported) {
+            return None;
+        }
+        reply["id"]
+            .as_str()
+            .filter(|id| Self::valid_recording_id(id))
+            .map(str::to_owned)
+    }
     pub fn record_start(&self, title: Option<&str>, cached: &Capabilities) -> StartOutcome {
         use {StartFailure as Failure, StartOutcome as Outcome};
         let mut v = json!({"command":"meeting-record"});
@@ -1010,7 +1225,7 @@ impl HexEngine {
         let deadline = Instant::now() + CALL_TIMEOUT;
         let reply = match discovery()
             .map_err(ControlReadError::from)
-            .and_then(|endpoint| read_control_reply(v, &endpoint, deadline))
+            .and_then(|endpoint| read_control_reply(v, &endpoint, deadline, LIMIT))
         {
             Ok(reply) => reply,
             Err(error) => {
@@ -1048,7 +1263,10 @@ impl HexEngine {
             return Outcome::Failed { kind, error };
         }
         match (reply["status"].as_str(), reply["changed"].as_bool()) {
-            (Some("done"), Some(true)) => Outcome::Accepted,
+            (Some("done"), Some(true)) => match Self::confirmed_start_id(&reply, cached) {
+                Some(id) => Outcome::AcceptedConfirmed(id),
+                None => Outcome::Accepted,
+            },
             (Some("done"), Some(false)) => Outcome::Unchanged,
             _ => Outcome::Failed {
                 kind: Failure::Malformed,
@@ -1100,11 +1318,12 @@ impl HexEngine {
                 CompatibilityReason::RecordStopCapability,
             ));
         }
-        let deadline = Instant::now() + CALL_TIMEOUT;
+        let lease_at = Instant::now();
+        let deadline = lease_at + CALL_TIMEOUT;
         // Pin both calls to one server lease; never rediscover a replacement between them.
         let endpoint = discovery().map_err(|_| refused("stop-unconfirmed"))?;
-        let request = |command| {
-            let reply = control_response_at(json!({"command":command}), &endpoint, deadline)?;
+        let request = |request: Value| {
+            let reply = control_response_at(request, &endpoint, deadline)?;
             if !supports_protocol(&reply["version"]) {
                 return Err(CompatibilityDetail::from_reply(
                     CompatibilityReason::StopResponseVersion,
@@ -1113,8 +1332,22 @@ impl HexEngine {
             }
             Ok(reply)
         };
+        if !expected_id.is_empty()
+            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported)
+        {
+            let reply = request(json!({"command":"meeting-stop","id":expected_id}))?;
+            if reply["status"] != "done" {
+                return Err(refused("stop-unconfirmed"));
+            }
+            // Only an explicit `changed: true` proves this recording stopped.
+            if reply["changed"] != true {
+                return Err(refused("not-recording"));
+            }
+            return Ok(());
+        }
         let sent = Instant::now();
-        let current = request("status").map_err(|_| refused("stop-unconfirmed"))?;
+        let current =
+            request(json!({"command":"status"})).map_err(|_| refused("stop-unconfirmed"))?;
         let meeting = &current["meeting"];
         let refusal = match meeting["state"].as_str() {
             Some("idle" | "stopped" | "complete" | "finished") => Some("not-recording"),
@@ -1127,7 +1360,7 @@ impl HexEngine {
         let missing_id = meeting["id"].is_null();
         let unsupported = current["capabilities"]["meetings"] == false;
         let status = self
-            .parse_status(current)
+            .parse_status(current, Some((&endpoint, lease_at)))
             .map_err(|_| refused("stop-unconfirmed"))?;
         let fresh_start = status.recording.as_ref().and_then(Recording::start_ms);
         let verified = !missing_id
@@ -1155,8 +1388,8 @@ impl HexEngine {
                 CompatibilityReason::MeetingsCapabilityFalse,
             ));
         }
-        // Hex has no atomic ID-scoped stop. This is the caller-requested status-check fallback.
-        let reply = request("meeting-stop")?;
+        // This is the legacy status-check fallback, not a recorder-enforced scoped Stop.
+        let reply = request(json!({"command":"meeting-stop"}))?;
         if reply["status"] != "done" {
             return Err(refused("stop-unconfirmed"));
         }
@@ -1187,6 +1420,15 @@ impl HexEngine {
             "settings",
         )?;
         decode(v, "settings")
+    }
+    /// Bundle paths from Hex's own capture list, newest first. Only `bundle` is
+    /// read; the reply's words, note and title never enter Sidenote here.
+    pub fn annotation_bundles(&self) -> Result<Vec<PathBuf>> {
+        let v = control(
+            json!({"command":"scrawl-capture-list","limit":ANNOTATION_LIST_LIMIT}),
+            STATUS_TIMEOUT,
+        )?;
+        bundles_from_list(v)
     }
     pub fn settings_get(&self, key: &str) -> Result<Vec<Setting>> {
         let v = self.call(
@@ -1256,6 +1498,17 @@ fn decode<T: serde::de::DeserializeOwned>(v: Value, field: &str) -> Result<T> {
     serde_json::from_value(v[field].clone())
         .map_err(|_| failed("invalid control data; values suppressed"))
 }
+fn bundles_from_list(v: Value) -> Result<Vec<PathBuf>> {
+    #[derive(Deserialize)]
+    struct Row {
+        bundle: PathBuf,
+    }
+    if v["status"] != "scrawl-captures" {
+        return Err(failed("unexpected control reply; values suppressed"));
+    }
+    let rows: Vec<Row> = decode(v, "captures")?;
+    Ok(rows.into_iter().map(|row| row.bundle).collect())
+}
 fn lab_settings(key: &str) -> Result<Vec<Setting>> {
     if let Ok(v) = control(json!({"command":"settings-get", "key":key}), STATUS_TIMEOUT)
         && let Ok(settings) = decode(v, "settings")
@@ -1286,10 +1539,20 @@ fn newest_cli() -> Result<PathBuf> {
         .map(|(_, path)| path)
         .ok_or(HexError::HexNotRunning)
 }
-fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<String> {
+fn hidden_help(path: &Path, args: &[&str], deadline: Instant) -> Result<String> {
+    hidden_help_in(&hex_dir()?, path, args, deadline, LIMIT)
+}
+/// Runs a Hex CLI help read; a `gpu-draw.pending` marker in `dir` blocks the launch.
+pub fn hidden_help_in(
+    dir: &Path,
+    path: &Path,
+    args: &[&str],
+    deadline: Instant,
+    limit: usize,
+) -> Result<String> {
     crate::platform::require_process_support().map_err(|_| failed(crate::platform::UNAVAILABLE))?;
     remaining(deadline)?;
-    if hex_dir()?.join("gpu-draw.pending").exists() {
+    if dir.join("gpu-draw.pending").exists() {
         return Err(failed("Hex maintenance pending; CLI not launched"));
     }
     let mut child = crate::platform::worker_command(path)
@@ -1319,12 +1582,12 @@ fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<Strin
         .ok_or_else(|| failed("missing help errors"))?;
     let out = thread::spawn(move || {
         let mut b = Vec::new();
-        let r = stdout.take((LIMIT + 1) as u64).read_to_end(&mut b);
+        let r = stdout.take((limit + 1) as u64).read_to_end(&mut b);
         (r, b)
     });
     let err = thread::spawn(move || {
         let mut b = Vec::new();
-        let _ = stderr.take((LIMIT + 1) as u64).read_to_end(&mut b);
+        let _ = stderr.take((limit + 1) as u64).read_to_end(&mut b);
     });
     let result = loop {
         match child.try_wait() {
@@ -1345,7 +1608,7 @@ fn hidden_help(path: &PathBuf, args: &[&str], deadline: Instant) -> Result<Strin
     let (read, b) = out.join().map_err(|_| failed("help reader failed"))?;
     result?;
     read.map_err(io_error)?;
-    if b.len() > LIMIT {
+    if b.len() > limit {
         return Err(failed("CLI help too large"));
     }
     String::from_utf8(b).map_err(|_| failed("invalid help encoding"))
@@ -1576,3 +1839,12 @@ fn newest_cli() -> Result<PathBuf> {
 
 #[cfg(test)]
 mod maintenance_tests;
+
+#[cfg(test)]
+mod compatibility_tests;
+
+#[cfg(test)]
+mod start_tests;
+
+#[cfg(test)]
+mod meeting_levels_tests;

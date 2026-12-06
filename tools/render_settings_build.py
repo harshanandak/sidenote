@@ -2,6 +2,7 @@
 """Render Settings in the isolated offscreen application, never on the desktop."""
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from hashlib import sha256 as hash_bytes
 from pathlib import Path
 import argparse,json,math,os,re,subprocess,sys,shutil,tempfile
 ROOT=Path(__file__).resolve().parents[1]
@@ -9,8 +10,14 @@ OUT=ROOT/'artifacts/settings-build'
 STATE=ROOT/'target/settings-build-render'
 EXE=Path(os.environ.get('CARGO_TARGET_DIR',str(ROOT/'target')))/'x86_64-pc-windows-gnu/debug/sidenote.exe'
 sys.path.insert(0,str(ROOT/'tools'))
+from frame_contracts import FPS, OUTPUTS, VISIBILITY_SCOPE, assert_composed, load_contract, require, sha256
 from gnu_toolchain import gnu_bin
 from prepare_people_fixture import prepare
+FRAME_CONTRACTS={
+ 'saved-meeting':ROOT/'tools/frame-contracts/saved-meeting.json',
+ 'ask':ROOT/'tools/frame-contracts/ask.json',
+ 'live-pill':ROOT/'tools/frame-contracts/live-pill.json',
+}
 SETTINGS_PAGES=[('general','settings-general',900),('meetings-recording','settings-recording',2200),('meetings-summaries','settings-summaries',1200),('meetings-tasks','settings-tasks',900),('meetings-engine','settings-engine',4600),('meetings-engine-invalid','settings-engine-invalid',4600),('meetings-engine-notes-error','settings-engine-notes-error',4600),('prompt-library','settings-prompts',1800),('prompts-edited','settings-prompts-edited',900),('prompts-diff','settings-prompts-diff',900),('prompts-sort','settings-prompts-sort',900),('prompts-redo','settings-prompts-redo',900),('prompts-conflict','settings-prompts-conflict',900),('prompts-readonly','settings-prompts-readonly',900),('people','settings-people',1800),('people-external','people-external',1800),('hex-dictation','settings-hex',1800),('models-agents','settings-helpers',3200),('models-speech','settings-speech',1400),('connected-apps','settings-mcp-mixed',2200),('appearance','settings-appearance',900),('sync','settings-sync',900),('privacy-data','settings-privacy',1800),('updates','settings-updates',900),('diagnostics','settings-diagnostics',1800)]
 
 SETTINGS_PAGES.append(('experimental', 'settings-experimental', 900))
@@ -54,12 +61,27 @@ def load_render_pages(directory):
  return pages
 
 
+def contract_render_args(case, directory):
+ width,height=case['size']
+ at=str(case['at'])
+ # A one-frame strip crops the same readback used for the full snapshot.
+ return ['--size',f'{width}x{height}','--scale',str(case['scale']),
+         '--snap',str(directory/OUTPUTS['png']),'--tree',str(directory/OUTPUTS['tree']),
+         '--strip',str(directory/OUTPUTS['crop']),'--crop',','.join(map(str,case['crop'])),
+         '--at',at,'--start',at,'--fps',str(FPS),'--frames','1']
+
+
 def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_phase=None,
-           picker_flow=False, video_frames=None):
+           picker_flow=False, video_frames=None, contract=None, run_dir=None):
  name,scene,width,theme,height,events=job
  tool_path=os.pathsep.join((str(gnu_bin()),os.environ.get('PATH','')))
  base=OUT/f'settings-{name}-{width}-{theme}'
  state=STATE/base.name
+ if contract is not None:
+  case=contract['case']
+  base=run_dir/f'{name}-{width}x{height}-{theme}'
+  base.mkdir()
+  state=base/'fixture'
  for d in ('appdata','localappdata','peers'):(state/d).mkdir(parents=True,exist_ok=True)
  fixture=json.loads((ROOT/'tools/ui-fixtures/hex.json').read_text(encoding='utf-8'))
  fixture['settings']+=json.loads((ROOT/'tools/ui-fixtures/settings-recording.json').read_text(encoding='utf-8'))
@@ -129,8 +151,21 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
  env={key: value for key, value in os.environ.items() if not key.startswith('HEX_MEETING_')}
  env.update({'SIDENOTE_DATA_DIR':str(state),'XDG_CONFIG_HOME':str(state/'config'),'XDG_DATA_HOME':str(state/'data'),'XDG_STATE_HOME':str(state/'xdg-state'),'XDG_CACHE_HOME':str(state/'cache')})
  env|={'PATH':tool_path,'HOME':str(state/'home'),'USERPROFILE':str(state/'home'),'CODEX_HOME':str(state/'codex'),'APPDATA':str(state/'appdata'),'LOCALAPPDATA':str(state/'localappdata'),'SIDENOTE_STATE_DIR':str(state)}
- args=[str(EXE),'--meetings-dir',str(meetings),'--data-dir',str(state),'--peers-dir',str(state/'peers'),'--scene',scene,'--theme',theme,'--size',f'{width}x{height}','--scale','1']
- if flow_at is None:
+ args=[str(EXE),'--meetings-dir',str(meetings),'--data-dir',str(state),'--peers-dir',str(state/'peers'),'--scene',scene,'--theme',theme]
+ if contract is None:
+  args+=['--size',f'{width}x{height}','--scale','1']
+ if contract is not None:
+  files=[p for p in state.rglob('*') if p.is_file()]
+  require(all(not p.is_symlink() and p.name.casefold()!='status.ndjson' for p in files),
+          'unexpected file in frame fixture')
+  inputs=[(p.relative_to(state).as_posix(),sha256(p)) for p in files]
+  fixture_hash=hash_bytes(json.dumps(sorted(inputs)).encode()).hexdigest()
+  require(fixture_hash==case['fixture_sha256'],f'{name}: fixture SHA-256 is {fixture_hash}')
+  args+=contract_render_args(case,base)
+  script=state/'events.json'
+  script.write_text(json.dumps(dict(events=events)),encoding='utf-8')
+  args+=['--script',str(script)]
+ elif flow_at is None:
   args+=['--snap',str(base)+'.png','--tree',str(base)+'.json']
  else:
   if picker_flow:
@@ -152,19 +187,35 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
   if video is not None:
    length=['--duration','16'] if video_frames is None else ['--frames',str(video_frames)]
    args+=['--video',str(video),*length,'--pointer']
- if events:
+ if events and contract is None:
   script=state/'events.json';script.write_text(json.dumps(dict(events=events+[dict(t=max(e['t'] for e in events)+1,type='mark',name='end')])),encoding='utf-8')
   args+=['--script',str(script),'--at','mark:end' if flow_at is None else str(flow_at)]
+ hidden={'creationflags':getattr(subprocess,'CREATE_NO_WINDOW',0)}
+ if os.name=='nt':
+  startup=subprocess.STARTUPINFO()
+  startup.dwFlags|=subprocess.STARTF_USESHOWWINDOW
+  startup.wShowWindow=subprocess.SW_HIDE
+  hidden['startupinfo']=startup
  with (state/'render.log').open('w') as log:
   result=subprocess.run(args,cwd=ROOT,env=env,stdout=log,stderr=log,
-                        creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),
-                        timeout=480 if video is not None else 180)
+                        timeout=480 if video is not None else 180,**hidden)
  if result.returncode:
   log=(state/'render.log').read_text(encoding='utf-8',errors='replace')
-  if allow_missing_scene and result.returncode==2 and any(
+  if contract is None and allow_missing_scene and result.returncode==2 and any(
       line.startswith(f'no scene {json.dumps(scene)}; scenes: ') for line in log.splitlines()):
    return None
   raise RuntimeError((base.name,log[-2000:]))
+ if contract is not None:
+  artifacts={}
+  for key,filename in OUTPUTS.items():
+   path=base/filename
+   require(not path.is_symlink() and path.is_file(),f'missing artifact {filename}')
+   artifacts[key]=sha256(path)
+  receipt=dict(contract,returncode=result.returncode,artifacts=artifacts)
+  assert_composed(base,receipt)
+  manifest=base/'manifest.json'
+  manifest.write_text(json.dumps(receipt,indent=2)+'\n',encoding='utf-8')
+  return base.name
  if flow_at is not None:
   return json.loads(flow_tree.read_text(encoding='utf-8-sig'))
  assert base.with_suffix('.png').is_file(),base
@@ -409,7 +460,8 @@ def probe_video(path,width,height):
  probe=subprocess.run([
   'ffprobe','-v','error','-select_streams','v:0','-show_entries',
   'format=duration:stream=width,height','-of','json',str(path),
- ],capture_output=True,text=True,check=True,timeout=30)
+ ],capture_output=True,text=True,check=True,timeout=30,
+   creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
  metadata=json.loads(probe.stdout)
  duration=float(metadata.get('format',{}).get('duration','nan'))
  if not 5<=duration<=20:
@@ -712,7 +764,10 @@ def refine_p8_pages(output, exe):
     render((f'meeting-refine-p8-tabs-{scene}-pages', 'screens-summary', width, 'dark', 1600 if width == 390 else 900, None))
 
 
-def review_jobs(jobs):
+def review_jobs(jobs, *, exact=False):
+ if exact:
+  yield from jobs
+  return
  # Use the established desktop and narrow heights, including tall Engine scenes.
  variants={(job[0],job[2]):job for job in jobs}
  defaults={job[0]:job for job in jobs}
@@ -721,6 +776,28 @@ def review_jobs(jobs):
    _,scene,_,_,height,events=variants.get((name,reference),default)
    for theme in ('dark','light'):
     yield (name,scene,width,theme,height,events)
+
+
+def render_contract(screen, output, *, validate_only=False):
+ contract=load_contract(FRAME_CONTRACTS[screen])
+ if validate_only:
+  print(f"PASS: {len(contract['cases'])} {screen} frame cases validated")
+  return
+ exe_hash=sha256(EXE)
+ output.mkdir(parents=True,exist_ok=True)
+ run_dir=Path(tempfile.mkdtemp(prefix=f'{screen}-',dir=output))
+ cases=contract['cases']
+ jobs=[(f"{c['state']}-{c['scale']:g}x",c['scene'],c['size'][0],c['theme'],
+        c['size'][1],c['events']) for c in cases]
+ manifests=[]
+ for job,case in zip(review_jobs(jobs,exact=True),cases):
+  identity=dict(screen=screen,contract_version=contract['version'],contract_sha256=contract['sha256'],
+                executable_sha256=exe_hash,case=case)
+  name=render(job,contract=identity,run_dir=run_dir)
+  manifests.append(f'{name}/manifest.json')
+ require(sha256(EXE)==exe_hash,'render executable changed during the run')
+ (run_dir/'manifest.json').write_text(json.dumps(manifests,indent=2)+'\n',encoding='utf-8')
+ print(f'PASS: {len(manifests)} composed frames in {run_dir}',flush=True)
 
 
 def main():
@@ -732,6 +809,7 @@ def main():
  parser.add_argument('--picker-phase',choices=('before','after'),default=None,help='before or after pictures for picker aliases and notes input refusal')
  parser.add_argument('--channel', choices=('stable','dev'), default='dev')
  modes=parser.add_mutually_exclusive_group()
+ modes.add_argument('--contract',choices=FRAME_CONTRACTS,help='render composed frames. '+VISIBILITY_SCOPE)
  modes.add_argument('--video-flow',choices=VIDEO_FLOWS,help='render a scripted synthetic flow as MP4')
  modes.add_argument('--self-test-video',action='store_true',help='check video duration and picker assertions without rendering')
  modes.add_argument('--meeting-lift',choices=['before','after'])
@@ -748,6 +826,15 @@ def main():
  args=parser.parse_args()
  if args.self_test_video:
   return self_test_video()
+ if args.contract:
+  if args.allow_missing_scenes or args.only or args.review_pictures or args.picker_phase or args.quick or args.search_keys or args.cloud_ask:
+   parser.error('--contract cannot be combined with picture selection or --allow-missing-scenes')
+  if args.exe:
+   EXE=args.exe.resolve()
+  try:
+   return render_contract(args.contract,args.output.resolve(),validate_only=args.validate_only)
+  except (KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+   parser.exit(1,f'{error}\n')
  if args.video_flow:
   if args.only or args.review_pictures or args.allow_missing_scenes:
    parser.error('--video-flow is separate from picture rendering')

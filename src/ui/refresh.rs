@@ -1,4 +1,8 @@
 //! Focus and visible-window timer refresh. One worker, no filesystem watcher.
+// The polling worker stays in use until the event-led refresh integration.
+#[cfg(test)]
+mod coalesce;
+
 use super::{Waker, check, memory};
 use sidenote::core::{self, Meeting, Saved};
 use std::{
@@ -6,12 +10,183 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc::{self, SyncSender},
     },
     time::{Duration, Instant, SystemTime},
 };
 static FIRST_FRAME: AtomicBool = AtomicBool::new(false);
+static CATALOG_EPOCH: AtomicU64 = AtomicU64::new(0);
+type Index = Arc<core::SearchIndex>;
+const RECLAIM_PENDING: usize = 4;
+type ReclaimJob = (Index, mpsc::Receiver<()>);
+
+fn reclaimer(dispose: impl Fn(Index) + Send + 'static) -> std::io::Result<SyncSender<ReclaimJob>> {
+    let (tx, rx) = mpsc::sync_channel::<ReclaimJob>(RECLAIM_PENDING);
+    std::thread::Builder::new().spawn(move || {
+        for (index, released) in rx {
+            let _ = released.recv();
+            // Keep an unwinding disposer from abandoning later candidates.
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dispose(index)));
+        }
+    })?;
+    Ok(tx)
+}
+
+pub(super) struct SearchCandidate {
+    // Field drop order releases our index reference before waking the reclaimer.
+    index: Index,
+    _release: SyncSender<()>,
+}
+impl SearchCandidate {
+    fn admit(index: Index, reclaim: &SyncSender<ReclaimJob>) -> Option<Self> {
+        let (release, released) = mpsc::sync_channel(0);
+        // Admit on the refresh worker, so full or disconnected jobs die there.
+        reclaim.try_send((index.clone(), released)).ok()?;
+        Some(Self {
+            index,
+            _release: release,
+        })
+    }
+}
+impl AsRef<Index> for SearchCandidate {
+    fn as_ref(&self) -> &Index {
+        &self.index
+    }
+}
+fn index_catalog(meetings: &[Meeting], generation: u64, panicked: bool) -> Option<Index> {
+    (!panicked).then(|| {
+        Arc::new(core::SearchIndex::from_meetings(
+            Arc::new(meetings.to_vec()),
+            core::SearchIndexVersion {
+                catalog_epoch: CATALOG_EPOCH.fetch_add(1, Ordering::Relaxed) + 1,
+                mutation_generation: generation,
+                visibility_generation: 0,
+            },
+        ))
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn successful_empty_catalog_replaces_the_index_but_failed_read_does_not() {
+    let old = index_catalog(&[], 6, false).unwrap();
+    assert!(index_catalog(&[], 7, true).is_none());
+    let replacement = index_catalog(&[], 7, false).expect("publish a successful zero-row scan");
+    assert!(replacement.version().catalog_epoch > old.version().catalog_epoch);
+    assert_eq!(replacement.version().mutation_generation, 7);
+    assert!(replacement.query("abc").next().is_none());
+}
+
+#[test]
+fn unused_search_candidates_do_not_drop_on_the_caller() {
+    let (retired, done) = mpsc::channel();
+    let caller = std::thread::current().id();
+    let reclaim = reclaimer(move |index| {
+        assert!(Arc::try_unwrap(index).is_ok());
+        retired.send(std::thread::current().id()).unwrap();
+    })
+    .unwrap();
+    let (handle, _) = observing_handle();
+    for stale in [true, false] {
+        let index = index_catalog(&[], u64::MAX, false).unwrap();
+        let (mut data, _) = read_caught_with(|| panic!("synthetic blank refresh"));
+        data.search_index = SearchCandidate::admit(index, &reclaim);
+        {
+            let data = if stale {
+                *handle.slot.lock().unwrap() = Some(Result {
+                    generation: u64::MAX,
+                    options: Options::default(),
+                    data: Some(Box::new(data)),
+                });
+                handle.take().unwrap().data.unwrap()
+            } else {
+                Box::new(data)
+            };
+            assert_eq!(data.search_index.is_none(), stale);
+            let Data { meetings, .. } = *data;
+            drop(meetings);
+        }
+        assert_ne!(done.recv_timeout(Duration::from_secs(10)).unwrap(), caller);
+    }
+}
+
+#[test]
+fn stalled_reclaimer_retains_at_most_four_pending_candidates() {
+    let (entered, started) = mpsc::sync_channel(1);
+    let (resume, stalled) = mpsc::sync_channel(1);
+    let (retired, done) = mpsc::channel();
+    let caller = std::thread::current().id();
+    let reclaim = reclaimer(move |index| {
+        if index.version().mutation_generation == 0 {
+            entered.send(()).unwrap();
+            stalled.recv_timeout(Duration::from_secs(30)).unwrap();
+        }
+        assert!(Arc::try_unwrap(index).is_ok());
+        retired.send(std::thread::current().id()).unwrap();
+    })
+    .unwrap();
+    let candidate = |generation| {
+        let index = index_catalog(&[], generation, false).unwrap();
+        let pending = Arc::downgrade(&index);
+        (SearchCandidate::admit(index, &reclaim), pending)
+    };
+    drop(candidate(0).0.unwrap());
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    let pending: Vec<_> = (1..=32)
+        .map(|generation| {
+            let (accepted, index) = candidate(generation);
+            assert_eq!(accepted.is_some(), generation <= 4);
+            drop(accepted);
+            index
+        })
+        .collect();
+    let retained = pending
+        .iter()
+        .filter(|index| index.strong_count() != 0)
+        .count();
+    resume.send(()).unwrap();
+    assert_eq!(retained, 4, "maximum number of pending retired indexes");
+    for _ in 0..=4 {
+        assert_ne!(done.recv_timeout(Duration::from_secs(10)).unwrap(), caller);
+    }
+    assert!(pending.iter().all(|index| index.strong_count() == 0));
+}
+
+#[test]
+fn disconnected_reclaimer_does_not_publish_an_index() {
+    let (reclaim, receiver) = mpsc::sync_channel(RECLAIM_PENDING);
+    drop(receiver);
+    let index = index_catalog(&[], 0, false).unwrap();
+    let pending = Arc::downgrade(&index);
+    assert!(SearchCandidate::admit(index, &reclaim).is_none());
+    assert_eq!(pending.strong_count(), 0);
+}
+
+#[test]
+fn reclaimer_panic_does_not_abandon_an_admitted_candidate() {
+    let (retired, done) = mpsc::channel();
+    let caller = std::thread::current().id();
+    let reclaim = reclaimer(move |index| {
+        if index.version().mutation_generation == 0 {
+            panic!("synthetic disposer failure");
+        }
+        assert!(Arc::try_unwrap(index).is_ok());
+        retired.send(std::thread::current().id()).unwrap();
+    })
+    .unwrap();
+    let candidate = |generation| {
+        let index = index_catalog(&[], generation, false).unwrap();
+        SearchCandidate::admit(index, &reclaim).unwrap()
+    };
+    let failing = candidate(0);
+    let next = candidate(1);
+    drop(reclaim);
+    drop(failing);
+    drop(next);
+    assert_ne!(done.recv_timeout(Duration::from_secs(10)).unwrap(), caller);
+}
+
 pub(super) fn first_frame() {
     FIRST_FRAME.store(true, Ordering::Release);
 }
@@ -38,6 +213,8 @@ impl Default for Options {
 }
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
+    // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
+    pub search_index: Option<SearchCandidate>,
     pub short_recordings: Option<Vec<core::recording_guard::ShortRecording>>,
     pub recent_meeting: Option<(i64, core::ask_options::LiveSource)>,
     pub notes_jobs: std::collections::BTreeMap<String, super::notes_status::Job>,
@@ -163,6 +340,7 @@ impl Data {
                 chrono::Utc::now().timestamp_millis(),
             ),
             meetings,
+            search_index: None,
             short_recordings,
             notes_jobs,
             retained: scope.failed(),
@@ -486,7 +664,12 @@ impl Handle {
         self.dirty.store(true, Ordering::Release);
     }
     pub fn take(&self) -> Option<Result> {
-        self.slot.lock().unwrap().take()
+        let mut result = self.slot.lock().unwrap().take()?;
+        if let Some(data) = result.data.as_mut() {
+            data.search_index
+                .take_if(|_| result.generation != core::mutation_generation());
+        }
+        Some(result)
     }
 }
 fn visible() -> bool {
@@ -547,6 +730,7 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
                     recent_meeting: None,
                     short_recordings: None,
                     meetings: vec![],
+                    search_index: None,
                     notes_jobs: Default::default(),
                     retained: vec![core::meetings_dir(), core::peers_dir()],
                     temporary: false,
@@ -586,6 +770,7 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
     let watched = Arc::new(Mutex::new(Watched::default()));
     let worker_watched = watched.clone();
     std::thread::spawn(move || {
+        let reclaim = reclaimer(drop).ok();
         let mut previous_meetings = None;
         let mut previous_background = None;
         let mut retry = Retry::default();
@@ -620,8 +805,12 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
                 next_background = now + EVERY;
             }
             let data = if refresh_needed(force, changed, &retry) {
-                let (data, panicked) = read_caught(options);
+                let (mut data, panicked) = read_caught(options);
                 retry.complete(panicked || temporary || data.temporary);
+                data.search_index = reclaim.as_ref().and_then(|reclaim| {
+                    let index = index_catalog(&data.meetings, generation, panicked)?;
+                    SearchCandidate::admit(index, reclaim)
+                });
                 Some(Box::new(data))
             } else {
                 None

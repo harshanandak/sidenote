@@ -774,10 +774,8 @@ impl State {
             } => match result {
                 Ok(view) => {
                     let record = view.value;
-                    if view.generation == core::mutation_generation()
-                        && let Some(r) = self.memory.records.iter_mut().find(|r| r.id == id)
-                    {
-                        *r = record.clone();
+                    if view.generation == core::mutation_generation() {
+                        self.memory.replace_record(&id, &record);
                     }
                     self.memory.edit_base = Some(record);
                     self.memory.errors.remove(&id);

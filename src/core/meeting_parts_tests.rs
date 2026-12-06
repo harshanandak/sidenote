@@ -49,6 +49,13 @@ fn prepared_speaker_ids_resolve_by_part_without_changing_inputs() {
     assert_eq!(meeting.lines.len(), 2);
     assert_eq!(meeting.lines[0].who, "Alice");
     assert_eq!(meeting.lines[1].who, "Bob");
+    assert_eq!(
+        ended.prepared_text(
+            &hex,
+            "[00:00:20.400] s1: First\n[00:00:20.500] s1: Second".into(),
+        ),
+        "[00:00:20.400] Alice: First\n[00:00:20.500] Bob: Second"
+    );
     named_part(&hex, "100-1", "New Name", 20_400);
     assert_eq!(ended.prepare_notes(root, &hex).unwrap(), folder);
     assert_eq!(prepared_capture_bytes(&folder), snapshot);
@@ -2057,4 +2064,97 @@ fn restoring_ended_meeting_keeps_a_resume_with_a_live_candidate() {
     assert_eq!(restored.phase, Phase::Recording);
     assert_eq!(restored.pending_start_ms, None);
     assert_eq!(restored.parts.last().unwrap().id, "200-2");
+}
+
+#[test]
+fn unrestorable_meeting_is_remembered_without_touching_its_data() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let hex = root.join("hex");
+    part(&hex, "100-1", 12_000, "complete");
+    part(&hex, "200-2", 30_000, "complete");
+    let bad = Meeting::begin(root, "100-1", 200).unwrap();
+    let good = Meeting::begin(root, "200-2", 100).unwrap();
+    let bad_parts = read(root, &bad.id).unwrap().unwrap().parts.len();
+    std::fs::write(hex.join("100-1/manifest.json"), b"{").unwrap();
+    assert!(
+        read(root, &bad.id)
+            .unwrap()
+            .unwrap()
+            .restore_view(root, &hex)
+            .is_err()
+    );
+    assert!(
+        read(root, &good.id)
+            .unwrap()
+            .unwrap()
+            .restore_view(root, &hex)
+            .is_ok()
+    );
+    assert!(mark_restore_skipped(root, &bad.id).unwrap());
+    assert!(!mark_restore_skipped(root, &bad.id).unwrap());
+    assert!(mark_restore_skipped(root, "../escape").is_err());
+    let skipped = restore_skips(root);
+    assert!(skipped.contains(&bad.id));
+    assert!(!skipped.contains(&good.id));
+    let saved_bad = read(root, &bad.id).unwrap().unwrap();
+    assert_eq!(saved_bad.parts.len(), bad_parts);
+    assert!(
+        std::fs::metadata(hex.join("100-1/manifest.json"))
+            .unwrap()
+            .is_file()
+    );
+    assert!(
+        std::fs::metadata(root.join(format!("local/meeting-parts/{}.json", bad.id)))
+            .unwrap()
+            .is_file()
+    );
+}
+
+#[test]
+fn confirmed_start_id_persists_with_the_pending_start_and_clears_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut saved = Meeting::pending(root, 100).unwrap();
+    saved.resume(root, "100-1", 100).unwrap();
+    saved.pause(root).unwrap();
+    // Only a pending Start can carry a confirmed id.
+    assert!(!saved.remember_confirmed_start(root, "300-1").unwrap());
+    saved.pending_start_ms = Some(300);
+    saved.save(root).unwrap();
+    assert!(!saved.remember_confirmed_start(root, "../300").unwrap());
+    assert!(saved.remember_confirmed_start(root, "300-1").unwrap());
+    let stored = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_id.as_deref(), Some("300-1"));
+
+    // Records written before the field existed still load.
+    let mut old = serde_json::to_value(&stored).unwrap();
+    old.as_object_mut().unwrap().remove("pending_start_id");
+    let old: Meeting = serde_json::from_value(old).unwrap();
+    assert_eq!(old.pending_start_id, None);
+    assert_eq!(old.pending_start_ms, Some(300));
+
+    let retired = retire_start(root, &saved.id, 300, None).unwrap().unwrap();
+    assert_eq!(retired.pending_start_id, None);
+    let stored = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_id, None);
+
+    saved = stored;
+    saved.pending_start_ms = Some(400);
+    saved.save(root).unwrap();
+    assert!(saved.remember_confirmed_start(root, "400-1").unwrap());
+    saved.resume(root, "400-1", 400).unwrap();
+    let stored = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_ms, None);
+    assert_eq!(stored.pending_start_id, None);
+
+    // Resuming a meeting that ended in Hex keeps the id confirmed for that attempt.
+    let mut ended = end_in_hex(root, &saved.id, "400-1").unwrap().unwrap();
+    ended.pending_start_ms = Some(500);
+    ended.save(root).unwrap();
+    assert!(ended.remember_confirmed_start(root, "500-1").unwrap());
+    let stored = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(stored.terminal_reason, Some(TerminalReason::EndedInHex));
+    assert_eq!(stored.pending_start_ms, Some(500));
+    assert_eq!(stored.pending_start_id.as_deref(), Some("500-1"));
 }

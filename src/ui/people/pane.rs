@@ -1,13 +1,15 @@
-use super::{Side, company_name, list, plain_enter, roster};
+use super::{Side, avatar, company_name, list, plain_enter, roster};
 use crate::ui::{
-    State, ask, companies, nav, roles, teams,
+    State, ask, companies, icons, nav, roles, teams,
     theme::Palette,
-    widgets::{ButtonDisabled, ButtonRole, button, chip, pane_edge, pane_layout},
+    widgets::{
+        ButtonDisabled, ButtonRole, button, chip, pane_edge, pane_layout, pressable, spaced_caps,
+    },
 };
-use rune::{Color, El, Tx, col, row};
+use rune::{Color, El, TextEdit, Tx, col, row};
 use rune_kit::Kit;
 use sidenote::core::{
-    Meeting, TaskItem, Teams,
+    Meeting, TaskItem, TaskStatus, Teams,
     people::{Person, key},
 };
 use std::collections::HashMap;
@@ -75,9 +77,10 @@ fn recurring_meeting(history: &[&Meeting]) -> Option<String> {
 fn property(label: &str, value: String, p: Palette) -> El {
     row()
         .w_full()
-        .gap(12.0)
-        .justify_between()
-        .child(roles::META.wrap(label, p.soft))
+        .h(30.0)
+        .gap(10.0)
+        .items_center()
+        .child(roles::META.wrap(label, p.faint).w(78.0))
         .child(roles::SMALL.medium().wrap(value, p.ink))
 }
 
@@ -125,8 +128,12 @@ fn history_section(
             .on_press_tx(show)
             .on_key(plain_enter(show))
     });
-    let heading = format!("{title} {total}");
-    let heading = roles::GROUP.wrap(heading, p.ink).role("heading");
+    let heading = row()
+        .gap(6.0)
+        .items_center()
+        .child(spaced_caps(title, p))
+        .child(roles::META.line(total.to_string(), p.faint))
+        .role("heading");
     let preview = rows.take(visible).enumerate();
     let rows = std::iter::once(heading).chain(preview.map(|(i, row)| row.key(row_key(i))));
     (total > 0).then(|| col().w_full().gap(7.0).children(rows.chain(control_button)))
@@ -137,21 +144,42 @@ fn wrap(role: roles::Role, text: impl Into<String>, ink: Color) -> El {
 }
 
 fn task_row(task: &TaskItem, p: Palette) -> El {
-    let mut facts = vec![task.status_label().to_string()];
+    let (mark, status_ink) = match (task.done, task.status) {
+        (true, _) => (&icons::DONE, p.ok),
+        (_, TaskStatus::Todo) => (&icons::CIRCLE, p.faint),
+        (_, TaskStatus::Waiting) => (&icons::CIRCLE, p.warn),
+        (_, TaskStatus::Review) => (&icons::CIRCLE_DOT, p.task_status),
+    };
+    let mut meta = row()
+        .gap(4.0)
+        .items_center()
+        .child(roles::META.bold().line(task.status_label(), status_ink));
     if let Some(raw) = &task.due {
         let date = task
             .due_date
             .map_or_else(|| raw.clone(), |date| date.format("%a %-d %b").to_string());
-        facts.push(format!("Due {date}"));
+        meta = meta
+            .child(roles::META.line("·", p.faint))
+            .child(roles::META.line(format!("Due {date}"), p.soft));
     }
     if !task.manual && !task.meeting_title.is_empty() {
-        facts.push(task.meeting_title.clone());
+        meta = meta
+            .child(roles::META.line("·", p.faint))
+            .child(roles::META.line(task.meeting_title.clone(), p.soft));
     }
-    col()
+    row()
         .w_full()
-        .gap(2.0)
-        .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
-        .child(wrap(roles::META, facts.join(" · "), p.soft))
+        .gap(10.0)
+        .items_start()
+        .child(icons::draw(mark, 16.0, status_ink))
+        .child(
+            col()
+                .min_w(0.0)
+                .grow(1.0)
+                .gap(2.0)
+                .child(wrap(roles::SMALL.medium(), &task.title, p.ink))
+                .child(meta),
+        )
 }
 
 fn meeting_row(meeting: &Meeting, p: Palette) -> El {
@@ -159,9 +187,26 @@ fn meeting_row(meeting: &Meeting, p: Palette) -> El {
     let title = wrap(roles::SMALL, &meeting.diary_title, p.ink);
     row()
         .w_full()
+        .min_h(30.0)
         .gap(8.0)
-        .children(date.map(|date| roles::META.wrap(date, p.soft).w(52.0)))
+        .items_center()
+        .children(date.map(|date| roles::META.wrap(date, p.soft).w(56.0)))
         .child(title.min_w(0.0).grow(1.0))
+}
+
+fn focus_ask_input(_: &mut State, tx: &mut Tx) {
+    tx.focus("ask-input", tx.by_keys() || tx.focus_visible());
+}
+
+fn prefill_ask(question: String) -> impl Fn(&mut State, &mut Tx) + Clone + 'static {
+    move |s, tx| {
+        // Like the Ask dock's own chips, never replace a draft the user is typing.
+        if s.question.text.trim().is_empty() {
+            s.question = TextEdit::new(&question);
+        }
+        s.question.focused = true;
+        focus_ask_input(s, tx);
+    }
 }
 
 fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2]) -> El {
@@ -220,10 +265,49 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
     .button_disabled(s.company_edit_blocked())
     .on_press_tx(edit_company.clone())
     .on_key(plain_enter(edit_company));
-    let title = wrap(roles::TITLE, &person.name, p.ink).w_full();
+    let title = wrap(roles::TITLE.bold(), &person.name, p.ink).w_full();
     let address = email.map(|email| wrap(roles::META, email, p.soft).key("person-email-address"));
     let task_rows = tasks.into_iter().map(|task| task_row(task, p));
     let meeting_rows = history.into_iter().map(|meeting| meeting_row(meeting, p));
+    let first = person
+        .name
+        .split_whitespace()
+        .next()
+        .unwrap_or(&person.name);
+    let ask_field = pressable(
+        row()
+            .w_full()
+            .h(36.0)
+            .gap(7.0)
+            .px(12.0)
+            .radius(12.0)
+            .fill(p.chip)
+            .items_center()
+            .child(icons::draw(&icons::SEARCH, 13.0, p.faint))
+            .child(roles::CONTROL.line(format!("Ask about {first}"), p.soft)),
+    )
+    .key(format!("person-ask-{id}"))
+    .label(format!("Ask about {}", person.name))
+    .on_press_tx(focus_ask_input)
+    .on_key(plain_enter(focus_ask_input));
+    let prompt = |label: String| {
+        let ask = prefill_ask(label.clone());
+        pressable(
+            row()
+                .gap(6.0)
+                .px(9.0)
+                .h(24.0)
+                .radius(12.0)
+                .fill(p.chip)
+                .items_center()
+                .child(icons::draw(&icons::PROMPTS, 12.0, p.soft))
+                .child(roles::CONTROL.line(label.clone(), p.soft)),
+        )
+        .key(format!("person-prompt-{}", label.to_lowercase()))
+        .label(label)
+        .on_press_tx(ask.clone())
+        .on_key(plain_enter(ask))
+    };
     col()
         .key("person-card")
         .w_full()
@@ -231,8 +315,21 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         .px(24.0)
         .pb(24.0)
         .gap(8.0)
-        .child(title.role("heading"))
-        .children(address.map(|line| line.w_full().selectable(true)))
+        .child(
+            row()
+                .w_full()
+                .gap(12.0)
+                .items_center()
+                .child(avatar(&person.name, p).size(48.0, 48.0))
+                .child(
+                    col()
+                        .min_w(0.0)
+                        .grow(1.0)
+                        .gap(2.0)
+                        .child(title.role("heading"))
+                        .children(address.map(|line| line.w_full().selectable(true))),
+                ),
+        )
         .child(row().w_full().gap(6.0).flex_wrap().children(chips))
         .child(company)
         .children(
@@ -241,6 +338,16 @@ fn person_card(s: &State, person: &Person, k: &Kit, p: Palette, shown: [usize; 2
         )
         .child(property("Meetings", meetings, p))
         .child(property("Open tasks", person.open.to_string(), p))
+        .child(
+            col().w_full().gap(6.0).mt(14.0).child(ask_field).child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .flex_wrap()
+                    .child(prompt(format!("Prep my next meeting with {first}")))
+                    .child(prompt(format!("What am I waiting on from {first}?"))),
+            ),
+        )
         .children(history_section(History::Tasks, shown, task_rows, p))
         .children(history_section(History::Meetings, shown, meeting_rows, p))
 }
@@ -298,19 +405,30 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
         .child(list)
         .child(ask::overlay(s, k, p, scroll, layer));
     let detail = layout.detail.zip(body).map(|(detail, body)| {
-        let label = if covering { "‹ People" } else { "Close" };
         let close = |s: &mut State, tx: &mut Tx| {
             if !close_detail(s, tx) {
                 teams::cancel(s);
                 tx.blur();
             }
         };
-        let close = button(label, "people-panel-close", ButtonRole::Ghost, p)
-            .button_disabled(team && s.edit_busy)
-            .on_press_tx(close)
-            .on_key(plain_enter(close));
-        let top = row().w_full().h(48.0).px(12.0).items_center();
-        let top = if covering { top } else { top.justify_end() };
+        let close = crate::ui::widgets::icon_button(
+            &icons::X,
+            "Close",
+            "people-panel-close",
+            ButtonRole::Ghost,
+            p,
+        )
+        .button_disabled(team && s.edit_busy)
+        .on_press_tx(close)
+        .on_key(plain_enter(close));
+        let top = row()
+            .w_full()
+            .h(34.0)
+            .px(12.0)
+            .items_center()
+            .justify_between()
+            .child(roles::META.line(if team { "Team" } else { "Person" }, p.faint))
+            .child(close);
         let scroll = ask::detail_scroll(s, body, DETAIL_SCROLL, covering);
         // A new person gets a fresh viewport without changing the Ask scroll scope.
         let person_key = selected.unwrap_or("team-editor");
@@ -321,7 +439,7 @@ pub(in crate::ui) fn view(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &
             .min_h(0.0)
             .min_w(0.0)
             .fill(p.card)
-            .child(top.child(close))
+            .child(top)
             .child(viewport.child(scroll));
         if covering {
             // Match the live list height so a focused or expanded Ask stays below the detail.

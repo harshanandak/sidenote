@@ -38,6 +38,7 @@ pub(super) struct Selection {
     pub(super) rendered: String,
     /// The start of each rendered line, up to the language, so English can replace the text.
     heads: Vec<String>,
+    pub(super) part_spans: super::joined::PartSpans,
 }
 impl Selection {
     pub fn segment_key(&self, ordinal: usize) -> String {
@@ -78,7 +79,7 @@ pub(super) fn render(raw: &str) -> String {
         let ms = row.start_ms.min(u64::MAX as f64) as u64;
         let speaker = row
             .speaker
-            .filter(|s| !s.trim().is_empty())
+            .filter(|s| row.source != "microphone" && !s.trim().is_empty())
             .unwrap_or_else(|| {
                 if row.source == "microphone" {
                     "You"
@@ -167,7 +168,9 @@ pub(super) fn chosen_sized(
         duration_ms,
     )
 }
-pub(super) fn joined_selection((revision, rendered, reasons, language): Reading) -> Selection {
+pub(super) fn joined_selection(
+    (revision, rendered, reasons, language, part_spans): super::joined::Stored,
+) -> Selection {
     Selection {
         revision,
         transcript: None,
@@ -175,15 +178,9 @@ pub(super) fn joined_selection((revision, rendered, reasons, language): Reading)
         language,
         rendered,
         heads: Vec::new(),
+        part_spans,
     }
 }
-type Reading = (
-    String,
-    String,
-    Vec<RoutingFallback>,
-    Option<super::Language>,
-);
-
 pub(super) fn pinned(root: &Path, id: &str, pin: &str) -> Option<Selection> {
     let selection = if crate::core::meeting_parts::read(root, id).ok()?.is_some() {
         joined_selection(super::joined::pinned(root, id, pin).ok()??)
@@ -271,12 +268,28 @@ pub(super) fn chosen_part_sized<B: AsRef<[u8]>>(
 }
 type Routed = (String, Transcript, Vec<RoutingFallback>);
 
+// Sample-owned readings can carry timing in their sources and speaker IDs only in the baseline.
+fn baseline_speaker<'a>(
+    baseline: &'a [router::Chunk],
+    segment: &router::Segment,
+) -> Option<&'a str> {
+    let mut speakers = baseline
+        .iter()
+        .filter(|b| b.track == segment.track && b.start < segment.end && segment.start < b.end)
+        .map(|b| b.speaker.as_deref());
+    let speaker = speakers.next()??;
+    speakers
+        .all(|name| name == Some(speaker))
+        .then_some(speaker)
+}
+
 fn routed_selection(
     read: impl FnOnce() -> io::Result<Option<Routed>>,
 ) -> io::Result<Option<Selection>> {
     read()?
         .map(|(id, t, reasons)| {
             let (mut text, mut heads) = (String::new(), Vec::new());
+            let has_speakers = t.baseline.iter().any(|chunk| chunk.speaker.is_some());
             for s in &t.segments {
                 let lang = match s.lang.as_str() {
                     "en" => "English",
@@ -288,6 +301,12 @@ fn routed_selection(
                     .sources
                     .first()
                     .and_then(|o| o.chunk.speaker.as_deref())
+                    .or_else(|| {
+                        (has_speakers && s.track != "microphone")
+                            .then(|| baseline_speaker(&t.baseline, s))
+                            .flatten()
+                    })
+                    .filter(|_| s.track != "microphone")
                     .unwrap_or(if s.track == "microphone" {
                         "You"
                     } else {
@@ -318,28 +337,41 @@ fn routed_selection(
                 language: Some(language),
                 rendered: text,
                 heads,
+                part_spans: Vec::new(),
             })
         })
         .transpose()
 }
-pub(super) fn write(folder: &Path) -> io::Result<String> {
+#[cfg(test)]
+fn write(folder: &Path) -> io::Result<String> {
+    write_with(folder, false, || read(folder)).map(|(text, _)| text)
+}
+
+pub(super) fn write_with(
+    folder: &Path,
+    replace: bool,
+    fresh: impl FnOnce() -> io::Result<String>,
+) -> io::Result<(String, Option<String>)> {
     let path = folder.join("english-transcript.md");
     let existing = || -> io::Result<String> {
         String::from_utf8(Snapshot::read_file(&path, file_reads::STORE_MAX)?)
             .map_err(|_| store_io::invalid("Invalid text encoding"))
     };
-    match existing() {
-        Ok(text) => return Ok(text),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+    if !replace {
+        match existing() {
+            Ok(text) => return Ok((text, None)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
     }
-    let text = read(folder)?;
-    match store_io::publish(&path, text.as_bytes()) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return existing(),
-        Err(e) => return Err(e),
+    let text = fresh()?;
+    match store_io::publish_artifact(&path, text.as_bytes(), replace, true) {
+        Ok(stamp) => Ok((text, stamp)),
+        Err(e) if !replace && e.kind() == io::ErrorKind::AlreadyExists => {
+            existing().map(|text| (text, None))
+        }
+        Err(e) => Err(e),
     }
-    Ok(text)
 }
 
 #[cfg(test)]
@@ -363,6 +395,47 @@ garbage
         );
         assert!(rendered.starts_with("[00:00:01.000]"));
         assert_eq!(lines[1].text, "Second");
+    }
+
+    #[test]
+    fn compatibility_export_preserves_ids_on_disk_and_uses_current_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path();
+        std::fs::write(folder.join("english-summary.json"), "{}").unwrap();
+        std::fs::write(
+            folder.join("transcript.ndjson"),
+            r#"{"start_ms":1000,"source":"system","speaker":"s2","text":"Known fixture"}
+{"start_ms":2000,"source":"system","speaker":"s3","text":"Unmatched fixture"}
+{"start_ms":3000,"source":"microphone","speaker":"s2","text":"Local fixture"}"#,
+        )
+        .unwrap();
+        let set_name = |name| {
+            let manifest = serde_json::json!({
+                "status":"complete","speakers":[{"id":"s2","name":name,"from":"call_app"}]
+            });
+            std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+        };
+        set_name("Mira Fennick");
+        let raw = write(folder).unwrap();
+        assert!(raw.contains(" s2 (English):") && raw.contains(" s3 (English):"));
+        let meeting = crate::core::Meeting::load(folder).unwrap();
+        assert_eq!(meeting.lines[0].who, "Mira Fennick");
+        let config = br#"{"version":1,"features":{"indic_engine":true},"labs":{"after_stop_language_routing":true},"pipeline":{"profile":"experimental"}}"#;
+        std::fs::write(folder.join("config.json"), config).unwrap();
+        let routed = chosen(folder, "123-4", folder, None, 0, 1 << 60)
+            .unwrap()
+            .unwrap();
+        let prompt = crate::core::speakers::resolve_saved_transcript(folder, routed.render());
+        assert!(prompt.contains("[00:00:03.000] You (English): Local fixture"));
+        set_name("Mira Stone");
+        let meeting = crate::core::Meeting::load(folder).unwrap();
+        assert_eq!(meeting.lines[0].who, "Mira Stone");
+        assert_eq!(meeting.lines[1].who, "Them");
+        assert_eq!(meeting.lines[2].who, "You");
+        assert_eq!(
+            std::fs::read_to_string(folder.join("english-transcript.md")).unwrap(),
+            raw
+        );
     }
 
     #[test]

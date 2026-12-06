@@ -282,8 +282,8 @@ fn card_text(id: &str, recording: bool, raw: Option<&str>) -> String {
         return lines.join("\r\n\r\n");
     }
     let folder = core::meetings_dir().join(id);
-    let text = match core::live::read_rolling(&folder, None) {
-        Ok(core::live::Read::Lines(lines, _)) => lines
+    let text = match core::live::read_rolling_text(&folder) {
+        Ok(lines) => lines
             .iter()
             .rev()
             .take(12)
@@ -362,7 +362,8 @@ fn poll_snapshot(
         _ => return None,
     }
     let recording = status.recording.as_ref()?;
-    let id = core::meeting_watch::recording_id(&status, meetings).filter(|id| valid_id(id))?;
+    let id =
+        core::meeting_watch::recording_id(&status, meetings, false).filter(|id| valid_id(id))?;
     if recording.id.is_some() {
         let path = meetings.join(&id).join("manifest.json");
         let state = file_reads::read(&path, 1024 * 1024)

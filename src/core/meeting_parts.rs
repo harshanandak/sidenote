@@ -34,6 +34,8 @@ pub struct Meeting {
     pub terminal_reason: Option<TerminalReason>,
     pub notes_parts: usize,
     pub pending_start_ms: Option<i64>,
+    #[serde(default)]
+    pub pending_start_id: Option<String>,
     pub requested_parts: usize,
 }
 fn valid(id: &str) -> bool {
@@ -183,6 +185,34 @@ pub fn list(root: &Path) -> io::Result<Vec<Meeting>> {
     }
     Ok(result)
 }
+
+fn restore_skips_path(root: &Path) -> PathBuf {
+    root.join("local/meeting-parts-restore-skips.json")
+}
+
+/// Meeting ids whose paused view could not be restored. A missing or
+/// unreadable file means nothing is skipped yet.
+pub fn restore_skips(root: &Path) -> std::collections::BTreeSet<String> {
+    let stored: std::collections::BTreeSet<String> =
+        store_io::read(&restore_skips_path(root)).unwrap_or_default();
+    stored.into_iter().filter(|id| valid(id)).collect()
+}
+
+/// Remember an unrestorable meeting so later launches skip it.
+/// Never touches the meeting's own record or inputs.
+pub fn mark_restore_skipped(root: &Path, id: &str) -> io::Result<bool> {
+    if !valid(id) {
+        return Err(store_io::invalid("Invalid meeting id"));
+    }
+    let path = restore_skips_path(root);
+    let _lock = store_io::lock(&path.with_extension("lock"))?;
+    let mut skipped = restore_skips(root);
+    if !skipped.insert(id.to_owned()) {
+        return Ok(false);
+    }
+    store_io::write(&path, &skipped)?;
+    Ok(true)
+}
 pub fn owner(root: &Path, part: &str) -> io::Result<Option<Meeting>> {
     scan_owner(root, part, true)
 }
@@ -300,6 +330,7 @@ pub fn retire_start(
         return Ok(None);
     }
     m.pending_start_ms = None;
+    m.pending_start_id = None;
     store_io::write(&record, &m)?;
     Ok(Some(m))
 }
@@ -322,7 +353,9 @@ fn discard_empty_record(
     if remove_empty_inputs(&folder, &m.view_manifest()).unwrap_or(false) {
         return std::fs::remove_file(record);
     }
-    if m.pending_start_ms.take().is_some() || m.phase != Phase::Ended {
+    if m.pending_start_ms.take().is_some() | m.pending_start_id.take().is_some()
+        || m.phase != Phase::Ended
+    {
         m.phase = Phase::Ended;
         store_io::write(record, &m)?;
     }
@@ -430,6 +463,7 @@ impl Meeting {
             && self.notes_parts == 0
             && self.requested_parts == 0
             && self.pending_start_ms.is_none()
+            && self.pending_start_id.is_none()
     }
 
     pub fn start_ms(&self) -> Option<i64> {
@@ -526,6 +560,12 @@ impl Meeting {
                     || next.parts.last().map(|part| &part.id)
                         != saved.parts.last().map(|part| &part.id)
                 {
+                    // The same attempt keeps an id confirmed since it was saved.
+                    if next.pending_start_ms != saved.pending_start_ms
+                        || next.pending_start_id.is_none()
+                    {
+                        next.pending_start_id = saved.pending_start_id.clone();
+                    }
                     next.pending_start_ms = saved.pending_start_ms;
                 }
                 next.terminal_reason = saved.terminal_reason;
@@ -647,6 +687,7 @@ impl Meeting {
                 terminal_reason: None,
                 notes_parts: 0,
                 pending_start_ms: None,
+                pending_start_id: None,
                 requested_parts: 0,
             };
             m.save(root)?;
@@ -720,6 +761,24 @@ impl Meeting {
         }
         self.phase = Phase::Recording;
         self.pending_start_ms = None;
+        self.pending_start_id = None;
+    }
+    /// Remembers the id a confirmed Start reply names so a later status poll
+    /// can adopt the part once its manifest lands. Persists with the pending
+    /// Start; cleared when the pending attempt resolves.
+    pub fn remember_confirmed_start(&mut self, root: &Path, id: &str) -> io::Result<bool> {
+        let Some(_) = self.pending_start_ms else {
+            return Ok(false);
+        };
+        if !valid(id) {
+            return Ok(false);
+        }
+        if self.pending_start_id.as_deref() == Some(id) {
+            return Ok(true);
+        }
+        self.pending_start_id = Some(id.to_owned());
+        self.save(root)?;
+        Ok(true)
     }
     pub fn pause(&mut self, root: &Path) -> io::Result<()> {
         self.phase = Phase::Paused;
@@ -948,6 +1007,20 @@ fn pending_at(root: &Path, at: i64) -> io::Result<impl Iterator<Item = Meeting>>
     Ok(list(root)?
         .into_iter()
         .filter(move |m| m.pending_start_ms.is_some_and(|since| in_window(since, at))))
+}
+
+pub fn unclaimed_for_recovery(root: &Path, hex: &Path, id: &str) -> io::Result<bool> {
+    // A completion can claim the part after the initial owner lookup.
+    with_part_owner(root, id, |owner| {
+        if owner.is_some() {
+            return Ok(false);
+        }
+        let manifest = super::speakers::manifest(&hex.join(id))?;
+        let at = manifest["created_at_ms"]
+            .as_i64()
+            .ok_or_else(|| store_io::invalid("Recording manifest has no start time"))?;
+        Ok(pending_at(root, at)?.next().is_none())
+    })
 }
 
 fn adoption_candidate(

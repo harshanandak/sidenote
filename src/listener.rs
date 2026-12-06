@@ -23,6 +23,7 @@ struct Discovery {
 }
 enum Problem {
     Http(u16),
+    UnsupportedEvents,
     Io(io::ErrorKind),
     Value,
 }
@@ -37,6 +38,7 @@ impl Problem {
             Self::Http(404) => "Labs > Meeting finished event is off".into(),
             Self::Http(409) => "another app is already listening".into(),
             Self::Http(code) => format!("HTTP {code}"),
+            Self::UnsupportedEvents => "HTTP 400".into(),
             Self::Value => "Hex not reachable (JSONDecodeError)".into(),
             Self::Io(kind) => format!(
                 "Hex not reachable ({})",
@@ -425,12 +427,16 @@ fn continue_after_pipeline(result: io::Result<()>, report: impl FnOnce(&str)) {
         report(&format!("catch-up: {}", Stage::CatchUpEnqueue.error(error)));
     }
 }
+// Hex emits only the event type and an optional meeting ID.
+const MAX_SSE_FRAME: u64 = 8192;
+
 // A streaming HTTP body, with no TLS or proxy needed for the loopback API.
 struct Body {
     stream: BufReader<TcpStream>,
     chunked: bool,
     remaining: usize,
     ended: bool,
+    _watch: std::sync::mpsc::Sender<()>,
 }
 impl Read for Body {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
@@ -442,7 +448,9 @@ impl Read for Body {
         }
         if self.remaining == 0 {
             let mut line = String::new();
-            self.stream.read_line(&mut line)?;
+            let mut chunk_header = (&mut self.stream).take(MAX_SSE_FRAME);
+            chunk_header.read_line(&mut line)?;
+            let line = line.strip_suffix('\n').ok_or(io::ErrorKind::InvalidData)?;
             self.remaining = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16)
                 .map_err(|_| io::ErrorKind::InvalidData)?;
             if self.remaining == 0 {
@@ -476,16 +484,76 @@ fn listen(finished: &std::sync::mpsc::Sender<String>) -> Result<(), Problem> {
     if config.token.contains(['\r', '\n']) {
         return Err(Problem::Value);
     }
+    listen_events(
+        &config,
+        Duration::from_secs(60),
+        crate::updates::listener_stopping,
+        crate::hex_engine::meeting_event,
+        |id| {
+            log(&format!("meeting finished {id}"));
+            let _ = finished.send(id.to_owned());
+            #[cfg(not(windows))]
+            {
+                let (state, meetings) = (crate::core::state_dir(), crate::core::meetings_dir());
+                continue_after_pipeline(pipeline_with(&state, &meetings, Some(id), true), log);
+            }
+        },
+        |connected| {
+            if connected {
+                log("connected");
+                crate::hex_engine::meeting_event();
+            }
+            continue_after_pipeline(catch_up(), log);
+        },
+    )
+}
+
+fn listen_events(
+    config: &Discovery,
+    timeout: Duration,
+    stopping: fn() -> bool,
+    wake: impl FnMut(),
+    finished: impl FnMut(&str),
+    mut recover: impl FnMut(bool),
+) -> Result<(), Problem> {
+    let body = match connect_events(config, "?events=lifecycle", timeout, stopping) {
+        Err(Problem::Http(403 | 404) | Problem::UnsupportedEvents) => {
+            connect_events(config, "", timeout, stopping)
+        }
+        result => result,
+    };
+    let result = match body {
+        Ok(body) => {
+            recover(true);
+            read_sse(body, wake, finished)
+        }
+        Err(error @ Problem::Http(409)) => Err(error),
+        Err(error) => return Err(error),
+    };
+    if !stopping() {
+        recover(false);
+    }
+    result
+}
+
+fn connect_events(
+    config: &Discovery,
+    query: &str,
+    timeout: Duration,
+    stopping: fn() -> bool,
+) -> Result<Body, Problem> {
+    if stopping() {
+        return Err(io::Error::from(io::ErrorKind::Interrupted).into());
+    }
     let addr: SocketAddr = ([127, 0, 0, 1], config.port).into();
     let mut socket = TcpStream::connect_timeout(
         &addr,
-        Duration::from_secs(if crate::service::active() { 2 } else { 60 }),
+        Duration::from_secs(if crate::service::active() { 2 } else { 60 }).min(timeout),
     )?;
     let (watch, stopped) = std::sync::mpsc::channel::<()>();
-    let _watch = watch;
     if let Ok(control) = socket.try_clone() {
         std::thread::spawn(move || {
-            while !crate::updates::listener_stopping() {
+            while !stopping() {
                 if matches!(
                     stopped.recv_timeout(Duration::from_millis(250)),
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
@@ -496,28 +564,40 @@ fn listen(finished: &std::sync::mpsc::Sender<String>) -> Result<(), Problem> {
             let _ = control.shutdown(std::net::Shutdown::Both);
         });
     }
-    socket.set_read_timeout(Some(Duration::from_secs(60)))?;
-    socket.set_write_timeout(Some(Duration::from_secs(60)))?;
+    socket.set_read_timeout(Some(timeout))?;
+    socket.set_write_timeout(Some(timeout))?;
     write!(
         socket,
-        "GET /meetings/events HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
+        "GET /meetings/events{query} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nAccept: text/event-stream\r\nConnection: close\r\n\r\n",
         config.port, config.token
     )?;
     let mut stream = BufReader::new(socket);
+    let mut headers = (&mut stream).take(8192);
     let mut header = String::new();
-    stream.read_line(&mut header)?;
+    headers.read_line(&mut header)?;
+    let http_version = header.split_whitespace().next();
+    if !header.ends_with('\n') || !matches!(http_version, Some("HTTP/1.0" | "HTTP/1.1")) {
+        return Err(Problem::Value);
+    }
     let status = header
         .split_whitespace()
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or(Problem::Value)?;
     if !(200..300).contains(&status) {
-        return Err(Problem::Http(status));
+        let problem = if status == 400 && !query.is_empty() && invalid_events_query(&mut headers)? {
+            Problem::UnsupportedEvents
+        } else {
+            Problem::Http(status)
+        };
+        // The watcher may still hold a clone when a fallback starts.
+        let _ = stream.get_ref().shutdown(std::net::Shutdown::Both);
+        return Err(problem);
     }
     let mut chunked = false;
     loop {
         header.clear();
-        let n = stream.read_line(&mut header)?;
+        let n = headers.read_line(&mut header)?;
         if n == 0 {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
         }
@@ -532,60 +612,79 @@ fn listen(finished: &std::sync::mpsc::Sender<String>) -> Result<(), Problem> {
             chunked = true;
         }
     }
-    log("connected");
-    crate::hex_engine::meeting_event();
-    continue_after_pipeline(catch_up(), log);
-    let mut body = BufReader::new(Body {
+    Ok(Body {
         stream,
         chunked,
         remaining: 0,
         ended: false,
-    });
+        _watch: watch,
+    })
+}
+
+fn invalid_events_query(stream: &mut impl BufRead) -> io::Result<bool> {
+    let mut header = String::new();
+    let mut length = None;
+    while stream.read_line(&mut header)? != 0 {
+        if header == "\r\n" {
+            let mut body = [0; 26];
+            return Ok(length == Some(true)
+                && stream.read_exact(&mut body).is_ok()
+                && body == *br#"{"code":"invalid-request"}"#);
+        }
+        let (name, value) = header.split_once(':').unwrap_or_default();
+        match name.to_ascii_lowercase().as_str() {
+            "" | "transfer-encoding" => return Ok(false),
+            "content-length" if length.replace(value.trim() == "26").is_some() => return Ok(false),
+            _ => {}
+        }
+        header.clear();
+    }
+    Ok(false)
+}
+
+fn read_sse(body: Body, mut wake: impl FnMut(), mut send: impl FnMut(&str)) -> Result<(), Problem> {
+    let mut body = BufReader::new(body).take(MAX_SSE_FRAME + 1);
     let mut raw = Vec::new();
+    let mut pending = Vec::new();
     loop {
         raw.clear();
-        if body.read_until(b'\n', &mut raw)? == 0 {
-            break;
+        let size = body.read_until(b'\n', &mut raw)?;
+        if body.limit() == 0 {
+            return Err(Problem::Io(io::ErrorKind::InvalidData));
+        }
+        if size == 0 && pending.is_empty() {
+            return Ok(());
         }
         let mut event_span = crate::core::idle_pass::Span::begin("sse_handling");
         event_span.bytes(raw.len());
-        let decoded = String::from_utf8_lossy(&raw);
-        let Some(data) = decoded.trim().strip_prefix("data:") else {
+        let line = raw
+            .strip_suffix(b"\n")
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if let Some(data) = line.strip_prefix(b"data:") {
+            pending.extend_from_slice(data.strip_prefix(b" ").unwrap_or(data));
+            pending.push(b'\n');
+        }
+        if !line.is_empty() {
             continue;
-        };
-        let event: serde_json::Value = serde_json::from_str(data).map_err(|_| Problem::Value)?;
-        crate::hex_engine::meeting_event();
-        if event.get("type").and_then(|v| v.as_str()) == Some("meeting.finished") {
-            let id = event.get("id").and_then(|v| v.as_str()).unwrap_or("None");
-            // Only meeting ids belong in the shared log, never server-provided error bodies.
-            if id.chars().all(|c| c.is_ascii_digit() || c == '-') {
-                log(&format!("meeting finished {id}"));
-            } else {
-                log("meeting finished None");
-            }
-            let valid = !id.is_empty()
-                && id.bytes().any(|c| c.is_ascii_digit())
-                && id.bytes().all(|c| c.is_ascii_digit() || c == b'-');
-            if valid {
-                let _ = finished.send(id.to_owned());
-            }
-            #[cfg(not(windows))]
-            continue_after_pipeline(
-                pipeline_with(
-                    &crate::core::state_dir(),
-                    &crate::core::meetings_dir(),
-                    valid.then_some(id),
-                    true,
-                ),
-                log,
-            );
-            #[cfg(windows)]
-            if !valid {
-                continue_after_pipeline(pipeline(None), log);
-            }
+        }
+        body.set_limit(MAX_SSE_FRAME + 1);
+        if pending.is_empty() {
+            continue;
+        }
+        let event: serde_json::Value =
+            serde_json::from_slice(&pending).map_err(|_| Problem::Value)?;
+        pending.clear();
+        let kind = event["type"].as_str().ok_or(Problem::Value)?;
+        wake();
+        if kind == "meeting.finished"
+            && let Some(id) = event["id"].as_str()
+            && id.bytes().any(|c| c.is_ascii_digit())
+            && id.bytes().all(|c| c.is_ascii_digit() || c == b'-')
+        {
+            send(id);
         }
     }
-    Ok(())
 }
 
 // Exit independently of catch-up and worker joins, within the updater's 8 s wait.
@@ -767,6 +866,8 @@ pub(crate) fn service_background() -> Background {
     }
 }
 
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod pipeline_tests {
     use super::*;

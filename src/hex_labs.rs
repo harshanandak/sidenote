@@ -1,5 +1,5 @@
 //! Compatibility assessments from the Hex Labs report, not runtime safety guarantees.
-use crate::hex_engine::Setting;
+use crate::hex_engine::{Feature, Setting};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -611,7 +611,30 @@ pub struct Snapshot {
     pub names: BTreeMap<String, String>,
     live_chapters_preference: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LabAvailability {
+    NotRequired,
+    On,
+    Off,
+    Unknown,
+}
+
 impl Snapshot {
+    /// Reports the native feature’s Labs gate without inferring binary support or changing settings.
+    pub fn availability_for(&self, feature: Feature) -> LabAvailability {
+        let id = match feature {
+            Feature::LifecycleEvents => "meeting-lifecycle-events",
+            Feature::MeetingLevels | Feature::FinalPassProgress => "meeting-api-status",
+            Feature::AnnotateJson => "annotate-agent-tools",
+            _ => return LabAvailability::NotRequired,
+        };
+        match self.state(id) {
+            Some(true) => LabAvailability::On,
+            Some(false) => LabAvailability::Off,
+            None => LabAvailability::Unknown,
+        }
+    }
+
     pub fn name(&self, id: &str) -> String {
         if let Some(name) = self.names.get(id) {
             return name.clone();

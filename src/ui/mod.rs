@@ -45,6 +45,7 @@ mod prompt_library;
 mod recording_end;
 #[cfg(test)]
 mod recording_state_tests;
+mod recording_timing;
 mod refresh;
 mod relay;
 mod response_time_fixture;
@@ -84,8 +85,8 @@ const NARROW: f32 = 820.0;
 const COMPACT: f32 = 760.0;
 
 /// Background check and migration runners do not belong in the Ask picker.
-fn ask_runners() -> Result<Vec<Runner>, String> {
-    core::list_runners().map(|v| {
+fn ask_runners(runners: Result<Vec<Runner>, String>) -> Result<Vec<Runner>, String> {
+    runners.map(|v| {
         v.into_iter()
             .filter(|r| {
                 !r.name.starts_with("Daily check") && !r.name.starts_with("Memory migration")
@@ -101,6 +102,25 @@ fn found_runners(runners: &[Runner]) -> HashSet<String> {
         .filter(|r| core::runners::installed(r))
         .map(|r| r.name.clone())
         .collect()
+}
+
+type RunnerDiscovery = Result<(Vec<Runner>, HashSet<String>), String>;
+
+fn discover_runners(runners: Result<Vec<Runner>, String>) -> RunnerDiscovery {
+    let runners = ask_runners(runners)?;
+    let found = found_runners(&runners);
+    Ok((runners, found))
+}
+
+/// The `--discover-runners` child: prints the discovery result as JSON for the picker to read.
+/// The picker kills this process when it hangs on a slow disk or PATH entry.
+pub(crate) fn run_runner_discovery() -> i32 {
+    use std::io::Write;
+    let outcome = discover_runners(core::runners::discovery::snapshot());
+    let written = serde_json::to_writer(std::io::stdout(), &outcome)
+        .map_err(std::io::Error::from)
+        .and_then(|()| std::io::stdout().flush());
+    i32::from(written.is_err())
 }
 
 /// The remembered runner when it can run, else the first one that can. None when no agent is
@@ -387,6 +407,7 @@ pub struct State {
     /// The Hex page, shown in place of the home list.
     pub hex_open: bool,
     pub hex: hex::HexState,
+    recording_timing: recording_timing::Last,
     pub connection: mcp_connect::Connection,
     pub tasks: tasks::TasksState,
     /// Under 820 points wide. The view records it for handlers.
@@ -521,7 +542,7 @@ impl State {
         let (meetings, scan_errors) = core::scan();
         let (events_tx, events_rx) = mpsc::channel();
         let store = store.unwrap_or_default();
-        let (runners, runner_error) = match ask_runners() {
+        let (runners, runner_error) = match ask_runners(core::list_runners()) {
             Ok(r) => (r, None),
             Err(e) => (Vec::new(), Some(e)),
         };
@@ -639,6 +660,7 @@ impl State {
             memory: memory::MemState::default(),
             hex_open: false,
             hex: hex::HexState::default(),
+            recording_timing: recording_timing::Last::default(),
             connection: mcp_connect::Connection::default(),
             tasks,
             narrow: Cell::new(false),
@@ -811,7 +833,7 @@ impl State {
     pub fn focus_search(&mut self) {
         // An open Ask menu or model picker would sit above the search and keep its focus.
         self.ask_settings.scope_open = false;
-        self.runner_open = false;
+        ask::close_model_picker(self);
         if self.annotations.open {
             self.reset_navigation();
         }
@@ -882,7 +904,7 @@ impl State {
             self.meeting_tab = meeting::Tab::Summary;
             self.highlight = None;
             self.question = TextEdit::new("");
-            self.runner_open = false;
+            ask::close_model_picker(self);
             self.load_saved();
         }
     }
@@ -929,7 +951,7 @@ impl State {
         self.citation_returns.clear();
         self.question = TextEdit::new("");
         self.notice = None;
-        self.runner_open = false;
+        ask::close_model_picker(self);
         self.project_menu = None;
         self.project_form = None;
         self.thread_hidden = false;
@@ -1209,10 +1231,15 @@ impl State {
 
     /// Reads the runner list again and looks for each program on PATH.
     pub fn reload_runners(&mut self) {
-        match ask_runners() {
-            Ok(r) => {
-                self.runner_found = found_runners(&r);
-                self.runners = r;
+        ask::discard_runner_refresh(self);
+        self.apply_runner_discovery(discover_runners(core::list_runners()));
+    }
+
+    fn apply_runner_discovery(&mut self, result: RunnerDiscovery) {
+        match result {
+            Ok((runners, found)) => {
+                self.runner_found = found;
+                self.runners = runners;
                 self.runner_error = None;
                 if !self
                     .runner
@@ -1830,6 +1857,7 @@ impl State {
                     self.rebuild_nav();
                     // An open meeting that has gone away returns to the home list.
                     if self.selected.is_some() && self.current().is_none() {
+                        ask::close_model_picker(self);
                         self.selected = None;
                         self.saved = Saved::default();
                     }
@@ -1881,7 +1909,7 @@ impl State {
                 if let Some(projects) = projects {
                     content_changed |= different(&self.tasks.projects, &projects);
                     if !self.memory.refresh_pending {
-                        self.memory.projects = projects.clone();
+                        content_changed |= self.memory.replace_projects(projects.clone());
                     }
                     self.tasks.projects = projects;
                 }
@@ -1909,14 +1937,7 @@ impl State {
                     && !self.memory.refresh_pending
                 {
                     let file = &view.file;
-                    let pending: Vec<_> = file
-                        .proposals
-                        .iter()
-                        .filter(|p| p.status == core::memory::ProposalStatus::Pending)
-                        .collect();
-                    content_changed |= different(&self.memory.records, &file.records)
-                        || different(&self.memory.proposals, &pending)
-                        || different(&self.memory.events, &file.events)
+                    content_changed |= different(&self.memory.events, &file.events)
                         || self.memory.migrated != file.migration.is_some();
                     content_changed |= self.memory.apply_file(view);
                 }
@@ -2136,12 +2157,15 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     };
     let mut changed =
         !s.asks.is_empty() && s.cancel_stale_asks(*core::meeting_delete::read_visibility());
+    // Keep timing log writes outside the event drain's budget.
+    s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
     if !s.edit_busy
         && let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take())
     {
         changed |= snapshot.data.is_some();
         s.apply_event(Event::Refreshed(snapshot));
+        recording_timing::observe_ui(s);
     }
     let mut events = 0;
     for _ in 0..8 {
@@ -2160,6 +2184,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
                         true
                     }
                 };
+                recording_timing::observe_ui(s);
                 events += 1;
             }
             // A headless render has no event loop to wake, so it waits for a running Ask.
@@ -2174,6 +2199,7 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
             {
                 if let Ok(event) = s.events_rx.recv_timeout(Duration::from_secs(600)) {
                     apply(s, event, tx);
+                    recording_timing::observe_ui(s);
                     changed = true;
                 } else {
                     break;
@@ -2187,9 +2213,11 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     {
         waker();
     }
+    s.recording_timing.flush();
     (changed, events)
 }
 fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
+    s.ask_settings.runner_picker_dismissed = false;
     let headless = rune::tooling::headless_run().is_some();
     if headless {
         let (_, now) = s
@@ -2231,6 +2259,7 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         .unwrap_or(0);
     changed |= minute != s.footer_minute;
     s.footer_minute = minute;
+    changed |= ask::poll_runner_refresh(s, tx);
     let ask_open = ask::focus_open(s, tx);
     changed |= ask::poll_scroll(s, tx);
     if s.ask_open != ask_open {
@@ -2304,10 +2333,14 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
         }
         changed = true;
     }
+    recording_timing::observe_ui(s);
     changed
 }
 
 fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if s.ask_settings.runner_picker_dismissed {
+        return true;
+    }
     if e.key == Key::Escape && nav::dismiss_titlebar_start_notice(s, tx) {
         return true;
     }
@@ -2497,8 +2530,8 @@ pub(crate) fn narrow_drawer_open(s: &State) -> bool {
 
 /// The first row of the content column, with no bar over an open sidebar. Whenever no docked
 /// sidebar carries them, the row holds the compact mark (only while no full workspace row is
-/// visible) and the toggle and search icons at the top left, where the docked sidebar keeps
-/// the same two in its own top row, and then spans the whole window. The page's actions (the recording pill,
+/// visible) and the toggle and search icons at the top left. The docked sidebar carries the
+/// toggle in its top row and search as a field below it. The page's actions (the recording pill,
 /// New meeting and New annotation) sit at the trailing side, clear of the Windows caption buttons
 /// (`State::chrome`). Empty parts of the row drag the window.
 fn page_header(

@@ -49,6 +49,8 @@ pub fn agent_name(runner: &Runner) -> &'static str {
 pub struct LiveSource {
     pub hint: Option<String>,
     pub start_ms: Option<i64>,
+    /// Capable pins resolve only by explicit id and never infer from time.
+    pub explicit_only: bool,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -205,9 +207,16 @@ impl Options {
             let state = super::state_dir();
             let suppressed = super::meeting_delete::suppressed_ids(&state)
                 .map_err(|_| "Could not read deleted meeting IDs. Try again.")?;
-            let folder = live::find_folder(root, source.hint.as_deref(), source.start_ms);
+            let folder = if source.explicit_only {
+                source
+                    .hint
+                    .as_deref()
+                    .and_then(|id| live::find_folder_explicit(root, id))
+            } else {
+                live::find_folder(root, source.hint.as_deref(), source.start_ms)
+            };
             let folder = folder.or_else(|| {
-                if source.hint.is_some() {
+                if source.explicit_only || source.hint.is_some() {
                     return None;
                 }
                 let start = source.start_ms?;
@@ -221,10 +230,20 @@ impl Options {
                 !suppressed.contains(id.as_ref())
                     && !super::recording_guard::hidden(&state, folder, &id)
             }) {
-                match live::read_rolling(&folder, None)
+                let path = folder.join("english-transcript.md");
+                let saved = || file_reads::read(&path, live::ROLLING_MAX_BYTES);
+                let complete = super::speakers::manifest(&folder)
+                    .is_ok_and(|manifest| manifest["status"] == "complete");
+                let export = complete.then(saved).filter(
+                    |read| !matches!(read, Err(e) if e.kind() == std::io::ErrorKind::NotFound),
+                );
+                match export
+                    .is_none()
+                    .then(|| live::read_rolling(&folder, None))
+                    .transpose()
                     .map_err(|_| "Could not read the live transcript. Try again.")?
                 {
-                    live::Read::Lines(lines, _) => {
+                    Some(live::Read::Lines(lines, _)) => {
                         for line in lines {
                             let secs = line.seconds;
                             prompt.push_str(&format!(
@@ -232,15 +251,24 @@ impl Options {
                                 secs / 3600,
                                 secs / 60 % 60,
                                 secs % 60,
-                                if line.you { "You" } else { "Them" },
+                                line.speaker.as_deref().unwrap_or(if line.you {
+                                    "You"
+                                } else {
+                                    "Them"
+                                }),
                                 line.text
                             ));
                         }
                     }
                     _ => {
-                        let path = folder.join("english-transcript.md");
-                        match file_reads::read(&path, live::ROLLING_MAX_BYTES) {
-                            Ok(bytes) => prompt.push_str(&String::from_utf8_lossy(&bytes)),
+                        let export = export.unwrap_or_else(saved);
+                        match export {
+                            Ok(bytes) => {
+                                prompt.push_str(&super::speakers::resolve_saved_transcript(
+                                    &folder,
+                                    String::from_utf8_lossy(&bytes).into_owned(),
+                                ))
+                            }
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                             Err(_) => {
                                 return Err(
@@ -312,6 +340,7 @@ fn recent_meeting_for(
                 LiveSource {
                     hint: Some(entry.file_name().to_string_lossy().into_owned()),
                     start_ms: m["created_at_ms"].as_i64(),
+                    explicit_only: false,
                 },
             )
         })
@@ -372,6 +401,7 @@ mod tests {
             live: Some(LiveSource {
                 hint: Some("1800000000000-1".into()),
                 start_ms: None,
+                explicit_only: false,
             }),
             live_notes: Some("Typed notes: use paper cards".into()),
             ..Default::default()
@@ -492,32 +522,36 @@ mod tests {
             std::fs::write(
                 folder.join("manifest.json"),
                 serde_json::json!({
-                    "status":"complete", "created_at_ms":start, "ended_at_ms":start+60_000
+                    "status":"complete", "created_at_ms":start, "ended_at_ms":start+60_000,
+                    "speakers":[{"id":"s2","name":"Mira Fennick","from":"call_app"}]
                 })
                 .to_string(),
             )
             .unwrap();
             std::fs::write(
                 folder.join("english-transcript.md"),
-                "[00:00:44] You: Check the draft",
+                "[00:00:44] s2 (English): Check the draft",
             )
             .unwrap();
         };
         make(1);
+        std::fs::write(
+            root.join(format!("{start}-1/transcript.rolling.ndjson")),
+            r#"{"source":"system","start_ms":42000,"speaker":"s2","text":"Stale rolling transcript"}"#,
+        )
+        .unwrap();
         let mut options = Options {
             meeting: true,
             live: Some(LiveSource {
                 hint: None,
                 start_ms: Some(start),
+                explicit_only: false,
             }),
             ..Default::default()
         };
-        assert!(
-            options
-                .prompt_in("Question".into(), &root)
-                .unwrap()
-                .contains("Check the draft")
-        );
+        let prompt = options.prompt_in("Question".into(), &root).unwrap();
+        assert!(prompt.contains("Mira_Fennick (English): Check the draft"));
+        assert!(!prompt.contains("Stale rolling transcript"));
         make(2);
         assert!(
             !options
@@ -531,6 +565,61 @@ mod tests {
                 .prompt_in("Question".into(), &root)
                 .unwrap()
                 .contains("Check the draft")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn explicit_only_resolves_by_id_and_never_falls_back_to_time() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("ask-explicit-{}", std::process::id()));
+        let start = chrono::Local::now().timestamp_millis() - 120_000;
+        for suffix in [1, 2] {
+            let folder = root.join(format!("{start}-{suffix}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("manifest.json"),
+                serde_json::json!({
+                    "status": "recording", "created_at_ms": start,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("transcript.rolling.ndjson"),
+                format!(
+                    "{{\"source\":\"system\",\"start_ms\":1000,\"text\":\"Synthetic words {suffix}\"}}"
+                ),
+            )
+            .unwrap();
+        }
+        let prompt_for = |source: LiveSource| {
+            Options {
+                meeting: true,
+                live: Some(source),
+                ..Default::default()
+            }
+            .prompt_in("Question".into(), &root)
+            .unwrap()
+        };
+        let explicit = |hint: Option<&str>| LiveSource {
+            hint: hint.map(str::to_owned),
+            start_ms: Some(start),
+            explicit_only: true,
+        };
+        // Two simultaneous folders resolve by id only.
+        assert!(prompt_for(explicit(Some(&format!("{start}-1")))).contains("Synthetic words 1"));
+        assert!(prompt_for(explicit(Some(&format!("{start}-2")))).contains("Synthetic words 2"));
+        // With one folder left, legacy time inference finds it; explicit pins refuse.
+        std::fs::remove_dir_all(root.join(format!("{start}-2"))).unwrap();
+        assert!(!prompt_for(explicit(None)).contains("Synthetic words"));
+        assert!(
+            prompt_for(LiveSource {
+                hint: None,
+                start_ms: Some(start),
+                explicit_only: false,
+            })
+            .contains("Synthetic words 1")
         );
         std::fs::remove_dir_all(root).unwrap();
     }

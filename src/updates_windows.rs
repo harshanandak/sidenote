@@ -712,6 +712,12 @@ fn activity_at(
     kind: ActivityKind,
     writer: Option<&activity::Writer>,
 ) -> io::Result<ActivityGuard> {
+    if activity_draining(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "An update is being installed",
+        ));
+    }
     fs::create_dir_all(root)?;
     let path = root.join("update-activity.lock");
     if !path.exists() {
@@ -1182,6 +1188,61 @@ fn write_stop(pid: u32) -> io::Result<()> {
     )?;
     crate::platform::replace_file(&temp, &local("update-listener.stop"))
 }
+
+const ACTIVITY_DRAIN: &str = "update-activity.drain";
+struct ActivityDrain {
+    path: PathBuf,
+    bytes: Vec<u8>,
+}
+impl ActivityDrain {
+    fn start(root: &Path) -> io::Result<Self> {
+        let bytes = serde_json::to_vec(&StopMarker {
+            pid: std::process::id(),
+            created: chrono::Utc::now().timestamp(),
+        })?;
+        let temp = root.join("update-activity.drain.tmp");
+        fs::write(&temp, &bytes)?;
+        let path = root.join(ACTIVITY_DRAIN);
+        crate::platform::replace_file(&temp, &path)?;
+        Ok(Self { path, bytes })
+    }
+}
+impl Drop for ActivityDrain {
+    fn drop(&mut self) {
+        if fs::read(&self.path).ok().as_deref() == Some(self.bytes.as_slice()) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn marker_current(bytes: &[u8]) -> bool {
+    serde_json::from_slice::<StopMarker>(bytes)
+        .ok()
+        .is_some_and(|marker| {
+            let age = chrono::Utc::now().timestamp() - marker.created;
+            age < 600 && crate::platform::process_running(marker.pid)
+        })
+}
+
+fn stop_marker_current(path: &Path) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let current = marker_current(&bytes);
+    if !current {
+        // Do not remove a fresh request that replaced the stale marker while it was read.
+        if fs::read(path).ok().as_deref() == Some(bytes.as_slice()) {
+            let _ = fs::remove_file(path);
+        }
+    }
+    current
+}
+
+fn activity_draining(root: &Path) -> bool {
+    // Readers never remove a stale drain marker: the installer may publish a fresh one in between.
+    fs::read(root.join(ACTIVITY_DRAIN)).is_ok_and(|bytes| marker_current(&bytes))
+}
+
 pub fn listener_stopping() -> bool {
     listener_stop_source().is_some()
 }
@@ -1192,23 +1253,7 @@ pub(crate) fn listener_stop_source() -> Option<&'static str> {
     if !installed() {
         return None;
     }
-    let path = local("update-listener.stop");
-    let Ok(bytes) = fs::read(&path) else {
-        return None;
-    };
-    let current = serde_json::from_slice::<StopMarker>(&bytes)
-        .ok()
-        .is_some_and(|marker| {
-            let age = chrono::Utc::now().timestamp() - marker.created;
-            age < 600 && crate::platform::process_running(marker.pid)
-        });
-    if !current {
-        // Do not remove a fresh request that replaced the stale marker while it was read.
-        if fs::read(&path).ok().as_deref() == Some(bytes.as_slice()) {
-            let _ = fs::remove_file(path);
-        }
-    }
-    current.then_some("update-stop-marker")
+    stop_marker_current(&local("update-listener.stop")).then_some("update-stop-marker")
 }
 #[derive(Debug)]
 pub enum WindowLockError {
@@ -2028,7 +2073,7 @@ fn apply_with_intent(
     intent: ApplyIntent,
     from_window: bool,
     mut restart_args: Vec<String>,
-    publish: impl FnMut(Phase),
+    mut publish: impl FnMut(Phase),
 ) -> Result<(), String> {
     if !installed() {
         return Ok(());
@@ -2042,12 +2087,24 @@ fn apply_with_intent(
     }) {
         restart_args.extend(pair.iter().cloned());
     }
+    let result = apply_install_attempt(intent, from_window, restart_args, &mut publish);
+    deferred_when_busy(intent, result)
+}
+
+fn apply_install_attempt(
+    intent: ApplyIntent,
+    from_window: bool,
+    restart_args: Vec<String>,
+    publish: &mut dyn FnMut(Phase),
+) -> Result<(), String> {
+    // A recording refuses at once; the drain wait is only for routine work.
+    recording_idle()?;
     apply_installed(
         &directory(),
         from_window,
         listener_stopping,
         report,
-        |guard| {
+        move |guard| {
             let outcome = apply_ready(
                 from_window,
                 publish,
@@ -2060,10 +2117,35 @@ fn apply_with_intent(
     )
 }
 
+/// The worker never sleeps between attempts: the UI blocks meetings while an install runs.
+/// An automatic install retries at the next start; a manual one asks the user to try again.
+fn deferred_when_busy(intent: ApplyIntent, result: Result<(), String>) -> Result<(), String> {
+    match result {
+        Err(error) if error == BACKGROUND_FINISHING => Err(match intent {
+            ApplyIntent::Automatic => BACKGROUND_LATER.into(),
+            ApplyIntent::Manual => BACKGROUND_TRY_AGAIN.into(),
+        }),
+        other => other,
+    }
+}
+
 fn exit_after_handoff(outcome: ApplyOutcome, exit: impl FnOnce()) {
     if outcome == ApplyOutcome::HandedOff {
         exit();
     }
+}
+
+const ACTIVITY_DRAIN_WAIT: Duration = Duration::from_secs(8);
+const ACTIVITY_DRAIN_POLL: Duration = Duration::from_millis(100);
+const BACKGROUND_FINISHING: &str = "Sidenote is finishing background work.";
+const BACKGROUND_TRY_AGAIN: &str =
+    "Sidenote is finishing background work. Choose Install again in a minute.";
+const BACKGROUND_LATER: &str = "Sidenote is still busy. The update will install the next time Sidenote starts, or when you choose Install.";
+
+struct DrainTiming<S> {
+    wait: Duration,
+    poll: Duration,
+    sleep: S,
 }
 
 fn apply_installed(
@@ -2072,6 +2154,28 @@ fn apply_installed(
     listener_stopping: impl FnOnce() -> bool,
     make_report: impl FnOnce(&Status) -> serde_json::Value,
     apply_ready: impl FnOnce(&InstallGuard<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    apply_installed_with_timing(
+        directory,
+        from_window,
+        listener_stopping,
+        make_report,
+        apply_ready,
+        DrainTiming {
+            wait: ACTIVITY_DRAIN_WAIT,
+            poll: ACTIVITY_DRAIN_POLL,
+            sleep: std::thread::sleep,
+        },
+    )
+}
+
+fn apply_installed_with_timing(
+    directory: &Path,
+    from_window: bool,
+    listener_stopping: impl FnOnce() -> bool,
+    make_report: impl FnOnce(&Status) -> serde_json::Value,
+    apply_ready: impl FnOnce(&InstallGuard<'_>) -> Result<(), String>,
+    drain: DrainTiming<impl FnMut(Duration)>,
 ) -> Result<(), String> {
     let _check = exclusive_at(&directory.join("update-check.lock"))
         .map_err(|_| "Wait for the update download to finish.")?;
@@ -2083,7 +2187,11 @@ fn apply_installed(
                 .map_err(|_| "Close the Sidenote window before using the update command.")?,
         )
     };
-    let _gate = activity::admit(directory)?;
+    let _gate = {
+        let _drain = ActivityDrain::start(directory)
+            .map_err(|_| "Could not prepare the update.".to_string())?;
+        admit_for_install(directory, drain)?
+    };
     let guard = InstallGuard::acquire(directory).map_err(InstallAdmission::message)?;
     let _listener = LISTENER_CHECK.lock().unwrap_or_else(|e| e.into_inner());
     if listener_stopping() {
@@ -2102,6 +2210,32 @@ fn apply_installed(
         status.error = Some(error.clone());
         let _ = guard.save(&status, make_report);
     })
+}
+
+fn admit_for_install(
+    root: &Path,
+    mut drain: DrainTiming<impl FnMut(Duration)>,
+) -> Result<File, String> {
+    let deadline = Instant::now() + drain.wait;
+    loop {
+        match activity::admit_once(root) {
+            Ok(file) => return Ok(file),
+            Err(activity::AdmissionRefusal::User(message)) => return Err(message),
+            // An unrecorded hold may be user work, so outliving the wait keeps the plain refusal.
+            Err(
+                refusal @ (activity::AdmissionRefusal::Background
+                | activity::AdmissionRefusal::Unknown),
+            ) => {
+                if Instant::now() >= deadline {
+                    return Err(match refusal {
+                        activity::AdmissionRefusal::Unknown => activity::WAITING.into(),
+                        _ => BACKGROUND_FINISHING.into(),
+                    });
+                }
+                (drain.sleep)(drain.poll);
+            }
+        }
+    }
 }
 fn wait_for_listener_stop() -> Result<Option<File>, &'static str> {
     let deadline = Instant::now() + Duration::from_secs(8);
@@ -2300,6 +2434,10 @@ pub fn cli(args: &[std::ffi::OsString]) -> i32 {
 #[cfg(test)]
 #[path = "updates_windows/auto_apply_wiring_tests.rs"]
 mod auto_apply_wiring_tests;
+
+#[cfg(test)]
+#[path = "updates_windows/drain_tests.rs"]
+mod drain_tests;
 
 #[cfg(test)]
 #[path = "updates_windows/pipeline_install_tests.rs"]

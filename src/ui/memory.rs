@@ -17,11 +17,12 @@ use chrono::{DateTime, Local, NaiveDate};
 use rune::{El, Key, KeyEvent, TextEdit, Transition, Tx, col, el, row, text};
 use rune_kit::{Kit, Menu, MenuItem, Placement, TextArea, TextInput};
 use sidenote::core::memory::{
-    AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryRecord, MemorySource, MemoryStore,
-    MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp, RecordStatus, RecordType,
-    RevisionRequest,
+    AcceptChoice, Basis, HistoryRow, MemoryEvent, MemoryFile, MemoryRecord, MemorySource,
+    MemoryStore, MigrationCandidate, MigrationPreview, PendingProposal, ProposalOp, RecordStatus,
+    RecordType, RevisionRequest,
 };
-use std::{collections::HashMap, io, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, io, rc::Rc};
+mod deck;
 mod landing;
 mod layout;
 pub(super) mod settled;
@@ -99,9 +100,11 @@ pub struct MemState {
     rewrites: HashMap<String, Rewrite>,
     earlier_wording: Option<String>,
     pub result: Option<String>,
-    pub projects: sidenote::core::Projects,
+    // The replacement methods invalidate the toolbar counts when these inputs change.
+    projects: sidenote::core::Projects,
     pub records: Vec<MemoryRecord>,
     pub proposals: Vec<PendingProposal>,
+    filter_count_cache: RefCell<Option<layout::CachedFilterCounts>>,
     pub events: Vec<MemoryEvent>,
     history: Vec<HistoryRow>,
     comments_not_used: Vec<(String, String)>,
@@ -167,6 +170,7 @@ impl Default for MemState {
             projects: sidenote::core::Projects::default(),
             records: Vec::new(),
             proposals: Vec::new(),
+            filter_count_cache: RefCell::new(None),
             events: Vec::new(),
             history: Vec::new(),
             comments_not_used: Vec::new(),
@@ -424,7 +428,7 @@ impl MemState {
     fn apply_snapshot(&mut self, snapshot: Snapshot) {
         self.today = Local::now().date_naive();
         self.settled = snapshot.settled;
-        self.projects = snapshot.projects;
+        self.replace_projects(snapshot.projects);
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
         self.apply_file(snapshot.file);
         self.preview = snapshot.preview;
@@ -449,13 +453,7 @@ impl MemState {
         let file = view.file;
         self.migrated = file.migration.is_some();
         self.accepted_at = file.migration.as_ref().map(|m| m.accepted_at.clone());
-        self.records = file.records;
-        self.events = file.events;
-        self.proposals = file
-            .proposals
-            .into_iter()
-            .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
-            .collect();
+        let changed = self.replace_entries(file) || changed;
         if let Some(id) = &self.comment_for
             && !self.proposals.iter().any(|p| p.proposal.id == *id)
         {
@@ -463,6 +461,44 @@ impl MemState {
             return true;
         }
         changed
+    }
+
+    pub(super) fn replace_entries(&mut self, file: MemoryFile) -> bool {
+        let proposals: Vec<_> = file
+            .proposals
+            .into_iter()
+            .filter(|p| p.status == sidenote::core::memory::ProposalStatus::Pending)
+            .collect();
+        let changed = self.records != file.records || self.proposals != proposals;
+        if changed {
+            self.invalidate_filter_counts();
+        }
+        self.records = file.records;
+        self.proposals = proposals;
+        self.events = file.events;
+        changed
+    }
+
+    pub(super) fn replace_record(&mut self, id: &str, record: &MemoryRecord) {
+        if let Some(existing) = self.records.iter_mut().find(|r| r.id == id)
+            && *existing != *record
+        {
+            *existing = record.clone();
+            self.invalidate_filter_counts();
+        }
+    }
+
+    pub(super) fn replace_projects(&mut self, projects: sidenote::core::Projects) -> bool {
+        let changed = super::different(&self.projects, &projects);
+        self.projects = projects;
+        if changed {
+            self.invalidate_filter_counts();
+        }
+        changed
+    }
+
+    fn invalidate_filter_counts(&mut self) {
+        *self.filter_count_cache.get_mut() = None;
     }
 
     fn dirty_proposal(&self) -> Option<&PendingProposal> {
@@ -561,9 +597,12 @@ impl MemState {
                 _ => Vec::new(),
             };
         }
-        let mut ids: Vec<_> = layout::proposals(self, self.kind)
-            .map(|pp| pp.proposal.id.clone())
-            .collect();
+        let mut waiting: Vec<_> = layout::proposals(self, self.kind).collect();
+        if layout::pending_only(self.tab) {
+            // Keyboard order is the deck's order.
+            waiting.sort_by_key(|pp| deck::note(pp));
+        }
+        let mut ids: Vec<_> = waiting.iter().map(|pp| pp.proposal.id.clone()).collect();
         if !layout::pending_only(self.tab) {
             ids.extend(
                 self.sorted_records()
@@ -1749,7 +1788,7 @@ fn list_column(
         doc = doc.child(landing::migration_proposals(s, k, p));
     } else {
         doc = doc.child(layout::toolbar(s, k, p, layer).mb(6.0));
-        doc = doc.child(proposal_list(s, lay, p));
+        doc = doc.child(deck::body(s, lay, width, p));
         if !layout::pending_only(m.tab) {
             doc = doc.child(record_list(s, width, p));
         }
@@ -2610,6 +2649,7 @@ fn move_cursor(s: &mut State, delta: isize, tx: &mut Tx) {
         }
         Some(i) => i,
         None if delta < 0 => ids.len() - 1,
+        None if delta > 0 && layout::pending_only(s.memory.tab) => usize::from(ids.len() > 1),
         None => 0,
     };
     s.memory.keyboard = true;
@@ -2742,6 +2782,14 @@ mod refresh_tests {
         rt.elements()
             .iter()
             .any(|el| el.text.as_deref() == Some(text))
+    }
+
+    fn deck_shows(rt: &Runtime<State>, text: &str) -> bool {
+        rt.elements().iter().any(|el| {
+            !el.exiting
+                && el.text.as_deref() == Some(text)
+                && el.path.split('/').any(|key| key == "memory-deck-card")
+        })
     }
 
     fn click_memory_key(rt: &mut Runtime<State>, key: &str) {
@@ -2961,7 +3009,7 @@ mod refresh_tests {
         const ERROR: &str = "Reopen Memory or Diary to try again.";
         for (tab, empty, row_key) in [
             (Tab::All, "No memory yet", "mrow-sample"),
-            (Tab::Review, "No proposals waiting", "mprop-sample"),
+            (Tab::Review, "No proposals waiting", "memory-deck-card"),
         ] {
             let mut state = memory_page_state(true);
             state.memory.tab = tab;
@@ -3129,7 +3177,7 @@ mod refresh_tests {
         .map(|(width, sidebar_open, panel_open)| {
             let mut state = memory_page_state(true);
             state.sidebar_open.set(sidebar_open);
-            state.memory.tab = Tab::Review;
+            state.memory.tab = Tab::All;
             state.memory.proposals = vec![sample_proposal()];
             if panel_open {
                 state.open_record("sample");
@@ -3162,8 +3210,9 @@ mod refresh_tests {
                 routed: None,
                 routed_revision: String::new(),
                 summary_language: None,
+                notes_freshness: Default::default(),
                 notes: String::new(),
-                lines: Vec::new(),
+                lines: Default::default(),
                 started: None,
                 minutes: None,
                 export_path: None,
@@ -3295,6 +3344,7 @@ mod refresh_tests {
         let mut person = sample_proposal();
         person.proposal.id = "person-proposal".into();
         person.proposal.record_type = RecordType::Person;
+        person.proposal.text = "Synthetic person proposal".into();
         memory.proposals = vec![sample_proposal(), person];
         let mut retired = synthetic_record("retired", RecordType::Decision, "Workshop");
         retired.status = RecordStatus::Retired;
@@ -3310,8 +3360,11 @@ mod refresh_tests {
         click_memory_key(&mut rt, "memory-view-Pending");
         assert_eq!(rt.state.memory.tab, Tab::Review);
         assert_eq!(rt.state.memory.shown_ids(), ["sample"]);
-        assert!(rt.find("mprop-sample").is_some());
-        assert!(rt.find("mprop-person-proposal").is_none());
+        assert!(
+            rt.find("memory-deck-card").is_some()
+                && has_text(&rt, "The synthetic workshop will use the library entrance.")
+        );
+        assert!(!has_text(&rt, "Synthetic person proposal"));
         let assert_reopens = |tab| {
             let prefs = sidenote::core::UiPrefs::load(root.path());
             assert_eq!(prefs.memory_pending, tab == Tab::Review);
@@ -3325,7 +3378,7 @@ mod refresh_tests {
             );
         };
         assert_reopens(Tab::Review);
-        click_memory_key(&mut rt, "mprop-sample");
+        press_memory_button(&mut rt, "memory-deck-Edit");
         assert!(rt.find("memory-panel").is_some());
         click_memory_key(&mut rt, "memory-view-Accepted");
         assert_eq!(rt.state.memory.shown_ids(), ["decision"]);
@@ -3419,7 +3472,12 @@ mod refresh_tests {
         for (name, tab) in [("Pending", Tab::Review), ("All", Tab::All)] {
             let mut rt = launch();
             press_memory_button(&mut rt, &format!("memory-view-{name}"));
-            assert!(has_text(&rt, "Auto · List"));
+            let label = if tab == Tab::Review {
+                "Auto · Deck"
+            } else {
+                "Auto · List"
+            };
+            assert!(has_text(&rt, label));
             assert_eq!(
                 sidenote::core::UiPrefs::load(root.path()).memory_pending,
                 tab == Tab::Review,
@@ -3428,9 +3486,52 @@ mod refresh_tests {
         }
         let mut rt = launch();
         press_memory_button(&mut rt, "memory-view-Review");
-        assert!(has_text(&rt, "Auto · List"));
+        assert!(has_text(&rt, "Auto · Deck"));
         assert_eq!(rt.state.memory.shown_ids(), ["conflict"]);
+        assert!(rt.find("memory-deck-card").is_some());
         assert_eq!(launch().state.memory.tab, Tab::All);
+
+        press_memory_button(&mut rt, "memory-view-All");
+        assert!(rt.find("mprop-sample").is_some() && rt.find("memory-deck-card").is_none());
+    }
+
+    #[test]
+    fn pending_deck_groups_waiting_proposals_by_note() {
+        let mut state = memory_page_state(true);
+        state.memory.tab = Tab::Review;
+        state.memory.proposals = [
+            ("first", "First synthetic fact", "note-a@00:10"),
+            ("second", "Second synthetic fact", "note-a@00:20"),
+            ("other", "Other synthetic fact", "note-b"),
+        ]
+        .map(|(id, text, note)| {
+            let mut pp = sample_proposal();
+            pp.proposal.id = id.into();
+            pp.proposal.text = text.into();
+            pp.proposal.sources = vec![MemorySource::Meeting {
+                reference: format!("[[{note}]]"),
+            }];
+            pp
+        })
+        .into();
+        let rt = render_memory_page(state, 1320.0);
+        for text in [
+            "Waiting, by note",
+            "note-a (2)",
+            "First synthetic fact",
+            "Add",
+            "Synthetic proposal.",
+        ] {
+            assert!(has_text(&rt, text), "Missing {text}");
+        }
+        let queue = page_rect(&rt, "memory-deck-queue");
+        let card = page_rect(&rt, "memory-deck-card");
+        let note_a = page_rect(&rt, "memory-deck-note-note-a");
+        let note_b = page_rect(&rt, "memory-deck-note-note-b");
+        assert_eq!(queue[2], 180.0);
+        assert_eq!(card[0] - (queue[0] + queue[2]), 12.0);
+        assert!(note_a[1] < note_b[1]);
+        assert!(deck_shows(&rt, "First synthetic fact"));
     }
 
     fn pending_page() -> Runtime<State> {
@@ -3484,8 +3585,13 @@ mod refresh_tests {
     }
 
     fn type_proposal_comment(rt: &mut Runtime<State>, id: &str, text: &str) {
-        click_memory_key(rt, &format!("mprop-{id}"));
-        press_memory_button(rt, &format!("memory-comment-{id}"));
+        if rt.state.memory.tab == Tab::Review {
+            press_memory_button(rt, "memory-deck-Edit");
+            assert_eq!(rt.state.memory.comment_for.as_deref(), Some(id));
+        } else {
+            click_memory_key(rt, &format!("mprop-{id}"));
+            press_memory_button(rt, &format!("memory-comment-{id}"));
+        }
         click_memory_key(rt, "memory-comment-input");
         memory_key(rt, Key::Text(text.into()));
     }
@@ -3527,7 +3633,7 @@ mod refresh_tests {
         wait_memory(&mut rt);
         assert!(rt.state.memory.comment_for.is_none() && !rt.state.memory.comment.focused);
         assert!(rt.state.memory.cursor.is_none());
-        for (key, id) in [(Key::Down, ids[2]), (Key::Down, ids[3]), (Key::Up, ids[2])] {
+        for (key, id) in [(Key::Down, ids[3]), (Key::Down, ids[3]), (Key::Up, ids[2])] {
             memory_key(&mut rt, key);
             assert_eq!(rt.state.memory.cursor.as_deref(), Some(id));
         }
@@ -3669,19 +3775,18 @@ mod refresh_tests {
         let mut rt = pending_page();
         rt.on_key = Some(super::super::on_key);
         memory_key(&mut rt, Key::Down);
-        let palette = theme::palette(rt.state.theme_mode.is_dark(Env::default().system_dark));
-        let highlighted = rt
-            .elements()
-            .iter()
-            .any(|el| el.key.as_deref() == Some("mprop-sample") && el.fill == palette.chip);
+        assert!(deck_shows(&rt, "Alternate synthetic proposal"));
         memory_key(&mut rt, Key::Enter);
-        assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("other"));
         assert!(rt.find("prop-accept").is_some() && rt.find("prop-reject").is_some());
         click_memory_key(&mut rt, "mem-search");
-        memory_key(&mut rt, Key::Text("Alternate".into()));
-        assert!(rt.find("mprop-other").is_some() && rt.find("mprop-sample").is_none());
+        memory_key(&mut rt, Key::Text("library".into()));
+        assert!(deck_shows(
+            &rt,
+            "The synthetic workshop will use the library entrance."
+        ));
+        assert!(!deck_shows(&rt, "Alternate synthetic proposal"));
         assert!(rt.find("prop-accept").is_none() && rt.find("prop-reject").is_none());
-        assert!(highlighted);
     }
 
     #[test]
@@ -3693,6 +3798,7 @@ mod refresh_tests {
         decision.proposal.sources.push(source);
         let mut person = decision.clone();
         person.proposal.id = "people-proposal".into();
+        person.proposal.text = "Sam coordinates the synthetic workshop.".into();
         person.proposal.record_type = RecordType::Person;
         let mut excluded = person.clone();
         excluded.proposal.id = "other-meeting".into();
@@ -3707,6 +3813,11 @@ mod refresh_tests {
         let mut rt = render_memory_page(state, 1320.0);
         rt.update(|s, tx| {
             assert!(on_key(s, &Key::Down.into(), tx));
+        });
+        // Review shows the deck, whose first card is already on screen, so Down moves to the next.
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
+        rt.update(|s, tx| {
+            assert!(on_key(s, &Key::Up.into(), tx));
         });
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("people-proposal"));
         click_memory_key(&mut rt, "memory-filter-type");
@@ -3725,15 +3836,27 @@ mod refresh_tests {
         assert!(rt.state.memory.panel);
         rt.update(|s, _| {
             s.close_record();
-            s.memory.proposals.retain(|pp| pp.proposal.id != "sample");
+            s.memory.replace_entries(MemoryFile {
+                proposals: s
+                    .memory
+                    .proposals
+                    .iter()
+                    .filter(|pp| pp.proposal.id != "sample")
+                    .cloned()
+                    .collect(),
+                ..Default::default()
+            });
         });
         rt.frame(0.0);
         assert!(has_text(&rt, "No proposals match these filters"));
         assert!(!has_text(&rt, "No proposals waiting"));
         click_memory_key(&mut rt, "memory-clear-type");
         assert_eq!(rt.state.memory.shown_ids(), ["people-proposal"]);
-        assert!(rt.find("mprop-people-proposal").is_some());
-        rt.update(|s, _| s.memory.proposals.clear());
+        assert!(rt.find("memory-deck-card").is_some());
+        assert!(deck_shows(&rt, "Sam coordinates the synthetic workshop."));
+        rt.update(|s, _| {
+            s.memory.replace_entries(MemoryFile::default());
+        });
         rt.frame(0.0);
         assert!(has_text(&rt, "No proposals waiting"));
     }

@@ -491,6 +491,153 @@ fn assert_ask_usable(rt: &mut Runtime<State>) {
     assert!(editor.focused);
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn recorded_hex_reply_adopts_live_notes_and_ask() {
+    use sidenote::core;
+
+    if isolated_api_test("start::recorded_hex_reply_adopts_live_notes_and_ask") {
+        return;
+    }
+    crate::test_paths::isolate();
+    *core::ask_session::STAND_IN.lock().unwrap() = Some(|_, prompt, _| Ok(prompt.into()));
+    let root = core::state_dir();
+    // A different Ask target exists without a second Hex manifest.
+    meeting_parts::Meeting {
+        id: "1700000000000-9".into(),
+        phase: meeting_parts::Phase::Ended,
+        ..Default::default()
+    }
+    .save(&root)
+    .unwrap();
+    for variant in ["omitted", "present", "null"] {
+        check_recorded_hex_reply(variant);
+    }
+}
+
+#[cfg(debug_assertions)]
+fn check_recorded_hex_reply(variant: &str) {
+    use sidenote::core;
+
+    const NOTES: &str = "Synthetic notes from the new meeting";
+    const TRANSCRIPT: &str = "The synthetic recording chose Tuesday for the rehearsal.";
+    let (api, mut rt) = fixture_runtime();
+    rt.update(|s, _| crate::ui::scene_agents(s, crate::ui::ALL_AGENTS));
+    start_fixture(&api, "idle", None);
+    begin_idle(&mut rt);
+    assert!(rt.state.on_live());
+    let pending = session(&rt);
+    assert!(pending.parts.is_empty());
+    let started_ms = pending.pending_start_ms.unwrap();
+    write_notes(&mut rt, NOTES);
+
+    let part_id = format!("{started_ms}-3");
+    let meetings_dir = core::meetings_dir();
+    std::fs::create_dir_all(&meetings_dir).unwrap();
+    let part = tempfile::Builder::new()
+        .prefix(part_id.as_str())
+        .rand_bytes(0)
+        .tempdir_in(meetings_dir)
+        .unwrap();
+    write_pause_manifest(&part_id, started_ms);
+    let transcript = json!({"source": "microphone", "start_ms": 0, "text": TRANSCRIPT});
+    std::fs::write(
+        part.path().join("transcript.rolling.ndjson"),
+        format!("{transcript}\n"),
+    )
+    .unwrap();
+    let mut meeting = json!({"state": "recording", "elapsed_seconds": 1});
+    let version = match variant {
+        "omitted" => "0.0.0-dev-1770",
+        "present" => {
+            meeting["id"] = json!(part_id);
+            "0.0.0-dev-1947"
+        }
+        "null" => {
+            meeting["id"] = serde_json::Value::Null;
+            "0.0.0-dev-1947"
+        }
+        _ => panic!("unknown Hex reply variant {variant}"),
+    };
+    api.data.lock().unwrap().status_reply = Some(json!({
+        "version": 6, "status": "status", "app_version": version,
+        "model": {}, "capture": {"state": "idle"}, "capabilities": {"meetings": true},
+        "features": {"meetings": true}, "meeting": meeting,
+    }));
+    deliver_status(&mut rt);
+    assert_eq!(
+        crate::ui::hex::recording_id(&rt.state).as_deref(),
+        (variant == "present").then_some(part_id.as_str())
+    );
+
+    let root = core::state_dir();
+    let live = session(&rt);
+    let saved = meeting_parts::read(&root, &pending.id).unwrap().unwrap();
+    for adopted in [&live, &saved] {
+        assert_eq!(adopted.id, pending.id);
+        assert_eq!(
+            adopted.parts.len(),
+            1,
+            "ID {variant}: recording was not adopted"
+        );
+        assert_eq!(adopted.pending_start_ms, None);
+        assert_eq!(adopted.parts[0].id, part_id);
+        assert_eq!(adopted.parts[0].started_ms, started_ms);
+    }
+    assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
+
+    rt.update(|s, _| s.meetings = crate::ui::refresh::Data::read(s.refresh_options()).meetings);
+    meetings_pointer(&mut rt);
+    assert!(!rt.state.on_live());
+    tap(&mut rt, &format!("meeting-{}", pending.id));
+    assert_eq!(rt.state.selected.as_deref(), Some(pending.id.as_str()));
+    assert_eq!(rt.state.ask_meeting_id(), Some(pending.id.as_str()));
+    if rt.state.sidebar_is_open() {
+        tap(&mut rt, "nav-collapse");
+    }
+    tap(&mut rt, "rail-recording");
+    assert!(rt.state.on_live());
+    assert_eq!(session(&rt).id, pending.id);
+    assert_editor_notes(&mut rt, NOTES);
+
+    assert!(rt.state.ask_current_live());
+    assert_ask_usable(&mut rt);
+    let scope = rt.state.ask_key();
+    type_text(&mut rt, "What did this meeting decide?");
+    tap(&mut rt, "ask-send");
+    assert!(rt.state.asks.contains_key(&scope), "Ask did not start");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while rt.state.asks.contains_key(&scope) {
+        let event = rt
+            .state
+            .events_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("Ask completion");
+        rt.update(|s, _| s.apply_event(event));
+    }
+    let answer = rt
+        .state
+        .saved
+        .messages
+        .last()
+        .expect("Ask prompt echoed by stand-in");
+    assert_eq!(answer.role, "assistant");
+    assert!(answer.text.contains(NOTES));
+    assert!(
+        answer.text.contains(TRANSCRIPT),
+        "Ask did not use the adopted part"
+    );
+    assert_eq!(api.data.lock().unwrap().starts, 1);
+    api.assert_stops(0);
+
+    // Retire the saved fixture before the next case, with no recorder command.
+    meeting_parts::end_in_hex(&root, &pending.id, &part_id)
+        .unwrap()
+        .unwrap();
+    drop(rt);
+    part.close().unwrap();
+}
+
 fn reopen_pending(rt: &mut Runtime<State>, meeting_id: &str, notes: &str) {
     meetings_pointer(rt);
     assert!(!rt.state.on_live());
@@ -1207,8 +1354,8 @@ fn failed_start_retry_keeps_controls(api: &Fixture, rt: &mut Runtime<State>) {
         data.start_records = true;
         data.meeting_state = None;
     }
+    assert!(!rt.state.hex_start_needs_recheck());
     click_new(rt);
-    apply_start_recheck(rt);
     hex_complete("300-3", session(rt).pending_start_ms.unwrap(), 1000);
     wait_starts(api, 2);
     finish_busy(rt);
@@ -1330,7 +1477,7 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
                 let live = s.live.as_mut().unwrap();
                 live.age_past_start_timeout();
                 let recording = live.recording_id;
-                s.hex_begin_stop(recording, Instant::now());
+                s.hex_begin_stop(recording, Instant::now(), true);
                 s.hex_connection_tick(tx);
             });
             assert!(meeting_parts::read(&root, &newer).unwrap().is_none());
@@ -1695,17 +1842,13 @@ fn retired_resume_blocks_then_rechecks_its_meeting() {
     let saved_other = meeting_parts::read(&root, &other.id).unwrap().unwrap();
     assert!(saved_other.pending_start_ms.is_none());
     assert_eq!(api.data.lock().unwrap().starts, 1);
-    assert!(rt.state.hex_start_needs_recheck());
+    assert!(!rt.state.hex_start_needs_recheck());
 
     let release = hold_start(&api, false, false, "idle");
     rt.update(|s, tx| {
         s.select(&id, tx);
         s.meeting_resume();
     });
-    let recheck = take_hex_event(&mut rt, |event| {
-        matches!(event, Event::Hex(Msg::RecheckResume(..)))
-    });
-    rt.update(|s, _| s.apply_event(recheck));
     wait_starts(&api, 2);
     assert_eq!(session(&rt).id, id);
     assert!(session(&rt).pending_start_ms.is_some());
@@ -1993,3 +2136,162 @@ restore_test!(titlebar_stop_refuses_an_idless_replacement, {
 restore_test!(titlebar_stop_accepts_the_same_start_without_an_id, {
     titlebar_stop_after_id_disappears(1, 1);
 });
+
+#[test]
+fn scoped_stop_waits_for_receipt_when_hex_disappears() {
+    use sidenote::hex_engine::{Capabilities, EngineState, Feature, HexError, Support};
+    use std::time::{Duration, Instant};
+
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    state.hex.caps = Some(Capabilities::from([
+        (Feature::RecordStart, Support::Supported),
+        (Feature::RecordStop, Support::Supported),
+        (Feature::RecorderScopedStop, Support::Supported),
+    ]));
+    let rec = 7;
+    let now = Instant::now();
+    state.hex_begin_stop(rec, now, true);
+    let finished = now + Duration::from_millis(1);
+    assert!(state.hex_stop_command_finished(rec, now, finished));
+    let sent = finished + Duration::from_millis(1);
+    let gone: Result<EngineState, HexError> = Err(HexError::HexNotRunning);
+    assert_eq!(state.hex_observed_stop(sent, &gone, true), None);
+    assert!(state.hex.stop.is_some());
+
+    let mut live = crate::ui::live::Live::scene(Phase::Recording, None);
+    live.session = Some(meeting_parts::Meeting {
+        id: "100-1".into(),
+        phase: meeting_parts::Phase::Recording,
+        parts: vec![meeting_parts::Part {
+            id: "100-1".into(),
+            started_ms: 100,
+            duration_ms: 1000,
+        }],
+        ..Default::default()
+    });
+    state.live = Some(live);
+    state.hex_bind_stop_input("100-1", 0, false);
+    state.hex_acknowledge_stop(None);
+    let resent = sent + Duration::from_millis(1);
+    assert_eq!(state.hex_observed_stop(resent, &gone, true), Some(rec));
+
+    let mut legacy = State::new();
+    legacy.hex.caps = Some(Capabilities::from([
+        (Feature::RecordStart, Support::Supported),
+        (Feature::RecordStop, Support::Supported),
+    ]));
+    let legacy_now = Instant::now();
+    legacy.hex_begin_stop(rec, legacy_now, true);
+    assert!(legacy.hex_stop_command_finished(
+        rec,
+        legacy_now,
+        legacy_now + Duration::from_millis(1)
+    ));
+    let legacy_sent = legacy_now + Duration::from_millis(2);
+    assert_eq!(
+        legacy.hex_observed_stop(legacy_sent, &gone, true),
+        Some(rec)
+    );
+    assert!(legacy.hex.stop.is_some());
+}
+
+#[test]
+fn scoped_stop_offers_a_way_out_when_hex_stays_down() {
+    use sidenote::hex_engine::{EngineState, HexError};
+    use std::time::{Duration, Instant};
+
+    fn scoped_pending() -> State {
+        use sidenote::hex_engine::{Capabilities, Feature, HexError, Support};
+        use std::time::{Duration, Instant};
+
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.hex.caps = Some(Capabilities::from([
+            (Feature::RecordStart, Support::Supported),
+            (Feature::RecordStop, Support::Supported),
+            (Feature::RecorderScopedStop, Support::Supported),
+        ]));
+        let rec = 7;
+        let now = Instant::now();
+        state.hex_begin_stop(rec, now, true);
+        let finished = now + Duration::from_millis(1);
+        assert!(state.hex_stop_command_finished(rec, now, finished));
+        let mut live = crate::ui::live::Live::scene(Phase::Recording, None);
+        live.session = Some(meeting_parts::Meeting {
+            id: "100-1".into(),
+            phase: meeting_parts::Phase::Recording,
+            parts: vec![meeting_parts::Part {
+                id: "100-1".into(),
+                started_ms: 100,
+                duration_ms: 1000,
+            }],
+            ..Default::default()
+        });
+        state.live = Some(live);
+        state.hex_bind_stop_input("100-1", 0, false);
+        // The Stop command fails but the scoped wait stays pending.
+        state.hex_stop_failed(rec, &HexError::Timeout, false, false);
+        assert!(state.hex.stop.is_some());
+        state.hex.status = Some(Err(HexError::HexNotRunning));
+        state
+    }
+
+    // A scoped Stop whose command fails stays pending while Hex is down.
+    let mut state = scoped_pending();
+    // No way out while the first deadline is still running.
+    assert!(!state.hex_stop_wait_abandonable());
+    assert!(state.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    assert!(state.hex.stop.is_some());
+    // The first expiry alone does not offer the way out: no recheck ran yet.
+    assert!(!state.hex_stop_wait_abandonable());
+    state.hex_recheck_stop();
+    assert!(
+        state
+            .hex
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.deadline.is_some())
+    );
+    // No way out while the recheck deadline is still running.
+    assert!(!state.hex_stop_wait_abandonable());
+    assert!(state.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    // After one recheck expiry with Hex still down and no acknowledgement,
+    // the exit action is offered.
+    assert!(state.hex_stop_wait_abandonable());
+    assert_eq!(stop::STOP_WAIT_ACTION, "Stop waiting");
+    assert!(
+        !stop::STOP_WAIT_MESSAGE.contains("Hex"),
+        "the way-out copy must not name Hex"
+    );
+
+    // Invoking it clears the stop so Start is possible again, leaves no
+    // receipt error behind, and never marks the meeting stopped or ended.
+    let phase_before = state.live.as_ref().map(|live| live.phase);
+    state.hex_abandon_stop_wait();
+    assert!(state.hex.stop.is_none());
+    assert!(!state.hex_record_busy());
+    assert!(state.hex.pending_stop_receipts.is_empty());
+    assert_eq!(state.hex_receipt_error(), None);
+    assert_eq!(state.live.as_ref().map(|live| live.phase), phase_before);
+    assert_eq!(
+        state
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref().map(|m| m.id.as_str())),
+        Some("100-1")
+    );
+
+    // An acknowledged receipt never offers the way out, even after the same
+    // deadline and recheck expiries.
+    let mut acked = scoped_pending();
+    acked.hex_acknowledge_stop(None);
+    assert!(acked.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    acked.hex_recheck_stop();
+    assert!(acked.hex_stop_tick(Instant::now() + Duration::from_secs(31), &mut Tx::default()));
+    assert!(acked.hex.stop.is_some());
+    assert!(!acked.hex_stop_wait_abandonable());
+    let gone: Result<EngineState, HexError> = Err(HexError::HexNotRunning);
+    let sent = Instant::now() + Duration::from_secs(1);
+    assert!(acked.hex_observed_stop(sent, &gone, true).is_some());
+}

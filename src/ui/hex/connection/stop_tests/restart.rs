@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::live::Phase;
+use crate::ui::live::{Phase, RecordingStatus};
 use sidenote::core::{self, meeting_parts as parts};
 use std::{fs, time::SystemTime};
 
@@ -99,7 +99,14 @@ restart_test!(different_start_cannot_revive_a_stale_part, {
         for _ in 0..2 {
             status(&api, &mut state, "recording", None, START + offset);
             assert_eq!(saved(&meeting.id).phase, parts::Phase::Paused);
-            assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+            let live = state.live.as_ref().unwrap();
+            if offset == 1_000 {
+                assert_eq!(live.phase, Phase::Paused);
+                assert_eq!(live.session.as_ref().unwrap().id, meeting.id);
+            } else {
+                assert_eq!(live.phase, Phase::Recording);
+                assert!(live.session.is_none());
+            }
         }
         status(&api, &mut state, "idle", None, 0);
         assert_eq!(saved(&meeting.id).terminal_reason, None);
@@ -174,6 +181,11 @@ restart_test!(owned_audio_growth_survives_whole_second_window_jitter, {
     audio(48);
     status(&api, &mut state, "recording", None, START + 3_200);
     assert_recovered(&mut state, &meeting.id);
+    assert!(state.on_live());
+    assert_eq!(
+        crate::ui::nav::recording_status(&state),
+        RecordingStatus::Recording
+    );
 });
 
 restart_test!(idless_polls_keep_the_adopted_and_recovered_clock, {

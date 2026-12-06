@@ -3,16 +3,19 @@
 //!
 //! Source choice: Hex keeps `transcript.rolling.ndjson` in the meeting folder while it records
 //! (one `{"covered_ms": ...}` header line, then one `{source, start_ms, end_ms, text}` line per
-//! spoken stretch, per source). Reading that file costs one `stat` and, when it changed, one
-//! read of a few hundred kilobytes at most. No process is started and no token is needed.
+//! spoken stretch, per source). The manifest supplies speaker names for the live transcript.
 //! The notes go to `notes.md` in the same folder, the file the notes pipeline already reads as
 //! "My notes" (`hex-meeting-english.ps1`, `hex-meeting-rerun-notes.py`).
+use super::speakers::SpeakerNames;
 use serde::Deserialize;
 use std::{
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
 };
+
+mod tail;
+pub use tail::{Candidate, Cursor, RollingReader};
 
 /// Where the user's own notes live, beside Hex's files. It syncs like other meeting text.
 pub const NOTES_FILE: &str = "notes.md";
@@ -63,23 +66,44 @@ struct Raw {
     source: Option<String>,
     start_ms: Option<u64>,
     text: Option<String>,
+    #[serde(default)]
+    speaker: serde_json::Value,
+}
+
+fn parse_raw_line(line: &str) -> Option<LiveLine> {
+    let raw: Raw = serde_json::from_str(line.trim()).ok()?;
+    let text = raw.text?.split_whitespace().collect::<Vec<_>>().join(" ");
+    let you = raw.source.as_deref() == Some("microphone");
+    (!text.is_empty()).then_some(LiveLine {
+        seconds: raw.start_ms.unwrap_or(0) / 1000,
+        you,
+        speaker: match raw.speaker {
+            serde_json::Value::String(id) if !you => Some(id),
+            _ => None,
+        },
+        text,
+    })
+}
+
+impl LiveLine {
+    fn label(mut self, names: &SpeakerNames) -> Self {
+        let name = self.speaker.as_deref().and_then(|id| names.lookup(id));
+        self.speaker = name.map(str::to_owned);
+        self
+    }
 }
 
 /// The lines in a rolling file, in the order they were spoken. A header, a blank line, a line
 /// that is not JSON (a write in progress) or a line without text is skipped.
 pub fn parse_rolling(raw: &str) -> Vec<LiveLine> {
+    parse_named_rolling(raw, &SpeakerNames::default())
+}
+
+fn parse_named_rolling(raw: &str, names: &SpeakerNames) -> Vec<LiveLine> {
     let mut lines: Vec<LiveLine> = raw
         .lines()
-        .filter_map(|l| serde_json::from_str::<Raw>(l.trim()).ok())
-        .filter_map(|r| {
-            let text = r.text?.split_whitespace().collect::<Vec<_>>().join(" ");
-            (!text.is_empty()).then(|| LiveLine {
-                seconds: r.start_ms.unwrap_or(0) / 1000,
-                you: r.source.as_deref() == Some("microphone"),
-                text,
-                speaker: None,
-            })
-        })
+        .filter_map(parse_raw_line)
+        .map(|line| line.label(names))
         .collect();
     // Stable, so two stretches at the same second keep the file's order.
     lines.sort_by_key(|l| l.seconds);
@@ -91,14 +115,37 @@ pub fn parse_rolling(raw: &str) -> Vec<LiveLine> {
 pub enum Read {
     /// The file is not there yet: Hex has not written a word.
     Waiting,
-    /// The file is the same one as the last read (same size and time): nothing to parse.
+    /// No change was detected in the transcript or manifest since the last read.
     Same,
     Lines(Vec<LiveLine>, Stamp),
 }
 
-/// Size and time of the file at a read, to skip a parse when nothing changed.
+type FileStamp = (u64, Option<SystemTime>);
+
+/// Size and time of the rolling transcript, with the outcome of reading the manifest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Stamp(u64, Option<SystemTime>);
+pub struct Stamp {
+    rolling: FileStamp,
+    manifest: ManifestStamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManifestStamp {
+    Readable(Option<FileStamp>),
+    Unreadable,
+}
+
+fn manifest_file_stamp(folder: &Path) -> Option<FileStamp> {
+    super::file_reads::checked_metadata(&folder.join("manifest.json"))
+        .ok()
+        .map(|meta| (meta.len(), meta.modified().ok()))
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+pub fn read_rolling_text(folder: &Path) -> io::Result<Vec<LiveLine>> {
+    let raw = super::file_reads::read(&folder.join(ROLLING_FILE), ROLLING_MAX_BYTES)?;
+    Ok(parse_rolling(&String::from_utf8_lossy(&raw)))
+}
 
 pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
     let path = folder.join(ROLLING_FILE);
@@ -113,32 +160,52 @@ pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
             "The live transcript file is too large to read",
         ));
     }
-    let stamp = Stamp(meta.len(), meta.modified().ok());
-    if last == Some(stamp) {
+    let manifest_stamp = manifest_file_stamp(folder);
+    let mut stamp = Stamp {
+        rolling: (meta.len(), meta.modified().ok()),
+        manifest: ManifestStamp::Readable(manifest_stamp),
+    };
+    if manifest_stamp.is_some() && last == Some(stamp) {
         return Ok(Read::Same);
     }
+    let manifest = super::speakers::manifest(folder).ok();
+    if manifest.is_none() {
+        stamp.manifest = ManifestStamp::Unreadable;
+        if last == Some(stamp) {
+            return Ok(Read::Same);
+        }
+    }
     let raw = super::file_reads::read(&path, ROLLING_MAX_BYTES)?;
+    let names =
+        SpeakerNames::from_manifest(manifest.as_ref().unwrap_or(&serde_json::Value::Null), true);
     Ok(Read::Lines(
-        parse_rolling(&String::from_utf8_lossy(&raw)),
+        parse_named_rolling(&String::from_utf8_lossy(&raw), &names),
         stamp,
     ))
+}
+
+/// Resolve a folder only by explicit id. A missing, unsafe or foreign id returns
+/// nothing and never falls back to another folder.
+pub fn find_folder_explicit(root: &Path, id: &str) -> Option<PathBuf> {
+    if !crate::hex_engine::HexEngine::valid_recording_id(id) {
+        return None;
+    }
+    let folder = root.join(id);
+    folder.is_dir().then_some(folder)
 }
 
 /// Prefer Hex's recording id; without one, require a unique active manifest near its start.
 pub fn find_folder(root: &Path, hint: Option<&str>, start_ms: Option<i64>) -> Option<PathBuf> {
     if let Some(id) = hint {
-        let id = Some(id)
-            .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_digit() || c == '-'))?;
-        let folder = root.join(id);
-        return folder.is_dir().then_some(folder);
+        return find_folder_explicit(root, id);
     }
     find_recording(root, start_ms?, FolderMatch::Feed)
 }
 
 // Allow elapsed-second rounding and status request latency in Stop's identity check.
-pub(crate) const STOP_START_TOLERANCE_MS: u64 = 3_000;
+pub const STOP_START_TOLERANCE_MS: u64 = 3_000;
 // Recovery also requires audio growth, so allow another whole-second tick of jitter.
-const RECOVERY_START_TOLERANCE_MS: u64 = STOP_START_TOLERANCE_MS + 1_000;
+pub const RECOVERY_START_TOLERANCE_MS: u64 = STOP_START_TOLERANCE_MS + 1_000;
 
 pub(crate) fn recording_matches(root: &Path, id: &str, start_ms: i64) -> bool {
     find_recording(root, start_ms, FolderMatch::Stop)
@@ -168,7 +235,7 @@ fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathB
     let checked = !matches!(mode, FolderMatch::Feed);
     let recovering = matches!(mode, FolderMatch::Recovery);
     let folder_tolerance = if recovering {
-        RECOVERY_START_TOLERANCE_MS
+        RECOVERY_START_TOLERANCE_MS - 1
     } else {
         START_TOLERANCE_MS
     };
@@ -232,7 +299,7 @@ fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathB
         if checked {
             let value: serde_json::Value = serde_json::from_slice(&raw).ok()?;
             let tolerance = if recovering {
-                RECOVERY_START_TOLERANCE_MS
+                folder_tolerance
             } else {
                 STOP_START_TOLERANCE_MS
             };
@@ -259,16 +326,16 @@ fn find_recording(root: &Path, start_ms: i64, mode: FolderMatch) -> Option<PathB
 
 /// The notes in a meeting folder, or empty when there are none or the file cannot be read.
 pub fn read_notes(folder: &Path) -> String {
-    let path = folder.join(NOTES_FILE);
-    match fs::metadata(&path) {
-        Ok(m) if m.len() <= NOTES_MAX_BYTES => {}
-        _ => return String::new(),
-    }
-    let Ok(bytes) = super::file_reads::read(&path, NOTES_MAX_BYTES) else {
-        return String::new();
+    read_notes_for_adoption(folder).unwrap_or_default()
+}
+
+pub fn read_notes_for_adoption(folder: &Path) -> io::Result<String> {
+    let bytes = match super::file_reads::read(&folder.join(NOTES_FILE), NOTES_MAX_BYTES) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        result => result?,
     };
     let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes));
-    text.trim().to_string()
+    Ok(text.trim().to_string())
 }
 
 /// Writes the notes with a flushed temporary file and a replacing rename, so the pipeline never
@@ -436,6 +503,52 @@ mod tests {
     }
 
     #[test]
+    fn explicit_id_resolves_between_two_simultaneous_folders() {
+        let root = folder_fixture("explicit-two");
+        let first = manifest(&root, "1800000000000-1", "recording", START_MS);
+        let second = manifest(&root, "1800000000001-2", "recording", START_MS + 1);
+        assert_eq!(
+            find_folder(&root, Some("1800000000000-1"), Some(START_MS)),
+            Some(first.clone())
+        );
+        assert_eq!(
+            find_folder(&root, Some("1800000000001-2"), Some(START_MS)),
+            Some(second.clone())
+        );
+        assert_eq!(find_folder_explicit(&root, "1800000000000-1"), Some(first));
+        assert_eq!(find_folder_explicit(&root, "1800000000001-2"), Some(second));
+        // Time inference alone stays ambiguous with two live candidates.
+        assert_eq!(folder_from_no_id_status(&root), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_missing_unsafe_and_foreign_ids_never_fall_back() {
+        let root = folder_fixture("explicit-refuse");
+        manifest(&root, "1800000000000-1", "recording", START_MS);
+        let long = "9".repeat(101);
+        let ids = [
+            "1800000000001-9".to_owned(),
+            "../1800000000000-1".to_owned(),
+            "a/b".to_owned(),
+            String::new(),
+            "-".to_owned(),
+            long,
+        ];
+        for id in &ids {
+            assert_eq!(
+                find_folder(&root, Some(id), Some(START_MS)),
+                None,
+                "id {id:?}"
+            );
+            assert_eq!(find_folder_explicit(&root, id), None, "id {id:?}");
+        }
+        // The unique recording is still reachable by legacy time matching.
+        assert!(folder_from_no_id_status(&root).is_some());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn no_id_status_accepts_starting_within_the_tolerance_only() {
         let root = folder_fixture("tolerance");
         for offset in [-90_001, -90_000, 90_000, 90_001] {
@@ -552,6 +665,95 @@ mod tests {
         assert_eq!(lines[0].text, "First line");
         assert_eq!((lines[1].seconds, lines[1].you), (5, false));
         assert_eq!(lines[1].text, "Second line");
+    }
+
+    const NAMED_ROLLING: &str = r#"{"source":"system","speaker":"s2","text":"Synthetic words"}
+{"source":"system","speaker":"s3","text":"Unmatched"}
+{"source":"microphone","speaker":"s2","text":"Local"}"#;
+
+    const RECORDING_NAMES: &str =
+        r#"{"status":"recording","speakers":[{"id":"s2","name":"Alice","from":"call_app"}]}"#;
+
+    #[test]
+    fn rolling_labels_retry_failed_reads_and_never_use_final_table() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        fs::write(folder.join(ROLLING_FILE), NAMED_ROLLING).unwrap();
+        let mut last = None;
+        for (step, (manifest, expected)) in [
+            (None, None),
+            (Some("{"), None),
+            (None, None),
+            (Some(RECORDING_NAMES), Some("Alice")),
+            (
+                Some(
+                    r#"{"status":"complete","speakers":[{"id":"s2","name":"Bob","from":"call_app"}]}"#,
+                ),
+                None,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // New rolling content each step: an unchanged file with no usable names is `Same`.
+            let rolling = format!("{NAMED_ROLLING}{}", "\n".repeat(step));
+            fs::write(folder.join(ROLLING_FILE), rolling).unwrap();
+            if let Some(manifest) = manifest {
+                fs::write(folder.join("manifest.json"), manifest).unwrap();
+            }
+            let Read::Lines(lines, stamp) = read_rolling(folder, last).unwrap() else {
+                panic!("expected rolling lines");
+            };
+            assert_eq!(lines[0].speaker.as_deref(), expected);
+            assert_eq!(lines[1].speaker, None);
+            assert!(lines[2].you && lines[2].speaker.is_none());
+            last = Some(stamp);
+            if expected.is_some() {
+                assert_eq!(read_rolling(folder, last).unwrap(), Read::Same);
+            }
+        }
+    }
+
+    #[test]
+    fn unchanged_rolling_does_not_refresh_while_manifest_is_unreadable() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        let manifest = folder.join("manifest.json");
+        fs::write(folder.join(ROLLING_FILE), NAMED_ROLLING).unwrap();
+        fs::write(&manifest, b"{").unwrap();
+        let Read::Lines(_, stamp) = read_rolling(folder, None).unwrap() else {
+            panic!("expected initial rolling lines");
+        };
+        for _ in 0..2 {
+            let reads = super::super::file_reads::Scope::begin();
+            assert_eq!(read_rolling(folder, Some(stamp)).unwrap(), Read::Same);
+            assert_eq!(reads.stats().bytes, 1);
+        }
+        fs::write(&manifest, RECORDING_NAMES).unwrap();
+        let Read::Lines(lines, _) = read_rolling(folder, Some(stamp)).unwrap() else {
+            panic!("expected a refresh after the manifest recovered");
+        };
+        assert_eq!(lines[0].speaker.as_deref(), Some("Alice"));
+    }
+
+    #[test]
+    fn card_reads_rolling_text_without_speaker_resolution() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path();
+        fs::write(folder.join(ROLLING_FILE), NAMED_ROLLING).unwrap();
+        fs::write(folder.join("manifest.json"), RECORDING_NAMES).unwrap();
+        let reads = crate::core::file_reads::Scope::begin();
+        let lines = read_rolling_text(folder).unwrap();
+        assert_eq!(reads.stats().reads, 1);
+        assert_eq!(lines[0].text, "Synthetic words");
+        assert!(lines[0].speaker.is_none());
+    }
+
+    #[test]
+    fn rolling_keeps_a_row_with_a_non_string_speaker() {
+        let lines = parse_rolling(r#"{"source":"system","speaker":42,"text":"Still here"}"#);
+        assert_eq!(lines[0].text, "Still here");
+        assert!(lines[0].speaker.is_none());
     }
 
     #[test]

@@ -168,7 +168,11 @@ fn multipart_publication_reaches_open_meeting_list_and_home() {
     state.apply_event(Event::Refreshed(stale));
     assert_eq!(state.current().unwrap().title, "First draft title");
     state.apply_event(Event::Refreshed(poll()));
-    state = assert_views(state, "Updated multipart title", "No decisions");
+    state = assert_views(
+        state,
+        "Updated multipart title",
+        "Decisions and open questions will land here after your next meeting.",
+    );
 
     session.parts[0].duration_ms = 130_000;
     fs::write(
