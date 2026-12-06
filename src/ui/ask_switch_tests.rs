@@ -4253,11 +4253,12 @@ fn assert_last_row_clear(rt: &mut Runtime<State>, scroll: &'static str) {
         }
         rt.update(|_, tx| tx.scroll_to_y(scroll, 10_000.0));
         settle_ask_bar(rt);
-        let pill_top = rect_of(rt, "ask-pill")[1];
+        // The open card rises above the pill; rows must clear whichever is on screen.
+        let bar_top = rect_of(rt, if open { "ask-wrap" } else { "ask-pill" })[1];
         let last = last_scroll_text_bottom(rt, scroll);
         assert!(
-            last <= pill_top + 1.0,
-            "last row bottom {last} crosses the pill top {pill_top} on {scroll}"
+            last <= bar_top + 1.0,
+            "last row bottom {last} crosses the Ask bar top {bar_top} on {scroll} (open={open})"
         );
     }
 }
