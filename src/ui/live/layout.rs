@@ -264,4 +264,67 @@ mod tests {
         assert_eq!(words(&rt, "live-recorded-duration"), "12:40 recorded");
         isolated_process::acknowledge_pass();
     }
+
+    facts_fixture!(
+        live_back_keeps_same_rect_across_recording_finishing_writing_and_generate_notes,
+        |rt| {
+            let check = |rt: &mut Runtime<State>, expected: [f32; 4], name: &str| {
+                settle(rt);
+                assert_eq!(element(rt, "live-back").rect, expected, "{name}");
+            };
+            for (size, desktop) in [((1320.0, 820.0), true), ((390.0, 780.0), false)] {
+                rt.set_viewport(size, 1.0);
+                rt.update(|s, _| {
+                    s.sidebar_open.set(desktop);
+                    s.drawer_open.set(false);
+                    parts_scene(s, "recording");
+                });
+                settle(&mut rt);
+                let expected = element(&rt, "live-back").rect;
+                for scene in ["finishing", "writing"] {
+                    rt.update(|s, _| {
+                        s.hex = Default::default();
+                        parts_scene(s, scene);
+                    });
+                    check(&mut rt, expected, scene);
+                }
+                assert!(
+                    rt.elements()
+                        .iter()
+                        .any(|e| e.text.as_deref() == Some("Writing notes"))
+                );
+                rt.update(|s, _| {
+                    s.hex = Default::default();
+                    hex::stop::scene(s, false);
+                });
+                check(&mut rt, expected, "stopping");
+                rt.update(|s, _| {
+                    s.hex = Default::default();
+                    parts_scene(s, "paused");
+                    s.meetings.clear();
+                    s.live.as_mut().unwrap().phase = Phase::Making;
+                    let session = s.live.as_mut().unwrap().session.as_mut().unwrap();
+                    session.phase = SavedPhase::Ended;
+                    session.requested_parts = 1;
+                    s.ai_notes.settings = Some(core::notes::NotesSettings {
+                        helper: Some(core::notes::Helper::Claude),
+                        enabled_at_ms: Some(1),
+                        ..Default::default()
+                    });
+                    s.ai_notes.jobs.clear();
+                    s.ai_notes.error = None;
+                });
+                check(&mut rt, expected, "generate");
+                assert!(rt.find("notes-state-retry").is_none());
+                assert!(
+                    !rt.elements()
+                        .iter()
+                        .any(|e| e.text.as_deref() == Some("Notes haven't started"))
+                );
+                let make = element(&rt, "notes-state-make");
+                assert_eq!(make.label.as_deref(), Some("Generate notes"));
+                assert!(make.rect[2] < 240.0);
+            }
+        }
+    );
 }

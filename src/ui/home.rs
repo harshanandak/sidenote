@@ -7,8 +7,14 @@ use super::{
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 use rune::{Color, El, col, el, row, text};
 use rune_kit::Kit;
-use sidenote::core::{Meeting, TaskItem, TaskStatus, Teams, UNSORTED, is_cleared, people};
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use sidenote::core::Teams;
+use sidenote::core::{
+    Meeting, TaskItem, TaskStatus, UNSORTED,
+    home_rows::{self, BRIEF_ROWS, BriefItem},
+    people,
+};
+use std::collections::HashSet;
 
 fn greeting(hour: u32, owner: &str) -> String {
     let hello = match hour {
@@ -22,52 +28,9 @@ fn greeting(hour: u32, owner: &str) -> String {
     }
 }
 
+#[cfg(test)]
 fn recent_meetings(meetings: &[Meeting], now: DateTime<Local>) -> impl Iterator<Item = &Meeting> {
-    let today = now.date_naive();
-    let yesterday = today.pred_opt().unwrap_or(today);
-    let in_window = move |at: DateTime<Local>| at <= now && at.date_naive() >= yesterday;
-    meetings
-        .iter()
-        .filter(move |m| m.started.is_some_and(in_window))
-}
-
-fn owned_by_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
-    if super::tasks::owner_name(task).is_some_and(|(_, me)| me) {
-        return true;
-    }
-    if owner.is_empty() {
-        return false;
-    }
-    let Some(name) = task.owner.as_deref() else {
-        return false;
-    };
-    let resolved = people::key(&teams.owner_name(name));
-    if resolved == owner {
-        return true;
-    }
-    if resolved.split_whitespace().count() != 1 {
-        return false;
-    }
-    let Some(first) = owner.split_whitespace().next() else {
-        return false;
-    };
-    if resolved != first {
-        return false;
-    }
-    !teams
-        .teams
-        .iter()
-        .flat_map(|team| &team.members)
-        .any(|member| {
-            let member_key = people::key(&teams.owner_name(member));
-            member_key != owner
-                && (member_key.split_whitespace().next() == Some(first)
-                    || people::key(member).split_whitespace().next() == Some(first))
-        })
-}
-
-fn needs_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
-    !task.done && task.status != TaskStatus::Waiting && owned_by_you(task, owner, teams)
+    home_rows::recent_meetings(meetings, now)
 }
 
 // The profile name the sidebar shows; engine_settings.owner_name is only a legacy import snapshot.
@@ -145,86 +108,6 @@ fn tile(
         .child(detail)
 }
 
-struct BriefItem {
-    text: String,
-    attribution: String,
-}
-
-fn tidy(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn brief_attribution(meeting: &Meeting, who: Option<&str>) -> String {
-    let source = tidy(&meeting.title);
-    match who.map(tidy).filter(|name| !name.is_empty()) {
-        Some(person) if source.is_empty() => person,
-        Some(person) => format!("{person} · {source}"),
-        None => source,
-    }
-}
-
-fn push_brief_item(
-    items: &mut Vec<BriefItem>,
-    seen: &mut HashMap<String, bool>,
-    meeting: &Meeting,
-    text: &str,
-    who: Option<&str>,
-) {
-    let text = tidy(text);
-    if text.is_empty() {
-        return;
-    }
-    let who = who.map(tidy).filter(|name| !name.is_empty());
-    let attribution = brief_attribution(meeting, who.as_deref());
-    let has_person = who.is_some();
-    match seen.get(&text) {
-        None => {
-            seen.insert(text.clone(), has_person);
-            items.push(BriefItem { text, attribution });
-        }
-        Some(kept_has_person) if !kept_has_person && has_person => {
-            if let Some(kept) = items.iter_mut().find(|item| item.text == text) {
-                kept.attribution = attribution;
-            }
-            seen.insert(text, true);
-        }
-        _ => {}
-    }
-}
-
-fn collect_brief_items(meetings: &[&Meeting], kind: &str, questions: bool) -> Vec<BriefItem> {
-    let mut seen = HashMap::new();
-    let mut items = Vec::new();
-    for meeting in meetings {
-        for point in meeting.points().filter(|point| point.kind == kind) {
-            push_brief_item(
-                &mut items,
-                &mut seen,
-                meeting,
-                &point.text,
-                point.who.as_deref(),
-            );
-        }
-        if questions {
-            for item in &meeting.summary.to_settle {
-                // waits_on names who must answer, not who asked.
-                let waits = item.waits_on.as_deref().map(tidy);
-                let waits = waits.filter(|name| !name.is_empty());
-                let waits = waits.map(|name| format!("Waiting on {name}"));
-                push_brief_item(
-                    &mut items,
-                    &mut seen,
-                    meeting,
-                    &item.question,
-                    waits.as_deref(),
-                );
-            }
-        }
-    }
-    items
-}
-
-const BRIEF_ROWS: usize = 2;
 const BRIEF_ITEM: roles::Role = roles::Role {
     lh: 20.0,
     ..roles::COMPACT_READ
@@ -352,29 +235,29 @@ fn overview_card(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
 }
 
 fn daily_brief(
-    meetings: &[&Meeting],
+    decided_items: &[BriefItem],
+    open_items: &[BriefItem],
+    recent_count: usize,
     summary: Option<&str>,
     can_read_check: bool,
     expanded: bool,
     p: Palette,
 ) -> (El, usize, usize) {
-    let decided_items = collect_brief_items(meetings, "decided", false);
-    let open_items = collect_brief_items(meetings, "open", true);
     let decisions = decided_items.len();
     let questions = open_items.len();
     let opener = summary
-        .map(tidy)
+        .map(home_rows::tidy)
         .filter(|text| !text.is_empty())
         .unwrap_or_else(|| brief_opener(decisions, questions));
     let groups = col()
         .gap(8.0)
         .children(
             (!decided_items.is_empty())
-                .then(|| brief_group("Decided", &decided_items, expanded, p.ok, p)),
+                .then(|| brief_group("Decided", decided_items, expanded, p.ok, p)),
         )
         .children(
             (!open_items.is_empty())
-                .then(|| brief_group("Still open", &open_items, expanded, p.open, p)),
+                .then(|| brief_group("Still open", open_items, expanded, p.open, p)),
         );
     let body = if decisions + questions == 0 {
         roles::SMALL
@@ -398,10 +281,11 @@ fn daily_brief(
         .child(BRIEF_LEAD.wrap(opener, p.ink))
         .child(body)
         .children((hidden > 0).then(|| brief_more(hidden, expanded, p)))
-        .child(roles::META.wrap(format!("From {}", meetings_label(meetings.len())), p.soft));
+        .child(roles::META.wrap(format!("From {}", meetings_label(recent_count)), p.soft));
     (brief, decisions, questions)
 }
 
+#[cfg(test)]
 fn task_sections<'a>(
     tasks: &'a [TaskItem],
     owner: &str,
@@ -409,32 +293,11 @@ fn task_sections<'a>(
     cutoff: Option<NaiveDate>,
     today: NaiveDate,
 ) -> (Vec<&'a TaskItem>, Vec<&'a TaskItem>) {
-    let owner = people::key(&teams.owner_name(owner));
-    let mut needs = Vec::new();
-    let mut waiting = Vec::new();
-    // Tasks the user cleared on the Tasks page stay cleared here.
-    for task in tasks
-        .iter()
-        .filter(|task| !task.done && !is_cleared(task, cutoff))
-    {
-        let mine = needs_you(task, &owner, teams);
-        // Status, not waiting_on: a finished blocker turns the task back to Todo but keeps the link.
-        if task.status == TaskStatus::Waiting || (!mine && task.owner.is_some()) {
-            waiting.push(task);
-        } else if mine {
-            needs.push(task);
-        }
-    }
-    // Most late first, then soonest due, so each list's cap keeps its most urgent rows.
-    let urgency = |task: &&TaskItem| match task.due_date {
-        Some(date) if task.is_overdue(today) => (0, Some(date)),
-        Some(date) if date == today => (1, None),
-        Some(date) => (2, Some(date)),
-        None => (3, None),
-    };
-    needs.sort_by_key(urgency);
-    waiting.sort_by_key(urgency);
-    (needs, waiting)
+    let (needs, waiting) = home_rows::task_sections(tasks, owner, teams, cutoff, today);
+    (
+        needs.iter().map(|row| &tasks[row.index]).collect(),
+        waiting.iter().map(|row| &tasks[row.index]).collect(),
+    )
 }
 
 fn task_row(
@@ -521,7 +384,7 @@ fn tasks_card(
     let projects = s.config.features.projects && s.areas.has_projects_snapshot();
     let owner = people::key(&s.tasks.teams.owner_name(your_name(s)));
     let render = |task: &&TaskItem, waiting| {
-        let show_owner = waiting && !owned_by_you(task, &owner, &s.tasks.teams);
+        let show_owner = waiting && !home_rows::owned_by_you(task, &owner, &s.tasks.teams);
         task_row(task, waiting, show_owner, projects, today, p)
     };
     let empty = needs
@@ -587,17 +450,24 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
             p,
         )
     } else {
-        let recent: Vec<_> = recent_meetings(&s.meetings, now).collect();
+        let recent: Vec<&Meeting> = home_rows::recent_meetings(&s.meetings, now).collect();
         let can_read_check =
             s.config.features.daily_check && s.config.features.memory && !s.check.dates.is_empty();
+        let decided = home_rows::collect_brief_items(&recent, "decided", false);
+        let open = home_rows::collect_brief_items(&recent, "open", true);
         let (brief, decisions, questions) = daily_brief(
-            &recent,
+            &decided,
+            &open,
+            recent.len(),
             summary.map(String::as_str),
             can_read_check,
             s.brief_expanded,
             p,
         );
-        let (mut needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+        let (needs_rows, waiting_rows) =
+            home_rows::task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+        let mut needs: Vec<&TaskItem> = needs_rows.iter().map(|row| &t.all[row.index]).collect();
+        let waiting: Vec<&TaskItem> = waiting_rows.iter().map(|row| &t.all[row.index]).collect();
         let future = s.meetings.iter().filter(|m| m.started > Some(now));
         let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
         needs.retain(|task| !future.contains(task.meeting_id.as_str()));

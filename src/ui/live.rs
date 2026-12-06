@@ -2025,29 +2025,7 @@ fn notes_view(
             .key("live-saved")
             .role("status")
     });
-    let head = NoteFrame {
-        key_prefix: "live",
-        title: &heading(s),
-        back: icon_button(
-            &icons::CHEVRON_LEFT,
-            "Back to Notes",
-            "live-back",
-            ButtonRole::Ghost,
-            p,
-        )
-        .size(30.0, 30.0)
-        .px(0.0)
-        .on_press(State::leave_live),
-        pin_back: meeting::strip(s),
-        title_action: more.unwrap_or_else(el),
-        align_action_to_top: meeting::phone(s),
-        gutter: 0.0,
-        facts: recording_facts(s, p),
-        tabs: el(),
-        sections: None,
-        status,
-    }
-    .build(p);
+    let head = live_header(s, &heading(s), more, status, p);
     let hint = if matches!(
         recording,
         RecordingStatus::StartFailed | RecordingStatus::Unidentified
@@ -2217,6 +2195,32 @@ fn heading(s: &State) -> String {
         .map_or_else(|| "Meeting".into(), Live::heading)
 }
 
+fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: Palette) -> El {
+    NoteFrame {
+        key_prefix: "live",
+        title,
+        back: icon_button(
+            &icons::CHEVRON_LEFT,
+            "Back to Notes",
+            "live-back",
+            ButtonRole::Ghost,
+            p,
+        )
+        .size(30.0, 30.0)
+        .px(0.0)
+        .on_press(State::leave_live),
+        pin_back: meeting::strip(s),
+        title_action: more.unwrap_or_else(el),
+        align_action_to_top: meeting::phone(s),
+        gutter: 0.0,
+        facts: recording_facts(s, p),
+        tabs: el(),
+        sections: None,
+        status,
+    }
+    .build(p)
+}
+
 fn focusable_heading(title: impl Into<String>) -> El {
     text(title)
         .key("live-title")
@@ -2226,10 +2230,11 @@ fn focusable_heading(title: impl Into<String>) -> El {
 }
 
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
-    let header = || screen_header(focusable_heading(heading(s)), None, Vec::new(), p);
+    let header = || live_header(s, &heading(s), None, None, p);
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
         return col()
             .w_full()
+            .focus_return("live-title")
             .gap(16.0)
             .child(header())
             .children(super::notes_status::multipart_banner(s, session, p))
@@ -2245,7 +2250,12 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
             .w_full()
             .items_start()
             .gap(16.0)
-            .child(header())
+            .child(screen_header(
+                focusable_heading(heading(s)),
+                None,
+                Vec::new(),
+                p,
+            ))
             .child(roles::SECTION.wrap(NO_ID_COPY, p.ink).role("status"))
             .children((!s.live_notes.text.is_empty()).then(|| your_notes(&s.live_notes.text, p)))
             .child(
@@ -2372,20 +2382,22 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         .radius(2.0)
         .fill(p.chip)
         .child(el().w(96.0).h(4.0).radius(2.0).fill(p.ink));
+    let naming = (quick.is_none() && !finishing).then(|| {
+        roles::META
+            .wrap("Naming\u{2026}", p.faint)
+            .key("live-naming")
+            .role("status")
+    });
     let mut c = col()
         .key("live-making")
         .w_full()
         .items_start()
         .gap(14.0)
-        .child(screen_header(
-            focusable_heading(quick.as_deref().unwrap_or(&heading(s))),
-            (quick.is_none() && !finishing).then(|| {
-                roles::META
-                    .wrap("Naming\u{2026}", p.faint)
-                    .key("live-naming")
-                    .role("status")
-            }),
-            Vec::new(),
+        .child(live_header(
+            s,
+            quick.as_deref().unwrap_or(&heading(s)),
+            None,
+            naming,
             p,
         ))
         .child(
@@ -2432,7 +2444,6 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     }
     c = c.child(
         link("Back to meetings", p)
-            .key("live-back")
             .mt(6.0)
             .on_press(|s: &mut State| s.leave_live()),
     );
@@ -2476,12 +2487,7 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
         .focus_return("live-title")
         .w_full()
         .gap(16.0)
-        .child(screen_header(
-            focusable_heading(heading(s)),
-            None,
-            Vec::new(),
-            p,
-        ))
+        .child(live_header(s, &heading(s), None, None, p))
         .child(roles::SECTION.wrap(status, p.ink).role("status"))
         .child(roles::SMALL.wrap("You can leave this page", p.soft))
         .children(abandon.then(|| {
