@@ -3456,32 +3456,6 @@ fn bottom([_, y, _, h]: [f32; 4]) -> f32 {
 
 type FadePage = (fn(&mut State), &'static str);
 
-const FADE_PAGES: [FadePage; 6] = [
-    (State::go_home, "home-scroll"),
-    (|s| s.set_view(tasks::View::Tasks), "tasks-scroll"),
-    (State::go_meetings, "list-scroll"),
-    (State::open_check, "check-scroll"),
-    (State::open_annotations, "annotations-pane"),
-    (|s| s.set_filter(nav::Filter::Areas), "area-scroll"),
-];
-const FADE_REST_TOTAL: f32 = 136.0;
-
-fn fill_fade_tasks(s: &mut State) {
-    let t = &mut s.tasks;
-    t.layout = core::TasksLayout::List;
-    t.done = core::DoneFilter::Open;
-    t.who = core::Who::Everyone;
-    t.overrides.manual = (1..=40)
-        .map(|n| core::ManualTask {
-            id: format!("fade-task-{n}"),
-            task: format!("Follow up on fade item {n}"),
-            ..core::ManualTask::default()
-        })
-        .collect();
-    t.items = core::build_tasks(&[], &t.pipeline, &t.projects, &t.overrides, &t.checked);
-    t.items_changed();
-}
-
 fn fade_finding(index: usize) -> Finding {
     serde_json::from_value(serde_json::json!({
         "kind": "missing_followup",
@@ -3517,106 +3491,6 @@ fn fade_check_report() -> DailyCheck {
             ..Default::default()
         },
     }
-}
-
-fn open_fade_page(rt: &mut Runtime<State>, open: fn(&mut State), report_open: bool) {
-    rt.update(|s, _| {
-        fill_fade_tasks(s);
-        open(s);
-        if s.on_check() {
-            let report = fade_check_report();
-            if !report_open {
-                s.check.dates = (0..24)
-                    .map(|n| report.date - chrono::Duration::days(n))
-                    .collect();
-                s.check.shown = 24;
-            }
-            s.check.report = Some(report);
-            s.check.report_open = report_open;
-        }
-    });
-    settle_ask_bar(rt);
-}
-
-fn fade_page_cases(mut check: impl FnMut(Runtime<State>, theme::Palette, &'static str)) {
-    size_theme(|size, dark| {
-        for (open, scroll) in FADE_PAGES {
-            let mut rt = ask_page_fixture_env(size, Env::new(dark, 1.0));
-            open_fade_page(&mut rt, open, true);
-            check(rt, theme::palette(dark), scroll);
-        }
-    });
-}
-
-fn fade_paint(rt: &Runtime<State>, rect: [f32; 4]) -> &rune::render::Instance {
-    rt.instances
-        .iter()
-        .find(|paint| {
-            paint.params[1] == rune::render::KIND_RADIAL
-                && paint
-                    .rect
-                    .into_iter()
-                    .zip(rect)
-                    .all(|(a, b)| (a - b).abs() < 1.0)
-        })
-        .unwrap_or_else(|| panic!("missing fade paint at {rect:?}"))
-}
-
-fn assert_fade_hidden_from_accessibility(rt: &Runtime<State>) {
-    let tree = rt.accessibility_tree();
-    for key in ["ask-fade", "ask-fade-anchor"] {
-        assert!(
-            !tree
-                .nodes
-                .iter()
-                .any(|(_, node)| node.author_id() == Some(key)),
-            "{key} reached the accessibility tree"
-        );
-    }
-}
-
-fn assert_fade_above_dock(rt: &Runtime<State>, p: theme::Palette, scroll_key: &str, total: f32) {
-    let fade = rect_of(rt, "ask-fade");
-    let overlay = rect_of(rt, "ask-overlay");
-    let scroll = rect_of(rt, scroll_key);
-    assert!(fade[3] > 1.0, "fade height {fade:?}");
-    assert!(
-        (bottom(fade) - overlay[1]).abs() <= 1.0,
-        "fade {fade:?} ends at the dock {overlay:?}"
-    );
-    assert!(
-        (fade[3] + overlay[3] - total).abs() <= 1.0,
-        "fade plus dock is {total}: {fade:?} {overlay:?}"
-    );
-    assert!(
-        fade[0] >= scroll[0] - 0.5 && fade[0] + fade[2] <= scroll[0] + scroll[2] + 0.5,
-        "fade width {fade:?} stays inside {scroll:?}"
-    );
-    let paint = fade_paint(rt, fade);
-    assert!(paint.fill[3] <= 0.001, "clear top stop {:?}", paint.fill);
-    assert!(paint.params[0].abs() <= 0.001);
-    assert!((paint.params[3] - 0.92).abs() <= 0.001);
-    assert_eq!(paint.border, p.bg.premul(1.0));
-    assert_fade_hidden_from_accessibility(rt);
-}
-
-fn last_scroll_text_bottom(rt: &Runtime<State>, scroll_key: &str) -> f32 {
-    let root = format!("{}/", element(rt, scroll_key).path);
-    let mut found = false;
-    let mut last = f32::NEG_INFINITY;
-    for e in rt.elements() {
-        if !e.path.starts_with(&root)
-            || e.text.is_none()
-            || e.visible[2] <= 0.0
-            || e.visible[3] <= 0.0
-        {
-            continue;
-        }
-        found = true;
-        last = last.max(bottom(e.rect));
-    }
-    assert!(found, "no visible text inside {scroll_key}");
-    last
 }
 
 const MOTION_PILL_H: f32 = 48.0;
