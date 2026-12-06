@@ -1628,12 +1628,31 @@ impl State {
         });
     }
 
+    pub(super) fn hex_confirmed_start_matches_status(&self) -> bool {
+        let Some(status_id) = recording_id(self) else {
+            return false;
+        };
+        if status_id.is_empty() {
+            return false;
+        }
+        self.live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|m| {
+                m.pending_start_ms.is_some()
+                    && m.pending_start_id.as_deref() == Some(status_id.as_str())
+            })
+    }
+
     pub(super) fn hex_can_attach_pending(&self) -> bool {
+        // New pins bind the Start reply id to the requesting attempt, so a
+        // status poll must not correlate an accepted Start to another recording.
+        // It may still adopt the remembered confirmed id once its manifest lands.
+        if self.hex.can(Feature::ConfirmedStartId) && !self.hex_confirmed_start_matches_status() {
+            return false;
+        }
         self.hex_fresh_recording()
             && !self.hex_start_unresolved(None)
-            // New pins bind the Start reply id to the requesting attempt, so a
-            // status poll must not correlate an accepted Start to another recording.
-            && !self.hex.can(Feature::ConfirmedStartId)
             && self.hex.start_observation.as_ref().is_none_or(|start| {
                 start
                     .resolved
