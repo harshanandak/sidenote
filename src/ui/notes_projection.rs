@@ -47,7 +47,7 @@ impl Phase {
             Self::Short => "Too short for notes",
             Self::Off => "Meeting summary is off",
             Self::Draft => "Draft notes",
-            Self::Idle | Self::Requested => "Notes haven't started",
+            Self::Idle | Self::Requested => "Ready to generate notes",
         })
     }
 }
@@ -74,5 +74,14 @@ mod tests {
         assert_eq!(project(evidence), Phase::Preparing);
         evidence.job = Some(&JobState::Running);
         assert_eq!(project(evidence), Phase::Job);
+    }
+
+    #[test]
+    fn idle_and_requested_phases_do_not_use_dead_state_copy() {
+        for phase in [Phase::Idle, Phase::Requested] {
+            let label = phase.label().unwrap();
+            assert_eq!(label, "Ready to generate notes");
+            assert_ne!(label, "Notes haven't started");
+        }
     }
 }
