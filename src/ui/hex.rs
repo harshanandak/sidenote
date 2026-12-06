@@ -55,11 +55,9 @@ pub(super) const AUTO_LAUNCH_MAX: u32 = 3;
 pub(super) const STARTING_RECORDER: &str = "Starting the recorder…";
 pub(super) const RECORDER_DID_NOT_START: &str = "The recorder did not start.";
 
-/// Installed but closed, or a finished install that still needs Hex opened.
+/// Installed but closed. `open_installed_hex` can only launch an `Installed` build.
 pub(super) fn auto_launch_eligible(h: &HexState) -> bool {
-    h.stopped()
-        && (matches!(h.installation, Installation::Installed { .. })
-            || h.install == InstallState::Complete)
+    h.stopped() && matches!(h.installation, Installation::Installed { .. })
 }
 
 pub(super) fn auto_launch_failed(h: &HexState) -> bool {
@@ -98,6 +96,13 @@ pub(super) fn should_auto_launch_on_user(h: &HexState) -> bool {
 pub(super) fn record_auto_launch(h: &mut HexState, now: Instant) {
     h.launch_attempts = h.launch_attempts.saturating_add(1);
     h.launch_last_at = Some(now);
+}
+
+/// A running sample clears the count but keeps the last attempt time, so a recorder that
+/// starts and dies again is still relaunched at most once per cooldown.
+fn auto_launch_running(h: &mut HexState) {
+    h.launch_attempts = 0;
+    h.launch_failed = false;
 }
 
 pub(super) fn reset_auto_launch(h: &mut HexState) {
@@ -1042,9 +1047,6 @@ impl State {
         {
             self.hex.error = None;
         }
-        if self.waker.is_some() {
-            self.hex_refresh_installation();
-        }
         let running = r.is_ok();
         let model_changed = r
             .as_ref()
@@ -1079,11 +1081,21 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
-        if running {
-            reset_auto_launch(&mut self.hex);
+        // Decide the launch before refreshing the installation: the refresh marks an install
+        // check pending, which would block the launch on every sample. The launch re-detects
+        // the installation itself, so it replaces the refresh on that sample.
+        let launched = if running {
+            auto_launch_running(&mut self.hex);
+            false
         } else if should_auto_launch_on_sample(&self.hex, now) {
             record_auto_launch(&mut self.hex, now);
             self.open_installed_hex();
+            true
+        } else {
+            false
+        };
+        if self.waker.is_some() && !launched {
+            self.hex_refresh_installation();
         }
         let stopped = matches!(
             self.hex.status,

@@ -823,7 +823,33 @@ mod tests {
         assert_eq!(state.hex.launch_attempts, 1);
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert_eq!(state.hex.launch_attempts, 0);
-        assert!(state.hex.launch_last_at.is_none());
+        assert!(!super::super::auto_launch_failed(&state.hex));
+        assert!(
+            state.hex.launch_last_at.is_some(),
+            "the cooldown survives a run"
+        );
+    }
+
+    #[test]
+    fn recorder_that_starts_and_dies_relaunches_once_per_cooldown() {
+        let mut state = launch_state();
+        observe_not_running(&mut state);
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        observe_not_running(&mut state);
+        assert_eq!(
+            state.hex.launch_attempts, 0,
+            "a crash inside the cooldown must not relaunch"
+        );
+    }
+
+    #[test]
+    fn complete_install_without_a_detected_build_does_not_launch() {
+        let mut state = launch_state();
+        state.hex.installation = Installation::Checking;
+        state.hex.install = InstallState::Complete;
+        observe_not_running(&mut state);
+        assert_eq!(state.hex.launch_attempts, 0);
+        assert!(!super::super::auto_launch_starting(&state.hex));
     }
 
     #[test]
