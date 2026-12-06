@@ -1982,10 +1982,9 @@ fn recording_facts(s: &State, p: Palette) -> Vec<El> {
     facts
 }
 
-/// The shared escalation for a transcript stuck behind a dead recorder: an
-/// alert plus the recorder relaunch when an installed recorder can be started,
-/// so the page never offers a control that does nothing. Used on the live page,
-/// the meeting page and the making page.
+/// Escalation for a transcript stuck behind a dead recorder: an alert, plus the
+/// relaunch only when an installed recorder can start (never a control that does
+/// nothing). Shared by the live, meeting and making pages.
 pub(super) fn finishing_failed_notice(s: &State, p: Palette) -> El {
     let notice = col().gap(8.0).child(
         roles::SMALL

@@ -312,7 +312,7 @@ pub struct HexState {
     pub(super) launch_attempts: u32,
     pub(super) launch_last_at: Option<Instant>,
     pub(super) launch_failed: bool,
-    installation: Installation,
+    pub(super) installation: Installation,
     install_check_pending: bool,
     pub(super) setup_on_missing: bool,
     install: InstallState,
