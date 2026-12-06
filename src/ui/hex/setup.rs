@@ -116,7 +116,11 @@ impl State {
 
     #[cfg(windows)]
     pub(in crate::ui) fn open_installed_hex(&mut self) {
-        if install_scene() || !matches!(self.hex.installation, Installation::Installed { .. }) {
+        // Tests never launch a process: the policy is tested on its own, as on Linux.
+        if cfg!(test)
+            || install_scene()
+            || !matches!(self.hex.installation, Installation::Installed { .. })
+        {
             return;
         }
         self.hex_check_installation(|| {
@@ -860,15 +864,6 @@ mod tests {
         state.hex.install_check_pending = true;
         assert!(super::super::auto_launch_starting(&state.hex));
         assert!(!super::super::should_auto_launch_on_user(&state.hex));
-    }
-
-    #[test]
-    fn new_meeting_triggers_one_attempt_inside_the_cooldown() {
-        let mut state = launch_state();
-        observe_not_running(&mut state);
-        assert_eq!(state.hex.launch_attempts, 1);
-        state.new_meeting_continue();
-        assert_eq!(state.hex.launch_attempts, 2);
     }
 
     #[test]

@@ -94,7 +94,7 @@ pub(super) fn should_auto_launch_on_sample(h: &HexState, now: Instant) -> bool {
     }
 }
 
-/// New meeting path: one attempt even inside the cooldown, still capped.
+/// User path (Try again): one attempt even inside the cooldown, still capped.
 pub(super) fn should_auto_launch_on_user(h: &HexState) -> bool {
     !auto_launch_guarded(h) && auto_launch_eligible(h) && !auto_launch_failed(h)
 }
