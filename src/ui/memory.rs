@@ -135,9 +135,6 @@ pub struct MemState {
     pub notice: Option<String>,
     pub refresh_pending: bool,
     snapshot_loaded: bool,
-    /// Mutation generation stamped on the last applied snapshot. A warm reopen
-    /// refreshes cached (non-full) while this still matches the core generation.
-    snapshot_mutation_generation: Option<u64>,
     /// Set when Memory opens over a warm snapshot: keep rendering the held
     /// items while the background refresh runs instead of "Loading Memory...".
     warm_open: bool,
@@ -206,7 +203,6 @@ impl Default for MemState {
             notice: None,
             refresh_pending: false,
             snapshot_loaded: false,
-            snapshot_mutation_generation: None,
             warm_open: false,
             refresh_generation: 0,
             refresh_again: None,
@@ -436,7 +432,6 @@ impl MemState {
 
     fn apply_snapshot(&mut self, snapshot: Snapshot) {
         self.today = Local::now().date_naive();
-        self.snapshot_mutation_generation = Some(snapshot.mutation_generation);
         self.settled = snapshot.settled;
         self.replace_projects(snapshot.projects);
         self.project = self.project.as_deref().map(|n| self.projects.resolve(n));
@@ -757,12 +752,8 @@ impl State {
         self.memory.settle_meeting = None;
         self.memory.panel = self.memory.editing;
         self.memory.prepare_after_refresh = true;
-        let warm = self.memory.snapshot_loaded;
-        self.memory.warm_open = warm;
-        let full = !warm
-            || self.memory.snapshot_mutation_generation
-                != Some(sidenote::core::mutation_generation());
-        self.refresh_memory(full);
+        self.memory.warm_open = self.memory.snapshot_loaded;
+        self.refresh_memory(true);
     }
 
     fn save_memory_filters(&mut self) {
@@ -3616,52 +3607,6 @@ mod refresh_tests {
         assert!(rt.find("mrow-sample").is_some());
         assert!(!has_text(&rt, "Loading Memory..."));
         wait_memory(&mut rt);
-        assert!(rt.find("mrow-sample").is_some());
-        assert!(!has_text(&rt, "Loading Memory..."));
-    }
-
-    #[test]
-    fn reopening_without_changes_uses_a_cached_refresh() {
-        let root = tempfile::tempdir().unwrap();
-        let mut file = migrated_snapshot().file.file;
-        file.records = vec![synthetic_record("sample", RecordType::Decision, "Workshop")];
-        file.proposals = vec![sample_proposal()];
-        seed_memory(root.path(), &file);
-        // A full Snapshot::read reconciles checks/*.json first while a cached one
-        // skips that, so garbage here fails a full refresh but not a cached one.
-        fixture_file(&root.path().join("checks/2026-02-02.json"), b"not json");
-        let mut state = State::new_in(Some(core::StateStore::new(root.path().to_owned())), false);
-        state.go_home();
-        state.config.features.memory = true;
-        state.config.features.daily_check = true;
-        // Stamp the warm snapshot with the current core generation back-to-back
-        // with the reopen so no core mutation can land between the two reads.
-        let generation = core::mutation_generation();
-        let mut warm = migrated_snapshot();
-        warm.mutation_generation = generation;
-        warm.file.file = file;
-        state.memory.apply_snapshot(warm);
-        state.open_memory();
-        assert!(state.memory.refresh_pending);
-        let mut rt = render_memory_page(state, 1320.0);
-        rt.poll = Some(super::super::poll);
-        assert!(rt.find("mrow-sample").is_some());
-        assert!(!has_text(&rt, "Loading Memory..."));
-        wait_memory(&mut rt);
-        // The cached refresh skipped the broken checks file: no error.
-        assert!(rt.state.memory.refresh_error.is_none());
-        assert!(rt.find("mrow-sample").is_some());
-        // A real core mutation changes the generation, so the next reopen must
-        // refresh fully, hit the broken checks file, and keep the previous data.
-        MemoryStore::new(root.path().to_owned())
-            .reject_proposal("sample")
-            .unwrap();
-        rt.update(|s, _| {
-            s.go_home();
-            s.open_memory();
-        });
-        wait_memory(&mut rt);
-        assert!(rt.state.memory.refresh_error.is_some());
         assert!(rt.find("mrow-sample").is_some());
         assert!(!has_text(&rt, "Loading Memory..."));
     }
