@@ -1641,10 +1641,6 @@ const TRANSCRIPT_CHROME_HEIGHT: f32 = TRANSCRIPT_HEADER_HEIGHT + 1.0;
 const TRANSCRIPT_MIN_BODY_HEIGHT: f32 = 28.0;
 const TRANSCRIPT_MAX_HEIGHT: f32 = 384.0;
 
-pub(super) fn gutter(s: &State) -> f32 {
-    if s.narrow.get() { 16.0 } else { 40.0 }
-}
-
 fn document_height(pane: f32, measured: f32) -> f32 {
     measured.min(pane * 0.42)
 }
