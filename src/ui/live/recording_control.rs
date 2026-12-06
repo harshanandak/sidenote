@@ -327,6 +327,14 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
             )
             .key("meeting-recorded-time"),
     );
+    if s.hex_finishing_transcript(&m.id) {
+        c = c.child(
+            roles::SMALL
+                .wrap(hex::stop::FINISHING, p.soft)
+                .key("meeting-finishing-transcript")
+                .role("status"),
+        );
+    }
     if m.stale() {
         c = c.child(
             roles::SMALL
@@ -400,7 +408,7 @@ mod tests {
                     assert_eq!(header[0] - frame[0], 16.0, "{context}");
                     assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
                     assert_eq!(rect("live-notes")[0], header[0], "{context}");
-                    assert_eq!(ask[2], (pane[2] - 32.0).min(480.0), "{context}");
+                    assert_eq!(ask[2], (pane[2] - 32.0).min(640.0), "{context}");
                     assert_eq!((panel[0], panel[2]), (ask[0], ask[2]), "{context}");
                     assert!(
                         panel[3] > 44.0 && panel[1] + panel[3] <= ask[1],
@@ -1416,5 +1424,74 @@ mod tests {
         state.live = Some(live);
         state.hex.status = None;
         assert_eq!(status_of(&state), RecordingStatus::Unknown);
+    }
+
+    #[test]
+    fn stopped_transcribing_renders_calm_in_page_status_without_banner() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        super::super::parts_scene(&mut state, "finishing");
+        assert_eq!(
+            crate::ui::hex::recorder_start_block_reason(&state),
+            Some(crate::ui::hex::stop::FINISHING)
+        );
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let assert_calm_in_page = |rt: &Runtime<State>| {
+            let p = theme::palette(rt.state.theme_mode.is_dark(rt.env.system_dark));
+            let elements = rt.elements();
+            assert!(
+                elements
+                    .iter()
+                    .all(|el| el.key.as_deref() != Some("hex-error")
+                        && el.role != "alert"
+                        && el.fill != p.warnbg),
+                "stopped-transcribing must not render a banner or alert"
+            );
+            let status = elements
+                .iter()
+                .find(|el| el.key.as_deref() == Some("meeting-finishing-transcript"))
+                .expect("in-page finishing status");
+            assert_eq!(status.role, "status");
+            let text = status.text.as_deref().unwrap_or("");
+            assert_eq!(text, "Finishing the transcript\u{2026}");
+            assert!(!text.contains("Hex"));
+            assert_eq!(status.text_color, Some(p.soft));
+            assert_ne!(status.text_color, Some(p.warn));
+        };
+        assert_calm_in_page(&rt);
+
+        rt.update(|s, _| {
+            s.hex.error = None;
+            s.hex.notes_error = Some((
+                s.live
+                    .as_ref()
+                    .unwrap()
+                    .session
+                    .as_ref()
+                    .unwrap()
+                    .id
+                    .clone(),
+                super::super::PART_FINISHING_WAIT,
+            ));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_calm_in_page(&rt);
+
+        rt.update(|s, _| s.hex.error = Some("Could not save paused meeting."));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("hex-error").is_some());
     }
 }

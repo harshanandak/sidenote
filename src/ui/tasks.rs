@@ -2073,7 +2073,7 @@ fn project_dot(name: &str, p: Palette) -> El {
 
 /// The owner as a small initial in a circle: "Me" is drawn in the accent. None when nobody
 /// owns the task.
-fn owner_name(t: &TaskItem) -> Option<(String, bool)> {
+pub(in crate::ui) fn owner_name(t: &TaskItem) -> Option<(String, bool)> {
     match (t.mine, t.owner.as_deref()) {
         (Some(true), _) => Some(("Me".to_string(), true)),
         (_, Some(o)) => Some((o.to_string(), false)),
@@ -4465,9 +4465,9 @@ mod tests {
         });
 
         for (width, docked, split, ask_width) in [
-            (1320.0, true, true, 480.0),
+            (1320.0, true, true, 640.0),
             (820.0, false, true, 416.0),
-            (819.0, false, false, 480.0),
+            (819.0, false, false, 640.0),
             (360.0, false, false, 328.0),
         ] {
             rt.update(|s, _| s.sidebar_open.set(docked));
