@@ -108,6 +108,10 @@ static NEXT_CLOSE_RECOVERY: AtomicU64 = AtomicU64::new(0);
 const WRITER_STOPPED: &str = "Notes saving stopped. Copy your notes or try saving again.";
 /// With no live file after this long, the panel says so instead of only "Listening".
 const NO_FEED_AFTER: Duration = Duration::from_secs(45);
+/// How long fresh transcript lines keep the recording status truthful after a status probe
+/// misses. A transient miss must not override live evidence; only when neither status nor
+/// evidence has been seen within this bound does the page admit it does not know.
+pub(super) const LIVE_EVIDENCE_BOUND: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -376,6 +380,19 @@ impl Live {
         let mut feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
         self.watching.store(false, Ordering::Relaxed);
         feed.version += 1;
+    }
+
+    /// Whether the current part shows live evidence: transcript lines arriving within
+    /// [`LIVE_EVIDENCE_BOUND`]. Render scenes fake their feed, so they never count.
+    pub(in crate::ui) fn transcript_evidence_recent(&self) -> bool {
+        if self.scene {
+            return false;
+        }
+        let feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
+        !feed.lines.is_empty()
+            && feed
+                .last_words
+                .is_some_and(|at| at.elapsed() <= LIVE_EVIDENCE_BOUND)
     }
 
     #[cfg(all(test, windows))]
@@ -2041,9 +2058,9 @@ fn notes_view(
         && !s.hex_running()
     {
         let notice = if s.hex_status_unknown() {
-            "Sidenote is checking Hex. Pause will check the recording before stopping it."
+            "Checking the recording\u{2026} Pause will check the recording before stopping it."
         } else {
-            "Hex is not answering. The recording may still be running in Hex."
+            "The recorder is not answering. Your recording may still be running."
         };
         c = c.child(roles::SMALL.medium().wrap(notice, p.warn).role("alert"));
     }
@@ -3309,5 +3326,5 @@ pub(super) use parts_scene::scene_over as parts_scene_over;
 mod recording_control;
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) use recording_control::{
-    RecordingStatus, parts_control, recording_note, status as parts_status,
+    RecordingStatus, parts_control, recording_elapsed_secs, recording_note, status as parts_status,
 };

@@ -159,6 +159,21 @@ mod tests {
         assert!(rt.find("recording-pill-line").is_none());
     });
 
+    facts_fixture!(missing_status_names_the_recorder_without_hex, |rt| {
+        rt.update(|s, _| {
+            s.hex.status = None;
+        });
+        settle(&mut rt);
+        assert_fact(&rt, "Checking the recording\u{2026}");
+        let notice = "The recorder is not answering. Your recording may still be running.";
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(notice)),
+            "the live page names the recorder without Hex"
+        );
+    });
+
     fn observe_start(rt: &mut Runtime<State>, phase: Phase, id: Option<&str>) {
         rt.update(|s, _| {
             s.hex_fixture_requested_start();
@@ -241,7 +256,7 @@ mod tests {
         rt.update(|s, _| layout_status(s, None));
         settle(&mut rt);
         let unknown = words(&rt, "live-recording-fact");
-        assert_eq!(unknown, "Recording status unknown");
+        assert_eq!(unknown, "Checking the recording\u{2026}");
         assert_eq!(words(&rt, "live-saved"), "Saved");
         rt.update(|s, _| s.parts_paused());
         settle(&mut rt);

@@ -822,7 +822,7 @@ pub(super) fn recording_words(s: &State, narrow: bool) -> String {
         return if narrow {
             "Status unknown"
         } else {
-            "Recording status unknown"
+            status.label()
         }
         .into();
     }
@@ -834,12 +834,17 @@ pub(super) fn recording_words(s: &State, narrow: bool) -> String {
         .as_ref()
         .filter(|live| {
             s.pending_recording_start()
-                || (live.phase == super::live::Phase::Recording && live.owns_observation(s))
+                || (live.phase == super::live::Phase::Recording
+                    && (live.owns_observation(s) || live.transcript_evidence_recent()))
         })
-        .and_then(|live| live.session.as_ref())
-        .filter(|m| !m.parts.is_empty())
-        .map(|m| {
-            let seconds = m.elapsed_ms() / 1000;
+        .and_then(|live| {
+            live.session
+                .as_ref()
+                .filter(|m| !m.parts.is_empty())
+                .map(|m| (live, m))
+        })
+        .map(|(live, m)| {
+            let seconds = super::live::recording_elapsed_secs(live, m);
             format!("{}:{:02}", seconds / 60, seconds % 60)
         })
         .or_else(|| hex::recording_clock(s));
