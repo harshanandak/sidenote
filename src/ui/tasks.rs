@@ -5764,13 +5764,14 @@ mod tests {
                     ..TaskOverride::default()
                 },
             );
-            t.items = core::build_tasks(
+            t.all = core::build_tasks(
                 &s.meetings,
                 &t.pipeline,
                 &t.projects,
                 &t.overrides,
                 &t.checked,
             );
+            t.items = t.all.clone();
             t.items_changed();
             assert!(s.open_task(MEETING, 0));
         });
