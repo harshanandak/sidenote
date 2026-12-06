@@ -7,7 +7,9 @@ use super::{
 use chrono::{DateTime, Local, NaiveDate, Timelike};
 use rune::{Color, El, col, el, row, text};
 use rune_kit::Kit;
-use sidenote::core::{Meeting, TaskItem, TaskStatus, Teams, UNSORTED, is_cleared, people};
+#[cfg(test)]
+use sidenote::core::Teams;
+use sidenote::core::{Meeting, TaskItem, TaskStatus, UNSORTED, home_rows, people};
 use std::collections::{HashMap, HashSet};
 
 fn greeting(hour: u32, owner: &str) -> String {
@@ -29,45 +31,6 @@ fn recent_meetings(meetings: &[Meeting], now: DateTime<Local>) -> impl Iterator<
     meetings
         .iter()
         .filter(move |m| m.started.is_some_and(in_window))
-}
-
-fn owned_by_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
-    if super::tasks::owner_name(task).is_some_and(|(_, me)| me) {
-        return true;
-    }
-    if owner.is_empty() {
-        return false;
-    }
-    let Some(name) = task.owner.as_deref() else {
-        return false;
-    };
-    let resolved = people::key(&teams.owner_name(name));
-    if resolved == owner {
-        return true;
-    }
-    if resolved.split_whitespace().count() != 1 {
-        return false;
-    }
-    let Some(first) = owner.split_whitespace().next() else {
-        return false;
-    };
-    if resolved != first {
-        return false;
-    }
-    !teams
-        .teams
-        .iter()
-        .flat_map(|team| &team.members)
-        .any(|member| {
-            let member_key = people::key(&teams.owner_name(member));
-            member_key != owner
-                && (member_key.split_whitespace().next() == Some(first)
-                    || people::key(member).split_whitespace().next() == Some(first))
-        })
-}
-
-fn needs_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
-    !task.done && task.status != TaskStatus::Waiting && owned_by_you(task, owner, teams)
 }
 
 // The profile name the sidebar shows; engine_settings.owner_name is only a legacy import snapshot.
@@ -402,6 +365,7 @@ fn daily_brief(
     (brief, decisions, questions)
 }
 
+#[cfg(test)]
 fn task_sections<'a>(
     tasks: &'a [TaskItem],
     owner: &str,
@@ -409,32 +373,11 @@ fn task_sections<'a>(
     cutoff: Option<NaiveDate>,
     today: NaiveDate,
 ) -> (Vec<&'a TaskItem>, Vec<&'a TaskItem>) {
-    let owner = people::key(&teams.owner_name(owner));
-    let mut needs = Vec::new();
-    let mut waiting = Vec::new();
-    // Tasks the user cleared on the Tasks page stay cleared here.
-    for task in tasks
-        .iter()
-        .filter(|task| !task.done && !is_cleared(task, cutoff))
-    {
-        let mine = needs_you(task, &owner, teams);
-        // Status, not waiting_on: a finished blocker turns the task back to Todo but keeps the link.
-        if task.status == TaskStatus::Waiting || (!mine && task.owner.is_some()) {
-            waiting.push(task);
-        } else if mine {
-            needs.push(task);
-        }
-    }
-    // Most late first, then soonest due, so each list's cap keeps its most urgent rows.
-    let urgency = |task: &&TaskItem| match task.due_date {
-        Some(date) if task.is_overdue(today) => (0, Some(date)),
-        Some(date) if date == today => (1, None),
-        Some(date) => (2, Some(date)),
-        None => (3, None),
-    };
-    needs.sort_by_key(urgency);
-    waiting.sort_by_key(urgency);
-    (needs, waiting)
+    let (needs, waiting) = home_rows::task_sections(tasks, owner, teams, cutoff, today);
+    (
+        needs.iter().map(|row| &tasks[row.index]).collect(),
+        waiting.iter().map(|row| &tasks[row.index]).collect(),
+    )
 }
 
 fn task_row(
@@ -521,7 +464,7 @@ fn tasks_card(
     let projects = s.config.features.projects && s.areas.has_projects_snapshot();
     let owner = people::key(&s.tasks.teams.owner_name(your_name(s)));
     let render = |task: &&TaskItem, waiting| {
-        let show_owner = waiting && !owned_by_you(task, &owner, &s.tasks.teams);
+        let show_owner = waiting && !home_rows::owned_by_you(task, &owner, &s.tasks.teams);
         task_row(task, waiting, show_owner, projects, today, p)
     };
     let empty = needs
@@ -597,7 +540,10 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
             s.brief_expanded,
             p,
         );
-        let (mut needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+        let (needs_rows, waiting_rows) =
+            home_rows::task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+        let mut needs: Vec<&TaskItem> = needs_rows.iter().map(|row| &t.all[row.index]).collect();
+        let waiting: Vec<&TaskItem> = waiting_rows.iter().map(|row| &t.all[row.index]).collect();
         let future = s.meetings.iter().filter(|m| m.started > Some(now));
         let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
         needs.retain(|task| !future.contains(task.meeting_id.as_str()));
