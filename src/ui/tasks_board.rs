@@ -1150,18 +1150,11 @@ fn filter_menu<T: Clone + PartialEq + 'static>(
 
 /// Person, area and meeting, for the list and the board alike. These three are for this visit
 /// only, so the page never opens filtered by something forgotten.
-pub fn filter_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+pub fn filter_controls(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> Vec<El> {
     let t = &s.tasks;
-    let any = t.person.is_some() || t.area.is_some() || t.meeting.is_some();
     let options = options(s);
-    row()
-        .key("tasks-filter-row")
-        .w_full()
-        .flex_wrap()
-        .gaps(6.0, 8.0)
-        .items_center()
-        .mb(10.0)
-        .child(filter_menu(
+    vec![
+        filter_menu(
             s,
             k,
             Filter {
@@ -1174,8 +1167,8 @@ pub fn filter_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             &options.people,
             p,
             layer,
-        ))
-        .child(filter_menu(
+        ),
+        filter_menu(
             s,
             k,
             Filter {
@@ -1188,8 +1181,8 @@ pub fn filter_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             &options.areas,
             p,
             layer,
-        ))
-        .child(filter_menu(
+        ),
+        filter_menu(
             s,
             k,
             Filter {
@@ -1202,12 +1195,8 @@ pub fn filter_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             &options.meetings,
             p,
             layer,
-        ))
-        .children(any.then(|| {
-            button("Clear", "tasks-filters-clear", false, p)
-                .label("Clear person, area and meeting")
-                .on_press(|s: &mut State| s.tasks.clear_scope())
-        }))
+        ),
+    ]
 }
 
 #[cfg(test)]
