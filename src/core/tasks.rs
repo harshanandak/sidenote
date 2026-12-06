@@ -975,7 +975,7 @@ pub enum DueBucket {
 impl DueBucket {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overdue => "Overdue",
+            Self::Overdue => "Late",
             Self::Today => "Today",
             Self::ThisWeek => "This week",
             Self::Later => "Later",

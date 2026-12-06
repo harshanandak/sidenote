@@ -17,6 +17,9 @@ use std::{
 mod audio_retention;
 pub use audio_retention::AudioRetention;
 
+mod meeting_levels;
+pub use meeting_levels::{LevelWarning, LevelsRead, LevelsSnapshot, MeetingLevelsReader};
+
 pub const PROTOCOL: u64 = 6;
 const LIMIT: usize = 1024 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_millis(750);
@@ -394,16 +397,53 @@ fn read_control_reply(
     if body.len() > 64 * 1024 {
         return Err(failed("control request too large").into());
     }
+    let response = read_http_reply(
+        "POST",
+        "/control",
+        body.as_bytes(),
+        d,
+        deadline,
+        limit,
+        false,
+    )?;
+    if response.status != 200 {
+        return Err(ControlReadError::Http(response.status));
+    }
+    serde_json::from_slice(&response.body)
+        .map_err(|_| Malformed("invalid control JSON; body suppressed"))
+}
+
+struct HttpReply {
+    status: u16,
+    body: Vec<u8>,
+}
+
+fn read_http_reply(
+    method: &str,
+    path: &str,
+    body: &[u8],
+    d: &Discovery,
+    deadline: Instant,
+    limit: usize,
+    error_body: bool,
+) -> std::result::Result<HttpReply, ControlReadError> {
+    use ControlReadError::Malformed;
     let addr: SocketAddr = ([127, 0, 0, 1], d.port).into();
     let mut socket = TcpStream::connect_timeout(&addr, remaining(deadline)?).map_err(io_error)?;
-    let request = format!(
-        "POST /control HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        d.port,
-        d.token,
-        body.len(),
-        body
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n",
+        d.port, d.token,
     );
-    let mut pending = request.as_bytes();
+    if !body.is_empty() {
+        head.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    head.push_str("\r\n");
+    let mut request = head.into_bytes();
+    request.extend_from_slice(body);
+    let mut pending = request.as_slice();
     while !pending.is_empty() {
         socket
             .set_write_timeout(Some(remaining(deadline)?))
@@ -421,7 +461,7 @@ fn read_control_reply(
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or(Malformed("invalid HTTP status"))?;
-    if status != 200 {
+    if status != 200 && !error_body {
         return Err(ControlReadError::Http(status));
     }
     let mut length = None;
@@ -486,7 +526,10 @@ fn read_control_reply(
             bytes.extend_from_slice(&buffer[..n]);
         }
     }
-    serde_json::from_slice(&bytes).map_err(|_| Malformed("invalid control JSON; body suppressed"))
+    Ok(HttpReply {
+        status,
+        body: bytes,
+    })
 }
 
 fn check_control_error(response: &Value) -> Result<()> {
@@ -509,7 +552,7 @@ fn check_control_error(response: &Value) -> Result<()> {
                 code: match code {
                     "unknown-setting" | "read-only" | "invalid-value" | "shortcut-in-use"
                     | "feature-off" | "not-ready" | "busy" | "not-recording" | "failed"
-                    | "internal" | "unavailable" => Some(code.into()),
+                    | "internal" | "unavailable" | "meeting-mismatch" => Some(code.into()),
                     _ => None,
                 },
                 stderr_summary: "Hex refused the command; message and values suppressed",
@@ -1229,8 +1272,8 @@ impl HexEngine {
         let deadline = lease_at + CALL_TIMEOUT;
         // Pin both calls to one server lease; never rediscover a replacement between them.
         let endpoint = discovery().map_err(|_| refused("stop-unconfirmed"))?;
-        let request = |command| {
-            let reply = control_response_at(json!({"command":command}), &endpoint, deadline)?;
+        let request = |request: Value| {
+            let reply = control_response_at(request, &endpoint, deadline)?;
             if !supports_protocol(&reply["version"]) {
                 return Err(CompatibilityDetail::from_reply(
                     CompatibilityReason::StopResponseVersion,
@@ -1239,8 +1282,23 @@ impl HexEngine {
             }
             Ok(reply)
         };
+        if cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported) {
+            if expected_id.is_empty() {
+                return Err(refused("stop-unconfirmed"));
+            }
+            let reply = request(json!({"command":"meeting-stop","id":expected_id}))?;
+            if reply["status"] != "done" {
+                return Err(refused("stop-unconfirmed"));
+            }
+            // Only an explicit `changed: true` proves this recording stopped.
+            if reply["changed"] != true {
+                return Err(refused("not-recording"));
+            }
+            return Ok(());
+        }
         let sent = Instant::now();
-        let current = request("status").map_err(|_| refused("stop-unconfirmed"))?;
+        let current =
+            request(json!({"command":"status"})).map_err(|_| refused("stop-unconfirmed"))?;
         let meeting = &current["meeting"];
         let refusal = match meeting["state"].as_str() {
             Some("idle" | "stopped" | "complete" | "finished") => Some("not-recording"),
@@ -1282,7 +1340,7 @@ impl HexEngine {
             ));
         }
         // This is the legacy status-check fallback, not a recorder-enforced scoped Stop.
-        let reply = request("meeting-stop")?;
+        let reply = request(json!({"command":"meeting-stop"}))?;
         if reply["status"] != "done" {
             return Err(refused("stop-unconfirmed"));
         }
@@ -1735,3 +1793,6 @@ mod maintenance_tests;
 
 #[cfg(test)]
 mod compatibility_tests;
+
+#[cfg(test)]
+mod meeting_levels_tests;

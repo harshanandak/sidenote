@@ -21,6 +21,20 @@ fn command_status_sample(state: &State) -> StatusSample {
     sample_status(|| Ok(state.hex.engine.status_for_command().unwrap()))
 }
 
+fn attach_owned_recording(state: &mut State, id: &str) {
+    let folder = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("manifest.json"), r#"{"status":"recording"}"#).unwrap();
+    std::fs::write(folder.join("transcript.ndjson"), "").unwrap();
+    state.hex_apply(Msg::ObservedStatus(command_status_sample(state)));
+    let meeting = state
+        .live
+        .as_ref()
+        .and_then(|live| live.session.as_ref())
+        .expect("owned meeting session");
+    assert_eq!(meeting.parts.last().map(|part| part.id.as_str()), Some(id));
+}
+
 fn isolated_api_test(name: &str) -> bool {
     if std::env::var("SIDENOTE_HEX_API_TEST").as_deref() == Ok(name) {
         return false;
@@ -1184,6 +1198,202 @@ fn stale_stop_refuses_replacement_recording_through_ui_and_engine() {
     let message = state.hex.error.unwrap();
     assert!(message.contains("recording a different meeting"));
     assert!(message.contains("Stop it from Hex"));
+}
+
+#[test]
+fn capable_stop_sends_scoped_id_without_preflight_and_acknowledges_owned_part() {
+    if isolated_api_test(
+        "capable_stop_sends_scoped_id_without_preflight_and_acknowledges_owned_part",
+    ) {
+        return;
+    }
+    use sidenote::core::{
+        self,
+        meeting_completion::{self, Wait},
+    };
+
+    let (api, mut state, _) = Fixture::start_scoped();
+    let id = "100-1";
+    attach_owned_recording(&mut state, id);
+    api.data.lock().unwrap().commands.clear();
+    state.hex_record_stop(recording_id(&state));
+    Fixture::finish(&mut state);
+    Fixture::stop_status(&mut state);
+
+    let data = api.data.lock().unwrap();
+    assert_eq!(data.commands, ["meeting-stop", "status"]);
+    assert_eq!(
+        data.stop_requests,
+        vec![json!({"command":"meeting-stop","id":id,"version":6})]
+    );
+    drop(data);
+    let saved = meeting_completion::reopen(&core::state_dir(), id, id)
+        .unwrap()
+        .expect("acknowledged scoped Stop receipt");
+    assert_eq!(saved.wait, Wait::Completed);
+}
+
+#[test]
+fn capable_stop_replies_confirm_only_changed() {
+    if isolated_api_test("capable_stop_replies_confirm_only_changed") {
+        return;
+    }
+    let (api, state, _) = Fixture::start_scoped();
+    let engine = state.hex.engine.clone();
+    let caps = api::scoped_caps();
+    let reset = || {
+        let mut data = api.data.lock().unwrap();
+        data.id = Some("100-1");
+        data.meeting_state = None;
+        data.stop_changed = true;
+        data.stop_busy = false;
+        data.stop_reply = None;
+        data.commands.clear();
+        data.stop_requests.clear();
+    };
+
+    reset();
+    let (sample, result) = engine.record_stop("100-1", &caps);
+    assert!(sample.is_none(), "a capable Stop needs no status preflight");
+    assert!(result.is_ok(), "changed Stop was refused: {result:?}");
+    assert_eq!(api.data.lock().unwrap().commands, ["meeting-stop"]);
+
+    reset();
+    api.data.lock().unwrap().stop_changed = false;
+    let (_, result) = engine.record_stop("100-1", &caps);
+    let code = match result {
+        Err(HexError::Failed { code, .. }) => code,
+        other => panic!("unchanged Stop must be refused: {other:?}"),
+    };
+    assert_eq!(code.as_deref(), Some("not-recording"));
+    assert_eq!(api.data.lock().unwrap().id, Some("100-1"));
+    assert_eq!(api.data.lock().unwrap().commands, ["meeting-stop"]);
+
+    for body in [
+        r#"{"version":6,"status":"done"}"#,
+        r#"{"version":6,"status":"done","changed":"true"}"#,
+    ] {
+        reset();
+        api.data.lock().unwrap().stop_reply = Some((200, body.into()));
+        let (_, result) = engine.record_stop("100-1", &caps);
+        assert!(
+            result.is_err(),
+            "Stop without changed: true was accepted: {body}"
+        );
+    }
+
+    reset();
+    api.data.lock().unwrap().stop_busy = true;
+    let (_, result) = engine.record_stop("100-1", &caps);
+    let code = match result {
+        Err(HexError::Failed { code, .. }) => code,
+        other => panic!("busy Stop must be refused: {other:?}"),
+    };
+    assert_eq!(code.as_deref(), Some("busy"));
+    assert_eq!(api.data.lock().unwrap().id, Some("100-1"));
+    assert_eq!(api.data.lock().unwrap().commands, ["meeting-stop"]);
+
+    reset();
+    api.data.lock().unwrap().id = Some("200-2");
+    let (_, result) = engine.record_stop("100-1", &caps);
+    let code = match result {
+        Err(HexError::Failed { code, .. }) => code,
+        other => panic!("mismatched Stop must be refused: {other:?}"),
+    };
+    assert_eq!(code.as_deref(), Some("meeting-mismatch"));
+    assert_eq!(api.data.lock().unwrap().id, Some("200-2"));
+    assert_eq!(api.data.lock().unwrap().commands, ["meeting-stop"]);
+}
+
+#[test]
+fn scoped_stop_race_does_not_acknowledge_or_stop_replacement() {
+    if isolated_api_test("scoped_stop_race_does_not_acknowledge_or_stop_replacement") {
+        return;
+    }
+    use sidenote::core::{self, meeting_completion};
+
+    let (api, mut state, _) = Fixture::start_scoped();
+    let id = "100-1";
+    attach_owned_recording(&mut state, id);
+    let displayed = recording_id(&state);
+    api.data.lock().unwrap().commands.clear();
+    let (arrived, release) = api.hold_stop();
+    state.hex_record_stop(displayed);
+    arrived.recv_timeout(Duration::from_secs(5)).unwrap();
+    api.data.lock().unwrap().id = Some("200-2");
+    release.send(()).unwrap();
+    Fixture::finish(&mut state);
+
+    let data = api.data.lock().unwrap();
+    assert_eq!(data.commands, ["meeting-stop"]);
+    assert_eq!(
+        data.stop_requests,
+        vec![json!({"command":"meeting-stop","id":id,"version":6})]
+    );
+    assert_eq!(data.id, Some("200-2"), "replacement B must keep recording");
+    drop(data);
+    assert!(!state.hex_stop_pending());
+    assert!(state.hex.finishing_stops.is_empty());
+    assert!(state.hex.pending_stop_receipts.is_empty());
+    assert!(
+        meeting_completion::reopen(&core::state_dir(), id, id)
+            .unwrap()
+            .is_none(),
+        "meeting-mismatch acknowledged the owned Stop"
+    );
+}
+
+#[test]
+fn scoped_stop_timeout_stays_unconfirmed_without_acknowledging() {
+    if isolated_api_test("scoped_stop_timeout_stays_unconfirmed_without_acknowledging") {
+        return;
+    }
+    use sidenote::core::{self, meeting_completion};
+
+    let (api, mut state, _) = Fixture::start_scoped();
+    let id = "100-1";
+    attach_owned_recording(&mut state, id);
+    {
+        let mut data = api.data.lock().unwrap();
+        data.stop_reply = Some((504, String::new()));
+        data.commands.clear();
+    }
+    state.hex_record_stop(recording_id(&state));
+    Fixture::finish(&mut state);
+    Fixture::stop_status(&mut state);
+
+    let data = api.data.lock().unwrap();
+    assert_eq!(data.commands, ["meeting-stop", "status"]);
+    assert_eq!(data.id, Some(id), "the timed-out Stop may still be live");
+    drop(data);
+    assert!(state.hex_stop_pending());
+    assert!(state.hex.finishing_stops.is_empty());
+    assert!(state.hex.pending_stop_receipts.is_empty());
+    assert!(
+        meeting_completion::reopen(&core::state_dir(), id, id)
+            .unwrap()
+            .is_none(),
+        "a timed-out Stop acknowledged the owned Stop"
+    );
+}
+
+#[test]
+fn old_pin_stop_keeps_unscoped_preflight() {
+    if isolated_api_test("old_pin_stop_keeps_unscoped_preflight") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start();
+    api.data.lock().unwrap().commands.clear();
+    state.hex_record_stop(recording_id(&state));
+    Fixture::finish(&mut state);
+    Fixture::stop_status(&mut state);
+
+    let data = api.data.lock().unwrap();
+    assert_eq!(data.commands, ["status", "meeting-stop", "status"]);
+    assert_eq!(
+        data.stop_requests,
+        vec![json!({"command":"meeting-stop","version":6})]
+    );
 }
 
 fn header(state: &State, _: &mut rune::Cx<State>) -> rune::El {
