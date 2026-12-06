@@ -1,7 +1,10 @@
 use super::*;
-use sidenote::core::{
-    self,
-    meeting_completion::{self, NotesIntent, Record, Stop, Wait},
+use sidenote::{
+    core::{
+        self,
+        meeting_completion::{self, NotesIntent, Record, Stop, Wait},
+    },
+    hex_engine::{Capabilities, Feature, Support},
 };
 
 const WAIT: Duration = Duration::from_secs(30);
@@ -16,6 +19,11 @@ pub(super) struct Completion {
     rechecking: bool,
     pub(super) deadline: Option<Instant>,
     receipt: Option<Receipt>,
+    scoped: bool,
+}
+
+fn scoped_stop_supported(caps: Option<&Capabilities>) -> bool {
+    caps.and_then(|caps| caps.get(&Feature::RecorderScopedStop)) == Some(&Support::Supported)
 }
 
 enum Receipt {
@@ -75,6 +83,7 @@ pub(in crate::ui) fn scene(s: &mut State, timed_out: bool) {
         rechecking: false,
         deadline: (!timed_out).then_some(now + WAIT),
         receipt: None,
+        scoped: scoped_stop_supported(s.hex.caps.as_ref()),
     });
 }
 
@@ -113,6 +122,7 @@ impl State {
             rechecking: false,
             deadline: Some(now + WAIT),
             receipt: None,
+            scoped: scoped_stop_supported(self.hex.caps.as_ref()),
         });
     }
 
@@ -166,7 +176,8 @@ impl State {
         let Some(Receipt::Pending(write)) = stop.receipt.take() else {
             return;
         };
-        if confirmed_id != Some(write.record.stop.part_id.as_str()) {
+        let confirmed = stop.scoped || confirmed_id == Some(write.record.stop.part_id.as_str());
+        if !confirmed {
             return;
         }
         self.hex.finishing_stops.push(write.clone());
@@ -280,7 +291,15 @@ impl State {
         }
         let refused = matches!(error, HexError::Unsupported(_))
             || matches!(error, HexError::Failed { code: Some(code), .. }
-                if matches!(code.as_str(), "recording-changed" | "not-recording" | "busy"));
+            if matches!(
+                code.as_str(),
+                "recording-changed" | "not-recording" | "busy" | "meeting-mismatch"
+            ));
+        let wait_for_scoped = self
+            .hex
+            .stop
+            .as_ref()
+            .is_some_and(|stop| stop.recording == recording && stop.scoped);
         let status = self.hex.status.as_ref().and_then(|r| r.as_ref().ok());
         if status.is_some_and(terminal)
             && self.hex.stop.as_ref().is_some_and(|stop| {
@@ -296,7 +315,7 @@ impl State {
         } else if matches!(status, Some(s) if s.meeting_state == "transcribing") {
             self.hex.error = Some(FINISHING);
             self.hex_check_stop();
-        } else if refused || !checked {
+        } else if refused || (!checked && !wait_for_scoped) {
             self.hex.stop = None;
             self.live_sync();
             if checked && !applied {
