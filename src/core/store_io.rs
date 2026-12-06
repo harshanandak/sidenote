@@ -125,7 +125,7 @@ fn decode<T: DeserializeOwned + Default>(bytes: io::Result<Vec<u8>>) -> io::Resu
     }
 }
 
-pub(super) struct Parent {
+pub(crate) struct Parent {
     pub(super) path: std::path::PathBuf,
     _pins: Vec<fs::File>,
 }
@@ -252,7 +252,7 @@ pub(super) fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crate::platform::replace_file(&temp.path, &target)
 }
 
-pub(super) fn atomic_write_checked(
+pub(crate) fn atomic_write_checked(
     path: &Path,
     bytes: &[u8],
     mut check: impl FnMut(WriteStage) -> io::Result<()>,
@@ -493,7 +493,7 @@ pub(crate) fn read_bounded(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
     }
 }
 
-pub(super) fn checked_parent(path: &Path) -> io::Result<Parent> {
+pub(crate) fn checked_parent(path: &Path) -> io::Result<Parent> {
     open_parent(path, true)
 }
 

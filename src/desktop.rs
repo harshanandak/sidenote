@@ -39,8 +39,9 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     };
     #[cfg(windows)]
     let _update_window = if probe::active() {
-        let guard = crate::updates::exclusive("update-window.lock")
-            .unwrap_or_else(|_| probe::fail("STARTUP_PROBE_UPDATE_LOCK"));
+        let guard =
+            crate::core::store_io::lock(&crate::updates::directory().join("update-window.lock"))
+                .unwrap_or_else(|_| probe::fail("STARTUP_PROBE_UPDATE_LOCK"));
         Some(Some(guard))
     } else if headless || offscreen_bench {
         None
@@ -63,7 +64,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
         }
     };
     probe::mark(probe::Stage::LocksAcquired, std::time::Instant::now);
-    if !headless && !offscreen_bench {
+    if !headless && !offscreen_bench && !probe::active() {
         startup::start(process_started);
     }
     if !headless && (!offscreen_bench || crate::env_var("SIDENOTE_BENCH_NO_WARM").is_none()) {
