@@ -389,10 +389,23 @@ impl Live {
             return false;
         }
         let feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
-        !feed.lines.is_empty()
-            && feed
-                .last_words
-                .is_some_and(|at| at.elapsed() <= LIVE_EVIDENCE_BOUND)
+        let Some(at) = feed.last_words.filter(|_| !feed.lines.is_empty()) else {
+            return false;
+        };
+        if at.elapsed() > LIVE_EVIDENCE_BOUND {
+            return false;
+        }
+        // Words stamped before the current part began belong to an earlier part.
+        match self.session.as_ref().and_then(|m| m.parts.last()) {
+            Some(part) if part.started_ms > 0 => {
+                let since_start = chrono::Local::now()
+                    .timestamp_millis()
+                    .saturating_sub(part.started_ms)
+                    .max(0) as u64;
+                at.elapsed() <= Duration::from_millis(since_start)
+            }
+            _ => at.elapsed() <= self.began.elapsed(),
+        }
     }
 
     #[cfg(all(test, windows))]

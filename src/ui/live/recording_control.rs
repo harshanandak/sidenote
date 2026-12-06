@@ -119,13 +119,13 @@ pub(in crate::ui) fn recording_elapsed_secs(live: &Live, m: &meeting_parts::Meet
     }
     let now_ms = Local::now().timestamp_millis();
     match m.parts.last() {
-        Some(part) => {
+        // Only a fresh part runs on the wall clock. A part with a saved duration may have
+        // been resumed under the same id, so its start time would count the paused gap.
+        Some(part) if part.duration_ms == 0 && part.started_ms > 0 => {
             let running_ms = now_ms.saturating_sub(part.started_ms).max(0) as u64;
-            stored
-                .saturating_sub(part.duration_ms)
-                .saturating_add(running_ms.max(part.duration_ms))
-                / 1000
+            stored.saturating_add(running_ms) / 1000
         }
+        Some(_) => stored / 1000,
         None => {
             let pending_ms = m.pending_start_ms.unwrap_or(now_ms);
             stored / 1000 + (now_ms.saturating_sub(pending_ms).max(0) as u64) / 1000
@@ -1354,6 +1354,22 @@ mod tests {
             "the header keeps its clock: {}",
             crate::ui::nav::recording_words(&state, false)
         );
+    }
+
+    #[test]
+    fn words_from_before_the_current_part_are_not_evidence() {
+        let mut state = recording_live(5, 0);
+        mark_words_at(&mut state, Duration::from_secs(8));
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout));
+        assert_eq!(status_of(&state), RecordingStatus::Unknown);
+    }
+
+    #[test]
+    fn a_saved_part_keeps_its_stored_duration() {
+        let state = recording_live(600, 42_000);
+        let live = state.live.as_ref().unwrap();
+        let secs = recording_elapsed_secs(live, live.session.as_ref().unwrap());
+        assert_eq!(secs, 42, "a resumed part never counts the paused gap");
     }
 
     #[test]
