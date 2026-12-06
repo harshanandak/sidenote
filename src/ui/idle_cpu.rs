@@ -221,11 +221,31 @@ fn idle_cpu_delayed_empty_poll_sleeps() {
         atomic::{AtomicUsize, Ordering},
     };
     let (mut rt, _receive) = refreshed_runtime();
+    // Drain background workers so the measured poll is truly empty. A late completion
+    // arriving mid-frame would make the poll non-empty and legitimately reschedule via
+    // apply_pending's waker, which is what flaked under CPU load.
+    // Same in-flight set apply_pending waits on for a headless render.
+    let busy = |s: &State| {
+        s.asks.values().any(|r| r.live)
+            || (s.ai_notes.pending.is_some() && !s.ai_notes.scene)
+            || s.edit_busy
+            || s.memory.refresh_pending
+            || s.areas.refresh_pending
+            || s.areas.pending.is_some()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while busy(&rt.state) && std::time::Instant::now() < deadline {
+        rt.frame(0.0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!busy(&rt.state), "background workers did not drain");
     let wakes = Arc::new(AtomicUsize::new(0));
     let count = wakes.clone();
     rt.state.waker = Some(Arc::new(move || {
         count.fetch_add(1, Ordering::Relaxed);
     }));
+    let (budget_started, wait_budget) = mpsc::channel();
+    rt.state.poll_budget_started = Some(budget_started);
     let (acquired, ready) = mpsc::sync_channel(1);
     let (release, held) = mpsc::channel();
     let worker = rt
@@ -236,6 +256,10 @@ fn idle_cpu_delayed_empty_poll_sleeps() {
         .pause_take(acquired, held);
     ready.recv_timeout(Duration::from_secs(30)).unwrap();
     let releaser = std::thread::spawn(move || {
+        // Wait for the poll to set its 4ms event-drain budget, then wait past it.
+        // Anchoring to poll start (not to a pre-frame sleep) proves the budget expired
+        // even if the frame thread was delayed by load.
+        wait_budget.recv_timeout(Duration::from_secs(30)).unwrap();
         std::thread::sleep(Duration::from_millis(10));
         release.send(()).unwrap();
     });
