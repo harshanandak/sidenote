@@ -2422,6 +2422,7 @@ fn ask_uses_the_transcript_of_the_target_meeting() {
         s.ask_settings.recording_source = Some(core::ask_options::LiveSource {
             hint: Some(LIVE_PART.into()),
             start_ms: None,
+            explicit_only: false,
         });
         assert_eq!(s.ask_meeting_id(), Some(MEETING));
         s.send("Summarize this meeting");
@@ -2501,6 +2502,7 @@ fn ask_uses_live_notes_when_the_transcript_is_unavailable() {
         s.ask_settings.recording_source = Some(core::ask_options::LiveSource {
             hint: None,
             start_ms: Some(START_MS),
+            explicit_only: false,
         });
         s.open_live();
         s.live_notes = TextEdit::new("synthetic typed notes");

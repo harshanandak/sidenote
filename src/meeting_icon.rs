@@ -362,7 +362,8 @@ fn poll_snapshot(
         _ => return None,
     }
     let recording = status.recording.as_ref()?;
-    let id = core::meeting_watch::recording_id(&status, meetings).filter(|id| valid_id(id))?;
+    let id =
+        core::meeting_watch::recording_id(&status, meetings, false).filter(|id| valid_id(id))?;
     if recording.id.is_some() {
         let path = meetings.join(&id).join("manifest.json");
         let state = file_reads::read(&path, 1024 * 1024)

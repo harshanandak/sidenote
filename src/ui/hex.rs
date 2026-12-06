@@ -1080,6 +1080,7 @@ impl State {
                     Some(sidenote::core::ask_options::LiveSource {
                         hint: recording_id(self),
                         start_ms: recording_start(self).map(|(at, _)| at.timestamp_millis()),
+                        explicit_only: self.hex_explicit_id_only(),
                     });
             }
             if recording != self.ask_settings.recording {
@@ -1642,6 +1643,14 @@ impl State {
                 m.pending_start_ms.is_some()
                     && m.pending_start_id.as_deref() == Some(status_id.as_str())
             })
+    }
+
+    /// Capable pins resolve live folders only by explicit recording id.
+    /// Kept while Hex is briefly unreachable: the caps stay until a new version
+    /// replaces them, so a dropped status never reopens time inference.
+    pub(super) fn hex_explicit_id_only(&self) -> bool {
+        let caps = self.hex.caps.as_ref();
+        caps.and_then(|caps| caps.get(&Feature::ConfirmedStartId)) == Some(&Support::Supported)
     }
 
     pub(super) fn hex_can_attach_pending(&self) -> bool {

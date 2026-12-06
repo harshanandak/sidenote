@@ -53,3 +53,17 @@ fn start_reply_id_parses_only_with_a_confirmed_start_pin() {
         assert_eq!(parse(&reply, Some(Support::Supported)), None, "{bad}");
     }
 }
+
+#[test]
+fn confirmed_start_reads_cached_pin_support_without_probing() {
+    for (support, want) in [
+        (Some(Support::Supported), true),
+        (Some(Support::Unsupported), false),
+        (None, false),
+    ] {
+        let engine = HexEngine::new();
+        engine.cache.lock().unwrap().capabilities = Some(pin_caps(support));
+        assert_eq!(engine.confirmed_start(), want, "{support:?}");
+        assert_eq!(engine.confirmed_start_cached(), want, "{support:?}");
+    }
+}

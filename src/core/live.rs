@@ -184,13 +184,20 @@ pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
     ))
 }
 
+/// Resolve a folder only by explicit id. A missing, unsafe or foreign id returns
+/// nothing and never falls back to another folder.
+pub fn find_folder_explicit(root: &Path, id: &str) -> Option<PathBuf> {
+    if !crate::hex_engine::HexEngine::valid_recording_id(id) {
+        return None;
+    }
+    let folder = root.join(id);
+    folder.is_dir().then_some(folder)
+}
+
 /// Prefer Hex's recording id; without one, require a unique active manifest near its start.
 pub fn find_folder(root: &Path, hint: Option<&str>, start_ms: Option<i64>) -> Option<PathBuf> {
     if let Some(id) = hint {
-        let id = Some(id)
-            .filter(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_digit() || c == '-'))?;
-        let folder = root.join(id);
-        return folder.is_dir().then_some(folder);
+        return find_folder_explicit(root, id);
     }
     find_recording(root, start_ms?, FolderMatch::Feed)
 }
@@ -492,6 +499,52 @@ mod tests {
             find_folder(&root, Some("1800000000000-1"), Some(START_MS)),
             Some(current)
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_id_resolves_between_two_simultaneous_folders() {
+        let root = folder_fixture("explicit-two");
+        let first = manifest(&root, "1800000000000-1", "recording", START_MS);
+        let second = manifest(&root, "1800000000001-2", "recording", START_MS + 1);
+        assert_eq!(
+            find_folder(&root, Some("1800000000000-1"), Some(START_MS)),
+            Some(first.clone())
+        );
+        assert_eq!(
+            find_folder(&root, Some("1800000000001-2"), Some(START_MS)),
+            Some(second.clone())
+        );
+        assert_eq!(find_folder_explicit(&root, "1800000000000-1"), Some(first));
+        assert_eq!(find_folder_explicit(&root, "1800000000001-2"), Some(second));
+        // Time inference alone stays ambiguous with two live candidates.
+        assert_eq!(folder_from_no_id_status(&root), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn explicit_missing_unsafe_and_foreign_ids_never_fall_back() {
+        let root = folder_fixture("explicit-refuse");
+        manifest(&root, "1800000000000-1", "recording", START_MS);
+        let long = "9".repeat(101);
+        let ids = [
+            "1800000000001-9".to_owned(),
+            "../1800000000000-1".to_owned(),
+            "a/b".to_owned(),
+            String::new(),
+            "-".to_owned(),
+            long,
+        ];
+        for id in &ids {
+            assert_eq!(
+                find_folder(&root, Some(id), Some(START_MS)),
+                None,
+                "id {id:?}"
+            );
+            assert_eq!(find_folder_explicit(&root, id), None, "id {id:?}");
+        }
+        // The unique recording is still reachable by legacy time matching.
+        assert!(folder_from_no_id_status(&root).is_some());
         fs::remove_dir_all(root).unwrap();
     }
 
