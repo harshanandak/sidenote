@@ -253,11 +253,11 @@ fn daily_brief(
         .gap(8.0)
         .children(
             (!decided_items.is_empty())
-                .then(|| brief_group("Decided", &decided_items, expanded, p.ok, p)),
+                .then(|| brief_group("Decided", decided_items, expanded, p.ok, p)),
         )
         .children(
             (!open_items.is_empty())
-                .then(|| brief_group("Still open", &open_items, expanded, p.open, p)),
+                .then(|| brief_group("Still open", open_items, expanded, p.open, p)),
         );
     let body = if decisions + questions == 0 {
         roles::SMALL
