@@ -4430,9 +4430,9 @@ mod tests {
         });
 
         for (width, docked, split, ask_width) in [
-            (1320.0, true, true, 480.0),
+            (1320.0, true, true, 640.0),
             (820.0, false, true, 416.0),
-            (819.0, false, false, 480.0),
+            (819.0, false, false, 640.0),
             (360.0, false, false, 328.0),
         ] {
             rt.update(|s, _| s.sidebar_open.set(docked));

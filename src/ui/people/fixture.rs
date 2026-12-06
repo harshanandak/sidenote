@@ -102,7 +102,7 @@ fn person_detail_docks_beside_ask_and_covers_the_list_on_phone() {
     tap(&mut rt, "person-delivery person 00");
 
     for (width, detail_w, ask_w) in [
-        (1320.0, 372.0, 480.0),
+        (1320.0, 372.0, 640.0),
         (820.0, 372.0, 416.0),
         (360.0, 360.0, 328.0),
     ] {

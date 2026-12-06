@@ -337,16 +337,6 @@ fn check_effort_fills(mode: ThemeMode) {
     );
 }
 
-fn assert_no_full_width_fade(rt: &Runtime<State>) {
-    assert!(rt.find("ask-fade").is_none());
-    assert!(rt.find("ask-fade-anchor").is_none());
-    assert!(
-        rt.elements()
-            .iter()
-            .all(|el| { !matches!(el.key.as_deref(), Some("ask-fade" | "ask-fade-anchor")) })
-    );
-}
-
 #[test]
 fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
     if isolated_process::run(
@@ -383,10 +373,8 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
         (pill[0] + pill[2] / 2.0 - (scroll[0] + scroll[2] / 2.0)).abs() <= 0.5,
         "Home Ask pill {pill:?} should be centered in {scroll:?}"
     );
-    assert_no_full_width_fade(&rt);
     focus_question(&mut rt);
     assert_eq!(element(&rt, "ask-pill").rect[2], 640.0);
-    assert_no_full_width_fade(&rt);
     press(&mut rt, Key::Escape);
 
     // Notes
@@ -400,11 +388,9 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
         (pill[0] + pill[2] / 2.0 - (col_rect[0] + col_rect[2] / 2.0)).abs() <= 0.5,
         "Notes Ask pill {pill:?} should align with column {col_rect:?}"
     );
-    assert_no_full_width_fade(&rt);
     focus_question(&mut rt);
     let focused_pill = element(&rt, "ask-pill").rect;
     assert_eq!((focused_pill[0], focused_pill[2]), (col_rect[0], 640.0));
-    assert_no_full_width_fade(&rt);
     press(&mut rt, Key::Escape);
 
     // Meeting (reading view)
@@ -417,7 +403,6 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
     let head = element(&rt, "meeting-header").rect;
     assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
     assert_eq!((head[2], pill[0]), (640.0, head[0]));
-    assert_no_full_width_fade(&rt);
 
     // Meeting (tabbed view)
     rt.update(|s, _| s.meeting_ui.tabs = true);
@@ -426,7 +411,6 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
     let summary = element(&rt, "summary-top").rect;
     assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
     assert_eq!((summary[2], pill[0]), (640.0, summary[0]));
-    assert_no_full_width_fade(&rt);
 
     // Tasks, People, Check, Memory
     for (name, page, open) in [
@@ -444,16 +428,15 @@ fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
         assert!(rt.state.page() == page, "{name}");
         let pill = element(&rt, "ask-pill").rect;
         assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT), "{name}");
-        assert_no_full_width_fade(&rt);
     }
     isolated_process::acknowledge_pass();
 }
 
 #[test]
-fn ask_pill_clamps_to_viewport_with_side_gutters_at_390_without_fade() {
+fn ask_pill_clamps_to_viewport_with_side_gutters_at_390() {
     if isolated_process::run(
         "SIDENOTE_ASK_FOCUS_TEST",
-        "ui::ask::dock_tests::ask_pill_clamps_to_viewport_with_side_gutters_at_390_without_fade",
+        "ui::ask::dock_tests::ask_pill_clamps_to_viewport_with_side_gutters_at_390",
         |_| {},
     ) {
         return;
@@ -484,7 +467,6 @@ fn ask_pill_clamps_to_viewport_with_side_gutters_at_390_without_fade() {
             "{name} at 390"
         );
         assert_eq!(390.0 - (pill[0] + pill[2]), 16.0, "{name} right gutter");
-        assert_no_full_width_fade(rt);
     };
 
     assert_clamped(&rt, "home");

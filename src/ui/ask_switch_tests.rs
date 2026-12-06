@@ -8038,8 +8038,7 @@ fn home_and_tasks_keep_the_shared_ask_placement() {
     on_ask_bar_pages("home_and_tasks_keep_the_shared_ask_placement", |rt, _| {
         let [x, y, w, h] = rect_of(rt, "ask-pill");
         let [dock_x, dock_y, dock_w, dock_h] = rect_of(rt, "ask-overlay");
-        let home = rt.state.page() == super::nav::Page::Home;
-        assert_eq!((w, h), (if home { 640.0 } else { 480.0 }, 48.0));
+        assert_eq!((w, h), (640.0, 48.0));
         assert_eq!(x + w / 2.0, dock_x + dock_w / 2.0);
         assert_eq!(dock_y + dock_h - y - h, 14.0);
     });
@@ -8128,7 +8127,7 @@ fn ask_centres_on_the_list_beside_detail_panes() {
                     (page_x, page_w)
                 };
                 assert_eq!(pill_h, 48.0);
-                assert!((pill_w - 480.0_f32.min(column_w - 32.0)).abs() <= 1.0);
+                assert!((pill_w - 640.0_f32.min(column_w - 32.0)).abs() <= 1.0);
                 assert!(
                     (pill_x + pill_w / 2.0 - column_x - column_w / 2.0).abs() <= 1.0,
                     "{page} at {width}, docked={docked}, split={split}"

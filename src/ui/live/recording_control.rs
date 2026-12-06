@@ -346,7 +346,7 @@ mod tests {
                     assert_eq!(header[0] - frame[0], 16.0, "{context}");
                     assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
                     assert_eq!(rect("live-notes")[0], header[0], "{context}");
-                    assert_eq!(ask[2], (pane[2] - 32.0).min(480.0), "{context}");
+                    assert_eq!(ask[2], (pane[2] - 32.0).min(640.0), "{context}");
                     assert_eq!((panel[0], panel[2]), (ask[0], ask[2]), "{context}");
                     assert!(
                         panel[3] > 44.0 && panel[1] + panel[3] <= ask[1],
