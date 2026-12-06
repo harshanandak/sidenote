@@ -245,10 +245,20 @@ pub(super) fn scene_making(s: &mut State, status: &str) {
     if let Some(meeting) = s.meetings.iter_mut().find(|m| m.device.is_none()) {
         meeting.summary_raw.clear();
         live.folder = Some(meeting.folder.clone());
+        live.folder_inferred = false;
     }
     s.live = Some(live);
     s.live_open = true;
     s.live_notes = TextEdit::new("Check the launch date with the team.");
+}
+
+/// Where the feed's meeting folder came from. A time-inferred folder must go once Hex
+/// confirms explicit ids; an explicit one stays.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum FolderSource {
+    #[default]
+    Inferred,
+    Explicit,
 }
 
 /// What the reader thread knows about the live transcript. The page reads it; only the thread
@@ -263,6 +273,8 @@ pub struct Feed {
     explicit_only: bool,
     /// The meeting folder, once found.
     folder: Option<PathBuf>,
+    /// Whether `folder` was resolved by explicit id or by the time window.
+    folder_source: FolderSource,
     pub lines: Vec<LiveLine>,
     /// A plain sentence when the file could not be read.
     pub error: Option<String>,
@@ -327,6 +339,8 @@ pub struct Live {
     pub panel_open: bool,
     /// The meeting folder the notes are saved into, once Hex has made it.
     folder: Option<PathBuf>,
+    /// Whether `folder` was copied from a time-inferred feed lookup.
+    folder_inferred: bool,
     notes_loaded: bool,
     /// The editor's text at the last look, and the text on disk. They differ while typing.
     seen: String,
@@ -453,6 +467,7 @@ impl Live {
             transcript_error: None,
             panel_open: false,
             folder: None,
+            folder_inferred: false,
             notes_loaded: false,
             seen: String::new(),
             saved: String::new(),
@@ -507,6 +522,7 @@ impl Live {
 
     pub fn scene_pending(mut self, id: &str) -> Self {
         self.folder = Some(PathBuf::from(id));
+        self.folder_inferred = false;
         self
     }
 
@@ -579,6 +595,7 @@ impl State {
                 Ok(Some(folder)) => {
                     live.recovered = None;
                     live.folder = Some(folder);
+                    live.folder_inferred = false;
                     live.saved = text;
                     live.save_unconfirmed = false;
                     if self.live_notes.text == live.saved {
@@ -853,6 +870,7 @@ impl State {
                         sidenote::core::meeting_parts::inputs(&sidenote::core::state_dir())
                             .join(&m.id),
                     );
+                    live.folder_inferred = false;
                     live.session = Some(m);
                 }
             }
@@ -1161,6 +1179,7 @@ impl State {
             let was_open = self.on_live();
             if let Some(live) = &mut self.live {
                 live.folder = Some(folder.clone());
+                live.folder_inferred = false;
             }
             if !self.live_close() {
                 return;
@@ -1224,13 +1243,28 @@ fn feed_loop(
                 f.stamp,
             )
         };
+        // Remember how the folder was found: an id hint resolves explicitly, while the
+        // time window only infers. A folder already held needs no lookup and keeps its source.
+        let mut resolved_source = None;
         if folder.is_none() {
-            folder = if explicit_only {
-                hint.as_deref()
-                    .and_then(|id| feed_io::find_folder_explicit(&root, id))
+            if explicit_only {
+                folder = hint
+                    .as_deref()
+                    .and_then(|id| feed_io::find_folder_explicit(&root, id));
+                if folder.is_some() {
+                    resolved_source = Some(FolderSource::Explicit);
+                }
+            } else if hint.is_some() {
+                folder = feed_io::find_folder(&root, hint.as_deref(), start_ms);
+                if folder.is_some() {
+                    resolved_source = Some(FolderSource::Explicit);
+                }
             } else {
-                feed_io::find_folder(&root, hint.as_deref(), start_ms)
-            };
+                folder = feed_io::find_folder(&root, hint.as_deref(), start_ms);
+                if folder.is_some() {
+                    resolved_source = Some(FolderSource::Inferred);
+                }
+            }
         }
         let Some(folder) = folder else {
             continue;
@@ -1264,6 +1298,9 @@ fn feed_loop(
         f.transcript = summary.transcript;
         f.summary_skip = summary.summary_skip;
         f.notes_problem = notes_problem;
+        if let Some(source) = resolved_source {
+            f.folder_source = source;
+        }
         f.folder = Some(folder);
         match read {
             Ok(Read::Waiting | Read::Same) => {
@@ -1385,6 +1422,18 @@ impl State {
         );
         {
             let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+            if explicit_only && !feed.explicit_only {
+                // Hex caps just confirmed explicit ids. A lookup that started under time
+                // inference must not publish, and any inferred folder must go.
+                feed.version += 1;
+                if feed.folder_source == FolderSource::Inferred {
+                    feed.folder = None;
+                }
+                if live.folder_inferred {
+                    live.folder = None;
+                    live.folder_inferred = false;
+                }
+            }
             feed.explicit_only = explicit_only;
             if feed.hint.is_none() {
                 feed.hint = hint;
@@ -1394,6 +1443,8 @@ impl State {
             }
             if live.folder.is_none() {
                 live.folder = feed.folder.clone();
+                live.folder_inferred =
+                    feed.folder.is_some() && feed.folder_source == FolderSource::Inferred;
             }
             if feed.version != live.shown_version {
                 live.shown_version = feed.version;
@@ -1465,7 +1516,13 @@ impl State {
         if live.queued.back() == Some(&text) {
             return false;
         }
-        let folder = live.folder.clone();
+        // In explicit mode an inferred folder is never the meeting: resolve by hint
+        // instead, or fall back to the recovery copy when there is no hint.
+        let folder = if explicit_only && live.folder_inferred {
+            None
+        } else {
+            live.folder.clone()
+        };
         let resolve_folder = !live.recovering_part;
         let recovery = self
             .store
@@ -3013,6 +3070,125 @@ mod writer_tests {
         assert!(state.live_close_after(Duration::from_secs(1)));
         assert_eq!(feed_io::read_notes(root.path()), "The latest draft");
         assert!(!root.path().join("unsaved-notes").exists());
+    }
+
+    fn explicit_caps(state: &mut State) {
+        use sidenote::hex_engine::{Capabilities, Feature, Support};
+        state.hex.caps = Some(Capabilities::from([(
+            Feature::ConfirmedStartId,
+            Support::Supported,
+        )]));
+    }
+
+    fn flip_fixture() -> State {
+        let mut state = State::new();
+        let mut live = Live::new(Phase::Recording, HashSet::new());
+        live.notes_loaded = true;
+        state.live = Some(live);
+        state.live_open = true;
+        state.live_notes = TextEdit::new("");
+        state
+    }
+
+    #[test]
+    fn explicit_flip_bumps_version_so_inferred_lookups_cannot_publish() {
+        let mut state = flip_fixture();
+        state.live_tick();
+        // A lookup starting now snapshots this generation before resolving.
+        let generation = state.live.as_ref().unwrap().feed.lock().unwrap().version;
+        explicit_caps(&mut state);
+        state.live_tick();
+        let after = state.live.as_ref().unwrap().feed.lock().unwrap().version;
+        assert!(
+            after > generation,
+            "the flip must bump feed.version so generation {generation} cannot publish"
+        );
+    }
+
+    #[test]
+    fn inferred_folder_drops_on_flip_and_save_recovers() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = flip_fixture();
+        state.store.root = root.path().to_owned();
+        let inferred = root.path().join("inferred-folder");
+        {
+            let live = state.live.as_mut().unwrap();
+            let mut feed = live.feed.lock().unwrap();
+            feed.folder = Some(inferred.clone());
+            feed.folder_source = FolderSource::Inferred;
+        }
+        // Legacy mode adopts the time-inferred folder onto the page.
+        state.live_tick();
+        {
+            let live = state.live.as_ref().unwrap();
+            assert_eq!(live.folder.as_ref(), Some(&inferred));
+            assert!(live.folder_inferred);
+        }
+        explicit_caps(&mut state);
+        state.live_tick();
+        {
+            let live = state.live.as_ref().unwrap();
+            assert!(live.folder.is_none(), "inferred page folder must go");
+            assert!(!live.folder_inferred);
+            assert!(live.feed.lock().unwrap().folder.is_none());
+        }
+        // With no id hint the next save cannot resolve explicitly, so it recovers.
+        state.live_notes = TextEdit::new("unsaved draft");
+        let work = state.capture_live_work();
+        state.live_flush();
+        work.try_recv().expect("save queued")();
+        drop(work);
+        state.live_writer = None;
+        state.live_saved();
+        let live = state.live.as_ref().unwrap();
+        assert!(live.folder.is_none());
+        assert_eq!(live.recovered.as_deref(), Some("unsaved draft"));
+        assert_eq!(
+            std::fs::read_dir(root.path().join("unsaved-notes"))
+                .unwrap()
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn bound_folder_survives_explicit_flip() {
+        let mut state = flip_fixture();
+        let bound = PathBuf::from("bound-folder");
+        {
+            let live = state.live.as_mut().unwrap();
+            live.folder = Some(bound.clone());
+            live.folder_inferred = false;
+            let mut feed = live.feed.lock().unwrap();
+            feed.folder = Some(PathBuf::from("inferred-folder"));
+            feed.folder_source = FolderSource::Inferred;
+        }
+        let before = state.live.as_ref().unwrap().feed.lock().unwrap().version;
+        explicit_caps(&mut state);
+        state.live_tick();
+        let live = state.live.as_ref().unwrap();
+        assert_eq!(live.folder.as_ref(), Some(&bound));
+        assert!(!live.folder_inferred);
+        assert!(live.feed.lock().unwrap().folder.is_none());
+        assert!(live.feed.lock().unwrap().version > before);
+    }
+
+    #[test]
+    fn explicit_feed_folder_survives_flip() {
+        let mut state = flip_fixture();
+        let explicit = PathBuf::from("explicit-folder");
+        {
+            let live = state.live.as_mut().unwrap();
+            let mut feed = live.feed.lock().unwrap();
+            feed.folder = Some(explicit.clone());
+            feed.folder_source = FolderSource::Explicit;
+        }
+        explicit_caps(&mut state);
+        state.live_tick();
+        let live = state.live.as_ref().unwrap();
+        assert_eq!(live.feed.lock().unwrap().folder.as_ref(), Some(&explicit));
+        assert_eq!(live.folder.as_ref(), Some(&explicit));
+        assert!(!live.folder_inferred);
     }
 
     #[test]
