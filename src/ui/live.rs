@@ -847,6 +847,12 @@ impl State {
             self.open_live();
             return;
         }
+        if hex::should_auto_launch_on_user(&self.hex) {
+            hex::record_auto_launch(&mut self.hex, Instant::now());
+            self.open_installed_hex();
+            self.hex.connection.finish_action();
+            return;
+        }
         if hex::start_blocked(self).is_some() {
             self.hex.connection.finish_action();
             return;

@@ -4,7 +4,8 @@ use sidenote::hex_install;
 
 const CHECK_FAILED: &str =
     "Could not check Hex. Open Settings > Hex and dictation and check again.";
-fn install_scene() -> bool {
+const OPEN_HEX_SPAWN_FAILED: &str = "Could not open Hex. Open it from the Start menu.";
+pub(super) fn install_scene() -> bool {
     rune::tooling::headless_run().is_some()
         || sidenote::env_var("SIDENOTE_BENCH_OFFSCREEN").is_some()
 }
@@ -70,6 +71,9 @@ impl State {
         self.hex.installation = installation;
         if let Some(error) = error {
             self.hex.install = InstallState::Failed(error);
+            if error == OPEN_HEX_SPAWN_FAILED {
+                self.hex.launch_failed = true;
+            }
         }
         if self.hex.installation != Installation::Checking
             && std::mem::take(&mut self.hex.setup_on_missing)
@@ -111,7 +115,7 @@ impl State {
     }
 
     #[cfg(windows)]
-    fn open_installed_hex(&mut self) {
+    pub(in crate::ui) fn open_installed_hex(&mut self) {
         if install_scene() || !matches!(self.hex.installation, Installation::Installed { .. }) {
             return;
         }
@@ -130,7 +134,7 @@ impl State {
                     .stderr(Stdio::null())
                     .spawn()
                     .is_err());
-            let error = failed.then_some("Could not open Hex. Open it from the Start menu.");
+            let error = failed.then_some(OPEN_HEX_SPAWN_FAILED);
             (installation, error)
         });
     }
@@ -164,9 +168,7 @@ impl State {
         }
     }
     #[cfg(not(windows))]
-    fn open_installed_hex(&mut self) {
-        self.hex.install = InstallState::Failed("Opening Hex is unavailable on Linux.");
-    }
+    pub(in crate::ui) fn open_installed_hex(&mut self) {}
     #[cfg(not(windows))]
     fn hex_download_page(&mut self) {
         self.hex.install = InstallState::Failed("Hex installation is unavailable on Linux.");
@@ -279,6 +281,60 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
         && matches!(h.installation, Installation::Installed { .. })
     {
         return None;
+    }
+    if super::auto_launch_failed_copy(h) {
+        let retry = button("Try again", "hex-setup-retry", ButtonRole::Primary, p)
+            .disabled(h.install.busy())
+            .on_press(|s: &mut State| {
+                super::reset_auto_launch(&mut s.hex);
+                if super::should_auto_launch_on_user(&s.hex) {
+                    super::record_auto_launch(&mut s.hex, Instant::now());
+                    s.open_installed_hex();
+                }
+            });
+        return Some(
+            col()
+                .key("hex-setup")
+                .w_full()
+                .px(20.0)
+                .py(20.0)
+                .mt(16.0)
+                .mb(16.0)
+                .gap(12.0)
+                .fill(p.card)
+                .border(1.0, p.line)
+                .radius(10.0)
+                .child(roles::SECTION.wrap(super::RECORDER_DID_NOT_START, p.ink))
+                .child(
+                    roles::SMALL
+                        .wrap(super::RECORDER_DID_NOT_START.to_string(), p.warn)
+                        .key("hex-install-progress")
+                        .role("alert"),
+                )
+                .child(row().w_full().flex_wrap().gap(8.0).child(retry)),
+        );
+    }
+    if super::auto_launch_starting(h) {
+        return Some(
+            col()
+                .key("hex-setup")
+                .w_full()
+                .px(20.0)
+                .py(20.0)
+                .mt(16.0)
+                .mb(16.0)
+                .gap(12.0)
+                .fill(p.card)
+                .border(1.0, p.line)
+                .radius(10.0)
+                .child(roles::SECTION.wrap(super::STARTING_RECORDER, p.ink))
+                .child(
+                    roles::SMALL
+                        .wrap(super::STARTING_RECORDER.to_string(), p.soft)
+                        .key("hex-install-progress")
+                        .role("status"),
+                ),
+        );
     }
     let (title, message) = match (&h.install, &h.installation) {
         (InstallState::Idle, Installation::Checking) => ("Checking Hex", CHECKING.into()),
@@ -703,5 +759,112 @@ mod tests {
         state.hex.busy_keys.remove("meetings.enabled");
         state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
         assert_no_auto_call(&mut state);
+    }
+
+    fn launch_state() -> State {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
+        state.hex.installation = Installation::Installed {
+            version: "test".into(),
+            exe: "fixture/hex.exe".into(),
+        };
+        state.hex.install = InstallState::Idle;
+        state
+    }
+
+    fn observe_not_running(state: &mut State) {
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| {
+            Err(HexError::HexNotRunning)
+        })));
+    }
+
+    #[test]
+    fn first_not_running_sample_launches_once_then_cooldown_holds() {
+        let mut state = launch_state();
+        observe_not_running(&mut state);
+        assert_eq!(state.hex.launch_attempts, 1);
+        assert!(state.hex.launch_last_at.is_some());
+        observe_not_running(&mut state);
+        assert_eq!(
+            state.hex.launch_attempts, 1,
+            "repeat inside cooldown must not"
+        );
+    }
+
+    #[test]
+    fn cooldown_expiry_retries_until_the_cap() {
+        let mut state = launch_state();
+        observe_not_running(&mut state);
+        assert_eq!(state.hex.launch_attempts, 1);
+        for expected in 2..=super::super::AUTO_LAUNCH_MAX {
+            state.hex.launch_last_at = Some(
+                std::time::Instant::now()
+                    - super::super::AUTO_LAUNCH_COOLDOWN
+                    - std::time::Duration::from_secs(1),
+            );
+            observe_not_running(&mut state);
+            assert_eq!(state.hex.launch_attempts, expected);
+        }
+        state.hex.launch_last_at = Some(
+            std::time::Instant::now()
+                - super::super::AUTO_LAUNCH_COOLDOWN
+                - std::time::Duration::from_secs(1),
+        );
+        observe_not_running(&mut state);
+        assert_eq!(state.hex.launch_attempts, super::super::AUTO_LAUNCH_MAX);
+        assert!(super::super::auto_launch_failed(&state.hex));
+    }
+
+    #[test]
+    fn running_sample_resets_the_attempt_count() {
+        let mut state = launch_state();
+        observe_not_running(&mut state);
+        assert_eq!(state.hex.launch_attempts, 1);
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(off(false)))));
+        assert_eq!(state.hex.launch_attempts, 0);
+        assert!(state.hex.launch_last_at.is_none());
+    }
+
+    #[test]
+    fn new_meeting_triggers_one_attempt_inside_the_cooldown() {
+        let mut state = launch_state();
+        observe_not_running(&mut state);
+        assert_eq!(state.hex.launch_attempts, 1);
+        state.new_meeting_continue();
+        assert_eq!(state.hex.launch_attempts, 2);
+    }
+
+    #[test]
+    fn in_flight_and_failed_copy_appear_without_hex() {
+        let mut state = launch_state();
+        observe_not_running(&mut state);
+        assert!(super::super::auto_launch_starting(&state.hex));
+        assert_eq!(
+            super::super::recorder_start_block_reason(&state),
+            Some(super::super::STARTING_RECORDER)
+        );
+        assert!(!super::super::STARTING_RECORDER.contains("Hex"));
+        state.hex.launch_attempts = super::super::AUTO_LAUNCH_MAX;
+        assert!(super::super::auto_launch_failed_copy(&state.hex));
+        assert_eq!(
+            super::super::recorder_start_block_reason(&state),
+            Some(super::super::RECORDER_DID_NOT_START)
+        );
+        assert!(!super::super::RECORDER_DID_NOT_START.contains("Hex"));
+    }
+
+    #[test]
+    fn try_again_resets_the_cap_and_launches() {
+        let mut state = launch_state();
+        observe_not_running(&mut state);
+        state.hex.launch_attempts = super::super::AUTO_LAUNCH_MAX;
+        assert!(super::super::auto_launch_failed_copy(&state.hex));
+        super::super::reset_auto_launch(&mut state.hex);
+        assert_eq!(state.hex.launch_attempts, 0);
+        assert!(super::super::should_auto_launch_on_user(&state.hex));
+        super::super::record_auto_launch(&mut state.hex, std::time::Instant::now());
+        assert_eq!(state.hex.launch_attempts, 1);
+        assert!(super::super::auto_launch_starting(&state.hex));
     }
 }

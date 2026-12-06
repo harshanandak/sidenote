@@ -47,6 +47,65 @@ const MEETINGS_GETTING_READY: &str = "Getting recording ready...";
 /// How often the forwarder looks for a visibility change while the window is visible.
 const FORWARD_TICK: Duration = Duration::from_millis(500);
 
+// ---- automatic Hex launch -------------------------------------------------------------------
+
+/// At most one launch per cooldown and three launches per app session.
+pub(super) const AUTO_LAUNCH_COOLDOWN: Duration = Duration::from_secs(120);
+pub(super) const AUTO_LAUNCH_MAX: u32 = 3;
+pub(super) const STARTING_RECORDER: &str = "Starting the recorder…";
+pub(super) const RECORDER_DID_NOT_START: &str = "The recorder did not start.";
+
+/// Installed but closed, or a finished install that still needs Hex opened.
+pub(super) fn auto_launch_eligible(h: &HexState) -> bool {
+    h.stopped()
+        && (matches!(h.installation, Installation::Installed { .. })
+            || h.install == InstallState::Complete)
+}
+
+pub(super) fn auto_launch_failed(h: &HexState) -> bool {
+    h.launch_failed || h.launch_attempts >= AUTO_LAUNCH_MAX
+}
+
+fn auto_launch_guarded(h: &HexState) -> bool {
+    setup::install_scene() || h.install_busy()
+}
+
+/// New copy replaces the Open Hex prompts wherever the automatic path applies.
+pub(super) fn auto_launch_starting(h: &HexState) -> bool {
+    !auto_launch_guarded(h) && auto_launch_eligible(h) && !auto_launch_failed(h)
+}
+
+pub(super) fn auto_launch_failed_copy(h: &HexState) -> bool {
+    !auto_launch_guarded(h) && auto_launch_eligible(h) && auto_launch_failed(h)
+}
+
+/// Sample path: at most one attempt per cooldown, still capped. `now` is injected.
+pub(super) fn should_auto_launch_on_sample(h: &HexState, now: Instant) -> bool {
+    if auto_launch_guarded(h) || !auto_launch_eligible(h) || auto_launch_failed(h) {
+        return false;
+    }
+    match h.launch_last_at {
+        None => true,
+        Some(last) => now.saturating_duration_since(last) >= AUTO_LAUNCH_COOLDOWN,
+    }
+}
+
+/// New meeting path: one attempt even inside the cooldown, still capped.
+pub(super) fn should_auto_launch_on_user(h: &HexState) -> bool {
+    !auto_launch_guarded(h) && auto_launch_eligible(h) && !auto_launch_failed(h)
+}
+
+pub(super) fn record_auto_launch(h: &mut HexState, now: Instant) {
+    h.launch_attempts = h.launch_attempts.saturating_add(1);
+    h.launch_last_at = Some(now);
+}
+
+pub(super) fn reset_auto_launch(h: &mut HexState) {
+    h.launch_attempts = 0;
+    h.launch_last_at = None;
+    h.launch_failed = false;
+}
+
 // ---- window visibility ----------------------------------------------------------------------
 
 #[cfg(windows)]
@@ -227,6 +286,9 @@ pub struct HexState {
     pub(super) meetings_auto_failures: u32,
     pub(super) meetings_auto_failure_lease: Option<(u64, String)>,
     pub(super) meetings_auto_retry_at: Option<Instant>,
+    pub(super) launch_attempts: u32,
+    pub(super) launch_last_at: Option<Instant>,
+    pub(super) launch_failed: bool,
     installation: Installation,
     install_check_pending: bool,
     pub(super) setup_on_missing: bool,
@@ -308,6 +370,9 @@ impl Default for HexState {
             meetings_auto_failures: 0,
             meetings_auto_failure_lease: None,
             meetings_auto_retry_at: None,
+            launch_attempts: 0,
+            launch_last_at: None,
+            launch_failed: false,
             installation,
             install_check_pending: false,
             setup_on_missing: true,
@@ -1014,6 +1079,12 @@ impl State {
             self.hex_check_stop();
         }
         self.hex.status = Some(r);
+        if running {
+            reset_auto_launch(&mut self.hex);
+        } else if should_auto_launch_on_sample(&self.hex, now) {
+            record_auto_launch(&mut self.hex, now);
+            self.open_installed_hex();
+        }
         let stopped = matches!(
             self.hex.status,
             Some(Err(HexError::HexNotRunning | HexError::Unsupported(_)))
@@ -2179,7 +2250,13 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
     {
         Some("Install Hex in Settings > Hex and dictation to record and transcribe.")
     } else if matches!(h.status, Some(Err(HexError::HexNotRunning))) {
-        Some("Open Hex, then try New meeting again.")
+        if auto_launch_failed_copy(h) {
+            Some(RECORDER_DID_NOT_START)
+        } else if auto_launch_starting(h) {
+            Some(STARTING_RECORDER)
+        } else {
+            Some("Open Hex, then try New meeting again.")
+        }
     } else if h.status.is_none() || h.caps_loading {
         Some(CHECKING)
     } else if !h.running() {
