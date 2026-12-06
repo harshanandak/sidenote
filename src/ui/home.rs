@@ -31,11 +31,14 @@ fn recent_meetings(meetings: &[Meeting], now: DateTime<Local>) -> impl Iterator<
         .filter(move |m| m.started.is_some_and(in_window))
 }
 
-fn needs_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
+fn owned_by_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
     let owned = |name| !owner.is_empty() && people::key(&teams.owner_name(name)) == owner;
-    !task.done
-        && task.status != TaskStatus::Waiting
-        && (task.mine == Some(true) || task.owner.as_deref().is_some_and(owned))
+    super::tasks::owner_name(task).is_some_and(|(_, me)| me)
+        || task.owner.as_deref().is_some_and(owned)
+}
+
+fn needs_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
+    !task.done && task.status != TaskStatus::Waiting && owned_by_you(task, owner, teams)
 }
 
 // The profile name the sidebar shows; engine_settings.owner_name is only a legacy import snapshot.
@@ -385,11 +388,11 @@ fn task_sections<'a>(
         .iter()
         .filter(|task| !task.done && !is_cleared(task, cutoff))
     {
-        let mine = needs_you(task, &owner, teams);
+        let owned = owned_by_you(task, &owner, teams);
         // Status, not waiting_on: a finished blocker turns the task back to Todo but keeps the link.
-        if task.status == TaskStatus::Waiting || (!mine && task.owner.is_some()) {
+        if !owned && (task.status == TaskStatus::Waiting || task.owner.is_some()) {
             waiting.push(task);
-        } else if mine {
+        } else if needs_you(task, &owner, teams) {
             needs.push(task);
         }
     }
@@ -1962,6 +1965,97 @@ mod tests {
         assert!(rt.state.filter == Filter::Peers);
         assert!(rt.state.page() == Page::Meetings);
         assert!(rt.state.selected.is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn waiting_on_others_excludes_device_owner_names_and_aliases() {
+        use rune::{Env, Runtime, text::TextSystem};
+
+        if in_parent("waiting_on_others_excludes_device_owner_names_and_aliases") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.ai_notes.settings = Some(profile("Casey Morgan"));
+        state.tasks.teams = serde_json::from_value(serde_json::json!({
+            "teams": [{
+                "name": "Product",
+                "members": ["Casey Morgan", "Dana Ortiz"],
+                "aliases": {"C. Morgan": "Casey Morgan"}
+            }]
+        }))
+        .unwrap();
+        let summary = r#"{"title":"Weekly sync","todo":[
+            {"task":"Primary todo task","owner":"Casey Morgan"},
+            {"task":"Alias todo task","owner":"C. Morgan"},
+            {"task":"Primary waiting task","owner":"Casey Morgan","status":"waiting","waiting_on":{"text":"Legal review"}},
+            {"task":"Alias waiting task","owner":"C. Morgan","status":"waiting","waiting_on":{"text":"Finance check"}},
+            {"task":"Me waiting task","status":"waiting","waiting_on":{"text":"Security review"}},
+            {"task":"Dana waiting task","owner":"Dana Ortiz","status":"waiting","waiting_on":{"text":"Vendor quote"}}
+        ]}"#;
+        state.meetings = vec![meeting(root.path(), TODAY, summary)];
+        state.tasks.all = build_tasks(
+            &state.meetings,
+            &state.tasks.pipeline,
+            &state.tasks.projects,
+            &state.tasks.overrides,
+            &state.tasks.checked,
+        );
+        state.tasks.all[4].mine = Some(true);
+        state.go_home();
+
+        let (needs, waiting) = task_sections(
+            &state.tasks.all,
+            your_name(&state),
+            &state.tasks.teams,
+            state.tasks.cutoff,
+            TODAY,
+        );
+        let need_titles: Vec<_> = needs.iter().map(|t| t.title.as_str()).collect();
+        let waiting_titles: Vec<_> = waiting.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(need_titles, ["Primary todo task", "Alias todo task"]);
+        assert_eq!(waiting_titles, ["Dana waiting task"]);
+
+        let mut rt = Runtime::with_text(
+            state,
+            super::super::view,
+            (1300.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        settle(&mut rt);
+
+        assert!(rt.find("home-needs-you").is_some());
+        assert!(rt.find("home-waiting").is_some());
+        let elements = rt.elements();
+        let waiting_texts: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.contains("/home-waiting/"))
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        let needs_texts: Vec<_> = elements
+            .iter()
+            .filter(|e| e.path.contains("/home-needs-you/") && !e.path.contains("/home-waiting/"))
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        assert!(waiting_texts.contains(&"Dana waiting task"));
+        for excluded in [
+            "Primary waiting task",
+            "Alias waiting task",
+            "Me waiting task",
+            "Primary todo task",
+            "Alias todo task",
+        ] {
+            assert!(
+                !waiting_texts.contains(&excluded),
+                "{excluded} in Waiting on others"
+            );
+        }
+        assert!(needs_texts.contains(&"Primary todo task"));
+        assert!(needs_texts.contains(&"Alias todo task"));
+        assert_eq!(task_counts(&rt.state, TODAY), (2, 0));
         isolated_process::acknowledge_pass();
     }
 }
