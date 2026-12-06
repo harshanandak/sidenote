@@ -1,5 +1,101 @@
 use super::*;
-use sidenote::hex_engine::{StartFailure, StartOutcome};
+use crate::ui::live::Phase;
+use sidenote::hex_engine::{Capabilities, Feature, StartFailure, StartOutcome, Support};
+
+fn confirmed_caps() -> Capabilities {
+    Capabilities::from([
+        (Feature::RecordStart, Support::Supported),
+        (Feature::RecordStop, Support::Supported),
+        (Feature::ConfirmedStartId, Support::Supported),
+    ])
+}
+
+fn recording_manifest(id: &str, at: i64) {
+    let folder = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&folder).unwrap();
+    let manifest =
+        serde_json::json!({"status":"recording","id":id,"created_at_ms":at,"duration_ms":1000});
+    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+}
+
+fn take_start_done(rt: &mut Runtime<State>) -> Event {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let event = rt
+            .state
+            .events_rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("Start result");
+        if matches!(&event, Event::Hex(Msg::StartDone(..))) {
+            return event;
+        }
+        rt.update(|state, _| state.apply_event(event));
+    }
+}
+
+fn start_with_reply(
+    api: &Fixture,
+    rt: &mut Runtime<State>,
+    reply: String,
+) -> (u64, StartOutcome, i64) {
+    let release = hold_start(api, false, false, "idle");
+    {
+        let mut data = api.data.lock().unwrap();
+        data.start_reply = Some((200, reply));
+    }
+    click_new(rt);
+    wait_starts(api, 1);
+    let pending = session(rt).pending_start_ms.expect("pending start");
+    recording_manifest("300-3", pending);
+    release.send(()).expect("release the Start reply");
+    match take_start_done(rt) {
+        Event::Hex(Msg::StartDone(sequence, outcome)) => (sequence, outcome, pending),
+        _ => panic!("expected StartDone"),
+    }
+}
+
+fn apply_start_done(rt: &mut Runtime<State>, sequence: u64, outcome: StartOutcome) {
+    rt.update(|state, _| state.apply_event(Event::Hex(Msg::StartDone(sequence, outcome))));
+}
+
+#[test]
+fn confirmed_start_id_binds_the_requesting_attempt() {
+    if isolated_api_test("start::start_outcome::confirmed_start_id_binds_the_requesting_attempt") {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    rt.update(|state, _| state.hex_apply(Msg::Caps("test".into(), Ok(confirmed_caps()))));
+    let reply = serde_json::json!({"version":6,"status":"done","message":"Synthetic title","changed":true,"id":"300-3"}).to_string();
+    let (sequence, outcome, pending) = start_with_reply(&api, &mut rt, reply);
+    // A late reply for another sequence claims nothing.
+    apply_start_done(
+        &mut rt,
+        sequence + 1,
+        StartOutcome::AcceptedConfirmed("300-3".into()),
+    );
+    assert!(rt.state.hex.start_command.is_some());
+    assert!(session(&rt).pending_start_ms.is_some());
+    assert!(session(&rt).parts.is_empty());
+    assert!(matches!(outcome, StartOutcome::AcceptedConfirmed(ref id) if id == "300-3"));
+    apply_start_done(&mut rt, sequence, outcome);
+    let after = session(&rt);
+    assert_eq!(after.pending_start_ms, None);
+    assert_eq!(after.parts.len(), 1);
+    assert_eq!(after.parts[0].id, "300-3");
+    assert_eq!(after.parts[0].started_ms, pending);
+    assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
+    // A later status poll for the bound recording must not claim it a second time.
+    {
+        let mut data = api.data.lock().unwrap();
+        data.meeting_state = Some("recording");
+        data.id = Some("300-3");
+    }
+    deliver_status(&mut rt);
+    let after = session(&rt);
+    assert_eq!(after.pending_start_ms, None);
+    assert_eq!(after.parts.len(), 1);
+    assert_eq!(after.parts[0].id, "300-3");
+}
 
 #[test]
 fn record_start_delivers_and_logs_the_typed_http_outcome() {
@@ -78,7 +174,7 @@ fn record_start_delivers_and_logs_the_typed_http_outcome() {
                 .expect("Start result");
             if let Event::Hex(Msg::StartDone(_, outcome)) = &event {
                 let actual = match outcome {
-                    StartOutcome::Accepted => Ok(true),
+                    StartOutcome::Accepted | StartOutcome::AcceptedConfirmed(_) => Ok(true),
                     StartOutcome::Unchanged => Ok(false),
                     StartOutcome::Failed { kind, .. } => Err(*kind),
                 };
@@ -113,4 +209,124 @@ fn record_start_delivers_and_logs_the_typed_http_outcome() {
         assert!(!log.contains("Synthetic title") && !log.contains("synthetic-private-code"));
         rt.update(|state, _| state.parts_start_failed());
     }
+}
+
+#[test]
+fn unconfirmed_start_replies_do_not_claim_a_recording() {
+    if isolated_api_test("start::start_outcome::unconfirmed_start_replies_do_not_claim_a_recording")
+    {
+        return;
+    }
+    let replies = [
+        (
+            serde_json::json!({"version":6,"status":"done","message":"Synthetic title","changed":true}),
+            false,
+        ),
+        (
+            serde_json::json!({"version":6,"status":"done","message":"Synthetic title","changed":false,"id":"300-3"}),
+            true,
+        ),
+    ];
+    for (reply, unchanged) in replies {
+        let (api, mut rt) = fixture_runtime();
+        rt.update(|state, _| state.hex_apply(Msg::Caps("test".into(), Ok(confirmed_caps()))));
+        let (sequence, outcome, _) = start_with_reply(&api, &mut rt, reply.to_string());
+        assert_eq!(matches!(outcome, StartOutcome::Unchanged), unchanged);
+        assert!(!matches!(outcome, StartOutcome::AcceptedConfirmed(_)));
+        apply_start_done(&mut rt, sequence, outcome);
+        assert!(session(&rt).pending_start_ms.is_some());
+        assert!(session(&rt).parts.is_empty());
+        // The new pin leaves status correlation off, so a later poll adopts nothing.
+        {
+            let mut data = api.data.lock().unwrap();
+            data.meeting_state = Some("recording");
+            data.id = Some("300-3");
+        }
+        deliver_status(&mut rt);
+        assert!(session(&rt).pending_start_ms.is_some());
+        assert!(session(&rt).parts.is_empty());
+        rt.update(|state, _| state.parts_start_failed());
+    }
+}
+
+#[test]
+fn malformed_start_ids_are_rejected() {
+    if isolated_api_test("start::start_outcome::malformed_start_ids_are_rejected") {
+        return;
+    }
+    let long = "9".repeat(101);
+    for bad in ["", "../300-3", "300/3", "300-3/../4", "bad", long.as_str()] {
+        let (api, mut rt) = fixture_runtime();
+        rt.update(|state, _| state.hex_apply(Msg::Caps("test".into(), Ok(confirmed_caps()))));
+        let reply = serde_json::json!({"version":6,"status":"done","message":"Synthetic title","changed":true,"id":bad}).to_string();
+        let (sequence, outcome, _) = start_with_reply(&api, &mut rt, reply);
+        assert_eq!(outcome, StartOutcome::Accepted, "admitted {bad:?}");
+        apply_start_done(&mut rt, sequence, outcome);
+        assert!(session(&rt).pending_start_ms.is_some());
+        assert!(session(&rt).parts.is_empty());
+        rt.update(|state, _| state.parts_start_failed());
+    }
+}
+
+#[test]
+fn refused_start_does_not_claim_a_recording() {
+    if isolated_api_test("start::start_outcome::refused_start_does_not_claim_a_recording") {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    rt.update(|state, _| state.hex_apply(Msg::Caps("test".into(), Ok(confirmed_caps()))));
+    let reply = serde_json::json!({"version":6,"status":"error","code":"busy"}).to_string();
+    let (sequence, outcome, _) = start_with_reply(&api, &mut rt, reply);
+    let meeting = session(&rt).id.clone();
+    assert!(
+        matches!(
+            outcome,
+            StartOutcome::Failed {
+                kind: StartFailure::Busy,
+                ..
+            }
+        ),
+        "unexpected {outcome:?}"
+    );
+    apply_start_done(&mut rt, sequence, outcome);
+    assert!(
+        rt.state
+            .live
+            .as_ref()
+            .is_none_or(|live| live.session.as_ref().is_none_or(|m| m.parts.is_empty()))
+    );
+    let root = sidenote::core::state_dir();
+    assert!(
+        sidenote::core::meeting_parts::read(&root, &meeting)
+            .unwrap()
+            .is_none_or(|saved| saved.parts.is_empty())
+    );
+}
+
+#[test]
+fn old_pin_keeps_status_correlation_for_start() {
+    if isolated_api_test("start::start_outcome::old_pin_keeps_status_correlation_for_start") {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    let reply = serde_json::json!({"version":6,"status":"done","message":"Synthetic title","changed":true,"id":"300-3"}).to_string();
+    let (sequence, outcome, pending) = start_with_reply(&api, &mut rt, reply);
+    // Without the pin the reply id is ignored, like the old 8 s reply.
+    assert_eq!(outcome, StartOutcome::Accepted);
+    apply_start_done(&mut rt, sequence, outcome);
+    assert!(session(&rt).pending_start_ms.is_some());
+    assert!(session(&rt).parts.is_empty());
+    {
+        let mut data = api.data.lock().unwrap();
+        data.meeting_state = Some("recording");
+        data.id = Some("300-3");
+    }
+    deliver_status(&mut rt);
+    let after = session(&rt);
+    assert_eq!(after.pending_start_ms, None);
+    assert_eq!(after.parts.len(), 1);
+    assert_eq!(
+        (after.parts[0].id.as_str(), after.parts[0].started_ms),
+        ("300-3", pending)
+    );
 }

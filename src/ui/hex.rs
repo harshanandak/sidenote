@@ -225,6 +225,7 @@ pub struct HexState {
     meetings_setup_checked: bool,
     pub(super) meetings_auto_lease: Option<(u64, String)>,
     pub(super) meetings_auto_failures: u32,
+    pub(super) meetings_auto_failure_lease: Option<(u64, String)>,
     pub(super) meetings_auto_retry_at: Option<Instant>,
     installation: Installation,
     install_check_pending: bool,
@@ -305,6 +306,7 @@ impl Default for HexState {
             meetings_setup_checked: false,
             meetings_auto_lease: None,
             meetings_auto_failures: 0,
+            meetings_auto_failure_lease: None,
             meetings_auto_retry_at: None,
             installation,
             install_check_pending: false,
@@ -675,6 +677,7 @@ impl State {
                     Ok((sent, state)) => {
                         self.hex.row_errors.remove("meetings.enabled");
                         self.hex.meetings_auto_failures = 0;
+                        self.hex.meetings_auto_failure_lease = None;
                         self.hex.meetings_auto_retry_at = None;
                         self.hex.data_dirty = true;
                         self.hex_observed_event((sent, Ok(state)));
@@ -695,6 +698,12 @@ impl State {
                         if self.hex.meetings_auto_failures < 2 {
                             self.hex.meetings_auto_lease = None;
                         }
+                        let failed = self
+                            .hex
+                            .meetings_auto_lease
+                            .clone()
+                            .unwrap_or_else(|| self.hex.meetings_auto_lease_id());
+                        self.hex.meetings_auto_failure_lease = Some(failed);
                     }
                 }
             }
@@ -870,8 +879,13 @@ impl State {
                 {
                     return;
                 }
+                if let StartOutcome::AcceptedConfirmed(id) = &outcome {
+                    self.hex_bind_confirmed_start(&command, id);
+                }
                 let result = match outcome {
-                    StartOutcome::Accepted | StartOutcome::Unchanged => {
+                    StartOutcome::Accepted
+                    | StartOutcome::AcceptedConfirmed(_)
+                    | StartOutcome::Unchanged => {
                         if let Some(start) = &mut self.hex.start_observation {
                             start.resolved =
                                 Some((Instant::now(), matches!(outcome, StartOutcome::Unchanged)));
@@ -1007,12 +1021,28 @@ impl State {
         if stopped {
             self.hex.meetings_auto_lease = None;
             self.hex.meetings_auto_failures = 0;
+            self.hex.meetings_auto_failure_lease = None;
             self.hex.meetings_auto_retry_at = None;
+        } else {
+            // A restart between polls changes the lease without a stopped sample: old
+            // failures belong to the previous lease and must not block the new one.
+            let current = self.hex.meetings_auto_lease_id();
+            match &self.hex.meetings_auto_failure_lease {
+                Some(failed) if *failed != current => {
+                    self.hex.meetings_auto_failures = 0;
+                    self.hex.meetings_auto_failure_lease = None;
+                    self.hex.meetings_auto_retry_at = None;
+                }
+                None if self.hex.meetings_auto_failures > 0 => {
+                    self.hex.meetings_auto_failure_lease = Some(current);
+                }
+                _ => {}
+            }
         }
         self.maybe_auto_enable_meetings();
         // Decided after the auto enable could start; a backoff failure stays on the card.
         let show_meetings_setup = !self.hex.meetings_setup_checked
-            && !setup::meetings_auto_pending(&self.hex)
+            && !setup::meetings_auto_pending(self)
             && !self.hex.meetings_auto_retry_at.is_some_and(|at| now < at)
             && self
                 .hex
@@ -1117,13 +1147,7 @@ impl State {
         if self.hex.busy_keys.contains("meetings.enabled") || self.hex.meetings_auto_failures >= 2 {
             return false;
         }
-        if self.hex_recording()
-            || self.pending_recording_start()
-            || self.hex.record_busy
-            || self.hex.start_command.is_some()
-            || self.hex.start_observation.is_some()
-            || self.hex_stop_pending()
-        {
+        if setup::meetings_auto_start_blocked(self) {
             return false;
         }
         if self
@@ -1493,6 +1517,30 @@ impl State {
         Some(command)
     }
 
+    /// Binds a confirmed Start reply id to the attempt that sent it. Only the
+    /// matching active or persisted pending Start may claim the physical part;
+    /// a retired or superseded completion never reaches here.
+    fn hex_bind_confirmed_start(&mut self, command: &StartCommand, id: &str) {
+        if command.retired
+            || command.recording != self.live.as_ref().map(|live| live.recording_id)
+            || !sidenote::hex_engine::HexEngine::valid_recording_id(id)
+            || !self.hex.can(Feature::ConfirmedStartId)
+        {
+            return;
+        }
+        let Some(meeting) = command.meeting.as_deref() else {
+            return;
+        };
+        let pending_matches = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| session.id == meeting && session.pending_start_ms.is_some());
+        if pending_matches {
+            self.parts_confirm_start(id);
+        }
+    }
+
     pub fn hex_recording(&self) -> bool {
         self.hex.recording().is_some()
     }
@@ -1583,6 +1631,9 @@ impl State {
     pub(super) fn hex_can_attach_pending(&self) -> bool {
         self.hex_fresh_recording()
             && !self.hex_start_unresolved(None)
+            // New pins bind the Start reply id to the requesting attempt, so a
+            // status poll must not correlate an accepted Start to another recording.
+            && !self.hex.can(Feature::ConfirmedStartId)
             && self.hex.start_observation.as_ref().is_none_or(|start| {
                 start
                     .resolved
@@ -1803,7 +1854,7 @@ impl State {
             }
             live.recording_id
         });
-        self.hex_begin_stop(recording, pressed);
+        self.hex_begin_stop(recording, pressed, !expected_id.is_empty());
         self.hex_bind_stop_input(&expected_id, pressed_at, generate_notes);
         let command = RecordCommand::Stop(recording);
         let failure = Msg::RecordDispatchFailed(command);
@@ -1971,7 +2022,7 @@ fn indicator(s: &State, p: Palette) -> (Color, String) {
         Some(Err(HexError::Timeout)) => (p.warn, "Hex not answering".into()),
         Some(Err(_)) => (p.warn, "Hex unavailable".into()),
         Some(Ok(st)) if st.labs.state("meetings") == Some(false) => {
-            if setup::meetings_auto_pending(&s.hex) {
+            if setup::meetings_auto_pending(s) {
                 (p.warn, MEETINGS_GETTING_READY.into())
             } else {
                 (p.warn, "Recording needs setup".into())
@@ -2099,7 +2150,7 @@ fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
         .state()
         .is_some_and(|state| state.labs.state("meetings") == Some(false))
     {
-        Some(if setup::meetings_auto_pending(h) {
+        Some(if setup::meetings_auto_pending(s) {
             MEETINGS_GETTING_READY
         } else {
             "Recording needs setup. Open Settings > Hex and dictation."
@@ -3100,7 +3151,7 @@ pub(super) mod notes_stop_tests {
         state.hex_observed_event(sample_status(|| Ok(status(true))));
         assert!(state.hex_recording());
         let now = Instant::now();
-        state.hex_begin_stop(0, now);
+        state.hex_begin_stop(0, now, true);
         state.hex_stop_tick(now + Duration::from_secs(31), &mut Tx::default());
         assert!(state.hex_stop_unconfirmed() && state.hex_record_busy());
         state.hex_observed_event(sample_status(|| Ok(status(false))));

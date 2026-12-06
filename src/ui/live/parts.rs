@@ -658,6 +658,28 @@ impl State {
         }
     }
 
+    /// Claims the physical part a confirmed Start reply names for the pending
+    /// Start, the same adoption the status poll used to perform for old pins.
+    pub(in crate::ui) fn parts_confirm_start(&mut self, id: &str) {
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let Some(m) = &mut live.session else {
+            return;
+        };
+        if m.pending_start_ms.is_none() {
+            return;
+        }
+        if matches!(m.adopt_part(&root, &hex, Some(id), true), Ok(true)) {
+            live.generate_after_pause = false;
+            live.pause_save_pending = false;
+            live.recovering_part = false;
+            live.phase = Phase::Recording;
+        }
+    }
+
     pub(in crate::ui) fn parts_start_failed(&mut self) {
         self.hex_detach_start_command();
         let Some(live) = &mut self.live else {
