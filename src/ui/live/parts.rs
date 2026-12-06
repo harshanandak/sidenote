@@ -956,6 +956,7 @@ impl State {
             .and_then(|live| live.session.as_ref())
             .filter(|meeting| meeting.pending_start_ms.is_some() && meeting.parts.is_empty())
             .and_then(|meeting| meeting.pending_start_id.clone())
+            .filter(|_| self.hex_scoped_stop_supported())
         {
             self.hex_submit_scoped_stop(confirmed, generate_notes);
             return;

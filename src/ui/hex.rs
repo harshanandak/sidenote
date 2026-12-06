@@ -1814,6 +1814,11 @@ impl State {
         self.hex_submit_stop_with(displayed_id, None, generate_notes, HexEngine::record_stop);
     }
 
+    /// Without recorder-scoped Stop a pending Start has no manifest to check against.
+    pub(in crate::ui) fn hex_scoped_stop_supported(&self) -> bool {
+        self.hex.can(Feature::RecorderScopedStop)
+    }
+
     pub(super) fn hex_submit_scoped_stop(&mut self, part: String, generate_notes: bool) {
         self.hex_submit_stop_with(
             recording_id(self),

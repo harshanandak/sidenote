@@ -560,8 +560,13 @@ impl Meeting {
                     || next.parts.last().map(|part| &part.id)
                         != saved.parts.last().map(|part| &part.id)
                 {
+                    // The same attempt keeps an id confirmed since it was saved.
+                    if next.pending_start_ms != saved.pending_start_ms
+                        || next.pending_start_id.is_none()
+                    {
+                        next.pending_start_id = saved.pending_start_id.clone();
+                    }
                     next.pending_start_ms = saved.pending_start_ms;
-                    next.pending_start_id = saved.pending_start_id.clone();
                 }
                 next.terminal_reason = saved.terminal_reason;
             }

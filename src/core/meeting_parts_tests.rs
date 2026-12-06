@@ -2147,4 +2147,14 @@ fn confirmed_start_id_persists_with_the_pending_start_and_clears_with_it() {
     let stored = read(root, &saved.id).unwrap().unwrap();
     assert_eq!(stored.pending_start_ms, None);
     assert_eq!(stored.pending_start_id, None);
+
+    // Resuming a meeting that ended in Hex keeps the id confirmed for that attempt.
+    let mut ended = end_in_hex(root, &saved.id, "400-1").unwrap().unwrap();
+    ended.pending_start_ms = Some(500);
+    ended.save(root).unwrap();
+    assert!(ended.remember_confirmed_start(root, "500-1").unwrap());
+    let stored = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(stored.terminal_reason, Some(TerminalReason::EndedInHex));
+    assert_eq!(stored.pending_start_ms, Some(500));
+    assert_eq!(stored.pending_start_id.as_deref(), Some("500-1"));
 }
