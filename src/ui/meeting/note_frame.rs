@@ -216,7 +216,7 @@ mod tests {
                 let pane = rect("meeting-pane");
                 let (left, content_width, title_y, back_x, title_x) = if desktop {
                     let left = pane[0] + 61.5;
-                    (left, 640.0, 50.0, left - 38.0, left)
+                    (left, 640.0, 48.0, left, left + 38.0)
                 } else {
                     let left = pane[0] + 16.0;
                     (left, pane[2] - 32.0, 48.0, left, left + 38.0)

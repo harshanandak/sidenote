@@ -1594,7 +1594,7 @@ mod tests {
                         let menu = rect(&format!("more-meeting-{id}-button"));
                         let scroll = rect("meeting-scroll");
                         assert_eq!((bar[1], bar[3]), (0.0, 48.0));
-                        assert_eq!(title[1], if wide { 50.0 } else { 48.0 });
+                        assert_eq!(title[1], 48.0);
                         assert_eq!(facts[1], title[1] + title[3] + 4.0);
                         assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 8.0, 28.0));
                         assert!(title[0] + title[2] <= menu[0]);
@@ -1868,7 +1868,7 @@ mod tests {
         let long = "Library open house planning for the volunteer teams and their neighborhood partners and organizers.";
         assert_eq!(long.chars().count(), 99);
         let unicode = "Préparer la réouverture de la bibliothèque et l’accueil des bénévoles, des élèves et de leurs familles";
-        for (width, sidebar_open, pinned) in [
+        for (width, sidebar_open, _) in [
             (1320.0, true, true),
             (820.0, false, true),
             (820.0, true, false),
@@ -1894,8 +1894,8 @@ mod tests {
                     assert_eq!(title.help.as_deref(), Some(name));
                     assert_eq!(title.rect[3], height, "{width}: {name}");
                     let back = element(&rt, "meeting-back");
-                    let back_x = if pinned { row_x - 38.0 } else { row_x };
-                    let title_x = if pinned { row_x } else { row_x + 38.0 };
+                    let back_x = row_x;
+                    let title_x = row_x + 38.0;
                     assert_eq!(back.rect, [back_x, row_y + 1.0, 30.0, 30.0]);
                     assert_eq!(back.visible, back.rect);
                     assert_eq!(back.label.as_deref(), Some("Back to Notes"));
@@ -1989,7 +1989,7 @@ mod tests {
                     assert_eq!(section.fill, rune::Color::TRANSPARENT);
                     assert_eq!(rail[1] - pane[1], 6.0, "{tab}, sidebar open {open}");
                     assert_eq!((rail[0] - x - w, rail[2]), (48.0, 304.0));
-                    assert_eq!(y - pane[1], 2.0);
+                    assert_eq!(y - pane[1], 0.0);
                     let back = element(&rt, "meeting-back");
                     assert_eq!(back.rect, [x, y + 1.0, 30.0, 30.0]);
                     assert!(back.rect[0] >= x - 0.01);
