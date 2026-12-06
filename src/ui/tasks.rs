@@ -4658,13 +4658,18 @@ mod tests {
     }
 
     #[test]
-    fn tasks_header_places_actions_below_the_summary() {
+    fn tasks_header_places_actions_beside_the_summary() {
         let mut rt = tasks_page();
         rt.update(|s, _| seed_manual_tasks(&mut s.tasks, &[("open", false)]));
         rt.frame(0.0);
         let counts = rt.presented("tasks-counts").unwrap().0;
         let add = rt.presented("task-add").unwrap().0;
-        assert_eq!(add[1] - (counts[1] + counts[3]), 8.0);
+        // One header row: Add task sits right of the counts and shares their vertical band.
+        assert!(add[0] >= counts[0] + counts[2], "{add:?} {counts:?}");
+        assert!(
+            add[1] < counts[1] + counts[3] && counts[1] < add[1] + add[3],
+            "{add:?} {counts:?}"
+        );
     }
 
     #[test]
