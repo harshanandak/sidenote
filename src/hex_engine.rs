@@ -552,7 +552,7 @@ fn check_control_error(response: &Value) -> Result<()> {
                 code: match code {
                     "unknown-setting" | "read-only" | "invalid-value" | "shortcut-in-use"
                     | "feature-off" | "not-ready" | "busy" | "not-recording" | "failed"
-                    | "internal" | "unavailable" => Some(code.into()),
+                    | "internal" | "unavailable" | "meeting-mismatch" => Some(code.into()),
                     _ => None,
                 },
                 stderr_summary: "Hex refused the command; message and values suppressed",
@@ -1272,8 +1272,8 @@ impl HexEngine {
         let deadline = lease_at + CALL_TIMEOUT;
         // Pin both calls to one server lease; never rediscover a replacement between them.
         let endpoint = discovery().map_err(|_| refused("stop-unconfirmed"))?;
-        let request = |command| {
-            let reply = control_response_at(json!({"command":command}), &endpoint, deadline)?;
+        let request = |request: Value| {
+            let reply = control_response_at(request, &endpoint, deadline)?;
             if !supports_protocol(&reply["version"]) {
                 return Err(CompatibilityDetail::from_reply(
                     CompatibilityReason::StopResponseVersion,
@@ -1282,8 +1282,23 @@ impl HexEngine {
             }
             Ok(reply)
         };
+        if cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported) {
+            if expected_id.is_empty() {
+                return Err(refused("stop-unconfirmed"));
+            }
+            let reply = request(json!({"command":"meeting-stop","id":expected_id}))?;
+            if reply["status"] != "done" {
+                return Err(refused("stop-unconfirmed"));
+            }
+            // Only an explicit `changed: true` proves this recording stopped.
+            if reply["changed"] != true {
+                return Err(refused("not-recording"));
+            }
+            return Ok(());
+        }
         let sent = Instant::now();
-        let current = request("status").map_err(|_| refused("stop-unconfirmed"))?;
+        let current =
+            request(json!({"command":"status"})).map_err(|_| refused("stop-unconfirmed"))?;
         let meeting = &current["meeting"];
         let refusal = match meeting["state"].as_str() {
             Some("idle" | "stopped" | "complete" | "finished") => Some("not-recording"),
@@ -1325,7 +1340,7 @@ impl HexEngine {
             ));
         }
         // This is the legacy status-check fallback, not a recorder-enforced scoped Stop.
-        let reply = request("meeting-stop")?;
+        let reply = request(json!({"command":"meeting-stop"}))?;
         if reply["status"] != "done" {
             return Err(refused("stop-unconfirmed"));
         }
