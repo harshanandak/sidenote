@@ -437,6 +437,8 @@ struct Watch {
     next_silence: Duration,
     probe: Option<(PathBuf, Probe)>,
     attempted: BTreeSet<String>,
+    /// Capable pins never infer the recording folder from the clock.
+    explicit_only: bool,
 }
 impl Watch {
     fn finished(&mut self, id: &str, state: &Path) {
@@ -461,14 +463,13 @@ impl Watch {
         status: Option<&crate::hex_engine::EngineState>,
         (state, meetings): (&Path, &Path),
         now: Duration,
-        explicit_only: bool,
         mut stop: impl FnMut(&str) -> bool,
         mut log: impl FnMut(&str),
     ) {
         if !labs.measure_recording_files {
             self.probe = None;
         }
-        let id = status.and_then(|status| recording_id(status, meetings, explicit_only));
+        let id = status.and_then(|status| recording_id(status, meetings, self.explicit_only));
         let id = id.as_deref();
         if let Some(status) = status
             && matches!(
@@ -573,12 +574,12 @@ pub(crate) fn start_managed(log: fn(&str)) -> (Sender<String>, std::thread::Join
                 let status = (labs.stop_forgotten_recordings || labs.measure_recording_files)
                     .then(|| engine.status().ok())
                     .flatten();
+                watch.explicit_only = engine.confirmed_start_cached();
                 watch.tick(
                     labs,
                     status.as_ref(),
                     (&state, &meetings),
                     start.elapsed(),
-                    engine.confirmed_start_cached(),
                     |id| engine.stop_forgotten(id).is_ok(),
                     log,
                 );
@@ -669,7 +670,6 @@ mod tests {
             status,
             (root, &root.join("meetings")),
             Duration::from_secs(seconds),
-            false,
             |_| {
                 *calls += 1;
                 true
@@ -729,7 +729,6 @@ mod tests {
             Some(&recording),
             (&root, &root.join("meetings")),
             Duration::from_secs(1260),
-            false,
             |_| {
                 calls += 1;
                 true
@@ -1065,7 +1064,6 @@ mod tests {
                 Some(&recording),
                 (&state, &meetings),
                 Duration::from_secs(seconds),
-                false,
                 |_| {
                     *calls += 1;
                     true
