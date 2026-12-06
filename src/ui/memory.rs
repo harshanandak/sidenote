@@ -3816,6 +3816,10 @@ mod refresh_tests {
         });
         // Review shows the deck, whose first card is already on screen, so Down moves to the next.
         assert_eq!(rt.state.memory.cursor.as_deref(), Some("sample"));
+        rt.update(|s, tx| {
+            assert!(on_key(s, &Key::Up.into(), tx));
+        });
+        assert_eq!(rt.state.memory.cursor.as_deref(), Some("people-proposal"));
         click_memory_key(&mut rt, "memory-filter-type");
         assert!(has_text(&rt, "People (1)") && has_text(&rt, "All types (2)"));
         select_memory_item(&mut rt, "Decisions (1)");
