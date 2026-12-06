@@ -175,6 +175,211 @@ fn write_atomic_checked(
     store_io::atomic_write_checked(&target, &bytes, check)
 }
 
+/// 152a publisher: derive the Home preview through the shared home_rows rules
+/// and publish it atomically (refresh wiring lands in a follow-up).
+#[cfg_attr(not(test), allow(dead_code))]
+mod publisher {
+    use super::{
+        HomePreview, MAX_LABEL_BYTES, MAX_ROWS, MAX_TITLE_BYTES, PreviewContext, PreviewKind,
+        PreviewRow, RootIdentity, SCHEMA_VERSION, write_atomic_checked,
+    };
+    use crate::core::{
+        Meeting, Overrides, Pipeline, Projects, TaskItem, TaskRow, Teams, build_tasks, home_rows,
+        meeting_delete, settle,
+    };
+    use chrono::{Local, NaiveDate, TimeZone};
+    use std::{
+        collections::{HashMap, HashSet},
+        io,
+        path::Path,
+    };
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PublishCancel {
+        Locked,
+        Pending,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PublishOutcome {
+        Published,
+        Cancelled(PublishCancel),
+    }
+
+    pub(crate) struct PublishRequest<'a> {
+        pub meetings: &'a [Meeting],
+        pub meetings_dir: &'a Path,
+        pub peers_dir: &'a Path,
+        pub device_id: &'a str,
+        pub generation: u64,
+        pub people: bool,
+        pub memory: bool,
+        pub check: bool,
+        pub owner_name: &'a str,
+        pub teams: &'a Teams,
+        pub cutoff: Option<NaiveDate>,
+        pub today: NaiveDate,
+    }
+
+    pub(crate) fn publish_candidate(
+        state: &Path,
+        req: PublishRequest<'_>,
+    ) -> io::Result<PublishOutcome> {
+        let roots =
+            RootIdentity::from_paths(req.device_id, state, req.meetings_dir, req.peers_dir)?;
+        let (settle_lock, recycle_lock) = match (
+            settle::recovery_lock(state),
+            meeting_delete::recovery_lock(state),
+        ) {
+            (Ok(settle), Ok(recycle)) => (settle, recycle),
+            // A held or unusable recovery lock refuses the publish, not races recovery.
+            _ => return Ok(PublishOutcome::Cancelled(PublishCancel::Locked)),
+        };
+        let stalled = settle::recovery_pending(state).unwrap_or(true)
+            || meeting_delete::recovery_pending(state).unwrap_or(true)
+            || settle_lock.verify().is_err()
+            || recycle_lock.verify().is_err();
+        if stalled {
+            return Ok(PublishOutcome::Cancelled(PublishCancel::Pending));
+        }
+        let context = PreviewContext {
+            roots,
+            mutation_generation: req.generation,
+            catalog_stamp: catalog_stamp(req.meetings, req.generation),
+            // Which catalogs fed this preview; 152a stamps no generation bits.
+            visibility_mask: u8::from(req.people) * 0b001
+                | u8::from(req.memory) * 0b010
+                | u8::from(req.check) * 0b100,
+            owner_name: clean(req.owner_name, MAX_LABEL_BYTES),
+            window_from: req.today.pred_opt().unwrap_or(req.today),
+            window_to: req.today,
+        };
+        let preview = derive_preview(&req, &context);
+        // The preview lock is held inside `write_atomic_checked`, so contention
+        // surfaces here as a typed cancel instead of a block or a torn write.
+        match write_atomic_checked(state, &preview, |_| Ok(())) {
+            Ok(()) => Ok(PublishOutcome::Published),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                Ok(PublishOutcome::Cancelled(PublishCancel::Locked))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn derive_preview(req: &PublishRequest<'_>, context: &PreviewContext) -> HomePreview {
+        // The same calls Home makes: window the catalog, collect each brief
+        // kind with its dedupe, then split owned tasks. See `src/ui/home.rs`.
+        let today = req.today;
+        let now = today
+            .and_hms_opt(23, 59, 59)
+            .and_then(|at| at.and_local_timezone(Local).single())
+            .unwrap_or_else(Local::now);
+        let recent: Vec<&Meeting> = home_rows::recent_meetings(req.meetings, now).collect();
+        let mut decided = home_rows::collect_brief_items(&recent, "decided", false);
+        let mut open = home_rows::collect_brief_items(&recent, "open", true);
+        decided.truncate(home_rows::BRIEF_ROWS);
+        open.truncate(home_rows::BRIEF_ROWS);
+        let tasks = build_tasks(
+            req.meetings,
+            &Pipeline::default(),
+            &Projects::default(),
+            &Overrides::default(),
+            &HashMap::new(),
+        );
+        let (needs_rows, waiting_rows) =
+            home_rows::task_sections(&tasks, req.owner_name, req.teams, req.cutoff, today);
+        // Home drops future meetings from the needs-you card only.
+        let future: HashSet<&str> = req
+            .meetings
+            .iter()
+            .filter(|meeting| meeting.started > Some(now))
+            .map(|meeting| meeting.id.as_str())
+            .collect();
+        let mut rows = Vec::new();
+        for item in decided {
+            rows.push(brief_preview_row(&item, PreviewKind::BriefDecided));
+        }
+        for item in open {
+            rows.push(brief_preview_row(&item, PreviewKind::BriefOpen));
+        }
+        for row in needs_rows {
+            let task = &tasks[row.index];
+            if future.contains(task.meeting_id.as_str()) {
+                continue;
+            }
+            rows.push(task_preview_row(task, &row, PreviewKind::TaskNeeds));
+        }
+        for row in waiting_rows {
+            let task = &tasks[row.index];
+            rows.push(task_preview_row(task, &row, PreviewKind::TaskWaiting));
+        }
+        rows.truncate(MAX_ROWS);
+        HomePreview {
+            version: SCHEMA_VERSION,
+            context: context.clone(),
+            opener: Some("Daily brief.".into()),
+            rows,
+        }
+    }
+
+    fn brief_preview_row(item: &home_rows::BriefItem, kind: PreviewKind) -> PreviewRow {
+        let meta = clean(&item.attribution, MAX_LABEL_BYTES);
+        PreviewRow {
+            kind,
+            id: item.id.clone(),
+            meeting_id: item.meeting_id.clone(),
+            title: clean(&item.text, MAX_TITLE_BYTES),
+            meta: (!meta.is_empty()).then_some(meta),
+            due_label: None,
+            overdue: false,
+        }
+    }
+
+    fn task_preview_row(task: &TaskItem, row: &TaskRow, kind: PreviewKind) -> PreviewRow {
+        let meta = clean(&task.meeting_title, MAX_LABEL_BYTES);
+        let due = task
+            .due
+            .clone()
+            .filter(|due| !due.trim().is_empty())
+            .map(|due| clean(&due, MAX_LABEL_BYTES));
+        PreviewRow {
+            kind,
+            id: row.id.clone(),
+            meeting_id: task.meeting_id.clone(),
+            title: clean(&task.title, MAX_TITLE_BYTES),
+            meta: (!meta.is_empty()).then_some(meta),
+            due_label: due,
+            overdue: row.overdue,
+        }
+    }
+
+    fn catalog_stamp(meetings: &[Meeting], generation: u64) -> String {
+        let mut hasher = blake3::Hasher::new();
+        for meeting in meetings {
+            hasher.update(meeting.id.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(meeting.routed_revision.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(meeting.summary_raw.as_bytes());
+            hasher.update(b"\0");
+        }
+        hasher.update(&generation.to_le_bytes());
+        hasher.finalize().to_hex().to_string()
+    }
+
+    /// Storage-bound text: Home's tidy plus control stripping and truncation.
+    fn clean(value: &str, max: usize) -> String {
+        let mut out = String::new();
+        for c in home_rows::tidy(value).chars().filter(|c| !c.is_control()) {
+            if out.len() + c.len_utf8() > max {
+                break;
+            }
+            out.push(c);
+        }
+        out
+    }
+}
+
 fn normalize_root(root: &Path) -> io::Result<String> {
     if root.as_os_str().is_empty() || root.components().any(|p| matches!(p, Component::ParentDir)) {
         return Err(store_io::invalid("Invalid root directory"));
@@ -208,6 +413,10 @@ fn valid_relative(value: &str, max_segments: usize) -> bool {
             .all(|s| !s.is_empty() && !s.starts_with('.'))
         && (1..=max_segments).contains(&value.split('/').count())
 }
+
+#[cfg(test)]
+#[path = "projection/publish_tests.rs"]
+mod publish_tests;
 
 #[cfg(test)]
 mod tests {
