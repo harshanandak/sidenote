@@ -1181,15 +1181,8 @@ mod tests {
             multipart_banner(s, &session, super::super::theme::palette(false)).unwrap()
         }
         fn meeting_view(s: &State, _: &mut rune::Cx<State>) -> El {
-            meeting_banner(
-                s,
-                &Meeting {
-                    id: ID.into(),
-                    ..Default::default()
-                },
-                super::super::theme::palette(false),
-            )
-            .unwrap()
+            let m = s.meetings.iter().find(|m| m.id == ID).unwrap();
+            meeting_banner(s, m, super::super::theme::palette(false)).unwrap()
         }
         let configured = || {
             let mut s = State::new();
@@ -1210,7 +1203,12 @@ mod tests {
         rt.frame(0.0);
         assert_generate(&rt);
 
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join(ID);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
         let mut state = configured();
+        state.meetings.push(Meeting::load_pending(&folder).unwrap());
         state.ai_notes.jobs.insert(
             ID.into(),
             Job {
