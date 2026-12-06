@@ -330,3 +330,121 @@ fn old_pin_keeps_status_correlation_for_start() {
         ("300-3", pending)
     );
 }
+
+fn start_confirmed_without_manifest(
+    api: &Fixture,
+    rt: &mut Runtime<State>,
+    reply: String,
+) -> (u64, StartOutcome, i64) {
+    let release = hold_start(api, false, false, "idle");
+    {
+        let mut data = api.data.lock().unwrap();
+        data.start_reply = Some((200, reply));
+    }
+    click_new(rt);
+    wait_starts(api, 1);
+    let pending = session(rt).pending_start_ms.expect("pending start");
+    release.send(()).expect("release the Start reply");
+    match take_start_done(rt) {
+        Event::Hex(Msg::StartDone(sequence, outcome)) => (sequence, outcome, pending),
+        _ => panic!("expected StartDone"),
+    }
+}
+
+fn confirmed_scoped_caps() -> Capabilities {
+    Capabilities::from([
+        (Feature::RecordStart, Support::Supported),
+        (Feature::RecordStop, Support::Supported),
+        (Feature::ConfirmedStartId, Support::Supported),
+        (Feature::RecorderScopedStop, Support::Supported),
+    ])
+}
+
+#[test]
+fn confirmed_id_adopts_from_status_once_manifest_lands() {
+    if isolated_api_test(
+        "start::start_outcome::confirmed_id_adopts_from_status_once_manifest_lands",
+    ) {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    rt.update(|state, _| state.hex_apply(Msg::Caps("test".into(), Ok(confirmed_caps()))));
+    let reply = serde_json::json!({"version":6,"status":"done","message":"Synthetic title","changed":true,"id":"300-3"}).to_string();
+    let (sequence, outcome, pending) = start_confirmed_without_manifest(&api, &mut rt, reply);
+    assert!(matches!(outcome, StartOutcome::AcceptedConfirmed(ref id) if id == "300-3"));
+    apply_start_done(&mut rt, sequence, outcome);
+    // The manifest lags the reply, so nothing adopts yet but the id is remembered.
+    assert!(session(&rt).pending_start_ms.is_some());
+    assert!(session(&rt).parts.is_empty());
+    assert_eq!(session(&rt).pending_start_id.as_deref(), Some("300-3"));
+    recording_manifest("300-3", pending);
+    {
+        let mut data = api.data.lock().unwrap();
+        data.meeting_state = Some("recording");
+        data.id = Some("300-3");
+    }
+    deliver_status(&mut rt);
+    let after = session(&rt);
+    assert_eq!(after.pending_start_ms, None);
+    assert_eq!(after.parts.len(), 1);
+    assert_eq!(after.parts[0].id, "300-3");
+    assert_eq!(after.parts[0].started_ms, pending);
+    assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
+}
+
+#[test]
+fn confirmed_id_ignores_status_with_different_id() {
+    if isolated_api_test("start::start_outcome::confirmed_id_ignores_status_with_different_id") {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    rt.update(|state, _| state.hex_apply(Msg::Caps("test".into(), Ok(confirmed_caps()))));
+    let reply = serde_json::json!({"version":6,"status":"done","message":"Synthetic title","changed":true,"id":"300-3"}).to_string();
+    let (sequence, outcome, pending) = start_confirmed_without_manifest(&api, &mut rt, reply);
+    assert!(matches!(outcome, StartOutcome::AcceptedConfirmed(ref id) if id == "300-3"));
+    apply_start_done(&mut rt, sequence, outcome);
+    recording_manifest("300-3", pending);
+    {
+        let mut data = api.data.lock().unwrap();
+        data.meeting_state = Some("recording");
+        data.id = Some("400-4");
+    }
+    deliver_status(&mut rt);
+    // A capable pin refuses any id except the remembered confirmed one.
+    let after = session(&rt);
+    assert!(after.pending_start_ms.is_some());
+    assert!(after.parts.is_empty());
+    assert_eq!(after.pending_start_id.as_deref(), Some("300-3"));
+}
+
+#[test]
+fn confirmed_stop_targets_confirmed_part_before_manifest() {
+    if isolated_api_test(
+        "start::start_outcome::confirmed_stop_targets_confirmed_part_before_manifest",
+    ) {
+        return;
+    }
+    let (api, mut rt) = fixture_runtime();
+    rt.update(|state, _| state.hex_apply(Msg::Caps("test".into(), Ok(confirmed_scoped_caps()))));
+    let reply = serde_json::json!({"version":6,"status":"done","message":"Synthetic title","changed":true,"id":"300-3"}).to_string();
+    let (sequence, outcome, _) = start_confirmed_without_manifest(&api, &mut rt, reply);
+    assert!(matches!(outcome, StartOutcome::AcceptedConfirmed(ref id) if id == "300-3"));
+    apply_start_done(&mut rt, sequence, outcome);
+    assert!(session(&rt).parts.is_empty());
+    {
+        let mut data = api.data.lock().unwrap();
+        data.meeting_state = Some("recording");
+        data.id = Some("300-3");
+        data.stop_requests.clear();
+        data.commands.clear();
+    }
+    deliver_status(&mut rt);
+    // The manifest still lags, so the pending Start has no part yet.
+    assert!(session(&rt).parts.is_empty());
+    rt.update(|state, _| state.meeting_pause());
+    finish_busy(&mut rt);
+    api.assert_stops(1);
+    let requests = api.data.lock().unwrap().stop_requests.clone();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["id"].as_str(), Some("300-3"));
+}
