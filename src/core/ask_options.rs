@@ -49,6 +49,8 @@ pub fn agent_name(runner: &Runner) -> &'static str {
 pub struct LiveSource {
     pub hint: Option<String>,
     pub start_ms: Option<i64>,
+    /// Capable pins resolve only by explicit id and never infer from time.
+    pub explicit_only: bool,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -205,9 +207,16 @@ impl Options {
             let state = super::state_dir();
             let suppressed = super::meeting_delete::suppressed_ids(&state)
                 .map_err(|_| "Could not read deleted meeting IDs. Try again.")?;
-            let folder = live::find_folder(root, source.hint.as_deref(), source.start_ms);
+            let folder = if source.explicit_only {
+                source
+                    .hint
+                    .as_deref()
+                    .and_then(|id| live::find_folder_explicit(root, id))
+            } else {
+                live::find_folder(root, source.hint.as_deref(), source.start_ms)
+            };
             let folder = folder.or_else(|| {
-                if source.hint.is_some() {
+                if source.explicit_only || source.hint.is_some() {
                     return None;
                 }
                 let start = source.start_ms?;
@@ -331,6 +340,7 @@ fn recent_meeting_for(
                 LiveSource {
                     hint: Some(entry.file_name().to_string_lossy().into_owned()),
                     start_ms: m["created_at_ms"].as_i64(),
+                    explicit_only: false,
                 },
             )
         })
@@ -391,6 +401,7 @@ mod tests {
             live: Some(LiveSource {
                 hint: Some("1800000000000-1".into()),
                 start_ms: None,
+                explicit_only: false,
             }),
             live_notes: Some("Typed notes: use paper cards".into()),
             ..Default::default()
@@ -534,6 +545,7 @@ mod tests {
             live: Some(LiveSource {
                 hint: None,
                 start_ms: Some(start),
+                explicit_only: false,
             }),
             ..Default::default()
         };
@@ -553,6 +565,61 @@ mod tests {
                 .prompt_in("Question".into(), &root)
                 .unwrap()
                 .contains("Check the draft")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn explicit_only_resolves_by_id_and_never_falls_back_to_time() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("ask-explicit-{}", std::process::id()));
+        let start = chrono::Local::now().timestamp_millis() - 120_000;
+        for suffix in [1, 2] {
+            let folder = root.join(format!("{start}-{suffix}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("manifest.json"),
+                serde_json::json!({
+                    "status": "recording", "created_at_ms": start,
+                })
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("transcript.rolling.ndjson"),
+                format!(
+                    "{{\"source\":\"system\",\"start_ms\":1000,\"text\":\"Synthetic words {suffix}\"}}"
+                ),
+            )
+            .unwrap();
+        }
+        let prompt_for = |source: LiveSource| {
+            Options {
+                meeting: true,
+                live: Some(source),
+                ..Default::default()
+            }
+            .prompt_in("Question".into(), &root)
+            .unwrap()
+        };
+        let explicit = |hint: Option<&str>| LiveSource {
+            hint: hint.map(str::to_owned),
+            start_ms: Some(start),
+            explicit_only: true,
+        };
+        // Two simultaneous folders resolve by id only.
+        assert!(prompt_for(explicit(Some(&format!("{start}-1")))).contains("Synthetic words 1"));
+        assert!(prompt_for(explicit(Some(&format!("{start}-2")))).contains("Synthetic words 2"));
+        // With one folder left, legacy time inference finds it; explicit pins refuse.
+        std::fs::remove_dir_all(root.join(format!("{start}-2"))).unwrap();
+        assert!(!prompt_for(explicit(None)).contains("Synthetic words"));
+        assert!(
+            prompt_for(LiveSource {
+                hint: None,
+                start_ms: Some(start),
+                explicit_only: false,
+            })
+            .contains("Synthetic words 1")
         );
         std::fs::remove_dir_all(root).unwrap();
     }
