@@ -4637,6 +4637,9 @@ fn core_spec() -> AppSpec<State> {
             }),
             ("meeting-parts-resumed", |s| live::parts_scene(s, "resumed")),
             ("meeting-parts-paused", |s| live::parts_scene(s, "paused")),
+            ("meeting-parts-finishing", |s| {
+                live::parts_scene(s, "finishing")
+            }),
             ("meeting-parts-transcript", |s| {
                 live::parts_scene(s, "transcript")
             }),

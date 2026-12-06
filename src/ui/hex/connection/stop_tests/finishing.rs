@@ -310,8 +310,11 @@ fn terminal_pause_status_replaces_the_transcribing_warning() {
     let mut rt = rune::Runtime::new(
         state,
         |s, _| {
+            let p = crate::ui::theme::palette(false);
             rune_kit::root(
-                rune::row().children(error_bar(s, crate::ui::theme::palette(false))),
+                rune::col()
+                    .children(crate::ui::live::parts_status(s, p))
+                    .children(error_bar(s, p)),
                 Vec::new(),
             )
         },
@@ -325,6 +328,8 @@ fn terminal_pause_status_replaces_the_transcribing_warning() {
     };
     rt.frame(0.0);
     assert!(shows(&rt, stop::FINISHING));
+    assert!(!stop::FINISHING.contains("Hex"));
+    assert!(rt.find("hex-error").is_none());
     assert!(!shows(&rt, meeting_error));
 
     std::fs::write(&manifest, r#"{"status":"complete"}"#).unwrap();
