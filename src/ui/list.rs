@@ -6,9 +6,9 @@ use super::{
     project, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        highlighted, icon_button, link, menu_row, menu_surface, menu_trigger, notice_bar,
-        page_shell, pressable, quiet_button, row_button, screen_header, scroll, shell_is_wide,
-        state::empty_state,
+        RAIL, RAIL_GAP, SIDE_GUTTER, WIDE_GUTTER, WIDE_WIDTH, highlighted, icon_button, link,
+        menu_row, menu_surface, menu_trigger, notice_bar, page_shell, pressable, quiet_button,
+        row_button, screen_header, scroll, shell_is_wide, state::empty_state,
     },
 };
 use rune::{Align, El, Key, Side, TextEdit, TextStyle, col, el, row, text};
@@ -612,8 +612,21 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if let Some(note) = &s.notice {
         pane = pane.child(notice_bar(note, p));
     }
+    let ask = ask::overlay(s, k, p, "list-scroll", layer);
+    let ask = if rail.is_some() {
+        col().w_full().items_center().child(
+            col()
+                .w_full()
+                .max_w(WIDE_WIDTH)
+                .pl(WIDE_GUTTER - SIDE_GUTTER)
+                .pr(WIDE_GUTTER - SIDE_GUTTER + RAIL_GAP + RAIL)
+                .child(ask),
+        )
+    } else {
+        ask
+    };
     pane.child(ask::page_scroll(s, content, "list-scroll"))
-        .child(ask::overlay(s, k, p, "list-scroll", layer))
+        .child(ask)
 }
 
 /// The key of the open title menu, so only one menu is ever open.
