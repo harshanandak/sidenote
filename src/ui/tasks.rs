@@ -6,8 +6,8 @@ use super::{
     icons, roles,
     theme::Palette,
     widgets::{
-        hairline, label, page_shell, pane_edge, pane_layout, pane_open, pressable, quiet_button,
-        screen_header, spaced_caps, state::empty_state,
+        SIDE_GUTTER, hairline, label, page_shell, pane_edge, pane_layout, pane_open, pressable,
+        quiet_button, screen_header, spaced_caps, state::empty_state,
     },
 };
 use chrono::{Duration, Local, NaiveDate};
@@ -3919,6 +3919,7 @@ fn list_column(
         col()
             .w_full()
             .items_center()
+            .px(SIDE_GUTTER)
             .child(doc.max_w(900.0).w_full())
     };
     let viewport = super::ask::page_scroll(s, content, "tasks-scroll");
@@ -4391,7 +4392,7 @@ mod tests {
     #[test]
     fn tasks_list_uses_the_shared_page_width() {
         let mut rt = tasks_page();
-        // Wide list is a 900px centered column (benchmark listFrame); narrow fills the scroll.
+        // Wide list is a 900px centered column (benchmark listFrame); narrow keeps the side gutter.
         rt.set_viewport((1320.0, 900.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
@@ -4404,8 +4405,8 @@ mod tests {
         rt.frame(0.0);
         let body = rt.presented("tasks-top").unwrap().0;
         let scroll = rt.presented("tasks-scroll").unwrap().0;
-        assert_eq!(body[2], scroll[2]);
-        assert_eq!(body[0], scroll[0]);
+        assert_eq!(body[2], scroll[2] - 32.0);
+        assert_eq!(body[0], scroll[0] + 16.0);
     }
 
     #[test]
