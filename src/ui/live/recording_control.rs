@@ -335,12 +335,19 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
                 .role("status"),
         );
     } else if s.hex_finishing_failed(&m.id) {
-        c = c.child(
-            roles::SMALL
-                .wrap(hex::stop::FINISHING_FAILED, p.warn)
-                .key("meeting-finishing-failed")
-                .role("alert"),
-        );
+        c = c
+            .child(
+                roles::SMALL
+                    .wrap(hex::stop::FINISHING_FAILED, p.warn)
+                    .key("meeting-finishing-failed")
+                    .role("alert"),
+            )
+            .child(
+                quiet_button("Try again", "meeting-finishing-recheck", p)
+                    .self_start()
+                    .px(0.0)
+                    .on_press(|s: &mut State| s.hex_finish_stops()),
+            );
     }
     if m.stale() {
         c = c.child(
@@ -1597,6 +1604,215 @@ mod tests {
                 .iter()
                 .any(|el| el.key.as_deref() == Some("meeting-finishing-failed")),
             "escalated notes wait error missing"
+        );
+    }
+
+    #[test]
+    fn healthy_finishing_stays_calm_past_the_stop_bound() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        super::super::parts_scene(&mut state, "finishing");
+        let id = state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        // The stop acknowledgement bound passes while the recorder keeps
+        // reporting transcribing: the transcript is slow, not stuck.
+        state.hex_age_finishing_for_tests(Duration::from_secs(31));
+        assert_eq!(
+            crate::ui::hex::recorder_start_block_reason(&state),
+            Some(crate::ui::hex::stop::FINISHING),
+            "scene must still report transcribing"
+        );
+        assert!(state.hex_finishing_transcript(&id));
+        assert!(!state.hex_finishing_failed(&id));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.key.as_deref() == Some("meeting-finishing-transcript")),
+            "slow but healthy transcript must stay calm"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|el| el.key.as_deref() != Some("meeting-finishing-failed")),
+            "healthy transcript must not escalate"
+        );
+    }
+
+    #[test]
+    fn dead_recorder_flags_only_the_finishing_meeting() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        super::super::parts_scene(&mut state, "finishing");
+        let id = state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::HexNotRunning));
+        assert!(state.hex_finishing_failed(&id));
+        assert!(!state.hex_finishing_transcript(&id));
+        // A meeting with no finishing wait is untouched by another meeting's
+        // escalation.
+        let other = "other-meeting";
+        assert!(!state.hex_has_finishing(other));
+        assert!(!state.hex_finishing_failed(other));
+        assert!(!state.hex_finishing_transcript(other));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .filter(|el| el.key.as_deref() == Some("meeting-finishing-failed"))
+                .count(),
+            1,
+            "exactly the finishing meeting escalates"
+        );
+    }
+
+    #[test]
+    fn finishing_calm_returns_when_the_recorder_recovers() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        super::super::parts_scene(&mut state, "finishing");
+        let id = state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let healthy = state.hex.status.clone();
+        assert!(healthy.as_ref().is_some_and(|r| r.is_ok()));
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::HexNotRunning));
+        assert!(state.hex_finishing_failed(&id));
+        // The recorder answers again with the transcript still finishing.
+        state.hex.status = healthy;
+        assert!(!state.hex_finishing_failed(&id));
+        assert!(state.hex_finishing_transcript(&id));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.key.as_deref() == Some("meeting-finishing-transcript")),
+            "calm line must return on recovery"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|el| el.key.as_deref() != Some("meeting-finishing-failed")),
+            "escalation must clear on recovery"
+        );
+    }
+
+    #[test]
+    fn failed_finishing_offers_a_try_again_recheck() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        super::super::parts_scene(&mut state, "finishing");
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::HexNotRunning));
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        let button = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("meeting-finishing-recheck"))
+            .expect("failed finishing must offer a retry control");
+        assert!(
+            button
+                .label
+                .as_deref()
+                .is_some_and(|label| label.contains("Try again")),
+            "retry control must match the escalated copy, got {:?}",
+            button.label
+        );
+        // Pressing it re-runs the existing finish check. With no stored
+        // receipt on disk the wait resolves instead of hanging.
+        let [x, y, w, h] = rt
+            .presented("meeting-finishing-recheck")
+            .expect("retry control placed")
+            .0;
+        let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.0);
+        let id = rt
+            .state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        assert!(
+            !rt.state.hex_has_finishing(&id),
+            "recheck must resolve a wait with no stored receipt"
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|el| el.key.as_deref() != Some("meeting-finishing-failed")),
+            "escalation must clear once the recheck resolves the wait"
         );
     }
 }

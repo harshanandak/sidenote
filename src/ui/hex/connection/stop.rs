@@ -316,19 +316,22 @@ impl State {
     }
 
     pub(in crate::ui) fn hex_finishing_failed(&self, id: &str) -> bool {
-        self.hex_has_finishing(id)
-            && (self.hex_finishing_unreachable() || self.hex_finishing_timed_out(id))
+        self.hex_has_finishing(id) && self.hex_finishing_unreachable()
+    }
+
+    pub(in crate::ui) fn hex_any_finishing_failed(&self) -> bool {
+        !self.hex.finishing_stops.is_empty() && self.hex_finishing_unreachable()
     }
 
     fn hex_finishing_unreachable(&self) -> bool {
         matches!(self.hex.status, Some(Err(_))) || self.hex.connection.expired()
     }
 
-    fn hex_finishing_timed_out(&self, id: &str) -> bool {
-        self.hex
-            .finishing_stops
-            .iter()
-            .any(|write| write.record.stop.aggregate_id == id && write.started.elapsed() >= WAIT)
+    #[cfg(test)]
+    pub(in crate::ui) fn hex_age_finishing_for_tests(&mut self, age: Duration) {
+        for write in &mut self.hex.finishing_stops {
+            write.started = write.started - age;
+        }
     }
 
     pub(super) fn hex_receipt_error(&self) -> Option<&'static str> {

@@ -2085,12 +2085,19 @@ fn notes_view(
                         .role("status"),
                 );
             } else if s.hex_finishing_failed(&session.id) {
-                c = c.child(
-                    roles::SMALL
-                        .wrap(hex::stop::FINISHING_FAILED, p.warn)
-                        .key("meeting-finishing-failed")
-                        .role("alert"),
-                );
+                c = c
+                    .child(
+                        roles::SMALL
+                            .wrap(hex::stop::FINISHING_FAILED, p.warn)
+                            .key("meeting-finishing-failed")
+                            .role("alert"),
+                    )
+                    .child(
+                        quiet_button("Try again", "meeting-finishing-recheck", p)
+                            .self_start()
+                            .px(0.0)
+                            .on_press(|s: &mut State| s.hex_finish_stops()),
+                    );
             }
             if session.stale() {
                 c = c.child(
@@ -2254,6 +2261,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     }
     let transcript = making_transcript(s);
     let finishing = transcript != Transcript::Ready;
+    let finishing_failed = transcript == Transcript::Finishing && s.hex_any_finishing_failed();
     let scripts = s
         .ai_notes
         .settings
@@ -2389,12 +2397,19 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                 .child(step(
                     false,
                     match transcript {
+                        Transcript::Finishing if finishing_failed => hex::stop::FINISHING_FAILED,
                         Transcript::Finishing => hex::stop::FINISHING,
                         Transcript::Interrupted => "Waiting for Hex",
                         Transcript::Ready => "Writing the summary",
                     },
                 )),
         )
+        .children(finishing_failed.then(|| {
+            quiet_button("Try again", "meeting-finishing-recheck", p)
+                .self_start()
+                .px(0.0)
+                .on_press(|s: &mut State| s.hex_finish_stops())
+        }))
         .children(
             transcript
                 .detail()
