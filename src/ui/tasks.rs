@@ -3823,8 +3823,9 @@ fn list_column(
     layer: &mut Vec<El>,
 ) -> El {
     let t = &s.tasks;
-    // Phone rows put the source meeting under the title; wider rows keep one dense line.
-    let compact = narrow || list_w < 720.0;
+    // Under 860px the owner, project and due columns would squeeze the title, so the
+    // row puts owner and due under it instead; wider rows keep one dense line.
+    let compact = narrow || list_w < 860.0;
     let several_projects = t
         .items
         .first()
@@ -5364,7 +5365,7 @@ mod tests {
         rt.update(|s, _| assert!(s.open_task(MEETING, 1)));
         rt.settle_all();
         rt.frame(0.0);
-        assert!(rt.find("tasks-panel").is_some() && rt.find(&key).is_some());
+        assert!(rt.find("tasks-panel").is_some() && rt.find(&key).is_none());
         let button = task_element(&rt, &format!("ttask-{MEETING}-0"));
         let elements = rt.elements();
         let [title, status, conflict] =
