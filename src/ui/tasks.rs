@@ -2163,7 +2163,7 @@ fn compact_meta(t: &TaskItem, today: NaiveDate, p: Palette) -> El {
                     .then(|| roles::META.line("\u{b7} guessed", p.soft)),
             );
     }
-    if let Some(wait) = t.waiting_label.as_deref() {
+    if let Some(wait) = t.waiting_label.as_deref().filter(|_| !t.done) {
         meta = meta
             .child(roles::META.wrap("\u{b7}", p.faint))
             .child(roles::META.line(format!("Waiting on {wait}"), p.soft));
@@ -2689,7 +2689,7 @@ fn empty_tasks_state(s: &State, p: Palette) -> El {
             .w_full()
             .pt(16.0)
             .gap(8.0)
-            .child(roles::SMALL.wrap("No tasks came out of this meeting.", p.faint))
+            .child(roles::SMALL.wrap("No tasks yet.", p.faint))
             .child(
                 quiet_button("Add task", "tasks-empty-add", p)
                     .on_press(|s: &mut State| s.open_add()),
@@ -4654,7 +4654,7 @@ mod tests {
                     .unwrap()
                     .rect
             };
-            let body = rect("No tasks came out of this meeting.");
+            let body = rect("No tasks yet.");
             let add = rt.presented("tasks-empty-add").unwrap().0;
             assert_eq!(add[1] - (body[1] + body[3]), 8.0);
         }
@@ -5294,6 +5294,30 @@ mod tests {
         assert_dense_rows_with_details();
     }
 
+    #[test]
+    fn finished_waiting_tasks_drop_the_waiting_on_meta() {
+        let mut rt = tasks_page();
+        rt.update(|s, _| {
+            seed_task_rows(
+                &mut s.tasks,
+                r#"[{"id":"wait","task":"Send the synthetic manifest"}]"#,
+            );
+            s.tasks.done = DoneFilter::All;
+            s.tasks.items[0].waiting_label = Some("Priya".into());
+        });
+        rt.set_viewport((360.0, 600.0), 1.0);
+        fn shows_wait(rt: &mut rune::Runtime<State>) -> bool {
+            rt.settle_all();
+            rt.frame(0.0);
+            rt.elements()
+                .iter()
+                .any(|el| el.text.as_deref() == Some("Waiting on Priya"))
+        }
+        assert!(shows_wait(&mut rt));
+        rt.update(|s, _| s.tasks.items[0].done = true);
+        assert!(!shows_wait(&mut rt));
+    }
+
     fn assert_dense_rows_with_details() {
         let root = tempfile::tempdir().unwrap();
         let (mut rt, _) = stored_tasks_page(root.path());
@@ -5473,7 +5497,7 @@ mod tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|node| { node.text.as_deref() == Some("No tasks came out of this meeting.") })
+                .any(|node| { node.text.as_deref() == Some("No tasks yet.") })
         );
         assert!(rt.find("task-add").is_none());
         let (x, y) = rt
