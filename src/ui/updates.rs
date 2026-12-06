@@ -1431,7 +1431,7 @@ mod listener_tests {
         updates.heal_arm(now);
         let mut fired = 0;
         for (index, wait) in [10u64, 30, 60, 120].into_iter().enumerate() {
-            now = now + std::time::Duration::from_secs(wait);
+            now += std::time::Duration::from_secs(wait);
             assert!(updates.heal_consume_due(now), "attempt {}", index + 1);
             fired += 1;
             assert_eq!(updates.listener_heal_attempts, fired);
@@ -1440,7 +1440,7 @@ mod listener_tests {
         assert!(updates.heal_exhausted());
         assert!(updates.listener_heal_due.is_none());
         // A fifth deadline never arms and never fires.
-        now = now + std::time::Duration::from_secs(120);
+        now += std::time::Duration::from_secs(120);
         updates.heal_arm(now);
         assert!(!updates.heal_consume_due(now));
         assert!(!updates.heal_consume_due(now + std::time::Duration::from_secs(3600)));
