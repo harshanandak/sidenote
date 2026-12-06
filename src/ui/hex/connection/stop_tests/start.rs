@@ -1477,7 +1477,7 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
                 let live = s.live.as_mut().unwrap();
                 live.age_past_start_timeout();
                 let recording = live.recording_id;
-                s.hex_begin_stop(recording, Instant::now());
+                s.hex_begin_stop(recording, Instant::now(), true);
                 s.hex_connection_tick(tx);
             });
             assert!(meeting_parts::read(&root, &newer).unwrap().is_none());

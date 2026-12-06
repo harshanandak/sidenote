@@ -1822,7 +1822,7 @@ impl State {
             }
             live.recording_id
         });
-        self.hex_begin_stop(recording, pressed);
+        self.hex_begin_stop(recording, pressed, !expected_id.is_empty());
         self.hex_bind_stop_input(&expected_id, pressed_at, generate_notes);
         let command = RecordCommand::Stop(recording);
         let failure = Msg::RecordDispatchFailed(command);
@@ -3119,7 +3119,7 @@ pub(super) mod notes_stop_tests {
         state.hex_observed_event(sample_status(|| Ok(status(true))));
         assert!(state.hex_recording());
         let now = Instant::now();
-        state.hex_begin_stop(0, now);
+        state.hex_begin_stop(0, now, true);
         state.hex_stop_tick(now + Duration::from_secs(31), &mut Tx::default());
         assert!(state.hex_stop_unconfirmed() && state.hex_record_busy());
         state.hex_observed_event(sample_status(|| Ok(status(false))));
