@@ -2110,3 +2110,41 @@ fn unrestorable_meeting_is_remembered_without_touching_its_data() {
             .is_file()
     );
 }
+
+#[test]
+fn confirmed_start_id_persists_with_the_pending_start_and_clears_with_it() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let mut saved = Meeting::pending(root, 100).unwrap();
+    saved.resume(root, "100-1", 100).unwrap();
+    saved.pause(root).unwrap();
+    // Only a pending Start can carry a confirmed id.
+    assert!(!saved.remember_confirmed_start(root, "300-1").unwrap());
+    saved.pending_start_ms = Some(300);
+    saved.save(root).unwrap();
+    assert!(!saved.remember_confirmed_start(root, "../300").unwrap());
+    assert!(saved.remember_confirmed_start(root, "300-1").unwrap());
+    let stored = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_id.as_deref(), Some("300-1"));
+
+    // Records written before the field existed still load.
+    let mut old = serde_json::to_value(&stored).unwrap();
+    old.as_object_mut().unwrap().remove("pending_start_id");
+    let old: Meeting = serde_json::from_value(old).unwrap();
+    assert_eq!(old.pending_start_id, None);
+    assert_eq!(old.pending_start_ms, Some(300));
+
+    let retired = retire_start(root, &saved.id, 300, None).unwrap().unwrap();
+    assert_eq!(retired.pending_start_id, None);
+    let stored = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_id, None);
+
+    saved = stored;
+    saved.pending_start_ms = Some(400);
+    saved.save(root).unwrap();
+    assert!(saved.remember_confirmed_start(root, "400-1").unwrap());
+    saved.resume(root, "400-1", 400).unwrap();
+    let stored = read(root, &saved.id).unwrap().unwrap();
+    assert_eq!(stored.pending_start_ms, None);
+    assert_eq!(stored.pending_start_id, None);
+}
