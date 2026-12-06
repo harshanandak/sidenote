@@ -111,7 +111,7 @@ impl State {
             .is_some_and(|stop| stop.deadline.is_none())
     }
 
-    pub(super) fn hex_begin_stop(&mut self, recording: u64, now: Instant) {
+    pub(super) fn hex_begin_stop(&mut self, recording: u64, now: Instant, has_expected_id: bool) {
         if let Some(live) = &self.live {
             live.pause_feed();
         }
@@ -122,7 +122,7 @@ impl State {
             rechecking: false,
             deadline: Some(now + WAIT),
             receipt: None,
-            scoped: scoped_stop_supported(self.hex.caps.as_ref()),
+            scoped: has_expected_id && scoped_stop_supported(self.hex.caps.as_ref()),
         });
     }
 
