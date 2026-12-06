@@ -2136,3 +2136,62 @@ restore_test!(titlebar_stop_refuses_an_idless_replacement, {
 restore_test!(titlebar_stop_accepts_the_same_start_without_an_id, {
     titlebar_stop_after_id_disappears(1, 1);
 });
+
+#[test]
+fn scoped_stop_waits_for_receipt_when_hex_disappears() {
+    use sidenote::hex_engine::{Capabilities, EngineState, Feature, HexError, Support};
+    use std::time::{Duration, Instant};
+
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    state.hex.caps = Some(Capabilities::from([
+        (Feature::RecordStart, Support::Supported),
+        (Feature::RecordStop, Support::Supported),
+        (Feature::RecorderScopedStop, Support::Supported),
+    ]));
+    let rec = 7;
+    let now = Instant::now();
+    state.hex_begin_stop(rec, now, true);
+    let finished = now + Duration::from_millis(1);
+    assert!(state.hex_stop_command_finished(rec, now, finished));
+    let sent = finished + Duration::from_millis(1);
+    let gone: Result<EngineState, HexError> = Err(HexError::HexNotRunning);
+    assert_eq!(state.hex_observed_stop(sent, &gone, true), None);
+    assert!(state.hex.stop.is_some());
+
+    let mut live = crate::ui::live::Live::scene(Phase::Recording, None);
+    live.session = Some(meeting_parts::Meeting {
+        id: "100-1".into(),
+        phase: meeting_parts::Phase::Recording,
+        parts: vec![meeting_parts::Part {
+            id: "100-1".into(),
+            started_ms: 100,
+            duration_ms: 1000,
+        }],
+        ..Default::default()
+    });
+    state.live = Some(live);
+    state.hex_bind_stop_input("100-1", 0, false);
+    state.hex_acknowledge_stop(None);
+    let resent = sent + Duration::from_millis(1);
+    assert_eq!(state.hex_observed_stop(resent, &gone, true), Some(rec));
+
+    let mut legacy = State::new();
+    legacy.hex.caps = Some(Capabilities::from([
+        (Feature::RecordStart, Support::Supported),
+        (Feature::RecordStop, Support::Supported),
+    ]));
+    let legacy_now = Instant::now();
+    legacy.hex_begin_stop(rec, legacy_now, true);
+    assert!(legacy.hex_stop_command_finished(
+        rec,
+        legacy_now,
+        legacy_now + Duration::from_millis(1)
+    ));
+    let legacy_sent = legacy_now + Duration::from_millis(2);
+    assert_eq!(
+        legacy.hex_observed_stop(legacy_sent, &gone, true),
+        Some(rec)
+    );
+    assert!(legacy.hex.stop.is_some());
+}

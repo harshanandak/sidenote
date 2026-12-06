@@ -391,6 +391,7 @@ impl State {
                 Ok(state) => (direct || stop.deadline.is_none()) && terminal(state),
                 Err(HexError::HexNotRunning) => {
                     (direct || stop.deadline.is_none() || stop.rechecking)
+                        && (!stop.scoped || matches!(stop.receipt, Some(Receipt::Acknowledged(_))))
                         && stop
                             .command_finished
                             .is_some_and(|finished| sent >= finished)
