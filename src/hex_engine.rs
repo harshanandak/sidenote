@@ -17,6 +17,9 @@ use std::{
 mod audio_retention;
 pub use audio_retention::AudioRetention;
 
+mod meeting_levels;
+pub use meeting_levels::{LevelWarning, LevelsRead, LevelsSnapshot, MeetingLevelsReader};
+
 pub const PROTOCOL: u64 = 6;
 const LIMIT: usize = 1024 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_millis(750);
@@ -394,16 +397,53 @@ fn read_control_reply(
     if body.len() > 64 * 1024 {
         return Err(failed("control request too large").into());
     }
+    let response = read_http_reply(
+        "POST",
+        "/control",
+        body.as_bytes(),
+        d,
+        deadline,
+        limit,
+        false,
+    )?;
+    if response.status != 200 {
+        return Err(ControlReadError::Http(response.status));
+    }
+    serde_json::from_slice(&response.body)
+        .map_err(|_| Malformed("invalid control JSON; body suppressed"))
+}
+
+struct HttpReply {
+    status: u16,
+    body: Vec<u8>,
+}
+
+fn read_http_reply(
+    method: &str,
+    path: &str,
+    body: &[u8],
+    d: &Discovery,
+    deadline: Instant,
+    limit: usize,
+    error_body: bool,
+) -> std::result::Result<HttpReply, ControlReadError> {
+    use ControlReadError::Malformed;
     let addr: SocketAddr = ([127, 0, 0, 1], d.port).into();
     let mut socket = TcpStream::connect_timeout(&addr, remaining(deadline)?).map_err(io_error)?;
-    let request = format!(
-        "POST /control HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        d.port,
-        d.token,
-        body.len(),
-        body
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n",
+        d.port, d.token,
     );
-    let mut pending = request.as_bytes();
+    if !body.is_empty() {
+        head.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n",
+            body.len()
+        ));
+    }
+    head.push_str("\r\n");
+    let mut request = head.into_bytes();
+    request.extend_from_slice(body);
+    let mut pending = request.as_slice();
     while !pending.is_empty() {
         socket
             .set_write_timeout(Some(remaining(deadline)?))
@@ -421,7 +461,7 @@ fn read_control_reply(
         .nth(1)
         .and_then(|s| s.parse().ok())
         .ok_or(Malformed("invalid HTTP status"))?;
-    if status != 200 {
+    if status != 200 && !error_body {
         return Err(ControlReadError::Http(status));
     }
     let mut length = None;
@@ -486,7 +526,10 @@ fn read_control_reply(
             bytes.extend_from_slice(&buffer[..n]);
         }
     }
-    serde_json::from_slice(&bytes).map_err(|_| Malformed("invalid control JSON; body suppressed"))
+    Ok(HttpReply {
+        status,
+        body: bytes,
+    })
 }
 
 fn check_control_error(response: &Value) -> Result<()> {
@@ -1735,3 +1778,6 @@ mod maintenance_tests;
 
 #[cfg(test)]
 mod compatibility_tests;
+
+#[cfg(test)]
+mod meeting_levels_tests;
