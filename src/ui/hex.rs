@@ -68,13 +68,19 @@ fn auto_launch_guarded(h: &HexState) -> bool {
     setup::install_scene() || h.install_busy()
 }
 
+/// The launch itself runs an installation check, so the copy steps aside only for a real
+/// install or repair; otherwise Windows would show Open Hex while the recorder starts.
+fn auto_launch_copy_guarded(h: &HexState) -> bool {
+    setup::install_scene() || h.install.busy()
+}
+
 /// New copy replaces the Open Hex prompts wherever the automatic path applies.
 pub(super) fn auto_launch_starting(h: &HexState) -> bool {
-    !auto_launch_guarded(h) && auto_launch_eligible(h) && !auto_launch_failed(h)
+    !auto_launch_copy_guarded(h) && auto_launch_eligible(h) && !auto_launch_failed(h)
 }
 
 pub(super) fn auto_launch_failed_copy(h: &HexState) -> bool {
-    !auto_launch_guarded(h) && auto_launch_eligible(h) && auto_launch_failed(h)
+    !auto_launch_copy_guarded(h) && auto_launch_eligible(h) && auto_launch_failed(h)
 }
 
 /// Sample path: at most one attempt per cooldown, still capped. `now` is injected.

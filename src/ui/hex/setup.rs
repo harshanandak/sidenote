@@ -853,6 +853,16 @@ mod tests {
     }
 
     #[test]
+    fn the_launch_installation_check_keeps_the_starting_copy() {
+        let mut state = launch_state();
+        observe_not_running(&mut state);
+        // On Windows the launch runs an installation check; Open Hex must not return.
+        state.hex.install_check_pending = true;
+        assert!(super::super::auto_launch_starting(&state.hex));
+        assert!(!super::super::should_auto_launch_on_user(&state.hex));
+    }
+
+    #[test]
     fn new_meeting_triggers_one_attempt_inside_the_cooldown() {
         let mut state = launch_state();
         observe_not_running(&mut state);
