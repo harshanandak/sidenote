@@ -3655,6 +3655,9 @@ fn core_spec() -> AppSpec<State> {
             ("settings-hex-installed", |s| {
                 hex::settings::scene(s, "settings-hex-installed")
             }),
+            ("settings-hex-start-failed", |s| {
+                hex::settings::scene(s, "settings-hex-start-failed")
+            }),
             ("settings-hex-stale", |s| {
                 hex::settings::scene(s, "settings-hex-stale")
             }),

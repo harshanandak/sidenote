@@ -144,7 +144,7 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
     ));
     assert_eq!(
         recorder_start_block_reason(&state),
-        Some("Open Hex, then try New meeting again.")
+        Some(super::super::STARTING_RECORDER)
     );
     assert!(!state.hex.install.begin(&state.hex.installation));
     control.replies.push_back(running);
@@ -314,8 +314,15 @@ fn unknown_status_does_not_offer_to_open_an_installed_hex() {
         runtime
             .elements()
             .iter()
-            .any(|element| element.key.as_deref() == Some("hex-setup-open"))
+            .all(|element| element.key.as_deref() != Some("hex-setup-open"))
     );
+    assert!(runtime.elements().iter().any(|element| {
+        element.key.as_deref() == Some("hex-install-progress")
+            && element
+                .text
+                .as_deref()
+                .is_some_and(|text| text.contains("Starting the recorder"))
+    }));
 }
 
 #[test]
