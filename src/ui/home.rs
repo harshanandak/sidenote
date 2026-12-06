@@ -32,9 +32,38 @@ fn recent_meetings(meetings: &[Meeting], now: DateTime<Local>) -> impl Iterator<
 }
 
 fn owned_by_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
-    let owned = |name| !owner.is_empty() && people::key(&teams.owner_name(name)) == owner;
-    super::tasks::owner_name(task).is_some_and(|(_, me)| me)
-        || task.owner.as_deref().is_some_and(owned)
+    if super::tasks::owner_name(task).is_some_and(|(_, me)| me) {
+        return true;
+    }
+    if owner.is_empty() {
+        return false;
+    }
+    let Some(name) = task.owner.as_deref() else {
+        return false;
+    };
+    let resolved = people::key(&teams.owner_name(name));
+    if resolved == owner {
+        return true;
+    }
+    if resolved.split_whitespace().count() != 1 {
+        return false;
+    }
+    let Some(first) = owner.split_whitespace().next() else {
+        return false;
+    };
+    if resolved != first {
+        return false;
+    }
+    !teams
+        .teams
+        .iter()
+        .flat_map(|team| &team.members)
+        .any(|member| {
+            let member_key = people::key(&teams.owner_name(member));
+            member_key != owner
+                && (member_key.split_whitespace().next() == Some(first)
+                    || people::key(member).split_whitespace().next() == Some(first))
+        })
 }
 
 fn needs_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
@@ -388,11 +417,11 @@ fn task_sections<'a>(
         .iter()
         .filter(|task| !task.done && !is_cleared(task, cutoff))
     {
-        let owned = owned_by_you(task, &owner, teams);
+        let mine = needs_you(task, &owner, teams);
         // Status, not waiting_on: a finished blocker turns the task back to Todo but keeps the link.
-        if !owned && (task.status == TaskStatus::Waiting || task.owner.is_some()) {
+        if task.status == TaskStatus::Waiting || (!mine && task.owner.is_some()) {
             waiting.push(task);
-        } else if needs_you(task, &owner, teams) {
+        } else if mine {
             needs.push(task);
         }
     }
@@ -408,7 +437,14 @@ fn task_sections<'a>(
     (needs, waiting)
 }
 
-fn task_row(task: &TaskItem, waiting: bool, projects: bool, today: NaiveDate, p: Palette) -> El {
+fn task_row(
+    task: &TaskItem,
+    waiting: bool,
+    show_owner: bool,
+    projects: bool,
+    today: NaiveDate,
+    p: Palette,
+) -> El {
     let (due, due_ink) = match task.due_date {
         Some(date) if date < today => {
             let days = (today - date).num_days();
@@ -426,7 +462,7 @@ fn task_row(task: &TaskItem, waiting: bool, projects: bool, today: NaiveDate, p:
     });
     let project = (projects && task.project != UNSORTED).then_some(task.project.as_str());
     let meta = [
-        task.owner.as_deref().filter(|_| waiting),
+        task.owner.as_deref().filter(|_| show_owner),
         project,
         blocker.filter(|_| waiting),
         (task.status == TaskStatus::Review).then_some("In review"),
@@ -483,7 +519,11 @@ fn tasks_card(
         .focus_ring(1.0, 0.0, p.accent)
         .on_press(open_tasks);
     let projects = s.config.features.projects && s.areas.has_projects_snapshot();
-    let render = |task: &&TaskItem, waiting| task_row(task, waiting, projects, today, p);
+    let owner = people::key(&s.tasks.teams.owner_name(your_name(s)));
+    let render = |task: &&TaskItem, waiting| {
+        let show_owner = waiting && !owned_by_you(task, &owner, &s.tasks.teams);
+        task_row(task, waiting, show_owner, projects, today, p)
+    };
     let empty = needs
         .is_empty()
         .then(|| roles::SMALL.wrap("No tasks", p.soft));
@@ -1969,10 +2009,11 @@ mod tests {
     }
 
     #[test]
-    fn waiting_on_others_excludes_device_owner_names_and_aliases() {
+    fn waiting_on_others_omits_device_owner_name_and_matches_unambiguous_first_name() {
         use rune::{Env, Runtime, text::TextSystem};
 
-        if in_parent("waiting_on_others_excludes_device_owner_names_and_aliases") {
+        if in_parent("waiting_on_others_omits_device_owner_name_and_matches_unambiguous_first_name")
+        {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -1989,10 +2030,10 @@ mod tests {
         .unwrap();
         let summary = r#"{"title":"Weekly sync","todo":[
             {"task":"Primary todo task","owner":"Casey Morgan"},
+            {"task":"First-name todo task","owner":"Casey"},
             {"task":"Alias todo task","owner":"C. Morgan"},
-            {"task":"Primary waiting task","owner":"Casey Morgan","status":"waiting","waiting_on":{"text":"Legal review"}},
+            {"task":"First-name waiting task","owner":"Casey","status":"waiting","waiting_on":{"text":"Sign-off"}},
             {"task":"Alias waiting task","owner":"C. Morgan","status":"waiting","waiting_on":{"text":"Finance check"}},
-            {"task":"Me waiting task","status":"waiting","waiting_on":{"text":"Security review"}},
             {"task":"Dana waiting task","owner":"Dana Ortiz","status":"waiting","waiting_on":{"text":"Vendor quote"}}
         ]}"#;
         state.meetings = vec![meeting(root.path(), TODAY, summary)];
@@ -2003,20 +2044,7 @@ mod tests {
             &state.tasks.overrides,
             &state.tasks.checked,
         );
-        state.tasks.all[4].mine = Some(true);
         state.go_home();
-
-        let (needs, waiting) = task_sections(
-            &state.tasks.all,
-            your_name(&state),
-            &state.tasks.teams,
-            state.tasks.cutoff,
-            TODAY,
-        );
-        let need_titles: Vec<_> = needs.iter().map(|t| t.title.as_str()).collect();
-        let waiting_titles: Vec<_> = waiting.iter().map(|t| t.title.as_str()).collect();
-        assert_eq!(need_titles, ["Primary todo task", "Alias todo task"]);
-        assert_eq!(waiting_titles, ["Dana waiting task"]);
 
         let mut rt = Runtime::with_text(
             state,
@@ -2027,35 +2055,88 @@ mod tests {
         );
         settle(&mut rt);
 
-        assert!(rt.find("home-needs-you").is_some());
-        assert!(rt.find("home-waiting").is_some());
-        let elements = rt.elements();
-        let waiting_texts: Vec<_> = elements
-            .iter()
-            .filter(|e| e.path.contains("/home-waiting/"))
-            .filter_map(|e| e.text.as_deref())
-            .collect();
-        let needs_texts: Vec<_> = elements
-            .iter()
-            .filter(|e| e.path.contains("/home-needs-you/") && !e.path.contains("/home-waiting/"))
-            .filter_map(|e| e.text.as_deref())
-            .collect();
-        assert!(waiting_texts.contains(&"Dana waiting task"));
-        for excluded in [
-            "Primary waiting task",
-            "Alias waiting task",
-            "Me waiting task",
+        let section_texts = |rt: &Runtime<State>| {
+            let elements = rt.elements();
+            let needs: Vec<_> = elements
+                .iter()
+                .filter(|e| {
+                    e.path.contains("/home-needs-you/") && !e.path.contains("/home-waiting/")
+                })
+                .filter_map(|e| e.text.clone())
+                .collect();
+            let waiting: Vec<_> = elements
+                .iter()
+                .filter(|e| e.path.contains("/home-waiting/"))
+                .filter_map(|e| e.text.clone())
+                .collect();
+            (needs, waiting)
+        };
+
+        let (needs_texts, waiting_texts) = section_texts(&rt);
+        for title in [
             "Primary todo task",
+            "First-name todo task",
             "Alias todo task",
         ] {
+            assert!(needs_texts.iter().any(|t| t == title), "missing {title}");
             assert!(
-                !waiting_texts.contains(&excluded),
-                "{excluded} in Waiting on others"
+                !waiting_texts.iter().any(|t| t == title),
+                "misplaced {title}"
             );
         }
-        assert!(needs_texts.contains(&"Primary todo task"));
-        assert!(needs_texts.contains(&"Alias todo task"));
+        assert_eq!(task_counts(&rt.state, TODAY), (3, 0));
+        for (title, blocker) in [
+            ("First-name waiting task", "Sign-off"),
+            ("Alias waiting task", "Finance check"),
+        ] {
+            assert!(waiting_texts.iter().any(|t| t == title), "missing {title}");
+            assert!(
+                waiting_texts.iter().any(|t| t == blocker),
+                "missing {blocker}"
+            );
+        }
+        assert!(waiting_texts.iter().any(|t| t == "Dana waiting task"));
+        assert!(
+            waiting_texts
+                .iter()
+                .any(|t| t.contains("Dana Ortiz") && t.contains("Vendor quote"))
+        );
+        assert!(
+            !waiting_texts
+                .iter()
+                .any(|t| t.contains("Casey") || t.contains("C. Morgan")),
+            "owner name leaked into Waiting on others: {waiting_texts:?}"
+        );
+
+        // mine == Some(true) also hides the owner label even if the owner string differs.
+        rt.update(|s, _| {
+            s.tasks.all[3].owner = Some("Assigned Name".into());
+            s.tasks.all[3].mine = Some(true);
+        });
+        settle(&mut rt);
+        let (_, waiting_mine) = section_texts(&rt);
+        assert!(waiting_mine.iter().any(|t| t == "First-name waiting task"));
+        assert!(waiting_mine.iter().any(|t| t == "Sign-off"));
+        assert!(!waiting_mine.iter().any(|t| t.contains("Assigned Name")));
+
+        // Adding another Teams member named Casey makes single-word "Casey" ambiguous.
+        rt.update(|s, _| {
+            s.tasks.all[3].owner = Some("Casey".into());
+            s.tasks.all[3].mine = None;
+            s.tasks.teams.teams[0].members.push("Casey Lee".into());
+        });
+        settle(&mut rt);
+        let (needs_ambiguous, waiting_ambiguous) = section_texts(&rt);
         assert_eq!(task_counts(&rt.state, TODAY), (2, 0));
+        assert!(needs_ambiguous.iter().any(|t| t == "Primary todo task"));
+        assert!(needs_ambiguous.iter().any(|t| t == "Alias todo task"));
+        assert!(!needs_ambiguous.iter().any(|t| t == "First-name todo task"));
+        assert!(
+            waiting_ambiguous
+                .iter()
+                .any(|t| t == "First-name todo task")
+        );
+        assert!(waiting_ambiguous.iter().any(|t| t == "Casey"));
         isolated_process::acknowledge_pass();
     }
 }
