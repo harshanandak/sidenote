@@ -221,19 +221,24 @@ fn idle_cpu_delayed_empty_poll_sleeps() {
         atomic::{AtomicUsize, Ordering},
     };
     let (mut rt, _receive) = refreshed_runtime();
-    // Drain background Area workers so the measured poll is truly empty. An Area
-    // completion arriving mid-frame would make the poll non-empty and legitimately
-    // reschedule via apply_pending's waker, which is what flaked under CPU load.
-    for _ in 0..200 {
-        if !rt.state.areas.refresh_pending && rt.state.areas.pending.is_none() {
-            rt.frame(0.0);
-            if !rt.state.areas.refresh_pending && rt.state.areas.pending.is_none() {
-                break;
-            }
-        } else {
-            rt.frame(0.0);
-        }
+    // Drain background workers so the measured poll is truly empty. A late completion
+    // arriving mid-frame would make the poll non-empty and legitimately reschedule via
+    // apply_pending's waker, which is what flaked under CPU load.
+    // Same in-flight set apply_pending waits on for a headless render.
+    let busy = |s: &State| {
+        s.asks.values().any(|r| r.live)
+            || (s.ai_notes.pending.is_some() && !s.ai_notes.scene)
+            || s.edit_busy
+            || s.memory.refresh_pending
+            || s.areas.refresh_pending
+            || s.areas.pending.is_some()
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while busy(&rt.state) && std::time::Instant::now() < deadline {
+        rt.frame(0.0);
+        std::thread::sleep(Duration::from_millis(1));
     }
+    assert!(!busy(&rt.state), "background workers did not drain");
     let wakes = Arc::new(AtomicUsize::new(0));
     let count = wakes.clone();
     rt.state.waker = Some(Arc::new(move || {
