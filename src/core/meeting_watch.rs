@@ -1065,6 +1065,7 @@ mod tests {
                 Some(&recording),
                 (&state, &meetings),
                 Duration::from_secs(seconds),
+                false,
                 |_| {
                     *calls += 1;
                     true
