@@ -3572,7 +3572,7 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
 
 /// Advanced, open: the metadata row, the transcript quote, and the undo/delete action.
 fn advanced_section(s: &State, t: &TaskItem, p: Palette) -> El {
-    let mut section = col().key("task-advanced").w_full().gap(8.0);
+    let mut section = col().key("task-advanced-actions").w_full().gap(8.0);
     section = section.child(source_section(s, t, p));
     if t.manual {
         let id = t.meeting_id.clone();
@@ -5983,19 +5983,13 @@ mod tests {
     fn inspector_advanced_fixture(root: &Path) -> rune::Runtime<State> {
         let mut rt = inspector_fixture(root, true, false);
         rt.update(|s, _| {
-            let item = s
-                .tasks
-                .items
-                .iter_mut()
-                .find(|t| t.meeting_id == MEETING && t.index == 0)
-                .unwrap();
-            item.subtasks.push(core::Subtask {
+            let meeting = &mut s.meetings[0];
+            meeting.summary.todo[0].at = vec!["00:00:04".into()];
+            meeting.summary.todo[0].subtasks = vec![core::Subtask {
                 id: "s1".into(),
                 title: "Count the samples".into(),
                 done: false,
-            });
-            let meeting = &mut s.meetings[0];
-            meeting.summary.todo[0].at = vec!["00:00:04".into()];
+            }];
             meeting.lines = vec![core::Line {
                 at: "00:00:04".into(),
                 seconds: Some(4),
@@ -6005,6 +5999,7 @@ mod tests {
             }]
             .into();
             s.tasks.ui.advanced = true;
+            s.rebuild_tasks();
         });
         rt.settle_all();
         rt.frame(0.0);
@@ -6078,7 +6073,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let rt = inspector_advanced_fixture(root.path());
         assert!(rt.state.panel_task().unwrap().edited);
-        let section = task_element(&rt, "task-advanced");
+        let section = task_element(&rt, "task-advanced-actions");
         let undo = task_element(&rt, "preset");
         assert!(
             (undo.rect[0] - section.rect[0]).abs() <= 0.5,
