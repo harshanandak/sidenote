@@ -1127,7 +1127,18 @@ mod tests {
                 stopped.meeting_state = "transcribing".into();
                 let sample = (Instant::now(), Ok(stopped));
                 s.events_tx.send(Hex(ObservedStatus(sample))).unwrap();
-                crate::ui::poll(s, 0.0, tx);
+                // One poll drains at most eight queued events within four
+                // milliseconds, and frames in this harness never poll. Keep
+                // draining until the transcribing sample moves the phase.
+                for _ in 0..8 {
+                    crate::ui::poll(s, 0.0, tx);
+                    if s.live
+                        .as_ref()
+                        .is_some_and(|live| live.phase == Phase::Making)
+                    {
+                        break;
+                    }
+                }
             });
             settle_transcript(&mut rt);
             assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Making);
