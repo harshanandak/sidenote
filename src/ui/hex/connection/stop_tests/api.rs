@@ -50,7 +50,8 @@ fn stop_outcome(data: &mut Data, expected: Option<&str>, custom: bool) -> Value 
         serde_json::json!({"version":6,"status":"error","code":"busy"})
     } else if mismatched {
         serde_json::json!({"version":6,"status":"error","code":"meeting-mismatch"})
-    } else if data.id.is_none() {
+    } else if expected.is_some() && data.id.is_none() {
+        // Old pins and id-less recorders stop unscoped, as before this fixture knew ids.
         serde_json::json!({"version":6,"status":"done","changed":false})
     } else {
         if data.stop_changed {
