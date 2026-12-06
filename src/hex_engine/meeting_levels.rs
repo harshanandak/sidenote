@@ -46,11 +46,10 @@ impl MeetingLevelsReader {
         self.snapshot.as_ref()
     }
     pub fn read(&mut self, recording_id: Option<&str>) -> super::Result<LevelsRead> {
-        let Some(expected) = self.prepare(recording_id) else {
+        if self.prepare(recording_id).is_none() {
             return Ok(self.publish(LevelsRead::Idle));
-        };
-        let endpoint = discovery()?;
-        self.read_prepared(&endpoint, &expected, STATUS_TIMEOUT)
+        }
+        self.read_at(&discovery()?, recording_id, STATUS_TIMEOUT)
     }
     pub(crate) fn read_at(
         &mut self,
@@ -128,7 +127,7 @@ fn snapshot(value: Value, expected: &str) -> Option<LevelsSnapshot> {
     {
         return None;
     }
-    let mut snapshot: LevelsSnapshot = serde_json::from_value(value).ok()?;
+    let snapshot: LevelsSnapshot = serde_json::from_value(value).ok()?;
     if !physical_id(&snapshot.recording_id)
         || snapshot.recording_id != expected
         || snapshot.stale
