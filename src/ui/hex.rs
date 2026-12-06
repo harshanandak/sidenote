@@ -70,8 +70,9 @@ fn auto_launch_guarded(h: &HexState) -> bool {
 
 /// The launch itself runs an installation check, so the copy steps aside only for a real
 /// install or repair; otherwise Windows would show Open Hex while the recorder starts.
+/// Scenes still show the copy (they never launch), so renders can inspect it.
 fn auto_launch_copy_guarded(h: &HexState) -> bool {
-    setup::install_scene() || h.install.busy()
+    h.install.busy()
 }
 
 /// New copy replaces the Open Hex prompts wherever the automatic path applies.

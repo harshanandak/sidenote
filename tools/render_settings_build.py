@@ -324,7 +324,7 @@ PICKER_THINKING_KEYS=('ask-model-picker-thinking-Low','ask-model-picker-thinking
 PICKER_JOBS=[('ask-picker-agents',PICKER_SCENE,1280,'dark',900,None),('ask-picker-models',PICKER_SCENE,1280,'dark',900,None),('ask-picker-effort',PICKER_SCENE,1280,'dark',900,None)]
 _PICKER_CTX=None
 
-SETUP_SCENES=[('hex-setup','settings-hex-setup'),('hex-installing','settings-hex-installing'),('hex-install-failed','settings-hex-install-failed'),('hex-installed','settings-hex-installed'),('hex-meetings-off','settings-hex-meetings-off'),('hex-meetings-enable','settings-hex-meetings-enable')]
+SETUP_SCENES=[('hex-setup','settings-hex-setup'),('hex-installing','settings-hex-installing'),('hex-install-failed','settings-hex-install-failed'),('hex-installed','settings-hex-installed'),('hex-start-failed','settings-hex-start-failed'),('hex-meetings-off','settings-hex-meetings-off'),('hex-meetings-enable','settings-hex-meetings-enable')]
 EXPANDED_SCENES=[('updates-available','updates-ready',None),('updates-checking','updates-checking',None),('hex-scrolled','settings-hex-expanded',[tap('settings-jump-5')]),('recording-expanded','settings-recording-expanded',None),('summaries-expanded','settings-summaries-expanded',None),('helpers-expanded','settings-helpers-expanded',None),('speech-expanded','settings-speech-expanded',None),('privacy-expanded','settings-privacy',[tap('notes-privacy-details')]),('diagnostics-expanded','settings-diagnostics',None),('sync-expanded','settings-sync-expanded',None),('people-editor','people-team-editor',[tap('team-advanced')])]
 MCP_SEARCH_QUERIES=('MCP','connect','Claude','Codex','Cursor','OpenCode')
 HIDDEN_SEARCH_QUERIES=('Sync','Connected apps')
