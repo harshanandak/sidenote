@@ -107,6 +107,27 @@ fn catch_up_outliving_the_wait_defers_once_and_clears_the_signal() {
 }
 
 #[test]
+fn a_runner_inside_routine_work_is_drained_but_not_inside_user_work() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let writer = activity::Writer::start(root).unwrap();
+    let worker = activity_at(root, ActivityKind::NotesWorker, Some(&writer)).unwrap();
+    let runner = activity_at(root, ActivityKind::Runner, Some(&writer)).unwrap();
+    writer.flush();
+    assert!(matches!(
+        activity::admit_once(root),
+        Err(activity::AdmissionRefusal::Background)
+    ));
+    drop(worker);
+    writer.flush();
+    assert!(matches!(
+        activity::admit_once(root),
+        Err(activity::AdmissionRefusal::User(_))
+    ));
+    drop(runner);
+}
+
+#[test]
 fn ask_refuses_without_waiting() {
     let root = tempfile::tempdir().unwrap();
     let root = root.path();
