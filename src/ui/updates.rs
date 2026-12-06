@@ -201,10 +201,7 @@ impl State {
         {
             return;
         }
-        let preparing = matches!(
-            status.phase,
-            Phase::Preparing | Phase::StoppingListener | Phase::Restarting
-        );
+        let preparing = applying_phase(status.phase);
         if self.updates.applying && !preparing {
             return;
         }
@@ -219,7 +216,9 @@ impl State {
     pub fn update_finished(&mut self, result: Result<Status, String>) {
         self.updates.applying = false;
         self.updates.listener_busy = false;
-        self.updates.listener = updates::listener_status();
+        if updates::installed() {
+            self.updates.listener = updates::listener_status();
+        }
         if self.updates.service.is_none() && updates::installed() {
             let events = self.events_tx.clone();
             let wake = self.waker.clone();
@@ -232,7 +231,9 @@ impl State {
         }
         match result {
             Ok(status) => self.updates.status = status,
-            Err(_) if !self.updates.listener.ready => {}
+            // Ignore startup listener failures before an apply begins; listener UI surfaces them.
+            Err(_)
+                if !self.updates.listener.ready && !applying_phase(self.updates.status.phase) => {}
             Err(error) => {
                 self.updates.status.phase = if self.updates.status.version.is_empty() {
                     Phase::Error
@@ -380,6 +381,12 @@ impl State {
         self.hex.section = hex::Section::Updates;
         self.hex.filter = rune::TextEdit::default();
     }
+}
+fn applying_phase(phase: Phase) -> bool {
+    matches!(
+        phase,
+        Phase::Preparing | Phase::StoppingListener | Phase::Restarting
+    )
 }
 fn busy(status: &Status) -> bool {
     matches!(
@@ -1220,6 +1227,36 @@ mod listener_tests {
             "Get updates from · Dev"
         );
     }
+
+    #[test]
+    fn update_finished_surfaces_apply_errors_while_preserving_startup_listener_errors() {
+        crate::test_paths::isolate();
+        let mut rt = notice_window();
+        rt.state
+            .listener_finished(Err("Synthetic listener error".into()));
+        rt.state.updates.status = Status {
+            phase: Phase::Idle,
+            ..Default::default()
+        };
+        rt.state
+            .update_finished(Err("Synthetic listener error".into()));
+        assert_eq!(rt.state.updates.status.phase, Phase::Idle);
+        assert_eq!(rt.state.updates.status.error, None);
+
+        for phase in [Phase::Preparing, Phase::StoppingListener] {
+            rt.state.updates.status = Status {
+                phase,
+                version: "0.2.0".into(),
+                ..Default::default()
+            };
+            rt.state.update_finished(Err("Apply failed".into()));
+            assert_eq!(rt.state.updates.status.phase, Phase::Ready);
+            assert_eq!(
+                rt.state.updates.status.error.as_deref(),
+                Some("Apply failed")
+            );
+        }
+    }
 }
 
 #[cfg(all(test, windows))]
@@ -1392,5 +1429,37 @@ pub(super) mod install_tests {
             event,
         });
         assert_install(&mut rt, READY);
+    }
+
+    #[test]
+    fn refused_manual_install_with_not_ready_listener_offers_install_again() {
+        let mut rt = ready_card();
+        rt.state.updates.status.version = "0.2.0".into();
+        rt.state
+            .listener_finished(Err("Synthetic listener error".into()));
+        assert!(!rt.state.updates.listener.ready);
+
+        let message = "Stop the recording before installing.";
+        let attempt = rt.state.install_update_with(move |_| Err(message.into()));
+        assert_eq!(rt.state.updates.status.phase, Phase::Preparing);
+        attempt.unwrap().join().unwrap();
+
+        let mut finished = false;
+        rt.update(|s, _| {
+            while let Ok(event) = s.events_rx.try_recv() {
+                finished |= matches!(event, Event::UpdateFinished(Err(_)));
+                s.apply_event(event);
+            }
+        });
+        assert!(finished);
+        assert!(!rt.state.updates.listener.ready);
+        assert_eq!(rt.state.updates.status.phase, Phase::Ready);
+        assert_eq!(rt.state.updates.status.error.as_deref(), Some(message));
+        assert_install(&mut rt, READY);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(message))
+        );
     }
 }
