@@ -2339,7 +2339,10 @@ pub fn your_notes(notes: &str, p: Palette) -> El {
 }
 
 fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
-    let status = if timed_out {
+    let abandon = timed_out && s.hex_stop_wait_abandonable();
+    let status = if abandon {
+        hex::stop::STOP_WAIT_MESSAGE
+    } else if timed_out {
         hex::stop::UNCONFIRMED
     } else {
         "Finishing the transcript"
@@ -2357,7 +2360,13 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
         ))
         .child(roles::SECTION.wrap(status, p.ink).role("status"))
         .child(roles::SMALL.wrap("You can leave this page", p.soft))
-        .children(timed_out.then(|| {
+        .children(abandon.then(|| {
+            quiet_button(hex::stop::STOP_WAIT_ACTION, "live-stop-abandon", p)
+                .self_start()
+                .px(0.0)
+                .on_press(|s: &mut State| s.hex_abandon_stop_wait())
+        }))
+        .children((!abandon && timed_out).then(|| {
             quiet_button("Check again", "live-stop-recheck", p)
                 .self_start()
                 .px(0.0)
