@@ -3075,7 +3075,7 @@ mod writer_tests {
 
     fn explicit_caps(state: &mut State) {
         use sidenote::hex_engine::{Capabilities, Feature, Support};
-        state.hex.caps = Some(Capabilities::from([(
+        state.hex_set_caps(Capabilities::from([(
             Feature::ConfirmedStartId,
             Support::Supported,
         )]));

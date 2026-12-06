@@ -1645,6 +1645,11 @@ impl State {
             })
     }
 
+    #[cfg(test)]
+    pub(super) fn hex_set_caps(&mut self, caps: Capabilities) {
+        self.hex.caps = Some(caps);
+    }
+
     /// Capable pins resolve live folders only by explicit recording id.
     /// Kept while Hex is briefly unreachable: the caps stay until a new version
     /// replaces them, so a dropped status never reopens time inference.
