@@ -23,6 +23,14 @@ pub(in crate::ui) struct Connection {
 }
 
 impl Connection {
+    /// Ages the last good sample past STALE_LIMIT, as if polling stopped.
+    #[cfg(test)]
+    pub(in crate::ui) fn expire_for_tests(&mut self) {
+        let old = Instant::now() - STALE_LIMIT - Duration::from_secs(1);
+        self.good_at = Some(old);
+        self.sampled_at = Some(old);
+    }
+
     pub(crate) fn begin_action(&mut self) -> bool {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

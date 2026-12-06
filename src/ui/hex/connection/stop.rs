@@ -341,9 +341,7 @@ impl State {
 
     #[cfg(test)]
     pub(in crate::ui) fn hex_expire_connection_for_tests(&mut self) {
-        let old = Instant::now() - Duration::from_secs(11);
-        self.hex.connection.good_at = Some(old);
-        self.hex.connection.sampled_at = Some(old);
+        self.hex.connection.expire_for_tests();
     }
 
     pub(super) fn hex_receipt_error(&self) -> Option<&'static str> {

@@ -1983,23 +1983,25 @@ fn recording_facts(s: &State, p: Palette) -> Vec<El> {
 }
 
 /// The shared escalation for a transcript stuck behind a dead recorder: an
-/// alert plus the recorder relaunch, so the copy always points at a real
-/// control. Used on the live page, the meeting page and the making page.
-pub(super) fn finishing_failed_notice(p: Palette) -> El {
-    col()
-        .gap(8.0)
-        .child(
-            roles::SMALL
-                .wrap(hex::stop::FINISHING_FAILED, p.warn)
-                .key("meeting-finishing-failed")
-                .role("alert"),
-        )
-        .child(
-            quiet_button("Restart recorder", "meeting-finishing-relaunch", p)
-                .self_start()
-                .px(0.0)
-                .on_press(|s: &mut State| hex::relaunch_recorder(s)),
-        )
+/// alert plus the recorder relaunch when an installed recorder can be started,
+/// so the page never offers a control that does nothing. Used on the live page,
+/// the meeting page and the making page.
+pub(super) fn finishing_failed_notice(s: &State, p: Palette) -> El {
+    let notice = col().gap(8.0).child(
+        roles::SMALL
+            .wrap(hex::stop::FINISHING_FAILED, p.warn)
+            .key("meeting-finishing-failed")
+            .role("alert"),
+    );
+    if !hex::auto_launch_eligible(&s.hex) {
+        return notice;
+    }
+    notice.child(
+        quiet_button("Restart recorder", "meeting-finishing-relaunch", p)
+            .self_start()
+            .px(0.0)
+            .on_press(|s: &mut State| hex::relaunch_recorder(s)),
+    )
 }
 
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
@@ -2105,7 +2107,7 @@ fn notes_view(
                         .role("status"),
                 );
             } else if s.hex_finishing_failed(&session.id) {
-                c = c.child(finishing_failed_notice(p));
+                c = c.child(finishing_failed_notice(s, p));
             }
             if session.stale() {
                 c = c.child(
@@ -2395,7 +2397,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
         )
         .child(bar)
         .child(if finishing_failed {
-            finishing_failed_notice(p)
+            finishing_failed_notice(s, p)
         } else {
             col()
                 .gap(6.0)

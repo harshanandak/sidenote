@@ -335,7 +335,7 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
                 .role("status"),
         );
     } else if s.hex_finishing_failed(&m.id) {
-        c = c.child(super::finishing_failed_notice(p));
+        c = c.child(super::finishing_failed_notice(s, p));
     }
     if m.stale() {
         c = c.child(
@@ -1534,8 +1534,35 @@ mod tests {
         rt
     }
 
+    /// An installed recorder that has stopped answering: the relaunch can start it.
     fn dead_recorder(state: &mut State) {
+        state.hex.installation = sidenote::hex_install::Installation::Installed {
+            version: "test".into(),
+            exe: "fixture/hex.exe".into(),
+        };
         state.hex_set_recorder_status_for_tests(Err(sidenote::hex_engine::HexError::HexNotRunning));
+    }
+
+    #[test]
+    fn missing_recorder_shows_the_alert_without_an_inert_relaunch() {
+        let (mut state, id) = finishing_scene();
+        dead_recorder(&mut state);
+        state.hex.installation = sidenote::hex_install::Installation::Missing;
+        assert!(state.hex_finishing_failed(&id));
+        let rt = render_finishing(state);
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .any(|el| el.key.as_deref() == Some("meeting-finishing-failed")),
+            "the alert still explains the stuck transcript"
+        );
+        assert!(
+            elements
+                .iter()
+                .all(|el| el.key.as_deref() != Some("meeting-finishing-relaunch")),
+            "a relaunch that cannot start anything must not be offered"
+        );
     }
 
     #[test]
@@ -1682,8 +1709,8 @@ mod tests {
     #[test]
     fn failed_restart_button_relaunches_the_recorder() {
         let (mut state, id) = finishing_scene();
-        // Seed dirty auto-launch state: the press must run the shared relaunch,
-        // which always resets it, even where no launch is allowed.
+        // Seed exhausted auto-launch state: the press must run the shared relaunch,
+        // which forgets past failures and then launches the installed recorder.
         state.hex.launch_attempts = 3;
         state.hex.launch_failed = true;
         dead_recorder(&mut state);
@@ -1710,16 +1737,16 @@ mod tests {
         rt.pointer_up(cx, cy);
         rt.frame(0.0);
         assert_eq!(
-            rt.state.hex.launch_attempts, 0,
-            "press must run the shared relaunch reset"
+            rt.state.hex.launch_attempts, 1,
+            "press must reset the cap and record exactly one launch"
         );
         assert!(
             !rt.state.hex.launch_failed,
             "press must run the shared relaunch reset"
         );
         assert!(
-            rt.state.hex.launch_last_at.is_none(),
-            "no launch is recorded where none is allowed"
+            rt.state.hex.launch_last_at.is_some(),
+            "an installed, stopped recorder must be launched"
         );
         // Honest behaviour: the escalation stays until the recorder answers.
         rt.settle_all();
