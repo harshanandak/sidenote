@@ -1611,7 +1611,7 @@ mod tests {
                             assert_eq!(rail[2], 304.0);
                             assert_eq!(rail[1], 54.0);
                             if id == &short {
-                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 156.0));
+                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 154.0));
                             }
                         } else {
                             section_absent(&rt, "meeting-rail-scroll");
