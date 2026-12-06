@@ -658,6 +658,31 @@ impl State {
         }
     }
 
+    /// Claims the physical part a confirmed Start reply names for the pending
+    /// Start, the same adoption the status poll used to perform for old pins.
+    /// The id is remembered on the pending Start so a later status poll can
+    /// adopt the part once its manifest lands.
+    pub(in crate::ui) fn parts_confirm_start(&mut self, id: &str) {
+        let root = core::state_dir();
+        let hex = core::meetings_dir();
+        let Some(live) = &mut self.live else {
+            return;
+        };
+        let Some(m) = &mut live.session else {
+            return;
+        };
+        if m.pending_start_ms.is_none() {
+            return;
+        }
+        let _ = m.remember_confirmed_start(&root, id);
+        if matches!(m.adopt_part(&root, &hex, Some(id), true), Ok(true)) {
+            live.generate_after_pause = false;
+            live.pause_save_pending = false;
+            live.recovering_part = false;
+            live.phase = Phase::Recording;
+        }
+    }
+
     pub(in crate::ui) fn parts_start_failed(&mut self) {
         self.hex_detach_start_command();
         let Some(live) = &mut self.live else {
@@ -921,6 +946,19 @@ impl State {
             .and_then(|meeting| meeting.parts.last())
         {
             self.hex_submit_scoped_stop(part.id.clone(), generate_notes);
+            return;
+        }
+        // A confirmed Start names the part to stop even before its manifest
+        // lands and the pending Start adopts it.
+        if let Some(confirmed) = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .filter(|meeting| meeting.pending_start_ms.is_some() && meeting.parts.is_empty())
+            .and_then(|meeting| meeting.pending_start_id.clone())
+            .filter(|_| self.hex_scoped_stop_supported())
+        {
+            self.hex_submit_scoped_stop(confirmed, generate_notes);
             return;
         }
         if !self.hex_recording()

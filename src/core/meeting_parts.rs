@@ -34,6 +34,8 @@ pub struct Meeting {
     pub terminal_reason: Option<TerminalReason>,
     pub notes_parts: usize,
     pub pending_start_ms: Option<i64>,
+    #[serde(default)]
+    pub pending_start_id: Option<String>,
     pub requested_parts: usize,
 }
 fn valid(id: &str) -> bool {
@@ -328,6 +330,7 @@ pub fn retire_start(
         return Ok(None);
     }
     m.pending_start_ms = None;
+    m.pending_start_id = None;
     store_io::write(&record, &m)?;
     Ok(Some(m))
 }
@@ -350,7 +353,9 @@ fn discard_empty_record(
     if remove_empty_inputs(&folder, &m.view_manifest()).unwrap_or(false) {
         return std::fs::remove_file(record);
     }
-    if m.pending_start_ms.take().is_some() || m.phase != Phase::Ended {
+    if m.pending_start_ms.take().is_some() | m.pending_start_id.take().is_some()
+        || m.phase != Phase::Ended
+    {
         m.phase = Phase::Ended;
         store_io::write(record, &m)?;
     }
@@ -458,6 +463,7 @@ impl Meeting {
             && self.notes_parts == 0
             && self.requested_parts == 0
             && self.pending_start_ms.is_none()
+            && self.pending_start_id.is_none()
     }
 
     pub fn start_ms(&self) -> Option<i64> {
@@ -554,6 +560,12 @@ impl Meeting {
                     || next.parts.last().map(|part| &part.id)
                         != saved.parts.last().map(|part| &part.id)
                 {
+                    // The same attempt keeps an id confirmed since it was saved.
+                    if next.pending_start_ms != saved.pending_start_ms
+                        || next.pending_start_id.is_none()
+                    {
+                        next.pending_start_id = saved.pending_start_id.clone();
+                    }
                     next.pending_start_ms = saved.pending_start_ms;
                 }
                 next.terminal_reason = saved.terminal_reason;
@@ -675,6 +687,7 @@ impl Meeting {
                 terminal_reason: None,
                 notes_parts: 0,
                 pending_start_ms: None,
+                pending_start_id: None,
                 requested_parts: 0,
             };
             m.save(root)?;
@@ -748,6 +761,24 @@ impl Meeting {
         }
         self.phase = Phase::Recording;
         self.pending_start_ms = None;
+        self.pending_start_id = None;
+    }
+    /// Remembers the id a confirmed Start reply names so a later status poll
+    /// can adopt the part once its manifest lands. Persists with the pending
+    /// Start; cleared when the pending attempt resolves.
+    pub fn remember_confirmed_start(&mut self, root: &Path, id: &str) -> io::Result<bool> {
+        let Some(_) = self.pending_start_ms else {
+            return Ok(false);
+        };
+        if !valid(id) {
+            return Ok(false);
+        }
+        if self.pending_start_id.as_deref() == Some(id) {
+            return Ok(true);
+        }
+        self.pending_start_id = Some(id.to_owned());
+        self.save(root)?;
+        Ok(true)
     }
     pub fn pause(&mut self, root: &Path) -> io::Result<()> {
         self.phase = Phase::Paused;
