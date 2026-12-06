@@ -598,6 +598,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         let (week_meetings, week_minutes, week_open) = this_week_stats(s, today);
         week_rail(week_meetings, week_minutes, week_open, p)
     });
+    let has_rail = rail.is_some();
     let content = page_shell(doc.child(list_col), rail, p)
         .pt(if narrow { 8.0 } else { 20.0 })
         .pb(ask::FADE_CLEAR);
@@ -613,7 +614,7 @@ pub fn home(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         pane = pane.child(notice_bar(note, p));
     }
     let ask = ask::overlay(s, k, p, "list-scroll", layer);
-    let ask = if rail.is_some() {
+    let ask = if has_rail {
         col().w_full().items_center().child(
             col()
                 .w_full()
