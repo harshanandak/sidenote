@@ -1849,8 +1849,6 @@ fn overlay_at(
         0.0
     } else if s.selected.is_some() && !s.meeting_ui.tabs {
         super::meeting::gutter(s)
-    } else if s.on_live() {
-        super::live::gutter(s)
     } else {
         16.0
     };
