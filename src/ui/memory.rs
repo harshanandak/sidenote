@@ -135,6 +135,9 @@ pub struct MemState {
     pub notice: Option<String>,
     pub refresh_pending: bool,
     snapshot_loaded: bool,
+    /// Set when Memory opens over a warm snapshot: keep rendering the held
+    /// items while the background refresh runs instead of "Loading Memory...".
+    warm_open: bool,
     refresh_generation: u64,
     refresh_again: Option<bool>,
     pub(super) refresh_error: Option<String>,
@@ -200,6 +203,7 @@ impl Default for MemState {
             notice: None,
             refresh_pending: false,
             snapshot_loaded: false,
+            warm_open: false,
             refresh_generation: 0,
             refresh_again: None,
             refresh_error: None,
@@ -415,12 +419,17 @@ impl MemState {
         let again = self.refresh_again.take();
         match result {
             Ok(snapshot) => {
+                // A follow-up refresh keeps the held items on screen.
                 if snapshot.mutation_generation != mutation_generation || again.is_some() {
                     return Some(again.unwrap_or(false));
                 }
+                self.warm_open = false;
                 self.apply_snapshot(snapshot);
             }
-            Err(error) => self.refresh_error = Some(error),
+            Err(error) => {
+                self.warm_open = false;
+                self.refresh_error = Some(error);
+            }
         }
         again
     }
@@ -515,7 +524,10 @@ impl MemState {
     }
 
     fn can_show_empty(&self) -> bool {
-        self.snapshot_loaded && !self.refresh_pending && self.refresh_error.is_none()
+        // A warm reopen keeps the loaded empty state on screen while it refreshes.
+        self.snapshot_loaded
+            && (!self.refresh_pending || self.warm_open)
+            && self.refresh_error.is_none()
     }
 
     pub fn typing(&self) -> bool {
@@ -685,6 +697,7 @@ impl State {
             });
         if result.is_err() {
             self.memory.refresh_pending = false;
+            self.memory.warm_open = false;
             self.memory.refresh_error = Some(
                 "Could not start the Memory update. Reopen Memory or Diary to try again.".into(),
             );
@@ -697,6 +710,7 @@ impl State {
         }
         if !self.config.features.memory {
             self.memory.refresh_pending = false;
+            self.memory.warm_open = false;
             self.memory.refresh_again = None;
             self.memory.prepare_after_refresh = false;
             return;
@@ -747,6 +761,7 @@ impl State {
         self.memory.settle_meeting = None;
         self.memory.panel = self.memory.editing;
         self.memory.prepare_after_refresh = true;
+        self.memory.warm_open = self.memory.snapshot_loaded;
         self.refresh_memory(true);
     }
 
@@ -2582,7 +2597,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         let banner = error_state("Memory could not load", error, None, p);
         let banner = col().w_full().px(16.0).child(banner);
         pane = pane.child(state_message(banner, "memory-load-error"));
-    } else if m.refresh_pending || !m.snapshot_loaded {
+    } else if !m.snapshot_loaded || (m.refresh_pending && !m.warm_open) {
         let loading = loading_state("Loading Memory...", s, p)
             .role("status")
             .px(16.0);
@@ -3582,6 +3597,51 @@ mod refresh_tests {
         click_memory_key(&mut rt, "view-memory");
         wait_memory(&mut rt);
         rt
+    }
+
+    #[test]
+    fn reopening_memory_with_a_warm_snapshot_renders_items_on_the_first_frame() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.records = vec![synthetic_record("sample", RecordType::Decision, "Workshop")];
+        file.proposals = vec![sample_proposal()];
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        assert!(rt.find("mrow-sample").is_some());
+        click_memory_key(&mut rt, "nav-home");
+        assert!(!rt.state.memory_open);
+        rt.update(|s, _| s.open_memory());
+        // Hold the worker result so the first frame is checked mid-refresh.
+        let poll = rt.poll.take();
+        rt.frame(0.0);
+        assert!(rt.state.memory.refresh_pending);
+        assert!(rt.find("mrow-sample").is_some());
+        assert!(!has_text(&rt, "Loading Memory..."));
+        rt.poll = poll;
+        wait_memory(&mut rt);
+        assert!(rt.find("mrow-sample").is_some());
+        assert!(!has_text(&rt, "Loading Memory..."));
+    }
+
+    #[test]
+    fn reopening_an_empty_memory_keeps_the_empty_state_while_refreshing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.records = Vec::new();
+        file.proposals = Vec::new();
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        assert!(has_text(&rt, "No memory yet"));
+        click_memory_key(&mut rt, "nav-home");
+        rt.update(|s, _| s.open_memory());
+        let poll = rt.poll.take();
+        rt.frame(0.0);
+        assert!(rt.state.memory.refresh_pending);
+        assert!(has_text(&rt, "No memory yet"));
+        assert!(!has_text(&rt, "Loading Memory..."));
+        rt.poll = poll;
+        wait_memory(&mut rt);
+        assert!(has_text(&rt, "No memory yet"));
     }
 
     fn type_proposal_comment(rt: &mut Runtime<State>, id: &str, text: &str) {

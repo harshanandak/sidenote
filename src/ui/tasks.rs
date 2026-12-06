@@ -4,10 +4,10 @@ use super::{
     PendingScroll, State, cards,
     edit_worker::{Job, SaveError},
     icons, roles,
-    theme::Palette,
+    theme::{PAGE_TITLE, Palette, display},
     widgets::{
         SIDE_GUTTER, hairline, label, page_shell, pane_edge, pane_layout, pane_open, pressable,
-        quiet_button, screen_header, spaced_caps, state::empty_state,
+        quiet_button, spaced_caps, state::empty_state,
     },
 };
 use chrono::{Duration, Local, NaiveDate};
@@ -1815,21 +1815,44 @@ fn summary_line(s: &State, p: Palette) -> El {
 }
 
 fn tasks_header(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    let mut actions = Vec::with_capacity(2);
+    let title = text("Tasks")
+        .key("tasks-title")
+        .font(display(PAGE_TITLE).lh(32.0))
+        .color(p.ink);
+    let left = row()
+        .items_center()
+        .gap(10.0)
+        .min_w(0.0)
+        .shrink()
+        .child(title)
+        .child(summary_line(s, p).mt(4.0));
+    let mut right = row().flex_wrap().items_center().gaps(6.0, 8.0);
     if !s.tasks.items.is_empty() {
-        actions.push(
+        right = right.child(
             super::widgets::button(
                 "+ Add task",
                 "task-add",
                 super::widgets::ButtonRole::Secondary,
                 p,
             )
+            .h(28.0)
             .label("Add a task by hand (N)")
             .on_press(|s: &mut State| s.open_add()),
         );
     }
-    actions.push(redo_older_menu(s, k, p, layer));
-    screen_header(text("Tasks"), Some(summary_line(s, p)), actions, p).key("tasks-header")
+    right = right
+        .child(board::layout_toggle(s, k, p))
+        .child(redo_older_menu(s, k, p, layer));
+    row()
+        .key("tasks-header")
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gaps(8.0, 12.0)
+        .mb(10.0)
+        .child(left)
+        .child(right)
 }
 
 pub(crate) fn group_label(by: TaskGrouping) -> &'static str {
@@ -1843,45 +1866,40 @@ pub(crate) fn group_label(by: TaskGrouping) -> &'static str {
     }
 }
 
-fn toolbar(s: &State, k: &Kit, p: Palette, split: bool, layer: &mut Vec<El>) -> El {
+fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let t = &s.tasks;
     let search = TextInput::new(&t.search)
         .leading_icon(&super::icons::SEARCH)
-        .leading_icon_size(icons::ROW)
+        .leading_icon_size(icons::INLINE)
         .plain()
         .placeholder("Search tasks")
         .on_edit(|s: &mut State| &mut s.tasks.search)
         .on_key(search_key)
-        .height(36.0)
+        .height(28.0)
+        .width(Some(180.0))
         .build(k)
         .key("task-search")
         .border(1.0, if t.search.focused { p.accent } else { p.line })
         .radius(8.0)
-        .fill(p.card)
-        .grow(1.0)
-        .min_w(80.0);
-    let controls = row()
-        .items_center()
-        .gap(8.0)
-        .child(board::layout_toggle(s, k, p))
-        .child(status_filter(s, k, p, layer))
-        .child(filters_menu(s, k, p, layer));
-    // Phone width: the search box gets its own line, so the three controls keep their size.
-    if split {
-        return col()
-            .key("task-toolbar")
-            .w_full()
-            .gap(8.0)
-            .child(search.w_full())
-            .child(controls);
-    }
+        .fill(p.card);
+    let any_scope = t.person.is_some() || t.area.is_some() || t.meeting.is_some();
     row()
         .key("task-toolbar")
         .w_full()
+        .flex_wrap()
         .items_center()
-        .gap(8.0)
+        .gaps(6.0, 8.0)
+        .mb(10.0)
         .child(search)
-        .child(controls)
+        .child(status_filter(s, k, p, layer))
+        .children(board::filter_controls(s, k, p, layer))
+        .child(filters_menu(s, k, p, layer))
+        .children(any_scope.then(|| {
+            button("Clear", "tasks-filters-clear", false, p)
+                .h(28.0)
+                .label("Clear person, area and meeting")
+                .on_press(|s: &mut State| s.tasks.clear_scope())
+        }))
 }
 
 fn menu_trigger(name: &str, key: &str, p: Palette) -> El {
@@ -3869,9 +3887,12 @@ fn list_column(
             None
         })
         .child(tasks_header(s, k, p, layer))
-        .children((!t.items.is_empty()).then(|| redo_older_control(s, k, p, layer)))
-        .child(toolbar(s, k, p, list_w < 700.0, layer).mb(10.0))
-        .child(board::filter_row(s, k, p, layer))
+        .child(toolbar(s, k, p, layer))
+        .children(
+            (!t.items.is_empty())
+                .then(|| redo_older_control(s, k, p, layer))
+                .flatten(),
+        )
         .children(if board_mode {
             board::live_line(s, p)
         } else {
@@ -4134,7 +4155,7 @@ fn redo_older_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             .on_press(|s: &mut State| s.tasks.redo_menu = !s.tasks.redo_menu),
         )
         .open(s.tasks.redo_menu)
-        .placement(Placement::BottomStart)
+        .placement(Placement::BottomEnd)
         .min_width(280.0);
     if s.tasks.redo_menu {
         menu = menu
@@ -4171,7 +4192,10 @@ fn redo_older_menu(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     menu.build(k, layer)
 }
 
-fn redo_older_control(s: &State, _k: &Kit, p: Palette, _layer: &mut Vec<El>) -> El {
+fn redo_older_control(s: &State, _k: &Kit, p: Palette, _layer: &mut Vec<El>) -> Option<El> {
+    if s.tasks.redo_problem.is_none() && s.tasks.redo_confirm.is_none() {
+        return None;
+    }
     let mut out = col().w_full().gap(10.0);
 
     if let Some(problem) = &s.tasks.redo_problem {
@@ -4213,7 +4237,7 @@ fn redo_older_control(s: &State, _k: &Kit, p: Palette, _layer: &mut Vec<El>) -> 
                     s.tasks.notice = Some("Tasks queued. Edits are kept where tasks can be matched.".into());
                 }))));
     }
-    out
+    Some(out)
 }
 
 impl State {
@@ -4634,13 +4658,18 @@ mod tests {
     }
 
     #[test]
-    fn tasks_header_places_actions_below_the_summary() {
+    fn tasks_header_places_actions_beside_the_summary() {
         let mut rt = tasks_page();
         rt.update(|s, _| seed_manual_tasks(&mut s.tasks, &[("open", false)]));
         rt.frame(0.0);
         let counts = rt.presented("tasks-counts").unwrap().0;
         let add = rt.presented("task-add").unwrap().0;
-        assert_eq!(add[1] - (counts[1] + counts[3]), 8.0);
+        // One header row: Add task sits right of the counts and shares their vertical band.
+        assert!(add[0] >= counts[0] + counts[2], "{add:?} {counts:?}");
+        assert!(
+            add[1] < counts[1] + counts[3] && counts[1] < add[1] + add[3],
+            "{add:?} {counts:?}"
+        );
     }
 
     #[test]
@@ -5563,5 +5592,140 @@ mod tests {
         assert!(rt.find("trow-manual/done-0").is_some());
         let prefs = core::UiPrefs::load(root.path());
         assert_eq!(prefs.tasks_done, DoneFilter::All);
+    }
+
+    #[test]
+    fn tasks_top_shelf_collapses_to_two_rows_at_1320() {
+        let mut rt = tasks_page();
+        rt.set_viewport((1320.0, 900.0), 1.0);
+        rt.update(|s, _| {
+            s.sidebar_sized.set(true);
+            s.sidebar_open.set(true);
+            seed_manual_tasks(&mut s.tasks, &[("open", false)]);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let rect = |key: &str| {
+            rt.presented(key)
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .0
+        };
+        let same_row = |a: [f32; 4], b: [f32; 4]| a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
+
+        let header = rect("tasks-header");
+        let title = rect("tasks-title");
+        let counts = rect("tasks-counts");
+        let add = rect("task-add");
+        let layout = rect("tasks-layout");
+        let more = rect("redo-meeting-open");
+        for (name, r) in [
+            ("tasks-title", title),
+            ("tasks-counts", counts),
+            ("task-add", add),
+            ("tasks-layout", layout),
+            ("redo-meeting-open", more),
+        ] {
+            assert!(
+                same_row(title, r),
+                "{name} should share Row 1 with title: {r:?} vs {title:?}"
+            );
+            assert!(
+                r[1] >= header[1] && r[1] + r[3] <= header[1] + header[3] + 0.5,
+                "{name} outside tasks-header: {r:?} vs {header:?}"
+            );
+        }
+        assert!(title[0] + title[2] <= counts[0]);
+        assert!(counts[0] + counts[2] < add[0]);
+        assert!(add[0] + add[2] <= layout[0]);
+        assert!(layout[0] + layout[2] <= more[0]);
+
+        let toolbar = rect("task-toolbar");
+        assert!(toolbar[1] >= header[1] + header[3]);
+        let search = rect("task-search");
+        let status = rect("task-status-filter");
+        let person = rect("tasks-filter-person");
+        let area = rect("tasks-filter-area");
+        let meeting = rect("tasks-filter-meeting");
+        let filters = rect("task-filters");
+        for (name, r) in [
+            ("task-search", search),
+            ("task-status-filter", status),
+            ("tasks-filter-person", person),
+            ("tasks-filter-area", area),
+            ("tasks-filter-meeting", meeting),
+            ("task-filters", filters),
+        ] {
+            assert!(
+                same_row(search, r),
+                "{name} should share Row 2 with search: {r:?} vs {search:?}"
+            );
+            assert!(
+                r[1] >= toolbar[1] && r[1] + r[3] <= toolbar[1] + toolbar[3] + 0.5,
+                "{name} outside task-toolbar: {r:?} vs {toolbar:?}"
+            );
+        }
+        assert!(search[0] + search[2] <= status[0]);
+        assert!(status[0] + status[2] <= person[0]);
+        assert!(person[0] + person[2] <= area[0]);
+        assert!(area[0] + area[2] <= meeting[0]);
+        assert!(meeting[0] + meeting[2] <= filters[0]);
+
+        let elements = rt.elements();
+        let top_idx = elements
+            .iter()
+            .position(|e| e.key.as_deref() == Some("tasks-top"))
+            .unwrap();
+        let top_children: Vec<Option<&str>> = elements
+            .iter()
+            .filter(|e| e.parent == Some(top_idx) && !e.exiting)
+            .map(|e| e.key.as_deref())
+            .take(3)
+            .collect();
+        assert_eq!(
+            top_children,
+            vec![Some("tasks-header"), Some("task-toolbar"), Some("tgroup-0"),]
+        );
+    }
+
+    #[test]
+    fn tasks_header_keeps_every_control_in_viewport_at_390() {
+        let mut rt = tasks_page();
+        rt.set_viewport((390.0, 900.0), 1.0);
+        rt.update(|s, _| {
+            s.sidebar_sized.set(true);
+            s.sidebar_open.set(false);
+            seed_manual_tasks(&mut s.tasks, &[("open", false)]);
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+
+        for key in [
+            "tasks-title",
+            "tasks-counts",
+            "task-add",
+            "tasks-layout",
+            "redo-meeting-open",
+            "task-search",
+            "task-status-filter",
+            "tasks-filter-person",
+            "tasks-filter-area",
+            "tasks-filter-meeting",
+            "task-filters",
+        ] {
+            let (rect, opacity) = rt
+                .presented(key)
+                .unwrap_or_else(|| panic!("missing {key} at 390px"));
+            assert!(opacity > 0.0, "{key} hidden at 390px");
+            assert!(rect[2] > 0.0 && rect[3] > 0.0, "{key} collapsed: {rect:?}");
+            assert!(
+                rect[0] >= 0.0
+                    && rect[0] + rect[2] <= 390.0 + 0.5
+                    && rect[1] >= 0.0
+                    && rect[1] + rect[3] <= 900.0,
+                "{key} outside 390px viewport: {rect:?}"
+            );
+            assert!(rt.find(key).is_some(), "{key} unreachable at 390px");
+        }
     }
 }

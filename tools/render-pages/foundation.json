@@ -4,6 +4,7 @@
   ["list", "list", 900],
   ["meeting", "meeting", 900],
   ["meeting-reading-review", "meeting-reading-review", 900],
+  ["meeting-parts-finishing", "meeting-parts-finishing", 900],
   ["ask-in-meeting", "ask-in-meeting", 900],
   ["tasks", "tasks", 900],
   ["tasks-panel", "tasks-panel", 900],
