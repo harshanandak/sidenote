@@ -1577,10 +1577,6 @@ mod tests {
             "calm persists after recorder died"
         );
         let expected = "The recorder stopped before the transcript finished.";
-        assert!(
-            !expected.contains("Hex"),
-            "escalated copy must not mention Hex"
-        );
         let rt = render_finishing(state);
         let elements = rt.elements();
         assert!(
@@ -1593,7 +1589,6 @@ mod tests {
             .expect("escalated finishing error missing");
         assert_eq!(failed.text.as_deref(), Some(expected));
         assert_eq!(failed.role, "alert");
-        assert!(!failed.text.as_deref().unwrap_or("").contains("Hex"));
         assert!(
             shown(&rt, "meeting-finishing-relaunch"),
             "failed finishing must offer the recorder relaunch"
