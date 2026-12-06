@@ -1005,8 +1005,12 @@ impl HexEngine {
     pub(crate) fn stop_forgotten(&self, id: &str) -> Result<()> {
         // Recheck immediately before the CLI call, including after a slow file read.
         let status = self.status()?;
-        if crate::core::meeting_watch::recording_id(&status, &crate::core::meetings_dir())
-            .as_deref()
+        if crate::core::meeting_watch::recording_id(
+            &status,
+            &crate::core::meetings_dir(),
+            self.confirmed_start_cached(),
+        )
+        .as_deref()
             != Some(id)
         {
             return Err(failed("recording changed before auto-stop"));
@@ -1172,6 +1176,27 @@ impl HexEngine {
             && id.len() <= 100
             && id.bytes().any(|b| b.is_ascii_digit())
             && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    }
+    /// Whether cached capabilities confirm Start ids, without probing Hex.
+    /// Unknown (never fetched) means legacy time inference.
+    pub(crate) fn confirmed_start_cached(&self) -> bool {
+        self.cache.lock().is_ok_and(|cache| {
+            cache.capabilities.as_ref().is_some_and(|caps| {
+                caps.get(&Feature::ConfirmedStartId) == Some(&Support::Supported)
+            })
+        })
+    }
+    /// Whether Hex confirms Start ids, reading CLI help once when no
+    /// capabilities are cached yet. A failed read means legacy time inference.
+    pub(crate) fn confirmed_start(&self) -> bool {
+        let cached = self
+            .cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.capabilities.clone());
+        cached
+            .or_else(|| self.capabilities().ok())
+            .is_some_and(|caps| caps.get(&Feature::ConfirmedStartId) == Some(&Support::Supported))
     }
     /// The recording Hex confirms in a Start reply. Only a new enough pin
     /// sends one (see `Feature::ConfirmedStartId`); the reply sent after 8 s

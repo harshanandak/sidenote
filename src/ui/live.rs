@@ -259,6 +259,8 @@ pub struct Feed {
     hint: Option<String>,
     /// The start inferred from Hex's status, never the page's local startup time.
     start_ms: Option<i64>,
+    /// Capable pins resolve only by explicit id and never infer from time.
+    explicit_only: bool,
     /// The meeting folder, once found.
     folder: Option<PathBuf>,
     pub lines: Vec<LiveLine>,
@@ -1208,16 +1210,27 @@ fn feed_loop(
             continue;
         }
         let generation;
-        let (mut folder, hint, start_ms, last) = {
+        let (mut folder, hint, start_ms, explicit_only, last) = {
             let f = feed.lock().unwrap_or_else(|e| e.into_inner());
             if !watching.load(Ordering::Relaxed) {
                 continue;
             }
             generation = f.version;
-            (f.folder.clone(), f.hint.clone(), f.start_ms, f.stamp)
+            (
+                f.folder.clone(),
+                f.hint.clone(),
+                f.start_ms,
+                f.explicit_only,
+                f.stamp,
+            )
         };
         if folder.is_none() {
-            folder = feed_io::find_folder(&root, hint.as_deref(), start_ms);
+            folder = if explicit_only {
+                hint.as_deref()
+                    .and_then(|id| feed_io::find_folder_explicit(&root, id))
+            } else {
+                feed_io::find_folder(&root, hint.as_deref(), start_ms)
+            };
         }
         let Some(folder) = folder else {
             continue;
@@ -1355,6 +1368,7 @@ impl State {
         let visible = self.on_live() && hex::window_shown();
         let hint = hex::recording_id(self);
         let start_ms = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
+        let explicit_only = self.hex_explicit_id_only();
         let Some(live) = self.live.as_mut() else {
             return false;
         };
@@ -1371,6 +1385,7 @@ impl State {
         );
         {
             let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+            feed.explicit_only = explicit_only;
             if feed.hint.is_none() {
                 feed.hint = hint;
             }
@@ -1443,6 +1458,7 @@ impl State {
         let text = self.live_notes.text.clone();
         let hint = hex::recording_id(self);
         let start_ms = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
+        let explicit_only = self.hex_explicit_id_only();
         let Some(live) = self.live.as_mut() else {
             return false;
         };
@@ -1465,7 +1481,13 @@ impl State {
                 if !resolve_folder {
                     return None;
                 }
-                feed_io::find_folder(&sidenote::core::meetings_dir(), hint.as_deref(), start_ms)
+                if explicit_only {
+                    hint.as_deref().and_then(|id| {
+                        feed_io::find_folder_explicit(&sidenote::core::meetings_dir(), id)
+                    })
+                } else {
+                    feed_io::find_folder(&sidenote::core::meetings_dir(), hint.as_deref(), start_ms)
+                }
             });
             let result = feed_io::preserve_notes(folder, &text, &recovery);
             results
