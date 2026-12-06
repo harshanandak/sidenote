@@ -91,6 +91,11 @@ impl Connection {
     pub(super) fn expired(&self) -> bool {
         self.limit_age().is_some_and(|age| age > STALE_LIMIT)
     }
+    /// Hex answered that it is not running. Unlike a slow or stale answer, this
+    /// is definitive: only a relaunch can bring the recorder back.
+    pub(in crate::ui) fn stopped(&self) -> bool {
+        self.phase == "not_running"
+    }
     pub(super) fn begin_recovery(&mut self, now: Instant, tx: &mut Tx) -> bool {
         if self.recovering {
             return false;

@@ -10,7 +10,7 @@ use sidenote::{
 const WAIT: Duration = Duration::from_secs(30);
 pub(in crate::ui) const FINISHING: &str = "Finishing the transcript\u{2026}";
 pub(in crate::ui) const FINISHING_FAILED: &str =
-    "The transcript did not finish. Check the recording and try again.";
+    "The recorder stopped before the transcript finished.";
 const RECEIPT_ERROR: &str = "Could not save the Hex stop receipt.";
 pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishing in Hex.";
 pub(in crate::ui) const STOP_WAIT_MESSAGE: &str = "Sidenote couldn't confirm the recording stopped. It will check again when the recorder is back.";
@@ -316,22 +316,34 @@ impl State {
     }
 
     pub(in crate::ui) fn hex_finishing_failed(&self, id: &str) -> bool {
-        self.hex_has_finishing(id) && self.hex_finishing_unreachable()
-    }
-
-    pub(in crate::ui) fn hex_any_finishing_failed(&self) -> bool {
-        !self.hex.finishing_stops.is_empty() && self.hex_finishing_unreachable()
-    }
-
-    fn hex_finishing_unreachable(&self) -> bool {
-        matches!(self.hex.status, Some(Err(_))) || self.hex.connection.expired()
+        (self.hex_has_finishing(id)
+            || self
+                .hex
+                .notes_error
+                .as_ref()
+                .is_some_and(|(meeting, error)| {
+                    meeting == id && *error == crate::ui::live::PART_FINISHING_WAIT
+                }))
+            && self.hex.connection.stopped()
     }
 
     #[cfg(test)]
-    pub(in crate::ui) fn hex_age_finishing_for_tests(&mut self, age: Duration) {
-        for write in &mut self.hex.finishing_stops {
-            write.started = write.started - age;
-        }
+    pub(in crate::ui) fn hex_set_recorder_status_for_tests(
+        &mut self,
+        result: Result<EngineState, HexError>,
+    ) {
+        let previous = self.hex.status.clone();
+        self.hex
+            .connection
+            .apply(&previous, &result, Instant::now());
+        self.hex.status = Some(result);
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn hex_expire_connection_for_tests(&mut self) {
+        let old = Instant::now() - Duration::from_secs(11);
+        self.hex.connection.good_at = Some(old);
+        self.hex.connection.sampled_at = Some(old);
     }
 
     pub(super) fn hex_receipt_error(&self) -> Option<&'static str> {
