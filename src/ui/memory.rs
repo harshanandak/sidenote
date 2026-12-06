@@ -524,7 +524,10 @@ impl MemState {
     }
 
     fn can_show_empty(&self) -> bool {
-        self.snapshot_loaded && !self.refresh_pending && self.refresh_error.is_none()
+        // A warm reopen keeps the loaded empty state on screen while it refreshes.
+        self.snapshot_loaded
+            && (!self.refresh_pending || self.warm_open)
+            && self.refresh_error.is_none()
     }
 
     pub fn typing(&self) -> bool {
@@ -3608,13 +3611,37 @@ mod refresh_tests {
         click_memory_key(&mut rt, "nav-home");
         assert!(!rt.state.memory_open);
         rt.update(|s, _| s.open_memory());
-        assert!(rt.state.memory.refresh_pending);
+        // Hold the worker result so the first frame is checked mid-refresh.
+        let poll = rt.poll.take();
         rt.frame(0.0);
+        assert!(rt.state.memory.refresh_pending);
         assert!(rt.find("mrow-sample").is_some());
         assert!(!has_text(&rt, "Loading Memory..."));
+        rt.poll = poll;
         wait_memory(&mut rt);
         assert!(rt.find("mrow-sample").is_some());
         assert!(!has_text(&rt, "Loading Memory..."));
+    }
+
+    #[test]
+    fn reopening_an_empty_memory_keeps_the_empty_state_while_refreshing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut file = migrated_snapshot().file.file;
+        file.records = Vec::new();
+        file.proposals = Vec::new();
+        seed_memory(root.path(), &file);
+        let mut rt = open_memory_fixture(root.path());
+        assert!(has_text(&rt, "No memory yet"));
+        click_memory_key(&mut rt, "nav-home");
+        rt.update(|s, _| s.open_memory());
+        let poll = rt.poll.take();
+        rt.frame(0.0);
+        assert!(rt.state.memory.refresh_pending);
+        assert!(has_text(&rt, "No memory yet"));
+        assert!(!has_text(&rt, "Loading Memory..."));
+        rt.poll = poll;
+        wait_memory(&mut rt);
+        assert!(has_text(&rt, "No memory yet"));
     }
 
     fn type_proposal_comment(rt: &mut Runtime<State>, id: &str, text: &str) {
