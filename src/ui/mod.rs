@@ -2995,6 +2995,8 @@ fn scene_side(s: &mut State, page: fn(&mut State)) {
 /// Opens the panel on the first task, or on the first one with a transcript line.
 fn scene_panel(s: &mut State, with_source: bool) {
     scene_tasks(s);
+    // Task rows arrive from the area worker after State::new; wait so a row exists to open.
+    area_scene::wait(s);
     let row = if with_source {
         s.tasks.first_with_source()
     } else {
