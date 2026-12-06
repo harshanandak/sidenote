@@ -1186,6 +1186,18 @@ impl HexEngine {
             })
         })
     }
+    /// Whether Hex confirms Start ids, reading CLI help once when no
+    /// capabilities are cached yet. A failed read means legacy time inference.
+    pub(crate) fn confirmed_start(&self) -> bool {
+        let cached = self
+            .cache
+            .lock()
+            .ok()
+            .and_then(|cache| cache.capabilities.clone());
+        cached
+            .or_else(|| self.capabilities().ok())
+            .is_some_and(|caps| caps.get(&Feature::ConfirmedStartId) == Some(&Support::Supported))
+    }
     /// The recording Hex confirms in a Start reply. Only a new enough pin
     /// sends one (see `Feature::ConfirmedStartId`); the reply sent after 8 s
     /// without a confirmed recording has no id.

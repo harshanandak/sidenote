@@ -574,7 +574,7 @@ pub(crate) fn start_managed(log: fn(&str)) -> (Sender<String>, std::thread::Join
                 let status = (labs.stop_forgotten_recordings || labs.measure_recording_files)
                     .then(|| engine.status().ok())
                     .flatten();
-                watch.explicit_only = engine.confirmed_start_cached();
+                watch.explicit_only = status.is_some() && engine.confirmed_start();
                 watch.tick(
                     labs,
                     status.as_ref(),
