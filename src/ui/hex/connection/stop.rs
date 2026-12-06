@@ -369,15 +369,13 @@ impl State {
         }
         if let Some(stop) = self.hex.stop.as_mut()
             && let Some(Receipt::Pending(write)) = stop.receipt.take()
-        {
-            if !self
+            && !self
                 .hex
                 .pending_stop_receipts
                 .iter()
                 .any(|pending| pending.started == write.started)
-            {
-                self.hex.pending_stop_receipts.push(write);
-            }
+        {
+            self.hex.pending_stop_receipts.push(write);
         }
         self.hex.stop = None;
         self.live_sync();
