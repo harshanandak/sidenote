@@ -281,8 +281,30 @@ pub(super) fn admit_once(root: &Path) -> Result<File, AdmissionRefusal> {
     exclusive_at(&root.join(LOCK)).map_err(|_| classified_refusal(root))
 }
 
+/// A writer killed between creating and persisting its temporary file leaves
+/// it behind; no live writer holds one for this long.
+const ORPHAN_AGE: Duration = Duration::from_secs(60 * 60);
+
+fn remove_orphan(path: &Path) {
+    let temporary = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.starts_with(".tmp"));
+    let stale = || {
+        fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= ORPHAN_AGE)
+    };
+    if temporary && stale() {
+        report_removal(fs::remove_file(path));
+    }
+}
+
 fn live_record(path: PathBuf) -> Option<Record> {
-    if path.extension()? != "json" {
+    if path.extension().is_none_or(|extension| extension != "json") {
+        remove_orphan(&path);
         return None;
     }
     let record: Record = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
@@ -392,6 +414,27 @@ impl Writer {
 mod tests {
     use super::super::activity_at;
     use super::*;
+
+    #[test]
+    fn scan_sweeps_only_stale_orphaned_temporary_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let directory = directory.path();
+        let aged = |name: &str, age: Duration| {
+            let path = directory.join(name);
+            let file = File::create(&path).unwrap();
+            file.set_modified(std::time::SystemTime::now() - age)
+                .unwrap();
+            path
+        };
+        let orphan = aged(".tmpHf3hSS", ORPHAN_AGE + Duration::from_secs(60));
+        let fresh = aged(".tmpAbC123", Duration::from_secs(1));
+        let other = aged("notes.txt", ORPHAN_AGE + Duration::from_secs(60));
+
+        assert_eq!(super::scan(directory).count(), 0);
+        assert!(!orphan.exists());
+        assert!(fresh.exists());
+        assert!(other.exists());
+    }
 
     #[test]
     fn install_reports_live_holders_and_falls_back_when_records_are_unavailable() {

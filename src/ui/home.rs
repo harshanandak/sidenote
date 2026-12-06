@@ -116,7 +116,6 @@ fn tile(
 struct BriefItem {
     text: String,
     attribution: String,
-    meeting_id: String,
 }
 
 fn tidy(text: &str) -> String {
@@ -149,16 +148,11 @@ fn push_brief_item(
     match seen.get(&text) {
         None => {
             seen.insert(text.clone(), has_person);
-            items.push(BriefItem {
-                text,
-                attribution,
-                meeting_id: meeting.id.clone(),
-            });
+            items.push(BriefItem { text, attribution });
         }
         Some(kept_has_person) if !kept_has_person && has_person => {
             if let Some(kept) = items.iter_mut().find(|item| item.text == text) {
                 kept.attribution = attribution;
-                kept.meeting_id = meeting.id.clone();
             }
             seen.insert(text, true);
         }
@@ -229,7 +223,8 @@ fn brief_row(item: &BriefItem, marker: Color, p: Palette) -> El {
         )
 }
 
-fn brief_group(label: &str, items: &[BriefItem], marker: Color, p: Palette) -> El {
+fn brief_group(label: &str, items: &[BriefItem], expanded: bool, marker: Color, p: Palette) -> El {
+    let limit = if expanded { items.len() } else { BRIEF_ROWS };
     row()
         .items_start()
         .gap(12.0)
@@ -238,7 +233,7 @@ fn brief_group(label: &str, items: &[BriefItem], marker: Color, p: Palette) -> E
             col().grow(1.0).min_w(0.0).gap(6.0).children(
                 items
                     .iter()
-                    .take(BRIEF_ROWS)
+                    .take(limit)
                     .map(|item| brief_row(item, marker, p)),
             ),
         )
@@ -276,26 +271,28 @@ fn open_full_brief(s: &mut State) {
     }
 }
 
-fn brief_more(hidden: usize, source: Option<&BriefItem>, can_read_check: bool, p: Palette) -> El {
-    let label = format!("{hidden} more in the brief");
-    let destination = if can_read_check {
-        "Read the full brief"
+fn toggle_brief(s: &mut State) {
+    s.brief_expanded = !s.brief_expanded;
+}
+
+fn brief_more(hidden: usize, expanded: bool, p: Palette) -> El {
+    let (label, accessible) = if expanded {
+        (
+            "Show less".to_string(),
+            "Show less. Collapse the brief".to_string(),
+        )
     } else {
-        "Open the source meeting"
+        let label = format!("{hidden} more in the brief");
+        let accessible = format!("{label}. Show all");
+        (label, accessible)
     };
-    let action = link(label.clone(), p)
+    link(label, p)
         .key("home-brief-more")
-        .label(format!("{label}. {destination}"))
-        .focus_ring(1.0, 0.0, p.accent);
-    let action = if can_read_check {
-        action.on_press(open_full_brief)
-    } else if let Some(item) = source {
-        let id = item.meeting_id.clone();
-        action.on_press_tx(move |s: &mut State, tx| s.open_meeting(&id, tx))
-    } else {
-        action
-    };
-    action.ml(84.0)
+        .label(accessible)
+        .expanded(expanded)
+        .focus_ring(1.0, 0.0, p.accent)
+        .on_press(toggle_brief)
+        .ml(84.0)
 }
 
 const BRIEF_LEAD: roles::Role = roles::Role {
@@ -326,6 +323,7 @@ fn daily_brief(
     meetings: &[&Meeting],
     summary: Option<&str>,
     can_read_check: bool,
+    expanded: bool,
     p: Palette,
 ) -> (El, usize, usize) {
     let decided_items = collect_brief_items(meetings, "decided", false);
@@ -339,10 +337,12 @@ fn daily_brief(
     let groups = col()
         .gap(8.0)
         .children(
-            (!decided_items.is_empty()).then(|| brief_group("Decided", &decided_items, p.ok, p)),
+            (!decided_items.is_empty())
+                .then(|| brief_group("Decided", &decided_items, expanded, p.ok, p)),
         )
         .children(
-            (!open_items.is_empty()).then(|| brief_group("Still open", &open_items, p.open, p)),
+            (!open_items.is_empty())
+                .then(|| brief_group("Still open", &open_items, expanded, p.open, p)),
         );
     let body = if decisions + questions == 0 {
         roles::SMALL
@@ -362,13 +362,10 @@ fn daily_brief(
             .on_press(open_full_brief)
     });
     let hidden = decisions.saturating_sub(BRIEF_ROWS) + questions.saturating_sub(BRIEF_ROWS);
-    let first_hidden = decided_items
-        .get(BRIEF_ROWS)
-        .or_else(|| open_items.get(BRIEF_ROWS));
     let brief = overview_card("home-daily-brief", "Daily brief", read, p)
         .child(BRIEF_LEAD.wrap(opener, p.ink))
         .child(body)
-        .children((hidden > 0).then(|| brief_more(hidden, first_hidden, can_read_check, p)))
+        .children((hidden > 0).then(|| brief_more(hidden, expanded, p)))
         .child(roles::META.wrap(format!("From {}", meetings_label(meetings.len())), p.soft));
     (brief, decisions, questions)
 }
@@ -548,11 +545,15 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
         )
     } else {
         let recent: Vec<_> = recent_meetings(&s.meetings, now).collect();
-        // Without a saved check there is no full brief to open; the more row opens the meeting.
         let can_read_check =
             s.config.features.daily_check && s.config.features.memory && !s.check.dates.is_empty();
-        let (brief, decisions, questions) =
-            daily_brief(&recent, summary.map(String::as_str), can_read_check, p);
+        let (brief, decisions, questions) = daily_brief(
+            &recent,
+            summary.map(String::as_str),
+            can_read_check,
+            s.brief_expanded,
+            p,
+        );
         let (mut needs, waiting) = task_sections(&t.all, owner, &t.teams, t.cutoff, today);
         let future = s.meetings.iter().filter(|m| m.started > Some(now));
         let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
@@ -1403,8 +1404,8 @@ mod tests {
     }
 
     #[test]
-    fn long_brief_is_capped_attributed_and_opens_source() {
-        if in_parent("long_brief_is_capped_attributed_and_opens_source") {
+    fn long_brief_is_capped_attributed_and_toggles_in_place() {
+        if in_parent("long_brief_is_capped_attributed_and_toggles_in_place") {
             return;
         }
         let root = tempfile::tempdir().unwrap();
@@ -1424,7 +1425,6 @@ mod tests {
                 {"question":"Which courier covers rural clinics?"},
                 {"question":"What does the pilot cost?"}]}"#,
         )];
-        let id = state.meetings[0].id.clone();
         let mut rt = enter_overview(state);
         let visible_rows = [
             "Pilot price stays at the current rate until March.",
@@ -1439,6 +1439,103 @@ mod tests {
             "Which courier covers rural clinics?",
             "What does the pilot cost?",
         ];
+        let assert_brief_bounds =
+            |rt: &rune::Runtime<State>, elements: &[rune::ElementInfo], width: f32| {
+                let brief = rt.presented("home-daily-brief").unwrap().0;
+                let prefix = "/home-daily-brief/";
+                for e in elements
+                    .iter()
+                    .filter(|e| e.text.is_some() && e.path.contains(prefix))
+                {
+                    assert!(
+                        e.rect[0] >= brief[0] && e.rect[0] + e.rect[2] <= brief[0] + brief[2] + 1.0,
+                        "{:?} escapes the brief at {width}",
+                        e.text
+                    );
+                }
+            };
+        let assert_capped = |rt: &mut rune::Runtime<State>| {
+            for width in [390.0, 1300.0] {
+                rt.set_viewport((width, 900.0), 1.0);
+                settle(rt);
+                let elements = rt.elements();
+                let text: Vec<_> = elements
+                    .iter()
+                    .filter_map(|el| el.text.as_deref())
+                    .collect();
+                for row in visible_rows {
+                    assert!(text.contains(&row), "{row} at {width}");
+                }
+                for row in hidden_rows {
+                    assert!(!text.contains(&row), "{row} at {width}");
+                }
+                for row in [
+                    "Ravi · Vendor pilot sync",
+                    "Vendor pilot sync",
+                    "Waiting on Priya · Vendor pilot sync",
+                    "5 more in the brief",
+                ] {
+                    assert!(text.contains(&row), "{row} at {width}");
+                }
+                assert!(
+                    !text.contains(&"Show less"),
+                    "Show less while capped at {width}"
+                );
+                assert!(
+                    rt.accessibility_tree()
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| { node.label() == Some("5 more in the brief. Show all") }),
+                    "more row label at {width}"
+                );
+                let more = elements
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some("home-brief-more"))
+                    .unwrap();
+                assert_eq!(
+                    more.expanded,
+                    Some(false),
+                    "collapsed expanded state at {width}"
+                );
+                assert_brief_bounds(rt, &elements, width);
+                let decided = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some("Decided"))
+                    .unwrap();
+                let first = elements
+                    .iter()
+                    .find(|e| e.text.as_deref() == Some(visible_rows[0]))
+                    .unwrap();
+                assert!(
+                    first.rect[0] >= decided.rect[0] + 72.0,
+                    "brief item column at {width}"
+                );
+                assert!(
+                    (first.rect[1] - decided.rect[1]).abs() <= 1.0,
+                    "brief label baseline at {width}"
+                );
+            }
+        };
+        assert_capped(&mut rt);
+
+        // Even with a saved daily check, the more row expands in place and Read the check opens the check.
+        rt.update(|s, _| {
+            s.config.features.daily_check = true;
+            s.config.features.memory = true;
+            s.check.dates = vec![TODAY];
+        });
+        settle(&mut rt);
+        assert!(rt.find("home-read-check").is_some());
+        rt.update(|_, tx| tx.focus("home-brief-more", true));
+        settle(&mut rt);
+        rt.key(rune::Key::Text(" ".into()).into());
+        settle(&mut rt);
+        assert!(rt.state.page() == Page::Home);
+        assert!(rt.state.selected.is_none());
+        assert!(!rt.state.check_open);
+        assert!(rt.state.brief_expanded);
+        assert!(rt.find("home-read-check").is_some());
+
         for width in [390.0, 1300.0] {
             rt.set_viewport((width, 900.0), 1.0);
             settle(&mut rt);
@@ -1447,61 +1544,100 @@ mod tests {
                 .iter()
                 .filter_map(|el| el.text.as_deref())
                 .collect();
-            for row in visible_rows {
-                assert!(text.contains(&row), "{row} at {width}");
+            for row in visible_rows.into_iter().chain(hidden_rows) {
+                assert!(text.contains(&row), "expanded {row} at {width}");
             }
-            for row in hidden_rows {
-                assert!(!text.contains(&row), "{row} at {width}");
-            }
+            assert!(text.contains(&"Show less"), "Show less at {width}");
+            assert!(
+                !text.contains(&"5 more in the brief"),
+                "count row while expanded at {width}"
+            );
+            assert!(
+                rt.accessibility_tree()
+                    .nodes
+                    .iter()
+                    .any(|(_, node)| { node.label() == Some("Show less. Collapse the brief") }),
+                "expanded more row label at {width}"
+            );
+            let more = elements
+                .iter()
+                .find(|e| e.key.as_deref() == Some("home-brief-more"))
+                .unwrap();
+            assert_eq!(more.expanded, Some(true), "expanded state at {width}");
+            assert_brief_bounds(&rt, &elements, width);
+        }
+
+        click(&mut rt, "home-brief-more");
+        assert!(!rt.state.brief_expanded);
+        assert!(rt.state.page() == Page::Home);
+        assert_capped(&mut rt);
+
+        // Navigating away via Read the check opens the saved check and resets brief_expanded.
+        click(&mut rt, "home-brief-more");
+        assert!(rt.state.brief_expanded);
+        click(&mut rt, "home-read-check");
+        assert!(rt.state.page() == Page::Check);
+        assert!(!rt.state.brief_expanded);
+        click(&mut rt, "nav-home");
+        assert!(rt.state.page() == Page::Home);
+        assert!(!rt.state.brief_expanded);
+
+        // Changing the brief's meetings via refresh resets brief_expanded; 0 hidden omits the row.
+        click(&mut rt, "home-brief-more");
+        assert!(rt.state.brief_expanded);
+        let short_root = tempfile::tempdir().unwrap();
+        let short_meeting = meeting(
+            short_root.path(),
+            TODAY,
+            r#"{"title":"Short sync","topics":[{"points":[
+                {"type":"decided","text":"Decision one."},
+                {"type":"decided","text":"Decision two."},
+                {"type":"open","text":"Question one?"},
+                {"type":"open","text":"Question two?"}
+            ]}]}"#,
+        );
+        rt.update(|s, _| {
+            let options = s.refresh_options();
+            let mut data = super::super::refresh::Data::read(options);
+            data.meetings = vec![short_meeting];
+            data.check = None;
+            s.apply_event(super::super::Event::Refreshed(
+                super::super::refresh::Result {
+                    generation: sidenote::core::mutation_generation(),
+                    options,
+                    data: Some(Box::new(data)),
+                },
+            ));
+        });
+        settle(&mut rt);
+        assert!(!rt.state.brief_expanded);
+        for width in [390.0, 1300.0] {
+            rt.set_viewport((width, 900.0), 1.0);
+            settle(&mut rt);
+            assert!(
+                rt.find("home-brief-more").is_none(),
+                "more row shown with 0 hidden at {width}"
+            );
+            let elements = rt.elements();
+            let text: Vec<_> = elements
+                .iter()
+                .filter_map(|el| el.text.as_deref())
+                .collect();
             for row in [
-                "Ravi · Vendor pilot sync",
-                "Vendor pilot sync",
-                "Waiting on Priya · Vendor pilot sync",
-                "5 more in the brief",
+                "Decision one.",
+                "Decision two.",
+                "Question one?",
+                "Question two?",
             ] {
-                assert!(text.contains(&row), "{row} at {width}");
+                assert!(text.contains(&row), "short brief {row} at {width}");
             }
             assert!(
-                rt.accessibility_tree().nodes.iter().any(|(_, node)| {
-                    node.label() == Some("5 more in the brief. Open the source meeting")
-                }),
-                "more row label at {width}"
-            );
-            let brief = rt.presented("home-daily-brief").unwrap().0;
-            let prefix = "/home-daily-brief/";
-            for e in elements
-                .iter()
-                .filter(|e| e.text.is_some() && e.path.contains(prefix))
-            {
-                assert!(
-                    e.rect[0] >= brief[0] && e.rect[0] + e.rect[2] <= brief[0] + brief[2] + 1.0,
-                    "{:?} escapes the brief at {width}",
-                    e.text
-                );
-            }
-            let decided = elements
-                .iter()
-                .find(|e| e.text.as_deref() == Some("Decided"))
-                .unwrap();
-            let first = elements
-                .iter()
-                .find(|e| e.text.as_deref() == Some(visible_rows[0]))
-                .unwrap();
-            assert!(
-                first.rect[0] >= decided.rect[0] + 72.0,
-                "brief item column at {width}"
-            );
-            assert!(
-                (first.rect[1] - decided.rect[1]).abs() <= 1.0,
-                "brief label baseline at {width}"
+                !text
+                    .iter()
+                    .any(|line| line.contains("more in the brief") || *line == "Show less"),
+                "unexpected toggle label with 0 hidden at {width}"
             );
         }
-        rt.update(|_, tx| tx.focus("home-brief-more", true));
-        settle(&mut rt);
-        rt.key(rune::Key::Text(" ".into()).into());
-        settle(&mut rt);
-        assert_eq!(rt.state.selected.as_deref(), Some(id.as_str()));
-        assert!(rt.state.page() == Page::Meetings);
         isolated_process::acknowledge_pass();
     }
 
