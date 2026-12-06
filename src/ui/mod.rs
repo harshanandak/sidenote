@@ -3007,6 +3007,52 @@ fn scene_panel(s: &mut State, with_source: bool) {
     }
 }
 
+/// The Tasks inspector with Advanced open: the first sourced task, one subtask, and an
+/// `[unclear]` transcript quote. Everything is seeded in memory so the shared fixtures (and
+/// every other scene's pictures) stay untouched.
+fn scene_tasks_advanced(s: &mut State) {
+    scene_panel(s, true);
+    // The Advanced fold control flips this same flag; a fresh panel starts folded, so one
+    // set equals one user click.
+    s.tasks.ui.advanced = true;
+    let Some(tasks::Panel::Task((id, index))) = s.tasks.panel.clone() else {
+        return;
+    };
+    let sub = core::Subtask {
+        id: "advanced-scene".into(),
+        title: "Ask Priya to confirm the quote".into(),
+        done: false,
+    };
+    for list in [&mut s.tasks.items, &mut s.tasks.all] {
+        if let Some(t) = list
+            .iter_mut()
+            .find(|t| t.meeting_id == id && t.index == index)
+            && t.subtasks.is_empty()
+        {
+            t.subtasks.push(sub.clone());
+        }
+    }
+    if let Some(open) = s.tasks.edit_item.as_mut()
+        && open.meeting_id == id
+        && open.index == index
+        && open.subtasks.is_empty()
+    {
+        open.subtasks.push(sub);
+    }
+    if let Some(m) = s.meetings.iter_mut().find(|m| m.id == id)
+        && let Some(at) = core::task_source(m, index).at
+    {
+        let mut lines = m.lines.to_vec();
+        if let Some(line) = lines.get_mut(at)
+            && !line.text.contains("[unclear]")
+        {
+            line.text.push_str(" [unclear]");
+        }
+        m.lines = lines.into();
+    }
+    s.tasks.items_changed();
+}
+
 fn scene_tick(s: &mut State, index: usize) {
     let task = s
         .meetings
@@ -5004,6 +5050,7 @@ fn core_spec() -> AppSpec<State> {
                 s.tasks.ui.project_menu = true;
             }),
             ("tasks-quick-due", |s| scene_panel(s, false)),
+            ("tasks-advanced", scene_tasks_advanced),
             // Two tasks done, the first group folded, the Done section closed.
             ("tasks-collapsed", |s| {
                 scene_tasks(s);
@@ -5189,5 +5236,60 @@ mod citation_tests {
                 assert!(pending.center, "{origin} at {stamp}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tasks_advanced_scene_tests {
+    use super::*;
+
+    #[test]
+    fn advanced_panel_shows_a_subtask_and_an_unclear_quote() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("1800000000000-1");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Scene meeting","todo":[{"id":"first","task":"Send the survey results","owner":"Maya","at":["04:10"]}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:04:10.000] Maya (English): I will send the survey results.\n",
+        )
+        .unwrap();
+        let mut state = State::new();
+        state.config.features.tasks = true;
+        state.meetings.push(Meeting::load(&folder).unwrap());
+        state.rebuild_tasks();
+        scene_tasks_advanced(&mut state);
+        assert!(state.tasks.ui.advanced, "Advanced section is expanded");
+        let Some(tasks::Panel::Task((id, index))) = state.tasks.panel.clone() else {
+            panic!("the advanced scene opened no task");
+        };
+        let open = state.tasks.edit_item.as_ref().expect("open panel task");
+        assert!(
+            open.subtasks.iter().any(|sub| sub.id == "advanced-scene"),
+            "seeded subtask, got {:?}",
+            open.subtasks,
+        );
+        let meeting = state.meetings.iter().find(|m| m.id == id).unwrap();
+        let at = core::task_source(meeting, index).at.unwrap();
+        assert!(
+            meeting.lines[at].text.contains("[unclear]"),
+            "seeded quote, got {:?}",
+            meeting.lines[at].text,
+        );
+        let mut rt = rune::Runtime::new(state, view, (1280.0, 900.0), rune::Env::default());
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("task-advanced").is_some(), "Advanced fold control");
+        assert!(rt.find("panel-sub-advanced-scene").is_some(), "subtask row");
+        assert!(
+            rt.elements()
+                .into_iter()
+                .any(|e| e.text.as_deref().is_some_and(|t| t.contains("[unclear]"))),
+            "transcript quote containing [unclear]"
+        );
     }
 }
