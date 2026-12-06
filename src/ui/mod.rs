@@ -439,6 +439,10 @@ pub struct State {
     last_updated: Option<Instant>,
     footer_minute: u64,
     waker: Option<Waker>,
+    /// Tests observe when a poll sets its event-drain budget, so a delayed release can wait
+    /// past the budget anchored to poll start instead of to a wall-clock sleep.
+    #[cfg(test)]
+    pub poll_budget_started: Option<Sender<()>>,
 }
 
 impl State {
@@ -684,6 +688,8 @@ impl State {
             last_updated: None,
             footer_minute: 0,
             waker: None,
+            #[cfg(test)]
+            poll_budget_started: None,
         };
         if s.config.features.annotations {
             s.load_annotation_options();
@@ -2166,6 +2172,10 @@ fn apply_pending(s: &mut State, headless: bool, tx: &mut Tx) -> (bool, usize) {
     // Keep timing log writes outside the event drain's budget.
     s.recording_timing.deferred = Some(Vec::new());
     let deadline = Instant::now() + Duration::from_millis(4);
+    #[cfg(test)]
+    if let Some(started) = &s.poll_budget_started {
+        let _ = started.send(());
+    }
     if !s.edit_busy
         && let Some(snapshot) = s.scan_tx.as_ref().and_then(|h| h.take())
     {
