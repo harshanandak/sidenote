@@ -17,7 +17,8 @@ use std::{
 
 const RECORDS: &str = "update-activity.d";
 const LOCK: &str = "update-activity.lock";
-const WAITING: &str = "Wait for Ask, routing and notes jobs to finish before installing.";
+pub(super) const WAITING: &str =
+    "Wait for Ask, routing and notes jobs to finish before installing.";
 impl ActivityKind {
     fn label(self) -> &'static str {
         match self {
@@ -34,6 +35,19 @@ impl ActivityKind {
             Self::Runner => "Runner",
             Self::HelperCommand => "Helper command",
         }
+    }
+
+    fn routine(self) -> bool {
+        matches!(
+            self,
+            Self::ListenerCatchUp
+                | Self::ListenerPipeline
+                | Self::NotesCatchUp
+                | Self::NotesEnqueue
+                | Self::NotesWorker
+                | Self::RoutingEnqueue
+                | Self::RoutingWorker
+        )
     }
 }
 
@@ -251,8 +265,20 @@ fn write(path: &Path, record: &Record) -> io::Result<()> {
     Ok(())
 }
 
+pub(super) enum AdmissionRefusal {
+    Background,
+    /// Held, but with no record: the record is not written yet, or the holder keeps none.
+    Unknown,
+    User(String),
+}
+
+#[cfg(test)]
 pub(super) fn admit(root: &Path) -> Result<File, String> {
     exclusive_at(&root.join(LOCK)).map_err(|_| refusal(root))
+}
+
+pub(super) fn admit_once(root: &Path) -> Result<File, AdmissionRefusal> {
+    exclusive_at(&root.join(LOCK)).map_err(|_| classified_refusal(root))
 }
 
 fn live_record(path: PathBuf) -> Option<Record> {
@@ -275,10 +301,48 @@ fn scan(dir: &Path) -> impl Iterator<Item = Record> {
         .filter_map(|entry| live_record(entry.path()))
 }
 
-fn refusal(root: &Path) -> String {
+fn live_records(root: &Path) -> Vec<Record> {
     let mut live: Vec<_> = scan(&root.join(RECORDS)).collect();
     live.sort_by_key(|record| record.start_ms);
+    live
+}
 
+fn classified_refusal(root: &Path) -> AdmissionRefusal {
+    let live = live_records(root);
+    // A runner or helper inside a process doing routine work (a notes worker's helper) is
+    // part of that work. User work keeps its own record, such as Ask, so it still refuses.
+    let routine = |record: &Record| {
+        record.kind.routine()
+            || matches!(
+                record.kind,
+                ActivityKind::Runner | ActivityKind::HelperCommand
+            ) && live.iter().any(|other| {
+                other.kind.routine()
+                    && other.pid == record.pid
+                    && other.process_start == record.process_start
+            })
+    };
+    let routine: Vec<bool> = live.iter().map(routine).collect();
+    if live.is_empty() {
+        AdmissionRefusal::Unknown
+    } else if routine.iter().all(|&routine| routine) {
+        AdmissionRefusal::Background
+    } else {
+        let user: Vec<_> = live
+            .into_iter()
+            .zip(routine)
+            .filter_map(|(record, routine)| (!routine).then_some(record))
+            .collect();
+        AdmissionRefusal::User(describe_refusal(&user))
+    }
+}
+
+#[cfg(test)]
+fn refusal(root: &Path) -> String {
+    describe_refusal(&live_records(root))
+}
+
+fn describe_refusal(live: &[Record]) -> String {
     let now = now_ms();
     let mut shown = Vec::new();
     for record in live.iter().take(3) {
