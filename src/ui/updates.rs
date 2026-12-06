@@ -201,7 +201,7 @@ impl State {
         {
             return;
         }
-        let preparing = applying_phase(status.phase);
+        let preparing = applying_phase(&status.phase);
         if self.updates.applying && !preparing {
             return;
         }
@@ -233,7 +233,7 @@ impl State {
             Ok(status) => self.updates.status = status,
             // Ignore startup listener failures before an apply begins; listener UI surfaces them.
             Err(_)
-                if !self.updates.listener.ready && !applying_phase(self.updates.status.phase) => {}
+                if !self.updates.listener.ready && !applying_phase(&self.updates.status.phase) => {}
             Err(error) => {
                 self.updates.status.phase = if self.updates.status.version.is_empty() {
                     Phase::Error
@@ -382,7 +382,7 @@ impl State {
         self.hex.filter = rune::TextEdit::default();
     }
 }
-fn applying_phase(phase: Phase) -> bool {
+fn applying_phase(phase: &Phase) -> bool {
     matches!(
         phase,
         Phase::Preparing | Phase::StoppingListener | Phase::Restarting
