@@ -1396,6 +1396,96 @@ fn old_pin_stop_keeps_unscoped_preflight() {
     );
 }
 
+#[test]
+fn scoped_capable_idless_stop_sends_unscoped_and_completes() {
+    if isolated_api_test("scoped_capable_idless_stop_sends_unscoped_and_completes") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_scoped();
+    {
+        let mut data = api.data.lock().unwrap();
+        data.id = None;
+        data.meeting_state = Some("recording");
+        data.commands.clear();
+    }
+    let sample = command_status_sample(&state);
+    state.hex_apply(Msg::ObservedStatus(sample));
+    assert_eq!(recording_id(&state), None);
+    assert!(state.hex_recording());
+    {
+        let mut data = api.data.lock().unwrap();
+        data.commands.clear();
+        data.stop_requests.clear();
+    }
+    state.hex_record_stop(recording_id(&state));
+    Fixture::finish(&mut state);
+    Fixture::stop_status(&mut state);
+
+    let data = api.data.lock().unwrap();
+    assert_eq!(data.stops, 1, "id-less Stop on a scoped pin must send once");
+    assert_eq!(data.commands, ["status", "meeting-stop", "status"]);
+    assert_eq!(
+        data.stop_requests,
+        vec![json!({"command":"meeting-stop","version":6})]
+    );
+    drop(data);
+    assert!(!state.hex_stop_pending());
+    assert!(state.hex.error.is_none());
+}
+
+#[test]
+fn scoped_capable_idless_refusal_clears_pending_stop() {
+    if isolated_api_test("scoped_capable_idless_refusal_clears_pending_stop") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_scoped();
+    {
+        let mut data = api.data.lock().unwrap();
+        data.id = None;
+        data.meeting_state = Some("recording");
+        data.stop_changed = false;
+        data.commands.clear();
+    }
+    let sample = command_status_sample(&state);
+    state.hex_apply(Msg::ObservedStatus(sample));
+    assert_eq!(recording_id(&state), None);
+    assert!(state.hex_recording());
+    {
+        let mut data = api.data.lock().unwrap();
+        data.commands.clear();
+        data.stop_requests.clear();
+    }
+    state.hex_record_stop(recording_id(&state));
+    Fixture::finish(&mut state);
+    {
+        let data = api.data.lock().unwrap();
+        assert_eq!(
+            data.stops, 1,
+            "refused id-less Stop must still send unscoped"
+        );
+        assert!(
+            data.stop_requests
+                .iter()
+                .all(|request| request.get("id").is_none()),
+            "id-less Stop must not send an id: {:?}",
+            data.stop_requests
+        );
+    }
+    assert!(
+        !state.hex_stop_pending(),
+        "refused Stop must not stay pending"
+    );
+    assert_eq!(state.hex.error, Some("Hex says no meeting is recording."));
+    state.hex_record_stop(recording_id(&state));
+    Fixture::finish(&mut state);
+    assert_eq!(
+        api.data.lock().unwrap().stops,
+        2,
+        "second Stop must send after the refusal cleared pending"
+    );
+    assert!(!state.hex_stop_pending());
+}
+
 fn header(state: &State, _: &mut rune::Cx<State>) -> rune::El {
     let (pill, action) = crate::ui::nav::actions(state, crate::ui::theme::palette(false), false);
     rune_kit::root(rune::row().children(pill).children(action), Vec::new())
@@ -2060,7 +2150,7 @@ fn pre_stop_shutdown_is_newer_than_the_last_accepted_status() {
     state.apply_event(Event::Hex(Msg::ObservedStatus(initial)));
     let stale = last + Duration::from_millis(1);
     let started = last + Duration::from_millis(2);
-    state.hex_begin_stop(0, started);
+    state.hex_begin_stop(0, started, true);
     assert!(state.hex_stop_command_finished(0, started, started + Duration::from_millis(1)));
     assert!(state.hex_stop_tick(started + Duration::from_secs(31), &mut Tx::default()));
     state.apply_event(shutdown_event(stale));
@@ -2189,7 +2279,7 @@ fn newer_watcher_status_supersedes_delayed_stop_snapshots() {
     let old = sample_status(|| state.hex.engine.status());
     api.data.lock().unwrap().meeting_state = Some("transcribing");
     let started = Instant::now();
-    state.hex_begin_stop(0, started);
+    state.hex_begin_stop(0, started, true);
     let deadline = state.hex.stop.as_ref().unwrap().deadline.unwrap();
     state.hex_apply(Msg::ObservedStatus(sample_status(|| {
         state.hex.engine.status()
@@ -2279,7 +2369,7 @@ fn late_status_replies_do_not_renew_recording_freshness() {
     let status = state.hex.engine.status_for_command().unwrap();
     let late = (Instant::now() - Duration::from_secs(11), Ok(status));
     let started = Instant::now();
-    state.hex_begin_stop(0, started);
+    state.hex_begin_stop(0, started, true);
     let deadline = state.hex.stop.as_ref().unwrap().deadline.unwrap();
 
     for (source, msg) in [

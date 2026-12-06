@@ -1307,10 +1307,9 @@ impl HexEngine {
             }
             Ok(reply)
         };
-        if cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported) {
-            if expected_id.is_empty() {
-                return Err(refused("stop-unconfirmed"));
-            }
+        if !expected_id.is_empty()
+            && cached.get(&Feature::RecorderScopedStop) == Some(&Support::Supported)
+        {
             let reply = request(json!({"command":"meeting-stop","id":expected_id}))?;
             if reply["status"] != "done" {
                 return Err(refused("stop-unconfirmed"));
