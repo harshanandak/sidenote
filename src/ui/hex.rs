@@ -1646,8 +1646,11 @@ impl State {
     }
 
     /// Capable pins resolve live folders only by explicit recording id.
+    /// Kept while Hex is briefly unreachable: the caps stay until a new version
+    /// replaces them, so a dropped status never reopens time inference.
     pub(super) fn hex_explicit_id_only(&self) -> bool {
-        self.hex.can(Feature::ConfirmedStartId)
+        let caps = self.hex.caps.as_ref();
+        caps.and_then(|caps| caps.get(&Feature::ConfirmedStartId)) == Some(&Support::Supported)
     }
 
     pub(super) fn hex_can_attach_pending(&self) -> bool {
