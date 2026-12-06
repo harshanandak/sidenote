@@ -41,6 +41,12 @@ impl RecordingStatus {
     pub(in crate::ui) fn for_live(s: &State, live: Option<&Live>) -> Self {
         let starting = s.pending_recording_start();
         let observed = starting && s.hex_start_recording_observed();
+        // Transcript lines arriving now mean the recorder is running even when a status
+        // probe just missed, or the observation names a different id than the live part
+        // (explicit vs inferred). A transient miss must never override that evidence.
+        let evidenced = live.is_some_and(|live| {
+            live.phase == Phase::Recording && live.transcript_evidence_recent()
+        });
         match live {
             Some(l) if l.start_failed && s.hex_start_was_unidentified() => Self::Unidentified,
             Some(l) if l.start_failed => Self::StartFailed,
@@ -57,11 +63,12 @@ impl RecordingStatus {
             Some(live) if live.phase == Phase::Making => Self::Stopped,
             Some(live)
                 if live.phase == Phase::Recording
-                    && (!s.hex_running() || !live.owns_observation(s)) =>
+                    && (!s.hex_running() || !live.owns_observation(s))
+                    && !evidenced =>
             {
                 Self::Unknown
             }
-            _ if s.hex_status_unknown() => Self::Unknown,
+            _ if s.hex_status_unknown() && !evidenced => Self::Unknown,
             Some(live) if live.phase == Phase::Starting => Self::Starting,
             _ if (starting && !observed) || s.hex_has_starting_target() => Self::Starting,
             _ => Self::Recording,
@@ -73,7 +80,7 @@ impl RecordingStatus {
             Self::Starting => "Starting",
             Self::Recording => "Recording",
             Self::Paused => "Paused",
-            Self::Unknown => "Recording status unknown",
+            Self::Unknown => "Checking the recording\u{2026}",
             Self::Ended => "Ended",
             Self::Stopped => "Recording stopped",
             Self::StartFailed => "Recording did not start",
@@ -98,6 +105,35 @@ impl Live {
                 hex::recording_start_ms(s)
                     .is_some_and(|start| start.abs_diff(part.started_ms) <= tolerance)
             }
+        }
+    }
+}
+
+/// Seconds on the clock while the meeting records. Persisted part durations only move
+/// when a fresh Hex observation adopts them, so a missed probe would freeze (or stick
+/// at 00:00 for a fresh part); the part's own start keeps the timer advancing instead.
+pub(in crate::ui) fn recording_elapsed_secs(live: &Live, m: &meeting_parts::Meeting) -> u64 {
+    let stored = m.elapsed_ms();
+    if live.phase != Phase::Recording {
+        return stored / 1000;
+    }
+    let now_ms = Local::now().timestamp_millis();
+    match m.parts.last() {
+        // Only a fresh part runs on the wall clock, and only while live words prove the
+        // recording: a part with a saved duration may have been resumed under the same id,
+        // and an idle poll or a recovered part keeps the stored clock until Hex reports.
+        Some(part)
+            if part.duration_ms == 0
+                && part.started_ms > 0
+                && live.transcript_evidence_recent() =>
+        {
+            let running_ms = now_ms.saturating_sub(part.started_ms).max(0) as u64;
+            stored.saturating_add(running_ms) / 1000
+        }
+        Some(_) => stored / 1000,
+        None => {
+            let pending_ms = m.pending_start_ms.unwrap_or(now_ms);
+            stored / 1000 + (now_ms.saturating_sub(pending_ms).max(0) as u64) / 1000
         }
     }
 }
@@ -153,8 +189,26 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     let busy = s.hex_record_busy() || pending_start;
     let elapsed = || {
         m.as_ref().map_or_else(
-            || hex::recording_clock(s).unwrap_or_else(|| "—".into()),
-            |meeting| stamp(meeting.elapsed_ms() / 1000),
+            || {
+                s.live
+                    .as_ref()
+                    .filter(|live| live.phase == Phase::Recording)
+                    .map(|live| {
+                        stamp(
+                            Local::now()
+                                .signed_duration_since(live.wall_start)
+                                .num_seconds()
+                                .max(0) as u64,
+                        )
+                    })
+                    .or_else(|| hex::recording_clock(s))
+                    .unwrap_or_else(|| "—".into())
+            },
+            |meeting| {
+                stamp(s.live.as_ref().map_or(meeting.elapsed_ms() / 1000, |live| {
+                    recording_elapsed_secs(live, meeting)
+                }))
+            },
         )
     };
     let live = s.on_live();
@@ -1242,5 +1296,125 @@ mod tests {
             assert_eq!(keyed("recording-pill-time").text.as_deref(), Some("12:34"));
             assert!(rt.find("dock-recording-dot").is_none());
         }
+    }
+
+    /// A live recording whose part started `started_ago_secs` ago: the persisted duration
+    /// is `stored_ms`, and one transcript line is present. Time is injected through the
+    /// feed's `last_words` stamp; nothing here sleeps or talks to Hex.
+    fn recording_live(started_ago_secs: i64, stored_ms: u64) -> State {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        let now_ms = chrono::Local::now().timestamp_millis();
+        let mut live = Live::new(Phase::Recording, Default::default());
+        live.session = Some(meeting_parts::Meeting {
+            id: "1800000000000-1".into(),
+            phase: SavedPhase::Recording,
+            parts: vec![meeting_parts::Part {
+                id: "1800000000000-1".into(),
+                started_ms: now_ms - started_ago_secs * 1000,
+                duration_ms: stored_ms,
+            }],
+            ..Default::default()
+        });
+        live.feed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lines
+            .push(LiveLine {
+                seconds: 1,
+                you: false,
+                speaker: None,
+                text: "An invented transcript line".into(),
+            });
+        state.live = Some(live);
+        state
+    }
+
+    fn mark_words_at(state: &mut State, ago: Duration) {
+        let live = state.live.as_mut().unwrap();
+        let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+        feed.words = 4;
+        feed.last_words = Some(Instant::now() - ago);
+    }
+
+    fn status_of(state: &State) -> RecordingStatus {
+        RecordingStatus::for_live(state, state.live.as_ref())
+    }
+
+    #[test]
+    fn transcript_lines_keep_recording_when_the_probe_misses() {
+        let mut state = recording_live(95, 0);
+        mark_words_at(&mut state, Duration::from_secs(2));
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout));
+        assert_eq!(status_of(&state), RecordingStatus::Recording);
+        let live = state.live.as_ref().unwrap();
+        let secs = recording_elapsed_secs(live, live.session.as_ref().unwrap());
+        assert!(
+            (95..=100).contains(&secs),
+            "the timer advances from the part start, got {secs}s"
+        );
+        assert_ne!(super::super::stamp(secs), "00:00");
+        assert!(
+            crate::ui::nav::recording_words(&state, false).starts_with("Recording 1:3"),
+            "the header keeps its clock: {}",
+            crate::ui::nav::recording_words(&state, false)
+        );
+    }
+
+    #[test]
+    fn words_from_before_the_current_part_are_not_evidence() {
+        let mut state = recording_live(5, 0);
+        mark_words_at(&mut state, Duration::from_secs(8));
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout));
+        assert_eq!(status_of(&state), RecordingStatus::Unknown);
+    }
+
+    #[test]
+    fn a_saved_part_keeps_its_stored_duration() {
+        let state = recording_live(600, 42_000);
+        let live = state.live.as_ref().unwrap();
+        let secs = recording_elapsed_secs(live, live.session.as_ref().unwrap());
+        assert_eq!(secs, 42, "a resumed part never counts the paused gap");
+    }
+
+    #[test]
+    fn mismatched_observation_keeps_recording_while_lines_arrive() {
+        let mut state = recording_live(95, 0);
+        mark_words_at(&mut state, Duration::from_secs(1));
+        let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
+        let recording = status.recording.as_mut().unwrap();
+        recording.id = Some("other-meeting".into());
+        recording.elapsed_seconds = Some(10);
+        state.hex.status = Some(Ok(status));
+        assert_eq!(status_of(&state), RecordingStatus::Recording);
+    }
+
+    #[test]
+    fn silence_beyond_the_bound_is_unknown_and_status_returns_to_recording() {
+        let mut state = recording_live(95, 0);
+        mark_words_at(&mut state, LIVE_EVIDENCE_BOUND + Duration::from_secs(1));
+        state.hex.status = None;
+        assert_eq!(status_of(&state), RecordingStatus::Unknown);
+        assert_eq!(
+            RecordingStatus::Unknown.label(),
+            "Checking the recording\u{2026}"
+        );
+        let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
+        let recording = status.recording.as_mut().unwrap();
+        recording.id = Some("1800000000000-1".into());
+        recording.elapsed_seconds = Some(100);
+        state.hex.status = Some(Ok(status));
+        assert_eq!(status_of(&state), RecordingStatus::Recording);
+    }
+
+    #[test]
+    fn scenes_never_count_as_live_evidence() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        let live = Live::scene(Phase::Recording, None)
+            .scene_feed(&[(1, false, "An invented transcript line")], true);
+        state.live = Some(live);
+        state.hex.status = None;
+        assert_eq!(status_of(&state), RecordingStatus::Unknown);
     }
 }
