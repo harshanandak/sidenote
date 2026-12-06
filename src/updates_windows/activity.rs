@@ -309,14 +309,29 @@ fn live_records(root: &Path) -> Vec<Record> {
 
 fn classified_refusal(root: &Path) -> AdmissionRefusal {
     let live = live_records(root);
+    // A runner or helper inside a process doing routine work (a notes worker's helper) is
+    // part of that work. User work keeps its own record, such as Ask, so it still refuses.
+    let routine = |record: &Record| {
+        record.kind.routine()
+            || matches!(
+                record.kind,
+                ActivityKind::Runner | ActivityKind::HelperCommand
+            ) && live.iter().any(|other| {
+                other.kind.routine()
+                    && other.pid == record.pid
+                    && other.process_start == record.process_start
+            })
+    };
+    let routine: Vec<bool> = live.iter().map(routine).collect();
     if live.is_empty() {
         AdmissionRefusal::Unknown
-    } else if live.iter().all(|record| record.kind.routine()) {
+    } else if routine.iter().all(|&routine| routine) {
         AdmissionRefusal::Background
     } else {
         let user: Vec<_> = live
             .into_iter()
-            .filter(|record| !record.kind.routine())
+            .zip(routine)
+            .filter_map(|(record, routine)| (!routine).then_some(record))
             .collect();
         AdmissionRefusal::User(describe_refusal(&user))
     }
