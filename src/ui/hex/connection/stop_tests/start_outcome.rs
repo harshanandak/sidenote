@@ -84,11 +84,11 @@ fn confirmed_start_id_binds_the_requesting_attempt() {
     assert_eq!(after.parts[0].id, "300-3");
     assert_eq!(after.parts[0].started_ms, pending);
     assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
-    // An unrelated status poll must not disturb the bound attempt.
+    // A later status poll for the bound recording must not claim it a second time.
     {
         let mut data = api.data.lock().unwrap();
         data.meeting_state = Some("recording");
-        data.id = Some("400-4");
+        data.id = Some("300-3");
     }
     deliver_status(&mut rt);
     let after = session(&rt);
@@ -245,6 +245,7 @@ fn unconfirmed_start_replies_do_not_claim_a_recording() {
         deliver_status(&mut rt);
         assert!(session(&rt).pending_start_ms.is_some());
         assert!(session(&rt).parts.is_empty());
+        rt.update(|state, _| state.parts_start_failed());
     }
 }
 
@@ -263,6 +264,7 @@ fn malformed_start_ids_are_rejected() {
         apply_start_done(&mut rt, sequence, outcome);
         assert!(session(&rt).pending_start_ms.is_some());
         assert!(session(&rt).parts.is_empty());
+        rt.update(|state, _| state.parts_start_failed());
     }
 }
 
