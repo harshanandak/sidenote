@@ -51,6 +51,18 @@ pub(in crate::ui) fn scene(s: &mut State, state: &str) {
             duration_ms: 62000,
         });
     }
+    if state == "writing" {
+        m.requested_parts = 1;
+        s.ai_notes.jobs.insert(
+            id.clone(),
+            crate::ui::notes_status::Job {
+                state: sidenote::core::notes::JobState::Running,
+                helper: Some(sidenote::core::notes::Helper::Claude),
+                updated_at: chrono::Utc::now().timestamp_millis(),
+                ..crate::ui::notes_status::Job::queued()
+            },
+        );
+    }
     if state == "done" || state == "writing" || state == "failed" {
         m.phase = SavedPhase::Ended;
     }

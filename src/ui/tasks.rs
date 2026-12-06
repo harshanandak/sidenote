@@ -6,8 +6,8 @@ use super::{
     icons, roles,
     theme::{PAGE_TITLE, Palette, display},
     widgets::{
-        SIDE_GUTTER, hairline, label, page_shell, pane_edge, pane_layout, pane_open, pressable,
-        quiet_button, spaced_caps, state::empty_state,
+        SIDE_GUTTER, hairline, label, page_shell, pane_edge, pane_layout, pane_open, panel_frame,
+        panel_top, pressable, quiet_button, spaced_caps, state::empty_state,
     },
 };
 use chrono::{Duration, Local, NaiveDate};
@@ -2141,6 +2141,7 @@ fn date_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
         )
         .color(ink)
         .truncate()
+        .min_w(0.0)
         .help(if guessed {
             format!("{phrase}. Guessed date.")
         } else {
@@ -2162,6 +2163,21 @@ fn due_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
             t.due_default
                 .then(|| roles::META.wrap("Guessed date", p.soft)),
         ),
+    )
+}
+
+fn panel_due_chip(t: &TaskItem, today: NaiveDate, p: Palette) -> Option<El> {
+    let date = date_chip(t, today, p)?;
+    if !t.due_default {
+        return Some(date);
+    }
+    Some(
+        col()
+            .min_w(0.0)
+            .items_start()
+            .gap(2.0)
+            .child(date)
+            .child(roles::META.line("Guessed date", p.soft)),
     )
 }
 
@@ -2781,11 +2797,26 @@ pub(super) fn prop_row(name: &str, control: El, p: Palette) -> El {
 
 /// The look of a property value that opens a menu or toggles.
 pub(super) fn value_button(content: El, key: &str, help: String, p: Palette) -> El {
-    super::widgets::button("", key, super::widgets::ButtonRole::Secondary, p)
-        .h(28.0)
-        .label(help)
-        .self_start()
-        .child(content)
+    pressable(
+        row()
+            .min_h(28.0)
+            .px(10.0)
+            .py(4.0)
+            .gap(6.0)
+            .center()
+            .radius(8.0)
+            .fill(p.card)
+            .child(content.min_w(0.0).shrink()),
+    )
+    .key(key)
+    .label(help)
+    .self_start()
+    .min_w(0.0)
+    .border(1.0, p.button_border)
+    .shadow(1.0, 0.0, p.shadow)
+    .hover(p.button_hover)
+    .press(p.button_pressed)
+    .focus_ring(2.0, 2.0, p.accent)
 }
 
 fn caret(p: Palette) -> El {
@@ -2954,13 +2985,13 @@ fn owner_control(
     } else {
         col().size(18.0, 18.0).radius(9.0).border(1.3, p.faint)
     };
+    let mut trigger_row = row().min_w(0.0).gap(8.0).items_center().child(face);
+    if !mine {
+        trigger_row =
+            trigger_row.child(roles::CONTROL.line(&name, if has_owner { p.ink } else { p.soft }));
+    }
     let trigger = value_button(
-        row()
-            .gap(8.0)
-            .items_center()
-            .child(face)
-            .child(roles::CONTROL.wrap(&name, if has_owner { p.ink } else { p.soft }))
-            .child(caret(p)),
+        trigger_row.child(caret(p)),
         pre,
         format!("Owner: {name}"),
         p,
@@ -3124,10 +3155,11 @@ fn project_control(
         });
     let trigger = value_button(
         row()
+            .min_w(0.0)
             .gap(8.0)
             .items_center()
             .child(project_dot(&current, p))
-            .child(roles::CONTROL.wrap(&current_label, p.ink))
+            .child(roles::CONTROL.line(&current_label, p.ink))
             .child(caret(p)),
         pre,
         format!("Project: {current}"),
@@ -3181,47 +3213,6 @@ fn project_control(
             }));
     }
     menu.build(k, layer)
-}
-
-/// The panel's top strip: what it is, and the way out.
-fn panel_top(title: &str, overlay: bool, p: Palette) -> El {
-    let close = pressable(label("\u{d7}", 22.0, 400.0, p.soft))
-        .key("panel-close")
-        .label("Close the panel (Escape)")
-        .px(10.0)
-        .radius(8.0)
-        .hover(p.chip)
-        .on_press(|s: &mut State| {
-            s.close_panel();
-        });
-    let mut top = row().w_full().h(48.0).px(12.0).gap(8.0).items_center();
-    if overlay {
-        top = top.child(
-            pressable(roles::CONTROL.icon_label("\u{2039}  Tasks", p.soft))
-                .key("panel-back")
-                .label("Back to the task list (Escape)")
-                .px(10.0)
-                .py(4.0)
-                .radius(8.0)
-                .hover(p.chip)
-                .on_press_tx(|s: &mut State, tx| {
-                    s.close_panel();
-                    let _ = tx;
-                }),
-        );
-    }
-    // The back button already says where this sits, so the caption is for the wide panel.
-    let caption = if overlay && title == "Task" {
-        ""
-    } else {
-        title
-    };
-    let top = top.child(
-        spaced_caps(caption, p)
-            .ml(if overlay { 0.0 } else { 8.0 })
-            .grow(1.0),
-    );
-    if overlay { top } else { top.child(close) }
 }
 
 /// Where the task came from: the meeting, the transcript lines at its timestamp and the
@@ -3459,8 +3450,11 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
             )
     } else {
         value_button(
-            due_chip(t, tasks.today, p)
-                .unwrap_or_else(|| roles::CONTROL.wrap("No date. Set a date.", p.soft)),
+            panel_due_chip(t, tasks.today, p).unwrap_or_else(|| {
+                roles::CONTROL
+                    .wrap("No date. Set a date.", p.soft)
+                    .min_w(0.0)
+            }),
             "pdue-open",
             "Edit due date".into(),
             p,
@@ -3541,12 +3535,29 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
 }
 
 fn detail_property(name: &str, icon: &'static rune::Icon, control: El, p: Palette) -> El {
-    cards::row_shell()
+    let label_col = row()
+        .key(format!("task-prop-label-{name}"))
+        .w(92.0)
+        .h(28.0)
+        .gap(8.0)
+        .items_center()
+        .child(super::icons::draw(icon, icons::ROW, p.faint).key(format!("task-prop-icon-{name}")))
+        .child(roles::META.medium().line(name, p.soft).shrink());
+    let value_col = col()
+        .key(format!("task-prop-value-{name}"))
+        .grow(1.0)
+        .min_w(0.0)
+        .items_start()
+        .child(control.min_w(0.0));
+    row()
+        .key(format!("task-prop-{name}"))
+        .w_full()
+        .min_h(36.0)
         .py(4.0)
-        .px(0.0)
-        .child(cards::icon_tile(icon, p))
-        .child(roles::GROUP.wrap(name, p.ink).grow(1.0))
-        .child(control.min_w(0.0).shrink())
+        .gap(12.0)
+        .items_start()
+        .child(label_col)
+        .child(value_col)
 }
 
 fn source_link(s: &State, t: &TaskItem, p: Palette) -> El {
@@ -3708,34 +3719,34 @@ fn panel(s: &State, k: &Kit, p: Palette, overlay: bool, layer: &mut Vec<El>) -> 
         None => return None,
     };
     Some(
-        col()
-            .key("tasks-panel")
-            .focus_return(
-                s.tasks
-                    .cursor
-                    .as_ref()
-                    .map(|(id, index)| format!("ttask-{id}-{index}"))
-                    .unwrap_or_else(|| {
-                        if s.tasks.items.is_empty() {
-                            "tasks-empty-add".into()
-                        } else {
-                            "task-add".into()
-                        }
-                    }),
-            )
-            .h_full()
-            .min_w(0.0)
-            .min_h(0.0)
-            .fill(p.card)
-            .child(panel_top(title, overlay, p))
-            .child(super::ask::detail_scroll(
-                s,
-                body,
-                "tasks-panel-scroll",
+        panel_frame(
+            "tasks-panel",
+            panel_top(
+                title,
+                "Tasks",
                 overlay,
-            ))
-            .child(hairline(p))
-            .child(foot),
+                |s| {
+                    s.close_panel();
+                },
+                p,
+            ),
+            super::ask::detail_scroll(s, body, "tasks-panel-scroll", overlay),
+            foot,
+            p,
+        )
+        .focus_return(
+            s.tasks
+                .cursor
+                .as_ref()
+                .map(|(id, index)| format!("ttask-{id}-{index}"))
+                .unwrap_or_else(|| {
+                    if s.tasks.items.is_empty() {
+                        "tasks-empty-add".into()
+                    } else {
+                        "task-add".into()
+                    }
+                }),
+        ),
     )
 }
 
@@ -5727,5 +5738,162 @@ mod tests {
             );
             assert!(rt.find(key).is_some(), "{key} unreachable at 390px");
         }
+    }
+
+    fn inspector_fixture(root: &Path, mine: bool, due_default: bool) -> rune::Runtime<State> {
+        let (mut rt, _) = stored_tasks_page(root);
+        rt.set_viewport((1320.0, 900.0), 1.0);
+        rt.update(|s, _| {
+            s.sidebar_sized.set(true);
+            s.sidebar_open.set(true);
+            s.config.features.projects = true;
+            let t = &mut s.tasks;
+            t.today = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+            t.projects.projects.push("Samples".into());
+            let first = &mut s.meetings[0].summary.todo[0];
+            first.due = Some("2026-11-01".into());
+            first.due_default = due_default;
+            let key = core::task_override_key(MEETING, &first.id, first.text(), 0);
+            t.overrides.tasks.entry(MEETING.into()).or_default().insert(
+                key,
+                TaskOverride {
+                    task: Some(first.text().into()),
+                    mine: Some(mine),
+                    owner: (!mine).then(|| "Priya".into()),
+                    project: Some("Samples".into()),
+                    ..TaskOverride::default()
+                },
+            );
+            t.all = core::build_tasks(
+                &s.meetings,
+                &t.pipeline,
+                &t.projects,
+                &t.overrides,
+                &t.checked,
+            );
+            t.items = t.all.clone();
+            t.items_changed();
+            assert!(s.open_task(MEETING, 0));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn task_inspector_shows_one_owner_badge_for_me() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = inspector_fixture(root.path(), true, false);
+        let owner = task_element(&rt, "powner");
+        let me_texts: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                !e.exiting && e.path.starts_with(&owner.path) && e.text.as_deref() == Some("Me")
+            })
+            .collect();
+        assert_eq!(me_texts.len(), 1, "expected one Me badge, got {me_texts:?}");
+    }
+
+    #[test]
+    fn task_inspector_due_pill_contains_long_late_guessed_text() {
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = inspector_fixture(root.path(), true, true);
+        for (width, docked) in [(1320.0, true), (360.0, false)] {
+            rt.update(|s, _| s.sidebar_open.set(docked));
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.settle_all();
+            rt.frame(0.0);
+
+            let pill = task_element(&rt, "pdue-open");
+            let texts: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.path.starts_with(&pill.path) && e.text.is_some())
+                .collect();
+            assert!(
+                texts
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("22 days late")),
+                "missing 22 days late at {width}px: {texts:?}"
+            );
+            assert!(
+                texts
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Guessed date")),
+                "missing Guessed date at {width}px: {texts:?}"
+            );
+            for t in texts {
+                assert_eq!(t.visible, t.rect, "clipped due text at {width}px: {t:?}");
+                assert!(
+                    t.rect[0] >= pill.rect[0] - 0.5
+                        && t.rect[1] >= pill.rect[1] - 0.5
+                        && t.rect[0] + t.rect[2] <= pill.rect[0] + pill.rect[2] + 0.5
+                        && t.rect[1] + t.rect[3] <= pill.rect[1] + pill.rect[3] + 0.5,
+                    "due text {:?} overflows pill {:?} at {width}px",
+                    t.rect,
+                    pill.rect
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn task_inspector_properties_align_in_two_column_grid() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = inspector_fixture(root.path(), true, false);
+        let elements = rt.elements();
+        let mut label_x = None;
+        let mut icon_x = None;
+        let mut value_x = None;
+        for (prop, control_key) in [
+            ("Status", "task-status"),
+            ("Owner", "powner"),
+            ("Due", "pdue-open"),
+            ("Project", "pproject"),
+        ] {
+            let prop_row = task_element(&rt, &format!("task-prop-{prop}"));
+            let label_col = task_element(&rt, &format!("task-prop-label-{prop}"));
+            let value_col = task_element(&rt, &format!("task-prop-value-{prop}"));
+            let icon = task_element(&rt, &format!("task-prop-icon-{prop}"));
+            let control = task_element(&rt, control_key);
+            let label_text = elements
+                .iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.path.starts_with(&label_col.path)
+                        && e.text.as_deref() == Some(prop)
+                })
+                .unwrap_or_else(|| panic!("missing label text for {prop}"));
+
+            assert_eq!(prop_row.rect[3], 36.0, "row height for {prop}");
+            assert_eq!(
+                [icon.rect[2], icon.rect[3]],
+                [16.0, 16.0],
+                "16px icon for {prop}"
+            );
+            let lx = *label_x.get_or_insert(label_text.rect[0]);
+            let ix = *icon_x.get_or_insert(icon.rect[0]);
+            let vx = *value_x.get_or_insert(control.rect[0]);
+            assert!((label_text.rect[0] - lx).abs() <= 0.5, "{prop} label x");
+            assert!((icon.rect[0] - ix).abs() <= 0.5, "{prop} icon x");
+            assert!((value_col.rect[0] - vx).abs() <= 0.5, "{prop} value col x");
+            assert!((control.rect[0] - vx).abs() <= 0.5, "{prop} control x");
+            assert!(
+                vx >= label_col.rect[0] + label_col.rect[2],
+                "{prop} value overlaps label column"
+            );
+        }
+    }
+
+    #[test]
+    fn task_inspector_drawer_top_equals_pane_top() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = inspector_fixture(root.path(), true, false);
+        let pane = rt.presented("tasks-pane").unwrap().0;
+        let drawer = rt.presented("tasks-panel").unwrap().0;
+        assert_eq!(drawer[1], pane[1]);
+        let close = task_element(&rt, "panel-close");
+        assert!(close.rect[1] >= drawer[1] && close.rect[1] + close.rect[3] <= drawer[1] + 48.0);
     }
 }
