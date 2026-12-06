@@ -1523,8 +1523,8 @@ mod tests {
                 {"question":"Which courier covers rural clinics?","waits_on":"Ana"}]}"#,
         )];
         let rt = enter_overview(state);
-        let text: Vec<_> = rt
-            .elements()
+        let elements = rt.elements();
+        let text: Vec<_> = elements
             .iter()
             .filter_map(|el| el.text.as_deref())
             .collect();
