@@ -2265,13 +2265,14 @@ fn scoped_stop_offers_a_way_out_when_hex_stays_down() {
         "the way-out copy must not name Hex"
     );
 
-    // Invoking it clears the stop so Start is possible again, keeps the
-    // pending receipt write, and never marks the meeting stopped or ended.
+    // Invoking it clears the stop so Start is possible again, leaves no
+    // receipt error behind, and never marks the meeting stopped or ended.
     let phase_before = state.live.as_ref().map(|live| live.phase);
     state.hex_abandon_stop_wait();
     assert!(state.hex.stop.is_none());
     assert!(!state.hex_record_busy());
-    assert_eq!(state.hex.pending_stop_receipts.len(), 1);
+    assert!(state.hex.pending_stop_receipts.is_empty());
+    assert_eq!(state.hex_receipt_error(), None);
     assert_eq!(state.live.as_ref().map(|live| live.phase), phase_before);
     assert_eq!(
         state
@@ -2291,6 +2292,6 @@ fn scoped_stop_offers_a_way_out_when_hex_stays_down() {
     assert!(acked.hex.stop.is_some());
     assert!(!acked.hex_stop_wait_abandonable());
     let gone: Result<EngineState, HexError> = Err(HexError::HexNotRunning);
-    let sent = Instant::now();
+    let sent = Instant::now() + Duration::from_secs(1);
     assert!(acked.hex_observed_stop(sent, &gone, true).is_some());
 }

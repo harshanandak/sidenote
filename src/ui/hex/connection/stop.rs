@@ -361,21 +361,11 @@ impl State {
     }
 
     /// Ends the wait above: clears the foreground stop so recording can start
-    /// again, keeps the pending receipt write for a later return, and never marks
-    /// the meeting stopped or ended.
+    /// again, and never marks the meeting stopped or ended. The unacknowledged
+    /// write is dropped: only acknowledged stops are retried or finished.
     pub(in crate::ui) fn hex_abandon_stop_wait(&mut self) {
         if !self.hex_stop_wait_abandonable() {
             return;
-        }
-        if let Some(stop) = self.hex.stop.as_mut()
-            && let Some(Receipt::Pending(write)) = stop.receipt.take()
-            && !self
-                .hex
-                .pending_stop_receipts
-                .iter()
-                .any(|pending| pending.started == write.started)
-        {
-            self.hex.pending_stop_receipts.push(write);
         }
         self.hex.stop = None;
         self.live_sync();

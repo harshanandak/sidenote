@@ -2221,9 +2221,9 @@ const START_SOURCE_MISSING: &str = "Hex recorded, but Sidenote could not identif
 
 /// Why Record or Stop failed, with an action below the title bar.
 pub fn error_bar(s: &State, p: Palette) -> Option<El> {
-    let abandon = s.hex_stop_wait_abandonable() && !s.on_live();
-    let recheck = s.hex_stop_unconfirmed() && !s.on_live() && !abandon;
     let receipt_error = s.hex_receipt_error();
+    let abandon = receipt_error.is_none() && s.hex_stop_wait_abandonable() && !s.on_live();
+    let recheck = s.hex_stop_unconfirmed() && !s.on_live() && !abandon;
     let retirement_error =
         receipt_error.is_none() && !recheck && !abandon && s.parts_has_failed_retirement();
     let note = if let Some(error) = receipt_error {
