@@ -3721,7 +3721,15 @@ fn panel(s: &State, k: &Kit, p: Palette, overlay: bool, layer: &mut Vec<El>) -> 
     Some(
         panel_frame(
             "tasks-panel",
-            panel_top(title, "Tasks", overlay, |s| s.close_panel(), p),
+            panel_top(
+                title,
+                "Tasks",
+                overlay,
+                |s| {
+                    s.close_panel();
+                },
+                p,
+            ),
             super::ask::detail_scroll(s, body, "tasks-panel-scroll", overlay),
             foot,
             p,
