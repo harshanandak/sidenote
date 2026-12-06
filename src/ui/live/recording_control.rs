@@ -1497,6 +1497,12 @@ mod tests {
         assert!(rt.find("hex-error").is_some());
     }
 
+    fn shown(rt: &Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some(key))
+    }
+
     fn isolated_state() -> State {
         crate::test_paths::isolate();
         let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
@@ -1550,17 +1556,12 @@ mod tests {
         state.hex.installation = sidenote::hex_install::Installation::Missing;
         assert!(state.hex_finishing_failed(&id));
         let rt = render_finishing(state);
-        let elements = rt.elements();
         assert!(
-            elements
-                .iter()
-                .any(|el| el.key.as_deref() == Some("meeting-finishing-failed")),
+            shown(&rt, "meeting-finishing-failed"),
             "the alert still explains the stuck transcript"
         );
         assert!(
-            elements
-                .iter()
-                .all(|el| el.key.as_deref() != Some("meeting-finishing-relaunch")),
+            !shown(&rt, "meeting-finishing-relaunch"),
             "a relaunch that cannot start anything must not be offered"
         );
     }
@@ -1580,12 +1581,10 @@ mod tests {
             !expected.contains("Hex"),
             "escalated copy must not mention Hex"
         );
-        let mut rt = render_finishing(state);
+        let rt = render_finishing(state);
         let elements = rt.elements();
         assert!(
-            elements
-                .iter()
-                .all(|el| el.key.as_deref() != Some("meeting-finishing-transcript")),
+            !shown(&rt, "meeting-finishing-transcript"),
             "calm status still shown after recorder died"
         );
         let failed = elements
@@ -1596,9 +1595,7 @@ mod tests {
         assert_eq!(failed.role, "alert");
         assert!(!failed.text.as_deref().unwrap_or("").contains("Hex"));
         assert!(
-            elements
-                .iter()
-                .any(|el| el.key.as_deref() == Some("meeting-finishing-relaunch")),
+            shown(&rt, "meeting-finishing-relaunch"),
             "failed finishing must offer the recorder relaunch"
         );
     }
@@ -1613,15 +1610,11 @@ mod tests {
         assert!(!state.hex_finishing_failed(&id));
         let rt = render_finishing(state);
         assert!(
-            rt.elements()
-                .iter()
-                .any(|el| el.key.as_deref() == Some("meeting-finishing-transcript")),
+            shown(&rt, "meeting-finishing-transcript"),
             "slow recorder must stay calm while it never reported stopping"
         );
         assert!(
-            rt.elements()
-                .iter()
-                .all(|el| el.key.as_deref() != Some("meeting-finishing-failed")),
+            !shown(&rt, "meeting-finishing-failed"),
             "a timeout must not escalate the finishing wait"
         );
     }
@@ -1637,15 +1630,11 @@ mod tests {
         assert!(!state.hex_finishing_failed(&id));
         let rt = render_finishing(state);
         assert!(
-            rt.elements()
-                .iter()
-                .any(|el| el.key.as_deref() == Some("meeting-finishing-transcript")),
+            shown(&rt, "meeting-finishing-transcript"),
             "stale sample must stay calm while the recorder never reported stopping"
         );
         assert!(
-            rt.elements()
-                .iter()
-                .all(|el| el.key.as_deref() != Some("meeting-finishing-failed")),
+            !shown(&rt, "meeting-finishing-failed"),
             "an expired connection must not escalate the finishing wait"
         );
     }
@@ -1693,15 +1682,11 @@ mod tests {
         assert!(state.hex_finishing_transcript(&id));
         let rt = render_finishing(state);
         assert!(
-            rt.elements()
-                .iter()
-                .any(|el| el.key.as_deref() == Some("meeting-finishing-transcript")),
+            shown(&rt, "meeting-finishing-transcript"),
             "calm line must return on recovery"
         );
         assert!(
-            rt.elements()
-                .iter()
-                .all(|el| el.key.as_deref() != Some("meeting-finishing-failed")),
+            !shown(&rt, "meeting-finishing-failed"),
             "escalation must clear on recovery"
         );
     }
@@ -1752,9 +1737,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(
-            rt.elements()
-                .iter()
-                .any(|el| el.key.as_deref() == Some("meeting-finishing-failed")),
+            shown(&rt, "meeting-finishing-failed"),
             "escalation must persist while the recorder is still down"
         );
     }
@@ -1785,15 +1768,11 @@ mod tests {
         let (rt, id) = stuck_making_scene(true);
         assert!(rt.state.hex_finishing_failed(&id));
         assert!(
-            rt.elements()
-                .iter()
-                .any(|el| el.key.as_deref() == Some("meeting-finishing-failed")),
+            shown(&rt, "meeting-finishing-failed"),
             "making page must escalate its own stuck transcript"
         );
         assert!(
-            rt.elements()
-                .iter()
-                .any(|el| el.key.as_deref() == Some("meeting-finishing-relaunch")),
+            shown(&rt, "meeting-finishing-relaunch"),
             "making page must offer the recorder relaunch"
         );
         assert!(
@@ -1815,9 +1794,7 @@ mod tests {
             "making page must stay calm for another meeting's stuck transcript"
         );
         assert!(
-            rt.elements()
-                .iter()
-                .all(|el| el.key.as_deref() != Some("meeting-finishing-failed")),
+            !shown(&rt, "meeting-finishing-failed"),
             "another meeting's escalation must not leak onto this page"
         );
     }
