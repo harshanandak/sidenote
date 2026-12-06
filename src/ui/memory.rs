@@ -417,15 +417,19 @@ impl MemState {
         }
         self.refresh_pending = false;
         let again = self.refresh_again.take();
-        self.warm_open = false;
         match result {
             Ok(snapshot) => {
+                // A follow-up refresh keeps the held items on screen.
                 if snapshot.mutation_generation != mutation_generation || again.is_some() {
                     return Some(again.unwrap_or(false));
                 }
+                self.warm_open = false;
                 self.apply_snapshot(snapshot);
             }
-            Err(error) => self.refresh_error = Some(error),
+            Err(error) => {
+                self.warm_open = false;
+                self.refresh_error = Some(error);
+            }
         }
         again
     }
@@ -690,6 +694,7 @@ impl State {
             });
         if result.is_err() {
             self.memory.refresh_pending = false;
+            self.memory.warm_open = false;
             self.memory.refresh_error = Some(
                 "Could not start the Memory update. Reopen Memory or Diary to try again.".into(),
             );
@@ -702,6 +707,7 @@ impl State {
         }
         if !self.config.features.memory {
             self.memory.refresh_pending = false;
+            self.memory.warm_open = false;
             self.memory.refresh_again = None;
             self.memory.prepare_after_refresh = false;
             return;
