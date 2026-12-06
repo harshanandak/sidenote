@@ -2084,6 +2084,13 @@ fn notes_view(
                         .key("meeting-finishing-transcript")
                         .role("status"),
                 );
+            } else if s.hex_finishing_failed(&session.id) {
+                c = c.child(
+                    roles::SMALL
+                        .wrap(hex::stop::FINISHING_FAILED, p.warn)
+                        .key("meeting-finishing-failed")
+                        .role("alert"),
+                );
             }
             if session.stale() {
                 c = c.child(

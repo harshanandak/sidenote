@@ -334,6 +334,13 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
                 .key("meeting-finishing-transcript")
                 .role("status"),
         );
+    } else if s.hex_finishing_failed(&m.id) {
+        c = c.child(
+            roles::SMALL
+                .wrap(hex::stop::FINISHING_FAILED, p.warn)
+                .key("meeting-finishing-failed")
+                .role("alert"),
+        );
     }
     if m.stale() {
         c = c.child(
@@ -1493,5 +1500,103 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("hex-error").is_some());
+    }
+
+    #[test]
+    fn finishing_calm_does_not_persist_after_recorder_death() {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        super::super::parts_scene(&mut state, "finishing");
+        let id = state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        assert!(state.hex_finishing_transcript(&id));
+        // The recorder dies after Stop.
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::HexNotRunning));
+        assert!(
+            !state.hex_finishing_transcript(&id),
+            "calm persists after recorder died"
+        );
+        let expected = "The transcript did not finish. Check the recording and try again.";
+        assert!(
+            !expected.contains("Hex"),
+            "escalated copy must not mention Hex"
+        );
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert!(
+            elements
+                .iter()
+                .all(|el| el.key.as_deref() != Some("meeting-finishing-transcript")),
+            "calm status still shown after recorder died"
+        );
+        let failed = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("meeting-finishing-failed"))
+            .expect("escalated finishing error missing");
+        assert_eq!(failed.text.as_deref(), Some(expected));
+        assert_eq!(failed.role, "alert");
+        assert!(!failed.text.as_deref().unwrap_or("").contains("Hex"));
+
+        // The notes-error wait must escalate the same way.
+        rt.update(|s, _| {
+            let id = s
+                .live
+                .as_ref()
+                .unwrap()
+                .session
+                .as_ref()
+                .unwrap()
+                .id
+                .clone();
+            s.hex.error = None;
+            s.hex.notes_error = Some((id, super::super::PART_FINISHING_WAIT));
+            s.hex.status = Some(Err(sidenote::hex_engine::HexError::HexNotRunning));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let id = rt
+            .state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        assert!(
+            !rt.state.hex_finishing_transcript(&id),
+            "calm persists for notes wait after recorder died"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|el| el.key.as_deref() != Some("meeting-finishing-transcript")),
+            "calm notes wait still shown after recorder died"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| el.key.as_deref() == Some("meeting-finishing-failed")),
+            "escalated notes wait error missing"
+        );
     }
 }
