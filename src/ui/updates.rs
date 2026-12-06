@@ -23,6 +23,8 @@ pub struct Updates {
     pub(super) listener_open: Cell<Option<&'static str>>,
     listener_probe_busy: bool,
     listener_probed: Option<std::time::Instant>,
+    listener_heal_attempts: u8,
+    listener_heal_due: Option<std::time::Instant>,
     recorder_gap: Option<heartbeat::Gap>,
     dismissed_gap: Option<heartbeat::Gap>,
     service: Option<std::sync::mpsc::Sender<updates::CheckRequest>>,
@@ -47,6 +49,8 @@ impl Default for Updates {
             listener_open: Cell::new(None),
             listener_probe_busy: false,
             listener_probed: None,
+            listener_heal_attempts: 0,
+            listener_heal_due: None,
             recorder_gap: None,
             dismissed_gap: None,
             service: None,
@@ -56,6 +60,74 @@ impl Default for Updates {
             applying: false,
             summary_running: false,
             updated_version: None,
+        }
+    }
+}
+pub(super) const LISTENER_HEAL_BACKOFFS_SECS: [u64; 4] = [10, 30, 60, 120];
+pub(super) const LISTENER_HEAL_MAX_ATTEMPTS: u8 = 4;
+pub(super) const LISTENER_HEAL_STARTING: &str = "Starting the meeting listener…";
+
+pub(super) fn listener_heal_backoff(attempt: u8) -> std::time::Duration {
+    let secs = LISTENER_HEAL_BACKOFFS_SECS
+        .get(usize::from(attempt))
+        .copied()
+        .unwrap_or(120);
+    std::time::Duration::from_secs(secs)
+}
+
+/// Pure eligibility check for the listener self-heal. All inputs are passed in so
+/// tests can drive it without touching the real listener or the updater service.
+pub(super) fn listener_heal_eligible(
+    preparing: bool,
+    busy: bool,
+    applying: bool,
+    phase: &Phase,
+    scene: bool,
+    headless: bool,
+) -> bool {
+    !preparing
+        && !busy
+        && !applying
+        && !matches!(phase, Phase::Preparing | Phase::StoppingListener)
+        && !scene
+        && !headless
+}
+
+impl Updates {
+    fn heal_reset(&mut self) {
+        self.listener_heal_attempts = 0;
+        self.listener_heal_due = None;
+    }
+    fn heal_armed(&self) -> bool {
+        (self.listener_heal_due.is_some() || self.listener_heal_attempts > 0)
+            && self.listener_heal_attempts < LISTENER_HEAL_MAX_ATTEMPTS
+    }
+    fn heal_exhausted(&self) -> bool {
+        self.listener_heal_attempts >= LISTENER_HEAL_MAX_ATTEMPTS
+    }
+    fn heal_arm(&mut self, now: std::time::Instant) {
+        if self.heal_exhausted() || self.listener_heal_due.is_some() {
+            return;
+        }
+        self.listener_heal_due = Some(now + listener_heal_backoff(self.listener_heal_attempts));
+    }
+    /// Consume the pending heal deadline when due. Time is injected; no sleeps.
+    fn heal_consume_due(&mut self, now: std::time::Instant) -> bool {
+        match self.listener_heal_due {
+            Some(due) if now >= due => {
+                if self.heal_exhausted() {
+                    self.listener_heal_due = None;
+                    return false;
+                }
+                self.listener_heal_attempts += 1;
+                self.listener_heal_due = if self.heal_exhausted() {
+                    None
+                } else {
+                    Some(now + listener_heal_backoff(self.listener_heal_attempts))
+                };
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -100,6 +172,8 @@ impl State {
         {
             return;
         }
+        let heal_now = std::time::Instant::now();
+        let _ = self.heal_fire_if_due(heal_now);
         self.updates.listener_probe_busy = true;
         self.updates.listener_probed = Some(std::time::Instant::now());
         let events = self.events_tx.clone();
@@ -124,6 +198,23 @@ impl State {
         if !self.updates.listener_busy && !self.updates.applying && status.is_some() {
             self.updates.recorder_gap =
                 gap.filter(|gap| self.updates.dismissed_gap.as_ref() != Some(gap));
+        }
+        let probe = status.as_ref();
+        if let Some(probe) = probe {
+            if probe.ready {
+                self.updates.heal_reset();
+            } else if !probe.preparing
+                && listener_heal_eligible(
+                    probe.preparing,
+                    self.updates.listener_busy,
+                    self.updates.applying,
+                    &self.updates.status.phase,
+                    self.updates.scene,
+                    rune::tooling::headless_run().is_some(),
+                )
+            {
+                self.updates.heal_arm(std::time::Instant::now());
+            }
         }
         self.updates.listener_probed(status);
     }
@@ -245,14 +336,42 @@ impl State {
         }
     }
     pub fn listener_finished(&mut self, result: Result<(), String>) {
+        let ok = result.is_ok();
         self.updates.listener_busy = false;
         self.updates.listener = updates::ListenerStatus {
-            ready: result.is_ok(),
+            ready: ok,
             preparing: false,
             error: result.err(),
         };
+        if ok {
+            self.updates.heal_reset();
+        }
     }
     pub(super) fn retry_listener(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        // A manual "Try again" starts a fresh self-heal episode.
+        self.updates.heal_reset();
+        self.spawn_listener_retry()
+    }
+    /// One automatic self-heal attempt when `due` is reached. Time is injected
+    /// so tests can drive the backoff without sleeping. Returns true when a
+    /// retry thread was started.
+    pub(super) fn heal_fire_if_due(&mut self, now: std::time::Instant) -> bool {
+        if !listener_heal_eligible(
+            self.updates.listener.preparing,
+            self.updates.listener_busy,
+            self.updates.applying,
+            &self.updates.status.phase,
+            self.updates.scene,
+            rune::tooling::headless_run().is_some(),
+        ) {
+            return false;
+        }
+        if !self.updates.heal_consume_due(now) {
+            return false;
+        }
+        self.spawn_listener_retry().is_some()
+    }
+    fn spawn_listener_retry(&mut self) -> Option<std::thread::JoinHandle<()>> {
         if self.updates.scene
             || self.updates.listener_busy
             || self.updates.applying
@@ -846,6 +965,18 @@ pub(super) fn listener_wait_notice(s: &State, p: Palette) -> Option<El> {
     })
 }
 
+pub(super) fn listener_notice_reason<'a>(s: &State, reason: &'a str, can_retry: bool) -> &'a str {
+    if can_retry && s.updates.heal_armed() {
+        LISTENER_HEAL_STARTING
+    } else {
+        reason
+    }
+}
+
+pub(super) fn listener_retry_visible(s: &State, can_retry: bool) -> bool {
+    can_retry && !s.updates.heal_armed()
+}
+
 pub fn listener_popover(
     s: &State,
     trigger: El,
@@ -866,6 +997,11 @@ pub fn listener_popover(
             .build(&super::theme::kit(&p), layer)
             .child(row().key("ready").child(trigger));
     };
+    // While automatic self-heal attempts remain, the notice reads as in
+    // progress and the manual retry stays hidden. Once exhausted, the caller
+    // reason returns with the "Try again" button.
+    let reason = listener_notice_reason(s, reason, can_retry);
+    let can_retry = listener_retry_visible(s, can_retry);
     let trigger = super::widgets::menu_trigger(trigger, open, p, move |s| {
         s.updates
             .listener_open
@@ -1256,6 +1392,226 @@ mod listener_tests {
                 Some("Apply failed")
             );
         }
+    }
+    #[test]
+    fn heal_first_not_ready_arms_ten_seconds_not_immediately() {
+        let t0 = std::time::Instant::now();
+        let mut updates = Updates {
+            status: Status {
+                phase: Phase::Idle,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!updates.heal_armed());
+        updates.heal_arm(t0);
+        assert_eq!(updates.listener_heal_attempts, 0);
+        let due = updates
+            .listener_heal_due
+            .expect("first probe arms a deadline");
+        assert_eq!(due, t0 + std::time::Duration::from_secs(10));
+        // No tight loop: the deadline is not due immediately.
+        assert!(!updates.heal_consume_due(t0));
+        assert!(!updates.heal_consume_due(t0 + std::time::Duration::from_secs(9)));
+        assert_eq!(updates.listener_heal_attempts, 0);
+        assert!(updates.heal_consume_due(due));
+        assert_eq!(updates.listener_heal_attempts, 1);
+    }
+
+    #[test]
+    fn heal_backoff_sequence_stops_after_four_attempts() {
+        let mut updates = Updates {
+            status: Status {
+                phase: Phase::Idle,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut now = std::time::Instant::now();
+        updates.heal_arm(now);
+        let mut fired = 0;
+        for (index, wait) in [10u64, 30, 60, 120].into_iter().enumerate() {
+            now = now + std::time::Duration::from_secs(wait);
+            assert!(updates.heal_consume_due(now), "attempt {}", index + 1);
+            fired += 1;
+            assert_eq!(updates.listener_heal_attempts, fired);
+        }
+        assert_eq!(fired, 4);
+        assert!(updates.heal_exhausted());
+        assert!(updates.listener_heal_due.is_none());
+        // A fifth deadline never arms and never fires.
+        now = now + std::time::Duration::from_secs(120);
+        updates.heal_arm(now);
+        assert!(!updates.heal_consume_due(now));
+        assert!(!updates.heal_consume_due(now + std::time::Duration::from_secs(3600)));
+        assert_eq!(updates.listener_heal_attempts, 4);
+    }
+
+    #[test]
+    fn heal_ready_probe_and_ok_finish_reset_the_episode() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = false;
+        state.updates.status.phase = Phase::Idle;
+        let down = || updates::ListenerStatus {
+            ready: false,
+            preparing: false,
+            error: Some("Synthetic listener down".into()),
+        };
+        let up = || updates::ListenerStatus {
+            ready: true,
+            preparing: false,
+            error: None,
+        };
+        state.listener_probed(Some(down()), None);
+        assert!(state.updates.heal_armed());
+        assert_eq!(state.updates.listener_heal_attempts, 0);
+        state.listener_probed(Some(up()), None);
+        assert!(!state.updates.heal_armed());
+        assert!(!state.updates.heal_exhausted());
+        state.listener_probed(Some(down()), None);
+        let due = state.updates.listener_heal_due.expect("re-armed");
+        assert!(state.heal_fire_if_due(due));
+        assert_eq!(state.updates.listener_heal_attempts, 1);
+        state.listener_finished(Ok(()));
+        assert!(!state.updates.heal_armed());
+        assert_eq!(state.updates.listener_heal_attempts, 0);
+        while state.events_rx.try_recv().is_ok() {}
+    }
+
+    #[test]
+    fn heal_never_fires_while_applying_or_updater_phases_active() {
+        let idle = Phase::Idle;
+        assert!(!listener_heal_eligible(
+            true, false, false, &idle, false, false
+        ));
+        assert!(!listener_heal_eligible(
+            false, true, false, &idle, false, false
+        ));
+        assert!(!listener_heal_eligible(
+            false, false, true, &idle, false, false
+        ));
+        assert!(!listener_heal_eligible(
+            false, false, false, &idle, true, false
+        ));
+        assert!(!listener_heal_eligible(
+            false, false, false, &idle, false, true
+        ));
+        for phase in [Phase::Preparing, Phase::StoppingListener] {
+            assert!(!listener_heal_eligible(
+                false, false, false, &phase, false, false
+            ));
+        }
+        assert!(listener_heal_eligible(
+            false, false, false, &idle, false, false
+        ));
+
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = false;
+        state.updates.status.phase = Phase::Idle;
+        let down = || updates::ListenerStatus {
+            ready: false,
+            preparing: false,
+            error: Some("Synthetic listener down".into()),
+        };
+        // Probes while applying or in an updater phase do not arm.
+        state.updates.applying = true;
+        state.listener_probed(Some(down()), None);
+        assert!(!state.updates.heal_armed());
+        state.updates.applying = false;
+        state.updates.status.phase = Phase::Preparing;
+        state.listener_probed(Some(down()), None);
+        assert!(!state.updates.heal_armed());
+        state.updates.status.phase = Phase::StoppingListener;
+        state.listener_probed(Some(down()), None);
+        assert!(!state.updates.heal_armed());
+        // Preparing probes do not arm either.
+        state.updates.status.phase = Phase::Idle;
+        let prepping = || updates::ListenerStatus {
+            ready: false,
+            preparing: true,
+            error: None,
+        };
+        state.listener_probed(Some(prepping()), None);
+        assert!(!state.updates.heal_armed());
+        // An armed deadline does not fire while guards are active.
+        state.listener_probed(Some(down()), None);
+        let due = state.updates.listener_heal_due.expect("armed");
+        state.updates.applying = true;
+        assert!(!state.heal_fire_if_due(due + std::time::Duration::from_secs(1)));
+        assert_eq!(state.updates.listener_heal_attempts, 0);
+        state.updates.applying = false;
+        state.updates.status.phase = Phase::Preparing;
+        assert!(!state.heal_fire_if_due(due + std::time::Duration::from_secs(1)));
+        assert_eq!(state.updates.listener_heal_attempts, 0);
+        while state.events_rx.try_recv().is_ok() {}
+    }
+
+    #[test]
+    fn heal_try_again_after_exhaustion_restarts_the_episode() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = false;
+        state.updates.status.phase = Phase::Idle;
+        let down = || updates::ListenerStatus {
+            ready: false,
+            preparing: false,
+            error: Some("Synthetic listener down".into()),
+        };
+        state.listener_probed(Some(down()), None);
+        let mut due = state.updates.listener_heal_due.expect("armed");
+        for _ in 0..LISTENER_HEAL_MAX_ATTEMPTS {
+            assert!(state.heal_fire_if_due(due));
+            state.listener_finished(Err("Synthetic listener down".into()));
+            due = state
+                .updates
+                .listener_heal_due
+                .unwrap_or(due + std::time::Duration::from_secs(120));
+        }
+        assert!(state.updates.heal_exhausted());
+        assert!(listener_retry_visible(&state, true));
+        // Manual "Try again" keeps its key and starts a fresh episode.
+        let worker = state.retry_listener().expect("manual retry");
+        worker.join().expect("manual retry thread");
+        assert!(!state.updates.heal_exhausted());
+        assert!(!state.updates.heal_armed());
+        state.listener_finished(Err("Synthetic listener down".into()));
+        state.listener_probed(Some(down()), None);
+        assert!(state.updates.heal_armed());
+        assert_eq!(state.updates.listener_heal_attempts, 0);
+        assert!(state.updates.listener_heal_due.is_some());
+        while state.events_rx.try_recv().is_ok() {}
+    }
+
+    #[test]
+    fn heal_in_progress_and_exhausted_copy() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = false;
+        state.updates.status.phase = Phase::Idle;
+        let reason = "Sidenote could not prepare its meeting listener.";
+        // While attempts remain, the notice reads as starting and hides retry.
+        state.updates.listener_heal_due =
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
+        assert!(state.updates.heal_armed());
+        assert!(!state.updates.heal_exhausted());
+        assert_eq!(
+            listener_notice_reason(&state, reason, true),
+            LISTENER_HEAL_STARTING
+        );
+        assert!(!listener_retry_visible(&state, true));
+        // Non-listener blocks keep their own copy.
+        assert_eq!(listener_notice_reason(&state, reason, false), reason);
+        assert!(!listener_retry_visible(&state, false));
+        // After exhaustion the existing reason returns with "Try again".
+        state.updates.listener_heal_attempts = LISTENER_HEAL_MAX_ATTEMPTS;
+        state.updates.listener_heal_due = None;
+        assert!(state.updates.heal_exhausted());
+        assert!(!state.updates.heal_armed());
+        assert_eq!(listener_notice_reason(&state, reason, true), reason);
+        assert!(listener_retry_visible(&state, true));
+        assert_eq!(LISTENER_HEAL_STARTING, "Starting the meeting listener…");
     }
 }
 
