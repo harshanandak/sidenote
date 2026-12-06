@@ -326,6 +326,7 @@ fn terminal_pause_status_replaces_the_transcribing_warning() {
             .iter()
             .any(|e| e.text.as_deref() == Some(text))
     };
+    rt.settle_all();
     rt.frame(0.0);
     assert!(shows(&rt, stop::FINISHING));
     assert!(!stop::FINISHING.contains("Hex"));
@@ -336,6 +337,7 @@ fn terminal_pause_status_replaces_the_transcribing_warning() {
     std::fs::write(input.join("transcript.ndjson"), "").unwrap();
     api.data.lock().unwrap().meeting_state = Some("idle");
     rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(command_status_sample(s))));
+    rt.settle_all();
     rt.frame(0.0);
     assert!(!shows(&rt, stop::FINISHING));
     assert!(shows(&rt, meeting_error));

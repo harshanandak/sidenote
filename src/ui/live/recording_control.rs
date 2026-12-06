@@ -1447,8 +1447,8 @@ mod tests {
         );
         rt.settle_all();
         rt.frame(0.0);
-        let p = theme::palette(false);
         let assert_calm_in_page = |rt: &Runtime<State>| {
+            let p = theme::palette(rt.state.theme_mode.is_dark(rt.env.system_dark));
             let elements = rt.elements();
             assert!(
                 elements
@@ -1485,10 +1485,12 @@ mod tests {
                 super::super::PART_FINISHING_WAIT,
             ));
         });
+        rt.settle_all();
         rt.frame(0.0);
         assert_calm_in_page(&rt);
 
         rt.update(|s, _| s.hex.error = Some("Could not save paused meeting."));
+        rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("hex-error").is_some());
     }
