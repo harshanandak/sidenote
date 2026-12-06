@@ -221,11 +221,26 @@ fn idle_cpu_delayed_empty_poll_sleeps() {
         atomic::{AtomicUsize, Ordering},
     };
     let (mut rt, _receive) = refreshed_runtime();
+    // Drain background Area workers so the measured poll is truly empty. An Area
+    // completion arriving mid-frame would make the poll non-empty and legitimately
+    // reschedule via apply_pending's waker, which is what flaked under CPU load.
+    for _ in 0..200 {
+        if !rt.state.areas.refresh_pending && rt.state.areas.pending.is_none() {
+            rt.frame(0.0);
+            if !rt.state.areas.refresh_pending && rt.state.areas.pending.is_none() {
+                break;
+            }
+        } else {
+            rt.frame(0.0);
+        }
+    }
     let wakes = Arc::new(AtomicUsize::new(0));
     let count = wakes.clone();
     rt.state.waker = Some(Arc::new(move || {
         count.fetch_add(1, Ordering::Relaxed);
     }));
+    let (budget_started, wait_budget) = mpsc::channel();
+    rt.state.poll_budget_started = Some(budget_started);
     let (acquired, ready) = mpsc::sync_channel(1);
     let (release, held) = mpsc::channel();
     let worker = rt
@@ -236,6 +251,10 @@ fn idle_cpu_delayed_empty_poll_sleeps() {
         .pause_take(acquired, held);
     ready.recv_timeout(Duration::from_secs(30)).unwrap();
     let releaser = std::thread::spawn(move || {
+        // Wait for the poll to set its 4ms event-drain budget, then wait past it.
+        // Anchoring to poll start (not to a pre-frame sleep) proves the budget expired
+        // even if the frame thread was delayed by load.
+        wait_budget.recv_timeout(Duration::from_secs(30)).unwrap();
         std::thread::sleep(Duration::from_millis(10));
         release.send(()).unwrap();
     });
