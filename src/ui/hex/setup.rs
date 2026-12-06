@@ -308,10 +308,16 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
                 .fill(p.card)
                 .border(1.0, p.line)
                 .radius(10.0)
-                .child(roles::SECTION.wrap(super::RECORDER_DID_NOT_START, p.ink))
+                .child(roles::SECTION.wrap("Hex did not open", p.ink))
                 .child(
                     roles::SMALL
-                        .wrap(super::RECORDER_DID_NOT_START.to_string(), p.warn)
+                        .wrap(
+                            format!(
+                                "{} Try again, or open Hex yourself.",
+                                super::RECORDER_DID_NOT_START
+                            ),
+                            p.warn,
+                        )
                         .key("hex-install-progress")
                         .role("alert"),
                 )
@@ -331,10 +337,13 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
                 .fill(p.card)
                 .border(1.0, p.line)
                 .radius(10.0)
-                .child(roles::SECTION.wrap(super::STARTING_RECORDER, p.ink))
+                .child(roles::SECTION.wrap("Opening Hex", p.ink))
                 .child(
                     roles::SMALL
-                        .wrap(super::STARTING_RECORDER.to_string(), p.soft)
+                        .wrap(
+                            format!("{} This takes a few seconds.", super::STARTING_RECORDER),
+                            p.soft,
+                        )
                         .key("hex-install-progress")
                         .role("status"),
                 ),
