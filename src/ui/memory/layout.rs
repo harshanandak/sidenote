@@ -134,7 +134,14 @@ pub(super) fn toolbar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El
         }),
     );
     landing::toolbar(s, k, p, layer)
-        .child(roles::CONTROL.wrap("Auto · List", p.soft))
+        .child(roles::CONTROL.wrap(
+            if pending_only(m.tab) {
+                "Auto · Deck"
+            } else {
+                "Auto · List"
+            },
+            p.soft,
+        ))
         .child(filters)
         .children(s.memory.diary_claim_only.then(|| {
             button("Saved claims from Diary ×", "memory-clear-diary", false, p)
@@ -392,8 +399,9 @@ mod tests {
         check_view(&mut rt, "All", &["conflict", "sample", "saved"]);
 
         check_view(&mut rt, "Pending", &["sample"]);
-        press(&mut rt, "mprop-sample");
-        press(&mut rt, "prop-accept");
+        assert!(rt.find("memory-deck-card").is_some());
+        assert!(rt.find("memory-deck-Accept").is_some());
+        press(&mut rt, "memory-deck-Accept");
         wait_for_refresh(&mut rt);
         check_view(&mut rt, "Pending", &[]);
         check_view(&mut rt, "Accepted", &["memory-sample", "saved"]);
