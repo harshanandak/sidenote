@@ -1982,6 +1982,27 @@ fn recording_facts(s: &State, p: Palette) -> Vec<El> {
     facts
 }
 
+/// Escalation for a transcript stuck behind a dead recorder: an alert, plus the
+/// relaunch only when an installed recorder can start (never a control that does
+/// nothing). Shared by the live, meeting and making pages.
+pub(super) fn finishing_failed_notice(s: &State, p: Palette) -> El {
+    let notice = col().gap(8.0).child(
+        roles::SMALL
+            .wrap(hex::stop::FINISHING_FAILED, p.warn)
+            .key("meeting-finishing-failed")
+            .role("alert"),
+    );
+    if !hex::auto_launch_eligible(&s.hex) {
+        return notice;
+    }
+    notice.child(
+        quiet_button("Restart recorder", "meeting-finishing-relaunch", p)
+            .self_start()
+            .px(0.0)
+            .on_press(|s: &mut State| hex::relaunch_recorder(s)),
+    )
+}
+
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
 fn notes_view(
     s: &State,
@@ -2062,6 +2083,8 @@ fn notes_view(
                         .key("meeting-finishing-transcript")
                         .role("status"),
                 );
+            } else if s.hex_finishing_failed(&session.id) {
+                c = c.child(finishing_failed_notice(s, p));
             }
             if session.stale() {
                 c = c.child(
@@ -2257,6 +2280,11 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
     }
     let transcript = making_transcript(s);
     let finishing = transcript != Transcript::Ready;
+    let finishing_failed = transcript == Transcript::Finishing
+        && s.live
+            .as_ref()
+            .and_then(|live| live.meeting_id())
+            .is_some_and(|id| s.hex_finishing_failed(&id));
     let scripts = s
         .ai_notes
         .settings
@@ -2379,7 +2407,9 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                 .role("status"),
         )
         .child(bar)
-        .child(
+        .child(if finishing_failed {
+            finishing_failed_notice(s, p)
+        } else {
             col()
                 .gap(6.0)
                 .mt(4.0)
@@ -2398,8 +2428,8 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                         Transcript::Interrupted => "Waiting for Hex",
                         Transcript::Ready => "Writing the summary",
                     },
-                )),
-        )
+                ))
+        })
         .children(
             transcript
                 .detail()
