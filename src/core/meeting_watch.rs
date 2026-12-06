@@ -403,6 +403,7 @@ impl Probe {
 pub(crate) fn recording_id(
     status: &crate::hex_engine::EngineState,
     meetings: &Path,
+    explicit_only: bool,
 ) -> Option<String> {
     if status.meeting_state != "recording" || status.dictating != Some(false) {
         return None;
@@ -411,6 +412,10 @@ pub(crate) fn recording_id(
     let id = match &recording.id {
         Some(id) => id.clone(),
         None => {
+            // Capable pins never infer a folder from the clock alone.
+            if explicit_only {
+                return None;
+            }
             let start_ms = recording
                 .since?
                 .duration_since(std::time::UNIX_EPOCH)
@@ -456,13 +461,14 @@ impl Watch {
         status: Option<&crate::hex_engine::EngineState>,
         (state, meetings): (&Path, &Path),
         now: Duration,
+        explicit_only: bool,
         mut stop: impl FnMut(&str) -> bool,
         mut log: impl FnMut(&str),
     ) {
         if !labs.measure_recording_files {
             self.probe = None;
         }
-        let id = status.and_then(|status| recording_id(status, meetings));
+        let id = status.and_then(|status| recording_id(status, meetings, explicit_only));
         let id = id.as_deref();
         if let Some(status) = status
             && matches!(
@@ -572,6 +578,7 @@ pub(crate) fn start_managed(log: fn(&str)) -> (Sender<String>, std::thread::Join
                     status.as_ref(),
                     (&state, &meetings),
                     start.elapsed(),
+                    engine.confirmed_start_cached(),
                     |id| engine.stop_forgotten(id).is_ok(),
                     log,
                 );
@@ -662,6 +669,7 @@ mod tests {
             status,
             (root, &root.join("meetings")),
             Duration::from_secs(seconds),
+            false,
             |_| {
                 *calls += 1;
                 true
@@ -721,6 +729,7 @@ mod tests {
             Some(&recording),
             (&root, &root.join("meetings")),
             Duration::from_secs(1260),
+            false,
             |_| {
                 calls += 1;
                 true
@@ -854,7 +863,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            recording_id(&recording, &meetings).as_deref(),
+            recording_id(&recording, &meetings, false).as_deref(),
             Some("100-1")
         );
         fs::create_dir_all(meetings.join("100-2")).unwrap();
@@ -863,7 +872,44 @@ mod tests {
             br#"{"status":"recording","created_at_ms":1000}"#,
         )
         .unwrap();
-        assert!(recording_id(&recording, &meetings).is_none());
+        assert!(recording_id(&recording, &meetings, false).is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn explicit_only_status_id_missing_never_falls_back_to_time() {
+        let root = fixture();
+        let meetings = root.join("meetings");
+        let mut recording = status("recording", Some(false));
+        let info = recording.recording.as_mut().unwrap();
+        info.id = None;
+        info.since = Some(std::time::UNIX_EPOCH + Duration::from_millis(1000));
+        fs::write(
+            meetings.join("100-1/manifest.json"),
+            br#"{"status":"recording","created_at_ms":1000}"#,
+        )
+        .unwrap();
+        // Legacy time inference finds the unique folder; explicit pins refuse.
+        assert_eq!(
+            recording_id(&recording, &meetings, false).as_deref(),
+            Some("100-1")
+        );
+        assert!(recording_id(&recording, &meetings, true).is_none());
+        // A validated status id still resolves between two simultaneous folders.
+        recording.recording.as_mut().unwrap().id = Some("100-1".into());
+        fs::create_dir_all(meetings.join("100-2")).unwrap();
+        fs::write(
+            meetings.join("100-2/manifest.json"),
+            br#"{"status":"recording","created_at_ms":1000}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            recording_id(&recording, &meetings, true).as_deref(),
+            Some("100-1")
+        );
+        assert_eq!(
+            recording_id(&recording, &meetings, false).as_deref(),
+            Some("100-1")
+        );
         fs::remove_dir_all(root).unwrap();
     }
     #[test]

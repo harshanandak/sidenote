@@ -45,6 +45,7 @@ fn main() {
         live: Some(LiveSource {
             hint: Some("1800000000000-1".into()),
             start_ms: None,
+            explicit_only: false,
         }),
         ..Default::default()
     };

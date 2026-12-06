@@ -184,20 +184,10 @@ pub fn read_rolling(folder: &Path, last: Option<Stamp>) -> io::Result<Read> {
     ))
 }
 
-/// An explicit recording id names its folder directly and never falls back to
-/// another folder. Valid ids match Hex's wire rules (see
-/// `HexEngine::valid_recording_id`): digits and dashes only, with a digit.
-pub fn valid_explicit_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 100
-        && id.bytes().any(|b| b.is_ascii_digit())
-        && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
-}
-
 /// Resolve a folder only by explicit id. A missing, unsafe or foreign id returns
 /// nothing and never falls back to another folder.
 pub fn find_folder_explicit(root: &Path, id: &str) -> Option<PathBuf> {
-    if !valid_explicit_id(id) {
+    if !crate::hex_engine::HexEngine::valid_recording_id(id) {
         return None;
     }
     let folder = root.join(id);
