@@ -252,7 +252,7 @@ pub(super) fn atomic_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     crate::platform::replace_file(&temp.path, &target)
 }
 
-pub(super) fn atomic_write_checked(
+pub(crate) fn atomic_write_checked(
     path: &Path,
     bytes: &[u8],
     mut check: impl FnMut(WriteStage) -> io::Result<()>,

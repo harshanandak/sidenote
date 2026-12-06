@@ -162,19 +162,17 @@ pub fn write_atomic(state: &Path, preview: &HomePreview) -> io::Result<()> {
 fn write_atomic_checked(
     state: &Path,
     preview: &HomePreview,
-    mut check: impl FnMut(store_io::WriteStage) -> io::Result<()>,
+    check: impl FnMut(store_io::WriteStage) -> io::Result<()>,
 ) -> io::Result<()> {
     preview.validate()?;
-    if serde_json::to_vec_pretty(preview)?.len() > MAX_BYTES {
+    let bytes = serde_json::to_vec_pretty(preview)?;
+    if bytes.len() > MAX_BYTES {
         return Err(store_io::invalid("Home preview exceeds size limit"));
     }
     let target = path(state);
     let _lock = store_io::lock(&state.join("local/startup-home.lock"))?;
     let _parent = store_io::checked_parent(&target)?;
-    check(store_io::WriteStage::Flush)?;
-    check(store_io::WriteStage::Replace)?;
-    store_io::write(&target, preview)?;
-    check(store_io::WriteStage::Published)
+    store_io::atomic_write_checked(&target, &bytes, check)
 }
 
 fn normalize_root(root: &Path) -> io::Result<String> {
