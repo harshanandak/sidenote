@@ -1,43 +1,16 @@
-//! 152a publisher proofs: shared Home rows plus atomic publish refusals.
+//! 152a publisher proofs: finished rows plus atomic publish refusals.
 use super::publisher::{PublishCancel, PublishOutcome, PublishRequest, publish_candidate};
-use super::{PreviewKind, decode, path};
-use crate::core::{Meeting, Teams, store_io};
-use chrono::{Local, NaiveDate, TimeZone};
+use super::{
+    MAX_TITLE_BYTES, PreviewContext, PreviewKind, PreviewRow, RootIdentity, SCHEMA_VERSION, decode,
+    path,
+};
+use crate::core::store_io;
+use chrono::NaiveDate;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 const TODAY: NaiveDate = NaiveDate::from_ymd_opt(2026, 11, 25).unwrap();
-
-fn meeting(root: &Path, date: NaiveDate, summary: &str) -> Meeting {
-    let dir = root.join(date.to_string());
-    fs::create_dir(&dir).unwrap();
-    fs::write(dir.join("english-summary.json"), summary).unwrap();
-    let mut loaded = Meeting::load(&dir).unwrap();
-    let noon = date.and_hms_opt(12, 0, 0).unwrap();
-    loaded.started = noon.and_local_timezone(Local).single();
-    assert!(loaded.started.is_some());
-    loaded
-}
-
-fn catalog(root: &Path) -> Vec<Meeting> {
-    vec![
-        meeting(
-            root,
-            TODAY,
-            r#"{"title":"Workshop","topics":[{"title":"Review","points":[{"type":"decided","text":"Ship the sample."},{"type":"open","text":"Who reviews the sample?"}]}],"to_settle":[{"question":"Who reviews  the sample?"},{"question":"Which room hosts it?"}],"todo":[{"task":"Send agenda","owner":"Casey"},{"task":"File notes","owner":"CASEY","due":"2026-11-24"},{"task":"Print agendas","owner":"Lee"},{"task":"Reserve room","owner":"Casey","status":"waiting"},{"task":"Draft notes","owner":"Casey","status":"done"}]}"#,
-        ),
-        meeting(
-            root,
-            TODAY.pred_opt().unwrap(),
-            r#"{"title":"Planning","topics":[{"title":"Review","points":[{"type":"decided","text":"Ship the sample."},{"type":"decided","text":"Confirm the date."}]}]}"#,
-        ),
-        meeting(
-            root,
-            NaiveDate::from_ymd_opt(2026, 11, 20).unwrap(),
-            r#"{"title":"Archive","topics":[{"title":"Review","points":[{"type":"decided","text":"Use the old sample."}]}]}"#,
-        ),
-    ]
-}
 
 fn setup(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let state = root.join("state");
@@ -52,25 +25,43 @@ fn setup(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     (state, meetings, peers)
 }
 
-fn req<'a>(
-    meetings: &'a [Meeting],
-    meetings_dir: &'a Path,
-    peers_dir: &'a Path,
-    teams: &'a Teams,
-) -> PublishRequest<'a> {
-    PublishRequest {
-        meetings,
+fn context(state: &Path, meetings_dir: &Path, peers_dir: &Path) -> PreviewContext {
+    let roots = RootIdentity::from_paths(
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        state,
         meetings_dir,
         peers_dir,
-        device_id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        generation: 7,
-        people: true,
-        memory: true,
-        check: true,
-        owner_name: "Casey",
-        teams,
-        cutoff: None,
-        today: TODAY,
+    )
+    .unwrap();
+    PreviewContext {
+        roots,
+        mutation_generation: 7,
+        catalog_stamp: "s-7".into(),
+        visibility_mask: 0b111,
+        owner_name: "Casey".into(),
+        window_from: TODAY.pred_opt().unwrap(),
+        window_to: TODAY,
+    }
+}
+
+fn row(kind: PreviewKind, id: &str, title: &str) -> PreviewRow {
+    PreviewRow {
+        kind,
+        id: id.into(),
+        meeting_id: "1735000000001-1".into(),
+        title: title.into(),
+        meta: None,
+        due_label: None,
+        overdue: false,
+    }
+}
+
+fn preview_for(ctx: &PreviewContext, rows: Vec<PreviewRow>) -> super::HomePreview {
+    super::HomePreview {
+        version: SCHEMA_VERSION,
+        context: ctx.clone(),
+        opener: Some("Daily brief.".into()),
+        rows,
     }
 }
 
@@ -84,61 +75,52 @@ fn assert_undisturbed(state: &Path, saved: &[u8]) {
 }
 
 #[test]
-fn publishes_the_exact_home_rows_for_a_synthetic_catalog() {
-    use PreviewKind::*;
-
+fn publishes_the_given_rows_byte_for_byte() {
     let tmp = tempfile::tempdir().unwrap();
     let (state, meetings_dir, peers_dir) = setup(tmp.path());
-    let teams = Teams::default();
-    let meetings = catalog(tmp.path());
+    let ctx = context(&state, &meetings_dir, &peers_dir);
+    let preview = preview_for(
+        &ctx,
+        vec![
+            row(
+                PreviewKind::BriefDecided,
+                "local/brief-0",
+                "Ship the sample.",
+            ),
+            row(PreviewKind::TaskNeeds, "local/task-0", "Send agenda"),
+            row(PreviewKind::TaskWaiting, "local/task-1", "Reserve room"),
+        ],
+    );
 
-    let out = publish_candidate(&state, req(&meetings, &meetings_dir, &peers_dir, &teams)).unwrap();
+    let out = publish_candidate(&state, PublishRequest { preview: &preview }).unwrap();
     assert_eq!(out, PublishOutcome::Published);
 
-    let preview = decode(&fs::read(path(&state)).unwrap()).unwrap();
-    let rows: Vec<_> = preview
-        .rows
-        .iter()
-        .map(|row| (row.kind, row.id.as_str(), row.title.as_str()))
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            (BriefDecided, "brief-decided-0", "Ship the sample."),
-            (BriefDecided, "brief-decided-1", "Confirm the date."),
-            (BriefOpen, "brief-open-0", "Who reviews the sample?"),
-            (BriefOpen, "brief-open-1", "Which room hosts it?"),
-            (TaskNeeds, "home-needs-you-2026-11-25-1", "File notes"),
-            (TaskNeeds, "home-needs-you-2026-11-25-0", "Send agenda"),
-            (TaskWaiting, "home-waiting-2026-11-25-2", "Print agendas"),
-            (TaskWaiting, "home-waiting-2026-11-25-3", "Reserve room"),
-        ]
-    );
-    // Ownership and overdue ride along from the shared rules: CASEY needs you
-    // and sorts first by lateness, Lee waits, the rest are gone.
-    let by_id = |id: &str| preview.rows.iter().find(|row| row.id == id).unwrap();
-    assert!(by_id("home-needs-you-2026-11-25-1").overdue);
-    assert!(!by_id("home-needs-you-2026-11-25-0").overdue);
-    let mut ids: Vec<&str> = preview.rows.iter().map(|row| row.id.as_str()).collect();
-    ids.sort_unstable();
-    ids.dedup();
-    assert_eq!(ids.len(), preview.rows.len());
+    let saved = fs::read(path(&state)).unwrap();
+    assert_eq!(saved, serde_json::to_vec_pretty(&preview).unwrap());
+    assert_eq!(decode(&saved).unwrap(), preview);
 }
 
 #[test]
 fn held_preview_lock_cancels_the_publish() {
     let tmp = tempfile::tempdir().unwrap();
     let (state, meetings_dir, peers_dir) = setup(tmp.path());
-    let teams = Teams::default();
-    let meetings = catalog(tmp.path());
+    let ctx = context(&state, &meetings_dir, &peers_dir);
+    let first = preview_for(
+        &ctx,
+        vec![row(PreviewKind::BriefDecided, "local/brief-0", "One")],
+    );
+    let second = preview_for(
+        &ctx,
+        vec![row(PreviewKind::BriefDecided, "local/brief-1", "Two")],
+    );
 
-    let out = publish_candidate(&state, req(&meetings, &meetings_dir, &peers_dir, &teams)).unwrap();
+    let out = publish_candidate(&state, PublishRequest { preview: &first }).unwrap();
     assert_eq!(out, PublishOutcome::Published);
     let saved = fs::read(path(&state)).unwrap();
 
     let _held = store_io::lock(&state.join("local/startup-home.lock")).unwrap();
 
-    let out = publish_candidate(&state, req(&meetings, &meetings_dir, &peers_dir, &teams)).unwrap();
+    let out = publish_candidate(&state, PublishRequest { preview: &second }).unwrap();
     assert_eq!(out, PublishOutcome::Cancelled(PublishCancel::Locked));
     assert_undisturbed(&state, &saved);
 }
@@ -147,16 +129,51 @@ fn held_preview_lock_cancels_the_publish() {
 fn unreadable_recovery_state_cancels_the_publish() {
     let tmp = tempfile::tempdir().unwrap();
     let (state, meetings_dir, peers_dir) = setup(tmp.path());
-    let teams = Teams::default();
-    let meetings = catalog(tmp.path());
+    let ctx = context(&state, &meetings_dir, &peers_dir);
+    let first = preview_for(
+        &ctx,
+        vec![row(PreviewKind::BriefDecided, "local/brief-0", "One")],
+    );
+    let second = preview_for(
+        &ctx,
+        vec![row(PreviewKind::BriefDecided, "local/brief-1", "Two")],
+    );
 
-    let out = publish_candidate(&state, req(&meetings, &meetings_dir, &peers_dir, &teams)).unwrap();
+    let out = publish_candidate(&state, PublishRequest { preview: &first }).unwrap();
     assert_eq!(out, PublishOutcome::Published);
     let saved = fs::read(path(&state)).unwrap();
     fs::create_dir_all(state.join("memory/settle-log")).unwrap();
     fs::write(state.join("memory/settle-log/orphan.done.json"), b"{}").unwrap();
 
-    let out = publish_candidate(&state, req(&meetings, &meetings_dir, &peers_dir, &teams)).unwrap();
+    let out = publish_candidate(&state, PublishRequest { preview: &second }).unwrap();
     assert_eq!(out, PublishOutcome::Cancelled(PublishCancel::Pending));
+    assert_undisturbed(&state, &saved);
+}
+
+#[test]
+fn invalid_row_is_refused_without_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, meetings_dir, peers_dir) = setup(tmp.path());
+    let ctx = context(&state, &meetings_dir, &peers_dir);
+    let first = preview_for(
+        &ctx,
+        vec![row(PreviewKind::BriefDecided, "local/brief-0", "One")],
+    );
+
+    let out = publish_candidate(&state, PublishRequest { preview: &first }).unwrap();
+    assert_eq!(out, PublishOutcome::Published);
+    let saved = fs::read(path(&state)).unwrap();
+
+    let mut bad = preview_for(
+        &ctx,
+        vec![row(
+            PreviewKind::BriefDecided,
+            "local/brief-1",
+            &"x".repeat(MAX_TITLE_BYTES + 1),
+        )],
+    );
+    bad.rows[0].meeting_id = String::new();
+    let error = publish_candidate(&state, PublishRequest { preview: &bad }).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_undisturbed(&state, &saved);
 }

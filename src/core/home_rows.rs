@@ -15,9 +15,6 @@ pub struct BriefItem {
     pub text: String,
     pub attribution: String,
     pub id: String,
-    /// The meeting that contributed this row (or the later one whose `who`
-    /// upgraded the attribution).
-    pub meeting_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,13 +70,11 @@ fn push_brief_item(
                 text,
                 attribution,
                 id: String::new(),
-                meeting_id: meeting.id.clone(),
             });
         }
         Some(kept_has_person) if !kept_has_person && has_person => {
             if let Some(kept) = items.iter_mut().find(|item| item.text == text) {
                 kept.attribution = attribution;
-                kept.meeting_id = meeting.id.clone();
             }
             seen.insert(text, true);
         }
