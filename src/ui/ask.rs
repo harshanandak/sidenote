@@ -1483,7 +1483,6 @@ fn picker_back_row(label: &str, p: Palette) -> El {
 
 pub(super) const DOCK_BUTTON: f32 = 32.0;
 pub(super) const FADE_CLEAR: f32 = 190.0;
-const FADE_REST: f32 = 136.0;
 
 fn scope_text(s: &State) -> &'static str {
     if s.companies.open {
@@ -2030,7 +2029,7 @@ fn overlay_at(
         };
         let pill = raised(pill.child(field), p);
         let dock = dock.child(wrap.child(pill));
-        return place(s, stack.child(dock), bottom_inset, p);
+        return place(s, stack.child(dock), bottom_inset);
     }
     let input = TextInput::new(&s.question)
         .plain()
@@ -2122,39 +2121,10 @@ fn overlay_at(
         .shadow(y, blur, p.shadow)
         .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
         .child(pill);
-    place(s, stack.child(dock.child(wrap)), bottom_inset, p)
+    place(s, stack.child(dock.child(wrap)), bottom_inset)
 }
 
-fn fade_eligible(s: &State) -> bool {
-    use super::nav::Page::*;
-    let page = s.page();
-    !s.on_live()
-        && (matches!(page, Home | Check | Annotations)
-            || page == Tasks && s.tasks.panel.is_none()
-            || page == Meetings && s.selected.is_none())
-}
-
-fn fade_anchor(s: &State, p: Palette) -> El {
-    let dock_h = rune::memo::layout_with("ask-overlay", |r| r[3]).unwrap_or(0.0);
-    let total = if card_open(s) { FADE_CLEAR } else { FADE_REST };
-    let fade = el()
-        .key("ask-fade")
-        .pin(Some(0.0), None, Some(0.0), Some(0.0))
-        .h((total - dock_h).max(0.0))
-        .linear_gradient(std::f32::consts::PI, [(0.0, p.bg.alpha(0.0)), (0.92, p.bg)])
-        .motion(motion_policy(s).card)
-        .inert();
-    col()
-        .key("ask-fade-anchor")
-        .w_full()
-        .h(0.0)
-        .a11y_hidden()
-        .child(fade)
-}
-
-fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
-    let no_agent = no_agent(s, s.asks.contains_key(&s.ask_key()));
-    let fade = || (!no_agent && fade_eligible(s)).then(|| fade_anchor(s, p));
+fn place(s: &State, stack: El, bottom_inset: f32) -> El {
     let overlay = if s.on_live() {
         let space = super::live::limits(s).space;
         col()
@@ -2181,7 +2151,6 @@ fn place(s: &State, stack: El, bottom_inset: f32, p: Palette) -> El {
             .min_h(0.0)
             .shrink()
             .items_center()
-            .children(fade())
             .child(stack.min_h(0.0).shrink())
     } else if s.companies.open {
         col().key("company-ask").w_full().min_w(0.0).child(stack)
