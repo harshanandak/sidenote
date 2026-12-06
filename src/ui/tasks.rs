@@ -691,6 +691,9 @@ impl State {
         }
         self.annotations.open = false;
         self.view = view;
+        if view != View::Home {
+            self.brief_expanded = false;
+        }
         self.tasks.close_menus();
         if view == View::Tasks {
             self.tasks_response_time = timing.unwrap_or_default().defer();

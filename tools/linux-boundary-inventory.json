@@ -367,6 +367,8 @@
 
   "src/desktop/startup/probe.rs": "0cb396be64dd607581a88c919d2cf65aa631bf2e9ec76f376fcf2d62073e55d5",
 
+  "src/desktop/startup/projection.rs": "f5ed807c2191ef95d07ddde89be77e6c7f24e5a62cf3fabaaf957eefa225853b",
+
   "src/hex_engine.rs": "58d7a048faf8a6f2cb899935ecc32f99c87d9a63fcf35a816f25a18df908ed6d",
 
   "src/hex_engine/audio_retention/tests.rs": "effbc0ab5e61fca1cfc6d4c8991ddc191f44c52dd83f089251a0d363eab79aa3",

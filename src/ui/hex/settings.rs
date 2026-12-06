@@ -3423,6 +3423,7 @@ pub fn scene(s: &mut State, name: &str) {
         | "settings-hex-installing"
         | "settings-hex-install-failed"
         | "settings-hex-installed"
+        | "settings-hex-start-failed"
         | "settings-hex-stale"
         | "settings-hex-update"
         | "settings-hex-meetings-off"
@@ -3514,8 +3515,10 @@ pub fn scene(s: &mut State, name: &str) {
         "settings-hex-setup"
         | "settings-hex-installing"
         | "settings-hex-install-failed"
-        | "settings-hex-installed" => {
+        | "settings-hex-installed"
+        | "settings-hex-start-failed" => {
             use sidenote::hex_install::{Installation, State};
+            s.hex.launch_failed = name == "settings-hex-start-failed";
             s.hex.status = Some(Err(HexError::HexNotRunning));
             s.hex.installation = Installation::Missing;
             s.hex.install = match name {
@@ -3526,7 +3529,7 @@ pub fn scene(s: &mut State, name: &str) {
                 "settings-hex-install-failed" => {
                     State::Failed("Could not download Hex. Check your connection and try again.")
                 }
-                "settings-hex-installed" => {
+                "settings-hex-installed" | "settings-hex-start-failed" => {
                     s.hex.installation = Installation::Installed {
                         version: "3.4.0".into(),
                         exe: "fixture/hex.exe".into(),

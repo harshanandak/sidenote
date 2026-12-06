@@ -14,7 +14,7 @@ SECTIONS = ("Engine", "Shortcuts", "Dictation", "Speech model", "Compatibility",
 CASES = (
     ("settings-hex", None, None, False),
     ("settings-hex-update", "Hex will update to 0.0.0-dev-1085 when it restarts.", None, False),
-    ("settings-hex-installed", None, "Hex is not running.", True),
+    ("settings-hex-installed", None, "Hex is not running.", False),
     ("settings-hex-stale", None, "Could not confirm Hex recording status.", False),
 )
 
