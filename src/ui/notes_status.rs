@@ -59,7 +59,7 @@ fn summary_message(job: &Job, selected: Option<Helper>) -> String {
     let name = helper.map(Helper::name).unwrap_or("The summary tool");
     match &job.state {
         JobState::NoHelper => "Choose Claude Code in Settings, then press Write summary. Your transcript is saved.".into(),
-        JobState::NeedsClick => "Sidenote only writes summaries automatically for meetings that end after you turn on Meeting summary. You can write this one now.".into(),
+        JobState::NeedsClick => "Generate notes when you are ready. Your transcript is saved.".into(),
         JobState::Queued if job.waiting_for_transcript() => "Waiting for the transcript before writing the summary.".into(),
         JobState::Queued => "Waiting for another summary to finish.".into(),
         JobState::Running => running_message(job.updated_at),
@@ -152,7 +152,8 @@ fn job_label(job: &Job) -> &'static str {
 
 pub fn label(state: &JobState) -> &'static str {
     match state {
-        JobState::NoHelper | JobState::NeedsClick => "Notes haven't started",
+        JobState::NoHelper => "No summary tool selected",
+        JobState::NeedsClick => "Ready to generate notes",
         JobState::Queued => "Summary queued",
         JobState::Running => "Writing notes",
         JobState::HelperUnavailableOnLinux => "Summaries not available on Linux yet",
@@ -287,7 +288,7 @@ pub fn list_label(job: &Job) -> Option<&'static str> {
 }
 fn request_button(title: &str, id: &str, mode: Request, key: &str, s: &State, p: Palette) -> El {
     let id = id.to_string();
-    let b = widgets::button(title, key, ButtonRole::Secondary, p);
+    let b = widgets::button(title, key, ButtonRole::Secondary, p).self_start();
     if s.ai_notes.pending.is_some() {
         b.dim(0.5)
     } else {
@@ -295,22 +296,36 @@ fn request_button(title: &str, id: &str, mode: Request, key: &str, s: &State, p:
     }
 }
 fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<El> {
-    let title = phase.label()?;
+    let label = phase.label()?;
     if phase == Phase::Preparing {
-        return Some(progress(title, p));
+        return Some(progress(label, p));
     }
-    let can_retry =
+    let can_request =
         matches!(phase, Phase::Requested | Phase::Idle) && s.notes_request_problem().is_none();
+    let failed = can_request && s.ai_notes.error.is_some();
+    let title = if failed {
+        "Notes could not start"
+    } else {
+        label
+    };
     let action = match phase {
         Phase::Off => Some(
             button("Meeting summary settings", "notes-state-settings", p)
                 .on_press(State::open_ai_notes),
         ),
-        _ if can_retry => Some(request_button(
+        _ if failed => Some(request_button(
             "Try again",
             id,
             Request::TryAgain,
             "notes-state-retry",
+            s,
+            p,
+        )),
+        _ if can_request => Some(request_button(
+            "Generate notes",
+            id,
+            Request::MakeNotes,
+            "notes-state-make",
             s,
             p,
         )),
@@ -319,6 +334,7 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<El> {
     Some(
         col()
             .key("notes-state-banner")
+            .items_start()
             .gap(8.0)
             .child(roles::SMALL.wrap(title, p.soft).role("status"))
             .children(action)
@@ -326,7 +342,7 @@ fn phase_banner(s: &State, id: &str, phase: Phase, p: Palette) -> Option<El> {
                 s.ai_notes
                     .error
                     .as_ref()
-                    .filter(|_| can_retry)
+                    .filter(|_| failed)
                     .map(|error| roles::SMALL.wrap(error, p.warn).role("alert")),
             ),
     )
@@ -482,11 +498,8 @@ fn banner_with(s: &State, id: &str, job: &Job, p: Palette, show_engine: bool) ->
             )
         }
         JobState::NeedsClick => {
-            let title = selected
-                .map(|h| format!("Write summary with {}", h.name()))
-                .unwrap_or_else(|| "Write summary".into());
             buttons = buttons.child(request_button(
-                &title,
+                "Generate notes",
                 id,
                 Request::MakeNotes,
                 "notes-state-make",
@@ -1136,5 +1149,139 @@ mod tests {
         let job: Job = serde_json::from_str(raw).unwrap();
         assert!(!message(&job, None).contains("PRIVATE"));
         assert_eq!(job.helper, Some(Helper::Codex));
+    }
+
+    #[test]
+    fn idle_requested_and_needs_click_render_generate_notes_at_normal_width() {
+        const ID: &str = "1800000000000-2";
+        fn assert_generate(rt: &rune::Runtime<State>) {
+            let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+            assert!(!texts.iter().any(|t| t == "Notes haven't started"));
+            assert!(!texts.iter().any(|t| t.contains("Write summary")));
+            assert!(rt.find("notes-state-retry").is_none());
+            let make = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("notes-state-make"))
+                .unwrap();
+            assert_eq!(make.label.as_deref(), Some("Generate notes"));
+            assert!(
+                make.rect[2] < 240.0,
+                "expected normal width: {:?}",
+                make.rect
+            );
+        }
+        fn multipart_view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let session = core::meeting_parts::Meeting {
+                id: ID.into(),
+                phase: core::meeting_parts::Phase::Ended,
+                requested_parts: 1,
+                ..Default::default()
+            };
+            multipart_banner(s, &session, super::super::theme::palette(false)).unwrap()
+        }
+        fn meeting_view(s: &State, _: &mut rune::Cx<State>) -> El {
+            let m = s.meetings.iter().find(|m| m.id == ID).unwrap();
+            meeting_banner(s, m, super::super::theme::palette(false)).unwrap()
+        }
+        let configured = || {
+            let mut s = State::new();
+            s.meetings.clear();
+            s.ai_notes.settings = Some(core::notes::NotesSettings {
+                helper: Some(Helper::Claude),
+                enabled_at_ms: Some(1),
+                ..Default::default()
+            });
+            s
+        };
+        let mut rt = rune::Runtime::new(
+            configured(),
+            multipart_view,
+            (480.0, 240.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert_generate(&rt);
+
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join(ID);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("manifest.json"), br#"{"status":"complete"}"#).unwrap();
+        let mut state = configured();
+        state.meetings.push(Meeting::load_pending(&folder).unwrap());
+        state.ai_notes.jobs.insert(
+            ID.into(),
+            Job {
+                state: JobState::NeedsClick,
+                ..Job::queued()
+            },
+        );
+        let mut rt = rune::Runtime::new(state, meeting_view, (480.0, 240.0), rune::Env::default());
+        rt.frame(0.0);
+        assert_generate(&rt);
+
+        rt.update(|s, _| {
+            s.ai_notes.settings.as_mut().unwrap().helper = None;
+            s.ai_notes.jobs.get_mut(ID).unwrap().state = JobState::NoHelper;
+        });
+        rt.frame(0.0);
+        let texts: Vec<_> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+        assert!(!texts.iter().any(|t| t == "Notes haven't started"));
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("Choose Claude Code in Settings"))
+        );
+        assert!(rt.find("notes-state-setup").is_some());
+        assert!(rt.find("notes-state-retry").is_none());
+    }
+
+    #[test]
+    fn try_again_only_renders_after_a_failed_notes_attempt() {
+        const ID: &str = "1800000000000-3";
+        fn view(s: &State, _: &mut rune::Cx<State>) -> El {
+            banner_for(
+                s,
+                ID,
+                &s.ai_notes.jobs[ID],
+                super::super::theme::palette(false),
+            )
+            .unwrap()
+        }
+        let mut state = State::new();
+        state.ai_notes.jobs.insert(ID.into(), Job::queued());
+        let mut rt = rune::Runtime::new(state, view, (480.0, 240.0), rune::Env::default());
+        for job_state in [
+            JobState::Queued,
+            JobState::Running,
+            JobState::NeedsClick,
+            JobState::Empty,
+        ] {
+            rt.update(|s, _| s.ai_notes.jobs.get_mut(ID).unwrap().state = job_state.clone());
+            rt.frame(0.0);
+            assert!(rt.find("notes-state-retry").is_none(), "{job_state:?}");
+        }
+        for job_state in [
+            JobState::BackendError {
+                next_try_ms: None,
+                exit: None,
+            },
+            JobState::TimedOut,
+            JobState::BadOutput,
+        ] {
+            rt.update(|s, _| s.ai_notes.jobs.get_mut(ID).unwrap().state = job_state.clone());
+            rt.frame(0.0);
+            let retry = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("notes-state-retry"))
+                .unwrap();
+            assert_eq!(retry.label.as_deref(), Some("Try again"));
+            assert!(
+                retry.rect[2] < 240.0,
+                "expected normal width: {:?}",
+                retry.rect
+            );
+        }
     }
 }
