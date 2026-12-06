@@ -373,6 +373,8 @@
 
   "src/hex_engine/compatibility_tests.rs": "a97d38da3efa22916fc4f2fcddcdb9127e8055e814f9436fdbc6b4311dce670d",
 
+  "src/hex_engine/meeting_levels_tests.rs": "e232d9c92e1a25e6fe822a69ff9d6782c29b3dfb41865ad73afdb3159f3e0425",
+
   "src/hex_install.rs": "cb9b4146f07b1ec8b2d70ccdacec6a3f294b3fe26d57862930741285b3371eed",
 
   "src/hex_probe.rs": "d436e9aca626223ed1c5fa5938b79341dff07d915cdb6b497770703dd0ff62be",
@@ -545,7 +547,7 @@
 
   "src/ui/window.rs": "9cfd35ea51a591439715cb51196734c225321884e1c4446bc9e0f405208cef46",
 
-  "src/updates_windows.rs": "592591960ee729961358b1ca0fab8d4e4ccc5ece314763f2ef487947d8e6ba13",
+  "src/updates_windows.rs": "51eeba2d4d863608c19c8a73029c7002b7a93c97035da180a484f9b85037e46b",
 
   "src/updates_windows/activity.rs": "558fec6f2c9661b0591bf45c0d3ba0aef40c5d988c2c2498637605766a1cdd8e",
 
@@ -554,6 +556,8 @@
   "src/updates_windows/auto_apply.rs": "b99e9dd4784fd99abbcf077842709442066ceae902f1f39a9d80d743b036f7cf",
 
   "src/updates_windows/auto_apply_wiring_tests.rs": "e173c1659c3d6b5fa82a44e10dd0f38c38a4dd858d06223770e3491f678d2ecc",
+
+  "src/updates_windows/drain_tests.rs": "1cf874522ee1a47c05191f5a7cacc89eb2e41372c9d2fee827880eba1702536a",
 
   "src/updates_windows/install_record.rs": "b2147efe6bfe2addf3dc9d1abc8ad1a5e89e3d515158bb2286974d18ba89d158",
 

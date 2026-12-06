@@ -3,10 +3,7 @@ use super::widgets::{
     ButtonRole, COLUMN, SIDE_GUTTER, button, page_shell, pressable, row_button, screen_header,
     state::{empty_state, error_state, loading_state},
 };
-use super::{
-    State, cards, hex::settings::Page, icons, nav, roles, tasks, teams, theme::Palette,
-    widgets::hairline,
-};
+use super::{State, cards, hex::settings::Page, icons, nav, roles, tasks, teams, theme::Palette};
 use crate::ui::widgets::{ButtonDisabled, menu_row, menu_separator, menu_surface, menu_trigger};
 use rune::{Align, El, Side as Edge, TextEdit, col, row};
 use rune_kit::{Kit, SegmentedControl, TextInput};
@@ -215,7 +212,7 @@ fn side_control(person: &Person, k: &Kit, p: Palette) -> El {
     .build(&selected_kit)
     .key(format!("person-side-{}", core::people::key(&person.name)))
 }
-fn avatar(name: &str, p: Palette) -> El {
+pub(super) fn avatar(name: &str, p: Palette) -> El {
     let initials = name
         .split_whitespace()
         .take(2)
@@ -225,7 +222,7 @@ fn avatar(name: &str, p: Palette) -> El {
     col()
         .size(34.0, 34.0)
         .center()
-        .radius(8.0)
+        .radius(999.0)
         .fill(p.chip)
         .child(roles::NAME.line(initials, p.soft))
 }
@@ -403,7 +400,7 @@ pub fn person_row(
         .people
         .get(&id)
         .and_then(|l| l.email.as_deref());
-    let name = roles::NAME
+    let name = roles::TITLE
         .wrap(&person.name, p.ink)
         .max_lines(2)
         .help(&person.name);
@@ -462,7 +459,7 @@ pub fn person_row(
                     }),
                 ),
         );
-    } else if person.side.is_none() {
+    } else if person.side.is_none() && !on_people_page {
         name = name.child(roles::META.line("Relationship not set", p.faint));
     }
     let size = if on_people_page { 24.0 } else { 34.0 };
@@ -495,8 +492,8 @@ pub fn person_row(
             roles::TIME
                 .line(date, p.soft)
                 .key(format!("person-last-{id}")),
-            roles::COUNT.line(person.meetings.to_string(), p.ink),
-            roles::COUNT.line(tasks, p.ink),
+            roles::COUNT.line(person.meetings.to_string(), p.faint),
+            roles::COUNT.line(tasks, p.faint),
             menu,
         );
     } else if compact {
@@ -838,24 +835,26 @@ fn section(
             } else {
                 group.len()
             };
-            let mut panel = cards::panel(p).key(format!("people-card-{key}"));
-            for (i, person) in group.iter().take(limit).enumerate() {
-                if i > 0 {
-                    panel = panel.child(hairline(p));
-                }
-                panel = panel.child(person_row(s, person, k, compact, p, layer));
-            }
             let prefix = if !unassigned && label.eq_ignore_ascii_case(UNASSIGNED_LABEL) {
                 "Team: "
             } else {
                 ""
             };
             out = out.children(grouped.then(|| {
-                roles::GROUP
-                    .wrap(format!("{prefix}{label} · {}", group.len()), p.soft)
+                row()
+                    .w_full()
+                    .h(30.0)
+                    .gap(6.0)
+                    .items_center()
+                    .child(icons::draw(&icons::CHEVRON_DOWN, 12.0, p.faint))
+                    .child(roles::GROUP.line(format!("{prefix}{label}"), p.ink))
+                    .child(roles::META.line(group.len().to_string(), p.faint))
                     .role("heading")
                     .key(format!("people-group-{key}"))
             }));
+            for person in group.iter().take(limit) {
+                out = out.child(person_row(s, person, k, compact, p, layer));
+            }
             if limit < group.len() {
                 let next = if limit == 10 { 25 } else { limit + 25 };
                 let button_key = format!("people-more-{key}");
@@ -865,20 +864,19 @@ fn section(
                     tx.focus(focus.clone(), tx.by_keys() || tx.focus_visible());
                     tx.scroll_into_view_in("people-scroll", focus.clone());
                 };
-                panel = panel.child(hairline(p)).child(
+                out = out.child(
                     super::widgets::button(
                         format!("Show {} more", next.min(group.len()) - limit),
                         &button_key,
                         super::widgets::ButtonRole::Ghost,
                         p,
                     )
-                    .h(36.0)
+                    .h(30.0)
                     .button_disabled(s.edit_busy)
                     .on_press_tx(expand.clone())
                     .on_key(plain_enter(expand)),
                 );
             }
-            out = out.child(panel);
         }
     }
 
@@ -981,7 +979,7 @@ mod tests {
                 let [x, _, width, _] = rect(key);
                 x + width
             };
-            let inner = right("people-card-unassigned") - 1.0;
+            let inner = right("people-roster") - 1.0;
             let edges = [right("person-last-jamie"), right("person-more-jamie")];
             let label = [x + width, rect("person-last-jamie")[0]];
             assert!(height >= line && height % line == 0.0);
@@ -1020,6 +1018,17 @@ mod tests {
         rect("Could not update People");
         rect("The fixture edit could not be saved.");
         rect("Saving changes...");
+    }
+
+    /// The texts inside a group header, which must be a heading.
+    fn header_texts(rt: &Runtime<State>, key: &str) -> Vec<String> {
+        let elements = rt.elements();
+        let header = elements.iter().find(|e| e.key.as_deref() == Some(key));
+        let header = header.unwrap_or_else(|| panic!("missing {key}"));
+        assert_eq!(header.role, "heading", "{key}");
+        let prefix = format!("{}/", header.path);
+        let inside = elements.iter().filter(|e| e.path.starts_with(&prefix));
+        inside.filter_map(|e| e.text.clone()).collect()
     }
 
     fn press(rt: &mut Runtime<State>, key: &str, action: Key) {
@@ -1085,9 +1094,9 @@ mod tests {
             "Last",
             "Mtgs",
             "Tasks",
-            "Delivery · 2",
-            "Design · 31",
-            "Unassigned (no team) · 1",
+            "Delivery",
+            "Design",
+            "Unassigned (no team)",
         ] {
             assert!(
                 elements.iter().any(|e| e.text.as_deref() == Some(text)),
@@ -1147,8 +1156,12 @@ mod tests {
                 })
                 .collect();
             assert_eq!(headers.len(), 6);
-            assert_eq!(headers[0].text.as_deref(), Some("Delivery · 2"));
+            assert_eq!(headers[0].key.as_deref(), Some("people-group-id-1"));
             assert_eq!(headers[0].role, "heading");
+            assert_eq!(
+                header_texts(&rt, "people-group-id-1"),
+                vec!["Delivery".to_string(), "2".to_string()]
+            );
             assert_eq!(headers[5].key.as_deref(), Some("people-group-name-support"));
             assert!(
                 headers
@@ -1183,24 +1196,84 @@ mod tests {
                 .people_sides
                 .insert("tamsin vale".into(), Side::OurTeam);
         });
-        for (name, heading) in [
-            ("Unassigned", "Unassigned · 2"),
-            ("Unassigned (no team)", "Team: Unassigned (no team) · 2"),
-            ("UNASSIGNED (NO TEAM)", "Team: UNASSIGNED (NO TEAM) · 2"),
+        for (name, heading, count) in [
+            ("Unassigned", "Unassigned", "2"),
+            ("Unassigned (no team)", "Team: Unassigned (no team)", "2"),
+            ("UNASSIGNED (NO TEAM)", "Team: UNASSIGNED (NO TEAM)", "2"),
         ] {
             rt.update(|s, _| s.tasks.teams.teams[5].name = name.into());
             rt.frame(0.2);
             let named = format!("people-group-name-{}", name.to_lowercase());
-            for (key, label) in [
-                (&*named, heading),
-                ("people-group-unassigned", "Unassigned (no team) · 1"),
+            for (key, texts) in [
+                (&*named, [heading, count]),
+                ("people-group-unassigned", ["Unassigned (no team)", "1"]),
             ] {
-                assert!(
-                    rt.elements()
-                        .iter()
-                        .any(|e| e.key.as_deref() == Some(key) && e.text.as_deref() == Some(label))
-                );
+                assert_eq!(header_texts(&rt, key), texts.map(str::to_owned), "{key}");
             }
+        }
+    }
+
+    #[test]
+    fn people_list_groups_by_team_with_flat_rows_and_show_more() {
+        let rt = fixture(1320.0, 900.0);
+        let elements = rt.elements();
+        // Benchmark people-tp: team headers with a count, plain 36px rows, no cards.
+        assert!(
+            !elements.iter().any(|e| e
+                .key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("people-card-"))),
+            "list rows are flat, not in cards"
+        );
+        for (key, name, count) in [
+            ("people-group-id-1", "Delivery", "2"),
+            ("people-group-id-0", "Design", "31"),
+        ] {
+            assert_eq!(
+                header_texts(&rt, key),
+                [name, count].map(str::to_owned),
+                "{key}"
+            );
+        }
+        assert!(rt.find("person-delivery person 00").is_some());
+        // The 31st Design row waits behind the group's show-more control.
+        assert!(rt.find("person-design person 30").is_none());
+        assert!(rt.find("people-more-id-0").is_some());
+        let row = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("person-design person 01"))
+            .unwrap();
+        assert_eq!(row.rect[3], 36.0);
+    }
+
+    #[test]
+    fn people_empty_states_name_the_active_filter() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| s.people.search = TextEdit::new("no matching fixture person"));
+        rt.frame(0.2);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some("No matching people"))
+        );
+        rt.update(|s, _| {
+            s.meetings.clear();
+            s.people.search = TextEdit::default();
+        });
+        for (tab, expected) in [
+            (0, "No teammates yet"),
+            (1, "No external people yet"),
+            (EVERYONE, "No people yet"),
+        ] {
+            rt.update(|s, _| s.open_people_tab(tab));
+            rt.frame(0.2);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some(expected)),
+                "{expected}"
+            );
         }
     }
 
@@ -1215,7 +1288,7 @@ mod tests {
                 .unwrap();
             assert_eq!(button.role, "button");
             assert_eq!(button.label.as_deref(), Some(label));
-            assert_eq!(button.rect[3], 36.0);
+            assert_eq!(button.rect[3], 30.0);
         };
         for (width, tab) in [(1320.0, 0), (1320.0, 1), (390.0, 0)] {
             let mut rt = fixture(width, 3000.0);
