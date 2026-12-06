@@ -9,8 +9,8 @@ use rune::{
 const PANE_WIDTH: f32 = 372.0;
 // Keep the existing split threshold for the usable page width after navigation.
 const SPLIT_WIDTH: f32 = 780.0;
-const ASK_WIDTH: f32 = 480.0;
 pub(in crate::ui) const ORDINARY_ASK_WIDTH: f32 = 640.0;
+const ASK_WIDTH: f32 = ORDINARY_ASK_WIDTH;
 pub(in crate::ui) const ASK_HEIGHT: f32 = 48.0;
 const ASK_GUTTER: f32 = 16.0;
 const ASK_BOTTOM: f32 = 20.0;
@@ -161,10 +161,11 @@ mod tests {
     fn split_pane_has_fixed_width_and_ask_fits_beside_it() {
         assert_eq!(super::ORDINARY_ASK_WIDTH, 640.0);
         for (width, list_w, ask_x, ask_y, ask_w) in [
-            (1320.0, 948.0, 234.0, 752.0, 480.0),
-            (1024.0, 652.0, 86.0, 752.0, 480.0),
-            (853.0, 481.0, 16.0, 752.0, 449.0),
-            (852.0, 480.0, 16.0, 756.0, 448.0),
+            (1320.0, 948.0, 154.0, 752.0, 640.0),
+            (1044.0, 672.0, 16.0, 752.0, 640.0),
+            (1024.0, 652.0, 16.0, 752.0, 620.0),
+            (1013.0, 641.0, 16.0, 752.0, 609.0),
+            (1012.0, 640.0, 16.0, 756.0, 608.0),
             (820.0, 448.0, 16.0, 756.0, 416.0),
             (780.0, 408.0, 16.0, 756.0, 376.0),
         ] {
@@ -183,10 +184,10 @@ mod tests {
     #[test]
     fn narrow_detail_replaces_list_and_ask_uses_the_page() {
         for (width, narrow, ask_x, ask_y, ask_w) in [
-            (820.0, true, 170.0, 712.0, 480.0),
-            (779.0, false, 149.5, 712.0, 480.0),
-            (481.0, true, 16.0, 712.0, 449.0),
-            (480.0, true, 16.0, 716.0, 448.0),
+            (820.0, true, 90.0, 712.0, 640.0),
+            (779.0, false, 69.5, 712.0, 640.0),
+            (641.0, true, 16.0, 712.0, 609.0),
+            (640.0, true, 16.0, 716.0, 608.0),
             (390.0, true, 16.0, 716.0, 358.0),
             (360.0, true, 16.0, 716.0, 328.0),
         ] {

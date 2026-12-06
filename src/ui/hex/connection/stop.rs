@@ -8,7 +8,7 @@ use sidenote::{
 };
 
 const WAIT: Duration = Duration::from_secs(30);
-pub(super) const FINISHING: &str = "Recording stopped. Hex is still transcribing.";
+pub(in crate::ui) const FINISHING: &str = "Finishing the transcript\u{2026}";
 const RECEIPT_ERROR: &str = "Could not save the Hex stop receipt.";
 pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishing in Hex.";
 pub(in crate::ui) const STOP_WAIT_MESSAGE: &str = "Sidenote couldn't confirm the recording stopped. It will check again when the recorder is back.";
@@ -87,6 +87,48 @@ pub(in crate::ui) fn scene(s: &mut State, timed_out: bool) {
         receipt: None,
         scoped: scoped_stop_supported(s.hex.caps.as_ref()),
     });
+}
+
+pub(in crate::ui) fn scene_finishing(s: &mut State, id: &str) {
+    let now = Instant::now();
+    s.hex.finishing_stops.push(ReceiptWrite {
+        record: Record {
+            stop: Stop {
+                aggregate_id: id.into(),
+                part_id: id.into(),
+                generation: 1,
+            },
+            notes: NotesIntent::Pause,
+            deadline_unix_ms: 0,
+            wait: Wait::Completed,
+        },
+        started: now,
+        resolve_generation: false,
+    });
+    if let Some(Ok(status)) = &mut s.hex.status {
+        status.recording = None;
+        status.meeting_state = "transcribing".into();
+    } else {
+        s.hex.status = Some(Ok(EngineState {
+            labs: Default::default(),
+            running: true,
+            version: "test".into(),
+            protocol: sidenote::hex_engine::PROTOCOL,
+            recording: None,
+            meeting_state: "transcribing".into(),
+            dictating: Some(false),
+            capture_state: "idle".into(),
+            model: ModelState {
+                id: None,
+                name: None,
+                language: None,
+                installed: None,
+                preparing: None,
+                downloaded_bytes: None,
+            },
+        }));
+    }
+    s.hex.error = Some(FINISHING);
 }
 
 pub(in crate::ui) fn terminal(state: &EngineState) -> bool {
@@ -255,6 +297,19 @@ impl State {
             .finishing_stops
             .iter()
             .any(|write| write.record.stop.aggregate_id == id)
+    }
+
+    pub(in crate::ui) fn hex_finishing_transcript(&self, id: &str) -> bool {
+        self.hex_has_finishing(id)
+            && (self.hex.error == Some(FINISHING)
+                || self.hex.state().is_some_and(transcribing)
+                || self
+                    .hex
+                    .notes_error
+                    .as_ref()
+                    .is_some_and(|(meeting, error)| {
+                        meeting == id && *error == crate::ui::live::PART_FINISHING_WAIT
+                    }))
     }
 
     pub(super) fn hex_receipt_error(&self) -> Option<&'static str> {

@@ -2899,7 +2899,7 @@ mod refresh_tests {
             assert_eq!(record[0] + record[2], header[0] + header[2]);
             assert_eq!(rect("mem-search")[1] - (meta[1] + meta[3]), 14.0);
             let [_, _, ask_w, ask_h] = rect("ask-pill");
-            assert_eq!([ask_w, ask_h], [480.0_f32.min(shell[2] - 32.0), 48.0]);
+            assert_eq!([ask_w, ask_h], [640.0_f32.min(shell[2] - 32.0), 48.0]);
         }
     }
 
@@ -2921,7 +2921,7 @@ mod refresh_tests {
         let pill = page_rect(&rt, "ask-pill");
         let [x, _, w, _] = page_rect(&rt, "memory-landing");
         let [_, y, _, h] = page_rect(&rt, "ask-overlay");
-        assert_eq!(pill, [x + (w - 480.0) / 2.0, y + h - 62.0, 480.0, 48.0]);
+        assert_eq!(pill, [x + (w - 640.0) / 2.0, y + h - 62.0, 640.0, 48.0]);
         click_memory_key(&mut rt, "ask-input");
         assert!(rt.state.ask_open && rt.state.question.text.is_empty());
         memory_key(&mut rt, Key::Escape);

@@ -1150,7 +1150,8 @@ fn no_id_hex_idle_or_transcribing_does_not_stop_through_ui_and_engine() {
         if phase == "idle" {
             assert_eq!(message, "The recording already ended in Hex.");
         } else {
-            assert_eq!(message, "Recording stopped. Hex is still transcribing.");
+            assert_eq!(message, "Finishing the transcript\u{2026}");
+            assert!(!message.contains("Hex"));
             state.hex_status_at(
                 Err(HexError::Timeout),
                 Instant::now() + Duration::from_secs(11),

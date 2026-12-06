@@ -2248,7 +2248,7 @@ fn start_block_reason(s: &State) -> Option<&'static str> {
     }
 }
 
-fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
+pub(in crate::ui) fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
     let h = &s.hex;
     if s.hex_stop_pending() {
         Some(WAIT_FOR_STOP)
@@ -2345,6 +2345,9 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
     } else if retirement_error {
         "Could not save the end of the failed recording attempt."
     } else if let Some(error) = s.hex.error {
+        if error == stop::FINISHING {
+            return None;
+        }
         error
     } else {
         let meeting = if s.on_live() {
@@ -2352,6 +2355,11 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
         } else {
             s.selected.as_ref()
         };
+        if s.hex.notes_error.as_ref().is_some_and(|(id, error)| {
+            meeting == Some(id) && *error == super::live::PART_FINISHING_WAIT
+        }) {
+            return None;
+        }
         [s.hex.notes_error.as_ref(), s.hex.summary_refusal.as_ref()]
             .into_iter()
             .flatten()

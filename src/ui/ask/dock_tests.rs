@@ -336,3 +336,172 @@ fn check_effort_fills(mode: ThemeMode) {
         "focused High matches selected Medium in {mode:?}"
     );
 }
+
+#[test]
+fn ask_pill_is_640_and_centred_on_content_column_at_1320() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_FOCUS_TEST",
+        "ui::ask::dock_tests::ask_pill_is_640_and_centred_on_content_column_at_1320",
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let id = "1800000000000-2";
+    let meeting = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&meeting).unwrap();
+    std::fs::write(
+        meeting.join("english-summary.json"),
+        br#"{"title":"Synthetic planning","context":["Synthetic summary"]}"#,
+    )
+    .unwrap();
+    let mut rt = home((1320.0, 900.0));
+    rt.update(|s, _| {
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.config.features.daily_check = true;
+        s.config.features.people = true;
+    });
+    settle(&mut rt);
+
+    // Home
+    assert!(rt.state.page() == crate::ui::nav::Page::Home);
+    let pill = element(&rt, "ask-pill").rect;
+    let scroll = element(&rt, "home-scroll").rect;
+    assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
+    assert!(
+        (pill[0] + pill[2] / 2.0 - (scroll[0] + scroll[2] / 2.0)).abs() <= 0.5,
+        "Home Ask pill {pill:?} should be centered in {scroll:?}"
+    );
+    focus_question(&mut rt);
+    assert_eq!(element(&rt, "ask-pill").rect[2], 640.0);
+    press(&mut rt, Key::Escape);
+
+    // Notes
+    rt.update(|s, _| s.go_meetings());
+    settle(&mut rt);
+    let pill = element(&rt, "ask-pill").rect;
+    let col_rect = element(&rt, "home").rect;
+    assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
+    assert_eq!((col_rect[2], pill[0]), (640.0, col_rect[0]));
+    assert!(
+        (pill[0] + pill[2] / 2.0 - (col_rect[0] + col_rect[2] / 2.0)).abs() <= 0.5,
+        "Notes Ask pill {pill:?} should align with column {col_rect:?}"
+    );
+    focus_question(&mut rt);
+    let focused_pill = element(&rt, "ask-pill").rect;
+    assert_eq!((focused_pill[0], focused_pill[2]), (col_rect[0], 640.0));
+    press(&mut rt, Key::Escape);
+
+    // Meeting (reading view)
+    rt.update(|s, tx| {
+        s.meeting_ui.tabs = false;
+        s.select(id, tx);
+    });
+    settle(&mut rt);
+    let pill = element(&rt, "ask-pill").rect;
+    let head = element(&rt, "meeting-header").rect;
+    assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
+    assert_eq!((head[2], pill[0]), (640.0, head[0]));
+
+    // Meeting (tabbed view)
+    rt.update(|s, _| s.meeting_ui.tabs = true);
+    settle(&mut rt);
+    let pill = element(&rt, "ask-pill").rect;
+    let summary = element(&rt, "summary-top").rect;
+    assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT));
+    assert_eq!((summary[2], pill[0]), (640.0, summary[0]));
+
+    // Tasks, People, Check, Memory
+    for (name, page, open) in [
+        (
+            "tasks",
+            crate::ui::nav::Page::Tasks,
+            (|s: &mut State| s.set_view(crate::ui::tasks::View::Tasks)) as fn(&mut State),
+        ),
+        ("people", crate::ui::nav::Page::People, State::open_people),
+        ("check", crate::ui::nav::Page::Check, State::open_check),
+        ("memory", crate::ui::nav::Page::Memory, State::open_memory),
+    ] {
+        rt.update(|s, _| open(s));
+        settle(&mut rt);
+        assert!(rt.state.page() == page, "{name}");
+        let pill = element(&rt, "ask-pill").rect;
+        assert_eq!((pill[2], pill[3]), (640.0, ASK_HEIGHT), "{name}");
+    }
+    isolated_process::acknowledge_pass();
+}
+
+#[test]
+fn ask_pill_clamps_to_viewport_with_side_gutters_at_390() {
+    if isolated_process::run(
+        "SIDENOTE_ASK_FOCUS_TEST",
+        "ui::ask::dock_tests::ask_pill_clamps_to_viewport_with_side_gutters_at_390",
+        |_| {},
+    ) {
+        return;
+    }
+    crate::test_paths::isolate();
+    let id = "1800000000000-3";
+    let meeting = sidenote::core::meetings_dir().join(id);
+    std::fs::create_dir_all(&meeting).unwrap();
+    std::fs::write(
+        meeting.join("english-summary.json"),
+        br#"{"title":"Synthetic phone","context":["Synthetic summary"]}"#,
+    )
+    .unwrap();
+    let mut rt = home((390.0, 844.0));
+    rt.update(|s, _| {
+        s.config.features.tasks = true;
+        s.config.features.memory = true;
+        s.config.features.daily_check = true;
+        s.config.features.people = true;
+    });
+    settle(&mut rt);
+
+    let assert_clamped = |rt: &Runtime<State>, name: &str| {
+        let pill = element(rt, "ask-pill").rect;
+        assert_eq!(
+            (pill[0], pill[2], pill[3]),
+            (16.0, 358.0, ASK_HEIGHT),
+            "{name} at 390"
+        );
+        assert_eq!(390.0 - (pill[0] + pill[2]), 16.0, "{name} right gutter");
+    };
+
+    assert_clamped(&rt, "home");
+    focus_question(&mut rt);
+    assert_clamped(&rt, "home-focused");
+    press(&mut rt, Key::Escape);
+
+    rt.update(|s, _| s.go_meetings());
+    settle(&mut rt);
+    assert_clamped(&rt, "notes");
+
+    rt.update(|s, tx| {
+        s.meeting_ui.tabs = false;
+        s.select(id, tx);
+    });
+    settle(&mut rt);
+    assert_clamped(&rt, "meeting-reading");
+
+    rt.update(|s, _| s.meeting_ui.tabs = true);
+    settle(&mut rt);
+    assert_clamped(&rt, "meeting-tabs");
+
+    for (name, page, open) in [
+        (
+            "tasks",
+            crate::ui::nav::Page::Tasks,
+            (|s: &mut State| s.set_view(crate::ui::tasks::View::Tasks)) as fn(&mut State),
+        ),
+        ("check", crate::ui::nav::Page::Check, State::open_check),
+        ("memory", crate::ui::nav::Page::Memory, State::open_memory),
+    ] {
+        rt.update(|s, _| open(s));
+        settle(&mut rt);
+        assert!(rt.state.page() == page, "{name}");
+        assert_clamped(&rt, name);
+    }
+    isolated_process::acknowledge_pass();
+}

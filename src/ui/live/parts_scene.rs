@@ -93,6 +93,9 @@ pub(in crate::ui) fn scene(s: &mut State, state: &str) {
     {
         recording.id = m.parts.last().map(|part| part.id.clone());
     }
+    if state == "finishing" {
+        crate::ui::hex::stop::scene_finishing(s, &id);
+    }
     live.session = Some(m);
     s.live = Some(live);
     s.live_open = true;
