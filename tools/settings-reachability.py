@@ -62,8 +62,10 @@ def main():
         "hex-setup": ("Install Hex", "Sidenote needs Hex"),
         "hex-installing": ("Install Hex", "12 of 48 MB (25%)"),
         "hex-install-failed": ("Try again", "Could not download Hex"),
-        "hex-installed": ("Open Hex", "Hex is installed"),
+        "hex-installed": (None, "Starting the recorder"),
+        "hex-start-failed": ("Try again", "The recorder did not start."),
     }
+    launch_states = ("hex-installed", "hex-start-failed")
     for theme in ("dark", "light"):
         for width in (1280, 390):
             for state, (label, message) in setup_states.items():
@@ -73,12 +75,15 @@ def main():
                 assert "hex-setup" in controls, path
                 progress = controls["hex-install-progress"]
                 assert message in progress["text"], path
-                assert progress["role"] == ("alert" if state == "hex-install-failed" else "status"), path
-                action = "hex-setup-open" if state == "hex-installed" else "hex-install"
-                assert controls[action]["label"] == label, path
+                failed = state in ("hex-install-failed", "hex-start-failed")
+                assert progress["role"] == ("alert" if failed else "status"), path
+                action = {"hex-installed": None, "hex-start-failed": "hex-setup-retry"}.get(state, "hex-install")
+                if action:
+                    assert controls[action]["label"] == label, path
                 recovery = ("hex-download-page", "hex-install-recheck")
-                actions = (action,)
-                if state == "hex-installed":
+                actions = (action,) if action else ()
+                if state in launch_states:
+                    assert "hex-setup-open" not in controls, path
                     assert all(key not in controls for key in recovery), path
                 else:
                     actions += recovery
