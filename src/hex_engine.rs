@@ -144,6 +144,7 @@ pub type Result<T> = std::result::Result<T, HexError>;
 #[derive(Debug, PartialEq, Eq)]
 pub enum StartOutcome {
     Accepted,
+    AcceptedConfirmed(String),
     Unchanged,
     Failed { kind: StartFailure, error: HexError },
 }
@@ -164,7 +165,7 @@ pub enum StartFailure {
 impl StartOutcome {
     pub fn stage(&self) -> &'static str {
         match self {
-            Self::Accepted => "command_accepted",
+            Self::Accepted | Self::AcceptedConfirmed(_) => "command_accepted",
             Self::Unchanged => "command_unchanged",
             Self::Failed { kind, .. } => match kind {
                 StartFailure::Busy => "command_refused:busy",
@@ -182,7 +183,7 @@ impl StartOutcome {
 
     pub fn reported_protocol(&self) -> Option<u64> {
         match self {
-            Self::Accepted | Self::Unchanged => Some(PROTOCOL),
+            Self::Accepted | Self::AcceptedConfirmed(_) | Self::Unchanged => Some(PROTOCOL),
             Self::Failed {
                 error: HexError::Unsupported(detail),
                 ..
@@ -1163,6 +1164,27 @@ impl HexEngine {
     fn change(&self, feature: Feature, request: Value) -> Result<()> {
         self.call(feature, request, "done").map(|_| ())
     }
+    /// A Hex recording id is a short run of digits and dashes: never empty,
+    /// path-like or overlong. These are the same rules Sidenote applies to
+    /// status ids before they may name a meeting folder.
+    pub fn valid_recording_id(id: &str) -> bool {
+        !id.is_empty()
+            && id.len() <= 100
+            && id.bytes().any(|b| b.is_ascii_digit())
+            && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    }
+    /// The recording Hex confirms in a Start reply. Only a new enough pin
+    /// sends one (see `Feature::ConfirmedStartId`); the reply sent after 8 s
+    /// without a confirmed recording has no id.
+    fn confirmed_start_id(reply: &Value, cached: &Capabilities) -> Option<String> {
+        if cached.get(&Feature::ConfirmedStartId) != Some(&Support::Supported) {
+            return None;
+        }
+        reply["id"]
+            .as_str()
+            .filter(|id| Self::valid_recording_id(id))
+            .map(str::to_owned)
+    }
     pub fn record_start(&self, title: Option<&str>, cached: &Capabilities) -> StartOutcome {
         use {StartFailure as Failure, StartOutcome as Outcome};
         let mut v = json!({"command":"meeting-record"});
@@ -1216,7 +1238,10 @@ impl HexEngine {
             return Outcome::Failed { kind, error };
         }
         match (reply["status"].as_str(), reply["changed"].as_bool()) {
-            (Some("done"), Some(true)) => Outcome::Accepted,
+            (Some("done"), Some(true)) => match Self::confirmed_start_id(&reply, cached) {
+                Some(id) => Outcome::AcceptedConfirmed(id),
+                None => Outcome::Accepted,
+            },
             (Some("done"), Some(false)) => Outcome::Unchanged,
             _ => Outcome::Failed {
                 kind: Failure::Malformed,
@@ -1792,6 +1817,9 @@ mod maintenance_tests;
 
 #[cfg(test)]
 mod compatibility_tests;
+
+#[cfg(test)]
+mod start_tests;
 
 #[cfg(test)]
 mod meeting_levels_tests;

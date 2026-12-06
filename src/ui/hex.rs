@@ -879,8 +879,13 @@ impl State {
                 {
                     return;
                 }
+                if let StartOutcome::AcceptedConfirmed(id) = &outcome {
+                    self.hex_bind_confirmed_start(&command, id);
+                }
                 let result = match outcome {
-                    StartOutcome::Accepted | StartOutcome::Unchanged => {
+                    StartOutcome::Accepted
+                    | StartOutcome::AcceptedConfirmed(_)
+                    | StartOutcome::Unchanged => {
                         if let Some(start) = &mut self.hex.start_observation {
                             start.resolved =
                                 Some((Instant::now(), matches!(outcome, StartOutcome::Unchanged)));
@@ -1512,6 +1517,30 @@ impl State {
         Some(command)
     }
 
+    /// Binds a confirmed Start reply id to the attempt that sent it. Only the
+    /// matching active or persisted pending Start may claim the physical part;
+    /// a retired or superseded completion never reaches here.
+    fn hex_bind_confirmed_start(&mut self, command: &StartCommand, id: &str) {
+        if command.retired
+            || command.recording != self.live.as_ref().map(|live| live.recording_id)
+            || !sidenote::hex_engine::HexEngine::valid_recording_id(id)
+            || !self.hex.can(Feature::ConfirmedStartId)
+        {
+            return;
+        }
+        let Some(meeting) = command.meeting.as_deref() else {
+            return;
+        };
+        let pending_matches = self
+            .live
+            .as_ref()
+            .and_then(|live| live.session.as_ref())
+            .is_some_and(|session| session.id == meeting && session.pending_start_ms.is_some());
+        if pending_matches {
+            self.parts_confirm_start(id);
+        }
+    }
+
     pub fn hex_recording(&self) -> bool {
         self.hex.recording().is_some()
     }
@@ -1602,6 +1631,9 @@ impl State {
     pub(super) fn hex_can_attach_pending(&self) -> bool {
         self.hex_fresh_recording()
             && !self.hex_start_unresolved(None)
+            // New pins bind the Start reply id to the requesting attempt, so a
+            // status poll must not correlate an accepted Start to another recording.
+            && !self.hex.can(Feature::ConfirmedStartId)
             && self.hex.start_observation.as_ref().is_none_or(|start| {
                 start
                     .resolved
