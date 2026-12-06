@@ -245,7 +245,6 @@ pub(super) fn scene_making(s: &mut State, status: &str) {
     if let Some(meeting) = s.meetings.iter_mut().find(|m| m.device.is_none()) {
         meeting.summary_raw.clear();
         live.folder = Some(meeting.folder.clone());
-        live.folder_inferred = false;
     }
     s.live = Some(live);
     s.live_open = true;
@@ -339,8 +338,9 @@ pub struct Live {
     pub panel_open: bool,
     /// The meeting folder the notes are saved into, once Hex has made it.
     folder: Option<PathBuf>,
-    /// Whether `folder` was copied from a time-inferred feed lookup.
-    folder_inferred: bool,
+    /// The time-inferred feed folder last copied into `folder`. Other writers replace
+    /// `folder` freely; it counts as inferred only while it still equals this.
+    inferred_folder: Option<PathBuf>,
     notes_loaded: bool,
     /// The editor's text at the last look, and the text on disk. They differ while typing.
     seen: String,
@@ -467,7 +467,7 @@ impl Live {
             transcript_error: None,
             panel_open: false,
             folder: None,
-            folder_inferred: false,
+            inferred_folder: None,
             notes_loaded: false,
             seen: String::new(),
             saved: String::new(),
@@ -522,8 +522,11 @@ impl Live {
 
     pub fn scene_pending(mut self, id: &str) -> Self {
         self.folder = Some(PathBuf::from(id));
-        self.folder_inferred = false;
         self
+    }
+
+    fn folder_is_inferred(&self) -> bool {
+        self.folder.is_some() && self.folder == self.inferred_folder
     }
 
     /// A scene with the transcript panel and lines shown. `lines` are `(seconds, you, text)`.
@@ -595,7 +598,6 @@ impl State {
                 Ok(Some(folder)) => {
                     live.recovered = None;
                     live.folder = Some(folder);
-                    live.folder_inferred = false;
                     live.saved = text;
                     live.save_unconfirmed = false;
                     if self.live_notes.text == live.saved {
@@ -870,7 +872,6 @@ impl State {
                         sidenote::core::meeting_parts::inputs(&sidenote::core::state_dir())
                             .join(&m.id),
                     );
-                    live.folder_inferred = false;
                     live.session = Some(m);
                 }
             }
@@ -1179,7 +1180,6 @@ impl State {
             let was_open = self.on_live();
             if let Some(live) = &mut self.live {
                 live.folder = Some(folder.clone());
-                live.folder_inferred = false;
             }
             if !self.live_close() {
                 return;
@@ -1429,9 +1429,8 @@ impl State {
                 if feed.folder_source == FolderSource::Inferred {
                     feed.folder = None;
                 }
-                if live.folder_inferred {
+                if live.folder_is_inferred() {
                     live.folder = None;
-                    live.folder_inferred = false;
                 }
             }
             feed.explicit_only = explicit_only;
@@ -1443,8 +1442,10 @@ impl State {
             }
             if live.folder.is_none() {
                 live.folder = feed.folder.clone();
-                live.folder_inferred =
-                    feed.folder.is_some() && feed.folder_source == FolderSource::Inferred;
+                live.inferred_folder = feed
+                    .folder
+                    .clone()
+                    .filter(|_| feed.folder_source == FolderSource::Inferred);
             }
             if feed.version != live.shown_version {
                 live.shown_version = feed.version;
@@ -1518,7 +1519,7 @@ impl State {
         }
         // In explicit mode an inferred folder is never the meeting: resolve by hint
         // instead, or fall back to the recovery copy when there is no hint.
-        let folder = if explicit_only && live.folder_inferred {
+        let folder = if explicit_only && live.folder_is_inferred() {
             None
         } else {
             live.folder.clone()
@@ -3122,14 +3123,13 @@ mod writer_tests {
         {
             let live = state.live.as_ref().unwrap();
             assert_eq!(live.folder.as_ref(), Some(&inferred));
-            assert!(live.folder_inferred);
+            assert!(live.folder_is_inferred());
         }
         explicit_caps(&mut state);
         state.live_tick();
         {
             let live = state.live.as_ref().unwrap();
             assert!(live.folder.is_none(), "inferred page folder must go");
-            assert!(!live.folder_inferred);
             assert!(live.feed.lock().unwrap().folder.is_none());
         }
         // With no id hint the next save cannot resolve explicitly, so it recovers.
@@ -3157,18 +3157,20 @@ mod writer_tests {
         let bound = PathBuf::from("bound-folder");
         {
             let live = state.live.as_mut().unwrap();
-            live.folder = Some(bound.clone());
-            live.folder_inferred = false;
             let mut feed = live.feed.lock().unwrap();
             feed.folder = Some(PathBuf::from("inferred-folder"));
             feed.folder_source = FolderSource::Inferred;
         }
+        // The page first adopts the inferred folder, then a binding (as parts.rs does)
+        // replaces it without knowing about inference.
+        state.live_tick();
+        state.live.as_mut().unwrap().folder = Some(bound.clone());
         let before = state.live.as_ref().unwrap().feed.lock().unwrap().version;
         explicit_caps(&mut state);
         state.live_tick();
         let live = state.live.as_ref().unwrap();
         assert_eq!(live.folder.as_ref(), Some(&bound));
-        assert!(!live.folder_inferred);
+        assert!(!live.folder_is_inferred());
         assert!(live.feed.lock().unwrap().folder.is_none());
         assert!(live.feed.lock().unwrap().version > before);
     }
@@ -3188,7 +3190,7 @@ mod writer_tests {
         let live = state.live.as_ref().unwrap();
         assert_eq!(live.feed.lock().unwrap().folder.as_ref(), Some(&explicit));
         assert_eq!(live.folder.as_ref(), Some(&explicit));
-        assert!(!live.folder_inferred);
+        assert!(!live.folder_is_inferred());
     }
 
     #[test]
