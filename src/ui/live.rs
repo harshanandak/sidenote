@@ -2080,12 +2080,22 @@ fn notes_view(
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
         if recording == RecordingStatus::Ended {
             c = c.children(parts_status(s, p));
-        } else if session.stale() {
-            c = c.child(
-                roles::SMALL
-                    .wrap("New audio since these notes", p.soft)
-                    .key("meeting-notes-stale"),
-            );
+        } else {
+            if s.hex_finishing_transcript(&session.id) {
+                c = c.child(
+                    roles::SMALL
+                        .wrap(hex::stop::FINISHING, p.soft)
+                        .key("meeting-finishing-transcript")
+                        .role("status"),
+                );
+            }
+            if session.stale() {
+                c = c.child(
+                    roles::SMALL
+                        .wrap("New audio since these notes", p.soft)
+                        .key("meeting-notes-stale"),
+                );
+            }
         }
     }
     if close_failed || matches!(&saving, Some(Saving::Failed(_))) {
@@ -2376,7 +2386,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
                 .child(step(
                     false,
                     match transcript {
-                        Transcript::Finishing => "Finishing the transcript",
+                        Transcript::Finishing => hex::stop::FINISHING,
                         Transcript::Interrupted => "Waiting for Hex",
                         Transcript::Ready => "Writing the summary",
                     },
@@ -2433,7 +2443,7 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
     } else if timed_out {
         hex::stop::UNCONFIRMED
     } else {
-        "Finishing the transcript"
+        hex::stop::FINISHING
     };
     col()
         .key("live-stop-progress")
@@ -2689,7 +2699,7 @@ mod writer_tests {
             .copied()
             .filter(|line| line.contains("transcript"))
             .collect();
-        assert_eq!(transcript_lines, ["Finishing the transcript"]);
+        assert_eq!(transcript_lines, [hex::stop::FINISHING]);
         assert!(text.contains(&"You can leave this page"));
         assert!(text.contains(&"Recording stopped"));
         assert!(text.contains(&"Back to meetings"));
@@ -3332,6 +3342,7 @@ mod writer_tests {
 mod layout;
 #[path = "live/parts.rs"]
 mod parts;
+pub(super) use parts::PART_FINISHING_WAIT;
 #[path = "live/parts_scene.rs"]
 mod parts_scene;
 pub(super) use parts_scene::scene_over as parts_scene_over;

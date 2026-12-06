@@ -310,8 +310,11 @@ fn terminal_pause_status_replaces_the_transcribing_warning() {
     let mut rt = rune::Runtime::new(
         state,
         |s, _| {
+            let p = crate::ui::theme::palette(false);
             rune_kit::root(
-                rune::row().children(error_bar(s, crate::ui::theme::palette(false))),
+                rune::col()
+                    .children(crate::ui::live::parts_status(s, p))
+                    .children(error_bar(s, p)),
                 Vec::new(),
             )
         },
@@ -323,14 +326,18 @@ fn terminal_pause_status_replaces_the_transcribing_warning() {
             .iter()
             .any(|e| e.text.as_deref() == Some(text))
     };
+    rt.settle_all();
     rt.frame(0.0);
     assert!(shows(&rt, stop::FINISHING));
+    assert!(!stop::FINISHING.contains("Hex"));
+    assert!(rt.find("hex-error").is_none());
     assert!(!shows(&rt, meeting_error));
 
     std::fs::write(&manifest, r#"{"status":"complete"}"#).unwrap();
     std::fs::write(input.join("transcript.ndjson"), "").unwrap();
     api.data.lock().unwrap().meeting_state = Some("idle");
     rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(command_status_sample(s))));
+    rt.settle_all();
     rt.frame(0.0);
     assert!(!shows(&rt, stop::FINISHING));
     assert!(shows(&rt, meeting_error));

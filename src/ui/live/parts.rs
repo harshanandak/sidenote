@@ -9,6 +9,7 @@ use sidenote::core::{
 
 const NOTES_FAILURE_RECHECK: Duration = Duration::from_millis(250);
 const RECOVERY_SAVE_ERROR: &str = "Could not restore the recording.";
+pub(in crate::ui) const PART_FINISHING_WAIT: &str = "Wait for Hex to finish the stopped part.";
 
 fn restore_candidates(root: &Path) -> std::io::Result<(Vec<Meeting>, bool)> {
     let skipped = meeting_parts::restore_skips(root);
@@ -877,7 +878,7 @@ impl State {
             && core::file_reads::checked_metadata(&input.join("transcript.ndjson"))
                 .is_ok_and(|metadata| metadata.is_file());
         if !complete {
-            self.hex.notes_error = Some((id.clone(), "Wait for Hex to finish the stopped part."));
+            self.hex.notes_error = Some((id.clone(), PART_FINISHING_WAIT));
             return false;
         }
         if saved.notes == NotesIntent::Generate {
