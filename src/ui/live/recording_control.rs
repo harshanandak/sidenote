@@ -178,6 +178,12 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         icons,
         widgets::{ButtonRole, icon_button},
     };
+    if s.live
+        .as_ref()
+        .is_some_and(|live| live.phase == super::Phase::Making)
+    {
+        return None;
+    }
     let m = session(s);
     let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
     let recording = is_recording(s, &m) && !pending_start;
@@ -1048,6 +1054,37 @@ mod tests {
         assert_eq!(help.lines().next(), Some("Pause"));
         assert!(help.contains("Stop it from Hex"));
         assert!(rt.find("meeting-resume").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn writing_notes_hides_the_resume_pill_and_generate_control() {
+        if run_isolated("writing_notes_hides_the_resume_pill_and_generate_control") {
+            return;
+        }
+        for (scene, hidden) in [("writing", true), ("paused", false)] {
+            let mut state = isolated_state();
+            // The writing scene is the meeting-parts-writing render: the live
+            // phase is Making while the session still holds the parts.
+            super::super::parts_scene(&mut state, scene);
+            assert_eq!(
+                state.live.as_ref().unwrap().phase == Phase::Making,
+                hidden,
+                "{scene} scene has an unexpected live phase"
+            );
+            let mut rt = Runtime::with_text(
+                state,
+                view,
+                (1320.0, 900.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            for key in ["recording-pill-time", "meeting-resume", "meeting-generate"] {
+                assert_eq!(rt.find(key).is_none(), hidden, "{scene}: {key}");
+            }
+        }
         isolated_process::acknowledge_pass();
     }
 
