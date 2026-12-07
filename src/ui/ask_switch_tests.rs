@@ -7384,6 +7384,7 @@ fn a_no_id_wait_has_a_bounded_end() {
     assert!(rt.state.on_live() && rt.state.live.as_ref().unwrap().close_failed);
     assert_eq!(rt.state.live_notes.text, NOTES);
     assert!(rt.find("live-save-warning").is_some());
+    assert!(rt.find("live-panel").is_none());
     std::fs::remove_file(&recovery).unwrap();
     rt.update(|s, _| assert!(s.live_close()));
     rt.frame(0.0);
@@ -7597,8 +7598,8 @@ fn suppression_failure_during_ui_apply_retries_unchanged_catalog() {
 }
 
 #[test]
-fn live_transcript_stays_above_the_dock_at_short_heights() {
-    if in_parent("live_transcript_stays_above_the_dock_at_short_heights") {
+fn live_transcript_section_sits_below_the_notes_at_short_heights() {
+    if in_parent("live_transcript_section_sits_below_the_notes_at_short_heights") {
         return;
     }
     for width in [1334.0, 390.0] {
@@ -7662,19 +7663,16 @@ fn live_transcript_stays_above_the_dock_at_short_heights() {
                     }
                     rt.settle_all();
                     rt.frame(0.0);
-                    let panel = rect_of(&rt, "live-panel");
-                    let dock = rect_of(&rt, "ask-controls");
+                    let surface = rect_of(&rt, "live-transcript-surface");
+                    let notes = rect_of(&rt, "live-notes");
                     let pill = rect_of(&rt, "ask-pill");
-                    assert!(
-                        panel[1] + panel[3] <= dock[1] + 0.5,
-                        "{width}×{height} {phase}, answer {answer}"
-                    );
-                    assert_eq!((panel[0], panel[2]), (pill[0], pill[2]));
                     assert_eq!(idle_pill, pill);
-                    assert_eq!(
-                        element(&rt, "live-panel-title").text.as_deref(),
-                        Some("Transcript")
-                    );
+                    let context = format!("{width}x{height} {phase} answer={answer}");
+                    assert_eq!(surface[0], notes[0], "{context}");
+                    assert!(surface[1] >= notes[1] + notes[3], "{context}");
+                    let title = element(&rt, "live-panel-title").text.clone();
+                    assert_eq!(title.as_deref(), Some("Transcript"));
+                    assert!(!element(&rt, "live-panel").path.contains("ask-overlay"));
                     assert_eq!(key_count(&rt, "meeting-transcript"), 0);
                     assert_eq!(key_count(&rt, "live-panel-hide"), 0);
                 }
@@ -7735,8 +7733,11 @@ fn live_transcript_stays_above_the_dock_at_short_heights() {
         });
         rt.settle_all();
         rt.frame(0.0);
-        let panel = rect_of(&rt, "live-panel");
-        assert!(panel[1] + panel[3] <= rect_of(&rt, "ask-controls")[1] + 0.5);
+        let surface = rect_of(&rt, "live-transcript-surface");
+        let notes = rect_of(&rt, "live-notes");
+        assert_eq!(surface[0], notes[0], "remote={remote}, slow={slow}");
+        let below = surface[1] >= notes[1] + notes[3];
+        assert!(below, "remote={remote}, slow={slow}");
         let retry = rect_of(&rt, "ask-connection-recovery-0");
         if remote {
             assert!(rect_of(&rt, "ask-connection-recovery-2")[1] > retry[1]);
@@ -7764,6 +7765,34 @@ fn live_transcript_stays_above_the_dock_at_short_heights() {
     rt.frame(0.0);
     let [_, y, _, height] = rect_of(&rt, "hex-stop");
     assert!(height > 0.0 && y >= 0.0 && y + height <= 600.0);
+}
+
+#[test]
+fn live_transcript_section_sits_in_the_reading_column_below_notes() {
+    if in_parent("live_transcript_section_sits_in_the_reading_column_below_notes") {
+        return;
+    }
+    for (width, height) in [(1320.0, 900.0), (390.0, 844.0)] {
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut rt = page_at((width, height));
+        hex::SKIP_INSTALL_DETECT.set(detect);
+        rt.update(|s, _| {
+            s.selected = None;
+            super::live::parts_scene(s, "transcript");
+            scene_agents(s, &["codex"]);
+            s.saved.messages.clear();
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        let context = format!("live transcript section at {width}x{height}");
+        let surface = rect_of(&rt, "live-transcript-surface");
+        let notes = rect_of(&rt, "live-notes");
+        // Inside the reading column: compare against the inner surface, positions only.
+        assert_eq!(surface[0], notes[0], "{context}");
+        assert!(surface[1] >= notes[1] + notes[3], "{context}");
+        let panel = element(&rt, "live-panel").path;
+        assert!(!panel.contains("ask-overlay"), "{context}");
+    }
 }
 
 #[test]

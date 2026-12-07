@@ -671,6 +671,11 @@ fn claim_path(state: &Path, id: &str) -> io::Result<PathBuf> {
 const RECYCLE_LOCK: &str = "local/deleted-meetings.lock";
 
 #[cfg(feature = "desktop")]
+pub(crate) fn writer_lock(state: &Path) -> io::Result<MeetingClaim> {
+    MeetingClaim::try_lock(&state.join(RECYCLE_LOCK))
+}
+
+#[cfg(feature = "desktop")]
 pub(crate) const RECOVERY_LIMIT: usize = 128;
 
 #[cfg(feature = "desktop")]
