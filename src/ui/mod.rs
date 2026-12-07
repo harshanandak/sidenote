@@ -11,7 +11,6 @@ mod ask;
 mod ask_settings;
 #[cfg(test)]
 mod ask_switch_tests;
-mod benchmark;
 mod cards;
 mod check;
 mod cloud_ask;
@@ -5118,13 +5117,11 @@ pub fn run() {
     // `tools/measure_launch.py` sets this to a file path to learn when the first frame was
     // encoded (a display proxy). The file gets Unix microseconds. Nothing is written otherwise.
     // Preserve the pre-update font smoothing defaults.
-    let mut app = benchmark::configure(rune::App::new(spec()).font_smoothing(
-        if cfg!(target_os = "macos") {
-            rune::FontSmoothing::On
-        } else {
-            rune::FontSmoothing::Off
-        },
-    ));
+    let mut app = rune::App::new(spec()).font_smoothing(if cfg!(target_os = "macos") {
+        rune::FontSmoothing::On
+    } else {
+        rune::FontSmoothing::Off
+    });
     #[cfg(windows)]
     {
         app = app.titlebar(rune::Titlebar::new(TITLEBAR_H));
