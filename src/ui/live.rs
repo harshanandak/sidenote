@@ -2,9 +2,7 @@
 //! Only Generate notes or Update notes snapshots the parts and asks for notes. The live
 //! reader and personal-note writer remain independent of the notes engine.
 use super::{
-    State,
-    ask,
-    hex, icons,
+    State, ask, hex, icons,
     meeting::{self, note_frame::NoteFrame},
     roles,
     theme::Palette,
@@ -1625,8 +1623,7 @@ fn stamp(seconds: u64) -> String {
     }
 }
 
-/// The Ask dock's budget on the live page: the room left after the document, and the
-/// thread's cap within it. The transcript lives in the page itself, so it takes no share.
+/// Ask dock budget on the live page; the in-page transcript takes no share.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PanelLimits {
     pub space: f32,
@@ -1644,15 +1641,12 @@ fn document_height(pane: f32, measured: f32) -> f32 {
 
 fn panel_limits(pane: f32, document: f32, has_ask: bool, notice: bool) -> PanelLimits {
     let space = pane - document_height(pane, document);
-    // Pill, prompt row, gaps and bottom inset. The thread spends only the space left over.
-    let available = (space - 140.0 - if notice { 64.0 } else { 0.0 }).max(0.0);
+    // The dock (pill, prompt row, gaps and bottom inset) plus the margin the page
+    // still needs above it. The thread spends only the space left over.
+    let available = (space - 160.0 - if notice { 64.0 } else { 0.0 }).max(0.0);
     PanelLimits {
         space,
-        thread: if has_ask {
-            available.min(300.0)
-        } else {
-            0.0
-        },
+        thread: if has_ask { available.min(300.0) } else { 0.0 },
     }
 }
 pub(super) fn limits(s: &State) -> PanelLimits {
@@ -1756,8 +1750,7 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
     )
 }
 
-/// The transcript as a titled section of the live page, below the notes. It keeps the
-/// section keys so the title, status and rows are found where tests and tools expect them.
+/// The transcript as a titled section of the live page; section keys stay put for tests.
 fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
     col().key("live-transcript-view").w_full().child(
         col()
@@ -2126,9 +2119,8 @@ fn notes_view(
             .mt(if narrow { 4.0 } else { 10.0 })
             .child(rune::auto_grow(field, 2, 400)),
     );
-    // The transcript is always in the page while recording: a titled section below the
-    // notes, in the same column. Scenes keep `panel_open` so renders can hide or show it.
-    // The close-failed page keeps the old behavior: no transcript, just the notes.
+    // The transcript is always in the page while recording (scenes: `panel_open`).
+    // The close-failed page keeps the old behavior: notes only, no transcript.
     if s.live.as_ref().is_some_and(|live| {
         !live.close_failed
             && matches!(live.phase, Phase::Recording | Phase::Paused)

@@ -1783,13 +1783,7 @@ pub fn overlay(
 
 /// The bar with room for more: `lead` sits beside the pill. The live page puts its
 /// recording pill here.
-pub fn overlay_with(
-    s: &State,
-    k: &Kit,
-    p: Palette,
-    layer: &mut Vec<El>,
-    lead: Option<El>,
-) -> El {
+pub fn overlay_with(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, lead: Option<El>) -> El {
     overlay_at(s, k, p, layer, lead, (None, Some("live-scroll")))
 }
 

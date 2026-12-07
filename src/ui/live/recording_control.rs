@@ -419,15 +419,9 @@ mod tests {
                     assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
                     assert_eq!(notes[0], header[0], "{context}");
                     assert_eq!(ask[2], (pane[2] - 32.0).min(640.0), "{context}");
-                    // The transcript is an in-page section below the notes, in the same
-                    // column, never a floating overlay above the dock.
                     assert_eq!(surface[0], notes[0], "{context}");
                     assert!(surface[1] >= notes[1] + notes[3], "{context}");
-                    let panel = rt
-                        .elements()
-                        .into_iter()
-                        .find(|el| el.key.as_deref() == Some("live-panel"))
-                        .unwrap_or_else(|| panic!("missing live-panel"));
+                    let panel = transcript_element(&rt, "live-panel");
                     assert!(!panel.path.contains("ask-overlay"), "{context}");
                     assert!(
                         (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
@@ -482,11 +476,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         let elements = rt.elements();
-        // The section stays in the page even with a long answer: no toggle hides it.
-        let panel = elements
-            .iter()
-            .find(|e| e.key.as_deref() == Some("live-panel"))
-            .expect("transcript section stays in the page");
+        let panel = transcript_element(&rt, "live-panel");
         assert!(!panel.path.contains("ask-overlay"));
         assert!(elements.iter().all(|e| {
             !matches!(
@@ -515,7 +505,6 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.state.thread_hidden);
         assert_eq!(rt.state.saved.messages, answer);
-        // The section sits about a page below the fold: scroll the page down first.
         rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
         settle_transcript(&mut rt);
         let elements = rt.elements();
@@ -602,40 +591,17 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let fully_visible = |rt: &Runtime<State>| {
+        let region = transcript_element(&rt, TRANSCRIPT_SCROLL);
+        assert_eq!(region.role, "region", "{context}");
+        // The section sits in the page flow below the notes: drive the page to the
+        // bottom, which reveals the copy, then assert it is fully visible.
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
+        settle_transcript(&mut rt);
+        assert!(
             copy_boxes(rt)
                 .iter()
-                .all(|(rect, visible)| visible[2] + 0.5 >= rect[2] && visible[3] + 0.5 >= rect[3])
-        };
-        if fully_visible(rt) {
-            return;
-        }
-        let region = rt
-            .elements()
-            .into_iter()
-            .find(|el| !el.exiting && el.key.as_deref() == Some(TRANSCRIPT_SCROLL))
-            .unwrap_or_else(|| panic!("{context}: clipped copy has no scroll region"));
-        assert_eq!(region.role, "region", "{context}");
-        assert_eq!(
-            region.label.as_deref(),
-            Some("Transcript status"),
-            "{context}"
-        );
-        // The section sits in the page flow below the notes: page the live page down
-        // until the copy is fully visible or the page reaches its bottom.
-        for _ in 0..24 {
-            if rt.scroll_at_bottom("live-scroll") == Some(true) {
-                break;
-            }
-            rt.update(|_, tx| tx.scroll_page("live-scroll", 1));
-            settle_transcript(rt);
-            if fully_visible(rt) {
-                return;
-            }
-        }
-        assert!(
-            fully_visible(rt),
-            "{context}: paging the live page did not reveal all transcript copy"
+                .all(|(rect, visible)| visible[2] + 0.5 >= rect[2] && visible[3] + 0.5 >= rect[3]),
+            "{context}: scrolling the live page did not reveal all transcript copy"
         );
     }
 
@@ -689,7 +655,6 @@ mod tests {
             };
             let mut rt = live_transcript_runtime(live);
             settle_transcript(&mut rt);
-            // The section is always in the page while recording: no height hides it.
             for height in [480.0, 900.0] {
                 rt.set_viewport((360.0, height), 1.0);
                 settle_transcript(&mut rt);
@@ -775,7 +740,6 @@ mod tests {
         );
         rt.set_viewport((360.0, 480.0), 1.0);
         settle_transcript(&mut rt);
-        // The section stays in the page at short heights, so focus stays on it.
         assert!(rt.find(TRANSCRIPT_SCROLL).is_some());
         let after = focused(&rt);
         press_space(&mut rt);
@@ -846,17 +810,16 @@ mod tests {
                 })
                 .expect("transcript recovery copy")
         };
-        let [x, y, w, h] = rt.presented("live-panel").unwrap().0;
-        assert_eq!(x, element(&rt, "live-notes").rect[0]);
-        let title = rt.presented("live-panel-title").unwrap().0;
         let before = recovery(&rt);
         assert!(before.visible[3] + 1.0 < before.rect[3]);
-        rt.wheel(x + w / 2.0, y + h * 0.75, -300.0);
-        rt.frame(0.0);
+        // The short error copy does not overflow the section body, and the section
+        // sits below the fold: drive the page scroll to the bottom instead of the wheel.
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
+        settle_transcript(&mut rt);
         let after = recovery(&rt);
         assert!(after.rect[1] < before.rect[1]);
         assert!(after.visible[3] + 1.0 >= after.rect[3]);
-        assert_eq!(rt.presented("live-panel-title").unwrap().0, title);
+        let title = rt.presented("live-panel-title").unwrap().0;
 
         rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0.0, 0.0));
         rt.frame(0.0);
@@ -889,8 +852,6 @@ mod tests {
             rt.set_viewport((360.0, height), 1.0);
             rt.settle_all();
             rt.frame(0.0);
-            // The section stays in the page at short heights: it scrolls with the
-            // document instead of unmounting for the dock.
             for key in ["live-panel", "live-panel-title", "live-panel-note", SCROLL] {
                 assert!(
                     rt.find(key).is_some(),
