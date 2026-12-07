@@ -59,12 +59,6 @@ fn main() {
     #[cfg(target_os = "linux")]
     sidenote::platform::supervisor_entry();
     #[cfg(all(windows, feature = "idle-cpu-proof"))]
-    if args.iter().any(|a| a == "--idle-cpu-seed-notes") {
-        let result = sidenote::core::configure_paths(&args)
-            .and_then(|_| sidenote::core::notes::idle_fixture::seed().map_err(|e| e.to_string()));
-        std::process::exit(i32::from(result.is_err()));
-    }
-    #[cfg(all(windows, feature = "idle-cpu-proof"))]
     if args.iter().any(|a| a == "--idle-cpu-proof") {
         std::process::exit(i32::from(!ui::idle_cpu_proof()));
     }
