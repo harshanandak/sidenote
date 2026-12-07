@@ -336,8 +336,6 @@ pub struct Live {
     shown_version: u64,
     transcript_body: Option<TranscriptBody>,
     transcript_error: Option<String>,
-    /// Transcript visibility override for synthetic scenes.
-    pub panel_open: bool,
     /// The live page's Your notes | Transcript switch. Saved meetings use their own tab,
     /// so leaving the live page never confuses the saved page's selected tab.
     pub tab: LiveTab,
@@ -496,7 +494,6 @@ impl Live {
             shown_version: 0,
             transcript_body: None,
             transcript_error: None,
-            panel_open: false,
             tab: LiveTab::Notes,
             folder: None,
             inferred_folder: None,
@@ -561,8 +558,8 @@ impl Live {
         self.folder.is_some() && self.folder == self.inferred_folder
     }
 
-    /// A scene with the transcript panel and lines shown. `lines` are `(seconds, you, text)`.
-    pub fn scene_feed(mut self, lines: &[(u64, bool, &str)], panel_open: bool) -> Self {
+    /// A scene with the given transcript lines shown. `lines` are `(seconds, you, text)`.
+    pub fn scene_feed(self, lines: &[(u64, bool, &str)]) -> Self {
         {
             let mut feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
             feed.lines = lines
@@ -577,7 +574,6 @@ impl Live {
             feed.words = feed.lines.iter().map(|l| l.text.split(' ').count()).sum();
             feed.last_words = (!lines.is_empty()).then(Instant::now);
         }
-        self.panel_open = panel_open;
         self
     }
 

@@ -76,14 +76,11 @@ pub(in crate::ui) fn scene(s: &mut State, state: &str) {
         },
         Some("Supplier review"),
     )
-    .scene_feed(
-        &[
-            (0, false, "The freight quote includes the port charges."),
-            (15, true, "Can we keep the old rate for two shipments?"),
-            (50, false, "I will check the handling fee."),
-        ],
-        true,
-    );
+    .scene_feed(&[
+        (0, false, "The freight quote includes the port charges."),
+        (15, true, "Can we keep the old rate for two shipments?"),
+        (50, false, "I will check the handling fee."),
+    ]);
     if state == "resumed" {
         let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
         feed.lines.push(LiveLine {

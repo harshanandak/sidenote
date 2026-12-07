@@ -8,7 +8,7 @@ use super::{
     widgets::{
         COLUMN as READING_COLUMN, RAIL, RAIL_GAP, SIDE_GUTTER, WIDE_GUTTER, WIDE_WIDTH, chip,
         hairline, heading, notice_bar, page_shell, panel_top, point_row, pressable, quiet_button,
-        screen_header, scroll, spaced_caps, split_geometry,
+        screen_header, scroll, spaced_caps,
     },
 };
 use rune::{El, GrowthSpec, Key, Span, TextEdit, Tx, col, el, row, text};
@@ -324,17 +324,8 @@ fn main_tab(s: &State, m: &Meeting) -> Tab {
 }
 
 /// One tab: its name, an optional quiet count, and a 2-point line under the one that is open.
-/// `lit` is the transcript's wide-window state: shown beside the summary, so it gets a soft
-/// fill instead of the line.
-fn tab_button(
-    key: &str,
-    name: &str,
-    count: Option<usize>,
-    open: bool,
-    lit: bool,
-    p: Palette,
-) -> El {
-    let ink = if open || lit { p.ink } else { p.soft };
+fn tab_button(key: &str, name: &str, count: Option<usize>, open: bool, p: Palette) -> El {
+    let ink = if open { p.ink } else { p.soft };
     let mut head = row()
         .gap(6.0)
         .items_center()
@@ -351,9 +342,6 @@ fn tab_button(
         );
     if let Some(n) = count {
         head = head.child(roles::count(n, p));
-    }
-    if lit {
-        head = head.fill(p.chip);
     }
     pressable(
         col()
@@ -374,15 +362,12 @@ fn tab_button(
 /// Summary, Your notes and Transcript, then the "..." menu at the far end.
 fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> El {
     let tab = main_tab(s, m);
-    let panel_on = tab == Tab::Transcript && !m.lines.is_empty();
-    let covers = panel_on;
     let mut tabs = row().gap(14.0).items_end().min_w(0.0).child(
         tab_button(
             LEGACY_TAB_KEYS[0],
             MEETING_TAB_LABELS[0],
             None,
-            tab == Tab::Summary && !covers,
-            false,
+            tab == Tab::Summary,
             p,
         )
         .on_press_tx(|s: &mut State, tx| {
@@ -396,8 +381,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
                 LEGACY_TAB_KEYS[1],
                 MEETING_TAB_LABELS[1],
                 None,
-                tab == Tab::Notes && !covers,
-                false,
+                tab == Tab::Notes,
                 p,
             )
             .on_press_tx(|s: &mut State, tx| {
@@ -412,8 +396,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
                 LEGACY_TAB_KEYS[2],
                 MEETING_TAB_LABELS[2],
                 None,
-                covers,
-                panel_on && !covers,
+                tab == Tab::Transcript,
                 p,
             )
             .help("Open the transcript (T)")
@@ -1311,7 +1294,7 @@ fn document(
             let body = summary_sections(s, m, p, body);
             body.children(super::notes_status::provenance(m, p))
         }
-        Tab::Notes => body
+        Tab::Notes | Tab::Transcript => body
             .child(
                 super::live::your_notes(&m.notes, p)
                     .key("sec-your-notes")
@@ -1325,7 +1308,6 @@ fn document(
                 .mt(10.0)
                 .px(4.0),
             ),
-        Tab::Transcript => body,
     }
 }
 
@@ -1347,7 +1329,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         pane = pane.child(notice_bar(note, p));
     }
     let panel_on = main_tab(s, m) == Tab::Transcript && !m.lines.is_empty();
-    let (_, panel_w, _covers) = split_geometry(s, panel_on);
     let ask = |layer: &mut Vec<El>, scroll| {
         ask::reading_overlay(
             s,
@@ -1376,43 +1357,23 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .child(ask(layer, "transcript-scroll"));
     }
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
-    if !panel_on {
-        let rail_space = if wide(s) { RAIL_GAP + RAIL } else { 0.0 };
-        return pane.child(
-            row()
-                .w_full()
-                .max_w(READING_COLUMN + 2.0 * SIDE_GUTTER + rail_space)
-                .self_center()
-                .pr(rail_space)
-                .grow(1.0)
-                .min_h(0.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .min_h(0.0)
-                        .child(ask::page_scroll(s, doc, "meeting-scroll"))
-                        .child(ask(layer, "meeting-scroll")),
-                ),
-        );
-    }
-    let main = col()
-        .key("meeting-main")
-        .grow(1.0)
-        .min_w(0.0)
-        .min_h(0.0)
-        .fill(p.bg)
-        .child(ask::page_scroll(s, doc, "meeting-scroll"))
-        .child(ask(layer, "meeting-scroll"));
+    let rail_space = if wide(s) { RAIL_GAP + RAIL } else { 0.0 };
     pane.child(
         row()
             .w_full()
+            .max_w(READING_COLUMN + 2.0 * SIDE_GUTTER + rail_space)
+            .self_center()
+            .pr(rail_space)
             .grow(1.0)
             .min_h(0.0)
-            .min_w(0.0)
-            .child(main)
-            .child(el().w(1.0).h_full().fill(p.line))
-            .child(transcript_panel(s, k, m, false, false, p).w(panel_w)),
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .min_h(0.0)
+                    .child(ask::page_scroll(s, doc, "meeting-scroll"))
+                    .child(ask(layer, "meeting-scroll")),
+            ),
     )
 }
 
