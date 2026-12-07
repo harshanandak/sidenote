@@ -15,9 +15,6 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-#[cfg(all(windows, feature = "asr-runtime"))]
-pub(crate) mod proof;
-
 const CPU_DOWNLOAD_KEY: &str = "download-cpu-language-packs";
 const CPU_DOWNLOAD_LABEL: &str = "Download Hindi and Telugu (567 MB)";
 const RECORDING_LINE: &str = "A meeting is recording. Start the download after it ends.";

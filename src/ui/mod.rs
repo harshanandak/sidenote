@@ -48,7 +48,6 @@ mod recording_state_tests;
 mod recording_timing;
 mod refresh;
 mod relay;
-mod response_time_fixture;
 mod response_times;
 mod review_scenes;
 mod roles;
@@ -3343,7 +3342,6 @@ fn core_spec() -> AppSpec<State> {
         poll: Some(poll),
         on_key: Some(on_key),
         scenes: &[
-            ("response-time-large", response_time_fixture::scene),
             ("notebooks", |s| {
                 annotations::notebooks::scene(s, "notebooks")
             }),
@@ -3981,9 +3979,6 @@ fn core_spec() -> AppSpec<State> {
                 s.config.features.memory = false;
                 s.config.features.daily_check = false;
                 s.open_finder();
-            }),
-            ("merge-worker-proof", |s| {
-                project_merge::scene(s, "worker-proof")
             }),
             ("merge-preparing", |s| project_merge::scene(s, "preparing")),
             ("merge-merging", |s| project_merge::scene(s, "merging")),
