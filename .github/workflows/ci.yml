@@ -602,8 +602,8 @@ jobs:
             ui::ask_switch_tests::ask_motion_typing_collapses_chips_and_enables_send_at_once \
             ui::ask_switch_tests::ask_on_every_page_ \
             ui::ask_switch_tests::citation_back_ \
-            ui::ask_switch_tests::live_transcript_section_sits_below_the_notes_at_short_heights \
-            ui::ask_switch_tests::live_transcript_section_sits_in_the_reading_column_below_notes \
+            ui::ask_switch_tests::live_transcript_tab_surface_sits_below_header_at_short_heights \
+            ui::ask_switch_tests::live_transcript_tab_surface_sits_in_the_reading_column \
             ui::ask_switch_tests::the_model_picker_shows_on_a_meeting_the_live_screen_and_a_new_chat \
             ui::ask_switch_tests::tab_from_the_ask_editor_focuses_the_model_picker \
             ui::ask_switch_tests::ask_picker_closes_when_the_last_runner_disappears \

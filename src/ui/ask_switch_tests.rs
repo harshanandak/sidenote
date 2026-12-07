@@ -2133,7 +2133,7 @@ fn the_model_picker_shows_on_a_meeting_the_live_screen_and_a_new_chat() {
             if context == "new chat" {
                 s.go_meetings();
             } else if context == "live screen" {
-                scene_live(s, "", &[], false);
+                scene_live(s, "", &[]);
                 s.reload_runners();
             }
         });
@@ -2222,7 +2222,7 @@ fn ask_follows_the_open_meeting_and_only_shows_a_prompt_in_an_empty_editor() {
         assert!(element(&rt, "ask-quick-0").inert);
         rt.update(|s, _| {
             s.question = TextEdit::default();
-            scene_live(s, "", &[], false);
+            scene_live(s, "", &[]);
             s.hex.status = Some(Ok(hex_engine_recording()));
             use sidenote::hex_engine::{Feature, Support};
             let caps = [(Feature::RecordStop, Support::Supported)].into();
@@ -2420,7 +2420,7 @@ fn ask_uses_the_transcript_of_the_target_meeting() {
         core::meeting_parts::Meeting::begin(&core::state_dir(), LIVE_PART, 1800000000100).unwrap();
     *core::ask_session::STAND_IN.lock().unwrap() = Some(|_, prompt, _| Ok(prompt.into()));
     rt.update(|s, _| {
-        scene_live(s, "synthetic owned notes", &[], false);
+        scene_live(s, "synthetic owned notes", &[]);
         s.live.as_mut().unwrap().session = Some(session);
         s.ask_settings.recording = true;
         s.ask_settings.recording_source = Some(core::ask_options::LiveSource {
@@ -3404,7 +3404,7 @@ fn ask_bar_live_pause_focus_suppresses_hover() {
     let mut rt = page();
     rt.update(|s, _| {
         s.go_home();
-        scene_live_dock(s, "transcript", false, false);
+        scene_live_dock(s, "transcript", false);
         s.hex.status = Some(Ok(hex_engine_recording()));
     });
     settle_ask_bar(&mut rt);
@@ -3751,7 +3751,7 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
                     1 => s.select(MEETING, tx),
                     2 => {
                         s.go_home();
-                        scene_live_dock(s, "recording", false, false);
+                        scene_live_dock(s, "recording", false);
                     }
                     _ => (),
                 }
@@ -3848,7 +3848,7 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
         ] {
             rt.update(|s, _| {
                 s.go_home();
-                scene_live_dock(s, phase, false, false);
+                scene_live_dock(s, phase, false);
                 s.hex.status = (phase == "recording").then(|| Ok(hex_engine_recording()));
             });
             settle_ask_bar(&mut rt);
@@ -3893,7 +3893,7 @@ fn ask_card_fits_at_the_minimum_window_width_while_recording() {
     let mut rt = ask_page_fixture((360.0, 480.0));
     rt.update(|s, _| {
         s.go_home();
-        scene_live_dock(s, "recording", false, false);
+        scene_live_dock(s, "recording", false);
         s.hex.status = Some(Ok(hex_engine_recording()));
     });
     settle_ask_bar(&mut rt);
@@ -4099,7 +4099,7 @@ fn ask_card_scope_label_follows_the_page() {
         rt.update(|s, _| {
             s.go_home();
             s.question = TextEdit::default();
-            scene_live(s, "", &[], false);
+            scene_live(s, "", &[]);
             s.hex.status = Some(Ok(hex_engine_recording()));
             use sidenote::hex_engine::{Feature, Support};
             let caps = [(Feature::RecordStop, Support::Supported)].into();
@@ -7638,8 +7638,8 @@ fn suppression_failure_during_ui_apply_retries_unchanged_catalog() {
 }
 
 #[test]
-fn live_transcript_section_sits_below_the_notes_at_short_heights() {
-    if in_parent("live_transcript_section_sits_below_the_notes_at_short_heights") {
+fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
+    if in_parent("live_transcript_tab_surface_sits_below_header_at_short_heights") {
         return;
     }
     for width in [1334.0, 390.0] {
@@ -7815,8 +7815,8 @@ fn live_transcript_section_sits_below_the_notes_at_short_heights() {
 }
 
 #[test]
-fn live_transcript_section_sits_in_the_reading_column_below_notes() {
-    if in_parent("live_transcript_section_sits_in_the_reading_column_below_notes") {
+fn live_transcript_tab_surface_sits_in_the_reading_column() {
+    if in_parent("live_transcript_tab_surface_sits_in_the_reading_column") {
         return;
     }
     for (width, height) in [(1320.0, 900.0), (390.0, 844.0)] {

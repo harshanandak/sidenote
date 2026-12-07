@@ -558,7 +558,7 @@ mod tests {
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
-        state.live = Some(Live::scene(Phase::Recording, None).scene_feed(&[], true));
+        state.live = Some(Live::scene(Phase::Recording, None).scene_feed(&[]));
         state.live_open = true;
         let mut rt = Runtime::with_text(
             state,
@@ -599,7 +599,7 @@ mod tests {
         let mut state = State::new();
         crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
         crate::ui::scene_agents(&mut state, &["codex"]);
-        state.live = Some(Live::scene(Phase::Recording, None).scene_feed(lines, true));
+        state.live = Some(Live::scene(Phase::Recording, None).scene_feed(lines));
         state.live_open = true;
         state.live_notes = TextEdit::new("An invented draft");
         let mut rt = Runtime::with_text(
@@ -755,7 +755,7 @@ mod tests {
                 copy.push((DELAYED, roles::META.lh));
                 live
             } else {
-                Live::scene(phase, None).scene_feed(&[], true)
+                Live::scene(phase, None).scene_feed(&[])
             };
             let mut rt = live_transcript_runtime(live);
             rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
@@ -1234,7 +1234,7 @@ mod tests {
             (4, false, "Second retained line"),
         ];
         lines.extend((5..517).map(|i| (i, true, "An invented transcript line")));
-        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines, true));
+        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines));
         rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
         settle_transcript(&mut rt);
         let paths = |rt: &Runtime<State>| {
@@ -1275,7 +1275,7 @@ mod tests {
         if run_isolated("whole_live_page_transitions_focus_the_destination") {
             return;
         }
-        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&[], true));
+        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&[]));
         rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
         settle_transcript(&mut rt);
         rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
@@ -1320,7 +1320,7 @@ mod tests {
         let lines = (0..40)
             .map(|i| (i, true, "An invented transcript line"))
             .collect::<Vec<_>>();
-        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines, true));
+        let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines));
         rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
         settle_transcript(&mut rt);
         rt.update(|_, tx| tx.scroll_to_bottom_instant(TRANSCRIPT_SCROLL));
@@ -1600,8 +1600,11 @@ mod tests {
     fn scenes_never_count_as_live_evidence() {
         crate::test_paths::isolate();
         let mut state = State::new();
-        let live = Live::scene(Phase::Recording, None)
-            .scene_feed(&[(1, false, "An invented transcript line")], true);
+        let live = Live::scene(Phase::Recording, None).scene_feed(&[(
+            1,
+            false,
+            "An invented transcript line",
+        )]);
         state.live = Some(live);
         state.hex.status = None;
         assert_eq!(status_of(&state), RecordingStatus::Unknown);

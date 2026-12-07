@@ -40,7 +40,7 @@ SHARDS = {
 WINDOWS_ARGUMENT_FINGERPRINTS = {
     "boundary": "be12bb966c9890a23fa810975e01074a548a57b1ebc42f32df821171310be94e",
     "desktop": "380d4bd63f6739bef0f1a41a0234936b52ae9748d4e85e3c4516f919de1637af",
-    "dev_bin": "f002ec35f20581328ecc5362cb6d74b62cb5c88f197f760bdc7368b00a906f70",
+    "dev_bin": "38c5daf6b7cfb5b2e359b506e0598003afe8153fb3b1eeb35cf7408a6e20eda8",
     "dev_lib": "0655bccec9d21ddfa1250eab708a4a32c9b88287225158d8a4c0770c771710f7",
     "no_asr": "4bd5a185e206eb0dea9324420902fc92e154110347bfe40e01b4c29815d6abcd",
     "routing": "2788e3ca9a8258c04dcc8770f7fbb20f3d96b0bcc0a3b55827b9a9b43eaa1774",

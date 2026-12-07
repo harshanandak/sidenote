@@ -2499,7 +2499,6 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.on_search_changed();
             true
         }
-        // T shows or hides the transcript beside the summary.
         Key::Text(ref t)
             if !home
                 && t.eq_ignore_ascii_case("t")
@@ -3114,10 +3113,9 @@ const SCENE_LINES: &[(u64, bool, &str)] = &[
 ];
 
 /// The live page while recording, with the Ask pill ready and the given notes and lines.
-fn scene_live_dock(s: &mut State, phase: &str, open: bool, answer: bool) {
+fn scene_live_dock(s: &mut State, phase: &str, answer: bool) {
     live::parts_scene(s, phase);
     scene_agents(s, ALL_AGENTS);
-    s.live.as_mut().unwrap().panel_open = open;
     if answer {
         s.saved.messages = vec![
             Message {
@@ -3134,10 +3132,10 @@ fn scene_live_dock(s: &mut State, phase: &str, open: bool, answer: bool) {
     }
 }
 
-fn scene_live(s: &mut State, notes: &str, lines: &[(u64, bool, &str)], panel: bool) {
+fn scene_live(s: &mut State, notes: &str, lines: &[(u64, bool, &str)]) {
     hex::scene(s, true);
     scene_agents(s, ALL_AGENTS);
-    let mut live = live::Live::scene(live::Phase::Recording, None).scene_feed(lines, panel);
+    let mut live = live::Live::scene(live::Phase::Recording, None).scene_feed(lines);
     if !notes.is_empty() {
         live.saving = live::Saving::Saved;
     }
@@ -4103,10 +4101,10 @@ fn core_spec() -> AppSpec<State> {
                 s.ask_settings.select_open = Some("ask-meeting-agent".into());
             }),
             ("meeting-agent-live", |s| {
-                scene_live(s, SCENE_NOTES, SCENE_LINES, true);
+                scene_live(s, SCENE_NOTES, SCENE_LINES);
             }),
             ("meeting-agent-warming", |s| {
-                scene_live(s, SCENE_NOTES, SCENE_LINES, true);
+                scene_live(s, SCENE_NOTES, SCENE_LINES);
                 s.saved.messages.push(Message {
                     role: "user".into(),
                     text: "What did we decide?".into(),
@@ -4121,14 +4119,14 @@ fn core_spec() -> AppSpec<State> {
                 });
             }),
             ("meeting-agent-answer", |s| {
-                scene_live(s, SCENE_NOTES, SCENE_LINES, true);
+                scene_live(s, SCENE_NOTES, SCENE_LINES);
                 s.saved.messages = vec![
                     Message { role: "user".into(), text: "What did we decide?".into(), ..Default::default() },
                     Message { role: "assistant".into(), text: "Test a shorter onboarding flow with five customers. Set it up on Monday.".into(), ..Default::default() },
                 ];
             }),
             ("meeting-agent-all-scope", |s| {
-                scene_live(s, SCENE_NOTES, SCENE_LINES, true);
+                scene_live(s, SCENE_NOTES, SCENE_LINES);
                 s.set_ask_scope(true);
                 s.saved.messages.push(Message {
                     role: "user".into(),
@@ -4142,7 +4140,7 @@ fn core_spec() -> AppSpec<State> {
                 s.set_ask_thinking(core::ask_options::Thinking::Low);
             }),
             ("meeting-agent-fallback", |s| {
-                scene_live(s, SCENE_NOTES, SCENE_LINES, true);
+                scene_live(s, SCENE_NOTES, SCENE_LINES);
                 s.question = TextEdit::new("What did we decide?");
                 let id = s.ask_key();
                 s.asks.insert(id.clone(), AskRun::stand_in("Codex", &[], 0));
@@ -4170,7 +4168,7 @@ fn core_spec() -> AppSpec<State> {
                 s.runner_open = true;
             }),
             ("ask-in-meeting", |s| {
-                scene_live(s, SCENE_NOTES, SCENE_LINES, true);
+                scene_live(s, SCENE_NOTES, SCENE_LINES);
                 s.ask_settings.thinking_open = true;
             }),
             ("ask-streaming", |s| {
@@ -4233,7 +4231,7 @@ fn core_spec() -> AppSpec<State> {
                 s.runner_open = true;
             }),
             ("live-picker", |s| {
-                scene_live(s, "", &[], false);
+                scene_live(s, "", &[]);
                 s.runner_open = true;
             }),
             // An answer running on one model while the choice has moved to another.
@@ -4639,30 +4637,24 @@ fn core_spec() -> AppSpec<State> {
             }),
             // The live page while recording, while starting, and while the notes are made.
             ("live-close-failure", |s| {
-                scene_live(s, SCENE_NOTES, &[], false);
+                scene_live(s, SCENE_NOTES, &[]);
                 if let Some(live) = &mut s.live {
                     live.close_failed = true;
                     live.saving = live::Saving::Failed("Could not save your notes or a recovery copy. Keep this text before closing Sidenote.".into());
                 }
             }),
             ("u2-recording-open", |s| {
-                scene_live_dock(s, "transcript", true, false)
+                scene_live_dock(s, "transcript", false)
             }),
             ("u2-recording-closed", |s| {
-                scene_live_dock(s, "recording", false, false)
+                scene_live_dock(s, "recording", false)
             }),
-            ("u2-paused-open", |s| {
-                scene_live_dock(s, "paused", true, false)
-            }),
-            ("u2-paused-closed", |s| {
-                scene_live_dock(s, "paused", false, false)
-            }),
+            ("u2-paused-open", |s| scene_live_dock(s, "paused", false)),
+            ("u2-paused-closed", |s| scene_live_dock(s, "paused", false)),
             ("u2-recording-answer", |s| {
-                scene_live_dock(s, "transcript", true, true)
+                scene_live_dock(s, "transcript", true)
             }),
-            ("u2-paused-answer", |s| {
-                scene_live_dock(s, "paused", true, true)
-            }),
+            ("u2-paused-answer", |s| scene_live_dock(s, "paused", true)),
             ("u2-ask-error", |s| {
                 scene_agents(s, ALL_AGENTS);
                 let id = s.ask_key();
@@ -4679,11 +4671,11 @@ fn core_spec() -> AppSpec<State> {
                 s.question = TextEdit::new(question);
             }),
             ("u2-ask-options", |s| {
-                scene_live_dock(s, "recording", false, false);
+                scene_live_dock(s, "recording", false);
                 (s.question.focused, s.ask_open, s.ask_settings.scope_open) = (true, true, true);
             }),
             ("u2-live-notes-placeholder", |s| {
-                scene_live_dock(s, "paused", true, false);
+                scene_live_dock(s, "paused", false);
                 s.live_notes = TextEdit::default();
                 s.live_notes.focused = true;
             }),
@@ -4697,34 +4689,23 @@ fn core_spec() -> AppSpec<State> {
                 live::parts_scene(s, "finishing")
             }),
             ("meeting-parts-transcript", |s| {
-                live::parts_scene(s, "transcript")
+                live::parts_scene(s, "transcript");
+                s.live.as_mut().unwrap().tab = live::LiveTab::Transcript;
             }),
             ("meeting-parts-writing", |s| live::parts_scene(s, "writing")),
             ("meeting-parts-done", |s| live::parts_scene(s, "done")),
             ("meeting-parts-stale", |s| live::parts_scene(s, "stale")),
-            ("live-recording", |s| scene_live(s, "", &[], false)),
+            ("live-recording", |s| scene_live(s, "", &[])),
             ("live-starting", |s| {
                 hex::scene(s, false);
                 scene_agents(s, ALL_AGENTS);
                 s.live = Some(live::Live::scene(live::Phase::Starting, None));
                 s.live_open = true;
             }),
-            // Notes typed while recording, the transcript panel open, and the panel before the
-            // first line. The notes and lines are invented.
-            ("live-notes-typed", |s| {
-                scene_live(s, SCENE_NOTES, &[], false)
-            }),
-            ("live-panel", |s| {
-                scene_live(s, SCENE_NOTES, SCENE_LINES, true)
-            }),
-            ("live-panel-empty", |s| {
-                scene_live(s, SCENE_NOTES, &[], true)
-            }),
-            ("live-panel-closed", |s| {
-                scene_live(s, SCENE_NOTES, SCENE_LINES, false)
-            }),
+            ("live-notes-typed", |s| scene_live(s, SCENE_NOTES, &[])),
+            ("live-panel", |s| scene_live(s, SCENE_NOTES, SCENE_LINES)),
             ("live-transcript-tab", |s| {
-                scene_live(s, SCENE_NOTES, SCENE_LINES, true);
+                scene_live(s, SCENE_NOTES, SCENE_LINES);
                 s.live.as_mut().unwrap().tab = live::LiveTab::Transcript;
             }),
             ("live-making-notes", |s| {
