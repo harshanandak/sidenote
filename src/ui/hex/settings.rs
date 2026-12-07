@@ -2473,6 +2473,8 @@ fn save_kb(s: &mut State) {
         Ok(()) => {
             s.config = config;
             load_kb(s);
+            s.people.affiliations.notice = None;
+            s.request_refresh();
             s.hex.shell.kb_error = None;
             s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
         }
@@ -2576,6 +2578,16 @@ fn knowledge_base(s: &State, k: &Kit, p: Palette) -> El {
             .unwrap_or("Ready to save. Source paths are relative to the repository.")
     };
     body = body.child(roles::SMALL.wrap(reason, p.soft).key("kb-validation"));
+    if !kb.people_roster_source.trim().is_empty()
+        && let Some(diagnostic) = &s.people.affiliations.notice
+    {
+        body = body.child(
+            roles::SMALL
+                .wrap(diagnostic, p.soft)
+                .key("kb-roster-notice")
+                .role("status"),
+        );
+    }
     if let Some(error) = &s.hex.shell.kb_error {
         body = body.child(roles::SMALL.wrap(error, p.soft));
     }
@@ -3945,6 +3957,38 @@ pub(super) mod tests {
         assert_eq!(
             kb_edits(&base, &fields).source_roots,
             [" handbook", "docs ", " another folder "]
+        );
+    }
+
+    #[test]
+    fn roster_diagnostic_shows_quietly_in_settings() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.memory = true;
+        state.config.knowledge_base.people_roster_source = "people/roster.md".into();
+        state.people.affiliations.notice =
+            Some("Could not read the configured Markdown team roster.".into());
+        state.hex_open = true;
+        navigate(&mut state, Page::Meetings, 2);
+        state.hex.shell.kb_open = true;
+        load_kb(&mut state);
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("kb-roster-notice").is_some());
+        assert!(
+            rt.elements().iter().any(|e| e.text.as_deref()
+                == Some("Could not read the configured Markdown team roster."))
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .filter(|e| e.key.as_deref() == Some("kb-roster-notice"))
+                .all(|e| e.role != "alert")
         );
     }
 
