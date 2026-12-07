@@ -3,7 +3,7 @@
 //! reader and personal-note writer remain independent of the notes engine.
 use super::{
     State,
-    ask::{self, raised},
+    ask,
     hex, icons,
     meeting::{self, note_frame::NoteFrame},
     roles,
@@ -1625,82 +1625,49 @@ fn stamp(seconds: u64) -> String {
     }
 }
 
-/// The live transcript above the bar, newest line at the bottom. A scroll area that follows the
+/// The live transcript as an in-page section, below the notes. A scroll area that follows the
 /// end: it keeps following new lines, stops when the reader scrolls up, and follows again once
 /// they are back at the bottom.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PanelLimits {
     pub space: f32,
     pub thread: f32,
-    pub transcript: f32,
 }
 
 const TRANSCRIPT_HEADER_HEIGHT: f32 = 44.0;
 const TRANSCRIPT_CHROME_HEIGHT: f32 = TRANSCRIPT_HEADER_HEIGHT + 1.0;
 // An 18 px line plus its trailing row and scroll padding takes 27 px.
-const TRANSCRIPT_MIN_BODY_HEIGHT: f32 = 28.0;
 const TRANSCRIPT_MAX_HEIGHT: f32 = 384.0;
 
 fn document_height(pane: f32, measured: f32) -> f32 {
     measured.min(pane * 0.42)
 }
 
-fn panel_limits(
-    pane: f32,
-    document: f32,
-    has_ask: bool,
-    has_transcript: bool,
-    notice: bool,
-) -> PanelLimits {
+fn panel_limits(pane: f32, document: f32, has_ask: bool, notice: bool) -> PanelLimits {
     let space = pane - document_height(pane, document);
-    // Pill, prompt row, gaps and bottom inset. Both panels spend only the space left over.
+    // Pill, prompt row, gaps and bottom inset. The thread spends only the space left over.
     let available = (space - 140.0 - if notice { 64.0 } else { 0.0 }).max(0.0);
-    let gaps = if has_ask && has_transcript {
-        20.0
-    } else {
-        10.0
-    };
-    let panels = (available - gaps).max(0.0);
-    let thread = if has_ask {
-        if has_transcript {
-            (panels * 0.54).min(300.0)
-        } else {
-            panels.min(300.0)
-        }
-    } else {
-        0.0
-    };
-    let transcript = if has_transcript {
-        (panels - thread).min(TRANSCRIPT_MAX_HEIGHT)
-    } else {
-        0.0
-    };
     PanelLimits {
         space,
-        thread,
-        transcript,
+        thread: if has_ask {
+            available.min(300.0)
+        } else {
+            0.0
+        },
     }
 }
 pub(super) fn limits(s: &State) -> PanelLimits {
     let id = s.ask_key();
     let pending = s.asks.contains_key(&id);
     let has_ask = !s.saved.messages.is_empty() || pending || s.ask_errors.contains_key(&id);
-    let has_transcript = s.live.as_ref().is_some_and(|live| {
-        matches!(live.phase, Phase::Recording | Phase::Paused) && (!live.scene || live.panel_open)
-    });
-    let budget = |transcript| {
-        panel_limits(
-            s.pane_h.get(),
-            s.live_document_h.get(),
-            has_ask,
-            transcript,
-            s.ask_settings.fallback_notice.is_some(),
-        )
-    };
-    let mut limits = budget(has_transcript);
-    let minimum = TRANSCRIPT_CHROME_HEIGHT + TRANSCRIPT_MIN_BODY_HEIGHT;
+    let mut limits = panel_limits(
+        s.pane_h.get(),
+        s.live_document_h.get(),
+        has_ask,
+        s.ask_settings.fallback_notice.is_some(),
+    );
     if has_ask && s.thread_hidden && !pending {
-        // The two header children keep their natural height even when the thread clips.
+        // The header keeps its natural height even when the thread clips.
         let height =
             |key, fallback| rune::memo::layout_with(key, |rect| rect[3]).unwrap_or(fallback);
         let header = height("ask-caption", 0.0).max(height("ask-toggle", 28.0)) + 16.0;
@@ -1717,18 +1684,8 @@ pub(super) fn limits(s: &State) -> PanelLimits {
         };
         let available = (limits.space - dock - notice - 6.0).max(0.0);
         limits.thread = header.min(available);
-        let transcript = (available - limits.thread - 6.0).min(TRANSCRIPT_MAX_HEIGHT);
-        limits.transcript = if has_transcript && transcript >= minimum {
-            transcript
-        } else {
-            0.0
-        };
-        limits
-    } else if has_transcript && limits.transcript < minimum {
-        budget(false)
-    } else {
-        limits
     }
+    limits
 }
 
 const TRANSCRIPT_SCROLL: &str = "live-tx-scroll";
@@ -1800,7 +1757,18 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
     )
 }
 
-fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
+/// The transcript as a titled section of the live page, below the notes. It keeps the
+/// panel's keys so the title, status and rows are found where tests and tools expect them.
+fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
+    col().key("live-transcript-view").w_full().child(
+        col()
+            .key("live-transcript-surface")
+            .w_full()
+            .child(transcript_section(s, live, p)),
+    )
+}
+
+fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     let feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let header = row()
         .w_full()
@@ -1905,7 +1873,7 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
     let body = col()
         .key(TRANSCRIPT_SCROLL)
         .w_full()
-        .max_h(cap - TRANSCRIPT_CHROME_HEIGHT)
+        .max_h(TRANSCRIPT_MAX_HEIGHT - TRANSCRIPT_CHROME_HEIGHT)
         .min_h(0.0)
         .shrink()
         .scroll(ScrollSpec { stick_bottom })
@@ -1922,32 +1890,22 @@ fn transcript_panel(s: &State, live: &Live, p: Palette, cap: f32) -> El {
             .combined(Transition::opacity())
             .springs(pair::SNAP)
     };
-    raised(
-        col()
-            .key("live-panel")
-            .w_full()
-            .radius(16.0)
-            .max_h(cap)
-            .min_h(0.0)
-            .shrink()
-            .clip_rounded(16.0)
-            .transition(transition)
-            .child(header)
-            .child(hairline(p))
-            .child(body),
-        p,
-    )
+    col()
+        .key("live-panel")
+        .w_full()
+        .radius(16.0)
+        .fill(p.card)
+        .border(1.0, p.line)
+        .clip_rounded(16.0)
+        .transition(transition)
+        .child(header)
+        .child(hairline(p))
+        .child(body)
 }
 
-/// The bottom bar: the recording pill next to the Ask pill, with the transcript above.
+/// The bottom bar: the recording pill next to the Ask pill.
 fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    let cap = limits(s).transcript;
-    let panel = s
-        .live
-        .as_ref()
-        .filter(|_| cap > 0.0)
-        .map(|live| transcript_panel(s, live, p, cap));
-    ask::overlay_with(s, k, p, layer, parts_control(s, p), panel).focus_return("live-title")
+    ask::overlay_with(s, k, p, layer, parts_control(s, p), None).focus_return("live-title")
 }
 
 fn recording_facts(s: &State, p: Palette) -> Vec<El> {
@@ -2169,6 +2127,14 @@ fn notes_view(
             .mt(if narrow { 4.0 } else { 10.0 })
             .child(rune::auto_grow(field, 2, 400)),
     );
+    // The transcript is always in the page while recording: a titled section below the
+    // notes, in the same column. Scenes keep `panel_open` so renders can hide or show it.
+    if s.live.as_ref().is_some_and(|live| {
+        matches!(live.phase, Phase::Recording | Phase::Paused)
+            && (!live.scene || live.panel_open)
+    }) {
+        c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(16.0));
+    }
     c
 }
 
@@ -2650,12 +2616,13 @@ mod writer_tests {
     }
 
     #[test]
-    fn panel_budget_preserves_the_document_and_shrinks_transcript_first() {
+    fn panel_budget_preserves_the_document_and_caps_the_thread() {
         for (pane, document) in [(748.0, 340.0), (748.0, 410.0)] {
-            let idle = panel_limits(pane, document, false, true, false);
-            let answer = panel_limits(pane, document, true, true, false);
-            assert!(answer.transcript < idle.transcript);
-            assert!(answer.transcript + answer.thread + 160.0 <= answer.space + 0.1);
+            let idle = panel_limits(pane, document, false, false);
+            let answer = panel_limits(pane, document, true, false);
+            assert_eq!(idle.thread, 0.0);
+            assert!(answer.thread <= 300.0);
+            assert!(answer.thread + 160.0 <= answer.space + 0.1);
             assert!(answer.space + document_height(pane, document) <= pane + 0.1);
         }
     }

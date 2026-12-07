@@ -406,7 +406,8 @@ mod tests {
                     let header = rect("screen-header");
                     let frame = rect("page-frame");
                     let ask = rect("ask-pill");
-                    let panel = rect("live-panel");
+                    let surface = rect("live-transcript-surface");
+                    let notes = rect("live-notes");
                     let context = format!("{phase:?} at {width}x{height} with sidebar open={open}");
                     assert_eq!(
                         rt.state.sidebar_docked(),
@@ -416,13 +417,18 @@ mod tests {
                     assert_eq!(pane[2], width - nav::width(&rt.state), "{context}");
                     assert_eq!(header[0] - frame[0], 16.0, "{context}");
                     assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
-                    assert_eq!(rect("live-notes")[0], header[0], "{context}");
+                    assert_eq!(notes[0], header[0], "{context}");
                     assert_eq!(ask[2], (pane[2] - 32.0).min(640.0), "{context}");
-                    assert_eq!((panel[0], panel[2]), (ask[0], ask[2]), "{context}");
-                    assert!(
-                        panel[3] > 44.0 && panel[1] + panel[3] <= ask[1],
-                        "{context}"
-                    );
+                    // The transcript is an in-page section below the notes, in the same
+                    // column, never a floating overlay above the dock.
+                    assert_eq!(surface[0], notes[0], "{context}");
+                    assert!(surface[1] >= notes[1] + notes[3], "{context}");
+                    let panel = rt
+                        .elements()
+                        .into_iter()
+                        .find(|el| el.key.as_deref() == Some("live-panel"))
+                        .unwrap_or_else(|| panic!("missing live-panel"));
+                    assert!(!panel.path.contains("ask-overlay"), "{context}");
                     assert!(
                         (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
                         "{context}"
@@ -476,10 +482,16 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         let elements = rt.elements();
+        // The section stays in the page even with a long answer: no toggle hides it.
+        let panel = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("live-panel"))
+            .expect("transcript section stays in the page");
+        assert!(!panel.path.contains("ask-overlay"));
         assert!(elements.iter().all(|e| {
             !matches!(
                 e.key.as_deref(),
-                Some("live-panel" | "meeting-transcript" | "live-panel-hide")
+                Some("meeting-transcript" | "live-panel-hide")
             ) && !matches!(
                 e.label.as_deref(),
                 Some("Show transcript" | "Hide transcript")
@@ -669,7 +681,7 @@ mod tests {
     }
 
     #[test]
-    fn live_transcript_empty_copy_is_reachable_at_the_mount_boundary() {
+    fn live_transcript_empty_copy_is_reachable_in_the_page() {
         const DELAYED: &str =
             "Nothing has come from Hex yet. The full transcript still appears after you stop.";
 
@@ -699,33 +711,11 @@ mod tests {
             };
             let mut rt = live_transcript_runtime(live);
             settle_transcript(&mut rt);
-            assert!(rt.find("live-panel").is_some(), "{phase:?} at 360x480");
-
-            // Find the first mounted whole-pixel height through the real view.
-            let resize = |rt: &mut Runtime<State>, height| {
-                rt.set_viewport((360.0, height as f32), 1.0);
-                settle_transcript(rt);
-            };
-            let (mut hidden, mut mounted) = (400, 480);
-            resize(&mut rt, hidden);
-            assert!(rt.find("live-panel").is_none(), "{phase:?} at 360x{hidden}");
-            while mounted - hidden > 1 {
-                let height = (mounted + hidden) / 2;
-                resize(&mut rt, height);
-                if rt.find("live-panel").is_some() {
-                    mounted = height;
-                } else {
-                    hidden = height;
-                }
-            }
-            resize(&mut rt, mounted);
-            let panel_height = rt.presented("live-panel").unwrap().0[3];
-            assert!(
-                (73.0..=74.0).contains(&panel_height),
-                "{phase:?}: {panel_height}"
-            );
-            for height in [mounted, 480] {
-                resize(&mut rt, height);
+            // The section is always in the page while recording: no height hides it.
+            for height in [480.0, 900.0] {
+                rt.set_viewport((360.0, height), 1.0);
+                settle_transcript(&mut rt);
+                assert!(rt.find("live-panel").is_some(), "{phase:?} at 360x{height}");
                 let context = format!("{phase:?} delayed={delayed} at 360x{height}");
                 assert_empty_transcript_copy(&mut rt, &copy, &context);
                 assert_eq!(
@@ -741,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn live_transcript_focus_stays_safe_across_feed_changes_and_panel_removal() {
+    fn live_transcript_focus_stays_safe_across_feed_changes() {
         crate::test_paths::isolate();
         let mut rt = live_transcript_runtime(Live::new(Phase::Recording, Default::default()));
         let work = rt.state.capture_live_work();
@@ -807,11 +797,12 @@ mod tests {
         );
         rt.set_viewport((360.0, 480.0), 1.0);
         settle_transcript(&mut rt);
-        assert!(rt.find(TRANSCRIPT_SCROLL).is_none());
+        // The section stays in the page at short heights, so focus stays on it.
+        assert!(rt.find(TRANSCRIPT_SCROLL).is_some());
         let after = focused(&rt);
         press_space(&mut rt);
         for focus in [after, focused(&rt)] {
-            assert_eq!(focus.unwrap().key.as_deref(), Some("live-title"));
+            assert_eq!(focus.unwrap().key.as_deref(), Some(TRANSCRIPT_SCROLL));
         }
     }
 
@@ -878,7 +869,7 @@ mod tests {
                 .expect("transcript recovery copy")
         };
         let [x, y, w, h] = rt.presented("live-panel").unwrap().0;
-        assert_eq!(w, 271.0);
+        assert_eq!(x, element(&rt, "live-notes").rect[0]);
         let title = rt.presented("live-panel-title").unwrap().0;
         let before = recovery(&rt);
         assert!(before.visible[3] + 1.0 < before.rect[3]);
@@ -920,14 +911,15 @@ mod tests {
             rt.set_viewport((360.0, height), 1.0);
             rt.settle_all();
             rt.frame(0.0);
+            // The section stays in the page at short heights: it scrolls with the
+            // document instead of unmounting for the dock.
             for key in ["live-panel", "live-panel-title", "live-panel-note", SCROLL] {
                 assert!(
-                    rt.find(key).is_none(),
-                    "{key} mounted at {height}px without room for the body"
+                    rt.find(key).is_some(),
+                    "{key} missing in the page at {height}px"
                 );
             }
         }
-        assert!(element(&rt, "live-title").focused);
         rt.set_viewport((360.0, 600.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
