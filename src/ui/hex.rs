@@ -1922,7 +1922,9 @@ impl State {
             meeting: self.hex_live_meeting_id().map(str::to_owned),
             retired: false,
         });
+        let root = self.store.root.clone();
         self.hex_spawn_record_command(RecordCommand::Start(sequence), move |engine| {
+            engine.ensure_recording_indicator_hidden(&root);
             Msg::StartDone(sequence, engine.record_start(None, &cached))
         });
     }
