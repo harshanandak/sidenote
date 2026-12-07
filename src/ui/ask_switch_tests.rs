@@ -3754,12 +3754,14 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
             Some("ask-connection")
         );
         assert!(rt.find("ask-connection").is_some());
+        // Settings mounts no Ask UI, even with Ask open and a model error.
         rt.update(|s, _| {
             s.ask_open = true;
             s.runner_error = Some("Synthetic model error".into());
         });
         settle_ask_bar(&mut rt);
-        assert!(rt.find("ask-options").is_some());
+        assert!(rt.find("ask-options").is_none());
+        assert!(rt.find("ask-pill").is_none());
     }
 }
 
