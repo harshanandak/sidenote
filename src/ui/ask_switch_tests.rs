@@ -8116,3 +8116,121 @@ fn memory_ask_keeps_the_top_paragraph_when_a_detail_reflows_the_thread() {
         }
     }
 }
+
+/// After Stop the live page writes notes with the stopped meeting still attached: Ask stays on
+/// that meeting instead of falling back to every meeting.
+#[test]
+fn stopped_meeting_ask_stays_on_that_meeting_while_notes_are_made() {
+    if in_parent("stopped_meeting_ask_stays_on_that_meeting_while_notes_are_made") {
+        return;
+    }
+    let mut rt = page();
+    rt.update(|s, _| {
+        super::live::parts_scene(s, "writing");
+        assert_eq!(s.live.as_ref().unwrap().phase, live::Phase::Making);
+        assert_eq!(
+            s.live.as_ref().unwrap().session.as_ref().unwrap().id,
+            MEETING
+        );
+        s.selected = None;
+        s.live_open = true;
+        s.load_saved();
+    });
+    assert!(rt.state.on_live());
+    rt.update(|s, _| {
+        s.store
+            .append_message(
+                MEETING,
+                Message {
+                    role: "user".into(),
+                    text: "Synthetic stopped question".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.load_saved();
+    });
+    settle_ask_bar(&mut rt);
+    assert_eq!(rt.state.ask_meeting_id(), Some(MEETING));
+    assert_eq!(rt.state.ask_key(), MEETING);
+    let caption = element(&rt, "ask-caption");
+    let shown = caption
+        .text
+        .clone()
+        .or(caption.label.clone())
+        .unwrap_or_default();
+    assert!(shown.contains("this meeting"), "{shown:?}");
+    assert!(!shown.contains("all your meetings"), "{shown:?}");
+}
+
+/// A paused meeting keeps its Ask scope: the same stopped-meeting setup one phase earlier.
+#[test]
+fn paused_meeting_ask_stays_on_that_meeting() {
+    if in_parent("paused_meeting_ask_stays_on_that_meeting") {
+        return;
+    }
+    let mut rt = page();
+    rt.update(|s, _| {
+        super::live::parts_scene(s, "paused");
+        assert_eq!(s.live.as_ref().unwrap().phase, live::Phase::Paused);
+        assert_eq!(
+            s.live.as_ref().unwrap().session.as_ref().unwrap().id,
+            MEETING
+        );
+        s.selected = None;
+        s.live_open = true;
+        s.load_saved();
+    });
+    assert!(rt.state.on_live());
+    rt.update(|s, _| {
+        s.store
+            .append_message(
+                MEETING,
+                Message {
+                    role: "user".into(),
+                    text: "Synthetic paused question".into(),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        s.load_saved();
+    });
+    settle_ask_bar(&mut rt);
+    assert_eq!(rt.state.ask_meeting_id(), Some(MEETING));
+    assert_eq!(rt.state.ask_key(), MEETING);
+    let caption = element(&rt, "ask-caption");
+    let shown = caption
+        .text
+        .clone()
+        .or(caption.label.clone())
+        .unwrap_or_default();
+    assert!(shown.contains("this meeting"), "{shown:?}");
+    assert!(!shown.contains("all your meetings"), "{shown:?}");
+}
+
+/// While the meeting still records, Ask stays in the live-chat scope, not the meeting key.
+#[test]
+fn recording_meeting_ask_stays_in_the_live_chat_scope() {
+    if in_parent("recording_meeting_ask_stays_in_the_live_chat_scope") {
+        return;
+    }
+    let mut rt = page();
+    rt.update(|s, _| {
+        super::live::parts_scene(s, "recording");
+        assert_eq!(s.live.as_ref().unwrap().phase, live::Phase::Recording);
+        assert_eq!(
+            s.live.as_ref().unwrap().session.as_ref().unwrap().id,
+            MEETING
+        );
+        s.selected = None;
+        s.live_open = true;
+        s.hex.status = Some(Ok(hex_engine_recording()));
+        s.load_saved();
+    });
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.on_live());
+    assert!(rt.state.ask_live_meeting());
+    assert!(rt.state.ask_current_live());
+    assert_eq!(rt.state.ask_meeting_id(), None);
+    assert_ne!(rt.state.ask_key(), MEETING);
+}

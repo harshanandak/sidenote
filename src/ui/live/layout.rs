@@ -327,4 +327,35 @@ mod tests {
             }
         }
     );
+
+    facts_fixture!(note_frame_keeps_back_inside_the_column, |rt| {
+        for (size, desktop) in [((1320.0, 820.0), true), ((390.0, 780.0), false)] {
+            rt.set_viewport(size, 1.0);
+            rt.update(|s, _| {
+                s.sidebar_open.set(desktop);
+                s.drawer_open.set(false);
+                parts_scene(s, "recording");
+            });
+            settle(&mut rt);
+            for scene in ["recording", "finishing", "writing"] {
+                rt.update(|s, _| {
+                    s.hex = Default::default();
+                    parts_scene(s, scene);
+                });
+                settle(&mut rt);
+                let row = element(&rt, "live-title-row").rect;
+                let back = element(&rt, "live-back").rect;
+                let title = element(&rt, "live-title").rect;
+                assert_eq!(back, [row[0], row[1] + 1.0, 30.0, 30.0], "{scene} {size:?}");
+                assert!(
+                    back[0] >= row[0] - 0.01,
+                    "{scene} {size:?}: {back:?} vs {row:?}"
+                );
+                assert!(
+                    title[0] > back[0] + 30.0,
+                    "{scene} {size:?}: {title:?} vs {back:?}"
+                );
+            }
+        }
+    });
 }

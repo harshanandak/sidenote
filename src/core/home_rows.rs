@@ -1,7 +1,9 @@
-//! Task row derivation for Home, reusable by a later startup preview.
+//! Row derivation shared by Home and the startup preview.
 //!
 //! Pure data in, plain structs out: no Rune, palette or other UI types.
-//! Every row carries a stable id that includes its kind.
+//! Home renders these rows and the startup preview stores them; both call
+//! the helpers below, so the rules live here exactly once. Every row
+//! carries an id that includes its kind.
 use super::{Meeting, TaskItem, TaskStatus, Teams, is_cleared, people};
 use chrono::{DateTime, Local, NaiveDate};
 use std::collections::HashMap;
@@ -22,6 +24,9 @@ pub struct TaskRow {
     pub overdue: bool,
 }
 
+/// Position-based brief ids: a row inserted above shifts every id below it.
+/// Home renders text and attribution, so content hashes would churn stored
+/// previews for no rendered change; documented, not stabilised.
 pub fn brief_row_id(kind: &str, position: usize) -> String {
     format!("brief-{kind}-{position}")
 }
@@ -163,6 +168,8 @@ pub fn needs_you(task: &TaskItem, owner: &str, teams: &Teams) -> bool {
     !task.done && task.status != TaskStatus::Waiting && owned_by_you(task, owner, teams)
 }
 
+/// Needs-you and waiting rows, most urgent first. `overdue` is per row in
+/// both lists; Home's late tile counts only needs-you rows (`late_tasks`).
 pub fn task_sections(
     tasks: &[TaskItem],
     owner: &str,
@@ -274,7 +281,7 @@ mod tests {
             assert!(seen.insert(row.id.clone()), "duplicate {}", row.id);
             assert_eq!(row.overdue, tasks[row.index].is_overdue(today));
         }
-        // Same todo index in different meetings still differs via the meeting id.
+        // Same todo index in different needs-you meetings still differs via the meeting id.
         assert_ne!(needs[0].id, needs[1].id);
     }
 
