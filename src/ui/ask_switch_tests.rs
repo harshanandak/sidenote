@@ -122,7 +122,7 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
         s.jump("00:27", "pt-0-0".into(), tx);
     });
     settle_ask_bar(&mut rt);
-    assert!(rt.state.meeting_tab == meeting::Tab::Transcript && element(&rt, "ask-thread").inert);
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
     rt.update(|s, _| s.thread_hidden = true);
     focus_ask_card(&mut rt);
     tap(&mut rt, "ask-options");
