@@ -62,6 +62,18 @@ pub enum Tab {
     Notes,
 }
 
+/// The saved page's three views, in tab order. The reading switch
+/// (`reading::view_switch`) and the legacy tab row (`tab_row`) share these labels so the
+/// Summary / Your notes / Transcript names cannot drift apart. Their element keys stay
+/// per path: the reading switch uses `segment{i}`/`meeting-transcript` while the legacy
+/// row uses `tab-summary`/`tab-notes`/`tab-transcript`
+/// (`ask_switch_tests::the_ask_bar_is_centered_at_each_meeting_reading_width` pins both).
+pub(super) const MEETING_TAB_LABELS: [&str; 3] = ["Summary", "Your notes", "Transcript"];
+/// Element keys for the reading switch, in the same order as [`MEETING_TAB_LABELS`].
+pub(super) const READING_TAB_KEYS: [&str; 3] = ["segment0", "segment1", "meeting-transcript"];
+/// Element keys for the legacy tab row, in the same order as [`MEETING_TAB_LABELS`].
+pub(super) const LEGACY_TAB_KEYS: [&str; 3] = ["tab-summary", "tab-notes", "tab-transcript"];
+
 /// Shared width for the Ask stack and the live page.
 pub const COLUMN: f32 = 620.0;
 /// The widest the other reading pages get; lines stay near 80 characters.
@@ -380,8 +392,8 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
     let covers = panel_on && s.transcript_covers();
     let mut tabs = row().gap(14.0).items_end().min_w(0.0).child(
         tab_button(
-            "tab-summary",
-            "Summary",
+            LEGACY_TAB_KEYS[0],
+            MEETING_TAB_LABELS[0],
             None,
             tab == Tab::Summary && !covers,
             false,
@@ -395,8 +407,8 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
     if !m.notes.is_empty() {
         tabs = tabs.child(
             tab_button(
-                "tab-notes",
-                "Your notes",
+                LEGACY_TAB_KEYS[1],
+                MEETING_TAB_LABELS[1],
                 None,
                 tab == Tab::Notes && !covers,
                 false,
@@ -411,8 +423,8 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
     if !m.lines.is_empty() {
         tabs = tabs.child(
             tab_button(
-                "tab-transcript",
-                "Transcript",
+                LEGACY_TAB_KEYS[2],
+                MEETING_TAB_LABELS[2],
                 None,
                 covers,
                 panel_on && !covers,

@@ -171,17 +171,13 @@ fn view_switch(s: &State, k: &Kit, p: Palette) -> El {
         .key("meeting-view")
         .label("Meeting view")
         .children(
-            ["Summary", "Your notes", "Transcript"]
+            MEETING_TAB_LABELS
                 .into_iter()
                 .enumerate()
                 .map(|(index, name)| {
                     let on = index == selected;
                     row()
-                        .key(if index == 2 {
-                            "meeting-transcript".into()
-                        } else {
-                            format!("segment{index}")
-                        })
+                        .key(READING_TAB_KEYS[index].to_owned())
                         .role("radio")
                         .label(name)
                         .position_in_set(index + 1, 3)
@@ -2331,6 +2327,64 @@ mod tests {
             let returned = last_note(&rt);
             assert!(returned.visible[3] > 0.0, "{width}");
             assert_eq!(returned.scrolled[1], offset);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn saved_tabs_stay_anchored_at_every_width() {
+        if reading_test_in_parent("saved_tabs_stay_anchored_at_every_width") {
+            return;
+        }
+        let id = header_fixture(101, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir().join(&id).join("notes.md"),
+            "Bring paper maps.\n",
+        )
+        .unwrap();
+        for size in HEADER_VIEWPORTS {
+            let mut rt = reading_page_at(Some(&id), size, None);
+            assert_isolated_catalog(&rt, &[&id]);
+            for (key, label) in
+                READING_TAB_KEYS
+                    .into_iter()
+                    .zip(["Summary", "Your notes", "Transcript"])
+            {
+                assert_eq!(element(&rt, key).label.as_deref(), Some(label));
+            }
+            // The selected label is bold, so the row's width may change; its anchor must not.
+            let anchor = |rt: &Runtime<State>| {
+                let r = element(rt, "meeting-view").rect;
+                (r[0], r[1], r[3])
+            };
+            let title = element(&rt, "meeting-title").rect;
+            let tabs = element(&rt, "meeting-view").rect;
+            assert!(tabs[1] >= title[1] + title[3], "tab row at {size:?}");
+            let column = element(&rt, "sec-context").rect;
+            for tab in READING_TAB_KEYS {
+                press_visible(&mut rt, tab);
+                let view = element(&rt, "meeting-view").rect;
+                let moved = format!("{tab} moves the tab row at {size:?}");
+                assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]), "{moved}");
+                assert!(view[1] >= title[1] + title[3], "{tab} at {size:?}");
+            }
+            assert!(rt.state.transcript_open);
+            let transcript = element(&rt, "meeting-transcript-surface").rect;
+            assert_eq!(
+                (transcript[0], transcript[2]),
+                (column[0], column[2]),
+                "transcript column at {size:?}"
+            );
+            rt.update(|_, tx| tx.scroll_to_bottom_instant("transcript-scroll"));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]));
+            press_visible(&mut rt, READING_TAB_KEYS[0]);
+            assert!(!rt.state.transcript_open);
+            rt.update(|_, tx| tx.scroll_to_bottom_instant("meeting-scroll"));
+            rt.settle_all();
+            rt.frame(0.0);
+            assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]));
         }
         isolated_process::acknowledge_pass();
     }
