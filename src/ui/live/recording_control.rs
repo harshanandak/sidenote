@@ -593,8 +593,7 @@ mod tests {
         };
         let region = transcript_element(rt, TRANSCRIPT_SCROLL);
         assert_eq!(region.role, "region", "{context}");
-        // The section sits in the page flow below the notes: drive the page to the
-        // bottom, which reveals the copy, then assert it is fully visible.
+        // Drive the page to the bottom to reveal the copy, then assert it is fully visible.
         rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
         settle_transcript(rt);
         assert!(
@@ -814,8 +813,7 @@ mod tests {
         };
         let before = recovery(&rt);
         assert!(before.visible[3] + 1.0 < before.rect[3]);
-        // The long error overflows the section body, and the section sits below the
-        // fold: drive the page and then the region to the bottom to reveal the copy.
+        // Long error overflows the body; the section sits below the fold: drive page, then region.
         for _ in 0..24 {
             let shown = recovery(&rt);
             if shown.visible[3] + 1.0 >= shown.rect[3] {
@@ -851,8 +849,7 @@ mod tests {
         assert_eq!(rt.presented("live-panel-title").unwrap().0, title);
         assert!(rt.find("live-panel-hide").is_none());
 
-        // Back to the short error: the tall viewport fits the whole copy, so the
-        // region below asserts the body without an inner scroll again.
+        // Back to the short error for the tall-viewport asserts below.
         rt.update(|s, tx| {
             s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(short.clone());
             crate::ui::poll(s, 0.0, tx);

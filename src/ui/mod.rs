@@ -4706,7 +4706,7 @@ fn core_spec() -> AppSpec<State> {
                 s.live = Some(live::Live::scene(live::Phase::Starting, None));
                 s.live_open = true;
             }),
-            // Notes typed while recording, the transcript section open, and the section before the
+            // Notes typed while recording, the transcript panel open, and the panel before the
             // first line. The notes and lines are invented.
             ("live-notes-typed", |s| {
                 scene_live(s, SCENE_NOTES, &[], false)
