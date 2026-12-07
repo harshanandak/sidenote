@@ -108,7 +108,7 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     if in_parent("ask_options_read_only_and_history_use_the_current_conversation") {
         return;
     }
-    let mut rt = page_with_cited_point_at((360.0, 480.0));
+    let mut rt = page_with_cited_point_at((360.0, 800.0));
     rt.update(|s, tx| {
         s.saved.messages.resize(
             8,
@@ -3841,10 +3841,10 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
         });
         settle_ask_bar(&mut rt);
         assert!(!rt.state.on_live());
-        rt.update(|_, tx| tx.focus("meeting-transcript", true));
+        rt.update(|_, tx| tx.focus("segment0", true));
         rt.frame(0.0);
         poll_ask_bar(&mut rt);
-        assert!(element(&rt, "meeting-transcript").focused);
+        assert!(element(&rt, "segment0").focused);
         assert!(!rt.state.ask_open);
     }
 }

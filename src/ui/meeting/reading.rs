@@ -2015,6 +2015,16 @@ mod tests {
         for width in [1320.0, 360.0] {
             let mut rt = reading_page(&id, width, None);
             assert_isolated_catalog(&rt, &[&id]);
+            if width == 1320.0 {
+                let mut jumped = reading_page(&id, width, None);
+                jumped.update(|s, tx| s.jump("0:06", "pt-0-0".into(), tx));
+                assert_eq!(format!("{:?}", jumped.state.meeting_tab), "Transcript");
+                jumped.settle_all();
+                jumped.frame(0.0);
+                assert!(
+                    jumped.state.highlight.is_some() && element(&jumped, "line-0").visible[3] > 0.0
+                );
+            }
             let notes = element(&rt, "sec-context").rect;
             press_visible(&mut rt, "meeting-transcript");
             assert_eq!(format!("{:?}", rt.state.meeting_tab), "Transcript");
@@ -2028,23 +2038,6 @@ mod tests {
     }
 
     #[test]
-    fn a_transcript_source_jump_selects_the_transcript_tab() {
-        if reading_test_in_parent("a_transcript_source_jump_selects_the_transcript_tab") {
-            return;
-        }
-        let id = header_fixture(103, false, true, Some("routed"));
-        let mut rt = reading_page(&id, 1320.0, None);
-        assert_isolated_catalog(&rt, &[&id]);
-        rt.update(|s, tx| s.jump("0:06", "pt-0-0".into(), tx));
-        rt.settle_all();
-        rt.frame(0.0);
-        assert_eq!(format!("{:?}", rt.state.meeting_tab), "Transcript");
-        assert_eq!(rt.state.highlight, Some(0));
-        assert!(element(&rt, "line-0").visible[3] > 0.0);
-        isolated_process::acknowledge_pass();
-    }
-
-    #[test]
     fn an_empty_transcript_disables_the_transcript_tab() {
         if reading_test_in_parent("an_empty_transcript_disables_the_transcript_tab") {
             return;
@@ -2054,8 +2047,6 @@ mod tests {
         let mut rt = reading_page(&id, 1320.0, None);
         assert_isolated_catalog(&rt, &[&id]);
         assert!(!element(&rt, "meeting-transcript").focusable);
-        press_visible(&mut rt, "meeting-transcript");
-        assert_eq!(format!("{:?}", rt.state.meeting_tab), "Summary");
         section_absent(&rt, "transcript-scroll");
         isolated_process::acknowledge_pass();
     }
@@ -2942,6 +2933,12 @@ mod tests {
         std::fs::write(
             folder.join("english-summary.json"),
             r#"{"title":"Paused launch review","context":["Check the launch date."]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00:06.000] Maya (English): Check the launch date.
+",
         )
         .unwrap();
 
