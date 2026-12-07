@@ -2044,7 +2044,7 @@ mod tests {
         }
         let id = header_fixture(104, false, true, Some("routed"));
         std::fs::remove_file(core::meetings_dir().join(&id).join("english-transcript.md")).unwrap();
-        let mut rt = reading_page(&id, 1320.0, None);
+        let rt = reading_page(&id, 1320.0, None);
         assert_isolated_catalog(&rt, &[&id]);
         assert!(!element(&rt, "meeting-transcript").focusable);
         section_absent(&rt, "transcript-scroll");
@@ -2286,6 +2286,12 @@ mod tests {
             "verify": vec!["Check the launch date with the team."; 30],
         });
         std::fs::write(folder.join("english-summary.json"), summary.to_string()).unwrap();
+        std::fs::write(
+            folder.join("english-transcript.md"),
+            "[00:00:06.000] Maya (English): Check the schedule.
+",
+        )
+        .unwrap();
         let notes = format!("{}\n{LAST_NOTE}", "Check the schedule.\n".repeat(80));
         std::fs::write(folder.join("notes.md"), notes).unwrap();
 
