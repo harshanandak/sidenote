@@ -2209,7 +2209,6 @@ fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: 
         .size(30.0, 30.0)
         .px(0.0)
         .on_press(State::leave_live),
-        pin_back: meeting::strip(s),
         title_action: more.unwrap_or_else(el),
         align_action_to_top: meeting::phone(s),
         gutter: 0.0,
