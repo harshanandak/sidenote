@@ -962,6 +962,42 @@ pub fn transcript_height(s: &State) -> f32 {
     (s.pane_h.get() * 0.34).clamp(minimum, 320.0)
 }
 
+pub(in crate::ui) fn stacked_transcript(s: &State) -> bool {
+    if s.meeting_ui.tabs || wide(s) {
+        return false;
+    }
+    let Some(m) = s.current() else {
+        return false;
+    };
+    let tasks = s
+        .tasks
+        .all
+        .iter()
+        .any(|t| t.meeting_id == m.id && !t.manual);
+    let task_notice = notes_status::job(s, m).is_some_and(|job| {
+        matches!(
+            job.state,
+            core::notes::JobState::Done {
+                tasks_failed: true,
+                ..
+            }
+        )
+    });
+    tasks
+        || task_notice
+        || !m.summary.todo.is_empty()
+        || !m.summary.to_settle.is_empty()
+        || crate::ui::memory::settled::meeting_count(s, m) > 0
+}
+
+pub(in crate::ui) fn transcript_line_scroll(s: &State) -> &'static str {
+    if stacked_transcript(s) {
+        "transcript-lines-scroll"
+    } else {
+        "transcript-scroll"
+    }
+}
+
 fn measured_height(key: &str) -> f32 {
     rune::memo::layout_with(key, |rect| rect[3]).unwrap_or_default()
 }
@@ -1080,23 +1116,30 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     };
     main = main.children(notes_frame);
     if transcript {
-        main = main.child(
-            col()
-                .key("meeting-transcript-view")
-                .focus_return("meeting-transcript")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .px(side)
-                .child(
-                    col()
-                        .key("meeting-transcript-surface")
-                        .w_full()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .child(transcript_panel(s, k, m, false, true, p)),
-                ),
-        );
+        let surface = col()
+            .key("meeting-transcript-surface")
+            .w_full()
+            .child(transcript_panel(s, k, m, false, true, p));
+        let view = col()
+            .key("meeting-transcript-view")
+            .focus_return("meeting-transcript")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0);
+        main = main.child(if stacked_transcript(s) {
+            view.child(ask::page_scroll(
+                s,
+                col()
+                    .w_full()
+                    .px(side)
+                    .pb(bottom_pad)
+                    .child(surface.h(transcript_height(s)))
+                    .child(rail(s, m, p).mt(roles::SECTION_TOP)),
+                "transcript-scroll",
+            ))
+        } else {
+            view.px(side).child(surface.grow(1.0).min_h(0.0))
+        });
     }
     let dock = col()
         .key("meeting-bottom-bar")
@@ -2048,6 +2091,37 @@ mod tests {
         assert_isolated_catalog(&rt, &[&id]);
         assert!(!element(&rt, "meeting-transcript").focusable);
         section_absent(&rt, "transcript-scroll");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn phone_transcript_stacks_tasks_below_the_card() {
+        if reading_test_in_parent("phone_transcript_stacks_tasks_below_the_card") {
+            return;
+        }
+        let id = header_fixture(103, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            r#"{"title":"Workshop","made_by":{"language_passes":"routed"},"topics":[{"title":"Venue","points":[{"type":"decided","text":"Book the hall.","at":["00:06"]}]}],"todo":[{"task":"Set up table"}]}"#,
+        )
+        .unwrap();
+        let mut rt = header_list((360.0, 600.0), false, &[&id], Some(&id));
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "meeting-transcript");
+        let card = element(&rt, "transcript-panel").rect;
+        let tasks = element(&rt, "meeting-task-count").rect;
+        let copy = element(&rt, "transcript-copy").rect;
+        assert!(
+            tasks[1] >= card[1] + card[3],
+            "Tasks heading at {tasks:?} must start below the transcript card at {card:?}"
+        );
+        assert!(
+            copy[0] >= card[0]
+                && copy[1] >= card[1]
+                && copy[0] + copy[2] <= card[0] + card[2]
+                && copy[1] + copy[3] <= card[1] + card[3],
+            "Copy transcript at {copy:?} must stay inside the transcript card at {card:?}"
+        );
         isolated_process::acknowledge_pass();
     }
 
