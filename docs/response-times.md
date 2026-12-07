@@ -52,10 +52,6 @@ desktop replay, scroll gesture completion, stage-level pipeline timings and
 calibrated release budgets for follow-up. Headless scene rendering does not call
 the desktop frame hook and cannot validate presentation. Do not use the existing
 real-meeting launch probe to qualify this feature.
-The isolated `response-time-large` scene supplies 2,000 synthetic meetings and a
-10,000-line transcript. The `response-time-search` render target scripts search,
-meeting selection and finder input; this is a layout replay, not timing proof.
-
 Validation on this laptop is limited to formatting, default/ASR/server Clippy,
 build and test compilation with `--no-run`. Tests, benchmarks, app launches,
 installed data, listener operations and GitHub writes are outside this run.

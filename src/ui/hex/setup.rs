@@ -7,7 +7,6 @@ const CHECK_FAILED: &str =
 const OPEN_HEX_SPAWN_FAILED: &str = "Could not open Hex. Open it from the Start menu.";
 pub(super) fn install_scene() -> bool {
     rune::tooling::headless_run().is_some()
-        || sidenote::env_var("SIDENOTE_BENCH_OFFSCREEN").is_some()
 }
 
 impl State {

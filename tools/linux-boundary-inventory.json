@@ -473,8 +473,6 @@
 
   "src/ui/ask_switch_tests.rs": "4dd0bc2fc685f008a8c1b7032122a594bbd27e72136a5d3c7b399869b508723a",
 
-  "src/ui/benchmark.rs": "7c5b6220e59d63f340be6f1355bb636a7d6dd988ad35abb8d89d1dbfa4a36581",
-
   "src/ui/check.rs": "4f31bf7f246b3e764b5facb6cce14bc3db6b8f18f82dd65aa8d35aae8cf60fed",
 
   "src/ui/cloud_ask.rs": "32d6578dcff6bc56acab4ee26112c89174dca7c5f38f3ab89460a4142928f6a9",
