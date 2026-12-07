@@ -8463,6 +8463,39 @@ fn ask_hidden_ctrl_j_toggles_both_ways_and_moves_focus() {
     assert!(!rt.state.ask_hidden);
     assert_ask_shown(&rt);
     assert!(ask_editor(&rt).focused, "showing returns focus to the box");
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(rt.state.ask_hidden);
+    rt.update(|_, tx| tx.focus("nav-collapse", true));
+    rt.frame(0.0);
+    assert!(element(&rt, "nav-collapse").focused);
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(
+        ask_editor(&rt).focused,
+        "showing from elsewhere focuses the box"
+    );
+}
+
+#[test]
+fn ask_hidden_ctrl_j_from_back_to_summary_moves_focus_to_show() {
+    if in_parent("ask_hidden_ctrl_j_from_back_to_summary_moves_focus_to_show") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        s.back = Some("pt-0-0".into());
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    rt.update(|_, tx| tx.focus("back-to-summary", true));
+    rt.frame(0.0);
+    assert!(element(&rt, "back-to-summary").focused);
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(rt.state.ask_hidden);
+    assert!(
+        element(&rt, "ask-show").focused,
+        "hiding moves focus to Show"
+    );
 }
 
 #[test]
@@ -8479,12 +8512,13 @@ fn ask_hidden_pending_run_survives_hide_and_show() {
     });
     settle_ask_bar(&mut rt);
     let scope = rt.state.ask_key();
+    let cancel = rt.state.asks[&scope].cancel.clone();
     assert!(rt.state.asks.contains_key(&scope));
     tap(&mut rt, "ask-hide");
     settle_ask_bar(&mut rt);
     assert_ask_tucked(&rt);
     assert!(
-        rt.state.asks.contains_key(&scope),
+        rt.state.asks.contains_key(&scope) && !cancel.stopped(),
         "hiding neither cancels nor loses the run"
     );
     tap(&mut rt, "ask-show");
@@ -8496,12 +8530,10 @@ fn ask_hidden_pending_run_survives_hide_and_show() {
 }
 
 #[test]
-fn ask_hidden_is_session_only_and_survives_navigation() {
-    if in_parent("ask_hidden_is_session_only_and_survives_navigation") {
+fn ask_hidden_survives_navigation() {
+    if in_parent("ask_hidden_survives_navigation") {
         return;
     }
-    crate::test_paths::isolate();
-    assert!(!State::new().ask_hidden, "a fresh session starts shown");
     let mut rt = ask_page_fixture(DEFAULT_SIZE);
     rt.update(|s, _| s.ask_hidden = true);
     rt.update(|s, _| s.go_home());

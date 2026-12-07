@@ -270,26 +270,40 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
 
 /// Hiding never cancels a run: the thread and its pending answer stay in `asks` and
 /// `saved` so showing again restores them. Focus inside Ask moves to the Show button
-/// so it is never lost; showing again from the Show button returns it to the box.
+/// so it is never lost; showing always returns it to the box.
 impl State {
     pub(super) fn toggle_ask_hidden(&mut self, tx: &mut Tx) {
+        self.toggle_ask_hidden_focus(tx, false);
+    }
+
+    fn toggle_ask_hidden_inside(&mut self, tx: &mut Tx) {
+        self.toggle_ask_hidden_focus(tx, true);
+    }
+
+    fn toggle_ask_hidden_focus(&mut self, tx: &mut Tx, focus_inside: bool) {
         self.ask_hidden = !self.ask_hidden;
         if self.ask_hidden {
             self.ask_settings.scope_open = false;
             close_model_picker(self);
-            let inside = self.question.focused
-                || tx
-                    .focused()
-                    .is_some_and(|key| key == "ask-hide" || key.starts_with("ask-"));
-            if inside {
+            if focus_inside || self.question.focused {
                 self.question.focused = false;
                 tx.focus_when_shown("ask-show", true);
             }
-        } else if tx.focused() == Some("ask-show") {
+        } else {
             self.question.focused = true;
             tx.focus_when_shown("ask-input", tx.focus_visible());
         }
     }
+}
+
+/// Ctrl+J reaching Ask's own tree means the focus is inside it, whatever key the
+/// focused control or link reports to the window handler.
+fn hide_toggle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if !e.is_command('j') {
+        return false;
+    }
+    s.toggle_ask_hidden_inside(tx);
+    true
 }
 
 /// "Thinking, 12 s", then "Thinking, 1 min 5 s".
@@ -773,9 +787,12 @@ fn mount_ask_menu(
         .transition(motion)
         .token_motion(k.motion.overlay)
         .focus_return(return_to)
-        .on_key(move |s, e, tx| match key {
-            PICKER_KEY => picker_key(s, e, tx),
-            _ => type_in_question(s, e, tx),
+        .on_key(move |s, e, tx| {
+            hide_toggle_key(s, e, tx)
+                || match key {
+                    PICKER_KEY => picker_key(s, e, tx),
+                    _ => type_in_question(s, e, tx),
+                }
         })
         .modal(true, close);
     layer.push(rune_kit::scrim(format!("{key}-scrim"), close).fill(rune::Color::TRANSPARENT));
@@ -1806,7 +1823,7 @@ fn hide_button(p: Palette) -> El {
     .help("Hide Ask (Ctrl+J)")
     .help_above()
     .preserve_focus_on_press(true)
-    .on_press_tx(|s: &mut State, tx| s.toggle_ask_hidden(tx))
+    .on_press_tx(|s: &mut State, tx| s.toggle_ask_hidden_inside(tx))
 }
 
 /// While hidden the dock mounts no pill, prompt row or thread. The same corner keeps a
@@ -2251,7 +2268,7 @@ fn place(s: &State, stack: El, bottom_inset: f32) -> El {
             .items_center()
             .child(stack)
     };
-    overlay.pb(bottom_inset)
+    overlay.on_key(hide_toggle_key).pb(bottom_inset)
 }
 
 #[cfg(test)]
