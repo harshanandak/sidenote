@@ -175,6 +175,63 @@ fn write_atomic_checked(
     store_io::atomic_write_checked(&target, &bytes, check)
 }
 
+/// 152a publisher: publish finished Home rows atomically
+/// (row mapping from live Home rendering lands in a follow-up).
+#[cfg_attr(not(test), allow(dead_code))]
+mod publisher {
+    use super::{HomePreview, write_atomic_checked};
+    use crate::core::{meeting_delete, settle};
+    use std::{io, path::Path};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PublishCancel {
+        Locked,
+        Pending,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PublishOutcome {
+        Published,
+        Cancelled(PublishCancel),
+    }
+
+    pub(crate) struct PublishRequest<'a> {
+        pub preview: &'a HomePreview,
+    }
+
+    pub(crate) fn publish_candidate(
+        state: &Path,
+        req: PublishRequest<'_>,
+    ) -> io::Result<PublishOutcome> {
+        let (settle_lock, recycle_lock) = match (
+            settle::recovery_lock(state),
+            meeting_delete::recovery_lock(state),
+        ) {
+            (Ok(settle), Ok(recycle)) => (settle, recycle),
+            // A held or unusable recovery lock refuses the publish, not races recovery.
+            _ => return Ok(PublishOutcome::Cancelled(PublishCancel::Locked)),
+        };
+        let stalled = settle::recovery_pending(state).unwrap_or(true)
+            || meeting_delete::recovery_pending(state).unwrap_or(true)
+            || settle_lock.verify().is_err()
+            || recycle_lock.verify().is_err();
+        if stalled {
+            return Ok(PublishOutcome::Cancelled(PublishCancel::Pending));
+        }
+        // The preview lock is held inside `write_atomic_checked`, so contention
+        // surfaces here as a typed cancel instead of a block or a torn write.
+        // Validation rejects bad caller rows instead of silently truncating.
+        match write_atomic_checked(state, req.preview, |_| Ok(())) {
+            Ok(()) => Ok(PublishOutcome::Published),
+            // Windows reports a held lock as sharing errors 32/33, not WouldBlock.
+            Err(error) if meeting_delete::busy(&error) => {
+                Ok(PublishOutcome::Cancelled(PublishCancel::Locked))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 fn normalize_root(root: &Path) -> io::Result<String> {
     if root.as_os_str().is_empty() || root.components().any(|p| matches!(p, Component::ParentDir)) {
         return Err(store_io::invalid("Invalid root directory"));
@@ -208,6 +265,10 @@ fn valid_relative(value: &str, max_segments: usize) -> bool {
             .all(|s| !s.is_empty() && !s.starts_with('.'))
         && (1..=max_segments).contains(&value.split('/').count())
 }
+
+#[cfg(test)]
+#[path = "projection/publish_tests.rs"]
+mod publish_tests;
 
 #[cfg(test)]
 mod tests {
