@@ -7595,7 +7595,7 @@ fn live_transcript_section_sits_below_the_notes_at_short_heights() {
                     let notes = rect_of(&rt, "live-notes");
                     let pill = rect_of(&rt, "ask-pill");
                     assert_eq!(idle_pill, pill);
-                    let context = format!("{context} answer={answer}");
+                    let context = format!("{width}x{height} {phase} answer={answer}");
                     assert_eq!(surface[0], notes[0], "{context}");
                     assert!(surface[1] >= notes[1] + notes[3], "{context}");
                     let title = element(&rt, "live-panel-title").text.clone();
