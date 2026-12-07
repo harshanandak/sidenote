@@ -2473,6 +2473,8 @@ fn save_kb(s: &mut State) {
         Ok(()) => {
             s.config = config;
             load_kb(s);
+            s.people.affiliations.notice = None;
+            s.request_refresh();
             s.hex.shell.kb_error = None;
             s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
         }
@@ -3962,6 +3964,7 @@ pub(super) mod tests {
     fn roster_diagnostic_shows_quietly_in_settings() {
         crate::test_paths::isolate();
         let mut state = State::new();
+        state.config.features.memory = true;
         state.config.knowledge_base.people_roster_source = "people/roster.md".into();
         state.people.affiliations.notice =
             Some("Could not read the configured Markdown team roster.".into());

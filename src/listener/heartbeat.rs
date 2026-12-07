@@ -125,11 +125,12 @@ impl Recorder {
             self.save();
         }
     }
-    pub(super) fn stop(&mut self) {
+    /// `planned` is true only for an updater stop, whose gap is expected.
+    pub(super) fn stop(&mut self, planned: bool) {
         let now = chrono::Utc::now().timestamp();
         self.record.last_seen = now;
         self.record.stopped = Some(now);
-        self.record.planned_stop = true;
+        self.record.planned_stop = planned;
         self.save();
         super::log(&format!("recorder stopped at={now}"));
     }
@@ -191,6 +192,17 @@ mod tests {
             Record::restart(Some(unexpected), 500).gap,
             Some(Gap { from: 110, to: 500 })
         );
+    }
+    #[test]
+    fn only_an_updater_stop_is_saved_as_planned() {
+        crate::test_paths::isolate();
+        for planned in [false, true] {
+            let mut recorder = Recorder::start();
+            recorder.stop(planned);
+            let saved: Record = read(&recorder.path).unwrap();
+            assert_eq!(saved.planned_stop, planned);
+            assert!(saved.stopped.is_some());
+        }
     }
     #[test]
     fn listener_killed_without_stop_still_reports_a_gap() {
