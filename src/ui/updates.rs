@@ -942,7 +942,9 @@ pub fn recorder_gap_notice(s: &State, p: Palette) -> Option<El> {
             }
         },
     );
-    let pill = super::widgets::chip(gap.notice(), p).role("status");
+    let pill = super::widgets::chip(gap.notice(), p)
+        .role("status")
+        .shrink();
     Some(
         row()
             .w_full()
