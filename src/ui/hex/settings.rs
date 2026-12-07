@@ -4004,7 +4004,17 @@ pub(super) mod tests {
         let options = state.refresh_options();
         assert!(!options.people);
         assert!(options.memory);
-        assert!(crate::ui::refresh::Options::loads_affiliations(options));
+        assert!(
+            crate::ui::refresh::Data::read(options)
+                .affiliations
+                .is_some(),
+            "a refresh with Memory on and People off reads the roster"
+        );
+        let off = crate::ui::refresh::Options {
+            memory: false,
+            ..options
+        };
+        assert!(crate::ui::refresh::Data::read(off).affiliations.is_none());
         state.people.affiliations = sidenote::core::people::Affiliations::load(&state.config);
         assert!(state.people.affiliations.notice.is_some());
         state.hex_open = true;
