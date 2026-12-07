@@ -9,6 +9,8 @@ use sidenote::{
 
 const WAIT: Duration = Duration::from_secs(30);
 pub(in crate::ui) const FINISHING: &str = "Finishing the transcript\u{2026}";
+pub(in crate::ui) const FINISHING_FAILED: &str =
+    "The recorder stopped before the transcript finished.";
 const RECEIPT_ERROR: &str = "Could not save the Hex stop receipt.";
 pub(in crate::ui) const UNCONFIRMED: &str = "The recording may still be finishing in Hex.";
 pub(in crate::ui) const STOP_WAIT_MESSAGE: &str = "Sidenote couldn't confirm the recording stopped. It will check again when the recorder is back.";
@@ -301,6 +303,7 @@ impl State {
 
     pub(in crate::ui) fn hex_finishing_transcript(&self, id: &str) -> bool {
         self.hex_has_finishing(id)
+            && !self.hex_finishing_failed(id)
             && (self.hex.error == Some(FINISHING)
                 || self.hex.state().is_some_and(transcribing)
                 || self
@@ -310,6 +313,35 @@ impl State {
                     .is_some_and(|(meeting, error)| {
                         meeting == id && *error == crate::ui::live::PART_FINISHING_WAIT
                     }))
+    }
+
+    pub(in crate::ui) fn hex_finishing_failed(&self, id: &str) -> bool {
+        (self.hex_has_finishing(id)
+            || self
+                .hex
+                .notes_error
+                .as_ref()
+                .is_some_and(|(meeting, error)| {
+                    meeting == id && *error == crate::ui::live::PART_FINISHING_WAIT
+                }))
+            && self.hex.connection.stopped()
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn hex_set_recorder_status_for_tests(
+        &mut self,
+        result: Result<EngineState, HexError>,
+    ) {
+        let previous = self.hex.status.clone();
+        self.hex
+            .connection
+            .apply(&previous, &result, Instant::now());
+        self.hex.status = Some(result);
+    }
+
+    #[cfg(test)]
+    pub(in crate::ui) fn hex_expire_connection_for_tests(&mut self) {
+        self.hex.connection.expire_for_tests();
     }
 
     pub(super) fn hex_receipt_error(&self) -> Option<&'static str> {

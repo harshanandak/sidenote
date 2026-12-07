@@ -95,7 +95,7 @@ def render(job, allow_missing_scene=False, *, flow_at=None, video=None, picture_
  if scene in ('memory','memory-panel'):
   from prepare_memory_fixture import prepare as prepare_memory
   meetings=prepare_memory(state,now=datetime(2026,11,10,12,tzinfo=timezone.utc))
- if scene.startswith('screens-') or scene in ('meeting-reading-review','tasks-panel'):
+ if scene.startswith('screens-') or scene in ('meeting-reading-review','tasks-panel','tasks-advanced'):
   meetings=state/'screen-meetings'
   shutil.copytree(ROOT/'tools/ui-fixtures/screens/meetings',meetings,dirs_exist_ok=True)
   summary=meetings/'1793955600000-1/english-summary.json'

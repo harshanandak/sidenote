@@ -290,11 +290,7 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
         let retry = button("Try again", "hex-setup-retry", ButtonRole::Primary, p)
             .disabled(h.install.busy())
             .on_press(|s: &mut State| {
-                super::reset_auto_launch(&mut s.hex);
-                if super::should_auto_launch_on_user(&s.hex) {
-                    super::record_auto_launch(&mut s.hex, Instant::now());
-                    s.open_installed_hex();
-                }
+                super::relaunch_recorder(s);
             });
         return Some(
             col()
