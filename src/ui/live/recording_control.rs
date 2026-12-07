@@ -334,6 +334,8 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
                 .key("meeting-finishing-transcript")
                 .role("status"),
         );
+    } else if s.hex_finishing_failed(&m.id) {
+        c = c.child(super::finishing_failed_notice(s, p));
     }
     if m.stale() {
         c = c.child(
@@ -1493,5 +1495,302 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("hex-error").is_some());
+    }
+
+    fn shown(rt: &Runtime<State>, key: &str) -> bool {
+        rt.elements()
+            .iter()
+            .any(|el| el.key.as_deref() == Some(key))
+    }
+
+    fn isolated_state() -> State {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        state
+    }
+
+    fn finishing_scene() -> (State, String) {
+        let mut state = isolated_state();
+        super::super::parts_scene(&mut state, "finishing");
+        let id = state
+            .live
+            .as_ref()
+            .unwrap()
+            .session
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        (state, id)
+    }
+
+    fn render_finishing(state: State) -> Runtime<State> {
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    /// An installed recorder that has stopped answering: the relaunch can start it.
+    fn dead_recorder(state: &mut State) {
+        state.hex.installation = sidenote::hex_install::Installation::Installed {
+            version: "test".into(),
+            exe: "fixture/hex.exe".into(),
+        };
+        state.hex_set_recorder_status_for_tests(Err(sidenote::hex_engine::HexError::HexNotRunning));
+    }
+
+    #[test]
+    fn missing_recorder_shows_the_alert_without_an_inert_relaunch() {
+        let (mut state, id) = finishing_scene();
+        dead_recorder(&mut state);
+        state.hex.installation = sidenote::hex_install::Installation::Missing;
+        assert!(state.hex_finishing_failed(&id));
+        let rt = render_finishing(state);
+        assert!(
+            shown(&rt, "meeting-finishing-failed"),
+            "the alert still explains the stuck transcript"
+        );
+        assert!(
+            !shown(&rt, "meeting-finishing-relaunch"),
+            "a relaunch that cannot start anything must not be offered"
+        );
+    }
+
+    #[test]
+    fn finishing_calm_does_not_persist_after_recorder_death() {
+        let (mut state, id) = finishing_scene();
+        assert!(state.hex_finishing_transcript(&id));
+        // The recorder dies after Stop.
+        dead_recorder(&mut state);
+        assert!(
+            !state.hex_finishing_transcript(&id),
+            "calm persists after recorder died"
+        );
+        let expected = "The recorder stopped before the transcript finished.";
+        let rt = render_finishing(state);
+        let elements = rt.elements();
+        assert!(
+            !shown(&rt, "meeting-finishing-transcript"),
+            "calm status still shown after recorder died"
+        );
+        let failed = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("meeting-finishing-failed"))
+            .expect("escalated finishing error missing");
+        assert_eq!(failed.text.as_deref(), Some(expected));
+        assert_eq!(failed.role, "alert");
+        assert!(
+            shown(&rt, "meeting-finishing-relaunch"),
+            "failed finishing must offer the recorder relaunch"
+        );
+    }
+
+    #[test]
+    fn slow_status_keeps_the_finishing_calm() {
+        let (mut state, id) = finishing_scene();
+        // A slow answer is not a dead recorder: Hex never said it stopped.
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout));
+        assert!(!state.hex.connection.stopped());
+        assert!(state.hex_finishing_transcript(&id));
+        assert!(!state.hex_finishing_failed(&id));
+        let rt = render_finishing(state);
+        assert!(
+            shown(&rt, "meeting-finishing-transcript"),
+            "slow recorder must stay calm while it never reported stopping"
+        );
+        assert!(
+            !shown(&rt, "meeting-finishing-failed"),
+            "a timeout must not escalate the finishing wait"
+        );
+    }
+
+    #[test]
+    fn stale_connection_keeps_the_finishing_calm() {
+        let (mut state, id) = finishing_scene();
+        // The window hid and polling paused past the freshness bound, but the
+        // last answer was Ok: nothing said the recorder stopped.
+        state.hex_expire_connection_for_tests();
+        assert!(!state.hex.connection.stopped());
+        assert!(state.hex_finishing_transcript(&id));
+        assert!(!state.hex_finishing_failed(&id));
+        let rt = render_finishing(state);
+        assert!(
+            shown(&rt, "meeting-finishing-transcript"),
+            "stale sample must stay calm while the recorder never reported stopping"
+        );
+        assert!(
+            !shown(&rt, "meeting-finishing-failed"),
+            "an expired connection must not escalate the finishing wait"
+        );
+    }
+
+    #[test]
+    fn dead_recorder_flags_only_the_finishing_meeting() {
+        let (mut state, id) = finishing_scene();
+        dead_recorder(&mut state);
+        assert!(state.hex_finishing_failed(&id));
+        assert!(!state.hex_finishing_transcript(&id));
+        // A meeting with no finishing wait is untouched by another meeting's
+        // escalation, while a notes-only wait for that meeting still escalates.
+        let other = "other-meeting";
+        assert!(!state.hex_has_finishing(other));
+        assert!(!state.hex_finishing_failed(other));
+        assert!(!state.hex_finishing_transcript(other));
+        state.hex.notes_error = Some((other.into(), super::super::PART_FINISHING_WAIT));
+        assert!(state.hex_finishing_failed(other));
+        let rt = render_finishing(state);
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .filter(|el| el.key.as_deref() == Some("meeting-finishing-failed"))
+                .count(),
+            1,
+            "exactly the finishing meeting escalates"
+        );
+    }
+
+    #[test]
+    fn finishing_calm_returns_when_the_recorder_recovers() {
+        let (mut state, id) = finishing_scene();
+        let healthy = state
+            .hex
+            .status
+            .clone()
+            .and_then(|result| result.ok())
+            .expect("scene reports a live recorder");
+        assert!(healthy.meeting_state == "transcribing");
+        dead_recorder(&mut state);
+        assert!(state.hex_finishing_failed(&id));
+        // The recorder answers again with the transcript still finishing.
+        state.hex_set_recorder_status_for_tests(Ok(healthy));
+        assert!(!state.hex_finishing_failed(&id));
+        assert!(state.hex_finishing_transcript(&id));
+        let rt = render_finishing(state);
+        assert!(
+            shown(&rt, "meeting-finishing-transcript"),
+            "calm line must return on recovery"
+        );
+        assert!(
+            !shown(&rt, "meeting-finishing-failed"),
+            "escalation must clear on recovery"
+        );
+    }
+
+    #[test]
+    fn failed_restart_button_relaunches_the_recorder() {
+        let (mut state, id) = finishing_scene();
+        // Seed exhausted auto-launch state: the press must run the shared relaunch,
+        // which forgets past failures and then launches the installed recorder.
+        state.hex.launch_attempts = 3;
+        state.hex.launch_failed = true;
+        dead_recorder(&mut state);
+        assert!(state.hex_finishing_failed(&id));
+        let mut rt = render_finishing(state);
+        let elements = rt.elements();
+        let button = elements
+            .iter()
+            .find(|el| el.key.as_deref() == Some("meeting-finishing-relaunch"))
+            .expect("failed finishing must offer the recorder relaunch");
+        assert!(
+            button
+                .label
+                .as_deref()
+                .is_some_and(|label| label.contains("Restart recorder")),
+            "relaunch control must name the action, got {:?}",
+            button.label
+        );
+        let (cx, cy) = rt
+            .find("meeting-finishing-relaunch")
+            .expect("relaunch control placed");
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.0);
+        assert_eq!(
+            rt.state.hex.launch_attempts, 1,
+            "press must reset the cap and record exactly one launch"
+        );
+        assert!(
+            !rt.state.hex.launch_failed,
+            "press must run the shared relaunch reset"
+        );
+        assert!(
+            rt.state.hex.launch_last_at.is_some(),
+            "an installed, stopped recorder must be launched"
+        );
+        // Honest behaviour: the escalation stays until the recorder answers.
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(
+            shown(&rt, "meeting-finishing-failed"),
+            "escalation must persist while the recorder is still down"
+        );
+    }
+
+    fn stuck_making_scene(own: bool) -> (Runtime<State>, String) {
+        let mut state = isolated_state();
+        super::super::scene_making(&mut state, "transcribing");
+        // The making page has no session; the live meeting is named by the feed.
+        let live = state
+            .live
+            .as_ref()
+            .unwrap()
+            .meeting_id()
+            .expect("scene hint names the live meeting");
+        let write = if own {
+            live.clone()
+        } else {
+            "other-meeting".into()
+        };
+        crate::ui::hex::stop::scene_finishing(&mut state, &write);
+        state.live.as_mut().unwrap().phase = Phase::Making;
+        dead_recorder(&mut state);
+        (render_finishing(state), live)
+    }
+
+    #[test]
+    fn making_page_escalates_only_for_the_live_meeting() {
+        let (rt, id) = stuck_making_scene(true);
+        assert!(rt.state.hex_finishing_failed(&id));
+        assert!(
+            shown(&rt, "meeting-finishing-failed"),
+            "making page must escalate its own stuck transcript"
+        );
+        assert!(
+            shown(&rt, "meeting-finishing-relaunch"),
+            "making page must offer the recorder relaunch"
+        );
+        assert!(
+            rt.elements()
+                .iter()
+                .all(|el| { el.text.as_deref() != Some(crate::ui::hex::stop::FINISHING) }),
+            "making page must not show the calm line while the recorder is down"
+        );
+    }
+
+    #[test]
+    fn making_page_stays_calm_when_another_meeting_is_stuck() {
+        let (rt, live_id) = stuck_making_scene(false);
+        assert!(!rt.state.hex_finishing_failed(&live_id));
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|el| { el.text.as_deref() == Some(crate::ui::hex::stop::FINISHING) }),
+            "making page must stay calm for another meeting's stuck transcript"
+        );
+        assert!(
+            !shown(&rt, "meeting-finishing-failed"),
+            "another meeting's escalation must not leak onto this page"
+        );
     }
 }
