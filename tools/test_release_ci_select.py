@@ -40,7 +40,8 @@ class API:
                    updated_at="2026-02-02T00:00:00Z")
         jobs = [
             dict(name=name, run_id=22, run_attempt=1, head_sha=SELECTED, status="completed",
-                 conclusion="success") for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "tools", "tools-windows")
+                 conclusion="success" if name != "rust-comments" else "skipped")
+            for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "rust-comments", "tools", "tools-windows")
         ]
         self.routes = {
             (WORKFLOW, False): dict(id=7, path=WORKFLOW_PATH),

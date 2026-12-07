@@ -13,6 +13,7 @@ CI_PATH = ".github/workflows/ci.yml"
 # Main pushes force the Linux matrix, so the fixture job must pass with it.
 REQUIRED = {"changes", "docs", "public VAD wav fixture", "windows-checks", "windows-integration", "CI Gate"}
 CONDITIONAL = {"relay", "tools", "tools-windows"}
+PULL_REQUEST_ONLY = {"rust-comments"}
 WINDOWS_SHARDS = {
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
     "windows (baseline-pipeline)", "windows-coverage",
@@ -72,13 +73,14 @@ def green_run(run, workflow_id, repository, repo_id):
 
 def verify_jobs(jobs, run_id, attempt, sha):
     names = Counter(job["name"] for job in jobs)
-    require(any(names == Counter(REQUIRED | CONDITIONAL | platform) for platform in PLATFORM_TOPOLOGIES),
-            "CI run has a missing, duplicate or unexpected job")
+    require(any(names == Counter(REQUIRED | CONDITIONAL | PULL_REQUEST_ONLY | platform)
+                for platform in PLATFORM_TOPOLOGIES), "CI run has a missing, duplicate or unexpected job")
     for job in jobs:
         name = job["name"]
         require((job.get("run_id"), job.get("run_attempt"), job.get("head_sha"), job.get("status"))
                 == (run_id, attempt, sha, "completed"), f"{name} is not from the completed selected attempt")
-        allowed = {"success", "skipped"} if name in CONDITIONAL else {"success"}
+        allowed = ({"success", "skipped"} if name in CONDITIONAL else
+                   {"skipped"} if name in PULL_REQUEST_ONLY else {"success"})
         require(job.get("conclusion") in allowed, f"{name} did not pass")
     # CI Gate validates the path flags; both tools jobs use the same flag.
     results = {job["name"]: job["conclusion"] for job in jobs}
