@@ -1032,7 +1032,9 @@ mod tests {
             .filter_map(|e| e.text.clone())
             .collect();
         assert!(
-            !texts.iter().any(|t| t.contains("Could not read the team roster")),
+            !texts
+                .iter()
+                .any(|t| t.contains("Could not read the team roster")),
             "roster diagnostic must not appear on the People page"
         );
         assert!(

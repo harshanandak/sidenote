@@ -3972,13 +3972,17 @@ pub(super) mod tests {
         navigate(&mut state, Page::Meetings, 2);
         state.hex.shell.kb_open = true;
         load_kb(&mut state);
-        let mut rt = rune::Runtime::new(state, crate::ui::view, (1280.0, 900.0), rune::Env::default());
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+        );
         rt.frame(0.0);
         assert!(rt.find("kb-roster-notice").is_some());
         assert!(
-            rt.elements()
-                .iter()
-                .any(|e| e.text.as_deref() == Some("Could not read the configured Markdown team roster."))
+            rt.elements().iter().any(|e| e.text.as_deref()
+                == Some("Could not read the configured Markdown team roster."))
         );
         assert!(
             rt.elements()

@@ -594,7 +594,9 @@ mod tests {
         config.knowledge_base.people_roster_source = "people.md".into();
         let value = Affiliations::load(&config);
         assert!(value.members.is_empty());
-        let diagnostic = value.notice.expect("configured but unreadable roster keeps a diagnostic");
+        let diagnostic = value
+            .notice
+            .expect("configured but unreadable roster keeps a diagnostic");
         assert!(diagnostic.contains("Could not read"));
     }
 

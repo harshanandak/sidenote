@@ -4561,6 +4561,12 @@ fn core_spec() -> AppSpec<State> {
                 scene_filters(s);
                 scene_sidebar(s, true);
             }),
+            ("recorder-gap", |s| {
+                hex::scene(s, false);
+                scene_filters(s);
+                scene_sidebar(s, true);
+                updates::gap_scene(s);
+            }),
             ("home-collapsed", |s| {
                 hex::scene(s, false);
                 scene_filters(s);

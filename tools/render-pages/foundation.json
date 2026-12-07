@@ -1,5 +1,6 @@
 [
   ["home-open", "home-open", 900],
+  ["recorder-gap", "recorder-gap", 900],
   ["empty", "empty", 900],
   ["list", "list", 900],
   ["meeting", "meeting", 900],

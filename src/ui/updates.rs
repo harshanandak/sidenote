@@ -857,6 +857,14 @@ pub fn settings_scene(s: &mut State) {
     s.open_updates();
 }
 
+/// Render scene: an unexpected recorder gap waiting on Home.
+pub fn gap_scene(s: &mut State) {
+    s.updates.recorder_gap = Some(heartbeat::Gap {
+        from: 1_794_200_400,
+        to: 1_794_204_000,
+    });
+}
+
 pub(super) fn acknowledge_drawn_confirmation(rt: &rune::Runtime<State>) -> bool {
     let Some(version) = rt.state.updates.updated_version.as_deref() else {
         return false;
@@ -924,15 +932,16 @@ pub fn recorder_gap_notice(s: &State, p: Palette) -> Option<El> {
         return None;
     }
     let gap = s.updates.recorder_gap.as_ref()?;
-    let dismiss = super::widgets::quiet_button("Dismiss", "recorder-gap-dismiss", p)
-        .on_press(|s: &mut State| {
+    let dismiss = super::widgets::quiet_button("Dismiss", "recorder-gap-dismiss", p).on_press(
+        |s: &mut State| {
             if let Some(gap) = s.updates.recorder_gap.clone()
                 && heartbeat::dismiss(&gap).is_ok()
             {
                 s.updates.dismissed_gap = Some(gap);
                 s.updates.recorder_gap = None;
             }
-        });
+        },
+    );
     let pill = super::widgets::chip(gap.notice(), p).role("status");
     Some(
         row()
