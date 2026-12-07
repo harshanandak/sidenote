@@ -394,6 +394,7 @@ mod tests {
                     rt.update(|s, _| {
                         s.sidebar_open.set(open);
                         s.drawer_open.set(open && width < 820.0);
+                        s.live.as_mut().unwrap().tab = LiveTab::Notes;
                     });
                     rt.settle_all();
                     rt.frame(0.0);
@@ -406,7 +407,6 @@ mod tests {
                     let header = rect("screen-header");
                     let frame = rect("page-frame");
                     let ask = rect("ask-pill");
-                    let surface = rect("live-transcript-surface");
                     let notes = rect("live-notes");
                     let context = format!("{phase:?} at {width}x{height} with sidebar open={open}");
                     assert_eq!(
@@ -419,10 +419,35 @@ mod tests {
                     assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
                     assert_eq!(notes[0], header[0], "{context}");
                     assert_eq!(ask[2], (pane[2] - 32.0).min(640.0), "{context}");
-                    assert_eq!(surface[0], notes[0], "{context}");
-                    assert!(surface[1] >= notes[1] + notes[3], "{context}");
+                    assert!(rt.find("live-transcript-surface").is_none(), "{context}");
+                    assert!(
+                        (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
+                        "{context}"
+                    );
+                    assert!(
+                        (pane[1] + pane[3] - ask[1] - ask[3] - 8.0).abs() <= 1.0,
+                        "{context}"
+                    );
+                    rt.update(|s, _| {
+                        s.live.as_mut().unwrap().tab = LiveTab::Transcript;
+                    });
+                    rt.settle_all();
+                    rt.frame(0.0);
+                    let rect = |key| {
+                        rt.presented(key)
+                            .unwrap_or_else(|| panic!("missing {key}"))
+                            .0
+                    };
+                    let surface = rect("live-transcript-surface");
+                    let context = format!(
+                        "{phase:?} transcript at {width}x{height} with sidebar open={open}"
+                    );
+                    assert_eq!(surface[0], header[0], "{context}");
+                    assert!(surface[1] >= header[1] + header[3], "{context}");
+                    assert!(rt.find("live-notes").is_none(), "{context}");
                     let panel = transcript_element(&rt, "live-panel");
                     assert!(!panel.path.contains("ask-overlay"), "{context}");
+                    let ask = rect("ask-pill");
                     assert!(
                         (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
                         "{context}"
@@ -454,6 +479,9 @@ mod tests {
             Env::default(),
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
         );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
         rt.settle_all();
         rt.frame(0.0);
         assert!(rt.find("live-panel-title").is_some());
@@ -540,6 +568,7 @@ mod tests {
             TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
         );
         for reduced in [false, true] {
+            rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
             rt.set_system_reduced_motion(reduced);
             rt.settle_all();
             rt.frame(0.0);
@@ -562,6 +591,82 @@ mod tests {
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
+    }
+
+    fn tabbed_live(lines: &[(u64, bool, &str)]) -> Runtime<State> {
+        crate::test_paths::isolate();
+        let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
+        let mut state = State::new();
+        crate::ui::hex::SKIP_INSTALL_DETECT.set(previous);
+        crate::ui::scene_agents(&mut state, &["codex"]);
+        state.live = Some(Live::scene(Phase::Recording, None).scene_feed(lines, true));
+        state.live_open = true;
+        state.live_notes = TextEdit::new("An invented draft");
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (900.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn live_page_opens_on_your_notes_without_the_transcript() {
+        let rt = tabbed_live(&[(4, false, "Morning everyone, thanks for joining.")]);
+        assert!(rt.find("live-view").is_some());
+        assert!(rt.find("live-view-notes").is_some());
+        assert!(rt.find("live-view-transcript").is_some());
+        assert!(rt.find("live-notes-input").is_some());
+        assert!(rt.find("live-transcript-surface").is_none());
+        assert!(rt.find("live-tx-rows").is_none());
+    }
+
+    #[test]
+    fn live_transcript_tab_shows_rows_without_the_editor() {
+        let mut rt = tabbed_live(&[(4, false, "Morning everyone, thanks for joining.")]);
+        click(&mut rt, "live-view-transcript");
+        assert!(rt.find("live-notes-input").is_none());
+        assert!(rt.find("live-transcript-surface").is_some());
+        assert!(rt.find("live-tx-rows").is_some());
+    }
+
+    #[test]
+    fn live_draft_survives_switching_between_notes_and_transcript() {
+        let mut rt = tabbed_live(&[(4, false, "Morning everyone, thanks for joining.")]);
+        rt.update(|s, _| s.live_notes = TextEdit::new("Keep this draft"));
+        settle_transcript(&mut rt);
+        assert!(rt.find("live-notes-input").is_some());
+        click(&mut rt, "live-view-transcript");
+        assert!(rt.find("live-notes-input").is_none());
+        assert!(rt.find("live-tx-rows").is_some());
+        click(&mut rt, "live-view-notes");
+        assert!(rt.find("live-notes-input").is_some());
+        assert!(rt.find("live-tx-rows").is_none());
+        assert_eq!(rt.state.live_notes.text, "Keep this draft");
+    }
+
+    #[test]
+    fn close_failed_stop_wait_keeps_notes_only_without_tabs() {
+        if run_isolated("close_failed_stop_wait_keeps_notes_only_without_tabs") {
+            return;
+        }
+        let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
+        let _work = rt.state.capture_live_work();
+        rt.update(|_, tx| tx.focus("hex-stop", true));
+        settle_transcript(&mut rt);
+        rt.key(rune::Key::Text(" ".into()).into());
+        settle_transcript(&mut rt);
+        assert!(rt.state.hex_stop_pending());
+        rt.update(|s, _| s.live.as_mut().unwrap().close_failed = true);
+        settle_transcript(&mut rt);
+        assert!(rt.find("live-notes-input").is_some());
+        assert!(rt.find("live-view").is_none());
+        assert!(rt.find("live-transcript-surface").is_none());
+        isolated_process::acknowledge_pass();
     }
 
     fn assert_empty_transcript_copy(rt: &mut Runtime<State>, copy: &[(&str, f32)], context: &str) {
@@ -653,6 +758,7 @@ mod tests {
                 Live::scene(phase, None).scene_feed(&[], true)
             };
             let mut rt = live_transcript_runtime(live);
+            rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
             settle_transcript(&mut rt);
             for height in [480.0, 900.0] {
                 rt.set_viewport((360.0, height), 1.0);
@@ -689,9 +795,9 @@ mod tests {
             assert!(rt.state.question.text.is_empty());
         };
         settle_transcript(&mut rt);
-        rt.update(|_, tx| tx.focus("live-notes-input", true));
+        rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
         settle_transcript(&mut rt);
-        rt.key(rune::Key::Tab.into());
+        rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
         settle_transcript(&mut rt);
 
         let focused = |rt: &Runtime<State>| rt.elements().into_iter().find(|el| el.focused);
@@ -790,6 +896,10 @@ mod tests {
         rt.frame(0.0);
         rt.settle_all();
         rt.frame(0.0);
+        rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
+        rt.frame(0.0);
+        rt.settle_all();
+        rt.frame(0.0);
         let element = |rt: &Runtime<State>, key| {
             rt.elements()
                 .into_iter()
@@ -834,11 +944,7 @@ mod tests {
         rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0.0, 0.0));
         rt.frame(0.0);
         assert_eq!(rt.scroll_at_bottom(SCROLL), Some(false));
-        rt.update(|_, tx| tx.focus("live-notes-input", true));
-        rt.frame(0.0);
-        let (x, y) = rt.find("live-notes").unwrap();
-        rt.pointer_move(x, y);
-        rt.key(rune::Key::Tab.into());
+        rt.update(|_, tx| tx.focus(SCROLL, true));
         rt.frame(0.0);
         assert!(element(&rt, SCROLL).focused);
         rt.key(rune::Key::End.into());
@@ -884,9 +990,7 @@ mod tests {
         rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
         rt.frame(0.0);
         assert!(element(&rt, SCROLL).visible[3] > 0.0);
-        rt.update(|_, tx| tx.focus("live-notes-input", true));
-        rt.frame(0.0);
-        rt.key(rune::Key::Tab.into());
+        rt.update(|_, tx| tx.focus(SCROLL, true));
         rt.frame(0.0);
         assert!(element(&rt, SCROLL).focused);
     }
@@ -1131,6 +1235,8 @@ mod tests {
         ];
         lines.extend((5..517).map(|i| (i, true, "An invented transcript line")));
         let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines, true));
+        rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
+        settle_transcript(&mut rt);
         let paths = |rt: &Runtime<State>| {
             ["First retained line", "Second retained line"].map(|text| {
                 rt.elements()
@@ -1170,6 +1276,8 @@ mod tests {
             return;
         }
         let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&[], true));
+        rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
+        settle_transcript(&mut rt);
         rt.update(|_, tx| tx.focus(TRANSCRIPT_SCROLL, true));
         settle_transcript(&mut rt);
         assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
@@ -1213,6 +1321,8 @@ mod tests {
             .map(|i| (i, true, "An invented transcript line"))
             .collect::<Vec<_>>();
         let mut rt = navigate_to_live(Live::scene(Phase::Recording, None).scene_feed(&lines, true));
+        rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
+        settle_transcript(&mut rt);
         rt.update(|_, tx| tx.scroll_to_bottom_instant(TRANSCRIPT_SCROLL));
         settle_transcript(&mut rt);
         assert!(transcript_element(&rt, "live-tx-rows").scrolled[1] > 1.0);

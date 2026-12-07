@@ -4717,6 +4717,10 @@ fn core_spec() -> AppSpec<State> {
             ("live-panel-closed", |s| {
                 scene_live(s, SCENE_NOTES, SCENE_LINES, false)
             }),
+            ("live-transcript-tab", |s| {
+                scene_live(s, SCENE_NOTES, SCENE_LINES, true);
+                s.live.as_mut().unwrap().tab = live::LiveTab::Transcript;
+            }),
             ("live-making-notes", |s| {
                 hex::scene(s, false);
                 s.live = Some(live::Live::scene(
