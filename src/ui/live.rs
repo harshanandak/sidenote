@@ -338,6 +338,9 @@ pub struct Live {
     transcript_error: Option<String>,
     /// Transcript visibility override for synthetic scenes.
     pub panel_open: bool,
+    /// The live page's Your notes | Transcript switch. Saved meetings use their own tab,
+    /// so leaving the live page never confuses the saved page's selected tab.
+    pub tab: LiveTab,
     /// The meeting folder the notes are saved into, once Hex has made it.
     folder: Option<PathBuf>,
     /// The time-inferred feed folder last copied into `folder`. Other writers replace
@@ -494,6 +497,7 @@ impl Live {
             transcript_body: None,
             transcript_error: None,
             panel_open: false,
+            tab: LiveTab::Notes,
             folder: None,
             inferred_folder: None,
             notes_loaded: false,
@@ -1951,6 +1955,79 @@ pub(super) fn finishing_failed_notice(s: &State, p: Palette) -> El {
     )
 }
 
+/// The live page's tab row while recording or paused: notes or the live transcript.
+/// The page opens on Your notes; the Transcript tab reuses the existing live transcript
+/// view. Saved meetings use their own tab, so this state never leaks onto them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum LiveTab {
+    /// Your notes: the editor fills the column.
+    #[default]
+    Notes,
+    /// Transcript: the live transcript view fills the column at full height.
+    Transcript,
+}
+
+/// Whether the live page shows the Your notes | Transcript switch: recording or paused,
+/// except the close-failed stop-wait page, which keeps notes only.
+fn tabbed(s: &State) -> bool {
+    s.live.as_ref().is_some_and(|live| {
+        !(live.close_failed && s.hex_stop_pending())
+            && matches!(live.phase, Phase::Recording | Phase::Paused)
+    })
+}
+
+/// The Your notes | Transcript switch above the live editor. It reuses the saved page's
+/// segmented control and button look, with live keys so the two rows cannot collide.
+fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
+    const LABELS: [&str; 2] = ["Your notes", "Transcript"];
+    const KEYS: [&str; 2] = ["live-view-notes", "live-view-transcript"];
+    let selected = match s.live.as_ref().map(|live| live.tab).unwrap_or_default() {
+        LiveTab::Notes => 0,
+        LiveTab::Transcript => 1,
+    };
+    meeting::note_frame::tab_group(p)
+        .key("live-view")
+        .label("Live view")
+        .children(LABELS.into_iter().enumerate().map(|(index, name)| {
+            let on = index == selected;
+            row()
+                .key(KEYS[index].to_owned())
+                .role("radio")
+                .label(name)
+                .position_in_set(index + 1, 2)
+                .focusable(true)
+                .focus_selected(on)
+                .focus_ring(2.0, 1.0, p.accent)
+                .h(24.0)
+                .px(12.0)
+                .center()
+                .radius(7.0)
+                .fill(p.card.alpha(if on { 1.0 } else { 0.0 }))
+                .shadow(1.0, 2.0, p.shadow.alpha(if on { p.shadow.a } else { 0.0 }))
+                .token_motion(k.motion.control)
+                .hover(p.button_hover)
+                .on_press(move |s: &mut State| {
+                    if let Some(live) = s.live.as_mut() {
+                        live.tab = if index == 0 {
+                            LiveTab::Notes
+                        } else {
+                            LiveTab::Transcript
+                        };
+                    }
+                })
+                .child(
+                    (if on {
+                        roles::CONTROL.bold()
+                    } else {
+                        roles::CONTROL
+                    })
+                    .line(name, if on { p.ink } else { p.soft })
+                    .key(format!("live-view-label-{index}"))
+                    .a11y_hidden(),
+                )
+        }))
+}
+
 /// The notes editor: plain text, several lines, under the "Meeting at HH:MM" heading.
 fn notes_view(
     s: &State,
@@ -2105,25 +2182,29 @@ fn notes_view(
     } else if !matches!(recording, RecordingStatus::Paused | RecordingStatus::Ended) {
         c = c.child(roles::META.wrap(hint, p.faint));
     }
-    c = c.child(
-        col()
-            .key("live-notes")
-            .w_full()
-            .max_h((s.pane_h.get() * 0.35).clamp(96.0, 280.0))
-            .min_h(0.0)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .mt(if narrow { 4.0 } else { 10.0 })
-            .child(rune::auto_grow(field, 2, 400)),
-    );
-    // The transcript is always in the page while recording (scenes: `panel_open`).
-    // Only the close-failed stop-wait page keeps the old behavior: notes only, no transcript.
-    if s.live.as_ref().is_some_and(|live| {
-        !(live.close_failed && s.hex_stop_pending())
-            && matches!(live.phase, Phase::Recording | Phase::Paused)
-            && (!live.scene || live.panel_open)
-    }) {
+    let tabs = tabbed(s);
+    let top = if narrow { 4.0 } else { 10.0 };
+    if tabs {
+        c = c.child(live_tab_row(s, k, p).mt(top));
+    }
+    let transcript_open = tabs
+        && s.live
+            .as_ref()
+            .is_some_and(|live| live.tab == LiveTab::Transcript);
+    if !transcript_open {
+        c = c.child(
+            col()
+                .key("live-notes")
+                .w_full()
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .mt(if tabs { 0.0 } else { top })
+                .child(rune::auto_grow(field, 2, 400)),
+        );
+    }
+    if transcript_open {
         c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(16.0));
     }
     c
@@ -2980,6 +3061,7 @@ mod writer_tests {
         let (_root, mut state) = close_fixture();
         state.live.as_mut().unwrap().close_failed = true;
         assert!(!state.hex_stop_pending());
+        state.live.as_mut().unwrap().tab = LiveTab::Transcript;
         state.live_open = true;
         let mut rt = rune::Runtime::new(state, view, (360.0, 480.0), rune::Env::default());
         rt.settle_all();
