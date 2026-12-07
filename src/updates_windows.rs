@@ -1253,7 +1253,8 @@ pub(crate) fn listener_stop_source() -> Option<&'static str> {
     if !installed() {
         return None;
     }
-    stop_marker_current(&local("update-listener.stop")).then_some("update-stop-marker")
+    stop_marker_current(&local("update-listener.stop"))
+        .then_some(crate::listener::heartbeat::UPDATE_STOP)
 }
 #[derive(Debug)]
 pub enum WindowLockError {

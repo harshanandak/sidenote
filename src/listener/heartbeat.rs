@@ -84,6 +84,14 @@ pub fn dismiss(gap: &Gap) -> io::Result<()> {
     write(&directory().join("recorder-gap-dismissed.json"), gap)
 }
 
+/// Stop source reported when the updater asks the listener to exit.
+pub(crate) const UPDATE_STOP: &str = "update-stop-marker";
+
+/// Only the updater's stop marker is an expected stop; a service stop or Ctrl+C is not.
+pub(super) fn planned_stop(source: &str) -> bool {
+    source == UPDATE_STOP
+}
+
 pub(super) struct Recorder {
     record: Record,
     path: std::path::PathBuf,
@@ -192,6 +200,12 @@ mod tests {
             Record::restart(Some(unexpected), 500).gap,
             Some(Gap { from: 110, to: 500 })
         );
+    }
+    #[test]
+    fn only_the_update_marker_source_is_a_planned_stop() {
+        assert!(planned_stop(UPDATE_STOP));
+        assert!(!planned_stop("service-stop"));
+        assert!(!planned_stop(""));
     }
     #[test]
     fn only_an_updater_stop_is_saved_as_planned() {
