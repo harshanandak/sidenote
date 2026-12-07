@@ -358,6 +358,10 @@ pub struct State {
     pub ask_settings: ask_settings::AskSettings,
     /// The Ask thread folded down to its header, so the meeting gets the room back.
     pub thread_hidden: bool,
+    /// The Ask dock tucked away for the session (in memory only, never written to disk).
+    /// When true no page mounts its pill, prompt row or thread; the live page keeps its
+    /// recording pill. Toggled by the dock button and Ctrl+J.
+    pub ask_hidden: bool,
     pub asks: HashMap<String, AskRun>,
     pub ask_errors: HashMap<String, String>,
     pub generation: u64,
@@ -633,6 +637,7 @@ impl State {
             runner_open: false,
             ask_settings: ask_settings::AskSettings::new(&prefs),
             thread_hidden: false,
+            ask_hidden: false,
             asks: HashMap::new(),
             ask_errors: HashMap::new(),
             generation: 0,
@@ -2391,6 +2396,12 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if e.is_command('k') {
         s.toggle_finder();
+        return true;
+    }
+    // Ctrl+J tucks the Ask dock away and brings it back. Nothing else uses Ctrl+J:
+    // the palette is Ctrl+K, the sidebar is Ctrl+\ (and Ctrl+B) and search is Ctrl+F.
+    if e.is_command('j') {
+        s.toggle_ask_hidden(tx);
         return true;
     }
     if s.finder.is_some() {
@@ -4267,6 +4278,11 @@ fn core_spec() -> AppSpec<State> {
             ("ask", |s| {
                 scene_meeting(s);
                 scene_agents(s, ALL_AGENTS);
+            }),
+            ("ask-hidden", |s| {
+                scene_meeting(s);
+                scene_agents(s, ALL_AGENTS);
+                s.ask_hidden = true;
             }),
             // The transcript open on the review meeting, or on the first meeting when that one
             // is not here, which is how a folder of imported meetings is rendered.

@@ -8306,3 +8306,205 @@ fn recording_meeting_ask_stays_in_the_live_chat_scope() {
     assert_eq!(rt.state.ask_meeting_id(), None);
     assert_ne!(rt.state.ask_key(), MEETING);
 }
+
+/// The Ask hide/show toggle (item 4): a session flag, a dock button and Ctrl+J.
+/// New tests live here at the end of the file, away from the retiring_memory region.
+fn ask_hidden_ctrl_j(rt: &mut Runtime<State>) {
+    rt.key(KeyEvent {
+        key: Key::Command('j'),
+        mods: rune::Mods {
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+}
+
+fn ask_hidden_seed_thread(s: &mut State) {
+    s.saved.messages = vec![
+        Message {
+            role: "user".into(),
+            text: "What did we decide?".into(),
+            ..Default::default()
+        },
+        Message {
+            role: "assistant".into(),
+            text: "The beta ships on Friday.".into(),
+            ..Default::default()
+        },
+    ];
+    s.store.save(&s.ask_key(), &s.saved).unwrap();
+}
+
+fn assert_ask_shown(rt: &Runtime<State>) {
+    assert!(rt.find("ask-pill").is_some());
+    assert!(rt.find("ask-input").is_some());
+    assert!(rt.find("ask-hide").is_some());
+    assert!(rt.find("ask-show").is_none());
+}
+
+fn assert_ask_tucked(rt: &Runtime<State>) {
+    assert!(rt.find("ask-pill").is_none(), "pill hides");
+    assert!(rt.find("ask-input").is_none(), "prompt box hides");
+    assert!(rt.find("ask-thread").is_none(), "thread hides");
+    assert!(rt.find("ask-hide").is_none());
+    assert!(rt.find("ask-show").is_some(), "Show returns it");
+}
+
+#[test]
+fn ask_hidden_button_tucks_and_restores_on_home_and_meeting() {
+    if in_parent("ask_hidden_button_tucks_and_restores_on_home_and_meeting") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    for open in [State::go_home as fn(&mut State), stay_on_meeting] {
+        rt.update(|s, _| {
+            s.ask_hidden = false;
+            open(s);
+            ask_hidden_seed_thread(s);
+        });
+        settle_ask_bar(&mut rt);
+        assert_ask_shown(&rt);
+        tap(&mut rt, "ask-hide");
+        settle_ask_bar(&mut rt);
+        assert!(rt.state.ask_hidden);
+        assert_ask_tucked(&rt);
+        tap(&mut rt, "ask-show");
+        settle_ask_bar(&mut rt);
+        assert!(!rt.state.ask_hidden);
+        assert_ask_shown(&rt);
+        assert!(rt.find("ask-thread").is_some(), "thread restores");
+    }
+}
+
+#[test]
+fn ask_hidden_keeps_the_live_recording_pill() {
+    if in_parent("ask_hidden_keeps_the_live_recording_pill") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        super::live::parts_scene(s, "recording");
+        s.selected = None;
+        s.live_open = true;
+        s.hex.status = Some(Ok(hex_engine_recording()));
+        s.load_saved();
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.on_live());
+    assert_ask_shown(&rt);
+    assert!(rt.find("meeting-recording-control").is_some());
+    tap(&mut rt, "ask-hide");
+    settle_ask_bar(&mut rt);
+    assert_ask_tucked(&rt);
+    assert!(
+        rt.find("meeting-recording-control").is_some(),
+        "live recording pill stays usable"
+    );
+    assert!(rt.find("meeting-pause").is_some());
+    tap(&mut rt, "ask-show");
+    settle_ask_bar(&mut rt);
+    assert_ask_shown(&rt);
+}
+
+#[test]
+fn ask_hidden_ctrl_j_toggles_both_ways_and_moves_focus() {
+    if in_parent("ask_hidden_ctrl_j_toggles_both_ways_and_moves_focus") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    assert_ask_shown(&rt);
+    focus_ask_card(&mut rt);
+    assert!(rt.state.question.focused);
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(rt.state.ask_hidden);
+    assert_ask_tucked(&rt);
+    assert!(
+        element(&rt, "ask-show").focused,
+        "hiding moves focus to Show, never to nothing"
+    );
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(!rt.state.ask_hidden);
+    assert_ask_shown(&rt);
+    assert!(ask_editor(&rt).focused, "showing returns focus to the box");
+}
+
+#[test]
+fn ask_hidden_pending_run_survives_hide_and_show() {
+    if in_parent("ask_hidden_pending_run_survives_hide_and_show") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        ask_hidden_seed_thread(s);
+        let scope = s.ask_key();
+        s.asks.insert(scope, AskRun::stand_in("Codex", &[], 0));
+    });
+    settle_ask_bar(&mut rt);
+    let scope = rt.state.ask_key();
+    assert!(rt.state.asks.contains_key(&scope));
+    tap(&mut rt, "ask-hide");
+    settle_ask_bar(&mut rt);
+    assert_ask_tucked(&rt);
+    assert!(
+        rt.state.asks.contains_key(&scope),
+        "hiding neither cancels nor loses the run"
+    );
+    tap(&mut rt, "ask-show");
+    settle_ask_bar(&mut rt);
+    assert_ask_shown(&rt);
+    assert!(rt.state.asks.contains_key(&scope));
+    assert_eq!(rt.state.saved.messages.len(), 2);
+    assert_eq!(rt.state.saved.messages[0].text, "What did we decide?");
+}
+
+#[test]
+fn ask_hidden_is_session_only_and_survives_navigation() {
+    if in_parent("ask_hidden_is_session_only_and_survives_navigation") {
+        return;
+    }
+    crate::test_paths::isolate();
+    assert!(!State::new().ask_hidden, "a fresh session starts shown");
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| s.ask_hidden = true);
+    rt.update(|s, _| s.go_home());
+    assert!(rt.state.ask_hidden, "Home keeps the flag");
+    rt.update(|s, _| s.go_meetings());
+    assert!(rt.state.ask_hidden, "list keeps the flag");
+    rt.update(|s, tx| {
+        s.select(MEETING, tx);
+    });
+    assert!(rt.state.ask_hidden, "meeting keeps the flag");
+    rt.update(|s, _| s.ask_hidden = false);
+    rt.update(|s, _| s.go_home());
+    assert!(!rt.state.ask_hidden);
+}
+
+#[test]
+fn ask_hidden_settings_mounts_no_ask_either_way() {
+    if in_parent("ask_hidden_settings_mounts_no_ask_either_way") {
+        return;
+    }
+    for hidden in [false, true] {
+        let mut rt = ask_page_fixture(DEFAULT_SIZE);
+        rt.update(|s, _| {
+            s.ask_hidden = hidden;
+            s.open_hex();
+        });
+        settle_ask_bar(&mut rt);
+        assert!(rt.state.hex_open);
+        assert!(rt.find("ask-pill").is_none(), "hidden={hidden}");
+        assert!(rt.find("ask-input").is_none(), "hidden={hidden}");
+        assert!(rt.find("ask-show").is_none(), "hidden={hidden}");
+        assert!(rt.find("ask-controls").is_none(), "hidden={hidden}");
+        assert!(rt.find("settings-title").is_some(), "hidden={hidden}");
+    }
+}
