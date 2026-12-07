@@ -84,7 +84,6 @@ pub(in crate::ui) fn pane_open(s: &State) -> bool {
         Page::Check => s.finding_panel_target().is_some(),
         Page::Memory => s.memory.panel_target().is_some(),
         Page::Tasks => s.tasks.panel.is_some(),
-        Page::Meetings => false,
         _ => false,
     }
 }

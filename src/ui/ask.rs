@@ -1656,7 +1656,7 @@ fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, height: 
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips)
         .children((open && s.ask_open).then(|| [more_prompts(s, p), el().grow(1.0).a11y_hidden(), history(s, p)]).into_iter().flatten())
-        .on_key(|s: &mut State, e, tx| {
+        .on_key(|_s: &mut State, e, tx| {
             if e.key != Key::Escape { return false; }
             tx.blur();
             true
