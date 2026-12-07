@@ -596,7 +596,7 @@ mod tests {
         // The section sits in the page flow below the notes: drive the page to the
         // bottom, which reveals the copy, then assert it is fully visible.
         rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
-        settle_transcript(&mut rt);
+        settle_transcript(rt);
         assert!(
             copy_boxes(rt)
                 .iter()
