@@ -1068,7 +1068,13 @@ fn transcript_panel(
             p,
         ));
     }
-    let viewport = ask::detail_scroll(s, lines, reading::transcript_line_scroll(s), primary);
+    let stacked = reading::stacked_transcript(s);
+    let viewport = ask::detail_scroll(
+        s,
+        lines,
+        reading::transcript_line_scroll(s),
+        primary && !stacked,
+    );
     frame = frame
         .children((s.meeting_ui.tabs || m.routed.is_some() || window.has_time).then_some(tools))
         .child(hairline(p).key("transcript-top-rule"))

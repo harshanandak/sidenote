@@ -985,7 +985,6 @@ pub(in crate::ui) fn stacked_transcript(s: &State) -> bool {
     });
     tasks
         || task_notice
-        || !m.summary.todo.is_empty()
         || !m.summary.to_settle.is_empty()
         || crate::ui::memory::settled::meeting_count(s, m) > 0
 }
