@@ -2369,7 +2369,7 @@ mod tests {
                 assert!(view[1] >= title[1] + title[3], "{tab} at {size:?}");
             }
             assert!(rt.state.transcript_open);
-            let transcript = element(&rt, "meeting-transcript-view").rect;
+            let transcript = element(&rt, "meeting-transcript-surface").rect;
             assert_eq!(
                 (transcript[0], transcript[2]),
                 (column[0], column[2]),
