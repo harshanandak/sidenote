@@ -29,21 +29,6 @@ pub fn return_key(origin: &str) -> String {
     }
 }
 
-impl State {
-    pub fn close_transcript_sheet(&mut self) {
-        self.transcript_open = false;
-        self.transcript_filter.focused = false;
-        self.transcript_jump.focused = false;
-        if self
-            .back
-            .as_deref()
-            .is_some_and(|origin| origin.starts_with("pt-") || origin.starts_with("todo-"))
-        {
-            self.back = None;
-        }
-    }
-}
-
 pub fn menu_items(_s: &State, m: &Meeting, menu: El, p: Palette) -> El {
     let id = m.id.clone();
     let has_transcript = !m.lines.is_empty();
@@ -161,11 +146,11 @@ fn meeting_facts(m: &Meeting, p: Palette) -> Option<El> {
     )
 }
 
-fn view_switch(s: &State, k: &Kit, p: Palette) -> El {
-    let selected = if s.transcript_open {
-        2
-    } else {
-        usize::from(s.meeting_tab == Tab::Notes)
+fn view_switch(s: &State, k: &Kit, m: &Meeting, p: Palette) -> El {
+    let selected = match main_tab(s, m) {
+        Tab::Summary => 0,
+        Tab::Notes => 1,
+        Tab::Transcript => 2,
     };
     note_frame::tab_group(p)
         .key("meeting-view")
@@ -176,12 +161,15 @@ fn view_switch(s: &State, k: &Kit, p: Palette) -> El {
                 .enumerate()
                 .map(|(index, name)| {
                     let on = index == selected;
-                    row()
+                    let enabled = index != 2 || !m.lines.is_empty();
+                    let control = row()
                         .key(READING_TAB_KEYS[index].to_owned())
                         .role("radio")
                         .label(name)
                         .position_in_set(index + 1, 3)
-                        .focusable(true)
+                        .disabled(!enabled)
+                        .layer_opacity(if enabled { 1.0 } else { 0.5 })
+                        .focusable(enabled)
                         .focus_selected(on)
                         .focus_ring(2.0, 1.0, p.accent)
                         .h(24.0)
@@ -193,24 +181,19 @@ fn view_switch(s: &State, k: &Kit, p: Palette) -> El {
                         .token_motion(k.motion.control)
                         .hover(p.button_hover)
                         .on_press(move |s: &mut State| {
-                            if index == 2 {
-                                if !s.transcript_open {
-                                    s.toggle_transcript();
-                                }
-                            } else {
-                                s.set_meeting_tab(if index == 0 {
-                                    Tab::Summary
-                                } else {
-                                    Tab::Notes
-                                });
-                            }
+                            s.set_meeting_tab(match index {
+                                0 => Tab::Summary,
+                                1 => Tab::Notes,
+                                _ => Tab::Transcript,
+                            });
                         })
                         .child(
                             (if on { CONTROL.bold() } else { CONTROL })
                                 .line(name, if on { p.ink } else { p.soft })
                                 .key(format!("meeting-view-label-{index}"))
                                 .a11y_hidden(),
-                        )
+                        );
+                    if enabled { control } else { control.inert() }
                 }),
         )
 }
@@ -219,7 +202,6 @@ const ENGLISH_ONLY: &str = "English-only transcript. Hindi or Telugu parts may b
 
 fn english_only(s: &State, m: &Meeting) -> bool {
     s.meeting_tab == Tab::Summary
-        && !s.transcript_open
         && m.has_summary()
         && m.summary_language == Some(core::notes::Language::EnglishOnly)
 }
@@ -390,7 +372,7 @@ fn header(
         align_action_to_top: super::phone(s),
         gutter: side,
         facts: facts_items,
-        tabs: view_switch(s, k, p),
+        tabs: view_switch(s, k, m, p),
         sections,
         status: status_chip(s, k, m, p, layer),
     }
@@ -1024,7 +1006,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let strip = super::strip(s);
     let side = super::gutter(s);
     let phone = super::phone(s);
-    let transcript = s.transcript_open;
+    let transcript = s.meeting_tab == Tab::Transcript;
     let yield_thread = transcript
         && transcript_yields_thread(
             s,
@@ -1057,15 +1039,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         .key("meeting-main")
         .w_full()
         .grow(1.0)
-        .on_key(|s: &mut State, e, tx| {
-            if e.key == Key::Escape && s.transcript_open {
-                s.close_transcript_sheet();
-                tx.focus("meeting-transcript", true);
-                true
-            } else {
-                false
-            }
-        })
         .min_h(0.0)
         .min_w(0.0)
         .children(strip.then(|| {
@@ -2028,7 +2001,7 @@ mod tests {
                 Some("To search this transcript, ask below.")
             );
             press_visible(&mut rt, "meeting-transcript");
-            assert!(rt.state.transcript_open);
+            assert_eq!(rt.state.meeting_tab, Tab::Transcript);
         }
         isolated_process::acknowledge_pass();
     }
@@ -2129,7 +2102,7 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
             press_visible(&mut rt, "meeting-source-pt-0-0");
-            assert!(rt.state.transcript_open);
+            assert_eq!(rt.state.meeting_tab, Tab::Transcript);
             check_actions(&mut rt, "transcript-scroll");
         }
         isolated_process::acknowledge_pass();
@@ -2266,7 +2239,7 @@ mod tests {
                 section_key(&mut rt, Key::Text("0:06".into()));
                 assert_eq!(rt.state.transcript_jump.text, "0:06");
                 press_visible(&mut rt, "segment0");
-                assert!(!rt.state.transcript_open);
+                assert_ne!(rt.state.meeting_tab, Tab::Transcript);
                 header_sections(&mut rt, wide);
             }
         }
@@ -2375,7 +2348,7 @@ mod tests {
             assert!(notes.rect[1] + notes.rect[3] <= surface.rect[1]);
             section_focus(&mut rt, "segment1");
             section_key(&mut rt, Key::Text(" ".into()));
-            assert!(!rt.state.transcript_open);
+            assert_ne!(rt.state.meeting_tab, Tab::Transcript);
             assert_eq!(rt.state.meeting_tab, Tab::Notes);
             assert!(element(&rt, "segment1").focused);
             let returned = last_note(&rt);
@@ -2422,7 +2395,7 @@ mod tests {
                 assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]), "{moved}");
                 assert!(view[1] >= title[1] + title[3], "{tab} at {size:?}");
             }
-            assert!(rt.state.transcript_open);
+            assert_eq!(rt.state.meeting_tab, Tab::Transcript);
             let transcript = element(&rt, "meeting-transcript-surface").rect;
             assert_eq!(
                 (transcript[0], transcript[2]),
@@ -2434,7 +2407,7 @@ mod tests {
             rt.frame(0.0);
             assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]));
             press_visible(&mut rt, READING_TAB_KEYS[0]);
-            assert!(!rt.state.transcript_open);
+            assert_ne!(rt.state.meeting_tab, Tab::Transcript);
             rt.update(|_, tx| tx.scroll_to_bottom_instant("meeting-scroll"));
             rt.settle_all();
             rt.frame(0.0);
@@ -2771,7 +2744,7 @@ mod tests {
             section_key(&mut rt, Key::Text(" ".into()));
         }
 
-        assert!(rt.state.transcript_open);
+        assert_eq!(rt.state.meeting_tab, Tab::Transcript);
         assert!(!rt.state.meeting_ui.time_open);
         assert_eq!(rt.state.highlight, Some(27));
         let hint = element(&rt, "transcript-ask-hint").rect;
@@ -2843,7 +2816,7 @@ mod tests {
         }
         let hide = with_thread && width == 1334.0 && height == 480.0;
         press_visible(&mut rt, if hide { "segment0" } else { "back-to-summary" });
-        assert!(!rt.state.transcript_open);
+        assert_ne!(rt.state.meeting_tab, Tab::Transcript);
         if from_ask && !hide {
             assert!(rt.state.selected.is_none());
             assert!(rt.find(&format!("cite:{id}@00:27")).is_some());

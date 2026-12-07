@@ -106,7 +106,7 @@ pub(super) fn start(app: AppHandle<State>) {
             let info = meeting.map(|m| (m.id.clone(), m.lines.len(), m.minutes));
             if let Some((id, _, _)) = &info {
                 s.selected = Some(id.clone());
-                s.transcript_open = true;
+                s.meeting_tab = crate::ui::meeting::Tab::Transcript;
                 s.load_saved();
             }
             let _ = send.send(info);
