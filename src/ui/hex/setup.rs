@@ -903,4 +903,106 @@ mod tests {
         assert_eq!(state.hex.launch_attempts, 1);
         assert!(super::super::auto_launch_starting(&state.hex));
     }
+
+    /// A retired start with Hex installed but closed, rendered for a real press.
+    fn retry_runtime(failure: &'static str, attempts: u32) -> rune::Runtime<State> {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
+        state.hex.installation = Installation::Installed {
+            version: "test".into(),
+            exe: "fixture/hex.exe".into(),
+        };
+        state.hex.install = InstallState::Idle;
+        state.hex.caps = Some(
+            [
+                (Feature::RecordStart, Support::Supported),
+                (Feature::SettingsGet, Support::Supported),
+                (Feature::SettingsSet, Support::Supported),
+            ]
+            .into(),
+        );
+        state.hex.caps_version = Some("test".into());
+        state.hex.start_recheck_after = Some(std::time::Instant::now());
+        state.hex.retry_start = Some(failure);
+        state.hex.error = Some(failure);
+        state.hex.status = Some(Err(HexError::HexNotRunning));
+        state.hex.launch_attempts = attempts;
+        let mut rt =
+            rune::Runtime::new(state, crate::ui::view, (960.0, 720.0), rune::Env::default());
+        rt.frame(0.0);
+        assert!(
+            rt.find("hex-start-retry").is_some(),
+            "the retired start must offer Retry"
+        );
+        rt
+    }
+
+    fn tap(rt: &mut rune::Runtime<State>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("missing {key}"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.2);
+    }
+
+    #[test]
+    fn error_bar_retry_launches_hex_and_leaves_the_derived_copy() {
+        let mut rt = retry_runtime("Hex didn't start recording.", 0);
+        tap(&mut rt, "hex-start-retry");
+        assert_eq!(
+            rt.state.hex.launch_attempts, 1,
+            "the press records exactly one attempt"
+        );
+        assert!(
+            rt.find("hex-error").is_none(),
+            "no bar: the press stores no copy"
+        );
+        assert_eq!(
+            super::super::recorder_start_block_reason(&rt.state),
+            Some(super::super::STARTING_RECORDER)
+        );
+        while let Ok(event) = rt.state.events_rx.try_recv() {
+            rt.update(|s, _| s.apply_event(event));
+        }
+        // Hex comes up idle through the normal message path: the derived
+        // reason clears and nothing latched.
+        rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(on())))));
+        rt.frame(0.2);
+        assert_eq!(super::super::recorder_start_block_reason(&rt.state), None);
+        assert!(
+            rt.find("hex-error").is_none(),
+            "no latched bar after Hex is up"
+        );
+        let texts: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.text)
+            .collect();
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.contains("Could not check Hex")),
+            "the press never reports a failed check"
+        );
+    }
+
+    #[test]
+    fn error_bar_retry_at_cap_launches_nothing() {
+        let mut rt = retry_runtime("Hex didn't start recording.", super::super::AUTO_LAUNCH_MAX);
+        tap(&mut rt, "hex-start-retry");
+        while let Ok(event) = rt.state.events_rx.try_recv() {
+            rt.update(|s, _| s.apply_event(event));
+        }
+        rt.frame(0.2);
+        assert_eq!(
+            rt.state.hex.launch_attempts,
+            super::super::AUTO_LAUNCH_MAX,
+            "the press at the cap records no new attempt"
+        );
+        assert!(
+            rt.state.hex.launch_last_at.is_none(),
+            "the press at the cap records no launch"
+        );
+    }
 }
