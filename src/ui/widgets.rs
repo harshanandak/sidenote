@@ -533,6 +533,7 @@ pub fn inline_notice(message: &str, action: El, p: Palette) -> El {
         .child(action)
 }
 
+#[allow(dead_code)]
 pub fn alert_strip(message: impl Into<String>, action: El, p: Palette) -> El {
     row()
         .w_full()

@@ -924,8 +924,7 @@ pub fn recorder_gap_notice(s: &State, p: Palette) -> Option<El> {
         return None;
     }
     let gap = s.updates.recorder_gap.as_ref()?;
-    let dismiss = super::widgets::action("Dismiss", p)
-        .key("recorder-gap-dismiss")
+    let dismiss = super::widgets::quiet_button("Dismiss", "recorder-gap-dismiss", p)
         .on_press(|s: &mut State| {
             if let Some(gap) = s.updates.recorder_gap.clone()
                 && heartbeat::dismiss(&gap).is_ok()
@@ -934,7 +933,18 @@ pub fn recorder_gap_notice(s: &State, p: Palette) -> Option<El> {
                 s.updates.recorder_gap = None;
             }
         });
-    Some(super::widgets::alert_strip(gap.notice(), dismiss, p).key("recorder-gap"))
+    let pill = super::widgets::chip(gap.notice(), p).role("status");
+    Some(
+        row()
+            .w_full()
+            .px(24.0)
+            .py(6.0)
+            .gap(8.0)
+            .items_center()
+            .child(pill)
+            .child(dismiss)
+            .key("recorder-gap"),
+    )
 }
 
 pub fn listener_problem(s: &State) -> Option<&str> {
@@ -1101,6 +1111,31 @@ pub fn listener_ready(s: &State) -> bool {
 #[cfg(test)]
 mod listener_tests {
     use super::*;
+    #[test]
+    fn unexpected_gap_renders_as_quiet_chip_and_dismiss_clears_it() {
+        crate::test_paths::isolate();
+        let mut rt = notice_window();
+        rt.update(|s, _| {
+            s.updates.recorder_gap = Some(heartbeat::Gap { from: 100, to: 500 });
+        });
+        rt.frame(0.0);
+        assert!(rt.find("recorder-gap").is_some());
+        assert!(rt.find("recorder-gap-dismiss").is_some());
+        assert!(
+            rt.elements()
+                .iter()
+                .filter(|e| e.key.as_deref() == Some("recorder-gap"))
+                .all(|e| e.role != "alert")
+        );
+        let (x, y) = rt.find("recorder-gap-dismiss").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("recorder-gap").is_none());
+        assert!(rt.state.updates.recorder_gap.is_none());
+    }
     #[test]
     fn background_recovery_clears_the_error_and_later_death_restores_it() {
         let mut updates = Updates {

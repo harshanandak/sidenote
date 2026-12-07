@@ -31,14 +31,17 @@ struct Record {
     started: i64,
     last_seen: i64,
     stopped: Option<i64>,
+    #[serde(default)]
+    planned_stop: bool,
     gap: Option<Gap>,
 }
 impl Record {
     fn restart(previous: Option<Self>, now: i64) -> Self {
         let mut gap = previous.as_ref().and_then(|record| record.gap.clone());
-        if let Some(previous) = previous {
+        if let Some(previous) = previous
+            && !previous.planned_stop
+        {
             let from = previous.stopped.unwrap_or(previous.last_seen);
-            // Ignore corrupt or future clock values rather than inventing downtime.
             if previous.started <= previous.last_seen
                 && previous.last_seen <= from
                 && from < now - 120
@@ -50,6 +53,7 @@ impl Record {
             started: now,
             last_seen: now,
             stopped: None,
+            planned_stop: false,
             gap,
         }
     }
@@ -125,6 +129,7 @@ impl Recorder {
         let now = chrono::Utc::now().timestamp();
         self.record.last_seen = now;
         self.record.stopped = Some(now);
+        self.record.planned_stop = true;
         self.save();
         super::log(&format!("recorder stopped at={now}"));
     }
@@ -142,6 +147,7 @@ mod tests {
                     started: 90,
                     last_seen: 100,
                     stopped,
+                    planned_stop: false,
                     gap: None,
                 };
                 let restarted = Record::restart(Some(previous), from + seconds);
@@ -159,9 +165,56 @@ mod tests {
             started: 90,
             last_seen: 200,
             stopped: None,
+            planned_stop: false,
             gap: None,
         };
         assert!(Record::restart(Some(future), 100).gap.is_none());
+    }
+    #[test]
+    fn planned_stop_skips_the_gap_while_unexpected_stop_reports_it() {
+        let planned = Record {
+            started: 90,
+            last_seen: 100,
+            stopped: Some(110),
+            planned_stop: true,
+            gap: None,
+        };
+        assert!(Record::restart(Some(planned), 500).gap.is_none());
+        let unexpected = Record {
+            started: 90,
+            last_seen: 100,
+            stopped: Some(110),
+            planned_stop: false,
+            gap: None,
+        };
+        assert_eq!(
+            Record::restart(Some(unexpected), 500).gap,
+            Some(Gap { from: 110, to: 500 })
+        );
+    }
+    #[test]
+    fn normal_quit_without_a_stop_call_still_reports_a_gap() {
+        let quit = Record {
+            started: 90,
+            last_seen: 100,
+            stopped: None,
+            planned_stop: false,
+            gap: None,
+        };
+        assert_eq!(
+            Record::restart(Some(quit), 500).gap,
+            Some(Gap { from: 100, to: 500 })
+        );
+    }
+    #[test]
+    fn old_record_without_planned_flag_still_loads() {
+        let raw = br#"{"started":90,"last_seen":100,"stopped":110,"gap":null}"#;
+        let record: Record = serde_json::from_slice(raw).unwrap();
+        assert!(!record.planned_stop);
+        assert_eq!(
+            Record::restart(Some(record), 500).gap,
+            Some(Gap { from: 110, to: 500 })
+        );
     }
     #[test]
     fn dismissal_survives_restart_and_does_not_hide_a_new_gap() {
@@ -171,6 +224,7 @@ mod tests {
                 started: 10,
                 last_seen: 20,
                 stopped: None,
+                planned_stop: false,
                 gap: None,
             }),
             200,
