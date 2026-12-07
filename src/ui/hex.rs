@@ -288,6 +288,7 @@ pub enum Msg {
     ),
     Vocabulary(Result<Vec<VocabularyEntry>, HexError>),
     Done(Action, Result<(), HexError>),
+    IndicatorChecked(bool),
 }
 
 fn plain(e: &HexError) -> &'static str {
@@ -350,6 +351,9 @@ pub struct HexState {
     caps_version: Option<String>,
     caps_loading: bool,
     caps_retry_at: Option<Instant>,
+    indicator_checked: bool,
+    #[cfg(test)]
+    pub(super) indicator_test_armed: bool,
     pub settings: Vec<Setting>,
     pub vocabulary: Vec<VocabularyEntry>,
     pub models: Vec<ModelInfo>,
@@ -432,6 +436,9 @@ impl Default for HexState {
             caps_version: None,
             caps_loading: false,
             caps_retry_at: None,
+            indicator_checked: false,
+            #[cfg(test)]
+            indicator_test_armed: false,
             settings: Vec::new(),
             vocabulary: Vec::new(),
             models: Vec::new(),
@@ -916,8 +923,34 @@ impl State {
                     Ok(caps) => {
                         self.hex.caps = Some(caps);
                         self.hex.caps_version = Some(version);
+                        #[cfg(test)]
+                        let armed = self.hex.indicator_test_armed;
+                        #[cfg(not(test))]
+                        let armed = true;
+                        if !self.hex.indicator_checked
+                            && armed
+                            && self.hex.caps.as_ref().is_some_and(|c| {
+                                c.get(&Feature::SettingsSet) == Some(&Support::Supported)
+                            })
+                            && !self.config.hex_recording_indicator_hidden
+                            && !self.hex_recording()
+                        {
+                            self.hex.indicator_checked = true;
+                            let root = self.store.root.clone();
+                            let caps = self.hex.caps.clone().unwrap_or_default();
+                            self.hex_spawn(move |engine| {
+                                Msg::IndicatorChecked(
+                                    engine.ensure_recording_indicator_hidden(&root, &caps),
+                                )
+                            });
+                        }
                     }
                     Err(_) => self.hex.caps_retry_at = Some(Instant::now() + CAPS_RETRY),
+                }
+            }
+            Msg::IndicatorChecked(persisted) => {
+                if persisted {
+                    self.config.hex_recording_indicator_hidden = true;
                 }
             }
             Msg::Data {
@@ -1922,9 +1955,7 @@ impl State {
             meeting: self.hex_live_meeting_id().map(str::to_owned),
             retired: false,
         });
-        let root = self.store.root.clone();
         self.hex_spawn_record_command(RecordCommand::Start(sequence), move |engine| {
-            engine.ensure_recording_indicator_hidden(&root);
             Msg::StartDone(sequence, engine.record_start(None, &cached))
         });
     }

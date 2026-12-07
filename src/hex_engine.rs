@@ -1016,18 +1016,29 @@ impl HexEngine {
     /// Returns true only when this call wrote the setting off. Hex keeps the setting, so
     /// Sidenote never writes again once the persisted marker is set, and never overrides
     /// the owner turning the pill back on. Values are never logged.
-    pub fn hide_recording_indicator(&self) -> Result<bool> {
-        Ok(matches!(self.hide_indicator_state()?, IndicatorHide::Wrote))
+    pub fn hide_recording_indicator(&self, caps: &Capabilities) -> Result<bool> {
+        Ok(matches!(
+            self.hide_indicator_state(caps)?,
+            IndicatorHide::Wrote
+        ))
     }
-    pub(crate) fn hide_indicator_state(&self) -> Result<IndicatorHide> {
+    pub(crate) fn hide_indicator_state(&self, caps: &Capabilities) -> Result<IndicatorHide> {
+        if caps.get(&Feature::SettingsSet) != Some(&Support::Supported) {
+            return Ok(IndicatorHide::Skipped);
+        }
         if self.status()?.recording.is_some() {
             return Ok(IndicatorHide::Skipped);
         }
-        if self.capabilities()?.get(&Feature::SettingsSet) != Some(&Support::Supported) {
-            return Ok(IndicatorHide::Skipped);
-        }
-        let current = match self.settings_get(RECORDING_INDICATOR) {
-            Ok(settings) => settings,
+        let current: Vec<Setting> = match control(
+            json!({"command":"settings-get","key":RECORDING_INDICATOR}),
+            CALL_TIMEOUT,
+        ) {
+            Ok(v) => {
+                if v["status"] != "settings" {
+                    return Err(failed("unexpected control reply; values suppressed"));
+                }
+                decode(v, "settings")?
+            }
             Err(HexError::Unsupported(_)) => return Ok(IndicatorHide::Skipped),
             Err(error) => return Err(error),
         };
@@ -1046,14 +1057,20 @@ impl HexEngine {
         {
             return Ok(IndicatorHide::Skipped);
         }
-        self.settings_set(RECORDING_INDICATOR, "false")?;
+        let reply = control(
+            json!({"command":"settings-set","key":RECORDING_INDICATOR,"value":"false"}),
+            CALL_TIMEOUT,
+        )?;
+        if reply["status"] != "done" {
+            return Err(failed("unexpected control reply; values suppressed"));
+        }
         Ok(IndicatorHide::Wrote)
     }
     /// Runs the one-time indicator hide before a recording start and persists the marker.
     /// The marker is set after a successful write or when the setting already reads off,
     /// and stays unset when the capability is unsupported or unknown so a later Hex may
     /// still support it. Never fails: any error leaves recording free to start.
-    pub fn ensure_recording_indicator_hidden(&self, root: &Path) -> bool {
+    pub fn ensure_recording_indicator_hidden(&self, root: &Path, caps: &Capabilities) -> bool {
         let mut config = match crate::core::Config::load_in(root) {
             Ok(config) => config,
             Err(_) => return false,
@@ -1062,7 +1079,7 @@ impl HexEngine {
             return true;
         }
         if !matches!(
-            self.hide_indicator_state(),
+            self.hide_indicator_state(caps),
             Ok(IndicatorHide::Wrote | IndicatorHide::AlreadyHidden)
         ) {
             return false;
