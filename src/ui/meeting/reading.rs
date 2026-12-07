@@ -2034,6 +2034,60 @@ mod tests {
     }
 
     #[test]
+    fn transcript_is_a_real_main_column_tab_at_wide_and_phone_widths() {
+        if reading_test_in_parent("transcript_is_a_real_main_column_tab_at_wide_and_phone_widths") {
+            return;
+        }
+        let id = header_fixture(102, false, true, Some("routed"));
+        for width in [1320.0, 360.0] {
+            let mut rt = reading_page(&id, width, None);
+            assert_isolated_catalog(&rt, &[&id]);
+            let notes = element(&rt, "sec-context").rect;
+            press_visible(&mut rt, "meeting-transcript");
+            assert_eq!(format!("{:?}", rt.state.meeting_tab), "Transcript");
+            assert!(element(&rt, "line-0").visible[3] > 0.0);
+            let surface = element(&rt, "meeting-transcript-surface").rect;
+            assert_eq!((surface[0], surface[2]), (notes[0], notes[2]));
+            section_absent(&rt, "meeting-transcript-column");
+            assert!(element(&rt, "meeting-scroll").inert);
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn a_transcript_source_jump_selects_the_transcript_tab() {
+        if reading_test_in_parent("a_transcript_source_jump_selects_the_transcript_tab") {
+            return;
+        }
+        let id = header_fixture(103, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 1320.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        rt.update(|s, tx| s.jump("0:06", "pt-0-0".into(), tx));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert_eq!(format!("{:?}", rt.state.meeting_tab), "Transcript");
+        assert_eq!(rt.state.highlight, Some(0));
+        assert!(element(&rt, "line-0").visible[3] > 0.0);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn an_empty_transcript_disables_the_transcript_tab() {
+        if reading_test_in_parent("an_empty_transcript_disables_the_transcript_tab") {
+            return;
+        }
+        let id = header_fixture(104, false, true, Some("routed"));
+        std::fs::remove_file(core::meetings_dir().join(&id).join("english-transcript.md")).unwrap();
+        let mut rt = reading_page(&id, 1320.0, None);
+        assert_isolated_catalog(&rt, &[&id]);
+        assert!(!element(&rt, "meeting-transcript").focusable);
+        press_visible(&mut rt, "meeting-transcript");
+        assert_eq!(format!("{:?}", rt.state.meeting_tab), "Summary");
+        section_absent(&rt, "transcript-scroll");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn stacked_actions_are_reachable_from_both_reading_views_and_a_source_jump() {
         if reading_test_in_parent(
             "stacked_actions_are_reachable_from_both_reading_views_and_a_source_jump",
