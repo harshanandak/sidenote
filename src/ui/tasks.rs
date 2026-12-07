@@ -5998,8 +5998,19 @@ mod tests {
                 text: "We need the [unclear] survey numbers by Friday".into(),
             }]
             .into();
+            // The open panel holds a built TaskItem, so rebuild and reopen after seeding.
+            let t = &mut s.tasks;
+            t.all = core::build_tasks(
+                &s.meetings,
+                &t.pipeline,
+                &t.projects,
+                &t.overrides,
+                &t.checked,
+            );
+            t.items = t.all.clone();
+            t.items_changed();
+            assert!(s.open_task(MEETING, 0));
             s.tasks.ui.advanced = true;
-            s.rebuild_tasks();
         });
         rt.settle_all();
         rt.frame(0.0);
