@@ -2120,9 +2120,9 @@ fn notes_view(
             .child(rune::auto_grow(field, 2, 400)),
     );
     // The transcript is always in the page while recording (scenes: `panel_open`).
-    // The close-failed page keeps the old behavior: notes only, no transcript.
+    // Only the close-failed stop-wait page keeps the old behavior: notes only, no transcript.
     if s.live.as_ref().is_some_and(|live| {
-        !live.close_failed
+        !(live.close_failed && s.hex_stop_pending())
             && matches!(live.phase, Phase::Recording | Phase::Paused)
             && (!live.scene || live.panel_open)
     }) {
@@ -2974,6 +2974,23 @@ mod writer_tests {
         state.live = Some(live);
         state.live_notes = TextEdit::new("The latest draft");
         (root, state)
+    }
+
+    #[test]
+    fn close_failed_without_a_pending_stop_keeps_the_transcript_section() {
+        let (_root, mut state) = close_fixture();
+        state.live.as_mut().unwrap().close_failed = true;
+        assert!(!state.hex_stop_pending());
+        state.live_open = true;
+        let mut rt = rune::Runtime::new(
+            state,
+            super::super::view,
+            (360.0, 480.0),
+            rune::Env::default(),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("live-transcript-surface").is_some());
     }
 
     #[test]

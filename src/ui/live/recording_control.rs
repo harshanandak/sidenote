@@ -591,7 +591,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let region = transcript_element(&rt, TRANSCRIPT_SCROLL);
+        let region = transcript_element(rt, TRANSCRIPT_SCROLL);
         assert_eq!(region.role, "region", "{context}");
         // The section sits in the page flow below the notes: drive the page to the
         // bottom, which reveals the copy, then assert it is fully visible.
@@ -766,10 +766,12 @@ mod tests {
             text: "An earlier answer.\n\n".repeat(40),
             ..Default::default()
         });
-        let error = format!(
+        let short = format!(
             "Could not read the live transcript ({})",
             std::io::ErrorKind::PermissionDenied
         );
+        // The long error overflows the section body, so the region really scrolls.
+        let error = format!("{short} ").repeat(12);
         let mut rt = Runtime::with_text(
             state,
             view,
@@ -812,10 +814,20 @@ mod tests {
         };
         let before = recovery(&rt);
         assert!(before.visible[3] + 1.0 < before.rect[3]);
-        // The short error copy does not overflow the section body, and the section
-        // sits below the fold: drive the page scroll to the bottom instead of the wheel.
-        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
-        settle_transcript(&mut rt);
+        // The long error overflows the section body, and the section sits below the
+        // fold: drive the page and then the region to the bottom to reveal the copy.
+        for _ in 0..24 {
+            let shown = recovery(&rt);
+            if shown.visible[3] + 1.0 >= shown.rect[3] {
+                break;
+            }
+            if rt.scroll_at_bottom("live-scroll") != Some(true) {
+                rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
+            } else {
+                rt.update(|_, tx| tx.scroll_to_bottom_instant(SCROLL));
+            }
+            settle_transcript(&mut rt);
+        }
         let after = recovery(&rt);
         assert!(after.rect[1] < before.rect[1]);
         assert!(after.visible[3] + 1.0 >= after.rect[3]);
@@ -839,6 +851,15 @@ mod tests {
         assert_eq!(rt.presented("live-panel-title").unwrap().0, title);
         assert!(rt.find("live-panel-hide").is_none());
 
+        // Back to the short error: the tall viewport fits the whole copy, so the
+        // region below asserts the body without an inner scroll again.
+        rt.update(|s, tx| {
+            s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(short.clone());
+            crate::ui::poll(s, 0.0, tx);
+        });
+        rt.frame(0.0);
+        settle_transcript(&mut rt);
+
         rt.set_viewport((360.0, 1040.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
@@ -861,6 +882,9 @@ mod tests {
         }
         rt.set_viewport((360.0, 600.0), 1.0);
         rt.settle_all();
+        rt.frame(0.0);
+        // The section sits below the fold at this height: drive the page down first.
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
         rt.frame(0.0);
         assert!(element(&rt, SCROLL).visible[3] > 0.0);
         rt.update(|_, tx| tx.focus("live-notes-input", true));
