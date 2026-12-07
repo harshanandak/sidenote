@@ -118,6 +118,17 @@ pub(super) fn reset_auto_launch(h: &mut HexState) {
     h.launch_failed = false;
 }
 
+/// The owner's explicit retry of the automatic recorder launch: forget past
+/// failures, then start Hex again when an automatic launch is allowed. Shared
+/// by the setup page retry and the stuck-transcript escalation.
+pub(in crate::ui) fn relaunch_recorder(s: &mut State) {
+    reset_auto_launch(&mut s.hex);
+    if should_auto_launch_on_user(&s.hex) {
+        record_auto_launch(&mut s.hex, Instant::now());
+        s.open_installed_hex();
+    }
+}
+
 // ---- window visibility ----------------------------------------------------------------------
 
 #[cfg(windows)]
@@ -301,7 +312,7 @@ pub struct HexState {
     pub(super) launch_attempts: u32,
     pub(super) launch_last_at: Option<Instant>,
     pub(super) launch_failed: bool,
-    installation: Installation,
+    pub(super) installation: Installation,
     install_check_pending: bool,
     pub(super) setup_on_missing: bool,
     install: InstallState,

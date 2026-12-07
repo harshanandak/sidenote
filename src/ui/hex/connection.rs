@@ -23,6 +23,14 @@ pub(in crate::ui) struct Connection {
 }
 
 impl Connection {
+    /// Ages the last good sample past STALE_LIMIT, as if polling stopped.
+    #[cfg(test)]
+    pub(in crate::ui) fn expire_for_tests(&mut self) {
+        let old = Instant::now() - STALE_LIMIT - Duration::from_secs(1);
+        self.good_at = Some(old);
+        self.sampled_at = Some(old);
+    }
+
     pub(crate) fn begin_action(&mut self) -> bool {
         static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -90,6 +98,11 @@ impl Connection {
     }
     pub(super) fn expired(&self) -> bool {
         self.limit_age().is_some_and(|age| age > STALE_LIMIT)
+    }
+    /// Hex answered that it is not running. Unlike a slow or stale answer, this
+    /// is definitive: only a relaunch can bring the recorder back.
+    pub(in crate::ui) fn stopped(&self) -> bool {
+        self.phase == "not_running"
     }
     pub(super) fn begin_recovery(&mut self, now: Instant, tx: &mut Tx) -> bool {
         if self.recovering {
