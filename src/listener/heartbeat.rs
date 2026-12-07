@@ -193,7 +193,7 @@ mod tests {
         );
     }
     #[test]
-    fn normal_quit_without_a_stop_call_still_reports_a_gap() {
+    fn listener_killed_without_stop_still_reports_a_gap() {
         let quit = Record {
             started: 90,
             last_seen: 100,

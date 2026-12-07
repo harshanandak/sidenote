@@ -1130,12 +1130,17 @@ mod listener_tests {
         rt.frame(0.0);
         assert!(rt.find("recorder-gap").is_some());
         assert!(rt.find("recorder-gap-dismiss").is_some());
-        assert!(
-            rt.elements()
-                .iter()
-                .filter(|e| e.key.as_deref() == Some("recorder-gap"))
-                .all(|e| e.role != "alert")
-        );
+        let gap_text: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| {
+                e.text
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("Recorder was off"))
+            })
+            .collect();
+        assert!(!gap_text.is_empty());
+        assert!(gap_text.iter().all(|e| e.role == "status"));
         let (x, y) = rt.find("recorder-gap-dismiss").unwrap();
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);

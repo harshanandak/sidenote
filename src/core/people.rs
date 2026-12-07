@@ -567,6 +567,22 @@ mod tests {
     }
 
     #[test]
+    fn roster_resolves_without_knowledge_source_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let refs = root.path().join(".git/refs/remotes/origin");
+        std::fs::create_dir_all(&refs).unwrap();
+        std::fs::write(refs.join("main"), "c".repeat(40)).unwrap();
+        let mut kb = super::super::config::KnowledgeBase::default();
+        kb.repo_path = root.path().to_str().unwrap().into();
+        kb.revision = "origin/main".into();
+        kb.people_roster_source = " people.md ".into();
+        assert!(kb.validate().is_err());
+        let key = RosterKey::resolve(&kb).unwrap();
+        assert_eq!(key.commit, "c".repeat(40));
+        assert_eq!(key.path, "people.md");
+    }
+
+    #[test]
     fn yaml_is_unsupported_without_a_permanent_notice() {
         let mut config = Config::default();
         config.knowledge_base.people_roster_source = "people.yaml".into();
