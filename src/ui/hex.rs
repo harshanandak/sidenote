@@ -929,9 +929,8 @@ impl State {
                         let armed = true;
                         if !self.hex.indicator_checked
                             && armed
-                            && self.hex.caps.as_ref().is_some_and(|c| {
-                                c.get(&Feature::SettingsSet) == Some(&Support::Supported)
-                            })
+                            && self.hex.can(Feature::SettingsSet)
+                            && self.hex.can(Feature::SettingsGet)
                             && !self.config.hex_recording_indicator_hidden
                             && !self.hex_recording()
                         {
@@ -951,6 +950,7 @@ impl State {
             Msg::IndicatorChecked(persisted) => {
                 if persisted {
                     self.config.hex_recording_indicator_hidden = true;
+                    self.hex_spawn(|e| Msg::Settings(e.settings_list()));
                 }
             }
             Msg::Data {

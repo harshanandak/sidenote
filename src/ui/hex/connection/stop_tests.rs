@@ -3524,6 +3524,7 @@ fn caps_hide_spawns_once_per_session() {
     state.hex.status = Some(Ok(crate::ui::hex::notes_stop_tests::status(false)));
     let caps = Capabilities::from([
         (Feature::SettingsSet, Support::Supported),
+        (Feature::SettingsGet, Support::Supported),
         (Feature::RecordStart, Support::Supported),
     ]);
     state.hex_apply(Msg::Caps("test".into(), Ok(caps.clone())));
