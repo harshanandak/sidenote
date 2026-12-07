@@ -457,7 +457,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         messages = messages.child(answer_error(s, id, e, p));
     }
     messages = messages.children(endpoint_details(s, id, p));
-    // Leave room for the document and any open transcript above the dock.
+    // Leave room for the document above the dock.
     let max_h = if s.on_live() {
         (super::live::limits(s).thread - 44.0).max(0.0)
     } else if s.transcript_open && !s.meeting_ui.tabs {
@@ -1778,20 +1778,19 @@ pub fn overlay(
     scroll: impl Into<Option<&'static str>>,
     layer: &mut Vec<El>,
 ) -> El {
-    overlay_at(s, k, p, layer, None, None, (None, scroll.into()))
+    overlay_at(s, k, p, layer, None, (None, scroll.into()))
 }
 
-/// The bar with room for more: `lead` sits beside the pill, and
-/// `above` floats over the thread. The live page puts its recording pill and transcript here.
+/// The bar with room for more: `lead` sits beside the pill. The live page puts its
+/// recording pill here.
 pub fn overlay_with(
     s: &State,
     k: &Kit,
     p: Palette,
     layer: &mut Vec<El>,
     lead: Option<El>,
-    above: Option<El>,
 ) -> El {
-    overlay_at(s, k, p, layer, lead, above, (None, Some("live-scroll")))
+    overlay_at(s, k, p, layer, lead, (None, Some("live-scroll")))
 }
 
 pub(super) struct ReadingPlacement {
@@ -1811,7 +1810,7 @@ pub(super) fn reading_overlay(
     placement: ReadingPlacement,
 ) -> El {
     let scroll = placement.scroll;
-    overlay_at(s, k, p, layer, lead, None, (Some(placement), Some(scroll)))
+    overlay_at(s, k, p, layer, lead, (Some(placement), Some(scroll)))
 }
 
 fn overlay_at(
@@ -1820,7 +1819,6 @@ fn overlay_at(
     p: Palette,
     layer: &mut Vec<El>,
     lead: Option<El>,
-    above: Option<El>,
     (reading, _scroll): (Option<ReadingPlacement>, Option<&'static str>),
 ) -> El {
     let id = s.ask_key();
@@ -1883,9 +1881,6 @@ fn overlay_at(
                 .on_press_tx(|s: &mut State, tx| s.go_back(tx)),
             ),
         );
-    }
-    if let Some(panel) = above {
-        stack = stack.child(panel.max_w(ask_width).self_center());
     }
     if let Some(mut panel) = thread(s, k, &id, p) {
         if reading.is_some() {

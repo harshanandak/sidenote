@@ -7312,6 +7312,7 @@ fn a_no_id_wait_has_a_bounded_end() {
     assert!(rt.state.on_live() && rt.state.live.as_ref().unwrap().close_failed);
     assert_eq!(rt.state.live_notes.text, NOTES);
     assert!(rt.find("live-save-warning").is_some());
+    assert!(rt.find("live-panel").is_none());
     std::fs::remove_file(&recovery).unwrap();
     rt.update(|s, _| assert!(s.live_close()));
     rt.frame(0.0);
@@ -7738,6 +7739,12 @@ fn live_transcript_section_sits_in_the_reading_column_below_notes() {
         let panel = element(&rt, "live-panel");
         assert!(!panel.path.contains("ask-overlay"), "{context}");
         assert!(!panel.path.contains("live-ask-scroll"), "{context}");
+        // At the minimum size the section sits below the fold until the page scrolls.
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
+        rt.settle_all();
+        rt.frame(0.0);
+        let shown = element(&rt, "live-transcript-surface");
+        assert!(shown.visible[3] > 0.0, "{context}");
     }
 }
 

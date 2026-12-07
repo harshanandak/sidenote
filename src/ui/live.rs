@@ -559,7 +559,7 @@ impl Live {
         self.folder.is_some() && self.folder == self.inferred_folder
     }
 
-    /// A scene with the transcript panel and lines shown. `lines` are `(seconds, you, text)`.
+    /// A scene with the transcript section and lines shown. `lines` are `(seconds, you, text)`.
     pub fn scene_feed(mut self, lines: &[(u64, bool, &str)], panel_open: bool) -> Self {
         {
             let mut feed = self.feed.lock().unwrap_or_else(|e| e.into_inner());
@@ -1625,9 +1625,8 @@ fn stamp(seconds: u64) -> String {
     }
 }
 
-/// The live transcript as an in-page section, below the notes. A scroll area that follows the
-/// end: it keeps following new lines, stops when the reader scrolls up, and follows again once
-/// they are back at the bottom.
+/// The Ask dock's budget on the live page: the room left after the document, and the
+/// thread's cap within it. The transcript lives in the page itself, so it takes no share.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PanelLimits {
     pub space: f32,
@@ -1758,7 +1757,7 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
 }
 
 /// The transcript as a titled section of the live page, below the notes. It keeps the
-/// panel's keys so the title, status and rows are found where tests and tools expect them.
+/// section keys so the title, status and rows are found where tests and tools expect them.
 fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
     col().key("live-transcript-view").w_full().child(
         col()
@@ -1905,7 +1904,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
 
 /// The bottom bar: the recording pill next to the Ask pill.
 fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    ask::overlay_with(s, k, p, layer, parts_control(s, p), None).focus_return("live-title")
+    ask::overlay_with(s, k, p, layer, parts_control(s, p)).focus_return("live-title")
 }
 
 fn recording_facts(s: &State, p: Palette) -> Vec<El> {
@@ -2129,8 +2128,10 @@ fn notes_view(
     );
     // The transcript is always in the page while recording: a titled section below the
     // notes, in the same column. Scenes keep `panel_open` so renders can hide or show it.
+    // The close-failed page keeps the old behavior: no transcript, just the notes.
     if s.live.as_ref().is_some_and(|live| {
-        matches!(live.phase, Phase::Recording | Phase::Paused)
+        !live.close_failed
+            && matches!(live.phase, Phase::Recording | Phase::Paused)
             && (!live.scene || live.panel_open)
     }) {
         c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(16.0));

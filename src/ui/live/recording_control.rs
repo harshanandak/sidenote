@@ -515,6 +515,9 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.state.thread_hidden);
         assert_eq!(rt.state.saved.messages, answer);
+        // The section sits about a page below the fold: scroll the page down first.
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
+        settle_transcript(&mut rt);
         let elements = rt.elements();
         for key in [
             "live-panel-title",
@@ -599,66 +602,41 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        if copy_boxes(rt)
-            .iter()
-            .all(|(rect, visible)| visible[2] + 0.5 >= rect[2] && visible[3] + 0.5 >= rect[3])
-        {
+        let fully_visible = |rt: &Runtime<State>| {
+            copy_boxes(rt)
+                .iter()
+                .all(|(rect, visible)| visible[2] + 0.5 >= rect[2] && visible[3] + 0.5 >= rect[3])
+        };
+        if fully_visible(rt) {
             return;
         }
-
-        rt.update(|_, tx| tx.focus("live-notes-input", true));
-        settle_transcript(rt);
-        rt.key(rune::Key::Tab.into());
-        settle_transcript(rt);
         let region = rt
             .elements()
             .into_iter()
             .find(|el| !el.exiting && el.key.as_deref() == Some(TRANSCRIPT_SCROLL))
             .unwrap_or_else(|| panic!("{context}: clipped copy has no scroll region"));
-        assert!(
-            region.focusable && region.focused && region.visible[3] > 0.0,
-            "{context}"
-        );
         assert_eq!(region.role, "region", "{context}");
         assert_eq!(
             region.label.as_deref(),
             Some("Transcript status"),
             "{context}"
         );
-
-        rt.key(rune::Key::Home.into());
-        settle_transcript(rt);
-        let title = rt.presented("live-panel-title").unwrap().0;
-        let mut covered = vec![0.0_f32; copy.len()];
-        // A wrapped message can be taller than one viewport. Track the contiguous
-        // part of each text box revealed by successive keyboard pages.
-        for _ in 0..12 {
-            let boxes = copy_boxes(rt);
-            for ((rect, visible), end) in boxes.iter().zip(&mut covered) {
-                let top = visible[1] - rect[1];
-                if visible[2] + 0.5 >= rect[2] && visible[3] > 0.0 && top <= *end + 0.5 {
-                    *end = end.max(top + visible[3]);
-                }
+        // The section sits in the page flow below the notes: page the live page down
+        // until the copy is fully visible or the page reaches its bottom.
+        for _ in 0..24 {
+            if rt.scroll_at_bottom("live-scroll") == Some(true) {
+                break;
             }
-            assert_eq!(
-                rt.presented("live-panel-title").unwrap().0,
-                title,
-                "{context}"
-            );
-            if rt.scroll_at_bottom(TRANSCRIPT_SCROLL) == Some(true) {
-                assert!(
-                    boxes
-                        .iter()
-                        .zip(&covered)
-                        .all(|((rect, _), end)| *end + 0.5 >= rect[3]),
-                    "{context}: reached the end without revealing all transcript copy: {boxes:?}, covered {covered:?}"
-                );
+            rt.update(|_, tx| tx.scroll_page("live-scroll", 1));
+            settle_transcript(rt);
+            if fully_visible(rt) {
                 return;
             }
-            rt.key(rune::Key::PageDown.into());
-            settle_transcript(rt);
         }
-        panic!("{context}: keyboard paging did not reach the end of the transcript region");
+        assert!(
+            fully_visible(rt),
+            "{context}: paging the live page did not reveal all transcript copy"
+        );
     }
 
     fn live_transcript_runtime(live: Live) -> Runtime<State> {
