@@ -997,6 +997,14 @@ pub(in crate::ui) fn transcript_line_scroll(s: &State) -> &'static str {
     }
 }
 
+/// Room left below a stacked transcript card so the first rail heading shows.
+const STACKED_RAIL_PEEK: f32 = 64.0;
+
+/// A stacked card fills the visible page, leaving the rail heading in view below it.
+fn stacked_card_height(s: &State) -> f32 {
+    (measured_height("meeting-transcript-view") - STACKED_RAIL_PEEK).max(transcript_height(s))
+}
+
 fn measured_height(key: &str) -> f32 {
     rune::memo::layout_with(key, |rect| rect[3]).unwrap_or_default()
 }
@@ -1132,7 +1140,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                     .w_full()
                     .px(side)
                     .pb(bottom_pad)
-                    .child(surface.h(transcript_height(s)))
+                    .child(surface.h(stacked_card_height(s)))
                     .child(rail(s, m, p).mt(roles::SECTION_TOP)),
                 "transcript-scroll",
             ))
@@ -2107,8 +2115,20 @@ mod tests {
         let mut rt = header_list((360.0, 600.0), false, &[&id], Some(&id));
         press_visible(&mut rt, &format!("meeting-{id}"));
         press_visible(&mut rt, "meeting-transcript");
+        rt.settle_all();
+        rt.frame(0.0);
         let card = element(&rt, "transcript-panel").rect;
-        let tasks = element(&rt, "meeting-task-count").rect;
+        let view = element(&rt, "meeting-transcript-view").rect;
+        assert!(
+            card[3] >= view[3] - STACKED_RAIL_PEEK - 0.5,
+            "The stacked card at {card:?} must fill the view at {view:?} down to the peek"
+        );
+        let heading = element(&rt, "meeting-task-count");
+        assert_eq!(
+            heading.visible, heading.rect,
+            "The Tasks heading must peek below the card"
+        );
+        let tasks = heading.rect;
         let copy = element(&rt, "transcript-copy").rect;
         assert!(
             tasks[1] >= card[1] + card[3],
