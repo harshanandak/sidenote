@@ -241,7 +241,7 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
         || tx.focused().is_some_and(|key| {
             matches!(
                 key,
-                "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop"
+                "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop" | "ask-hide"
             ) || matches!(key, "meeting-pause" | "meeting-resume" | "meeting-generate")
                 || key.starts_with("ask-options-")
                 || key.starts_with("ask-quick-")
@@ -266,6 +266,44 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
         tx.color_motion(spring);
     }
     open
+}
+
+/// Hiding never cancels a run: the thread and its pending answer stay in `asks` and
+/// `saved` so showing again restores them. Focus inside Ask moves to the Show button
+/// so it is never lost; showing always returns it to the box.
+impl State {
+    pub(super) fn toggle_ask_hidden(&mut self, tx: &mut Tx) {
+        self.toggle_ask_hidden_focus(tx, false);
+    }
+
+    fn toggle_ask_hidden_inside(&mut self, tx: &mut Tx) {
+        self.toggle_ask_hidden_focus(tx, true);
+    }
+
+    fn toggle_ask_hidden_focus(&mut self, tx: &mut Tx, focus_inside: bool) {
+        self.ask_hidden = !self.ask_hidden;
+        if self.ask_hidden {
+            self.ask_settings.scope_open = false;
+            close_model_picker(self);
+            if focus_inside || self.question.focused {
+                self.question.focused = false;
+                tx.focus_when_shown("ask-show", true);
+            }
+        } else {
+            self.question.focused = true;
+            tx.focus_when_shown("ask-input", tx.focus_visible());
+        }
+    }
+}
+
+/// Ctrl+J reaching Ask's own tree means the focus is inside it, whatever key the
+/// focused control or link reports to the window handler.
+fn hide_toggle_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if !e.is_command('j') {
+        return false;
+    }
+    s.toggle_ask_hidden_inside(tx);
+    true
 }
 
 /// "Thinking, 12 s", then "Thinking, 1 min 5 s".
@@ -749,9 +787,12 @@ fn mount_ask_menu(
         .transition(motion)
         .token_motion(k.motion.overlay)
         .focus_return(return_to)
-        .on_key(move |s, e, tx| match key {
-            PICKER_KEY => picker_key(s, e, tx),
-            _ => type_in_question(s, e, tx),
+        .on_key(move |s, e, tx| {
+            hide_toggle_key(s, e, tx)
+                || match key {
+                    PICKER_KEY => picker_key(s, e, tx),
+                    _ => type_in_question(s, e, tx),
+                }
         })
         .modal(true, close);
     layer.push(rune_kit::scrim(format!("{key}-scrim"), close).fill(rune::Color::TRANSPARENT));
@@ -1769,6 +1810,50 @@ fn action(s: &State, p: Palette, pending: bool, empty: bool) -> El {
     }
 }
 
+/// A small Hide control on the dock so the bar can be tucked away cleanly.
+fn hide_button(p: Palette) -> El {
+    super::widgets::icon_button(
+        &icons::EYE_OFF,
+        "Hide Ask",
+        "ask-hide",
+        super::widgets::ButtonRole::Ghost,
+        p,
+    )
+    .size(DOCK_BUTTON, DOCK_BUTTON)
+    .help("Hide Ask (Ctrl+J)")
+    .help_above()
+    .preserve_focus_on_press(true)
+    .on_press_tx(|s: &mut State, tx| s.toggle_ask_hidden_inside(tx))
+}
+
+/// While hidden the dock mounts no pill, prompt row or thread. The same corner keeps a
+/// compact Show button (beside the live recording pill, when there is one) that sits in
+/// the layout instead of covering the page.
+fn hidden_bar(s: &State, p: Palette, lead: Option<El>, gutter: f32, bottom_inset: f32) -> El {
+    let show = quiet_button("Show Ask", "ask-show", p)
+        .label("Show Ask")
+        .help("Show Ask (Ctrl+J)")
+        .help_above()
+        .preserve_focus_on_press(true)
+        .on_press_tx(|s: &mut State, tx| s.toggle_ask_hidden(tx));
+    let bar = row()
+        .key("ask-hidden-bar")
+        .w_full()
+        .items_center()
+        .justify_end()
+        .gap(8.0)
+        .children(lead)
+        .child(show);
+    let stack = col()
+        .key("ask-stack")
+        .w_full()
+        .items_end()
+        .px(gutter)
+        .gap(6.0)
+        .child(bar);
+    place(s, stack, bottom_inset)
+}
+
 /// Pinned to the bottom of the meeting pane or the home page, over what is behind it.
 pub fn overlay(
     s: &State,
@@ -1822,6 +1907,27 @@ fn overlay_at(
     above: Option<El>,
     (reading, _scroll): (Option<ReadingPlacement>, Option<&'static str>),
 ) -> El {
+    if s.ask_hidden {
+        let bottom_inset = if reading.is_some() {
+            SAVED_MEETING_ASK_INSET
+        } else if s.companies.open {
+            0.0
+        } else if s.on_live() || s.selected.is_some() {
+            8.0
+        } else {
+            14.0
+        };
+        let gutter = if let Some(placement) = &reading {
+            placement.gutter
+        } else if s.companies.open {
+            0.0
+        } else if s.selected.is_some() && !s.meeting_ui.tabs {
+            super::meeting::gutter(s)
+        } else {
+            16.0
+        };
+        return hidden_bar(s, p, lead, gutter, bottom_inset);
+    }
     let id = s.ask_key();
     let pending = s.asks.contains_key(&id);
     let pane_width = s.app_w.get() - super::nav::width(s);
@@ -1949,7 +2055,7 @@ fn overlay_at(
     let show_mic = VOICE_INPUT_AVAILABLE && open && empty && !pending;
     let editor_min = if compact_lead {
         let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
-        let field_overhead = left + right + 3.0 * gap + DOCK_BUTTON + mic_room;
+        let field_overhead = left + right + 4.0 * gap + 2.0 * DOCK_BUTTON + mic_room;
         let room = ask_width.min(pane_width - 2.0 * gutter) - lead_width - field_overhead;
         (room - 24.0).clamp(0.0, 90.0)
     } else {
@@ -2026,6 +2132,7 @@ fn overlay_at(
                         .on_press(|s: &mut State| s.refresh_ai_notes()),
                 )
         };
+        let field = field.child(hide_button(p));
         let pill = raised(pill.child(field), p);
         let dock = dock.child(wrap.child(pill));
         return place(s, stack.child(dock), bottom_inset);
@@ -2107,6 +2214,7 @@ fn overlay_at(
     let field = field
         .children(lead)
         .child(input)
+        .child(hide_button(p))
         .children(open.then(|| options_button(s, k, p, compact_lead, layer)))
         .children(show_mic.then(|| microphone(p)))
         .child(action(s, p, pending, empty));
@@ -2160,7 +2268,7 @@ fn place(s: &State, stack: El, bottom_inset: f32) -> El {
             .items_center()
             .child(stack)
     };
-    overlay.pb(bottom_inset)
+    overlay.on_key(hide_toggle_key).pb(bottom_inset)
 }
 
 #[cfg(test)]

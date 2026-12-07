@@ -12,6 +12,7 @@
   ["live-making", "live-making", 900],
   ["live-panel", "live-panel", 900],
   ["ask-in-meeting", "ask-in-meeting", 900],
+  ["ask-hidden", "ask-hidden", 900],
   ["tasks", "tasks", 900],
   ["tasks-panel", "tasks-panel", 900],
   ["tasks-quick-due", "tasks-quick-due", 900],
