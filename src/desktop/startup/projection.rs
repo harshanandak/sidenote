@@ -179,55 +179,174 @@ fn write_atomic_checked(
 /// (row mapping from live Home rendering lands in a follow-up).
 #[cfg_attr(not(test), allow(dead_code))]
 mod publisher {
-    use super::{HomePreview, write_atomic_checked};
-    use crate::core::{meeting_delete, settle};
-    use std::{io, path::Path};
+    use super::{HomePreview, normalize_root, write_atomic_checked};
+    use crate::core::{meeting_delete, relay_preview::Settings, settle, store_io};
+    use std::{fmt, io, path::Path};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(crate) enum PublishRefusal {
+        Role,
+        Relay,
+        Identity,
+    }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum PublishCancel {
         Locked,
         Pending,
+        Revision,
+        Suppression,
     }
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(crate) enum PublishOutcome {
         Published,
+        Refused(PublishRefusal),
         Cancelled(PublishCancel),
+    }
+    use PublishOutcome::{Cancelled, Published, Refused};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum PublishInterrupt {
+        Pending,
+        Revision,
+        Suppression,
+    }
+
+    impl fmt::Display for PublishInterrupt {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str(match self {
+                Self::Pending => "recovery pending",
+                Self::Revision => "catalog revision changed",
+                Self::Suppression => "suppression changed",
+            })
+        }
+    }
+    impl std::error::Error for PublishInterrupt {}
+
+    impl PublishInterrupt {
+        fn io(self) -> io::Error {
+            io::Error::other(self)
+        }
+
+        fn cancel(self) -> PublishCancel {
+            match self {
+                Self::Pending => PublishCancel::Pending,
+                Self::Revision => PublishCancel::Revision,
+                Self::Suppression => PublishCancel::Suppression,
+            }
+        }
+
+        fn read(error: &io::Error) -> Option<Self> {
+            error.get_ref()?.downcast_ref::<Self>().copied()
+        }
+    }
+
+    fn valid_roots(state: &Path, preview: &HomePreview) -> bool {
+        let Ok(device) = crate::core::DeviceSettings::read_in(state) else {
+            return false;
+        };
+        let Ok(state_root) = normalize_root(state) else {
+            return false;
+        };
+        let roots = &preview.context.roots;
+        !device.id.is_empty()
+            && roots.device_id == device.id
+            && roots.state_root == state_root
+            && roots.validate().is_ok()
     }
 
     pub(crate) struct PublishRequest<'a> {
         pub preview: &'a HomePreview,
+        pub before: (u64, u64),
+        pub after: (u64, u64),
     }
 
     pub(crate) fn publish_candidate(
         state: &Path,
         req: PublishRequest<'_>,
+        live_revision: impl Fn() -> (u64, u64),
     ) -> io::Result<PublishOutcome> {
-        let (settle_lock, recycle_lock) = match (
+        publish_candidate_hooked(state, req, live_revision, |_| Ok(()))
+    }
+
+    pub(super) fn publish_candidate_hooked(
+        state: &Path,
+        req: PublishRequest<'_>,
+        live_revision: impl Fn() -> (u64, u64),
+        mut hook: impl FnMut(store_io::WriteStage) -> io::Result<()>,
+    ) -> io::Result<PublishOutcome> {
+        if !matches!(
+            crate::service::load_role(state),
+            Ok(crate::service::DeviceRole::Full)
+        ) {
+            return Ok(Refused(PublishRefusal::Role));
+        }
+        let relay = store_io::read::<Settings>(&state.join("local/relay/settings.json"));
+        if relay.as_ref().is_ok_and(|settings| settings.enabled) || relay.is_err() {
+            return Ok(Refused(PublishRefusal::Relay));
+        }
+        if !valid_roots(state, req.preview) {
+            return Ok(Refused(PublishRefusal::Identity));
+        }
+        if req.before != req.after {
+            return Ok(Cancelled(PublishCancel::Revision));
+        }
+        let (settle_scan, recycle_scan) = match (
             settle::recovery_lock(state),
             meeting_delete::recovery_lock(state),
         ) {
             (Ok(settle), Ok(recycle)) => (settle, recycle),
             // A held or unusable recovery lock refuses the publish, not races recovery.
-            _ => return Ok(PublishOutcome::Cancelled(PublishCancel::Locked)),
+            _ => return Ok(Cancelled(PublishCancel::Locked)),
         };
         let stalled = settle::recovery_pending(state).unwrap_or(true)
             || meeting_delete::recovery_pending(state).unwrap_or(true)
-            || settle_lock.verify().is_err()
-            || recycle_lock.verify().is_err();
+            || settle_scan.verify().is_err()
+            || recycle_scan.verify().is_err();
         if stalled {
-            return Ok(PublishOutcome::Cancelled(PublishCancel::Pending));
+            return Ok(Cancelled(PublishCancel::Pending));
         }
-        // The preview lock is held inside `write_atomic_checked`, so contention
-        // surfaces here as a typed cancel instead of a block or a torn write.
-        // Validation rejects bad caller rows instead of silently truncating.
-        match write_atomic_checked(state, req.preview, |_| Ok(())) {
-            Ok(()) => Ok(PublishOutcome::Published),
-            // Windows reports a held lock as sharing errors 32/33, not WouldBlock.
-            Err(error) if meeting_delete::busy(&error) => {
-                Ok(PublishOutcome::Cancelled(PublishCancel::Locked))
+        // The scan handles only guard preflight; on Windows they would deny the
+        // writer-lock opens below. The writer locks serialize recovery from here.
+        drop(settle_scan);
+        drop(recycle_scan);
+
+        let mut writer_locks = None;
+        let mut suppression = meeting_delete::suppressed_ids(state)?;
+        let out = write_atomic_checked(state, req.preview, |stage| {
+            if stage == store_io::WriteStage::Published {
+                return Ok(());
             }
-            Err(error) => Err(error),
+            hook(stage)?;
+            if writer_locks.is_none() {
+                let settle_lock = settle::writer_lock(state)?;
+                let recycle_lock = meeting_delete::writer_lock(state)?;
+                writer_locks = Some((settle_lock, recycle_lock));
+                if settle::recovery_pending(state).unwrap_or(true)
+                    || meeting_delete::recovery_pending(state).unwrap_or(true)
+                {
+                    return Err(PublishInterrupt::Pending.io());
+                }
+            }
+            if live_revision() != req.after {
+                return Err(PublishInterrupt::Revision.io());
+            }
+            let current = meeting_delete::suppressed_ids(state)?;
+            if suppression != current {
+                return Err(PublishInterrupt::Suppression.io());
+            }
+            suppression = current;
+            Ok(())
+        });
+        match out {
+            Ok(()) => Ok(Published),
+            // Windows reports a held lock as sharing errors 32/33, not WouldBlock.
+            Err(error) if meeting_delete::busy(&error) => Ok(Cancelled(PublishCancel::Locked)),
+            Err(error) => match PublishInterrupt::read(&error) {
+                Some(stop) => Ok(Cancelled(stop.cancel())),
+                None => Err(error),
+            },
         }
     }
 }
