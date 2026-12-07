@@ -622,7 +622,6 @@ fn prompts(s: &State) -> (&'static str, &'static [&'static str]) {
             Page::Memory => "What is in memory?",
             Page::Check => "Draft my daily update",
             Page::Annotations => "Find my notes about a project",
-            Page::Hex => "Turn on live captions",
             Page::Meetings
                 if s.config.features.projects
                     && matches!(s.filter, Filter::Area(_) | Filter::Areas) =>
