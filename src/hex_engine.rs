@@ -1012,7 +1012,7 @@ impl HexEngine {
         }
         Ok((sent, state))
     }
-    /// Hides Hex's floating recording pill once, before a Sidenote recording starts.
+    /// Hides Hex's floating recording pill once per session, off the recording start path.
     /// Returns true only when this call wrote the setting off. Hex keeps the setting, so
     /// Sidenote never writes again once the persisted marker is set, and never overrides
     /// the owner turning the pill back on. Values are never logged.
@@ -1023,7 +1023,9 @@ impl HexEngine {
         ))
     }
     pub(crate) fn hide_indicator_state(&self, caps: &Capabilities) -> Result<IndicatorHide> {
-        if caps.get(&Feature::SettingsSet) != Some(&Support::Supported) {
+        if caps.get(&Feature::SettingsSet) != Some(&Support::Supported)
+            || caps.get(&Feature::SettingsGet) != Some(&Support::Supported)
+        {
             return Ok(IndicatorHide::Skipped);
         }
         if self.status()?.recording.is_some() {
@@ -1066,10 +1068,10 @@ impl HexEngine {
         }
         Ok(IndicatorHide::Wrote)
     }
-    /// Runs the one-time indicator hide before a recording start and persists the marker.
+    /// Runs the one-time indicator hide in the background and persists the marker.
     /// The marker is set after a successful write or when the setting already reads off,
     /// and stays unset when the capability is unsupported or unknown so a later Hex may
-    /// still support it. Never fails: any error leaves recording free to start.
+    /// still support it. Never fails: any error only leaves the marker unset.
     pub fn ensure_recording_indicator_hidden(&self, root: &Path, caps: &Capabilities) -> bool {
         let mut config = match crate::core::Config::load_in(root) {
             Ok(config) => config,

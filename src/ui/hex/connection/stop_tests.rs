@@ -3499,6 +3499,9 @@ fn record_start_sends_no_settings_calls() {
     );
     let idle = command_status_sample(&state);
     state.hex_apply(Msg::ObservedStatus(idle));
+    let caps = state.hex.caps.as_mut().expect("fixture caps");
+    caps.insert(Feature::SettingsSet, Support::Supported);
+    caps.insert(Feature::SettingsGet, Support::Supported);
     api.data.lock().unwrap().commands.clear();
     state.hex_record_start();
     Fixture::finish(&mut state);
