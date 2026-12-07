@@ -320,8 +320,6 @@ pub struct State {
     pub store: StateStore,
     pub saved: Saved,
     pub notice: Option<String>,
-    /// The transcript is showing: a side panel in a wide window, the whole page in a narrow one.
-    pub transcript_open: bool,
     pub transcript_original: bool,
     pub transcript_filter: TextEdit,
     /// The "Go to 14:22" box in the transcript panel.
@@ -356,6 +354,10 @@ pub struct State {
     pub ask_settings: ask_settings::AskSettings,
     /// The Ask thread folded down to its header, so the meeting gets the room back.
     pub thread_hidden: bool,
+    /// The Ask dock tucked away for the session (in memory only, never written to disk).
+    /// When true no page mounts its pill, prompt row or thread; the live page keeps its
+    /// recording pill. Toggled by the dock button and Ctrl+J.
+    pub ask_hidden: bool,
     pub asks: HashMap<String, AskRun>,
     pub ask_errors: HashMap<String, String>,
     pub generation: u64,
@@ -607,7 +609,6 @@ impl State {
             notice: settle_recovery_error.map(|_| {
                 "Some settled changes could not be recovered. Reopen Sidenote to try again.".into()
             }),
-            transcript_open: false,
             transcript_original: false,
             transcript_filter: TextEdit::new(""),
             transcript_jump: TextEdit::new(""),
@@ -631,6 +632,7 @@ impl State {
             runner_open: false,
             ask_settings: ask_settings::AskSettings::new(&prefs),
             thread_hidden: false,
+            ask_hidden: false,
             asks: HashMap::new(),
             ask_errors: HashMap::new(),
             generation: 0,
@@ -908,7 +910,6 @@ impl State {
         self.citation_returns.clear();
         if self.selected.take().is_some() {
             self.ask_settings.saved_all = false;
-            self.transcript_open = false;
             self.meeting_tab = meeting::Tab::Summary;
             self.highlight = None;
             self.question = TextEdit::new("");
@@ -941,7 +942,6 @@ impl State {
         self.ask_settings.saved_all = false;
         self.meeting_ui.rail = meeting::reading::RailVisit::default();
         self.meeting_ui.status_open = false;
-        self.transcript_open = false;
         self.transcript_filter = TextEdit::new("");
         self.transcript_jump = TextEdit::new("");
         self.meeting_tab = if self
@@ -990,7 +990,6 @@ impl State {
             || self.on_memory()
             || self.on_hex()
             || self.on_live()
-            || self.transcript_covers()
             || self.meeting_tab != meeting::Tab::Summary
         {
             return;
@@ -1065,7 +1064,7 @@ impl State {
             return;
         };
         self.transcript_original = false;
-        self.transcript_open = true;
+        self.meeting_tab = meeting::Tab::Transcript;
         self.transcript_filter = TextEdit::new("");
         self.highlight = Some(line);
         self.back = Some(origin);
@@ -1230,8 +1229,12 @@ impl State {
         let Some(origin) = self.back.take() else {
             return;
         };
+        if self.meeting_tab == meeting::Tab::Transcript
+            && (origin.starts_with("pt-") || origin.starts_with("todo-"))
+        {
+            self.meeting_tab = meeting::Tab::Summary;
+        }
         if !self.meeting_ui.tabs {
-            self.transcript_open = false;
             tx.scroll_key_to(meeting::reading::return_key(&origin), self.jump_offset());
         } else {
             tx.scroll_key_to(origin, self.jump_offset());
@@ -2391,6 +2394,12 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.toggle_finder();
         return true;
     }
+    // Ctrl+J tucks the Ask dock away and brings it back. Nothing else uses Ctrl+J:
+    // the palette is Ctrl+K, the sidebar is Ctrl+\ (and Ctrl+B) and search is Ctrl+F.
+    if e.is_command('j') {
+        s.toggle_ask_hidden(tx);
+        return true;
+    }
     if s.finder.is_some() {
         return finder::key(s, e, tx);
     }
@@ -2497,15 +2506,6 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
                 && !(e.mods.cmd || e.mods.ctrl || e.mods.alt) =>
         {
             s.toggle_transcript();
-            true
-        }
-        // Escape closes the transcript first, and a second one leaves the meeting.
-        Key::Escape if !home && s.transcript_open => {
-            if s.meeting_ui.tabs {
-                s.transcript_open = false;
-            } else {
-                s.close_transcript_sheet();
-            }
             true
         }
         // Escape steps back from a meeting to the home list.
@@ -2697,12 +2697,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
                 mask |= bit(TimedAction::Search);
             } else {
                 mask |= bit(TimedAction::Meeting);
-                if s.transcript_open {
+                if s.meeting_tab == meeting::Tab::Transcript {
                     mask |= bit(TimedAction::Transcript);
                 }
-                if !s.transcript_open || !s.transcript_covers() {
-                    mask |= bit(TimedAction::Tab);
-                }
+                mask |= bit(TimedAction::Tab);
             }
         }
         if s.finder.is_some() {
@@ -3915,12 +3913,12 @@ fn core_spec() -> AppSpec<State> {
             }),
             ("screens-transcript", |s| {
                 scene_screens(s);
-                s.transcript_open = true;
+                s.meeting_tab = meeting::Tab::Transcript;
                 s.transcript_filter = TextEdit::new("launch");
             }),
             ("screens-transcript-jump", |s| {
                 scene_screens(s);
-                s.transcript_open = true;
+                s.meeting_tab = meeting::Tab::Transcript;
                 if let Some(line) = s.current().and_then(|m| m.target("11:30")) {
                     s.highlight = Some(line);
                     s.pending_scroll = Some(PendingScroll {
@@ -4085,7 +4083,7 @@ fn core_spec() -> AppSpec<State> {
             ("jump", |s| {
                 scene_meeting(s);
                 if let Some(line) = s.current().and_then(|m| m.target("14:22")) {
-                    s.transcript_open = true;
+                    s.meeting_tab = meeting::Tab::Transcript;
                     s.highlight = Some(line);
                     s.back = Some("pt-0-9".into());
                     s.pending_scroll = Some(PendingScroll {
@@ -4262,6 +4260,11 @@ fn core_spec() -> AppSpec<State> {
                 scene_meeting(s);
                 scene_agents(s, ALL_AGENTS);
             }),
+            ("ask-hidden", |s| {
+                scene_meeting(s);
+                scene_agents(s, ALL_AGENTS);
+                s.ask_hidden = true;
+            }),
             // The transcript open on the review meeting, or on the first meeting when that one
             // is not here, which is how a folder of imported meetings is rendered.
             ("transcript", |s| {
@@ -4270,7 +4273,7 @@ fn core_spec() -> AppSpec<State> {
                     s.selected = s.meetings.first().map(|m| m.id.clone());
                     s.load_saved();
                 }
-                s.transcript_open = true;
+                s.meeting_tab = meeting::Tab::Transcript;
             }),
             // The review meeting with nothing decided, nothing to do and nothing open.
             ("empty", |s| {
@@ -4444,7 +4447,7 @@ fn core_spec() -> AppSpec<State> {
             }),
             ("routing-original", |s| {
                 scene_meeting(s);
-                s.transcript_open = true;
+                s.meeting_tab = meeting::Tab::Transcript;
                 s.transcript_original = true;
                 if let Some(m) = s.meetings.iter_mut().find(|m| m.id == REVIEW_MEETING) {
                     use sidenote::core::meeting_router::{Chunk, Offset, Segment, Transcript};
@@ -5218,7 +5221,11 @@ mod citation_tests {
                 state.go_home();
                 open(&mut state, &target, origin.into(), &mut Tx::default());
                 assert_eq!(state.selected.as_deref(), Some(id));
-                assert!(state.transcript_open, "{origin} at {stamp}");
+                assert_eq!(
+                    state.meeting_tab,
+                    meeting::Tab::Transcript,
+                    "{origin} at {stamp}"
+                );
                 assert_eq!(state.highlight, Some(expected), "{origin} at {stamp}");
                 let pending = state.pending_scroll.as_ref().unwrap();
                 assert_eq!(

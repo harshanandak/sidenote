@@ -55,11 +55,12 @@ impl ReadingUi {
     }
 }
 
-/// The main column's two tabs. The transcript has its own switch, `State::transcript_open`.
+/// The main column's tabs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     Summary,
     Notes,
+    Transcript,
 }
 
 /// The saved page's three views, in tab order. The reading switch
@@ -236,57 +237,42 @@ fn topic(s: &State, ti: usize, title: &str, pts: &[Point], p: Palette) -> El {
 }
 
 impl State {
-    /// True when the transcript would take the whole page, because there is no room for it
-    /// beside the summary.
-    pub fn transcript_covers(&self) -> bool {
-        self.meeting_ui.tabs && split_geometry(self, true).2
-    }
-
-    /// Shows or hides the transcript, when this meeting has one.
+    /// Opens the Transcript tab when this meeting has a transcript.
     pub fn toggle_transcript(&mut self) {
-        let timing = if self.transcript_open {
-            super::Operation::default()
-        } else {
-            super::Operation::new(super::TimedAction::Transcript)
-        };
-        if self
-            .current()
-            .is_some_and(|m| !self.meeting_ui.tabs || !m.lines.is_empty())
-        {
-            if self.transcript_open && !self.meeting_ui.tabs {
-                self.close_transcript_sheet();
-            } else {
-                self.transcript_open = !self.transcript_open;
-                if self.transcript_open
-                    && let Some((id, original, key)) = &self.meeting_ui.transcript_anchor
-                    && self.transcript_original == *original
-                    && self.selected.as_ref() == Some(id)
-                {
-                    self.pending_scroll = Some(super::PendingScroll {
-                        key: key.clone(),
-                        center: false,
-                        left: 0,
-                    });
-                }
-            }
-            timing.ready();
-        }
+        self.set_meeting_tab(Tab::Transcript);
     }
 
-    /// Picks Summary or Your notes, closing a transcript that occupies the reading column.
+    /// Picks the tab that shows in the main column.
     pub fn set_meeting_tab(&mut self, tab: Tab) {
         self.meeting_ui.status_open = false;
-        let reading_transcript = self.transcript_open && !self.meeting_ui.tabs;
-        let timing = if self.meeting_tab != tab || reading_transcript || self.transcript_covers() {
+        if tab == Tab::Transcript && self.current().is_none_or(|m| m.lines.is_empty()) {
+            return;
+        }
+        if self.meeting_tab == Tab::Transcript
+            && tab != Tab::Transcript
+            && self
+                .back
+                .as_deref()
+                .is_some_and(|origin| origin.starts_with("pt-") || origin.starts_with("todo-"))
+        {
+            self.back = None;
+        }
+        let timing = if self.meeting_tab != tab {
             super::Operation::new(super::TimedAction::Tab)
         } else {
             super::Operation::default()
         };
         self.meeting_tab = tab;
-        if reading_transcript {
-            self.close_transcript_sheet();
-        } else if self.transcript_covers() {
-            self.transcript_open = false;
+        if tab == Tab::Transcript
+            && let Some((id, original, key)) = &self.meeting_ui.transcript_anchor
+            && self.transcript_original == *original
+            && self.selected.as_ref() == Some(id)
+        {
+            self.pending_scroll = Some(super::PendingScroll {
+                key: key.clone(),
+                center: false,
+                left: 0,
+            });
         }
         self.acknowledge_floating_draft();
         timing.ready();
@@ -330,10 +316,10 @@ impl State {
 
 /// The tab that shows in the main column: Your notes only while there are notes.
 fn main_tab(s: &State, m: &Meeting) -> Tab {
-    if s.meeting_tab == Tab::Notes && !m.notes.is_empty() {
-        Tab::Notes
-    } else {
-        Tab::Summary
+    match s.meeting_tab {
+        Tab::Notes if !m.notes.is_empty() => Tab::Notes,
+        Tab::Transcript if !m.lines.is_empty() => Tab::Transcript,
+        _ => Tab::Summary,
     }
 }
 
@@ -388,8 +374,8 @@ fn tab_button(
 /// Summary, Your notes and Transcript, then the "..." menu at the far end.
 fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> El {
     let tab = main_tab(s, m);
-    let panel_on = s.transcript_open && !m.lines.is_empty();
-    let covers = panel_on && s.transcript_covers();
+    let panel_on = tab == Tab::Transcript && !m.lines.is_empty();
+    let covers = panel_on;
     let mut tabs = row().gap(14.0).items_end().min_w(0.0).child(
         tab_button(
             LEGACY_TAB_KEYS[0],
@@ -430,9 +416,9 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
                 panel_on && !covers,
                 p,
             )
-            .help("Show or hide the transcript (T)")
+            .help("Open the transcript (T)")
             .on_press_tx(|s: &mut State, tx| {
-                s.toggle_transcript();
+                s.set_meeting_tab(Tab::Transcript);
                 tx.blur();
             }),
         );
@@ -909,16 +895,11 @@ impl<'a> TranscriptRowBuilder<'a> {
     }
 }
 
-fn transcript_key(s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
+fn transcript_key(_s: &mut State, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
     if e.key != Key::Escape {
         return false;
     }
-    if s.meeting_ui.tabs {
-        tx.blur();
-    } else {
-        s.close_transcript_sheet();
-        tx.focus("meeting-transcript", true);
-    }
+    tx.blur();
     true
 }
 
@@ -1100,7 +1081,7 @@ fn transcript_panel(
             "Transcript",
             "Summary",
             false,
-            |s: &mut State| s.transcript_open = false,
+            |s: &mut State| s.set_meeting_tab(Tab::Summary),
             p,
         ));
     }
@@ -1344,6 +1325,7 @@ fn document(
                 .mt(10.0)
                 .px(4.0),
             ),
+        Tab::Transcript => body,
     }
 }
 
@@ -1364,8 +1346,8 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
     if let Some(note) = &s.notice {
         pane = pane.child(notice_bar(note, p));
     }
-    let panel_on = s.transcript_open && !m.lines.is_empty();
-    let (_, panel_w, covers) = split_geometry(s, panel_on);
+    let panel_on = main_tab(s, m) == Tab::Transcript && !m.lines.is_empty();
+    let (_, panel_w, _covers) = split_geometry(s, panel_on);
     let ask = |layer: &mut Vec<El>, scroll| {
         ask::reading_overlay(
             s,
@@ -1380,9 +1362,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             },
         )
     };
-    // No room beside the summary: the transcript is the page, and the Ask bar stays at the
-    // bottom so people can still ask about what they are reading.
-    if panel_on && covers {
+    if panel_on {
         return pane
             .child(
                 col()
@@ -1416,7 +1396,6 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
                 ),
         );
     }
-    // Wide: the summary and its Ask bar on the left, a hairline, the transcript on the right.
     let main = col()
         .key("meeting-main")
         .grow(1.0)

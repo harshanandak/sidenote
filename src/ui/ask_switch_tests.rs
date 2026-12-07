@@ -108,7 +108,7 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     if in_parent("ask_options_read_only_and_history_use_the_current_conversation") {
         return;
     }
-    let mut rt = page_with_cited_point_at((360.0, 480.0));
+    let mut rt = page_with_cited_point_at((360.0, 800.0));
     rt.update(|s, tx| {
         s.saved.messages.resize(
             8,
@@ -122,7 +122,7 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
         s.jump("00:27", "pt-0-0".into(), tx);
     });
     settle_ask_bar(&mut rt);
-    assert!(rt.state.transcript_open && element(&rt, "ask-thread").inert);
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
     rt.update(|s, _| s.thread_hidden = true);
     focus_ask_card(&mut rt);
     tap(&mut rt, "ask-options");
@@ -135,7 +135,11 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     tap(&mut rt, "ask-history");
     assert!(!rt.state.thread_hidden && !rt.state.ask_settings.scope_open);
     let thread = element(&rt, "ask-thread");
-    assert!(!rt.state.transcript_open && !thread.inert && thread.visible[3] > 0.0);
+    assert!(
+        rt.state.meeting_tab == meeting::Tab::Transcript
+            && !thread.inert
+            && thread.visible[3] > 0.0
+    );
     assert!(ask_editor(&rt).focused);
 }
 
@@ -917,7 +921,7 @@ fn meeting_source_click_opens_the_cited_transcript_line() {
     rt.pointer_move(x, y);
     rt.frame(0.2);
     tap(&mut rt, "meeting-source-pt-0-0");
-    assert!(rt.state.transcript_open);
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
     assert_eq!(rt.state.highlight, Some(1));
     assert!(rt.find("line-1").is_some());
 }
@@ -1129,7 +1133,7 @@ fn meeting_source_time_works_by_keyboard_in_the_new_rows() {
         mods: rune::Mods::default(),
     });
     rt.frame(0.2);
-    assert!(rt.state.transcript_open);
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
     assert_eq!(rt.state.highlight, Some(1));
 }
 
@@ -3115,7 +3119,7 @@ fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
     ];
     for (tabs, open, close) in [
         (false, "meeting-transcript", "segment0"),
-        (true, "tab-transcript", "tab-transcript"),
+        (true, "tab-transcript", "tab-summary"),
     ] {
         for (width, height) in sizes {
             rt.set_viewport((width, height), 1.0);
@@ -3133,11 +3137,11 @@ fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
                         tap(&mut rt, control);
                         settle_ask_bar(&mut rt);
                     }
-                    assert_eq!(rt.state.transcript_open, transcript);
+                    assert_eq!(rt.state.meeting_tab == meeting::Tab::Transcript, transcript);
                     let column = match (tabs, transcript) {
                         (false, false) => "meeting-point-pt-0-0",
                         (false, true) => "meeting-transcript-surface",
-                        (true, true) if rt.state.transcript_covers() => "meeting-transcript-column",
+                        (true, true) => "meeting-transcript-column",
                         (true, _) => "summary-top",
                     };
                     let [column_x, _, column_w, _] = rect_of(&rt, column);
@@ -3171,7 +3175,7 @@ fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str)
         20.0
     );
 
-    let controls: &[_] = if rt.state.transcript_open {
+    let controls: &[_] = if rt.state.meeting_tab == meeting::Tab::Transcript {
         &[transcript_tab, "transcript-toolbar", "transcript-footer"]
     } else {
         &[transcript_tab]
@@ -3873,10 +3877,10 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
         });
         settle_ask_bar(&mut rt);
         assert!(!rt.state.on_live());
-        rt.update(|_, tx| tx.focus("meeting-transcript", true));
+        rt.update(|_, tx| tx.focus("segment0", true));
         rt.frame(0.0);
         poll_ask_bar(&mut rt);
-        assert!(element(&rt, "meeting-transcript").focused);
+        assert!(element(&rt, "segment0").focused);
         assert!(!rt.state.ask_open);
     }
 }
@@ -4777,7 +4781,7 @@ fn ask_error_actions_fit_beside_the_transcript_and_the_tasks_pane() {
         assert!(rt.state.saved.messages.is_empty());
 
         if reading {
-            assert!(rt.state.transcript_open);
+            assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
             let thread = rect_of(&rt, "ask-thread");
             let scroll = rect_of(&rt, "thread-scroll");
             let transcript = rect_of(&rt, "transcript-scroll");
@@ -5663,7 +5667,7 @@ fn citation_back_skips_the_current_meeting_without_losing_the_jump() {
     assert_citation_answer_visible(&mut rt);
 
     tap_ask_citation(&mut rt, &format!("{MEETING}@00:27"));
-    assert!(rt.state.transcript_open);
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
     assert_eq!(rt.state.highlight, Some(1));
     rt.settle_all();
     rt.frame(0.0);
@@ -5732,7 +5736,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     let [_, y, _, h] = rect(&rt, "meeting-actions");
     assert!(tasks[0] >= x + w || y + h <= rect(&rt, "ask-overlay")[1]);
     // The transcript sheet rises inside the notes column.
-    rt.update(|s, _| s.transcript_open = true);
+    rt.update(|s, _| s.meeting_tab = meeting::Tab::Transcript);
     rt.frame(0.2);
     rt.settle_all();
     let sheet = rect(&rt, "meeting-transcript-surface");
@@ -6712,7 +6716,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
     assert_eq!((task[0], task[2]), (main[0], main[2]), "task row {task:?}");
     // The Ask bar and the transcript sheet start on the notes edge too.
     assert_eq!(r(&rt, "meeting-bottom-bar")[0], main[0], "Ask bar");
-    rt.update(|s, _| s.transcript_open = true);
+    rt.update(|s, _| s.meeting_tab = meeting::Tab::Transcript);
     rt.frame(0.2);
     rt.settle_all();
     let sheet = r(&rt, "meeting-transcript-surface");
@@ -6736,7 +6740,7 @@ fn meeting_page_below_the_strip_width_fills_the_page_and_never_overflows() {
         notes + 38.0,
         "title beside Back on the notes edge"
     );
-    rt.update(|s, _| s.transcript_open = true);
+    rt.update(|s, _| s.meeting_tab = meeting::Tab::Transcript);
     rt.frame(0.2);
     rt.settle_all();
     assert_eq!(
@@ -8370,4 +8374,238 @@ fn recording_meeting_ask_stays_in_the_live_chat_scope() {
     assert!(rt.state.ask_current_live());
     assert_eq!(rt.state.ask_meeting_id(), None);
     assert_ne!(rt.state.ask_key(), MEETING);
+}
+
+/// The Ask hide/show toggle (item 4): a session flag, a dock button and Ctrl+J.
+/// New tests live here at the end of the file, away from the retiring_memory region.
+fn ask_hidden_ctrl_j(rt: &mut Runtime<State>) {
+    rt.key(KeyEvent {
+        key: Key::Command('j'),
+        mods: rune::Mods {
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+}
+
+fn ask_hidden_seed_thread(s: &mut State) {
+    s.saved.messages = vec![
+        Message {
+            role: "user".into(),
+            text: "What did we decide?".into(),
+            ..Default::default()
+        },
+        Message {
+            role: "assistant".into(),
+            text: "The beta ships on Friday.".into(),
+            ..Default::default()
+        },
+    ];
+    s.store.save(&s.ask_key(), &s.saved).unwrap();
+}
+
+fn assert_ask_shown(rt: &Runtime<State>) {
+    assert!(rt.find("ask-pill").is_some());
+    assert!(rt.find("ask-input").is_some());
+    assert!(rt.find("ask-hide").is_some());
+    assert!(rt.find("ask-show").is_none());
+}
+
+fn assert_ask_tucked(rt: &Runtime<State>) {
+    assert!(rt.find("ask-pill").is_none(), "pill hides");
+    assert!(rt.find("ask-input").is_none(), "prompt box hides");
+    assert!(rt.find("ask-thread").is_none(), "thread hides");
+    assert!(rt.find("ask-hide").is_none());
+    assert!(rt.find("ask-show").is_some(), "Show returns it");
+}
+
+#[test]
+fn ask_hidden_button_tucks_and_restores_on_home_and_meeting() {
+    if in_parent("ask_hidden_button_tucks_and_restores_on_home_and_meeting") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    for open in [State::go_home as fn(&mut State), stay_on_meeting] {
+        rt.update(|s, _| {
+            s.ask_hidden = false;
+            open(s);
+            ask_hidden_seed_thread(s);
+        });
+        settle_ask_bar(&mut rt);
+        assert_ask_shown(&rt);
+        tap(&mut rt, "ask-hide");
+        settle_ask_bar(&mut rt);
+        assert!(rt.state.ask_hidden);
+        assert_ask_tucked(&rt);
+        tap(&mut rt, "ask-show");
+        settle_ask_bar(&mut rt);
+        assert!(!rt.state.ask_hidden);
+        assert_ask_shown(&rt);
+        assert!(rt.find("ask-thread").is_some(), "thread restores");
+    }
+}
+
+#[test]
+fn ask_hidden_keeps_the_live_recording_pill() {
+    if in_parent("ask_hidden_keeps_the_live_recording_pill") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        super::live::parts_scene(s, "recording");
+        s.selected = None;
+        s.live_open = true;
+        s.hex.status = Some(Ok(hex_engine_recording()));
+        s.load_saved();
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.on_live());
+    assert_ask_shown(&rt);
+    assert!(rt.find("meeting-recording-control").is_some());
+    tap(&mut rt, "ask-hide");
+    settle_ask_bar(&mut rt);
+    assert_ask_tucked(&rt);
+    assert!(
+        rt.find("meeting-recording-control").is_some(),
+        "live recording pill stays usable"
+    );
+    assert!(rt.find("meeting-pause").is_some());
+    tap(&mut rt, "ask-show");
+    settle_ask_bar(&mut rt);
+    assert_ask_shown(&rt);
+}
+
+#[test]
+fn ask_hidden_ctrl_j_toggles_both_ways_and_moves_focus() {
+    if in_parent("ask_hidden_ctrl_j_toggles_both_ways_and_moves_focus") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    assert_ask_shown(&rt);
+    focus_ask_card(&mut rt);
+    assert!(rt.state.question.focused);
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(rt.state.ask_hidden);
+    assert_ask_tucked(&rt);
+    assert!(
+        element(&rt, "ask-show").focused,
+        "hiding moves focus to Show, never to nothing"
+    );
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(!rt.state.ask_hidden);
+    assert_ask_shown(&rt);
+    assert!(ask_editor(&rt).focused, "showing returns focus to the box");
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(rt.state.ask_hidden);
+    rt.update(|_, tx| tx.focus("nav-collapse", true));
+    rt.frame(0.0);
+    assert!(element(&rt, "nav-collapse").focused);
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(
+        ask_editor(&rt).focused,
+        "showing from elsewhere focuses the box"
+    );
+}
+
+#[test]
+fn ask_hidden_ctrl_j_from_back_to_summary_moves_focus_to_show() {
+    if in_parent("ask_hidden_ctrl_j_from_back_to_summary_moves_focus_to_show") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        s.back = Some("pt-0-0".into());
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    rt.update(|_, tx| tx.focus("back-to-summary", true));
+    rt.frame(0.0);
+    assert!(element(&rt, "back-to-summary").focused);
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(rt.state.ask_hidden);
+    assert!(
+        element(&rt, "ask-show").focused,
+        "hiding moves focus to Show"
+    );
+}
+
+#[test]
+fn ask_hidden_pending_run_survives_hide_and_show() {
+    if in_parent("ask_hidden_pending_run_survives_hide_and_show") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        ask_hidden_seed_thread(s);
+        let scope = s.ask_key();
+        s.asks.insert(scope, AskRun::stand_in("Codex", &[], 0));
+    });
+    settle_ask_bar(&mut rt);
+    let scope = rt.state.ask_key();
+    let cancel = rt.state.asks[&scope].cancel.clone();
+    assert!(rt.state.asks.contains_key(&scope));
+    tap(&mut rt, "ask-hide");
+    settle_ask_bar(&mut rt);
+    assert_ask_tucked(&rt);
+    assert!(
+        rt.state.asks.contains_key(&scope) && !cancel.stopped(),
+        "hiding neither cancels nor loses the run"
+    );
+    tap(&mut rt, "ask-show");
+    settle_ask_bar(&mut rt);
+    assert_ask_shown(&rt);
+    assert!(rt.state.asks.contains_key(&scope));
+    assert_eq!(rt.state.saved.messages.len(), 2);
+    assert_eq!(rt.state.saved.messages[0].text, "What did we decide?");
+}
+
+#[test]
+fn ask_hidden_survives_navigation() {
+    if in_parent("ask_hidden_survives_navigation") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| s.ask_hidden = true);
+    rt.update(|s, _| s.go_home());
+    assert!(rt.state.ask_hidden, "Home keeps the flag");
+    rt.update(|s, _| s.go_meetings());
+    assert!(rt.state.ask_hidden, "list keeps the flag");
+    rt.update(|s, tx| {
+        s.select(MEETING, tx);
+    });
+    assert!(rt.state.ask_hidden, "meeting keeps the flag");
+    rt.update(|s, _| s.ask_hidden = false);
+    rt.update(|s, _| s.go_home());
+    assert!(!rt.state.ask_hidden);
+}
+
+#[test]
+fn ask_hidden_settings_mounts_no_ask_either_way() {
+    if in_parent("ask_hidden_settings_mounts_no_ask_either_way") {
+        return;
+    }
+    for hidden in [false, true] {
+        let mut rt = ask_page_fixture(DEFAULT_SIZE);
+        rt.update(|s, _| {
+            s.ask_hidden = hidden;
+            s.open_hex();
+        });
+        settle_ask_bar(&mut rt);
+        assert!(rt.state.hex_open);
+        assert!(rt.find("ask-pill").is_none(), "hidden={hidden}");
+        assert!(rt.find("ask-input").is_none(), "hidden={hidden}");
+        assert!(rt.find("ask-show").is_none(), "hidden={hidden}");
+        assert!(rt.find("ask-controls").is_none(), "hidden={hidden}");
+        assert!(rt.find("settings-title").is_some(), "hidden={hidden}");
+    }
 }

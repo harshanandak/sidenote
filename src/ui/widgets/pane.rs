@@ -84,12 +84,6 @@ pub(in crate::ui) fn pane_open(s: &State) -> bool {
         Page::Check => s.finding_panel_target().is_some(),
         Page::Memory => s.memory.panel_target().is_some(),
         Page::Tasks => s.tasks.panel.is_some(),
-        Page::Meetings => {
-            s.meeting_ui.tabs
-                && s.transcript_open
-                && !s.on_live()
-                && s.current().is_some_and(|meeting| !meeting.lines.is_empty())
-        }
         _ => false,
     }
 }
@@ -262,7 +256,6 @@ mod tests {
                 s.meetings = vec![core::Meeting::load(&folder).unwrap()];
                 s.selected = Some(id.into());
                 s.meeting_ui.tabs = true;
-                s.transcript_open = true;
             }
             _ => unreachable!(),
         }
@@ -288,7 +281,6 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         for (page, page_key, panel_key) in [
             (nav::Page::Check, "check-pane", "check-panel"),
-            (nav::Page::Meetings, "meeting-pane", "transcript-panel"),
             (nav::Page::Memory, "memory-pane", "memory-panel"),
         ] {
             let s = detail_state(page, root.path());
@@ -356,20 +348,8 @@ mod tests {
         check.close_finding();
         assert!(!check.check.panel && !pane_open(&check));
 
-        let mut s = detail_state(nav::Page::Meetings, root.path());
-        assert!(pane_open(&s));
-        s.meeting_ui.tabs = false;
-        assert!(!pane_open(&s), "the reading transcript is a docked sheet");
-        s.meeting_ui.tabs = true;
-        s.transcript_open = false;
-        assert!(!pane_open(&s));
-        s.transcript_open = true;
-        s.meetings
-            .iter_mut()
-            .for_each(|m| m.lines = Default::default());
-        assert!(!pane_open(&s), "no transcript to show");
-
-        let meetings = s.meetings;
+        let meetings = detail_state(nav::Page::Meetings, root.path()).meetings;
+        assert!(!pane_open(&detail_state(nav::Page::Meetings, root.path())));
         let mut s = detail_state(nav::Page::Memory, root.path());
         s.meetings = meetings;
         assert!(pane_open(&s));
