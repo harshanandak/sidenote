@@ -3993,6 +3993,51 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn roster_diagnostic_reaches_settings_while_people_is_off() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.config.features.memory = true;
+        state.config.features.people = false;
+        state.config.knowledge_base.repo_path = "/unreachable/synthetic".into();
+        state.config.knowledge_base.revision = "origin/main".into();
+        state.config.knowledge_base.people_roster_source = "people/roster.md".into();
+        let options = state.refresh_options();
+        assert!(!options.people);
+        assert!(options.memory);
+        assert!(
+            crate::ui::refresh::Data::read(options)
+                .affiliations
+                .is_some(),
+            "a refresh with Memory on and People off reads the roster"
+        );
+        let off = crate::ui::refresh::Options {
+            memory: false,
+            ..options
+        };
+        assert!(crate::ui::refresh::Data::read(off).affiliations.is_none());
+        state.people.affiliations = sidenote::core::people::Affiliations::load(&state.config);
+        assert!(state.people.affiliations.notice.is_some());
+        state.hex_open = true;
+        navigate(&mut state, Page::Meetings, 2);
+        state.hex.shell.kb_open = true;
+        load_kb(&mut state);
+        let mut rt = rune::Runtime::new(
+            state,
+            crate::ui::view,
+            (1280.0, 900.0),
+            rune::Env::default(),
+        );
+        rt.frame(0.0);
+        assert!(rt.find("kb-roster-notice").is_some());
+        assert!(rt.elements().iter().any(|e| {
+            e.key.as_deref() == Some("kb-roster-notice")
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Could not read"))
+        }));
+    }
+
+    #[test]
     fn final_review_uses_one_meetings_tab_row_and_scopes_hex_ownership() {
         assert!(jump_groups(Page::Meetings, 0).is_empty());
         assert_eq!(
