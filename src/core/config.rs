@@ -372,6 +372,9 @@ pub struct Config {
     pub meeting_icon_in_captures: bool,
     #[serde(default = "meeting_icon_default")]
     pub meeting_icon_enabled: bool,
+    /// Hex hides its floating recording pill once Sidenote records; the owner may turn it back on.
+    #[serde(default)]
+    pub hex_recording_indicator_hidden: bool,
     #[serde(default)]
     pub knowledge_base: KnowledgeBase,
     #[serde(default)]
@@ -397,6 +400,7 @@ impl Default for Config {
             labs: super::meeting_watch::Labs::default(),
             meeting_icon_in_captures: false,
             meeting_icon_enabled: meeting_icon_default(),
+            hex_recording_indicator_hidden: false,
             knowledge_base: KnowledgeBase::default(),
             pipeline: super::meeting_router::RoutingConfig::default(),
             notes: None,
@@ -1107,6 +1111,23 @@ mod tests {
         assert_eq!(Config::meeting_icon_settings(root), (true, false));
         std::fs::write(path, b"invalid").unwrap();
         assert_eq!(Config::meeting_icon_settings(root), (false, false));
+    }
+
+    #[test]
+    fn recording_indicator_marker_defaults_off_and_round_trips() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let mut config = Config::load_in(root).unwrap();
+        assert!(!config.hex_recording_indicator_hidden);
+        config.hex_recording_indicator_hidden = true;
+        config.save(root).unwrap();
+        assert!(
+            Config::load_in(root)
+                .unwrap()
+                .hex_recording_indicator_hidden
+        );
+        let legacy: Config = serde_json::from_str(r#"{"version":1,"features":{}}"#).unwrap();
+        assert!(!legacy.hex_recording_indicator_hidden);
     }
 
     #[test]

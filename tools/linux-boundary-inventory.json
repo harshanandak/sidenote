@@ -371,11 +371,13 @@
 
   "src/desktop/startup/projection/publish_tests.rs": "54bc791233837a9714c4ef27e6474117ffc83fbd5c510eb4936241d9a983405e",
 
-  "src/hex_engine.rs": "58d7a048faf8a6f2cb899935ecc32f99c87d9a63fcf35a816f25a18df908ed6d",
+  "src/hex_engine.rs": "e149fb576979e996a209095b3b2d39c877ee622fec69c7fa9f6c45f5ee9ab8d8",
 
   "src/hex_engine/audio_retention/tests.rs": "effbc0ab5e61fca1cfc6d4c8991ddc191f44c52dd83f089251a0d363eab79aa3",
 
   "src/hex_engine/compatibility_tests.rs": "a97d38da3efa22916fc4f2fcddcdb9127e8055e814f9436fdbc6b4311dce670d",
+
+  "src/hex_engine/indicator_tests.rs": "f57dfc3da4f0cd188580253f8a56f9858a774f039a775ab1a5e935aa56cc591e",
 
   "src/hex_engine/meeting_levels_tests.rs": "e232d9c92e1a25e6fe822a69ff9d6782c29b3dfb41865ad73afdb3159f3e0425",
 

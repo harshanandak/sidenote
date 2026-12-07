@@ -21,6 +21,8 @@ mod meeting_levels;
 pub use meeting_levels::{LevelWarning, LevelsRead, LevelsSnapshot, MeetingLevelsReader};
 
 pub const PROTOCOL: u64 = 6;
+/// Hex's floating recording pill, which Sidenote's own recording UI replaces.
+pub const RECORDING_INDICATOR: &str = "meetings.show_recording_indicator";
 const LIMIT: usize = 1024 * 1024;
 const STATUS_TIMEOUT: Duration = Duration::from_millis(750);
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(12);
@@ -719,6 +721,14 @@ private_debug!(
     ModelInfo
 );
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The one-time recording-indicator hide either wrote, found nothing to do, or skipped.
+pub(crate) enum IndicatorHide {
+    Wrote,
+    AlreadyHidden,
+    Skipped,
+}
+
 #[derive(PartialEq, Eq)]
 struct ServerLease {
     port: u16,
@@ -1001,6 +1011,83 @@ impl HexEngine {
             ));
         }
         Ok((sent, state))
+    }
+    /// Hides Hex's floating recording pill once per session, off the recording start path.
+    /// Returns true only when this call wrote the setting off. Hex keeps the setting, so
+    /// Sidenote never writes again once the persisted marker is set, and never overrides
+    /// the owner turning the pill back on. Values are never logged.
+    pub fn hide_recording_indicator(&self, caps: &Capabilities) -> Result<bool> {
+        Ok(matches!(
+            self.hide_indicator_state(caps)?,
+            IndicatorHide::Wrote
+        ))
+    }
+    pub(crate) fn hide_indicator_state(&self, caps: &Capabilities) -> Result<IndicatorHide> {
+        if caps.get(&Feature::SettingsSet) != Some(&Support::Supported)
+            || caps.get(&Feature::SettingsGet) != Some(&Support::Supported)
+        {
+            return Ok(IndicatorHide::Skipped);
+        }
+        if self.status()?.recording.is_some() {
+            return Ok(IndicatorHide::Skipped);
+        }
+        let current: Vec<Setting> = match control(
+            json!({"command":"settings-get","key":RECORDING_INDICATOR}),
+            CALL_TIMEOUT,
+        ) {
+            Ok(v) => {
+                if v["status"] != "settings" {
+                    return Err(failed("unexpected control reply; values suppressed"));
+                }
+                decode(v, "settings")?
+            }
+            Err(HexError::Unsupported(_)) => return Ok(IndicatorHide::Skipped),
+            Err(error) => return Err(error),
+        };
+        let Some(setting) = current
+            .iter()
+            .find(|setting| setting.key == RECORDING_INDICATOR)
+        else {
+            return Ok(IndicatorHide::Skipped);
+        };
+        if setting.value == Value::Bool(false) {
+            return Ok(IndicatorHide::AlreadyHidden);
+        }
+        if !(setting.writable
+            && setting.available != Some(false)
+            && setting.value == Value::Bool(true))
+        {
+            return Ok(IndicatorHide::Skipped);
+        }
+        let reply = control(
+            json!({"command":"settings-set","key":RECORDING_INDICATOR,"value":"false"}),
+            CALL_TIMEOUT,
+        )?;
+        if reply["status"] != "done" {
+            return Err(failed("unexpected control reply; values suppressed"));
+        }
+        Ok(IndicatorHide::Wrote)
+    }
+    /// Runs the one-time indicator hide in the background and persists the marker.
+    /// The marker is set after a successful write or when the setting already reads off,
+    /// and stays unset when the capability is unsupported or unknown so a later Hex may
+    /// still support it. Never fails: any error only leaves the marker unset.
+    pub fn ensure_recording_indicator_hidden(&self, root: &Path, caps: &Capabilities) -> bool {
+        let mut config = match crate::core::Config::load_in(root) {
+            Ok(config) => config,
+            Err(_) => return false,
+        };
+        if config.hex_recording_indicator_hidden {
+            return true;
+        }
+        if !matches!(
+            self.hide_indicator_state(caps),
+            Ok(IndicatorHide::Wrote | IndicatorHide::AlreadyHidden)
+        ) {
+            return false;
+        }
+        config.hex_recording_indicator_hidden = true;
+        config.save(root).is_ok()
     }
     pub(crate) fn stop_forgotten(&self, id: &str) -> Result<()> {
         // Recheck immediately before the CLI call, including after a slow file read.
@@ -1842,6 +1929,9 @@ mod maintenance_tests;
 
 #[cfg(test)]
 mod compatibility_tests;
+
+#[cfg(test)]
+mod indicator_tests;
 
 #[cfg(test)]
 mod start_tests;
