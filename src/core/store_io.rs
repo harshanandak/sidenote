@@ -55,15 +55,19 @@ pub struct UiLockBudget(Option<Instant>, PhantomData<Rc<()>>);
 pub struct LockProof {
     /// File name of the lock this acquisition waited on.
     pub lock: String,
+    /// Deadline this acquisition uses, when it runs inside a UI budget.
+    pub deadline: Option<Instant>,
     /// Budget remaining when this acquisition started: the wait this attempt
     /// may still spend before the shared deadline.
     pub remaining: Duration,
+    /// Total sleep duration this acquisition requested while waiting.
+    pub requested: Duration,
 }
 
 #[cfg(target_os = "linux")]
 impl UiLockBudget {
     /// Total wait every writer lock in one synchronous Linux UI action shares.
-    pub const TOTAL: Duration = Duration::from_millis(200);
+    pub const TOTAL: Duration = LOCK_RETRY_DELAY.saturating_mul(LOCK_RETRIES as u32);
 
     pub fn begin() -> Self {
         Self(
@@ -84,12 +88,16 @@ impl UiLockBudget {
         UI_LOCK_PROOF_ARMED.store(true, Ordering::SeqCst);
     }
 
-    /// Number of lock observations recorded so far; lets a helper thread
-    /// release the first lock once the action under test starts waiting.
+    /// Number of locks that have requested a wait; lets a helper thread
+    /// release the first lock only after the action under test is waiting.
     pub fn proof_attempts() -> usize {
         UI_LOCK_PROOF_LOG
             .lock()
-            .map(|log| log.len())
+            .map(|log| {
+                log.iter()
+                    .filter(|proof| !proof.requested.is_zero())
+                    .count()
+            })
             .unwrap_or_default()
     }
 
@@ -103,22 +111,37 @@ impl UiLockBudget {
     }
 
     /// Record one lock's view of the shared budget when proof is armed.
-    pub(crate) fn observe(path: &Path) {
+    pub(crate) fn observe(path: &Path, deadline: Option<Instant>) -> Option<usize> {
         if !UI_LOCK_PROOF_ARMED.load(Ordering::SeqCst) {
-            return;
+            return None;
         }
         if let Ok(mut log) = UI_LOCK_PROOF_LOG.lock() {
+            let index = log.len();
             log.push(LockProof {
                 lock: path
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_default(),
-                remaining: UI_LOCK_DEADLINE.with(|slot| {
-                    slot.get().map_or(Self::TOTAL, |deadline| {
-                        deadline.saturating_duration_since(Instant::now())
-                    })
+                deadline,
+                remaining: deadline.map_or(Self::TOTAL, |deadline| {
+                    deadline.saturating_duration_since(Instant::now())
                 }),
+                requested: Duration::ZERO,
             });
+            return Some(index);
+        }
+        None
+    }
+
+    /// Add one clamped sleep request to a lock observation.
+    pub(crate) fn record_delay(observation: Option<usize>, delay: Duration) {
+        let Some(index) = observation else {
+            return;
+        };
+        if let Ok(mut log) = UI_LOCK_PROOF_LOG.lock()
+            && let Some(proof) = log.get_mut(index)
+        {
+            proof.requested = proof.requested.saturating_add(delay);
         }
     }
 }
@@ -660,7 +683,9 @@ fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<fs::File> 
     }
     let mode = if shared { libc::LOCK_SH } else { libc::LOCK_EX };
     #[cfg(target_os = "linux")]
-    UiLockBudget::observe(path);
+    let deadline = UI_LOCK_DEADLINE.with(|slot| slot.get());
+    #[cfg(target_os = "linux")]
+    let proof = UiLockBudget::observe(path, deadline);
     for attempt in 0..=retries {
         if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
             return Ok(file);
@@ -670,13 +695,13 @@ fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<fs::File> 
             return Err(error);
         }
         #[cfg(target_os = "linux")]
-        let delay = UI_LOCK_DEADLINE.with(|slot| {
-            slot.get().map_or(LOCK_RETRY_DELAY, |deadline| {
-                LOCK_RETRY_DELAY.min(deadline.saturating_duration_since(Instant::now()))
-            })
+        let delay = deadline.map_or(LOCK_RETRY_DELAY, |deadline| {
+            LOCK_RETRY_DELAY.min(deadline.saturating_duration_since(Instant::now()))
         });
         #[cfg(not(target_os = "linux"))]
         let delay = LOCK_RETRY_DELAY;
+        #[cfg(target_os = "linux")]
+        UiLockBudget::record_delay(proof, delay);
         if delay.is_zero() {
             return Err(error);
         }
@@ -742,10 +767,7 @@ mod unix_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn writer_returns_would_block_when_the_lock_outlasts_the_retry_budget() {
-        use std::{
-            io::ErrorKind,
-            time::{Duration, Instant},
-        };
+        use std::{io::ErrorKind, time::Instant};
 
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("writer.lock");
@@ -755,7 +777,7 @@ mod unix_tests {
 
         assert_eq!(error.kind(), ErrorKind::WouldBlock);
         assert_eq!(error.raw_os_error(), Some(libc::EWOULDBLOCK));
-        assert!(start.elapsed() >= Duration::from_millis(200));
+        assert!(start.elapsed() >= super::UiLockBudget::TOTAL);
     }
 
     #[test]

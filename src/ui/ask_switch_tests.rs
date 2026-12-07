@@ -2896,7 +2896,8 @@ fn retiring_memory_shares_the_wait_between_two_contended_locks() {
     };
     let first = hold(root.join("local/memory/records.lock"));
     let hash = blake3::hash(b"memory/records.json").to_hex();
-    let second = hold(root.join(format!("local/locks/{hash}.lock")));
+    let second_name = format!("{hash}.lock");
+    let second = hold(root.join("local/locks").join(&second_name));
     let (retiring, wait_for_retire) = mpsc::channel();
     let mut proof = Vec::new();
     thread::scope(|scope| {
@@ -2925,29 +2926,35 @@ fn retiring_memory_shares_the_wait_between_two_contended_locks() {
         rt.state.memory.errors.get(id).map(String::as_str),
         Some(super::edit_worker::SaveError::Busy.message())
     );
-    // The two lock attempts share one budget: the records lock observes the
-    // full budget, and the store lock observes only what is left after the
-    // first attempt waited for the release above.
-    let locks: Vec<(&str, Duration)> = proof
+    // The two lock attempts share one budget: compare the sleep durations they
+    // requested with the remaining budget observed at entry, never wall-clock elapsed.
+    let locks: Vec<_> = proof
         .iter()
-        .filter(|entry| entry.lock == "records.lock" || entry.lock == format!("{hash}.lock"))
-        .map(|entry| (entry.lock.as_str(), entry.remaining))
+        .filter(|entry| entry.lock == "records.lock" || entry.lock == second_name)
         .collect();
     assert_eq!(
         locks
             .iter()
-            .map(|(lock, _)| (*lock).to_owned())
+            .map(|entry| entry.lock.as_str())
             .collect::<Vec<_>>(),
-        ["records.lock".to_owned(), format!("{hash}.lock")],
+        vec!["records.lock", second_name.as_str()],
         "retire must take exactly the two memory locks in order: {proof:?}"
     );
-    assert!(
-        locks[0].1 <= UiLockBudget::TOTAL,
-        "the first lock must observe the shared budget: {proof:?}"
+    assert_eq!(
+        locks[0].deadline, locks[1].deadline,
+        "the two locks must use one shared deadline: {proof:?}"
     );
     assert!(
-        locks[1].1 < locks[0].1,
-        "the second lock must share the remaining budget, not a fresh one: {proof:?}"
+        !locks[0].requested.is_zero(),
+        "the first lock must request a wait while contended: {proof:?}"
+    );
+    assert!(
+        locks[1].requested <= locks[1].remaining,
+        "the second lock must not request more than the shared budget remaining at entry: {proof:?}"
+    );
+    assert!(
+        locks[0].requested.saturating_add(locks[1].requested) <= UiLockBudget::TOTAL,
+        "the two locks must share one retry budget: {proof:?}"
     );
     drop(second);
     assert_eq!(
