@@ -2125,6 +2125,46 @@ mod tests {
     }
 
     #[test]
+    fn phone_jump_brings_the_stacked_card_back_into_view() {
+        if reading_test_in_parent("phone_jump_brings_the_stacked_card_back_into_view") {
+            return;
+        }
+        let id = header_fixture(104, false, true, Some("routed"));
+        let todo = (0..12)
+            .map(|i| format!(r#"{{"task":"Task {i}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            format!(r#"{{"title":"Workshop","made_by":{{"language_passes":"routed"}},"topics":[],"todo":[{todo}]}}"#),
+        )
+        .unwrap();
+        let mut rt = header_list((360.0, 600.0), false, &[&id], Some(&id));
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "meeting-transcript");
+        assert!(stacked_transcript(&rt.state));
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("transcript-scroll"));
+        rt.settle_all();
+        rt.frame(0.0);
+        let card = element(&rt, "transcript-panel");
+        assert_ne!(
+            card.visible, card.rect,
+            "precondition: the card must be scrolled away"
+        );
+
+        rt.update(|s, tx| s.jump("0:06", "meeting-source".into(), tx));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.highlight.is_some());
+        let card = element(&rt, "transcript-panel");
+        assert_eq!(
+            card.visible, card.rect,
+            "the jump must show the whole transcript card"
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn stacked_actions_are_reachable_from_both_reading_views_and_a_source_jump() {
         if reading_test_in_parent(
             "stacked_actions_are_reachable_from_both_reading_views_and_a_source_jump",

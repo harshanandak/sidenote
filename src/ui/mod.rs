@@ -1078,6 +1078,10 @@ impl State {
 
     fn scroll_to_centered_target(&self, key: String, tx: &mut Tx) {
         if !self.meeting_ui.tabs && key.starts_with("line-") {
+            if meeting::reading::stacked_transcript(self) {
+                // The card sits at the top of the stacked page; bring it back into view first.
+                tx.scroll_to_y("transcript-scroll", 0.0);
+            }
             tx.scroll_center_in_instant(
                 meeting::reading::transcript_line_scroll(self),
                 format!("{key}/transcript-words"),
