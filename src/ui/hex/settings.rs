@@ -251,10 +251,6 @@ fn active(s: &State) -> (Page, usize) {
     }
 }
 
-pub(super) fn ask_scroll(s: &State) -> Option<&'static str> {
-    (active(s).0 != Page::Prompts).then_some("hex-scroll")
-}
-
 pub(in crate::ui) fn section_visible(s: &State, section: Section) -> bool {
     let page = current(section).0;
     page.visible(CHANNEL) && page.shown(s)

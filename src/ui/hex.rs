@@ -3171,13 +3171,9 @@ pub fn pane(
     sidebar_p: Palette,
     layer: &mut Vec<El>,
 ) -> El {
-    settings::pane(s, k, p, narrow, sidebar_k, sidebar_p, layer).child(super::ask::overlay(
-        s,
-        k,
-        p,
-        settings::ask_scroll(s),
-        layer,
-    ))
+    // Settings hides Ask at the root: no pill, dock, thread or menus mount here. Every other
+    // page keeps its existing `ask::overlay` mount untouched.
+    settings::pane(s, k, p, narrow, sidebar_k, sidebar_p, layer)
 }
 
 pub fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
