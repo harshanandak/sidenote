@@ -549,7 +549,7 @@ fn dev40_prompt_queues_exactly_four_manual_installs() {
 #[cfg(all(test, feature = "asr-runtime"))]
 mod recording_tests;
 
-#[cfg(all(feature = "asr-runtime", any(windows, test)))]
+#[cfg(all(feature = "asr-runtime", test))]
 fn settings_models_runtime(state: State) -> rune::Runtime<State> {
     let mut runtime = rune::Runtime::new(
         state,
@@ -561,7 +561,7 @@ fn settings_models_runtime(state: State) -> rune::Runtime<State> {
     runtime
 }
 
-#[cfg(all(feature = "asr-runtime", any(windows, test)))]
+#[cfg(all(feature = "asr-runtime", test))]
 fn click_model_control(runtime: &mut rune::Runtime<State>, key: &str) -> bool {
     let Some((x, y)) = runtime.find(key) else {
         return false;
