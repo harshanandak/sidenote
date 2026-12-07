@@ -73,8 +73,11 @@ def green_run(run, workflow_id, repository, repo_id):
 
 def verify_jobs(jobs, run_id, attempt, sha):
     names = Counter(job["name"] for job in jobs)
-    require(any(names == Counter(REQUIRED | CONDITIONAL | PULL_REQUEST_ONLY | platform)
-                for platform in PLATFORM_TOPOLOGIES), "CI run has a missing, duplicate or unexpected job")
+    # Pull-request-only jobs may be absent: main runs made before the job existed never list it.
+    pr_only = Counter({name: count for name, count in names.items() if name in PULL_REQUEST_ONLY})
+    require(max(pr_only.values(), default=0) <= 1
+            and any(names - pr_only == Counter(REQUIRED | CONDITIONAL | platform) for platform in PLATFORM_TOPOLOGIES),
+            "CI run has a missing, duplicate or unexpected job")
     for job in jobs:
         name = job["name"]
         require((job.get("run_id"), job.get("run_attempt"), job.get("head_sha"), job.get("status"))

@@ -105,6 +105,22 @@ class ReleaseCISelector(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     api.select()
 
+    def test_pull_request_only_job_may_be_absent_but_not_duplicated_or_run(self):
+        api = API()
+        for page in api.routes[JOBS, True]:
+            page["jobs"] = [job for job in page["jobs"] if job["name"] != "rust-comments"]
+        self.assertEqual(api.select()["sha"], SELECTED)
+        for problem in ("duplicate", "success"):
+            with self.subTest(problem=problem):
+                api = API()
+                job = next(job for job in api.jobs() if job["name"] == "rust-comments")
+                if problem == "duplicate":
+                    api.routes[JOBS, True][1]["jobs"].append(dict(job))
+                else:
+                    job["conclusion"] = "success"
+                with self.assertRaises(ValueError):
+                    api.select()
+
     def test_sharded_windows_run_passes(self):
         self.assertEqual(API(windows_jobs=WINDOWS_SHARDS).select()["sha"], SELECTED)
 
