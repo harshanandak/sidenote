@@ -3153,7 +3153,7 @@ fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str)
 
 type AskPage = (fn(&mut State), &'static str, &'static str);
 
-const ASK_PAGES: [AskPage; 7] = [
+const ASK_PAGES: [AskPage; 6] = [
     (
         |s| s.set_view(tasks::View::Tasks),
         "tasks-scroll",
@@ -3162,7 +3162,6 @@ const ASK_PAGES: [AskPage; 7] = [
     (State::open_people, "people-scroll", "Who am I waiting on?"),
     (State::open_memory, "memory-scroll", "What is in memory?"),
     (State::open_check, "check-scroll", "Draft my daily update"),
-    (State::open_hex, "hex-scroll", "Turn on live captions"),
     (
         State::open_annotations,
         "annotations-pane",
@@ -3755,12 +3754,14 @@ fn ask_card_model_chip_opens_the_picker_above_the_card() {
             Some("ask-connection")
         );
         assert!(rt.find("ask-connection").is_some());
+        // Settings mounts no Ask UI, even with Ask open and a model error.
         rt.update(|s, _| {
             s.ask_open = true;
             s.runner_error = Some("Synthetic model error".into());
         });
         settle_ask_bar(&mut rt);
-        assert!(rt.find("ask-options").is_some());
+        assert!(rt.find("ask-options").is_none());
+        assert!(rt.find("ask-pill").is_none());
     }
 }
 
@@ -4345,9 +4346,8 @@ fn ask_fade_stays_off_unpadded_pages() {
     if in_parent("ask_fade_stays_off_unpadded_pages") {
         return;
     }
-    let pages: [FadePage; 4] = [
+    let pages: [FadePage; 3] = [
         (stay_on_meeting, "Meeting"),
-        (State::open_hex, "Settings"),
         (State::open_people, "People"),
         (State::open_memory, "Memory"),
     ];
@@ -5180,8 +5180,8 @@ fn ask_on_every_page_uses_the_all_meetings_scope() {
 }
 
 #[test]
-fn ask_on_every_page_settings_drawer_keeps_the_dock() {
-    if in_parent("ask_on_every_page_settings_drawer_keeps_the_dock") {
+fn settings_drawer_has_no_ask_dock() {
+    if in_parent("settings_drawer_has_no_ask_dock") {
         return;
     }
     let mut rt = ask_page_fixture((390.0, 844.0));
@@ -5195,19 +5195,16 @@ fn ask_on_every_page_settings_drawer_keeps_the_dock() {
     rt.settle_all();
     rt.frame(0.0);
     assert!(rect_of(&rt, "settings-drawer")[3] > 0.0);
-    let [_, scroll_y, _, scroll_h] = rect_of(&rt, "hex-scroll");
-    let [dock_x, dock_y, dock_w, _] = rect_of(&rt, "ask-overlay");
-    let [pill_x, pill_y, pill_w, pill_h] = rect_of(&rt, "ask-pill");
-    let [_, input_y, _, input_h] = rect_of(&rt, "ask-input");
-    assert!(scroll_y + scroll_h <= dock_y + 1.0);
-    assert_eq!(pill_h, 48.0);
-    assert!((pill_x + pill_w / 2.0 - dock_x - dock_w / 2.0).abs() <= 1.0);
-    assert!((input_y + input_h / 2.0 - pill_y - pill_h / 2.0).abs() <= 1.0);
+    // Settings hides Ask at the root: the drawer shows, but no pill or dock mounts.
+    assert!(rt.find("ask-overlay").is_none());
+    assert!(rt.find("ask-pill").is_none());
+    assert!(rt.find("ask-input").is_none());
+    assert!(rt.find("hex-scroll").is_some());
 }
 
 #[test]
-fn ask_on_every_page_settings_search_closes_the_ask_menu() {
-    if in_parent("ask_on_every_page_settings_search_closes_the_ask_menu") {
+fn settings_search_clears_stale_ask_menu_flags() {
+    if in_parent("settings_search_clears_stale_ask_menu_flags") {
         return;
     }
     for model_picker in [false, true] {
@@ -5219,6 +5216,11 @@ fn ask_on_every_page_settings_search_closes_the_ask_menu() {
         });
         rt.settle_all();
         rt.frame(0.0);
+        // Settings mounts no Ask UI, so stale menu flags set above never produce a menu.
+        assert!(rt.find("ask-pill").is_none());
+        assert!(rt.find("ask-overlay").is_none());
+        assert!(rt.find("ask-options-menu").is_none());
+        assert!(rt.find("ask-model-picker-menu").is_none());
         rt.key(KeyEvent {
             key: Key::Command('f'),
             mods: rune::Mods::default(),
@@ -5229,7 +5231,78 @@ fn ask_on_every_page_settings_search_closes_the_ask_menu() {
         assert!(!rt.state.runner_open);
         assert!(rt.state.hex.filter.focused, "{model_picker}");
         assert!(rect_of(&rt, "settings-drawer")[3] > 0.0);
+        assert!(rt.find("ask-pill").is_none());
     }
+}
+
+#[test]
+fn ask_is_hidden_on_settings() {
+    if in_parent("ask_is_hidden_on_settings") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| s.go_home());
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("ask-pill").is_some());
+    assert!(rt.find("ask-overlay").is_some());
+    assert!(rt.find("ask-input").is_some());
+    rt.update(|s, _| s.open_hex());
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("ask-pill").is_none());
+    assert!(rt.find("ask-overlay").is_none());
+    assert!(rt.find("ask-input").is_none());
+    assert!(rt.find("ask-controls").is_none());
+    assert!(rt.find("ask-wrap").is_none());
+    assert!(rt.find("settings-title").is_some());
+}
+
+#[test]
+fn ask_pending_run_survives_a_settings_round_trip() {
+    if in_parent("ask_pending_run_survives_a_settings_round_trip") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.saved.messages = vec![
+            Message {
+                role: "user".into(),
+                text: "What did we decide?".into(),
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: "The beta ships on Friday.".into(),
+                ..Default::default()
+            },
+        ];
+        let scope = s.ask_key();
+        assert_eq!(scope, MEETING);
+        s.store.save(&scope, &s.saved).unwrap();
+        s.asks.insert(scope, AskRun::stand_in("Codex", &[], 0));
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("ask-pill").is_some());
+    rt.update(|s, _| s.open_hex());
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.find("ask-pill").is_none());
+    assert!(rt.find("ask-overlay").is_none());
+    assert!(rt.state.asks.contains_key(MEETING));
+    tap(&mut rt, "settings-back");
+    rt.settle_all();
+    rt.frame(0.0);
+    rt.update_if(|s, tx| poll(s, 0.0, tx));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(rt.state.selected.as_deref(), Some(MEETING));
+    assert!(rt.state.asks.contains_key(MEETING));
+    assert_eq!(rt.state.saved.messages.len(), 2);
+    assert_eq!(rt.state.saved.messages[0].text, "What did we decide?");
+    assert!(rt.find("ask-pill").is_some());
+    assert!(rt.find("ask-input").is_some());
 }
 
 #[test]
@@ -5301,7 +5374,6 @@ fn citation_back_returns_to_origin() {
         CitationOrigin("people", State::open_people, nav::Page::People, None),
         CitationOrigin("memory", State::open_memory, nav::Page::Memory, None),
         CitationOrigin("check", State::open_check, nav::Page::Check, None),
-        CitationOrigin("settings", State::open_hex, nav::Page::Hex, None),
         CitationOrigin(
             "annotations",
             State::open_annotations,

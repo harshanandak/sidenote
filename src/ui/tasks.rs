@@ -3215,80 +3215,139 @@ fn project_control(
     menu.build(k, layer)
 }
 
-/// Where the task came from: the meeting, the transcript lines at its timestamp and the
-/// decision behind it. A task added by hand says so.
+/// One `Label value` pair in the Advanced metadata row.
+fn meta_fact(name: &str, value: El, p: Palette) -> El {
+    row()
+        .gap(4.0)
+        .items_center()
+        .child(roles::META.wrap(name, p.faint))
+        .child(value)
+}
+
+/// The Advanced metadata row: one tidy row of label/value pairs.
+fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
+    let mut facts = row()
+        .key("task-advanced-meta")
+        .w_full()
+        .flex_wrap()
+        .gaps(2.0, 16.0)
+        .items_center();
+    facts = facts.child(meta_fact("Team", roles::SMALL.wrap(&t.team, p.soft), p));
+    if t.manual {
+        facts = facts.child(meta_fact(
+            "Source",
+            roles::SMALL.wrap("Added by hand", p.soft),
+            p,
+        ));
+    } else if let Some(m) = s.meetings.iter().find(|m| m.id == t.meeting_id) {
+        let id = m.id.clone();
+        facts = facts.child(meta_fact(
+            "Source",
+            pressable(roles::SMALL.wrap(&m.title, p.ink))
+                .key(format!("tsrc-meet-{}-{}", t.meeting_id, t.index))
+                .label(format!("Open the meeting {}", m.title))
+                .radius(5.0)
+                .hover(p.chip)
+                .on_press_tx(move |s: &mut State, tx| s.open_meeting(&id, tx)),
+            p,
+        ));
+    } else {
+        facts = facts.child(meta_fact(
+            "Source",
+            roles::SMALL.wrap(&t.meeting_title, p.soft),
+            p,
+        ));
+    }
+    if let Some(date) = t.meeting_date {
+        facts = facts.child(meta_fact(
+            "Added",
+            roles::SMALL.wrap(date.format("%-d %b %Y").to_string(), p.soft),
+            p,
+        ));
+    }
+    if t.edited {
+        facts = facts.child(meta_fact("Changes", roles::SMALL.wrap("Edited", p.soft), p));
+    }
+    facts
+}
+
+/// The transcript quote as one wrapping text, with any `[unclear]` marker dimmer.
+fn quote_text(content: &str, base: rune::Color, p: Palette) -> El {
+    let spans: Vec<_> = unclear_ranges(content)
+        .map(|(a, b)| rune::Span::new(a, b).color(p.faint))
+        .collect();
+    roles::SMALL.wrap(content, base).spans(spans)
+}
+
+fn unclear_ranges(content: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    content
+        .match_indices("[unclear]")
+        .map(|(i, m)| (i, i + m.len()))
+}
+
+/// The speaker and timestamp above a transcript quote.
+fn quote_head(who: &str, at: &str, p: Palette) -> El {
+    row()
+        .gap(8.0)
+        .items_center()
+        .child(
+            text(who)
+                .font(roles::CAPTION.style())
+                .color(p.soft)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(
+            text(core::short(at).to_string())
+                .font(roles::TIME.style())
+                .color(p.faint),
+        )
+}
+
+/// The transcript line the task came from, as a soft-tinted quote card.
+fn quote_card(who: &str, at: &str, content: &str, base: rune::Color, p: Palette) -> El {
+    col()
+        .key("task-quote")
+        .w_full()
+        .gap(4.0)
+        .px(10.0)
+        .py(8.0)
+        .radius(8.0)
+        .fill(p.chip)
+        .child(quote_head(who, at, p))
+        .child(quote_text(content, base, p))
+}
+
+/// Where the task came from: a metadata row, the transcript lines at its timestamp and the
+/// decision behind it. A task added by hand says so in the metadata row.
 fn source_section(s: &State, t: &TaskItem, p: Palette) -> El {
     let mut panel = col().w_full().gap(8.0);
+    panel = panel.child(advanced_meta(s, t, p));
     if t.manual {
-        let when = t
-            .meeting_date
-            .map(|d| format!(" on {}", d.format("%-d %b")))
-            .unwrap_or_default();
-        return panel
-            .child(spaced_caps("Source", p))
-            .child(roles::META.wrap(
-                format!("Added by hand{when}. It did not come from a meeting."),
-                p.soft,
-            ));
+        return panel;
     }
     let Some(m) = s.meetings.iter().find(|m| m.id == t.meeting_id) else {
         return panel
             .child(roles::META.wrap("The meeting is no longer on this computer.", p.faint));
     };
     let source = core::task_source(m, t.index);
-    let date = m
-        .started
-        .map(|d| format!(", {}", d.format("%-d %b %Y")))
-        .unwrap_or_default();
-    let id = m.id.clone();
-    panel = panel.child(spaced_caps("From the meeting", p)).child(
-        pressable(roles::CONTROL.wrap(format!("{}{date}", m.title), p.ink))
-            .key(format!("tsrc-meet-{}-{}", t.meeting_id, t.index))
-            .label(format!("Open the meeting {}", m.title))
-            .self_start()
-            .px(4.0)
-            .ml(-4.0)
-            .radius(5.0)
-            .hover(p.chip)
-            .on_press_tx(move |s: &mut State, tx| s.open_meeting(&id, tx)),
-    );
     for &i in &source.lines {
         let Some(l) = m.lines.get(i) else { continue };
-        let main = source.at == Some(i);
-        let mut line = col()
-            .w_full()
-            .gap(0.0)
-            .px(8.0)
-            .py(4.0)
-            .radius(6.0)
-            .child(
-                row()
-                    .gap(8.0)
-                    .items_center()
-                    .child(
-                        text(l.who.clone())
-                            .font(roles::CAPTION.style())
-                            .color(p.soft)
-                            .truncate()
-                            .min_w(0.0)
-                            .shrink(),
-                    )
-                    .child(
-                        text(core::short(&l.at).to_string())
-                            .font(roles::TIME.style())
-                            .color(p.faint),
-                    ),
-            )
-            .child(
-                text(l.text.clone())
-                    .font(roles::SMALL.style())
-                    .color(if main { p.ink } else { p.soft })
-                    .wrap(),
-            );
-        if main {
-            line = line.fill(p.hit);
+        if source.at == Some(i) {
+            panel = panel.child(quote_card(&l.who, &l.at, &l.text, p.ink, p));
+            continue;
         }
-        panel = panel.child(line);
+        panel = panel.child(
+            col()
+                .w_full()
+                .gap(0.0)
+                .px(8.0)
+                .py(4.0)
+                .radius(6.0)
+                .child(quote_head(&l.who, &l.at, p))
+                .child(quote_text(&l.text, p.soft, p)),
+        );
     }
     if let (Some(stamp), false) = (t.stamp.clone(), source.lines.is_empty()) {
         let id = t.meeting_id.clone();
@@ -3489,13 +3548,7 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
             cards::fold_control("Advanced", "task-advanced", tasks.ui.advanced, p)
                 .on_press(|s: &mut State| s.tasks.ui.advanced = !s.tasks.ui.advanced),
         )
-        .children(tasks.ui.advanced.then(|| {
-            col()
-                .w_full()
-                .gap(8.0)
-                .child(roles::META.wrap(format!("Team: {} (from owner)", t.team), p.soft))
-                .child(source_section(s, t, p))
-        }));
+        .children(tasks.ui.advanced.then(|| advanced_section(s, t, p)));
     let actions = row().w_full().gap(8.0).items_center().child(
         button(
             if t.done { "Mark not done" } else { "Mark done" },
@@ -3505,24 +3558,6 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
         )
         .on_press(move |s: &mut State| s.toggle_row(&id, index)),
     );
-    if tasks.ui.advanced && t.manual {
-        let id = t.meeting_id.clone();
-        body = body.child(
-            pressable(roles::SMALL.medium().wrap("Delete task", p.warn))
-                .key("pdelete")
-                .px(10.0)
-                .py(6.0)
-                .radius(8.0)
-                .hover(p.warnbg)
-                .on_press(move |s: &mut State| s.delete_manual(&id)),
-        );
-    } else if tasks.ui.advanced && t.edited {
-        let id = t.meeting_id.clone();
-        body = body.child(
-            button("Undo my changes", "preset", false, p)
-                .on_press(move |s: &mut State| s.reset_task(&id, index)),
-        );
-    }
     let foot = col()
         .w_full()
         .px(20.0)
@@ -3532,6 +3567,37 @@ fn task_panel(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>)
         .child(actions)
         .children(task_tick_feedback(s, t, "panel-tick", p));
     (body, foot)
+}
+
+/// Advanced, open: the metadata row, the transcript quote, and the undo/delete action.
+fn advanced_section(s: &State, t: &TaskItem, p: Palette) -> El {
+    let mut section = col().key("task-advanced-actions").w_full().gap(8.0);
+    section = section.child(source_section(s, t, p));
+    if t.manual {
+        let id = t.meeting_id.clone();
+        section = section.child(
+            pressable(roles::SMALL.medium().wrap("Delete task", p.warn))
+                .key("pdelete")
+                .px(10.0)
+                .py(6.0)
+                .radius(8.0)
+                .hover(p.warnbg)
+                .on_press(move |s: &mut State| s.delete_manual(&id)),
+        );
+    } else if t.edited {
+        let (id, index) = (t.meeting_id.clone(), t.index);
+        section = section.child(
+            super::widgets::button(
+                "Undo my changes",
+                "preset",
+                super::widgets::ButtonRole::Secondary,
+                p,
+            )
+            .self_start()
+            .on_press(move |s: &mut State| s.reset_task(&id, index)),
+        );
+    }
+    section
 }
 
 fn detail_property(name: &str, icon: &'static rune::Icon, control: El, p: Palette) -> El {
@@ -4068,6 +4134,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
             )
             .mt(16.0),
     );
+    let mut list = col().key("panel-subtasks").w_full().gap(2.0);
     for sub in &t.subtasks {
         let (id, index, key, done) = (
             t.meeting_id.clone(),
@@ -4075,15 +4142,16 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
             core::subtask_tick_key(&t.stable_id, &sub.id),
             sub.done,
         );
-        out = out.child(
+        list = list.child(
             pressable(
                 row()
+                    .w_full()
                     .gap(8.0)
                     .items_center()
                     .child(status_dot(done, 18.0, p))
                     .child(
                         roles::SMALL
-                            .wrap(&sub.title, p.soft)
+                            .wrap(&sub.title, if done { p.faint } else { p.soft })
                             .max_lines(2)
                             .grow(1.0)
                             .min_w(0.0),
@@ -4093,7 +4161,10 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
             .label(format!("Subtask: {}", sub.title))
             .role("checkbox")
             .checked(done)
+            .w_full()
             .py(5.0)
+            .radius(5.0)
+            .hover(p.chip)
             .on_press(move |s: &mut State| {
                 s.edit_task_v2(
                     &id,
@@ -4106,22 +4177,33 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
             }),
         );
     }
-    let (id, index) = (t.meeting_id.clone(), t.index);
-    let submit_id = id.clone();
-    out = out.child(
-        value_button(
+    list = list.child(
+        pressable(
             row()
-                .gap(6.0)
+                .w_full()
+                .gap(8.0)
                 .items_center()
-                .child(super::icons::draw(&super::icons::PLUS, icons::ROW, p.soft))
-                .child(roles::CONTROL.wrap("Add subtask", p.soft)),
-            "subtask-add-open",
-            "Add subtask".into(),
-            p,
+                .child(super::icons::draw(&super::icons::PLUS, 18.0, p.soft))
+                .child(
+                    roles::SMALL
+                        .wrap("Add subtask", p.soft)
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
         )
+        .key("subtask-add-open")
+        .label("Add subtask")
+        .focus_ring(2.0, 2.0, p.accent)
         .expanded(s.tasks.ui.subtask_add)
+        .w_full()
+        .py(5.0)
+        .radius(5.0)
+        .hover(p.chip)
         .on_press(|s: &mut State| s.tasks.ui.subtask_add = !s.tasks.ui.subtask_add),
     );
+    out = out.child(list);
+    let (id, index) = (t.meeting_id.clone(), t.index);
+    let submit_id = id.clone();
     if s.tasks.ui.subtask_add {
         out = out.child(
             row()
@@ -5895,5 +5977,122 @@ mod tests {
         assert_eq!(drawer[1], pane[1]);
         let close = task_element(&rt, "panel-close");
         assert!(close.rect[1] >= drawer[1] && close.rect[1] + close.rect[3] <= drawer[1] + 48.0);
+    }
+
+    /// Advanced open, with a subtask and an `[unclear]` transcript quote.
+    fn inspector_advanced_fixture(root: &Path) -> rune::Runtime<State> {
+        let mut rt = inspector_fixture(root, true, false);
+        rt.update(|s, _| {
+            let meeting = &mut s.meetings[0];
+            meeting.summary.todo[0].at = vec!["00:00:04".into()];
+            meeting.summary.todo[0].subtasks = vec![core::Subtask {
+                id: "s1".into(),
+                title: "Count the samples".into(),
+                done: false,
+            }];
+            meeting.lines = vec![core::Line {
+                at: "00:00:04".into(),
+                seconds: Some(4),
+                who: "Maya".into(),
+                language: "English".into(),
+                text: "We need the [unclear] survey numbers by Friday so the board can compare them with last quarter before the review".into(),
+            }]
+            .into();
+            let (m, t) = (&s.meetings, &mut s.tasks);
+            t.all = core::build_tasks(m, &t.pipeline, &t.projects, &t.overrides, &t.checked);
+            t.items = t.all.clone();
+            t.items_changed();
+            assert!(s.open_task(MEETING, 0));
+            s.tasks.ui.advanced = true;
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn task_inspector_subtasks_render_as_inline_checklist() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = inspector_advanced_fixture(root.path());
+        let elements = rt.elements();
+        let list_idx = elements
+            .iter()
+            .position(|e| e.key.as_deref() == Some("panel-subtasks"))
+            .expect("missing panel-subtasks list");
+        let mut kids: Vec<_> = elements
+            .iter()
+            .filter(|e| e.parent == Some(list_idx) && !e.exiting)
+            .collect();
+        kids.sort_by(|a, b| a.rect[1].partial_cmp(&b.rect[1]).unwrap());
+        assert!(kids.len() >= 2, "expected subtask rows: {kids:?}");
+        for pair in kids.windows(2) {
+            assert!(
+                (pair[0].rect[0] - pair[1].rect[0]).abs() <= 0.5
+                    && pair[1].rect[1] >= pair[0].rect[1] + pair[0].rect[3] - 0.5,
+                "rows stack vertically on one left edge: {:?} vs {:?}",
+                pair[0].rect,
+                pair[1].rect
+            );
+        }
+        assert_eq!(
+            kids.last().unwrap().key.as_deref(),
+            Some("subtask-add-open"),
+            "Add subtask is the last row of the list"
+        );
+    }
+
+    #[test]
+    fn task_inspector_advanced_quote_wraps_and_dims_unclear() {
+        let marks: Vec<_> = unclear_ranges("a [unclear] b [unclear]").collect();
+        assert_eq!(marks, [(2, 11), (14, 23)]);
+        assert_eq!(unclear_ranges("no marker").count(), 0);
+        let root = tempfile::tempdir().unwrap();
+        let rt = inspector_advanced_fixture(root.path());
+        let card = task_element(&rt, "task-quote");
+        let quote = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&card.path)
+                    && e.text.as_deref().is_some_and(|t| t.contains("[unclear]"))
+            })
+            .expect("missing quote text in the quote card");
+        let card_right = card.rect[0] + card.rect[2];
+        assert!(
+            quote.rect[0] + quote.rect[2] <= card_right + 0.5,
+            "quote overflows the card"
+        );
+        assert!(
+            quote.rect[3] > 24.0,
+            "the long quote wraps: {:?}",
+            quote.rect
+        );
+    }
+
+    #[test]
+    fn task_inspector_undo_is_left_aligned_secondary() {
+        let root = tempfile::tempdir().unwrap();
+        let rt = inspector_advanced_fixture(root.path());
+        assert!(rt.state.panel_task().unwrap().edited);
+        let section = task_element(&rt, "task-advanced-actions");
+        let undo = task_element(&rt, "preset");
+        assert!(
+            (undo.rect[0] - section.rect[0]).abs() <= 0.5,
+            "Undo x {:?} vs section {:?}",
+            undo.rect,
+            section.rect
+        );
+        assert!(
+            undo.rect[2] < section.rect[2] - 0.5,
+            "Undo w {:?} vs section {:?}",
+            undo.rect,
+            section.rect
+        );
+        assert_eq!(
+            undo.fill,
+            super::super::theme::palette(true).card,
+            "Undo is a secondary button"
+        );
     }
 }
