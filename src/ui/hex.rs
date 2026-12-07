@@ -1936,9 +1936,30 @@ impl State {
         displayed_id: Option<String>,
         start_ms: Option<i64>,
     ) {
-        self.hex_submit_stop_with(displayed_id, None, false, move |engine, id, cached| {
-            engine.record_stop_observed(id, cached, start_ms)
-        });
+        let generate_notes = self.notes_request_problem().is_none();
+        self.hex_stop_observed_with_notes(displayed_id, start_ms, generate_notes);
+    }
+
+    pub(super) fn hex_pause_observed(
+        &mut self,
+        displayed_id: Option<String>,
+        start_ms: Option<i64>,
+    ) {
+        self.hex_stop_observed_with_notes(displayed_id, start_ms, false);
+    }
+
+    fn hex_stop_observed_with_notes(
+        &mut self,
+        displayed_id: Option<String>,
+        start_ms: Option<i64>,
+        generate_notes: bool,
+    ) {
+        self.hex_submit_stop_with(
+            displayed_id,
+            None,
+            generate_notes,
+            move |engine, id, cached| engine.record_stop_observed(id, cached, start_ms),
+        );
     }
 
     pub(super) fn hex_submit_stop(&mut self, displayed_id: Option<String>, generate_notes: bool) {
