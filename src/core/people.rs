@@ -158,12 +158,14 @@ impl Affiliations {
         }
     }
 
-    /// Background-only refresh. A warm call reads local refs, never starts Git.
+    /// Background-only refresh. A warm call reads local refs, never starts Git. With Memory off
+    /// the roster is not applied: its only setting and diagnostic live in the Memory-gated
+    /// Knowledge base card.
     pub fn load(config: &Config) -> Self {
         let mut result = Self::identity(config);
         let kb = &config.knowledge_base;
         let source = kb.people_roster_source.trim();
-        if source.is_empty() || !source.ends_with(".md") {
+        if !config.features.memory || source.is_empty() || !source.ends_with(".md") {
             return result;
         }
         let rows = RosterKey::resolve(kb).ok().and_then(|cache_key| {
@@ -605,6 +607,7 @@ mod tests {
     #[test]
     fn malformed_roster_keeps_a_quiet_diagnostic_for_settings() {
         let mut config = Config::default();
+        config.features.memory = true;
         config.knowledge_base.repo_path = "/unreachable/synthetic".into();
         config.knowledge_base.revision = "origin/main".into();
         config.knowledge_base.people_roster_source = "people.md".into();
@@ -614,6 +617,21 @@ mod tests {
             .notice
             .expect("configured but unreadable roster keeps a diagnostic");
         assert!(diagnostic.contains("Could not read"));
+    }
+
+    #[test]
+    fn roster_is_not_applied_while_memory_is_off() {
+        let mut config = Config::default();
+        config.features.memory = false;
+        config.knowledge_base.repo_path = "/unreachable/synthetic".into();
+        config.knowledge_base.revision = "origin/main".into();
+        config.knowledge_base.people_roster_source = "people.md".into();
+        let value = Affiliations::load(&config);
+        assert!(value.members.is_empty());
+        assert!(
+            value.notice.is_none(),
+            "no diagnostic without a reachable setting"
+        );
     }
 
     #[test]
