@@ -195,9 +195,14 @@ mod tests {
     }
     #[test]
     fn only_an_updater_stop_is_saved_as_planned() {
-        crate::test_paths::isolate();
+        let root = tempfile::tempdir().unwrap();
         for planned in [false, true] {
-            let mut recorder = Recorder::start();
+            let mut recorder = Recorder {
+                record: Record::restart(None, 90),
+                path: root.path().join("recorder-heartbeat.json"),
+                last_tick: std::time::Instant::now(),
+                write_failed: false,
+            };
             recorder.stop(planned);
             let saved: Record = read(&recorder.path).unwrap();
             assert_eq!(saved.planned_stop, planned);
