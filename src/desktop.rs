@@ -11,7 +11,6 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
         return;
     }
     let headless = headless_args(std::env::args().skip(1));
-    let offscreen_bench = crate::env_var("SIDENOTE_BENCH_OFFSCREEN").is_some();
     #[cfg(windows)]
     let _proof_instance = probe::instance_lock();
     #[cfg(windows)]
@@ -20,7 +19,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
     let reconcile = || {};
     let _instance = match launch_instance(
         headless || probe::active(),
-        offscreen_bench,
+        false,
         platform::single_instance,
         reconcile,
     ) {
@@ -43,7 +42,7 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
             crate::core::store_io::lock(&crate::updates::directory().join("update-window.lock"))
                 .unwrap_or_else(|_| probe::fail("STARTUP_PROBE_UPDATE_LOCK"));
         Some(Some(guard))
-    } else if headless || offscreen_bench {
+    } else if headless {
         None
     } else {
         match crate::updates::window_lock() {
@@ -64,10 +63,10 @@ pub fn run(process_started: std::time::Instant, open_screens: impl FnOnce()) {
         }
     };
     probe::mark(probe::Stage::LocksAcquired, std::time::Instant::now);
-    if !headless && !offscreen_bench && !probe::active() {
+    if !headless && !probe::active() {
         startup::start(process_started);
     }
-    if !headless && (!offscreen_bench || crate::env_var("SIDENOTE_BENCH_NO_WARM").is_none()) {
+    if !headless {
         rune::warm_gpu(Default::default());
     }
     open_screens();

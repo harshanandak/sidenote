@@ -70,7 +70,7 @@ pub use sync_state::{EditView, mutation_generation};
 mod memory_migration;
 pub(crate) mod store_io;
 #[cfg(target_os = "linux")]
-pub use store_io::UiLockBudget;
+pub use store_io::{LockProof, UiLockBudget};
 pub mod summary_edits;
 mod sync_state;
 pub use daily_check::{apply_action, company_memory, latest_check, list_checks, load_check};

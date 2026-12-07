@@ -2847,13 +2847,14 @@ fn a_question_and_its_answer_save_while_another_thread_holds_the_device_lock() {
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[test]
 fn retiring_memory_shares_the_wait_between_two_contended_locks() {
+    use sidenote::core::UiLockBudget;
     use sidenote::core::memory::{MemoryStore, RecordStatus};
     use std::{
         fs::{self, OpenOptions},
         os::fd::AsRawFd,
         sync::mpsc,
         thread,
-        time::{Duration, Instant},
+        time::Duration,
     };
 
     if in_parent("retiring_memory_shares_the_wait_between_two_contended_locks") {
@@ -2899,30 +2900,65 @@ fn retiring_memory_shares_the_wait_between_two_contended_locks() {
     };
     let first = hold(root.join("local/memory/records.lock"));
     let hash = blake3::hash(b"memory/records.json").to_hex();
-    let second = hold(root.join(format!("local/locks/{hash}.lock")));
+    let second_name = format!("{hash}.lock");
+    let second = hold(root.join("local/locks").join(&second_name));
     let (retiring, wait_for_retire) = mpsc::channel();
-    let mut elapsed = Duration::ZERO;
+    let mut proof = Vec::new();
     thread::scope(|scope| {
         scope.spawn(move || {
             wait_for_retire.recv().unwrap();
-            thread::sleep(Duration::from_millis(75));
+            // Release the first lock as soon as the retire under test starts
+            // waiting on it, so the run never depends on thread wake-up
+            // latency fitting inside the shared budget. The bound only guards
+            // against hanging if the retire never attempts the lock.
+            for _ in 0..10_000 {
+                if UiLockBudget::proof_attempts() > 0 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
             drop(first);
         });
         rt.update(|s, _| {
             retiring.send(()).unwrap();
-            let start = Instant::now();
+            UiLockBudget::start_proof();
             s.memory_retire(id);
-            elapsed = start.elapsed();
+            proof = UiLockBudget::take_proof();
         });
     });
     assert_eq!(
         rt.state.memory.errors.get(id).map(String::as_str),
         Some(super::edit_worker::SaveError::Busy.message())
     );
-    // Allow for filesystem work and scheduling outside the 200 ms lock budget.
+    // The two lock attempts share one budget: compare the sleep durations they
+    // requested with the remaining budget observed at entry, never wall-clock elapsed.
+    let locks: Vec<_> = proof
+        .iter()
+        .filter(|entry| entry.lock == "records.lock" || entry.lock == second_name)
+        .collect();
+    assert_eq!(
+        locks
+            .iter()
+            .map(|entry| entry.lock.as_str())
+            .collect::<Vec<_>>(),
+        vec!["records.lock", second_name.as_str()],
+        "retire must take exactly the two memory locks in order: {proof:?}"
+    );
+    assert_eq!(
+        locks[0].deadline, locks[1].deadline,
+        "the two locks must use one shared deadline: {proof:?}"
+    );
     assert!(
-        elapsed < Duration::from_millis(250),
-        "retire took {elapsed:?}"
+        !locks[0].requested.is_zero(),
+        "the first lock must request a wait while contended: {proof:?}"
+    );
+    assert!(
+        locks[1].requested <= locks[1].remaining,
+        "the second lock must not request more than the shared budget remaining at entry: {proof:?}"
+    );
+    assert!(
+        locks[0].requested.saturating_add(locks[1].requested) <= UiLockBudget::TOTAL,
+        "the two locks must share one retry budget: {proof:?}"
     );
     drop(second);
     assert_eq!(
@@ -8338,4 +8374,238 @@ fn recording_meeting_ask_stays_in_the_live_chat_scope() {
     assert!(rt.state.ask_current_live());
     assert_eq!(rt.state.ask_meeting_id(), None);
     assert_ne!(rt.state.ask_key(), MEETING);
+}
+
+/// The Ask hide/show toggle (item 4): a session flag, a dock button and Ctrl+J.
+/// New tests live here at the end of the file, away from the retiring_memory region.
+fn ask_hidden_ctrl_j(rt: &mut Runtime<State>) {
+    rt.key(KeyEvent {
+        key: Key::Command('j'),
+        mods: rune::Mods {
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+}
+
+fn ask_hidden_seed_thread(s: &mut State) {
+    s.saved.messages = vec![
+        Message {
+            role: "user".into(),
+            text: "What did we decide?".into(),
+            ..Default::default()
+        },
+        Message {
+            role: "assistant".into(),
+            text: "The beta ships on Friday.".into(),
+            ..Default::default()
+        },
+    ];
+    s.store.save(&s.ask_key(), &s.saved).unwrap();
+}
+
+fn assert_ask_shown(rt: &Runtime<State>) {
+    assert!(rt.find("ask-pill").is_some());
+    assert!(rt.find("ask-input").is_some());
+    assert!(rt.find("ask-hide").is_some());
+    assert!(rt.find("ask-show").is_none());
+}
+
+fn assert_ask_tucked(rt: &Runtime<State>) {
+    assert!(rt.find("ask-pill").is_none(), "pill hides");
+    assert!(rt.find("ask-input").is_none(), "prompt box hides");
+    assert!(rt.find("ask-thread").is_none(), "thread hides");
+    assert!(rt.find("ask-hide").is_none());
+    assert!(rt.find("ask-show").is_some(), "Show returns it");
+}
+
+#[test]
+fn ask_hidden_button_tucks_and_restores_on_home_and_meeting() {
+    if in_parent("ask_hidden_button_tucks_and_restores_on_home_and_meeting") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    for open in [State::go_home as fn(&mut State), stay_on_meeting] {
+        rt.update(|s, _| {
+            s.ask_hidden = false;
+            open(s);
+            ask_hidden_seed_thread(s);
+        });
+        settle_ask_bar(&mut rt);
+        assert_ask_shown(&rt);
+        tap(&mut rt, "ask-hide");
+        settle_ask_bar(&mut rt);
+        assert!(rt.state.ask_hidden);
+        assert_ask_tucked(&rt);
+        tap(&mut rt, "ask-show");
+        settle_ask_bar(&mut rt);
+        assert!(!rt.state.ask_hidden);
+        assert_ask_shown(&rt);
+        assert!(rt.find("ask-thread").is_some(), "thread restores");
+    }
+}
+
+#[test]
+fn ask_hidden_keeps_the_live_recording_pill() {
+    if in_parent("ask_hidden_keeps_the_live_recording_pill") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        super::live::parts_scene(s, "recording");
+        s.selected = None;
+        s.live_open = true;
+        s.hex.status = Some(Ok(hex_engine_recording()));
+        s.load_saved();
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.on_live());
+    assert_ask_shown(&rt);
+    assert!(rt.find("meeting-recording-control").is_some());
+    tap(&mut rt, "ask-hide");
+    settle_ask_bar(&mut rt);
+    assert_ask_tucked(&rt);
+    assert!(
+        rt.find("meeting-recording-control").is_some(),
+        "live recording pill stays usable"
+    );
+    assert!(rt.find("meeting-pause").is_some());
+    tap(&mut rt, "ask-show");
+    settle_ask_bar(&mut rt);
+    assert_ask_shown(&rt);
+}
+
+#[test]
+fn ask_hidden_ctrl_j_toggles_both_ways_and_moves_focus() {
+    if in_parent("ask_hidden_ctrl_j_toggles_both_ways_and_moves_focus") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    assert_ask_shown(&rt);
+    focus_ask_card(&mut rt);
+    assert!(rt.state.question.focused);
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(rt.state.ask_hidden);
+    assert_ask_tucked(&rt);
+    assert!(
+        element(&rt, "ask-show").focused,
+        "hiding moves focus to Show, never to nothing"
+    );
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(!rt.state.ask_hidden);
+    assert_ask_shown(&rt);
+    assert!(ask_editor(&rt).focused, "showing returns focus to the box");
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(rt.state.ask_hidden);
+    rt.update(|_, tx| tx.focus("nav-collapse", true));
+    rt.frame(0.0);
+    assert!(element(&rt, "nav-collapse").focused);
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(
+        ask_editor(&rt).focused,
+        "showing from elsewhere focuses the box"
+    );
+}
+
+#[test]
+fn ask_hidden_ctrl_j_from_back_to_summary_moves_focus_to_show() {
+    if in_parent("ask_hidden_ctrl_j_from_back_to_summary_moves_focus_to_show") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        s.back = Some("pt-0-0".into());
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    rt.update(|_, tx| tx.focus("back-to-summary", true));
+    rt.frame(0.0);
+    assert!(element(&rt, "back-to-summary").focused);
+    ask_hidden_ctrl_j(&mut rt);
+    assert!(rt.state.ask_hidden);
+    assert!(
+        element(&rt, "ask-show").focused,
+        "hiding moves focus to Show"
+    );
+}
+
+#[test]
+fn ask_hidden_pending_run_survives_hide_and_show() {
+    if in_parent("ask_hidden_pending_run_survives_hide_and_show") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        ask_hidden_seed_thread(s);
+        let scope = s.ask_key();
+        s.asks.insert(scope, AskRun::stand_in("Codex", &[], 0));
+    });
+    settle_ask_bar(&mut rt);
+    let scope = rt.state.ask_key();
+    let cancel = rt.state.asks[&scope].cancel.clone();
+    assert!(rt.state.asks.contains_key(&scope));
+    tap(&mut rt, "ask-hide");
+    settle_ask_bar(&mut rt);
+    assert_ask_tucked(&rt);
+    assert!(
+        rt.state.asks.contains_key(&scope) && !cancel.stopped(),
+        "hiding neither cancels nor loses the run"
+    );
+    tap(&mut rt, "ask-show");
+    settle_ask_bar(&mut rt);
+    assert_ask_shown(&rt);
+    assert!(rt.state.asks.contains_key(&scope));
+    assert_eq!(rt.state.saved.messages.len(), 2);
+    assert_eq!(rt.state.saved.messages[0].text, "What did we decide?");
+}
+
+#[test]
+fn ask_hidden_survives_navigation() {
+    if in_parent("ask_hidden_survives_navigation") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| s.ask_hidden = true);
+    rt.update(|s, _| s.go_home());
+    assert!(rt.state.ask_hidden, "Home keeps the flag");
+    rt.update(|s, _| s.go_meetings());
+    assert!(rt.state.ask_hidden, "list keeps the flag");
+    rt.update(|s, tx| {
+        s.select(MEETING, tx);
+    });
+    assert!(rt.state.ask_hidden, "meeting keeps the flag");
+    rt.update(|s, _| s.ask_hidden = false);
+    rt.update(|s, _| s.go_home());
+    assert!(!rt.state.ask_hidden);
+}
+
+#[test]
+fn ask_hidden_settings_mounts_no_ask_either_way() {
+    if in_parent("ask_hidden_settings_mounts_no_ask_either_way") {
+        return;
+    }
+    for hidden in [false, true] {
+        let mut rt = ask_page_fixture(DEFAULT_SIZE);
+        rt.update(|s, _| {
+            s.ask_hidden = hidden;
+            s.open_hex();
+        });
+        settle_ask_bar(&mut rt);
+        assert!(rt.state.hex_open);
+        assert!(rt.find("ask-pill").is_none(), "hidden={hidden}");
+        assert!(rt.find("ask-input").is_none(), "hidden={hidden}");
+        assert!(rt.find("ask-show").is_none(), "hidden={hidden}");
+        assert!(rt.find("ask-controls").is_none(), "hidden={hidden}");
+        assert!(rt.find("settings-title").is_some(), "hidden={hidden}");
+    }
 }

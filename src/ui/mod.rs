@@ -11,7 +11,6 @@ mod ask;
 mod ask_settings;
 #[cfg(test)]
 mod ask_switch_tests;
-mod benchmark;
 mod cards;
 mod check;
 mod cloud_ask;
@@ -48,7 +47,6 @@ mod recording_state_tests;
 mod recording_timing;
 mod refresh;
 mod relay;
-mod response_time_fixture;
 mod response_times;
 mod review_scenes;
 mod roles;
@@ -356,6 +354,10 @@ pub struct State {
     pub ask_settings: ask_settings::AskSettings,
     /// The Ask thread folded down to its header, so the meeting gets the room back.
     pub thread_hidden: bool,
+    /// The Ask dock tucked away for the session (in memory only, never written to disk).
+    /// When true no page mounts its pill, prompt row or thread; the live page keeps its
+    /// recording pill. Toggled by the dock button and Ctrl+J.
+    pub ask_hidden: bool,
     pub asks: HashMap<String, AskRun>,
     pub ask_errors: HashMap<String, String>,
     pub generation: u64,
@@ -630,6 +632,7 @@ impl State {
             runner_open: false,
             ask_settings: ask_settings::AskSettings::new(&prefs),
             thread_hidden: false,
+            ask_hidden: false,
             asks: HashMap::new(),
             ask_errors: HashMap::new(),
             generation: 0,
@@ -2391,6 +2394,12 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         s.toggle_finder();
         return true;
     }
+    // Ctrl+J tucks the Ask dock away and brings it back. Nothing else uses Ctrl+J:
+    // the palette is Ctrl+K, the sidebar is Ctrl+\ (and Ctrl+B) and search is Ctrl+F.
+    if e.is_command('j') {
+        s.toggle_ask_hidden(tx);
+        return true;
+    }
     if s.finder.is_some() {
         return finder::key(s, e, tx);
     }
@@ -3330,7 +3339,6 @@ fn core_spec() -> AppSpec<State> {
         poll: Some(poll),
         on_key: Some(on_key),
         scenes: &[
-            ("response-time-large", response_time_fixture::scene),
             ("notebooks", |s| {
                 annotations::notebooks::scene(s, "notebooks")
             }),
@@ -3969,9 +3977,6 @@ fn core_spec() -> AppSpec<State> {
                 s.config.features.daily_check = false;
                 s.open_finder();
             }),
-            ("merge-worker-proof", |s| {
-                project_merge::scene(s, "worker-proof")
-            }),
             ("merge-preparing", |s| project_merge::scene(s, "preparing")),
             ("merge-merging", |s| project_merge::scene(s, "merging")),
             ("merge-undoing", |s| project_merge::scene(s, "undoing")),
@@ -4254,6 +4259,11 @@ fn core_spec() -> AppSpec<State> {
             ("ask", |s| {
                 scene_meeting(s);
                 scene_agents(s, ALL_AGENTS);
+            }),
+            ("ask-hidden", |s| {
+                scene_meeting(s);
+                scene_agents(s, ALL_AGENTS);
+                s.ask_hidden = true;
             }),
             // The transcript open on the review meeting, or on the first meeting when that one
             // is not here, which is how a folder of imported meetings is rendered.
@@ -5110,13 +5120,11 @@ pub fn run() {
     // `tools/measure_launch.py` sets this to a file path to learn when the first frame was
     // encoded (a display proxy). The file gets Unix microseconds. Nothing is written otherwise.
     // Preserve the pre-update font smoothing defaults.
-    let mut app = benchmark::configure(rune::App::new(spec()).font_smoothing(
-        if cfg!(target_os = "macos") {
-            rune::FontSmoothing::On
-        } else {
-            rune::FontSmoothing::Off
-        },
-    ));
+    let mut app = rune::App::new(spec()).font_smoothing(if cfg!(target_os = "macos") {
+        rune::FontSmoothing::On
+    } else {
+        rune::FontSmoothing::Off
+    });
     #[cfg(windows)]
     {
         app = app.titlebar(rune::Titlebar::new(TITLEBAR_H));

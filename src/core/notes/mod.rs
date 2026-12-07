@@ -10,8 +10,6 @@ pub mod draft;
 pub(crate) mod external_baselines;
 pub mod freshness;
 pub(super) mod helper;
-#[cfg(feature = "idle-cpu-proof")]
-pub mod idle_fixture;
 mod joined;
 #[cfg(test)]
 mod knowledge_fixture_tests;
