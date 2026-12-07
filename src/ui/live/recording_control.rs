@@ -178,13 +178,14 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         icons,
         widgets::{ButtonRole, icon_button},
     };
-    if s.live
-        .as_ref()
-        .is_some_and(|live| live.phase == super::Phase::Making)
+    let m = session(s);
+    if s.on_live()
+        && s.live
+            .as_ref()
+            .is_some_and(|live| live.phase == super::Phase::Making)
     {
         return None;
     }
-    let m = session(s);
     let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
     let recording = is_recording(s, &m) && !pending_start;
     let show_actions = !pending_start
@@ -1081,9 +1082,88 @@ mod tests {
             );
             rt.settle_all();
             rt.frame(0.0);
+            // Both scenes render the live page itself, so absent keys cannot
+            // pass on a mis-rendered page.
+            assert!(rt.state.on_live(), "{scene}: the live page is not mounted");
+            assert!(
+                rt.find("live-title").is_some(),
+                "{scene}: the live page is not mounted"
+            );
             for key in ["recording-pill-time", "meeting-resume", "meeting-generate"] {
                 assert_eq!(rt.find(key).is_none(), hidden, "{scene}: {key}");
             }
+        }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn writing_notes_keeps_resume_on_another_saved_meeting() {
+        if run_isolated("writing_notes_keeps_resume_on_another_saved_meeting") {
+            return;
+        }
+        const LIVE_ID: &str = "1800000000000-1";
+        const SAVED_ID: &str = "1800000000002-7";
+        let mut state = isolated_state();
+        // Meeting A stops and writes notes: the live phase is Making while its
+        // session still holds the recorded parts.
+        super::super::parts_scene(&mut state, "writing");
+        let live = state.live.as_ref().unwrap();
+        assert_eq!(live.phase, Phase::Making);
+        assert_eq!(live.session.as_ref().unwrap().id, LIVE_ID);
+        // Saved paused meeting B, with its own parts on disk.
+        meeting_parts::Meeting {
+            id: SAVED_ID.into(),
+            phase: SavedPhase::Paused,
+            parts: vec![meeting_parts::Part {
+                id: SAVED_ID.into(),
+                started_ms: 1_800_000_002_000,
+                duration_ms: 60_000,
+            }],
+            ..Default::default()
+        }
+        .save(&core::state_dir())
+        .unwrap();
+        state.meetings.push(core::Meeting {
+            id: SAVED_ID.into(),
+            folder: core::meetings_dir().join(SAVED_ID),
+            device: None,
+            title: "Saved paused meeting".into(),
+            diary_title: String::new(),
+            summary: Default::default(),
+            summary_raw: String::new(),
+            draft_raw: String::new(),
+            transcript_raw: String::new(),
+            routed: None,
+            routed_revision: String::new(),
+            summary_language: None,
+            notes_freshness: Default::default(),
+            notes: String::new(),
+            lines: Default::default(),
+            started: None,
+            minutes: None,
+            export_path: None,
+            search: String::new(),
+        });
+        // Selecting B leaves the live page but keeps A's Making session: the
+        // gate's exact shape.
+        state.select(SAVED_ID, &mut rune::Tx::default());
+        assert!(!state.on_live());
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        // B's reading page is mounted, and its dock keeps B's own controls.
+        assert_eq!(rt.state.selected.as_deref(), Some(SAVED_ID));
+        assert!(rt.find("meeting-title").is_some());
+        assert!(rt.find("live-title").is_none());
+        for key in ["meeting-resume", "meeting-generate"] {
+            assert!(rt.find(key).is_some(), "{key} hidden on B's page");
         }
         isolated_process::acknowledge_pass();
     }
