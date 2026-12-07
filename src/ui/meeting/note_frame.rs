@@ -14,7 +14,6 @@ pub(in crate::ui) struct NoteFrame<'a> {
     pub key_prefix: &'a str,
     pub title: &'a str,
     pub back: El,
-    pub pin_back: bool,
     pub title_action: El,
     pub align_action_to_top: bool,
     pub gutter: f32,
@@ -27,11 +26,7 @@ pub(in crate::ui) struct NoteFrame<'a> {
 impl NoteFrame<'_> {
     pub(in crate::ui) fn build(self, p: Palette) -> El {
         let key = |part| format!("{}-{part}", self.key_prefix);
-        let back = if self.pin_back {
-            self.back.pin(Some(-38.0), Some(1.0), None, None)
-        } else {
-            self.back.mt(1.0)
-        };
+        let back = self.back.mt(1.0);
         let action = if self.align_action_to_top {
             self.title_action
         } else {
@@ -40,7 +35,6 @@ impl NoteFrame<'_> {
         let title = row()
             .key(key("title-row"))
             .w_full()
-            .mt(if self.pin_back { 2.0 } else { 0.0 })
             .gap(8.0)
             .items_start()
             .child(back)
@@ -117,7 +111,6 @@ mod tests {
                     key_prefix: "note",
                     title: TITLE,
                     back: el().size(30.0, 30.0),
-                    pin_back: false,
                     title_action: el(),
                     align_action_to_top: false,
                     gutter: 16.0,
@@ -223,7 +216,7 @@ mod tests {
                 let pane = rect("meeting-pane");
                 let (left, content_width, title_y, back_x, title_x) = if desktop {
                     let left = pane[0] + 61.5;
-                    (left, 640.0, 50.0, left - 38.0, left)
+                    (left, 640.0, 48.0, left, left + 38.0)
                 } else {
                     let left = pane[0] + 16.0;
                     (left, pane[2] - 32.0, 48.0, left, left + 38.0)
