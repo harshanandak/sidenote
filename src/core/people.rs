@@ -587,6 +587,7 @@ mod tests {
     #[test]
     fn yaml_is_unsupported_without_a_permanent_notice() {
         let mut config = Config::default();
+        config.features.memory = true;
         config.knowledge_base.people_roster_source = "people.yaml".into();
         let value = Affiliations::load(&config);
         assert!(value.notice.is_none());
@@ -597,6 +598,7 @@ mod tests {
     fn unconfigured_roster_has_no_notice() {
         for source in ["", "   "] {
             let mut config = Config::default();
+            config.features.memory = true;
             config.knowledge_base.people_roster_source = source.into();
             let value = Affiliations::load(&config);
             assert!(value.notice.is_none(), "source {source:?}");
