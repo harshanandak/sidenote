@@ -3,7 +3,16 @@ use serde::{Serialize, de::DeserializeOwned};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 #[cfg(target_os = "linux")]
-use std::{cell::Cell, marker::PhantomData, rc::Rc, time::Instant};
+use std::{
+    cell::Cell,
+    marker::PhantomData,
+    rc::Rc,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
+};
 use std::{fs, io, io::Write, path::Path, time::Duration};
 
 const LOCK_RETRIES: usize = 4;
@@ -26,23 +35,91 @@ thread_local! {
     static UI_LOCK_DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
+/// Armed by UI tests to observe the shared writer-lock budget structurally:
+/// while armed, each lock records the budget it observed instead of the test
+/// asserting wall time. Process-wide so a helper thread can release the first
+/// lock as soon as the retire under test starts waiting on it.
+#[cfg(target_os = "linux")]
+static UI_LOCK_PROOF_ARMED: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+static UI_LOCK_PROOF_LOG: Mutex<Vec<LockProof>> = Mutex::new(Vec::new());
+
 /// Share one writer-lock deadline across a synchronous Linux UI action.
 #[cfg(target_os = "linux")]
 #[must_use]
 pub struct UiLockBudget(Option<Instant>, PhantomData<Rc<()>>);
 
+/// One writer-lock acquisition's view of the shared UI budget.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Debug)]
+pub struct LockProof {
+    /// File name of the lock this acquisition waited on.
+    pub lock: String,
+    /// Budget remaining when this acquisition started: the wait this attempt
+    /// may still spend before the shared deadline.
+    pub remaining: Duration,
+}
+
 #[cfg(target_os = "linux")]
 impl UiLockBudget {
+    /// Total wait every writer lock in one synchronous Linux UI action shares.
+    pub const TOTAL: Duration = Duration::from_millis(200);
+
     pub fn begin() -> Self {
         Self(
             UI_LOCK_DEADLINE.with(|slot| {
-                let deadline = slot
-                    .get()
-                    .unwrap_or_else(|| Instant::now() + LOCK_RETRY_DELAY * LOCK_RETRIES as u32);
+                let deadline = slot.get().unwrap_or_else(|| Instant::now() + Self::TOTAL);
                 slot.replace(Some(deadline))
             }),
             PhantomData,
         )
+    }
+
+    /// Arm structural proof recording; each writer lock then records the
+    /// remaining shared budget it observed at entry.
+    pub fn start_proof() {
+        if let Ok(mut log) = UI_LOCK_PROOF_LOG.lock() {
+            log.clear();
+        }
+        UI_LOCK_PROOF_ARMED.store(true, Ordering::SeqCst);
+    }
+
+    /// Number of lock observations recorded so far; lets a helper thread
+    /// release the first lock once the action under test starts waiting.
+    pub fn proof_attempts() -> usize {
+        UI_LOCK_PROOF_LOG
+            .lock()
+            .map(|log| log.len())
+            .unwrap_or_default()
+    }
+
+    /// Take the recorded per-lock observations and disarm recording.
+    pub fn take_proof() -> Vec<LockProof> {
+        UI_LOCK_PROOF_ARMED.store(false, Ordering::SeqCst);
+        UI_LOCK_PROOF_LOG
+            .lock()
+            .map(|mut log| std::mem::take(&mut *log))
+            .unwrap_or_default()
+    }
+
+    /// Record one lock's view of the shared budget when proof is armed.
+    pub(crate) fn observe(path: &Path) {
+        if !UI_LOCK_PROOF_ARMED.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(mut log) = UI_LOCK_PROOF_LOG.lock() {
+            log.push(LockProof {
+                lock: path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                remaining: UI_LOCK_DEADLINE.with(|slot| {
+                    slot.get().map_or(Self::TOTAL, |deadline| {
+                        deadline.saturating_duration_since(Instant::now())
+                    })
+                }),
+            });
+        }
     }
 }
 
@@ -582,6 +659,8 @@ fn lock_with(path: &Path, shared: bool, retries: usize) -> io::Result<fs::File> 
         return Err(invalid("Unsafe lock file"));
     }
     let mode = if shared { libc::LOCK_SH } else { libc::LOCK_EX };
+    #[cfg(target_os = "linux")]
+    UiLockBudget::observe(path);
     for attempt in 0..=retries {
         if unsafe { libc::flock(file.as_raw_fd(), mode | libc::LOCK_NB) } == 0 {
             return Ok(file);

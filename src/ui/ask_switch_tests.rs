@@ -2843,13 +2843,14 @@ fn a_question_and_its_answer_save_while_another_thread_holds_the_device_lock() {
 #[cfg(all(debug_assertions, target_os = "linux"))]
 #[test]
 fn retiring_memory_shares_the_wait_between_two_contended_locks() {
+    use sidenote::core::UiLockBudget;
     use sidenote::core::memory::{MemoryStore, RecordStatus};
     use std::{
         fs::{self, OpenOptions},
         os::fd::AsRawFd,
         sync::mpsc,
         thread,
-        time::{Duration, Instant},
+        time::Duration,
     };
 
     if in_parent("retiring_memory_shares_the_wait_between_two_contended_locks") {
@@ -2897,28 +2898,56 @@ fn retiring_memory_shares_the_wait_between_two_contended_locks() {
     let hash = blake3::hash(b"memory/records.json").to_hex();
     let second = hold(root.join(format!("local/locks/{hash}.lock")));
     let (retiring, wait_for_retire) = mpsc::channel();
-    let mut elapsed = Duration::ZERO;
+    let mut proof = Vec::new();
     thread::scope(|scope| {
         scope.spawn(move || {
             wait_for_retire.recv().unwrap();
-            thread::sleep(Duration::from_millis(75));
+            // Release the first lock as soon as the retire under test starts
+            // waiting on it, so the run never depends on thread wake-up
+            // latency fitting inside the shared budget. The bound only guards
+            // against hanging if the retire never attempts the lock.
+            for _ in 0..10_000 {
+                if UiLockBudget::proof_attempts() > 0 {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
             drop(first);
         });
         rt.update(|s, _| {
             retiring.send(()).unwrap();
-            let start = Instant::now();
+            UiLockBudget::start_proof();
             s.memory_retire(id);
-            elapsed = start.elapsed();
+            proof = UiLockBudget::take_proof();
         });
     });
     assert_eq!(
         rt.state.memory.errors.get(id).map(String::as_str),
         Some(super::edit_worker::SaveError::Busy.message())
     );
-    // Allow for filesystem work and scheduling outside the 200 ms lock budget.
+    // The two lock attempts share one budget: the records lock observes the
+    // full budget, and the store lock observes only what is left after the
+    // first attempt waited for the release above.
+    let locks: Vec<(&str, Duration)> = proof
+        .iter()
+        .filter(|entry| entry.lock == "records.lock" || entry.lock == format!("{hash}.lock"))
+        .map(|entry| (entry.lock.as_str(), entry.remaining))
+        .collect();
+    assert_eq!(
+        locks
+            .iter()
+            .map(|(lock, _)| (*lock).to_owned())
+            .collect::<Vec<_>>(),
+        ["records.lock".to_owned(), format!("{hash}.lock")],
+        "retire must take exactly the two memory locks in order: {proof:?}"
+    );
     assert!(
-        elapsed < Duration::from_millis(250),
-        "retire took {elapsed:?}"
+        locks[0].1 <= UiLockBudget::TOTAL,
+        "the first lock must observe the shared budget: {proof:?}"
+    );
+    assert!(
+        locks[1].1 < locks[0].1,
+        "the second lock must share the remaining budget, not a fresh one: {proof:?}"
     );
     drop(second);
     assert_eq!(
