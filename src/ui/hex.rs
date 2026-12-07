@@ -129,6 +129,22 @@ pub(in crate::ui) fn relaunch_recorder(s: &mut State) {
     }
 }
 
+/// The error-bar Retry when Hex is installed but closed: record one user-path
+/// attempt and launch Hex, then clear the stale retired start so the bar and
+/// the New meeting control fall back to the derived launch copy. No Hex
+/// process exists in this state, so the retired start can't still be running.
+pub(super) fn retry_failed_start(s: &mut State) {
+    if !should_auto_launch_on_user(&s.hex) {
+        s.new_meeting();
+        return;
+    }
+    record_auto_launch(&mut s.hex, Instant::now());
+    s.open_installed_hex();
+    s.hex.error = None;
+    s.hex.retry_start = None;
+    s.hex.start_recheck_after = None;
+}
+
 // ---- window visibility ----------------------------------------------------------------------
 
 #[cfg(windows)]
@@ -2429,7 +2445,7 @@ pub fn error_bar(s: &State, p: Palette) -> Option<El> {
                         } else if retirement_error {
                             s.parts_retry_start_retirement();
                         } else if retry {
-                            s.new_meeting();
+                            retry_failed_start(s);
                         } else if note == super::ai_notes::SUMMARY_STARTING {
                             s.hex.summary_refusal = None;
                         } else if s.hex.error.take().is_none() {

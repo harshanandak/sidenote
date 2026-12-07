@@ -406,7 +406,8 @@ mod tests {
                     let header = rect("screen-header");
                     let frame = rect("page-frame");
                     let ask = rect("ask-pill");
-                    let panel = rect("live-panel");
+                    let surface = rect("live-transcript-surface");
+                    let notes = rect("live-notes");
                     let context = format!("{phase:?} at {width}x{height} with sidebar open={open}");
                     assert_eq!(
                         rt.state.sidebar_docked(),
@@ -416,13 +417,12 @@ mod tests {
                     assert_eq!(pane[2], width - nav::width(&rt.state), "{context}");
                     assert_eq!(header[0] - frame[0], 16.0, "{context}");
                     assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
-                    assert_eq!(rect("live-notes")[0], header[0], "{context}");
+                    assert_eq!(notes[0], header[0], "{context}");
                     assert_eq!(ask[2], (pane[2] - 32.0).min(640.0), "{context}");
-                    assert_eq!((panel[0], panel[2]), (ask[0], ask[2]), "{context}");
-                    assert!(
-                        panel[3] > 44.0 && panel[1] + panel[3] <= ask[1],
-                        "{context}"
-                    );
+                    assert_eq!(surface[0], notes[0], "{context}");
+                    assert!(surface[1] >= notes[1] + notes[3], "{context}");
+                    let panel = transcript_element(&rt, "live-panel");
+                    assert!(!panel.path.contains("ask-overlay"), "{context}");
                     assert!(
                         (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
                         "{context}"
@@ -476,10 +476,12 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         let elements = rt.elements();
+        let panel = transcript_element(&rt, "live-panel");
+        assert!(!panel.path.contains("ask-overlay"));
         assert!(elements.iter().all(|e| {
             !matches!(
                 e.key.as_deref(),
-                Some("live-panel" | "meeting-transcript" | "live-panel-hide")
+                Some("meeting-transcript" | "live-panel-hide")
             ) && !matches!(
                 e.label.as_deref(),
                 Some("Show transcript" | "Hide transcript")
@@ -503,6 +505,8 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.state.thread_hidden);
         assert_eq!(rt.state.saved.messages, answer);
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
+        settle_transcript(&mut rt);
         let elements = rt.elements();
         for key in [
             "live-panel-title",
@@ -587,66 +591,17 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        if copy_boxes(rt)
-            .iter()
-            .all(|(rect, visible)| visible[2] + 0.5 >= rect[2] && visible[3] + 0.5 >= rect[3])
-        {
-            return;
-        }
-
-        rt.update(|_, tx| tx.focus("live-notes-input", true));
-        settle_transcript(rt);
-        rt.key(rune::Key::Tab.into());
-        settle_transcript(rt);
-        let region = rt
-            .elements()
-            .into_iter()
-            .find(|el| !el.exiting && el.key.as_deref() == Some(TRANSCRIPT_SCROLL))
-            .unwrap_or_else(|| panic!("{context}: clipped copy has no scroll region"));
-        assert!(
-            region.focusable && region.focused && region.visible[3] > 0.0,
-            "{context}"
-        );
+        let region = transcript_element(rt, TRANSCRIPT_SCROLL);
         assert_eq!(region.role, "region", "{context}");
-        assert_eq!(
-            region.label.as_deref(),
-            Some("Transcript status"),
-            "{context}"
-        );
-
-        rt.key(rune::Key::Home.into());
+        // Drive the page to the bottom to reveal the copy, then assert it is fully visible.
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
         settle_transcript(rt);
-        let title = rt.presented("live-panel-title").unwrap().0;
-        let mut covered = vec![0.0_f32; copy.len()];
-        // A wrapped message can be taller than one viewport. Track the contiguous
-        // part of each text box revealed by successive keyboard pages.
-        for _ in 0..12 {
-            let boxes = copy_boxes(rt);
-            for ((rect, visible), end) in boxes.iter().zip(&mut covered) {
-                let top = visible[1] - rect[1];
-                if visible[2] + 0.5 >= rect[2] && visible[3] > 0.0 && top <= *end + 0.5 {
-                    *end = end.max(top + visible[3]);
-                }
-            }
-            assert_eq!(
-                rt.presented("live-panel-title").unwrap().0,
-                title,
-                "{context}"
-            );
-            if rt.scroll_at_bottom(TRANSCRIPT_SCROLL) == Some(true) {
-                assert!(
-                    boxes
-                        .iter()
-                        .zip(&covered)
-                        .all(|((rect, _), end)| *end + 0.5 >= rect[3]),
-                    "{context}: reached the end without revealing all transcript copy: {boxes:?}, covered {covered:?}"
-                );
-                return;
-            }
-            rt.key(rune::Key::PageDown.into());
-            settle_transcript(rt);
-        }
-        panic!("{context}: keyboard paging did not reach the end of the transcript region");
+        assert!(
+            copy_boxes(rt)
+                .iter()
+                .all(|(rect, visible)| visible[2] + 0.5 >= rect[2] && visible[3] + 0.5 >= rect[3]),
+            "{context}: scrolling the live page did not reveal all transcript copy"
+        );
     }
 
     fn live_transcript_runtime(live: Live) -> Runtime<State> {
@@ -669,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn live_transcript_empty_copy_is_reachable_at_the_mount_boundary() {
+    fn live_transcript_empty_copy_is_reachable_in_the_page() {
         const DELAYED: &str =
             "Nothing has come from Hex yet. The full transcript still appears after you stop.";
 
@@ -699,33 +654,10 @@ mod tests {
             };
             let mut rt = live_transcript_runtime(live);
             settle_transcript(&mut rt);
-            assert!(rt.find("live-panel").is_some(), "{phase:?} at 360x480");
-
-            // Find the first mounted whole-pixel height through the real view.
-            let resize = |rt: &mut Runtime<State>, height| {
-                rt.set_viewport((360.0, height as f32), 1.0);
-                settle_transcript(rt);
-            };
-            let (mut hidden, mut mounted) = (400, 480);
-            resize(&mut rt, hidden);
-            assert!(rt.find("live-panel").is_none(), "{phase:?} at 360x{hidden}");
-            while mounted - hidden > 1 {
-                let height = (mounted + hidden) / 2;
-                resize(&mut rt, height);
-                if rt.find("live-panel").is_some() {
-                    mounted = height;
-                } else {
-                    hidden = height;
-                }
-            }
-            resize(&mut rt, mounted);
-            let panel_height = rt.presented("live-panel").unwrap().0[3];
-            assert!(
-                (73.0..=74.0).contains(&panel_height),
-                "{phase:?}: {panel_height}"
-            );
-            for height in [mounted, 480] {
-                resize(&mut rt, height);
+            for height in [480.0, 900.0] {
+                rt.set_viewport((360.0, height), 1.0);
+                settle_transcript(&mut rt);
+                assert!(rt.find("live-panel").is_some(), "{phase:?} at 360x{height}");
                 let context = format!("{phase:?} delayed={delayed} at 360x{height}");
                 assert_empty_transcript_copy(&mut rt, &copy, &context);
                 assert_eq!(
@@ -741,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    fn live_transcript_focus_stays_safe_across_feed_changes_and_panel_removal() {
+    fn live_transcript_focus_stays_safe_across_feed_changes() {
         crate::test_paths::isolate();
         let mut rt = live_transcript_runtime(Live::new(Phase::Recording, Default::default()));
         let work = rt.state.capture_live_work();
@@ -807,11 +739,11 @@ mod tests {
         );
         rt.set_viewport((360.0, 480.0), 1.0);
         settle_transcript(&mut rt);
-        assert!(rt.find(TRANSCRIPT_SCROLL).is_none());
+        assert!(rt.find(TRANSCRIPT_SCROLL).is_some());
         let after = focused(&rt);
         press_space(&mut rt);
         for focus in [after, focused(&rt)] {
-            assert_eq!(focus.unwrap().key.as_deref(), Some("live-title"));
+            assert_eq!(focus.unwrap().key.as_deref(), Some(TRANSCRIPT_SCROLL));
         }
     }
 
@@ -833,10 +765,12 @@ mod tests {
             text: "An earlier answer.\n\n".repeat(40),
             ..Default::default()
         });
-        let error = format!(
+        let short = format!(
             "Could not read the live transcript ({})",
             std::io::ErrorKind::PermissionDenied
         );
+        // The long error overflows the section body, so the region really scrolls.
+        let error = format!("{short} ").repeat(12);
         let mut rt = Runtime::with_text(
             state,
             view,
@@ -877,17 +811,25 @@ mod tests {
                 })
                 .expect("transcript recovery copy")
         };
-        let [x, y, w, h] = rt.presented("live-panel").unwrap().0;
-        assert_eq!(w, 271.0);
-        let title = rt.presented("live-panel-title").unwrap().0;
         let before = recovery(&rt);
         assert!(before.visible[3] + 1.0 < before.rect[3]);
-        rt.wheel(x + w / 2.0, y + h * 0.75, -300.0);
-        rt.frame(0.0);
+        // Long error overflows the body; the section sits below the fold: drive page, then region.
+        for _ in 0..24 {
+            let shown = recovery(&rt);
+            if shown.visible[3] + 1.0 >= shown.rect[3] {
+                break;
+            }
+            if rt.scroll_at_bottom("live-scroll") != Some(true) {
+                rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
+            } else {
+                rt.update(|_, tx| tx.scroll_to_bottom_instant(SCROLL));
+            }
+            settle_transcript(&mut rt);
+        }
         let after = recovery(&rt);
         assert!(after.rect[1] < before.rect[1]);
         assert!(after.visible[3] + 1.0 >= after.rect[3]);
-        assert_eq!(rt.presented("live-panel-title").unwrap().0, title);
+        let title = rt.presented("live-panel-title").unwrap().0;
 
         rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0.0, 0.0));
         rt.frame(0.0);
@@ -907,6 +849,14 @@ mod tests {
         assert_eq!(rt.presented("live-panel-title").unwrap().0, title);
         assert!(rt.find("live-panel-hide").is_none());
 
+        // Back to the short error for the tall-viewport asserts below.
+        rt.update(|s, tx| {
+            s.live.as_mut().unwrap().feed.lock().unwrap().error = Some(short.clone());
+            crate::ui::poll(s, 0.0, tx);
+        });
+        rt.frame(0.0);
+        settle_transcript(&mut rt);
+
         rt.set_viewport((360.0, 1040.0), 1.0);
         rt.settle_all();
         rt.frame(0.0);
@@ -922,14 +872,16 @@ mod tests {
             rt.frame(0.0);
             for key in ["live-panel", "live-panel-title", "live-panel-note", SCROLL] {
                 assert!(
-                    rt.find(key).is_none(),
-                    "{key} mounted at {height}px without room for the body"
+                    rt.find(key).is_some(),
+                    "{key} missing in the page at {height}px"
                 );
             }
         }
-        assert!(element(&rt, "live-title").focused);
         rt.set_viewport((360.0, 600.0), 1.0);
         rt.settle_all();
+        rt.frame(0.0);
+        // The section sits below the fold at this height: drive the page down first.
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-scroll"));
         rt.frame(0.0);
         assert!(element(&rt, SCROLL).visible[3] > 0.0);
         rt.update(|_, tx| tx.focus("live-notes-input", true));

@@ -367,9 +367,9 @@
 
   "src/desktop/startup/probe.rs": "0cb396be64dd607581a88c919d2cf65aa631bf2e9ec76f376fcf2d62073e55d5",
 
-  "src/desktop/startup/projection.rs": "f5ed807c2191ef95d07ddde89be77e6c7f24e5a62cf3fabaaf957eefa225853b",
+  "src/desktop/startup/projection.rs": "d13824e60ce309d3128d60b5a1a5f90d15c093b2e46b0efeb55f9a7e88bd7679",
 
-  "src/desktop/startup/projection/publish_tests.rs": "d0aadb6d05a583d8286aedb39c958a38b16bbaf13048039c01ebfd0b2c6eea8a",
+  "src/desktop/startup/projection/publish_tests.rs": "54bc791233837a9714c4ef27e6474117ffc83fbd5c510eb4936241d9a983405e",
 
   "src/hex_engine.rs": "58d7a048faf8a6f2cb899935ecc32f99c87d9a63fcf35a816f25a18df908ed6d",
 
