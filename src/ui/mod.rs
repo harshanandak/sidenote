@@ -3012,32 +3012,20 @@ fn scene_panel(s: &mut State, with_source: bool) {
 /// every other scene's pictures) stay untouched.
 fn scene_tasks_advanced(s: &mut State) {
     scene_panel(s, true);
-    // The Advanced fold control flips this same flag; a fresh panel starts folded, so one
-    // set equals one user click.
-    s.tasks.ui.advanced = true;
     let Some(tasks::Panel::Task((id, index))) = s.tasks.panel.clone() else {
         return;
     };
-    let sub = core::Subtask {
-        id: "advanced-scene".into(),
-        title: "Ask Priya to confirm the quote".into(),
-        done: false,
-    };
-    for list in [&mut s.tasks.items, &mut s.tasks.all] {
-        if let Some(t) = list
-            .iter_mut()
-            .find(|t| t.meeting_id == id && t.index == index)
-            && t.subtasks.is_empty()
-        {
-            t.subtasks.push(sub.clone());
-        }
-    }
-    if let Some(open) = s.tasks.edit_item.as_mut()
-        && open.meeting_id == id
-        && open.index == index
-        && open.subtasks.is_empty()
+    // TaskItem.subtasks is derived on every refresh (core::build_tasks), so seed the
+    // subtask on the source to-do: pushes into tasks.all/items do not survive one.
+    if let Some(m) = s.meetings.iter_mut().find(|m| m.id == id)
+        && let Some(todo) = m.summary.todo.get_mut(index)
+        && todo.subtasks.iter().all(|sub| sub.id != "advanced-scene")
     {
-        open.subtasks.push(sub);
+        todo.subtasks.push(core::Subtask {
+            id: "advanced-scene".into(),
+            title: "Ask Priya to confirm the quote".into(),
+            done: false,
+        });
     }
     if let Some(m) = s.meetings.iter_mut().find(|m| m.id == id)
         && let Some(at) = core::task_source(m, index).at
@@ -3050,7 +3038,14 @@ fn scene_tasks_advanced(s: &mut State) {
         }
         m.lines = lines.into();
     }
-    s.tasks.items_changed();
+    // Rebuild through the same worker entries as the controls, so a later refresh
+    // keeps the seeded subtask; reopen the panel on the rebuilt row afterwards.
+    s.rebuild_tasks();
+    area_scene::wait(s);
+    s.open_task(&id, index);
+    // The Advanced fold control flips this same flag; a fresh panel starts folded, so
+    // one set equals one user click.
+    s.tasks.ui.advanced = true;
 }
 
 fn scene_tick(s: &mut State, index: usize) {
@@ -5258,11 +5253,17 @@ mod tasks_advanced_scene_tests {
             "[00:04:10.000] Maya (English): I will send the survey results.\n",
         )
         .unwrap();
+        let detect = hex::SKIP_INSTALL_DETECT.replace(true);
         let mut state = State::new();
+        hex::SKIP_INSTALL_DETECT.set(detect);
         state.config.features.tasks = true;
         state.meetings.push(Meeting::load(&folder).unwrap());
         state.rebuild_tasks();
         scene_tasks_advanced(&mut state);
+        // A later refresh rebuilds the TaskItems from the meetings, so land one here:
+        // the seeded subtask must survive it, or the panel row below is gone.
+        state.rebuild_tasks();
+        area_scene::wait(&mut state);
         assert!(state.tasks.ui.advanced, "Advanced section is expanded");
         let Some(tasks::Panel::Task((id, index))) = state.tasks.panel.clone() else {
             panic!("the advanced scene opened no task");
