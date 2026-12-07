@@ -13,6 +13,7 @@
   ["live-stopping", "live-stopping", 900],
   ["live-making", "live-making", 900],
   ["live-panel", "live-panel", 900],
+  ["live-transcript-tab", "live-transcript-tab", 900],
   ["ask-in-meeting", "ask-in-meeting", 900],
   ["ask-hidden", "ask-hidden", 900],
   ["tasks", "tasks", 900],

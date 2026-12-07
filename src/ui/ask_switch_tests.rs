@@ -7651,6 +7651,7 @@ fn live_transcript_section_sits_below_the_notes_at_short_heights() {
                 rt.update(|s, _| {
                     s.selected = None;
                     super::live::parts_scene(s, phase);
+                    s.live.as_mut().unwrap().tab = super::live::LiveTab::Transcript;
                     scene_agents(s, &["codex"]);
                     s.saved.messages.clear();
                 });
@@ -7704,12 +7705,13 @@ fn live_transcript_section_sits_below_the_notes_at_short_heights() {
                     rt.settle_all();
                     rt.frame(0.0);
                     let surface = rect_of(&rt, "live-transcript-surface");
-                    let notes = rect_of(&rt, "live-notes");
+                    let header = rect_of(&rt, "screen-header");
                     let pill = rect_of(&rt, "ask-pill");
                     assert_eq!(idle_pill, pill);
                     let context = format!("{width}x{height} {phase} answer={answer}");
-                    assert_eq!(surface[0], notes[0], "{context}");
-                    assert!(surface[1] >= notes[1] + notes[3], "{context}");
+                    assert!(rt.find("live-notes").is_none(), "{context}");
+                    assert_eq!(surface[0], header[0], "{context}");
+                    assert!(surface[1] >= header[1] + header[3], "{context}");
                     let title = element(&rt, "live-panel-title").text.clone();
                     assert_eq!(title.as_deref(), Some("Transcript"));
                     assert!(!element(&rt, "live-panel").path.contains("ask-overlay"));
@@ -7730,6 +7732,7 @@ fn live_transcript_section_sits_below_the_notes_at_short_heights() {
         rt.update(|s, _| {
             s.selected = None;
             super::live::parts_scene(s, "transcript");
+            s.live.as_mut().unwrap().tab = super::live::LiveTab::Transcript;
             scene_agents(s, &["codex"]);
             s.live_notes = TextEdit::new("An invented note.\n".repeat(80));
             s.hex.status = Some(Ok(hex_engine_recording()));
@@ -7774,9 +7777,13 @@ fn live_transcript_section_sits_below_the_notes_at_short_heights() {
         rt.settle_all();
         rt.frame(0.0);
         let surface = rect_of(&rt, "live-transcript-surface");
-        let notes = rect_of(&rt, "live-notes");
-        assert_eq!(surface[0], notes[0], "remote={remote}, slow={slow}");
-        let below = surface[1] >= notes[1] + notes[3];
+        let header = rect_of(&rt, "screen-header");
+        assert!(
+            rt.find("live-notes").is_none(),
+            "remote={remote}, slow={slow}"
+        );
+        assert_eq!(surface[0], header[0], "remote={remote}, slow={slow}");
+        let below = surface[1] >= header[1] + header[3];
         assert!(below, "remote={remote}, slow={slow}");
         let retry = rect_of(&rt, "ask-connection-recovery-0");
         if remote {
@@ -7819,6 +7826,7 @@ fn live_transcript_section_sits_in_the_reading_column_below_notes() {
         rt.update(|s, _| {
             s.selected = None;
             super::live::parts_scene(s, "transcript");
+            s.live.as_mut().unwrap().tab = super::live::LiveTab::Transcript;
             scene_agents(s, &["codex"]);
             s.saved.messages.clear();
         });
@@ -7826,10 +7834,10 @@ fn live_transcript_section_sits_in_the_reading_column_below_notes() {
         rt.frame(0.0);
         let context = format!("live transcript section at {width}x{height}");
         let surface = rect_of(&rt, "live-transcript-surface");
-        let notes = rect_of(&rt, "live-notes");
-        // Inside the reading column: compare against the inner surface, positions only.
-        assert_eq!(surface[0], notes[0], "{context}");
-        assert!(surface[1] >= notes[1] + notes[3], "{context}");
+        let header = rect_of(&rt, "screen-header");
+        assert!(rt.find("live-notes").is_none(), "{context}");
+        assert_eq!(surface[0], header[0], "{context}");
+        assert!(surface[1] >= header[1] + header[3], "{context}");
         let panel = element(&rt, "live-panel").path;
         assert!(!panel.contains("ask-overlay"), "{context}");
     }

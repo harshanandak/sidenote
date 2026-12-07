@@ -3316,6 +3316,7 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
     state.hex_status_at(Ok(idle), now);
     assert_eq!(start_blocked(&state), None);
     crate::ui::live::parts_scene(&mut state, "paused");
+    state.live.as_mut().unwrap().tab = crate::ui::live::LiveTab::Transcript;
     let mut ui = rune::Runtime::with_text(
         state,
         crate::ui::view,
