@@ -1,13 +1,17 @@
 """Fail when a pull request adds prohibited prose comments to Rust sources.
 
-Rule: in src/**/*.rs and crates/**/*.rs, newly added lines may contain only
-Rust documentation comments (///, //!, /**, /*!), exact // SAFETY: notes, or
-machine-readable // SPDX-License-Identifier: lines. All other added comments
-violate no-new-prose-comments, including #[allow] justifications, license
-prose headers, and commented-out code. Attributes and code are not comments.
+Rule: in tracked *.rs files outside crates/sidenote-sync/vendor/, newly added
+lines may contain only Rust documentation comments (///, //!, /**, /*!), exact
+// SAFETY: notes, or machine-readable // SPDX-License-Identifier: lines. All
+other added comments violate no-new-prose-comments, including #[allow]
+justifications, license prose headers, and commented-out code. Attributes and
+code are not comments. An added comment line whose whitespace-stripped text
+matches a deleted comment line in the same file and diff is treated as moved,
+not new; editing the comment text makes it new and it still violates the rule.
 """
 import argparse
 import ast
+from collections import Counter
 import io
 import re
 import subprocess
@@ -16,7 +20,8 @@ import sys
 RULE = ("no-new-prose-comments: only rustdoc (///, //!, /**, /*!), "
         "// SAFETY:, and // SPDX-License-Identifier: comments may be added")
 ALLOWED = {"rustdoc", "block-rustdoc", "safety", "spdx"}
-COVERED = ("src/", "crates/")
+# Vendored upstream code is excluded from the workspace and keeps its original style.
+EXCLUDED_PATHS = ("crates/sidenote-sync/vendor/",)
 HUNK = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 TOKEN = re.compile(
     r"//[^\n]*|/\*|(?:r|br|cr)(#*)\".*?\"\1|(?:b|c)?\"(?:\\.|[^\"\\])*\"|"
@@ -25,46 +30,52 @@ TOKEN = re.compile(
 )
 LABEL = {"line-comment": "plain line comment", "block-comment": "block comment"}
 
-FAIL_DIFF = """diff --git a/src/lib.rs b/src/lib.rs
-index 1111111..2222222 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,2 +1,3 @@
- fn keep() {}
-+// prose added by the change.
- fn after() {}
-"""
+FAIL_DIFF = ("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n"
+             "@@ -1,2 +1,3 @@\n fn keep() {}\n+// prose added by the change.\n fn after() {}\n")
 
-PASS_DIFF = """diff --git a/src/lib.rs b/src/lib.rs
-index 1111111..2222222 100644
---- a/src/lib.rs
-+++ b/src/lib.rs
-@@ -1,3 +1,13 @@
-+// SPDX-License-Identifier: Apache-2.0
-+//! Crate documentation is rustdoc.
- fn keep() {}
--// old prose that was removed.
-+/// Public API documentation is rustdoc.
-+/**
-+ * Block rustdoc is documentation too.
-+ */
-+#[allow(dead_code)]
-+fn documented() {
-+    // SAFETY: the input pointer outlives the call.
-+    unsafe { core::ptr::read(1 as *const u8) };
-+}
- fn after() {}
-diff --git a/tools/example.py b/tools/example.py
-index 1111111..2222222 100644
---- a/tools/example.py
-+++ b/tools/example.py
-@@ -1 +1,2 @@
- print("ok")
-+# prose in Python is outside the Rust scope.
-"""
+PASS_DIFF = (
+    "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n"
+    "@@ -1 +1,11 @@\n-// old prose that was removed.\n+// SPDX-License-Identifier: Apache-2.0\n"
+    "+//! Crate documentation is rustdoc.\n+/// Public API documentation is rustdoc.\n+/**\n"
+    "+ * Block rustdoc is documentation too.\n+ */\n+#[allow(dead_code)]\n+fn documented() {\n"
+    "+    // SAFETY: the input pointer outlives the call.\n+    unsafe { core::ptr::read(1 as *const u8) };\n+}\n"
+    "diff --git a/tools/example.py b/tools/example.py\n--- a/tools/example.py\n+++ b/tools/example.py\n"
+    "@@ -1 +1,2 @@\n print(\"ok\")\n+# prose in Python is outside the Rust scope.\n"
+)
+
+DELETE_RS_PASS_DIFF = (
+    "diff --git a/src/dead.rs b/src/dead.rs\n--- a/src/dead.rs\n+++ /dev/null\n"
+    "@@ -1,2 +0,0 @@\n-fn dead() {}\n-// dead prose is deleted with the file.\n"
+    "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n"
+    "@@ -10,0 +11 @@\n+/// Allowed documentation added beside the deletion.\n"
+)
+
+DELETE_NON_RUST_PASS_DIFF = (
+    "diff --git a/tools/dead.py b/tools/dead.py\n--- a/tools/dead.py\n+++ /dev/null\n@@ -1 +0,0 @@\n-print(\"dead\")\n"
+    "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n"
+    "@@ -10,0 +11 @@\n+/// Allowed documentation added beside the deletion.\n"
+)
+
+MOVE_VENDOR_PASS_DIFF = (
+    "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n"
+    "@@ -1 +1 @@\n-// prose\n+    // prose\n"
+    "diff --git a/crates/sidenote-sync/vendor/spake2/src/lib.rs b/crates/sidenote-sync/vendor/spake2/src/lib.rs\n"
+    "--- a/crates/sidenote-sync/vendor/spake2/src/lib.rs\n+++ b/crates/sidenote-sync/vendor/spake2/src/lib.rs\n"
+    "@@ -1,0 +2 @@\n+// vendored prose is outside the enforced scope.\n"
+)
+
+EDIT_SCOPE_DELETE_FAIL_DIFF = (
+    "diff --git a/src/dead.rs b/src/dead.rs\n--- a/src/dead.rs\n+++ /dev/null\n"
+    "@@ -1 +0,0 @@\n-// dead prose is deleted with the file.\n"
+    "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n"
+    "@@ -1 +1 @@\n-// original prose.\n+// edited prose is new, not moved.\n"
+    "@@ -10,0 +11 @@\n+// prose\n"
+    "diff --git a/tests/domain.rs b/tests/domain.rs\n--- a/tests/domain.rs\n+++ b/tests/domain.rs\n"
+    "@@ -1,0 +2 @@\n+// test-scope prose is covered.\n"
+)
 
 def covered(path):
-    return path.endswith(".rs") and path.startswith(COVERED)
+    return path.endswith(".rs") and not any(path.startswith(prefix) for prefix in EXCLUDED_PATHS)
 
 def diff_path(header):
     value = header.split("\t", 1)[0]
@@ -79,6 +90,7 @@ def diff_path(header):
 def parse_unified_diff(text):
     files = {}
     path = line = old_left = new_left = None
+    skip_file = False
     for raw in text.splitlines():
         if line is not None:
             if raw.startswith("\\"):
@@ -87,9 +99,12 @@ def parse_unified_diff(text):
             if marker not in {"+", "-", " "}:
                 raise ValueError(f"malformed unified diff line: {raw[:40]!r}")
             if marker == "-":
+                if not skip_file:
+                    files[path]["deleted"].append(raw[1:])
                 old_left -= 1
             else:
-                files.setdefault(path, []).append((line, marker == "+", raw[1:]))
+                if not skip_file:
+                    files[path]["entries"].append((line, marker == "+", raw[1:]))
                 new_left -= 1
                 line += 1
                 if marker == " ":
@@ -99,14 +114,18 @@ def parse_unified_diff(text):
             continue
         if raw.startswith("diff --git "):
             path = None
+            skip_file = False
             continue
         if raw.startswith("+++ "):
-            path = None if raw[4:] == "/dev/null" else diff_path(raw[4:])
+            skip_file = raw[4:] == "/dev/null"
+            path = None if skip_file else diff_path(raw[4:])
             continue
         match = HUNK.match(raw)
         if match:
-            if path is None:
+            if path is None and not skip_file:
                 raise ValueError("hunk has no target file header")
+            if not skip_file:
+                files.setdefault(path, {"entries": [], "deleted": []})
             line = int(match.group(3))
             old_left = int(match.group(2) or 1)
             new_left = int(match.group(4) or 1)
@@ -175,6 +194,12 @@ def sparse_text(entries):
         rows[number - 1] = text
     return "\n".join(rows) + "\n"
 
+def deleted_comment_texts(lines):
+    if not lines:
+        return Counter()
+    kinds = rust_comment_kinds("\n".join(lines) + "\n")
+    return Counter(lines[number - 1].strip() for number, marks in kinds.items() if marks - ALLOWED)
+
 def git(*args):
     result = subprocess.run(["git", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             encoding="utf-8", errors="replace")
@@ -196,15 +221,22 @@ def head_text(head, path):
 
 def scan_diff(diff_text, head=None):
     violations = []
-    for path, entries in parse_unified_diff(diff_text).items():
+    for path, data in parse_unified_diff(diff_text).items():
+        entries = data["entries"]
         added = [(number, text) for number, is_added, text in entries if is_added]
         if not added or not covered(path):
             continue
         kinds = rust_comment_kinds(head_text(head, path) if head else sparse_text(entries))
-        for number, _ in added:
+        moved = deleted_comment_texts(data["deleted"])
+        for number, text in added:
             bad = sorted(kinds.get(number, set()) - ALLOWED)
-            if bad:
-                violations.append((path, number, bad))
+            if not bad:
+                continue
+            key = text.strip()
+            if moved[key]:
+                moved[key] -= 1
+                continue
+            violations.append((path, number, bad))
     return violations
 
 def report(diff_text, head, output):
@@ -218,19 +250,30 @@ def report(diff_text, head, output):
     print("no-comments-diff: no new prohibited Rust comment lines", file=output)
     return 0
 
+def check_fixture(name, diff, expected, fragments):
+    output = io.StringIO()
+    status = report(diff, None, output)
+    text = output.getvalue()
+    if status != expected or any(fragment not in text for fragment in fragments):
+        raise ValueError(f"{name} fixture mismatch: status={status} output={text!r}")
+    return text
+
 def self_test():
-    failing = io.StringIO()
-    passing = io.StringIO()
-    fail_status = report(FAIL_DIFF, None, failing)
-    pass_status = report(PASS_DIFF, None, passing)
-    if fail_status != 1 or "src/lib.rs:2: new plain line comment" not in failing.getvalue():
-        raise ValueError(f"fail fixture mismatch: status={fail_status} output={failing.getvalue()!r}")
-    if pass_status != 0 or "no new prohibited" not in passing.getvalue():
-        raise ValueError(f"pass fixture mismatch: status={pass_status} output={passing.getvalue()!r}")
-    print("fail fixture output:")
-    print(failing.getvalue(), end="")
-    print("pass fixture output:")
-    print(passing.getvalue(), end="")
+    outputs = [
+        ("fail", check_fixture("fail", FAIL_DIFF, 1, ["src/lib.rs:2: new plain line comment"])),
+        ("pass", check_fixture("pass", PASS_DIFF, 0, ["no new prohibited"])),
+        ("delete Rust pass", check_fixture("delete Rust pass", DELETE_RS_PASS_DIFF, 0, ["no new prohibited"])),
+        ("delete non-Rust pass", check_fixture("delete non-Rust pass", DELETE_NON_RUST_PASS_DIFF, 0, ["no new prohibited"])),
+        ("move/vendor pass", check_fixture("move/vendor pass", MOVE_VENDOR_PASS_DIFF, 0, ["no new prohibited"])),
+        ("edit/scope/delete fail", check_fixture("edit/scope/delete fail", EDIT_SCOPE_DELETE_FAIL_DIFF, 1, [
+            "src/lib.rs:1: new plain line comment",
+            "src/lib.rs:11: new plain line comment",
+            "tests/domain.rs:2: new plain line comment",
+        ])),
+    ]
+    for name, text in outputs:
+        print(f"{name} fixture output:")
+        print(text, end="")
     print("no-comments-diff self-test passed")
 
 def main():
