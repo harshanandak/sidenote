@@ -3482,3 +3482,74 @@ fn generate_after_stop_keeps_recording_meeting(beta_ended: bool) {
     assert!(notes::status(beta).is_none());
     assert_eq!(api.data.lock().unwrap().stops, 1);
 }
+
+#[test]
+fn record_start_sends_no_settings_calls() {
+    if isolated_api_test("record_start_sends_no_settings_calls") {
+        return;
+    }
+    let (api, mut state, _) = Fixture::start_idle();
+    crate::ui::updates::settings_fixture(&mut state);
+    state.listener_probed(
+        Some(sidenote::updates::ListenerStatus {
+            ready: true,
+            ..Default::default()
+        }),
+        None,
+    );
+    let idle = command_status_sample(&state);
+    state.hex_apply(Msg::ObservedStatus(idle));
+    let caps = state.hex.caps.as_mut().expect("fixture caps");
+    caps.insert(Feature::SettingsSet, Support::Supported);
+    caps.insert(Feature::SettingsGet, Support::Supported);
+    api.data.lock().unwrap().commands.clear();
+    state.hex_record_start();
+    Fixture::finish(&mut state);
+    assert_eq!(
+        api.data.lock().unwrap().commands.clone(),
+        ["meeting-record"]
+    );
+}
+
+#[test]
+fn caps_hide_spawns_once_per_session() {
+    if isolated_api_test("caps_hide_spawns_once_per_session") {
+        return;
+    }
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
+    state.hex.indicator_test_armed = true;
+    state.hex.installation = sidenote::hex_install::Installation::Incomplete;
+    state.hex.status = Some(Ok(crate::ui::hex::notes_stop_tests::status(false)));
+    let caps = Capabilities::from([
+        (Feature::SettingsSet, Support::Supported),
+        (Feature::SettingsGet, Support::Supported),
+        (Feature::RecordStart, Support::Supported),
+    ]);
+    state.hex_apply(Msg::Caps("test".into(), Ok(caps.clone())));
+    state.hex_apply(Msg::Caps("test".into(), Ok(caps)));
+    let event = state
+        .events_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("indicator check");
+    assert!(matches!(event, Event::Hex(Msg::IndicatorChecked(_))));
+    assert!(state.hex.indicator_checked);
+    assert!(
+        state
+            .events_rx
+            .recv_timeout(Duration::from_millis(500))
+            .is_err()
+    );
+    state.config.hex_recording_indicator_hidden = true;
+    state.hex.indicator_checked = false;
+    state.hex_apply(Msg::Caps(
+        "test".into(),
+        Ok(Capabilities::from([(
+            Feature::SettingsSet,
+            Support::Supported,
+        )])),
+    ));
+    assert!(!state.hex.indicator_checked);
+    assert!(state.events_rx.try_recv().is_err());
+}
