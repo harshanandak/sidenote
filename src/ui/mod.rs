@@ -11,7 +11,6 @@ mod ask;
 mod ask_settings;
 #[cfg(test)]
 mod ask_switch_tests;
-mod benchmark;
 mod cards;
 mod check;
 mod cloud_ask;
@@ -48,7 +47,6 @@ mod recording_state_tests;
 mod recording_timing;
 mod refresh;
 mod relay;
-mod response_time_fixture;
 mod response_times;
 mod review_scenes;
 mod roles;
@@ -3343,7 +3341,6 @@ fn core_spec() -> AppSpec<State> {
         poll: Some(poll),
         on_key: Some(on_key),
         scenes: &[
-            ("response-time-large", response_time_fixture::scene),
             ("notebooks", |s| {
                 annotations::notebooks::scene(s, "notebooks")
             }),
@@ -3981,9 +3978,6 @@ fn core_spec() -> AppSpec<State> {
                 s.config.features.memory = false;
                 s.config.features.daily_check = false;
                 s.open_finder();
-            }),
-            ("merge-worker-proof", |s| {
-                project_merge::scene(s, "worker-proof")
             }),
             ("merge-preparing", |s| project_merge::scene(s, "preparing")),
             ("merge-merging", |s| project_merge::scene(s, "merging")),
@@ -5123,13 +5117,11 @@ pub fn run() {
     // `tools/measure_launch.py` sets this to a file path to learn when the first frame was
     // encoded (a display proxy). The file gets Unix microseconds. Nothing is written otherwise.
     // Preserve the pre-update font smoothing defaults.
-    let mut app = benchmark::configure(rune::App::new(spec()).font_smoothing(
-        if cfg!(target_os = "macos") {
-            rune::FontSmoothing::On
-        } else {
-            rune::FontSmoothing::Off
-        },
-    ));
+    let mut app = rune::App::new(spec()).font_smoothing(if cfg!(target_os = "macos") {
+        rune::FontSmoothing::On
+    } else {
+        rune::FontSmoothing::Off
+    });
     #[cfg(windows)]
     {
         app = app.titlebar(rune::Titlebar::new(TITLEBAR_H));

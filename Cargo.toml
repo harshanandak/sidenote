@@ -12,10 +12,6 @@ edition = "2024"
 license = "AGPL-3.0-or-later"
 
 [[example]]
-name = "gpu_inventory"
-required-features = ["desktop"]
-
-[[example]]
 name = "meeting-icon-spike"
 required-features = ["desktop"]
 

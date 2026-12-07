@@ -433,10 +433,6 @@ pub fn scene(s: &mut State, action: &str) {
     s.set_meeting_project(&id, from);
     s.filter = Filter::Project(from.into());
     s.refresh_list();
-    if action == "worker-proof" {
-        proof::run(s);
-        return;
-    }
     if action != "page" {
         s.start_project_merge(from);
     }
@@ -472,9 +468,6 @@ pub fn scene(s: &mut State, action: &str) {
         _ => None,
     };
 }
-
-#[path = "project_merge_proof.rs"]
-mod proof;
 
 fn wait_for_merge(s: &mut State) {
     while s.project_merge.pending.is_some() {

@@ -59,6 +59,3 @@ retained locally without pruning. Whole project histories can make backups large
 Preview, merge and Undo run on a worker and return through the window's event channel.
 Pending actions disable repeat clicks. The preview shows counts, with each item group
 collapsed until Show items is pressed. Confirm uses the app's primary button style.
-The `merge-worker-proof` render scene holds each real worker before I/O, verifies that
-the UI methods return while it is held, rejects repeat requests, checks result thread
-identities and verifies the final restored project view. It writes a sibling proof JSON.

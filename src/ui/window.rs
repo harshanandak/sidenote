@@ -54,9 +54,6 @@ fn native_window(win: &rune::WindowHandle, close_handle: &rune::AppHandle<State>
         }
         super::hex::remember_window(hwnd);
         sidenote::platform::set_window_icon(hwnd);
-        if super::benchmark::show_offscreen(win, hwnd) {
-            return;
-        }
         win.resize_instant(sidenote::platform::fit_to_work_area(hwnd, DEFAULT_SIZE));
     }
     win.center();
