@@ -59,12 +59,6 @@ fn main() {
     #[cfg(target_os = "linux")]
     sidenote::platform::supervisor_entry();
     #[cfg(all(windows, feature = "idle-cpu-proof"))]
-    if args.iter().any(|a| a == "--idle-cpu-seed-notes") {
-        let result = sidenote::core::configure_paths(&args)
-            .and_then(|_| sidenote::core::notes::idle_fixture::seed().map_err(|e| e.to_string()));
-        std::process::exit(i32::from(result.is_err()));
-    }
-    #[cfg(all(windows, feature = "idle-cpu-proof"))]
     if args.iter().any(|a| a == "--idle-cpu-proof") {
         std::process::exit(i32::from(!ui::idle_cpu_proof()));
     }
@@ -158,24 +152,6 @@ fn main() {
     if let Err(code) = sidenote::service::configure(&args) {
         eprintln!("{code}");
         std::process::exit(2);
-    }
-    #[cfg(all(windows, feature = "desktop", feature = "asr-runtime"))]
-    if let Some(index) = args
-        .iter()
-        .position(|arg| arg == "--model-provisioning-check")
-    {
-        if !args.windows(2).any(|pair| pair[0] == "--data-dir") {
-            std::process::exit(2);
-        }
-        let mode = args
-            .get(index + 1)
-            .and_then(|arg| arg.to_str())
-            .unwrap_or("");
-        let result = ui::models::proof::run(mode);
-        if let Err(error) = &result {
-            eprintln!("{error}");
-        }
-        std::process::exit(i32::from(result.is_err()));
     }
     if args.iter().any(|a| a == "--sync-control") {
         #[cfg(target_os = "linux")]
