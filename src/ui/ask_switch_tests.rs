@@ -5178,8 +5178,8 @@ fn ask_on_every_page_uses_the_all_meetings_scope() {
 }
 
 #[test]
-fn ask_on_every_page_settings_drawer_keeps_the_dock() {
-    if in_parent("ask_on_every_page_settings_drawer_keeps_the_dock") {
+fn settings_drawer_has_no_ask_dock() {
+    if in_parent("settings_drawer_has_no_ask_dock") {
         return;
     }
     let mut rt = ask_page_fixture((390.0, 844.0));
@@ -5201,8 +5201,8 @@ fn ask_on_every_page_settings_drawer_keeps_the_dock() {
 }
 
 #[test]
-fn ask_on_every_page_settings_search_closes_the_ask_menu() {
-    if in_parent("ask_on_every_page_settings_search_closes_the_ask_menu") {
+fn settings_search_clears_stale_ask_menu_flags() {
+    if in_parent("settings_search_clears_stale_ask_menu_flags") {
         return;
     }
     for model_picker in [false, true] {
@@ -5214,7 +5214,7 @@ fn ask_on_every_page_settings_search_closes_the_ask_menu() {
         });
         rt.settle_all();
         rt.frame(0.0);
-        // Settings mounts no Ask UI: stale menu flags set above never produce a menu.
+        // Settings mounts no Ask UI, so stale menu flags set above never produce a menu.
         assert!(rt.find("ask-pill").is_none());
         assert!(rt.find("ask-overlay").is_none());
         assert!(rt.find("ask-options-menu").is_none());

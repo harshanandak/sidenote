@@ -79,8 +79,9 @@ pub(super) fn remember_back(s: &mut State) {
     });
 }
 
-/// Reopens Settings after an Ask citation detour, keeping the settings back button's
-/// address: `open_hex` remembers the current page, but the detour already reset to the list.
+/// Returns to Settings as the landing page of a citation return, keeping the settings
+/// back button's address: `open_hex` remembers the current page, but the detour already
+/// reset to the list. Settings itself mounts no Ask UI, so no citation originates from it.
 pub(crate) fn reopen(s: &mut State) {
     let back = s.hex.shell.back.take();
     s.open_hex();
@@ -5130,21 +5131,24 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn work_tasks_page_leaves_the_ask_dock_clear() {
+    fn work_tasks_page_leaves_the_last_row_clear() {
         let state = work_tasks_state(None);
         let mut rt = settings_runtime(state, (390.0, 844.0));
         rt.update(|s, _| crate::ui::scene_agents(s, crate::ui::ALL_AGENTS));
         rt.settle_all();
         rt.frame(0.0);
+        // Settings hides Ask at the root: no pill or dock mounts on this page.
+        assert!(rt.find("ask-overlay").is_none());
+        assert!(rt.find("ask-pill").is_none());
+        assert!(rt.find("ask-input").is_none());
+        // The last Work tasks row still ends inside the scrolled viewport.
         let elements = rt.elements();
         let [_, scroll_y, _, scroll_h] = element_rect(&elements, "hex-scroll");
-        let [dock_x, dock_y, dock_w, _] = element_rect(&elements, "ask-overlay");
-        let [pill_x, pill_y, pill_w, pill_h] = element_rect(&elements, "ask-pill");
-        let [_, input_y, _, input_h] = element_rect(&elements, "ask-input");
-        assert!(scroll_y + scroll_h <= dock_y + 1.0);
-        assert_eq!(pill_h, 48.0);
-        assert!((pill_x + pill_w / 2.0 - dock_x - dock_w / 2.0).abs() <= 1.0);
-        assert!((input_y + input_h / 2.0 - pill_y - pill_h / 2.0).abs() <= 1.0);
+        let [_, y, _, h] = element_rect(&elements, "work-tasks-who");
+        assert!(
+            y >= scroll_y && y + h <= scroll_y + scroll_h,
+            "the last row is on screen"
+        );
     }
 
     #[test]
