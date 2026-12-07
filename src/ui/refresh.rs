@@ -211,6 +211,13 @@ impl Default for Options {
         }
     }
 }
+impl Options {
+    /// The Knowledge base card lives in Memory-gated settings, so its roster
+    /// diagnostic refreshes even while the People pages stay hidden.
+    pub(super) fn loads_affiliations(self) -> bool {
+        self.people || self.memory
+    }
+}
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
@@ -275,7 +282,7 @@ impl Data {
         let store = core::TaskStore::default();
         let saved_store = core::StateStore::default();
         let affiliations = options
-            .people
+            .loads_affiliations()
             .then(|| loaded(core::Config::load()))
             .flatten()
             .map(|config| {
