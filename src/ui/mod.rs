@@ -2499,7 +2499,6 @@ fn on_key(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.on_search_changed();
             true
         }
-        // T selects the Transcript tab.
         Key::Text(ref t)
             if !home
                 && t.eq_ignore_ascii_case("t")
@@ -4703,8 +4702,6 @@ fn core_spec() -> AppSpec<State> {
                 s.live = Some(live::Live::scene(live::Phase::Starting, None));
                 s.live_open = true;
             }),
-            // Notes typed while recording, and the notes before the first line. The notes
-            // and lines are invented.
             ("live-notes-typed", |s| scene_live(s, SCENE_NOTES, &[])),
             ("live-panel", |s| scene_live(s, SCENE_NOTES, SCENE_LINES)),
             ("live-transcript-tab", |s| {
