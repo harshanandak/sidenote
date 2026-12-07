@@ -928,7 +928,7 @@ impl State {
         }
         self.pause_meeting(false, |s| {
             if rendered_id.is_none() {
-                s.hex_stop_observed(wire_id, start_ms);
+                s.hex_pause_observed(wire_id, start_ms);
             } else {
                 s.hex.error = Some("This meeting is not the live recording.");
             }
