@@ -3617,6 +3617,125 @@ pub(super) mod notes_stop_tests {
         assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
     }
 
+    fn summaries_available(state: &mut State) {
+        state.ai_notes.settings = Some(notes::NotesSettings {
+            helper: Some(notes::Helper::Claude),
+            enabled_at_ms: Some(1),
+            ..Default::default()
+        });
+    }
+
+    fn saved_stop_intent() -> core::meeting_completion::NotesIntent {
+        core::meeting_completion::reopen(&core::state_dir(), PART, PART)
+            .unwrap()
+            .expect("acknowledged Stop receipt")
+            .notes
+    }
+
+    fn saved_meeting() -> core::meeting_parts::Meeting {
+        core::meeting_parts::read(&core::state_dir(), PART)
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn available_explicit_stop_requests_notes_after_the_transcript_finishes() {
+        let Some(mut state) =
+            fixture("available_explicit_stop_requests_notes_after_the_transcript_finishes")
+        else {
+            return;
+        };
+        summaries_available(&mut state);
+        let work = state.capture_live_work();
+        state.hex_stop_observed(Some(PART.into()), None);
+        drop(work.try_recv().expect("Stop command"));
+        finish_stop(&mut state);
+
+        assert_eq!(
+            saved_stop_intent(),
+            core::meeting_completion::NotesIntent::Generate
+        );
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Making);
+        assert_eq!(saved_meeting().requested_parts, 1);
+        work.try_recv().expect("automatic notes submission")();
+        state.live_sync();
+        assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
+    }
+
+    #[test]
+    fn unavailable_explicit_stop_keeps_pause_behavior() {
+        let Some(mut state) = fixture("unavailable_explicit_stop_keeps_pause_behavior") else {
+            return;
+        };
+        state.ai_notes.settings = Some(notes::NotesSettings {
+            engine: "off".into(),
+            ..Default::default()
+        });
+        let work = state.capture_live_work();
+        state.hex_stop_observed(Some(PART.into()), None);
+        drop(work.try_recv().expect("Stop command"));
+        finish_stop(&mut state);
+
+        assert_eq!(
+            saved_stop_intent(),
+            core::meeting_completion::NotesIntent::Pause
+        );
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+        assert_eq!(saved_meeting().requested_parts, 0);
+        assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(notes::status(PART), None);
+    }
+
+    #[test]
+    fn available_pause_does_not_request_notes() {
+        let Some(mut state) = fixture("available_pause_does_not_request_notes") else {
+            return;
+        };
+        summaries_available(&mut state);
+        let work = state.capture_live_work();
+        state.meeting_pause();
+        drop(work.try_recv().expect("Stop command"));
+        finish_stop(&mut state);
+
+        assert_eq!(
+            saved_stop_intent(),
+            core::meeting_completion::NotesIntent::Pause
+        );
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+        assert_eq!(saved_meeting().requested_parts, 0);
+        assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(notes::status(PART), None);
+    }
+
+    #[test]
+    fn available_external_end_does_not_request_notes() {
+        let Some(mut state) = fixture("available_external_end_does_not_request_notes") else {
+            return;
+        };
+        summaries_available(&mut state);
+        {
+            let live = state.live.as_mut().unwrap();
+            live.phase = Phase::Recording;
+            let meeting = live.session.as_mut().unwrap();
+            meeting.phase = core::meeting_parts::Phase::Recording;
+            meeting.save(&core::state_dir()).unwrap();
+        }
+        let work = state.capture_live_work();
+        state.hex_apply(Msg::ObservedStatus(sample_status(|| Ok(status(false)))));
+
+        let saved = saved_meeting();
+        assert_eq!(saved.phase, core::meeting_parts::Phase::Ended);
+        assert_eq!(
+            saved.terminal_reason,
+            Some(core::meeting_parts::TerminalReason::EndedInHex)
+        );
+        assert_eq!(saved.requested_parts, 0);
+        assert_eq!(state.live.as_ref().unwrap().phase, Phase::Paused);
+        assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
+        assert_eq!(notes::status(PART), None);
+    }
+
     fn busy_notes_job() -> std::path::PathBuf {
         let dir = core::state_dir().join("local/notes-jobs");
         fs::create_dir_all(&dir).unwrap();
