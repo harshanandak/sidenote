@@ -2345,12 +2345,18 @@ mod tests {
         for size in HEADER_VIEWPORTS {
             let mut rt = reading_page_at(Some(&id), size, None);
             assert_isolated_catalog(&rt, &[&id]);
-            for (index, label) in MEETING_TAB_LABELS.into_iter().enumerate() {
-                assert_eq!(
-                    element(&rt, READING_TAB_KEYS[index]).label.as_deref(),
-                    Some(label)
-                );
+            for (key, label) in
+                READING_TAB_KEYS
+                    .into_iter()
+                    .zip(["Summary", "Your notes", "Transcript"])
+            {
+                assert_eq!(element(&rt, key).label.as_deref(), Some(label));
             }
+            // The selected label is bold, so the row's width may change; its anchor must not.
+            let anchor = |rt: &Runtime<State>| {
+                let r = element(rt, "meeting-view").rect;
+                (r[0], r[1], r[3])
+            };
             let title = element(&rt, "meeting-title").rect;
             let tabs = element(&rt, "meeting-view").rect;
             assert!(tabs[1] >= title[1] + title[3], "tab row at {size:?}");
@@ -2358,7 +2364,8 @@ mod tests {
             for tab in READING_TAB_KEYS {
                 press_visible(&mut rt, tab);
                 let view = element(&rt, "meeting-view").rect;
-                assert_eq!(view, tabs, "{tab} moves the tab row at {size:?}");
+                let moved = format!("{tab} moves the tab row at {size:?}");
+                assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]), "{moved}");
                 assert!(view[1] >= title[1] + title[3], "{tab} at {size:?}");
             }
             assert!(rt.state.transcript_open);
@@ -2371,13 +2378,13 @@ mod tests {
             rt.update(|_, tx| tx.scroll_to_bottom_instant("transcript-scroll"));
             rt.settle_all();
             rt.frame(0.0);
-            assert_eq!(element(&rt, "meeting-view").rect, tabs);
+            assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]));
             press_visible(&mut rt, READING_TAB_KEYS[0]);
             assert!(!rt.state.transcript_open);
             rt.update(|_, tx| tx.scroll_to_bottom_instant("meeting-scroll"));
             rt.settle_all();
             rt.frame(0.0);
-            assert_eq!(element(&rt, "meeting-view").rect, tabs);
+            assert_eq!(anchor(&rt), (tabs[0], tabs[1], tabs[3]));
         }
         isolated_process::acknowledge_pass();
     }
