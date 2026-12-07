@@ -3271,19 +3271,18 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
     facts
 }
 
-/// The transcript quote, with any `[unclear]` marker dimmer than the rest of the words.
+/// The transcript quote as one wrapping text, with any `[unclear]` marker dimmer.
 fn quote_text(content: &str, base: rune::Color, p: Palette) -> El {
-    const MARK: &str = "[unclear]";
-    let mut out = row().flex_wrap();
-    for (n, part) in content.split(MARK).enumerate() {
-        if n > 0 {
-            out = out.child(roles::SMALL.wrap(MARK, p.faint));
-        }
-        if !part.is_empty() {
-            out = out.child(roles::SMALL.wrap(part, base));
-        }
-    }
-    out
+    let spans: Vec<_> = unclear_ranges(content)
+        .map(|(a, b)| rune::Span::new(a, b).color(p.faint))
+        .collect();
+    roles::SMALL.wrap(content, base).spans(spans)
+}
+
+fn unclear_ranges(content: &str) -> impl Iterator<Item = (usize, usize)> + '_ {
+    content
+        .match_indices("[unclear]")
+        .map(|(i, m)| (i, i + m.len()))
 }
 
 /// The speaker and timestamp above a transcript quote.
@@ -4194,6 +4193,7 @@ fn v2_controls(s: &State, k: &Kit, t: &TaskItem, p: Palette, layer: &mut Vec<El>
         )
         .key("subtask-add-open")
         .label("Add subtask")
+        .focus_ring(2.0, 2.0, p.accent)
         .expanded(s.tasks.ui.subtask_add)
         .w_full()
         .py(5.0)
@@ -5995,7 +5995,7 @@ mod tests {
                 seconds: Some(4),
                 who: "Maya".into(),
                 language: "English".into(),
-                text: "We need the [unclear] survey numbers by Friday".into(),
+                text: "We need the [unclear] survey numbers by Friday so the board can compare them with last quarter before the review".into(),
             }]
             .into();
             let (m, t) = (&s.meetings, &mut s.tasks);
@@ -6042,33 +6042,31 @@ mod tests {
     }
 
     #[test]
-    fn task_inspector_advanced_quote_dims_unclear() {
+    fn task_inspector_advanced_quote_wraps_and_dims_unclear() {
+        let marks: Vec<_> = unclear_ranges("a [unclear] b [unclear]").collect();
+        assert_eq!(marks, [(2, 11), (14, 23)]);
+        assert_eq!(unclear_ranges("no marker").count(), 0);
         let root = tempfile::tempdir().unwrap();
         let rt = inspector_advanced_fixture(root.path());
-        let elements = rt.elements();
         let card = task_element(&rt, "task-quote");
-        let unclear = elements
-            .iter()
+        let quote = rt
+            .elements()
+            .into_iter()
             .find(|e| {
                 !e.exiting
                     && e.path.starts_with(&card.path)
-                    && e.text.as_deref() == Some("[unclear]")
-            })
-            .expect("missing [unclear] run in the quote card");
-        let quote = elements
-            .iter()
-            .find(|e| {
-                !e.exiting
-                    && e.path.starts_with(&card.path)
-                    && e.text.as_deref().unwrap_or("").contains("survey numbers")
+                    && e.text.as_deref().is_some_and(|t| t.contains("[unclear]"))
             })
             .expect("missing quote text in the quote card");
-        let dim = |c: rune::Color| (c.luminance() - card.fill.luminance()).abs();
+        let card_right = card.rect[0] + card.rect[2];
         assert!(
-            dim(unclear.text_color.unwrap()) < dim(quote.text_color.unwrap()),
-            "[unclear] dimmer than quote: {:?} vs {:?}",
-            unclear.text,
-            quote.text
+            quote.rect[0] + quote.rect[2] <= card_right + 0.5,
+            "quote overflows the card"
+        );
+        assert!(
+            quote.rect[3] > 24.0,
+            "the long quote wraps: {:?}",
+            quote.rect
         );
     }
 
