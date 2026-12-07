@@ -747,9 +747,6 @@ fn section(
         );
     if let Some(message) = &s.people.notice {
         out = out.child(error_state("Could not update People", message, None, p));
-    } else if let Some(message) = &s.people.affiliations.notice {
-        let title = "Could not read the team roster";
-        out = out.child(error_state(title, message, None, p));
     }
     let teams_open = s.people.teams_open || s.people.team_editor.is_some();
     let label = if teams_open { "Close teams" } else { "Teams" };
@@ -1018,6 +1015,39 @@ mod tests {
         rect("Could not update People");
         rect("The fixture edit could not be saved.");
         rect("Saving changes...");
+    }
+
+    #[test]
+    fn roster_diagnostic_stays_off_the_people_page() {
+        let mut rt = fixture(1320.0, 900.0);
+        rt.update(|s, _| {
+            s.config.knowledge_base.people_roster_source = "people.md".into();
+            s.people.affiliations.notice =
+                Some("Could not read the configured Markdown team roster.".into());
+        });
+        rt.frame(0.0);
+        let texts: Vec<_> = rt
+            .elements()
+            .iter()
+            .filter_map(|e| e.text.clone())
+            .collect();
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.contains("Could not read the team roster")),
+            "roster diagnostic must not appear on the People page"
+        );
+        assert!(
+            rt.state
+                .people
+                .affiliations
+                .notice
+                .as_deref()
+                .unwrap()
+                .contains("Could not read"),
+            "diagnostic stays reachable from Settings state"
+        );
+        assert!(rt.find("people-roster").is_some());
     }
 
     /// The texts inside a group header, which must be a heading.

@@ -61,7 +61,29 @@ static ROSTER_CACHE: std::sync::Mutex<RosterCache> = std::sync::Mutex::new(Roste
 impl RosterKey {
     fn resolve(kb: &super::config::KnowledgeBase) -> std::io::Result<Self> {
         use std::{fs, path::PathBuf};
-        kb.validate().map_err(super::store_io::invalid)?;
+        let source = kb.people_roster_source.trim();
+        if kb.repo_path.trim().is_empty() {
+            return Err(super::store_io::invalid("Enter the repository folder."));
+        }
+        if kb.repo_path.chars().any(char::is_control) {
+            return Err(super::store_io::invalid(
+                "Repository folder cannot contain control characters.",
+            ));
+        }
+        if !kb.revision.starts_with("origin/")
+            || kb.revision.len() == 7
+            || kb
+                .revision
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(super::store_io::invalid(
+                "Revision must start with origin/ and contain no whitespace.",
+            ));
+        }
+        if source.is_empty() || !super::daily_check::safe_kb_path(source) {
+            return Err(super::store_io::invalid("Invalid roster path."));
+        }
         let repo = PathBuf::from(&kb.repo_path);
         let dot_git = repo.join(".git");
         let git = if dot_git.is_file() {
@@ -107,7 +129,7 @@ impl RosterKey {
                 return Ok(Self {
                     repo,
                     commit,
-                    path: kb.people_roster_source.clone(),
+                    path: source.to_owned(),
                 });
             }
             break;
@@ -140,7 +162,8 @@ impl Affiliations {
     pub fn load(config: &Config) -> Self {
         let mut result = Self::identity(config);
         let kb = &config.knowledge_base;
-        if !kb.people_roster_source.ends_with(".md") {
+        let source = kb.people_roster_source.trim();
+        if source.is_empty() || !source.ends_with(".md") {
             return result;
         }
         let rows = RosterKey::resolve(kb).ok().and_then(|cache_key| {
@@ -544,12 +567,53 @@ mod tests {
     }
 
     #[test]
+    fn roster_resolves_without_knowledge_source_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let refs = root.path().join(".git/refs/remotes/origin");
+        std::fs::create_dir_all(&refs).unwrap();
+        std::fs::write(refs.join("main"), "c".repeat(40)).unwrap();
+        let mut kb = super::super::config::KnowledgeBase::default();
+        kb.repo_path = root.path().to_str().unwrap().into();
+        kb.revision = "origin/main".into();
+        kb.people_roster_source = " people.md ".into();
+        assert!(kb.validate().is_err());
+        let key = RosterKey::resolve(&kb).unwrap();
+        assert_eq!(key.commit, "c".repeat(40));
+        assert_eq!(key.path, "people.md");
+    }
+
+    #[test]
     fn yaml_is_unsupported_without_a_permanent_notice() {
         let mut config = Config::default();
         config.knowledge_base.people_roster_source = "people.yaml".into();
         let value = Affiliations::load(&config);
         assert!(value.notice.is_none());
         assert!(value.members.is_empty());
+    }
+
+    #[test]
+    fn unconfigured_roster_has_no_notice() {
+        for source in ["", "   "] {
+            let mut config = Config::default();
+            config.knowledge_base.people_roster_source = source.into();
+            let value = Affiliations::load(&config);
+            assert!(value.notice.is_none(), "source {source:?}");
+            assert!(value.members.is_empty());
+        }
+    }
+
+    #[test]
+    fn malformed_roster_keeps_a_quiet_diagnostic_for_settings() {
+        let mut config = Config::default();
+        config.knowledge_base.repo_path = "/unreachable/synthetic".into();
+        config.knowledge_base.revision = "origin/main".into();
+        config.knowledge_base.people_roster_source = "people.md".into();
+        let value = Affiliations::load(&config);
+        assert!(value.members.is_empty());
+        let diagnostic = value
+            .notice
+            .expect("configured but unreadable roster keeps a diagnostic");
+        assert!(diagnostic.contains("Could not read"));
     }
 
     #[test]

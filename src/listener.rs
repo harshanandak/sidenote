@@ -693,7 +693,7 @@ pub(crate) fn watch_update_stop() {
     std::thread::spawn(move || {
         loop {
             if let Some(source) = crate::updates::listener_stop_source() {
-                recorder.stop();
+                recorder.stop(heartbeat::planned_stop(source));
                 log(&format!("exit reason=stop source=watcher/{source}"));
                 std::process::exit(0);
             }
