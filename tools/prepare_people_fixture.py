@@ -19,6 +19,11 @@ def prepare(root):
         (folder/'english-summary.json').write_text(json.dumps(dict(schema=2, title=title, people=people, todo=items)))
         (folder/'manifest.json').write_text(json.dumps(dict(status='complete', created_at_ms=int(datetime.fromisoformat(date).timestamp()*1000), duration_ms=1800000)))
         (folder/'tasks.json').write_text(json.dumps(dict(meeting_project='Northwind Field Guide', tasks=[dict(i=i, mine=False, project='Northwind Field Guide') for i in range(len(items))])))
+    # The jump scene opens the Transcript tab at 14:22, so the reviewed meeting needs a transcript.
+    (meetings/'1800000000000-1'/'english-transcript.md').write_text(
+        '[00:14:05] Alex_C (English): Let us look at the old draft first.\n'
+        '[00:14:22] You (English): I will review the old draft by Friday.\n'
+        '[00:14:40] Dana_Ortiz (English): Send me the marked copy when it is done.\n')
     if not (root/'teams.json').exists():
         (root/'teams.json').write_text(json.dumps(dict(teams=[dict(name='Design', members=['Alex Chen', 'Jamie Park'], aliases={'Alex C':'Alex Chen'}), dict(name='Delivery', members=['Morgan Lee'], aliases={'M Lee':'Morgan Lee'})])))
     (root/'local').mkdir(exist_ok=True)

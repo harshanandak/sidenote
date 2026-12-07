@@ -108,7 +108,7 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     if in_parent("ask_options_read_only_and_history_use_the_current_conversation") {
         return;
     }
-    let mut rt = page_with_cited_point_at((360.0, 480.0));
+    let mut rt = page_with_cited_point_at((360.0, 800.0));
     rt.update(|s, tx| {
         s.saved.messages.resize(
             8,
@@ -122,7 +122,7 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
         s.jump("00:27", "pt-0-0".into(), tx);
     });
     settle_ask_bar(&mut rt);
-    assert!(rt.state.transcript_open && element(&rt, "ask-thread").inert);
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
     rt.update(|s, _| s.thread_hidden = true);
     focus_ask_card(&mut rt);
     tap(&mut rt, "ask-options");
@@ -135,7 +135,11 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     tap(&mut rt, "ask-history");
     assert!(!rt.state.thread_hidden && !rt.state.ask_settings.scope_open);
     let thread = element(&rt, "ask-thread");
-    assert!(!rt.state.transcript_open && !thread.inert && thread.visible[3] > 0.0);
+    assert!(
+        rt.state.meeting_tab == meeting::Tab::Transcript
+            && !thread.inert
+            && thread.visible[3] > 0.0
+    );
     assert!(ask_editor(&rt).focused);
 }
 
@@ -917,7 +921,7 @@ fn meeting_source_click_opens_the_cited_transcript_line() {
     rt.pointer_move(x, y);
     rt.frame(0.2);
     tap(&mut rt, "meeting-source-pt-0-0");
-    assert!(rt.state.transcript_open);
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
     assert_eq!(rt.state.highlight, Some(1));
     assert!(rt.find("line-1").is_some());
 }
@@ -1129,7 +1133,7 @@ fn meeting_source_time_works_by_keyboard_in_the_new_rows() {
         mods: rune::Mods::default(),
     });
     rt.frame(0.2);
-    assert!(rt.state.transcript_open);
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
     assert_eq!(rt.state.highlight, Some(1));
 }
 
@@ -3115,7 +3119,7 @@ fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
     ];
     for (tabs, open, close) in [
         (false, "meeting-transcript", "segment0"),
-        (true, "tab-transcript", "tab-transcript"),
+        (true, "tab-transcript", "tab-summary"),
     ] {
         for (width, height) in sizes {
             rt.set_viewport((width, height), 1.0);
@@ -3133,11 +3137,11 @@ fn the_ask_bar_is_centered_at_each_meeting_reading_width() {
                         tap(&mut rt, control);
                         settle_ask_bar(&mut rt);
                     }
-                    assert_eq!(rt.state.transcript_open, transcript);
+                    assert_eq!(rt.state.meeting_tab == meeting::Tab::Transcript, transcript);
                     let column = match (tabs, transcript) {
                         (false, false) => "meeting-point-pt-0-0",
                         (false, true) => "meeting-transcript-surface",
-                        (true, true) if rt.state.transcript_covers() => "meeting-transcript-column",
+                        (true, true) => "meeting-transcript-column",
                         (true, _) => "summary-top",
                     };
                     let [column_x, _, column_w, _] = rect_of(&rt, column);
@@ -3171,7 +3175,7 @@ fn assert_short_meeting_ask_clearance(rt: &Runtime<State>, transcript_tab: &str)
         20.0
     );
 
-    let controls: &[_] = if rt.state.transcript_open {
+    let controls: &[_] = if rt.state.meeting_tab == meeting::Tab::Transcript {
         &[transcript_tab, "transcript-toolbar", "transcript-footer"]
     } else {
         &[transcript_tab]
@@ -3873,10 +3877,10 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
         });
         settle_ask_bar(&mut rt);
         assert!(!rt.state.on_live());
-        rt.update(|_, tx| tx.focus("meeting-transcript", true));
+        rt.update(|_, tx| tx.focus("segment0", true));
         rt.frame(0.0);
         poll_ask_bar(&mut rt);
-        assert!(element(&rt, "meeting-transcript").focused);
+        assert!(element(&rt, "segment0").focused);
         assert!(!rt.state.ask_open);
     }
 }
@@ -4777,7 +4781,7 @@ fn ask_error_actions_fit_beside_the_transcript_and_the_tasks_pane() {
         assert!(rt.state.saved.messages.is_empty());
 
         if reading {
-            assert!(rt.state.transcript_open);
+            assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
             let thread = rect_of(&rt, "ask-thread");
             let scroll = rect_of(&rt, "thread-scroll");
             let transcript = rect_of(&rt, "transcript-scroll");
@@ -5663,7 +5667,7 @@ fn citation_back_skips_the_current_meeting_without_losing_the_jump() {
     assert_citation_answer_visible(&mut rt);
 
     tap_ask_citation(&mut rt, &format!("{MEETING}@00:27"));
-    assert!(rt.state.transcript_open);
+    assert!(rt.state.meeting_tab == meeting::Tab::Transcript);
     assert_eq!(rt.state.highlight, Some(1));
     rt.settle_all();
     rt.frame(0.0);
@@ -5732,7 +5736,7 @@ fn meeting_grid_is_a_44_strip_620_notes_36_gap_and_290_tasks() {
     let [_, y, _, h] = rect(&rt, "meeting-actions");
     assert!(tasks[0] >= x + w || y + h <= rect(&rt, "ask-overlay")[1]);
     // The transcript sheet rises inside the notes column.
-    rt.update(|s, _| s.transcript_open = true);
+    rt.update(|s, _| s.meeting_tab = meeting::Tab::Transcript);
     rt.frame(0.2);
     rt.settle_all();
     let sheet = rect(&rt, "meeting-transcript-surface");
@@ -6712,7 +6716,7 @@ fn meeting_grid_keeps_its_strip_and_column_below_its_width_with_the_tasks_stacke
     assert_eq!((task[0], task[2]), (main[0], main[2]), "task row {task:?}");
     // The Ask bar and the transcript sheet start on the notes edge too.
     assert_eq!(r(&rt, "meeting-bottom-bar")[0], main[0], "Ask bar");
-    rt.update(|s, _| s.transcript_open = true);
+    rt.update(|s, _| s.meeting_tab = meeting::Tab::Transcript);
     rt.frame(0.2);
     rt.settle_all();
     let sheet = r(&rt, "meeting-transcript-surface");
@@ -6736,7 +6740,7 @@ fn meeting_page_below_the_strip_width_fills_the_page_and_never_overflows() {
         notes + 38.0,
         "title beside Back on the notes edge"
     );
-    rt.update(|s, _| s.transcript_open = true);
+    rt.update(|s, _| s.meeting_tab = meeting::Tab::Transcript);
     rt.frame(0.2);
     rt.settle_all();
     assert_eq!(

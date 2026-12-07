@@ -65,7 +65,6 @@ struct ReturnTo {
     selected: Option<String>,
     filter: nav::Filter,
     live: bool,
-    transcript: bool,
     meeting_tab: crate::ui::meeting::Tab,
 }
 pub(super) fn remember_back(s: &mut State) {
@@ -74,7 +73,6 @@ pub(super) fn remember_back(s: &mut State) {
         selected: s.selected.clone(),
         filter: s.filter.clone(),
         live: s.live_open,
-        transcript: s.transcript_open,
         meeting_tab: s.meeting_tab,
     });
 }
@@ -324,7 +322,6 @@ fn back(s: &mut State) {
         s.filter = dest.filter;
         s.selected = dest.selected;
         s.live_open = dest.live;
-        s.transcript_open = dest.transcript;
         s.meeting_tab = dest.meeting_tab;
         match dest.page {
             nav::Page::Tasks => s.view = tasks::View::Tasks,

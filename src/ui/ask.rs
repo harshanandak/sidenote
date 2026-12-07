@@ -4,7 +4,7 @@
 use super::ask_settings::{AskOptionsSection, PickerGroup, local_picker, picker_groups};
 use super::{
     AskRun, State, icons,
-    meeting::COLUMN,
+    meeting::{self, COLUMN},
     nav::Page,
     roles,
     theme::Palette,
@@ -498,7 +498,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     // Leave room for the document and any open transcript above the dock.
     let max_h = if s.on_live() {
         (super::live::limits(s).thread - 44.0).max(0.0)
-    } else if s.transcript_open && !s.meeting_ui.tabs {
+    } else if s.meeting_tab == meeting::Tab::Transcript && !s.meeting_ui.tabs {
         (s.pane_h.get() * 0.22).clamp(96.0, 220.0)
     } else {
         (s.pane_h.get() * 0.5).clamp(180.0, 460.0)
@@ -570,7 +570,11 @@ fn answer_error(s: &State, id: &str, error: &str, p: Palette) -> El {
     });
     let label = format!("{TITLE} {error}");
     let frame = col().w_full().px(8.0);
-    if s.selected.is_some() && s.transcript_open && !s.meeting_ui.tabs && !s.on_live() {
+    if s.selected.is_some()
+        && s.meeting_tab == meeting::Tab::Transcript
+        && !s.meeting_ui.tabs
+        && !s.on_live()
+    {
         // The transcript and thread share the dock's height budget.
         return frame
             .py(4.0)
@@ -1650,9 +1654,6 @@ fn history(s: &State, p: Palette) -> El {
         p,
         |s, tx| {
             s.ask_settings.scope_open = false;
-            if s.transcript_open && s.selected.is_some() && !s.meeting_ui.tabs {
-                s.close_transcript_sheet();
-            }
             s.thread_hidden = false;
             keep_question_focus(s, tx);
         },
@@ -1696,14 +1697,9 @@ fn quick_chips(s: &State, p: Palette, reading: bool, motion: AskMotion, height: 
         .clip_rounded(0.0).motion(motion.card).transition(Transition::none())
         .children(chips)
         .children((open && s.ask_open).then(|| [more_prompts(s, p), el().grow(1.0).a11y_hidden(), history(s, p)]).into_iter().flatten())
-        .on_key(|s: &mut State, e, tx| {
+        .on_key(|_s: &mut State, e, tx| {
             if e.key != Key::Escape { return false; }
-            if s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open {
-                s.close_transcript_sheet();
-                tx.focus("meeting-transcript", true);
-            } else {
-                tx.blur();
-            }
+            tx.blur();
             true
         })
 }
@@ -1970,7 +1966,11 @@ fn overlay_at(
         .mr(detail_width)
         .px(gutter)
         .gap(6.0);
-    if s.back.is_some() && !(s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open) {
+    if s.back.is_some()
+        && !(s.selected.is_some()
+            && !s.meeting_ui.tabs
+            && s.meeting_tab == meeting::Tab::Transcript)
+    {
         stack = stack.child(
             row().w_full().justify_end().child(
                 super::widgets::button(
@@ -2183,9 +2183,6 @@ fn overlay_at(
             } else if s.runner_open {
                 close_model_picker(s);
                 s.ask_settings.thinking_open = false;
-            } else if s.selected.is_some() && !s.meeting_ui.tabs && s.transcript_open {
-                s.close_transcript_sheet();
-                tx.focus("meeting-transcript", true);
             } else {
                 tx.blur();
             }
