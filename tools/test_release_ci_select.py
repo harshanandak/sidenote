@@ -40,7 +40,8 @@ class API:
                    updated_at="2026-02-02T00:00:00Z")
         jobs = [
             dict(name=name, run_id=22, run_attempt=1, head_sha=SELECTED, status="completed",
-                 conclusion="success") for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "tools", "tools-windows")
+                 conclusion="success" if name != "rust-comments" else "skipped")
+            for name in (*NAMES, *linux_jobs, *windows_jobs, "relay", "rust-comments", "tools", "tools-windows")
         ]
         self.routes = {
             (WORKFLOW, False): dict(id=7, path=WORKFLOW_PATH),
@@ -101,6 +102,22 @@ class ReleaseCISelector(unittest.TestCase):
                     next(job for job in api.jobs() if job["name"] == "linux")["conclusion"] = "skipped"
                 else:
                     next(job for job in api.jobs() if job["name"] == "linux")["run_attempt"] = 2
+                with self.assertRaises(ValueError):
+                    api.select()
+
+    def test_pull_request_only_job_may_be_absent_but_not_duplicated_or_run(self):
+        api = API()
+        for page in api.routes[JOBS, True]:
+            page["jobs"] = [job for job in page["jobs"] if job["name"] != "rust-comments"]
+        self.assertEqual(api.select()["sha"], SELECTED)
+        for problem in ("duplicate", "success"):
+            with self.subTest(problem=problem):
+                api = API()
+                job = next(job for job in api.jobs() if job["name"] == "rust-comments")
+                if problem == "duplicate":
+                    api.routes[JOBS, True][1]["jobs"].append(dict(job))
+                else:
+                    job["conclusion"] = "success"
                 with self.assertRaises(ValueError):
                     api.select()
 

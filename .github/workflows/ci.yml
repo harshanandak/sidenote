@@ -41,6 +41,20 @@ jobs:
           python3 -I .github/ci_changes.py --self-test
           python3 -I .github/ci_changes.py
 
+  rust-comments:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check added Rust comments
+        run: |
+          python3 -I .github/no_comments_diff.py --self-test
+          python3 -I .github/no_comments_diff.py "$(git rev-parse HEAD^1)" HEAD
+
   vad-wav:
     name: public VAD wav fixture
     needs: changes
@@ -770,13 +784,14 @@ jobs:
   gate:
     name: CI Gate
     if: always()
-    needs: [changes, vad-wav, linux, linux-coverage, relay, tools, tools-windows, windows, windows-coverage, windows-checks, windows-integration, docs]
+    needs: [changes, rust-comments, vad-wav, linux, linux-coverage, relay, tools, tools-windows, windows, windows-coverage, windows-checks, windows-integration, docs]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Verify required job results
         env:
           CHANGES: ${{ needs.changes.result }}
+          RUST_COMMENTS: ${{ needs.rust-comments.result }}/${{ github.event_name }}
           VAD_WAV: ${{ needs.vad-wav.result }}/${{ needs.changes.outputs.linux }}
           LINUX: ${{ needs.linux.result }}/${{ needs.changes.outputs.linux }}
           LINUX_COVERAGE: ${{ needs.linux-coverage.result }}/${{ needs.changes.outputs.full_rust }}
@@ -792,6 +807,10 @@ jobs:
         run: |
           [[ "$CHANGES" == success ]] || { echo "changes: expected success, got $CHANGES"; exit 1; }
           failed=0
+          case "$RUST_COMMENTS" in
+            success/pull_request|skipped/push) ;;
+            *) echo "rust-comments: unexpected result/event $RUST_COMMENTS"; failed=1 ;;
+          esac
           for job in VAD_WAV LINUX LINUX_COVERAGE WINDOWS WINDOWS_COVERAGE WINDOWS_CHECKS WINDOWS_INTEGRATION RELAY TOOLS TOOLS_WINDOWS; do
             case "${!job}" in
               success/true|skipped/false) ;;
