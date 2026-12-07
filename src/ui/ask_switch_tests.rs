@@ -136,7 +136,7 @@ fn ask_options_read_only_and_history_use_the_current_conversation() {
     assert!(!rt.state.thread_hidden && !rt.state.ask_settings.scope_open);
     let thread = element(&rt, "ask-thread");
     assert!(
-        rt.state.meeting_tab != meeting::Tab::Transcript
+        rt.state.meeting_tab == meeting::Tab::Transcript
             && !thread.inert
             && thread.visible[3] > 0.0
     );
