@@ -29,10 +29,9 @@ impl Backend for Fake<'_> {
     }
     fn verify(&mut self, install: &Installation) -> InstallCheck {
         self.checks.set(self.checks.get() + 1);
-        let check = self.check;
         self.verifier
             .as_mut()
-            .map_or(check, |verify| verify(install))
+            .map_or(self.check, |verify| verify(install))
     }
     fn install_key(&mut self, install: &Installation) -> String {
         self.key
@@ -321,6 +320,7 @@ fn rejection_retry_bound_survives_a_restart() {
     stuck_rejection(root);
     let mut fake = Fake {
         check: InstallCheck::Rejected,
+        key: Some(String::from("1.2.3")),
         ..Fake::default()
     };
     for _ in 0..hex_pin::REJECTION_ATTEMPTS {

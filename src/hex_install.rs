@@ -151,6 +151,7 @@ impl Detector {
             return installation;
         }
         if let Some(accepted) = journal.accepted()
+            && pin.is_none_or(|pin| !matches!(&installation, Installation::Installed { version, .. } if *version == pin.version))
             && accepted == install_key(&installation)
         {
             self.verified = None;
@@ -607,7 +608,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("hex");
         let journal = temp.path().join("journal");
-        let (pin, version) = verified_fixture(&root);
+        let (mut pin, version) = verified_fixture(&root);
         fs::rename(&version, root.join("versions/1.2.3")).unwrap();
         fs::write(root.join("current-version"), "1.2.3").unwrap();
         let raw = || detect_raw(&root);
@@ -622,11 +623,6 @@ mod tests {
                 .unwrap();
             session.accept(Some(key)).unwrap();
         };
-        accepted("stale");
-        assert_eq!(
-            Detector::default().detect_in(&journal, Some(&pin), raw),
-            Installation::Incomplete
-        );
         accepted(&install_key(&raw()));
         assert_eq!(
             Detector::default().detect_in(&journal, Some(&pin), raw),
@@ -636,6 +632,13 @@ mod tests {
         assert_eq!(
             Detector::default().detect_in(&journal, Some(&pin), raw),
             Installation::Incomplete
+        );
+        accepted(&install_key(&raw()));
+        pin.version = "1.2.3".into();
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete,
+            "a pinned version must pass SHA-256 whatever was accepted"
         );
     }
 
