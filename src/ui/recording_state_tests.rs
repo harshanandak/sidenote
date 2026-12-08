@@ -455,7 +455,7 @@ fn pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard() {
         unavailable.help.as_deref(),
         Some(
             "Pause
-Setting up recording..."
+Checking the recording\u{2026}"
         )
     );
     assert!(!unavailable.focusable);

@@ -819,10 +819,17 @@ fn start_meeting_control<'a>(
 pub(super) fn recording_words(s: &State, narrow: bool) -> String {
     let status = recording_status(s);
     if status == super::live::RecordingStatus::Unknown {
+        let live_recording = s
+            .live
+            .as_ref()
+            .is_some_and(|live| live.phase == super::live::Phase::Recording);
+        let identified = hex::recording_id(s).is_some_and(|id| !id.is_empty());
         return if narrow {
             "Status unknown"
-        } else {
+        } else if live_recording || identified {
             status.label()
+        } else {
+            hex::CHECKING
         }
         .into();
     }
@@ -853,6 +860,15 @@ pub(super) fn recording_words(s: &State, narrow: bool) -> String {
         (Some(c), false) => format!("Recording {c}"),
         (None, _) => "Recording".into(),
     }
+}
+
+fn sentence_then(label: &str, action: &str) -> String {
+    let end = if label.ends_with('.') || label.ends_with('\u{2026}') {
+        ""
+    } else {
+        "."
+    };
+    format!("{label}{end} {action}")
 }
 
 pub(super) fn live_recording_dot(size: f32, p: Palette) -> El {
@@ -913,7 +929,7 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
                     .max_w((if narrow { 70.0_f32 } else { 230.0 }).min(room)),
             ),
         )
-        .label(format!("{words}. Open the live meeting"))
+        .label(sentence_then(&words, "Open the live meeting"))
         .help("Open the live meeting")
         .on_press(|s: &mut State| s.open_live());
     let expected_id = hex::recording_id(s);
@@ -1132,7 +1148,7 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         if attention && !update_ready {
             let action = hex::recorder_state(s).action_label().unwrap_or("Fix");
             menu = menu.child(profile_item(
-                &format!("{status}. {action}"),
+                &sentence_then(&status, action),
                 "profile-fix",
                 &super::icons::WARNING,
                 p,
@@ -1372,9 +1388,9 @@ mod tests {
         let button = el(&rt, TITLEBAR_NEW_MEETING);
         assert_eq!(
             button.label.as_deref(),
-            Some("New meeting (Setting up recording...)")
+            Some("New meeting (Setting up recording\u{2026})")
         );
-        assert_eq!(button.help.as_deref(), Some("Setting up recording..."));
+        assert_eq!(button.help.as_deref(), Some("Setting up recording\u{2026}"));
         assert!(button.focusable);
         assert!(button.rect[0] >= 0.0 && button.rect[0] + button.rect[2] <= 360.0);
         tap(&mut rt, TITLEBAR_NEW_MEETING);

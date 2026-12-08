@@ -245,7 +245,7 @@ fn stale_bound_expires_availability_but_keeps_stop() {
     assert!(
         hex::indicator(&state, theme::palette(false))
             .1
-            .contains("Setting up recording")
+            .contains("Recording needs attention")
     );
     assert_eq!(hex::stop_blocked(&state), None);
     client.poll(&mut state);

@@ -2087,7 +2087,7 @@ fn notes_view(
         && !s.hex_running()
     {
         let notice = if s.hex_status_unknown() {
-            "Setting up recording... Pause will check the recording before stopping it."
+            "Checking the recording\u{2026} Pause will check the recording before stopping it."
         } else {
             "The recorder is not answering. Your recording may still be running."
         };

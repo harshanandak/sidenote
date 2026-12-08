@@ -80,7 +80,7 @@ impl RecordingStatus {
             Self::Starting => "Starting",
             Self::Recording => "Recording",
             Self::Paused => "Paused",
-            Self::Unknown => hex::RecorderState::SettingUp.label(),
+            Self::Unknown => "Checking the recording\u{2026}",
             Self::Ended => "Ended",
             Self::Stopped => "Recording stopped",
             Self::StartFailed => "Recording did not start",
@@ -1109,7 +1109,7 @@ mod tests {
         assert!(!pause.focusable);
         let help = pause.help.unwrap();
         assert_eq!(help.lines().next(), Some("Pause"));
-        assert!(help.contains("Setting up recording..."));
+        assert!(help.contains("Checking the recording\u{2026}"));
         assert!(rt.find("meeting-resume").is_none());
         isolated_process::acknowledge_pass();
     }
@@ -1584,7 +1584,10 @@ mod tests {
         mark_words_at(&mut state, LIVE_EVIDENCE_BOUND + Duration::from_secs(1));
         state.hex.status = None;
         assert_eq!(status_of(&state), RecordingStatus::Unknown);
-        assert_eq!(RecordingStatus::Unknown.label(), "Setting up recording...");
+        assert_eq!(
+            RecordingStatus::Unknown.label(),
+            "Checking the recording\u{2026}"
+        );
         let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
         let recording = status.recording.as_mut().unwrap();
         recording.id = Some("1800000000000-1".into());

@@ -3,8 +3,9 @@ use std::{cell::Cell, time::Duration};
 
 // 10 s covers the lead's 2.694 s CLI delay and several 1.5 s + 750 ms status polls.
 const STALE_LIMIT: Duration = Duration::from_secs(10);
-pub(super) const UNKNOWN: &str = super::RecorderState::SettingUp.label();
-pub(super) const SLOW: &str = super::RecorderState::SettingUp.label();
+pub(super) const UNKNOWN: &str =
+    super::RecorderState::NeedsAttention(super::RecorderAction::Fix).label();
+pub(super) const SLOW: &str = "The recorder is slow to answer, trying again";
 
 #[derive(Default)]
 pub(in crate::ui) struct Connection {

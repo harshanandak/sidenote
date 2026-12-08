@@ -1582,7 +1582,7 @@ fn expired_header_stop_reconciles_each_hex_outcome() {
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         assert_eq!(
             crate::ui::nav::recording_words(&ui.state, false),
-            "Setting up recording..."
+            "Checking the recording\u{2026}"
         );
         ui.pointer_move(x, y);
         ui.pointer_down(x, y);
@@ -1596,7 +1596,11 @@ fn expired_header_stop_reconciles_each_hex_outcome() {
         let active = unknown || phase == "recording";
         assert_eq!(state.hex.connection.expired(), unknown, "{phase}");
         let words = crate::ui::nav::recording_words(state, false);
-        assert_eq!(words == "Setting up recording...", unknown, "{phase}");
+        assert_eq!(
+            words == "Checking the recording\u{2026}",
+            unknown,
+            "{phase}"
+        );
         assert_eq!(state.ask_live_meeting(), active, "{phase}");
         assert_eq!(state.hex_stop_pending(), phase == "transcribing");
         assert_eq!(
@@ -2243,12 +2247,12 @@ fn expired_recording_is_unknown_and_new_meeting_rechecks_then_starts() {
     state.hex_status_at(Err(HexError::Timeout), now + Duration::from_secs(11));
     assert_eq!(
         crate::ui::nav::recording_words(&state, false),
-        "Setting up recording..."
+        "Checking the recording\u{2026}"
     );
     assert!(
         indicator(&state, crate::ui::theme::palette(false))
             .1
-            .contains("Setting up recording")
+            .contains("Recording needs attention")
     );
     assert_eq!(
         start_blocked(&state),
@@ -2612,7 +2616,7 @@ fn successful_snapshot_expires_without_another_poll() {
     assert!(!state.hex_running());
     assert_eq!(
         crate::ui::nav::recording_words(&state, false),
-        "Setting up recording..."
+        "Checking the recording\u{2026}"
     );
     assert_eq!(recorder_start_block_reason(&state), None);
     assert_eq!(stop_blocked(&state), None);
@@ -3066,7 +3070,7 @@ fn recorder_ready_new_meeting_logs_one_correlated_action_through_recheck() {
     state.new_meeting();
     let mut runtime =
         rune::Runtime::new(state, crate::ui::view, (500.0, 160.0), rune::Env::default());
-    assert_blocked_record_row(&mut runtime, "Setting up recording...");
+    assert_blocked_record_row(&mut runtime, "Setting up recording\u{2026}");
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let event = runtime

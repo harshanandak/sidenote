@@ -2237,7 +2237,7 @@ impl RecorderState {
     pub(in crate::ui) const fn label(self) -> &'static str {
         match self {
             Self::Ready => "Ready to record",
-            Self::SettingUp => "Setting up recording...",
+            Self::SettingUp => "Setting up recording\u{2026}",
             Self::NeedsAttention(RecorderAction::Fix) => "Recording needs attention",
             Self::NeedsAttention(RecorderAction::TurnOn) => "Turn on meeting recording",
             Self::NeedsAttention(RecorderAction::Repair) => "Recording support needs repair",
@@ -2263,8 +2263,10 @@ fn recorder_state_with_listener(s: &State, listener_ready: bool) -> RecorderStat
         return RecorderState::NeedsAttention(RecorderAction::Repair);
     }
     let meetings_off = setup::meetings_step(h).is_some();
-    if h.connection.expired()
-        || h.connection.slow(&h.status)
+    if h.connection.expired() {
+        return RecorderState::NeedsAttention(RecorderAction::Fix);
+    }
+    if h.connection.slow(&h.status)
         || h.status.is_none()
         || h.installation == Installation::Checking
         || h.install_busy()
@@ -2459,13 +2461,13 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
     if s.hex_stop_pending() {
         Some("Stop is already in progress. Check the meeting page.")
     } else if !h.running() && h.recording().is_none() {
-        Some(
-            if h.connection.slow(&h.status) || h.status.is_none() || auto_launch_starting(h) {
-                RecorderState::SettingUp.label()
-            } else {
-                RecorderState::NeedsAttention(RecorderAction::Fix).label()
-            },
-        )
+        Some(if h.connection.slow(&h.status) {
+            "The recorder is slow to answer. Try again in a moment."
+        } else if h.status.is_none() || auto_launch_starting(h) {
+            "Checking the recording\u{2026}"
+        } else {
+            RecorderState::NeedsAttention(RecorderAction::Fix).label()
+        })
     } else if h.recording().is_none() {
         Some("Hex says no meeting is recording.")
     } else if h.record_busy {
@@ -3484,16 +3486,16 @@ pub(super) mod notes_stop_tests {
             "meetings turning on",
         ];
         let wants = [
-            Ready, fix, SettingUp, SettingUp, SettingUp, repair, repair, turn, SettingUp,
+            Ready, fix, SettingUp, SettingUp, fix, repair, repair, turn, SettingUp,
         ];
         let labels = [
             "Ready to record",
             "Recording needs attention",
-            "Setting up recording...",
+            "Setting up recording\u{2026}",
             "Recording support needs repair",
             "Turn on meeting recording",
         ];
-        let order = [0, 1, 2, 2, 2, 3, 3, 4, 2];
+        let order = [0, 1, 2, 2, 1, 3, 3, 4, 2];
         for input in 0..inputs.len() {
             let mut s = recorder_fixture();
             recorder_input(input, &mut s);

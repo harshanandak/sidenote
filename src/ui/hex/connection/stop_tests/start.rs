@@ -1457,7 +1457,7 @@ fn unconfirmed_starts_retire_and_retry_rejects_a_late_reply() {
             rt.frame(0.2);
             assert_eq!(
                 element(&rt, "recording-open").label.as_deref(),
-                Some("Setting up recording.... Open the live meeting")
+                Some("Setting up recording\u{2026} Open the live meeting")
             );
             assert!(element(&rt, "hex-stop").focusable);
         }
