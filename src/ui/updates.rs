@@ -1093,6 +1093,9 @@ pub fn listener_preparing_scene(s: &mut State) {
     };
 }
 
+pub(in crate::ui) const LISTENER_DOWN: &str =
+    "Recording is unavailable. Restart Sidenote to retry.";
+
 pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
     if s.updates.applying {
         return Some("Wait for Sidenote to finish installing the update.");
@@ -1105,7 +1108,7 @@ pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
     if status.preparing {
         Some("Checking the meeting listener")
     } else if !status.ready {
-        Some("Recording is unavailable. Restart Sidenote to retry.")
+        Some(LISTENER_DOWN)
     } else {
         None
     }

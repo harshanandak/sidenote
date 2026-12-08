@@ -1140,15 +1140,14 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         }
         if attention && !update_ready {
             let recorder = hex::recorder_state(s);
-            let action = recorder.action_label().unwrap_or("Fix");
-            let turn_on = matches!(
-                recorder,
-                hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
-            );
-            let name = if turn_on {
-                status.clone()
-            } else {
-                sentence_then(&status, action)
+            let turn_on =
+                recorder == hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn);
+            let summary_issue = helper_issue && idle_status;
+            let name = match recorder {
+                hex::RecorderState::NeedsAttention(
+                    hex::RecorderAction::TurnOn | hex::RecorderAction::Restart,
+                ) => status.clone(),
+                _ => sentence_then(&status, recorder.action_label().unwrap_or("Fix")),
             };
             menu = menu.child(profile_item(
                 &name,
@@ -1157,14 +1156,12 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                 p,
                 move |s| {
                     s.nav.profile_menu = false;
-                    if helper_issue {
-                        s.open_hex();
+                    if turn_on {
+                        s.enable_hex_meetings();
+                    }
+                    s.open_hex();
+                    if summary_issue {
                         s.hex.section = hex::Section::Connect;
-                    } else {
-                        if turn_on {
-                            s.enable_hex_meetings();
-                        }
-                        s.open_hex();
                     }
                 },
             ));
@@ -2601,6 +2598,12 @@ mod tests {
         status.labs.states.insert("meetings".into(), Some(false));
         state.hex.status = Some(Ok(status));
         state.hex.meetings_auto_failures = 2;
+        state.ai_notes.settings = Some(sidenote::core::notes::NotesSettings {
+            engine: "app".into(),
+            helper: Some(sidenote::core::notes::Helper::Claude),
+            ..Default::default()
+        });
+        state.ai_notes.error = Some("synthetic helper failure".into());
         assert_eq!(
             hex::recorder_state(&state),
             hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
@@ -2633,6 +2636,7 @@ mod tests {
             }
         }
         assert!(rt.state.on_hex());
+        assert_ne!(rt.state.hex.section, hex::Section::Connect);
     }
 
     #[test]
