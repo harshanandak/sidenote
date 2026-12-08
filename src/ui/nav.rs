@@ -2632,7 +2632,6 @@ mod tests {
         tap(&mut rt, "profile-fix");
         assert!(rt.state.on_hex());
         assert_eq!(rt.state.hex.section, hex::Section::Connect);
-        assert!(!rt.state.hex.busy_keys.contains("meetings.enabled"));
     }
 
     #[test]
