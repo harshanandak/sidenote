@@ -1713,11 +1713,12 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
         "live-tx-rows",
         (live.recording_id, feed.version, colors),
         || {
-            let row_context = (live.recording_id, colors);
             let time_role = roles::Role {
                 lh: 21.0,
                 ..roles::TIME
             };
+            let time_width = transcript_time_width(feed, time_role);
+            let row_context = (live.recording_id, colors, time_width as u32);
             let speaker_role = roles::Role {
                 lh: 21.0,
                 ..roles::NAME
@@ -1749,8 +1750,7 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                                 .py(8.0)
                                 .child(roles::META.line("Recording resumed", p.faint));
                         }
-                        let time = stamp(line.seconds);
-                        let elapsed = format!("+{}", time.strip_prefix('0').unwrap_or(&time));
+                        let elapsed = elapsed_stamp(line.seconds);
                         row()
                             .w_full()
                             .gap(14.0)
@@ -1759,7 +1759,7 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                             .child(
                                 time_role
                                     .line(elapsed, p.soft)
-                                    .w(42.0)
+                                    .w(time_width)
                                     .key("live-transcript-time"),
                             )
                             .child(
@@ -1781,6 +1781,26 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                 }))
         },
     )
+}
+
+fn elapsed_stamp(seconds: u64) -> String {
+    let time = stamp(seconds);
+    format!("+{}", time.strip_prefix('0').unwrap_or(&time))
+}
+
+/// Tabular digits let the longest stamp size the column; 42 px is the floor, so a
+/// recording past one hour widens it instead of truncating every timestamp.
+fn transcript_time_width(feed: &Feed, role: roles::Role) -> f32 {
+    feed.lines
+        .iter()
+        .filter(|line| line.text != "Recording resumed")
+        .map(|line| line.seconds)
+        .max()
+        .map_or(42.0, |seconds| {
+            rune::text::advance(&elapsed_stamp(seconds), role.style())
+                .ceil()
+                .max(42.0)
+        })
 }
 
 fn transcript_height(s: &State) -> f32 {

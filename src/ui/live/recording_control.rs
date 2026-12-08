@@ -751,6 +751,24 @@ mod tests {
     }
 
     #[test]
+    fn live_transcript_time_column_widens_past_one_hour() {
+        let mut rt = tabbed_live(&[(3725, true, "Past the hour.")]);
+        click(&mut rt, "live-view-transcript");
+        settle_transcript(&mut rt);
+        let time = transcript_element(&rt, "live-transcript-time");
+        assert_eq!(time.text.as_deref(), Some("+1:02:05"));
+        let style = roles::Role {
+            lh: 21.0,
+            ..roles::TIME
+        }
+        .style();
+        assert!(time.rect[2] >= rune::text::advance("+1:02:05", style).ceil());
+        assert!(time.rect[2] > 42.0);
+        let speaker = transcript_element(&rt, "live-transcript-speaker");
+        assert_eq!(speaker.rect[0], time.rect[0] + time.rect[2] + 14.0);
+    }
+
+    #[test]
     fn live_draft_survives_switching_between_notes_and_transcript() {
         let mut rt = tabbed_live(&[(4, false, "Morning everyone, thanks for joining.")]);
         rt.update(|s, _| s.live_notes = TextEdit::new("Keep this draft"));
