@@ -2823,23 +2823,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
     }
     let main = main.child(content);
-    let mut app = col()
-        .key("app")
-        .w_full()
-        .h_full()
-        .fill(p.bg)
-        .on_window_focus(|s: &mut State, focused, _| {
-            if focused {
-                s.request_refresh();
-                s.acknowledge_floating_draft();
-                if s.annotations.open {
-                    s.refresh_annotations();
-                }
-                s.updates_focus();
-            }
-            // A lost focus is not a hide: a window on another monitor still shows the indicator.
-            s.hex_visibility(focused || hex::window_shown());
-        });
+    let mut app = col().key("app").w_full().h_full().fill(p.bg);
     let open = s.sidebar_is_open();
     // A hidden sidebar has no width and so no edge; the recording rail keeps its own.
     let edge = if on_hex {
@@ -2909,7 +2893,19 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     layer.extend(header_layer);
     meeting_delete::overlay(s, p, &mut layer);
     layer.extend(updates::notice(s, p));
-    let root = rune_kit::root(app, layer);
+    let root = rune_kit::root(app, layer).on_window_focus(|s: &mut State, focused, _| {
+        if focused {
+            s.hex_trigger_probe();
+            s.request_refresh();
+            s.acknowledge_floating_draft();
+            if s.annotations.open {
+                s.refresh_annotations();
+            }
+            s.updates_focus();
+        }
+        // A lost focus is not a hide: a window on another monitor still shows the indicator.
+        s.hex_visibility(focused || hex::window_shown());
+    });
     startup::probe::mark(startup::probe::Stage::ViewBuilt, Instant::now);
     root
 }

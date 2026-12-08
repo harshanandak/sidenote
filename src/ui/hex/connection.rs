@@ -15,6 +15,9 @@ pub(super) const UNKNOWN: &str =
 pub(super) const SLOW: &str = "The recorder is slow to answer, trying again";
 pub(super) const RECOVERY_ATTEMPTS: u32 = 6;
 const RECOVERY_WINDOW: Duration = Duration::from_secs(60);
+/// Minimum gap between user-triggered re-probes while Hex is unreachable, so repeated
+/// focus or hover events cannot storm the status sample path.
+pub(super) const TRIGGER_PROBE_DEBOUNCE: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(in crate::ui) struct Connection {
@@ -31,6 +34,7 @@ pub(in crate::ui) struct Connection {
     recovery_attempts: u32,
     recovery_delay: Duration,
     recovery_at: Option<Instant>,
+    trigger_probe_at: Option<Instant>,
 }
 
 impl Connection {
@@ -162,6 +166,26 @@ impl Connection {
     /// is definitive: only a relaunch can bring the recorder back.
     pub(in crate::ui) fn stopped(&self) -> bool {
         self.phase == "not_running"
+    }
+    /// When the last debounced user-triggered probe was requested, if any.
+    #[cfg(test)]
+    pub(in crate::ui) fn trigger_probe_at(&self) -> Option<Instant> {
+        self.trigger_probe_at
+    }
+    /// Admits one immediate re-probe while unreachable, at most one per debounce window.
+    /// The caller supplies `now` so tests inject time; the regular retry cadence is untouched.
+    pub(super) fn request_trigger_probe(&mut self, now: Instant, unreachable: bool) -> bool {
+        if !unreachable {
+            return false;
+        }
+        if self
+            .trigger_probe_at
+            .is_some_and(|at| now.saturating_duration_since(at) < TRIGGER_PROBE_DEBOUNCE)
+        {
+            return false;
+        }
+        self.trigger_probe_at = Some(now);
+        true
     }
     pub(super) fn begin_recovery(&mut self, now: Instant, tx: &mut Tx) -> bool {
         if self.recovering {
