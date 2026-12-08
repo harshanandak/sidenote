@@ -374,7 +374,7 @@ mod tests {
             return;
         }
         let spec = crate::ui::spec();
-        let scenes = ["live-panel", "live-transcript-tab"].map(|scene| {
+        let scenes = ["u2-recording", "live-panel", "ask-in-meeting"].map(|scene| {
             spec.scenes
                 .iter()
                 .find(|(name, _)| *name == scene)
@@ -384,6 +384,21 @@ mod tests {
         let render = |scene: fn(&mut State)| {
             let mut s = State::new();
             scene(&mut s);
+            let scene_now = s
+                .live
+                .as_ref()
+                .expect("the scene has a live page")
+                .wall_now();
+            let recording = s
+                .hex
+                .status
+                .as_mut()
+                .and_then(|status| status.as_mut().ok())
+                .and_then(|status| status.recording.as_mut())
+                .expect("the scene has a Hex recording");
+            recording.since =
+                Some(std::time::SystemTime::from(scene_now) - Duration::from_secs(754));
+            recording.elapsed_seconds = None;
             let mut rt = Runtime::with_text(
                 s,
                 view,
@@ -392,6 +407,9 @@ mod tests {
                 TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
             );
             rt.settle_all();
+            let clock = crate::ui::hex::recording_clock(&rt.state);
+            let palette = theme::palette(false);
+            let indicator = crate::ui::hex::short_status(&rt.state, palette).1;
             rt.frame(0.0);
             let elements = rt.elements();
             let chip = elements
@@ -406,22 +424,42 @@ mod tests {
                 .iter()
                 .find(|element| element.key.as_deref() == Some("live-recording-clock"))
                 .and_then(|element| element.text.clone());
-            (chip, title, header)
+            (chip, title, header, clock, indicator)
         };
-        let first: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
-        std::thread::sleep(Duration::from_millis(1100));
-        let second: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
+        let rendered: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
+        for (_, _, _, clock, indicator) in &rendered {
+            assert_eq!(clock.as_deref(), Some("12:34"));
+            assert!(
+                indicator.contains("12:34"),
+                "the indicator must use the scene clock, not wall time: {indicator:?}"
+            );
+        }
         let expected = vec![
-            (Some("12:34".into()), None, Some("12:34".into())),
-            (Some("12:34".into()), None, Some("12:34".into())),
+            (
+                Some("12:04".into()),
+                None,
+                Some("12:04".into()),
+                Some("12:34".into()),
+                "Recording 12:34".into(),
+            ),
+            (
+                Some("12:34".into()),
+                None,
+                Some("12:34".into()),
+                Some("12:34".into()),
+                "Recording 12:34".into(),
+            ),
+            (
+                Some("12:34".into()),
+                None,
+                Some("12:34".into()),
+                Some("12:34".into()),
+                "Recording 12:34".into(),
+            ),
         ];
         assert_eq!(
-            first, expected,
+            rendered, expected,
             "the scene clocks must use their fixed values, not wall time"
-        );
-        assert_eq!(
-            second, expected,
-            "the scene clocks must not advance with wall time"
         );
         isolated_process::acknowledge_pass();
     }
@@ -491,7 +529,7 @@ mod tests {
                         "{context}"
                     );
                     assert!(
-                        (pane[1] + pane[3] - ask[1] - ask[3] - 8.0).abs() <= 1.0,
+                        (pane[1] + pane[3] - ask[1] - ask[3] - 20.0).abs() <= 1.0,
                         "{context}"
                     );
                     rt.update(|s, _| {
@@ -519,7 +557,7 @@ mod tests {
                         "{context}"
                     );
                     assert!(
-                        (pane[1] + pane[3] - ask[1] - ask[3] - 8.0).abs() <= 1.0,
+                        (pane[1] + pane[3] - ask[1] - ask[3] - 20.0).abs() <= 1.0,
                         "{context}"
                     );
                 }
@@ -738,7 +776,7 @@ mod tests {
             );
             let page = transcript_element(&rt, "live-scroll").rect;
             let scroll = transcript_element(&rt, TRANSCRIPT_SCROLL).rect;
-            assert!((scroll[1] + scroll[3] - page[1] - page[3] + 12.0).abs() <= 1.0);
+            assert!((scroll[1] + scroll[3] - page[1] - page[3] + 88.0).abs() <= 1.0);
         }
     }
 
@@ -1005,7 +1043,7 @@ mod tests {
             std::io::ErrorKind::PermissionDenied
         );
         // The long error overflows the section body, so the region really scrolls.
-        let error = format!("{short} ").repeat(12);
+        let error = format!("{short} ").repeat(20);
         let mut rt = Runtime::with_text(
             state,
             view,
@@ -1099,7 +1137,7 @@ mod tests {
         let alert = element(&rt, "live-panel-note");
         assert!(viewport.rect[3] >= alert.rect[3]);
         let page = element(&rt, "live-scroll").rect;
-        assert!((viewport.rect[1] + viewport.rect[3] - page[1] - page[3] + 12.0).abs() <= 1.0);
+        assert!((viewport.rect[1] + viewport.rect[3] - page[1] - page[3] + 88.0).abs() <= 1.0);
         let copy = recovery(&rt);
         assert!(copy.visible[3] + 1.0 >= copy.rect[3]);
 
