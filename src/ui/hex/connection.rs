@@ -33,7 +33,7 @@ impl Connection {
     }
 
     /// Pushes the pause back, as if the window had stayed hidden that long.
-    #[cfg(test)]
+    #[cfg(all(test, windows))]
     pub(in crate::ui) fn hide_for_tests(&mut self, hidden: Duration) {
         if let Some(at) = self.paused_at {
             self.paused_at = Some(at - hidden);
@@ -54,10 +54,11 @@ impl Connection {
             return;
         };
         let frozen = now.saturating_duration_since(from);
-        for at in [&mut self.good_at, &mut self.slow_at, &mut self.sampled_at] {
-            if let Some(at) = at {
-                *at = (*at + frozen).min(now);
-            }
+        for at in [&mut self.good_at, &mut self.slow_at, &mut self.sampled_at]
+            .into_iter()
+            .flatten()
+        {
+            *at = (*at + frozen).min(now);
         }
     }
 
