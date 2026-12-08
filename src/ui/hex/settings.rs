@@ -77,17 +77,6 @@ pub(super) fn remember_back(s: &mut State) {
     });
 }
 
-/// Returns to Settings as the landing page of a citation return, keeping the settings
-/// back button's address: `open_hex` remembers the current page, but the detour already
-/// reset to the list. Settings itself mounts no Ask UI, so no citation originates from it.
-pub(crate) fn reopen(s: &mut State) {
-    let back = s.hex.shell.back.take();
-    s.open_hex();
-    if let Some(back) = back {
-        s.hex.shell.back = Some(back);
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     General,

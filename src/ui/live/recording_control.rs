@@ -529,7 +529,7 @@ mod tests {
                         "{context}"
                     );
                     assert!(
-                        (pane[1] + pane[3] - ask[1] - ask[3] - 8.0).abs() <= 1.0,
+                        (pane[1] + pane[3] - ask[1] - ask[3] - 20.0).abs() <= 1.0,
                         "{context}"
                     );
                     rt.update(|s, _| {
@@ -557,7 +557,7 @@ mod tests {
                         "{context}"
                     );
                     assert!(
-                        (pane[1] + pane[3] - ask[1] - ask[3] - 8.0).abs() <= 1.0,
+                        (pane[1] + pane[3] - ask[1] - ask[3] - 20.0).abs() <= 1.0,
                         "{context}"
                     );
                 }
@@ -776,7 +776,7 @@ mod tests {
             );
             let page = transcript_element(&rt, "live-scroll").rect;
             let scroll = transcript_element(&rt, TRANSCRIPT_SCROLL).rect;
-            assert!((scroll[1] + scroll[3] - page[1] - page[3] + 12.0).abs() <= 1.0);
+            assert!((scroll[1] + scroll[3] - page[1] - page[3] + 88.0).abs() <= 1.0);
         }
     }
 
@@ -1043,7 +1043,7 @@ mod tests {
             std::io::ErrorKind::PermissionDenied
         );
         // The long error overflows the section body, so the region really scrolls.
-        let error = format!("{short} ").repeat(12);
+        let error = format!("{short} ").repeat(20);
         let mut rt = Runtime::with_text(
             state,
             view,
@@ -1137,7 +1137,7 @@ mod tests {
         let alert = element(&rt, "live-panel-note");
         assert!(viewport.rect[3] >= alert.rect[3]);
         let page = element(&rt, "live-scroll").rect;
-        assert!((viewport.rect[1] + viewport.rect[3] - page[1] - page[3] + 12.0).abs() <= 1.0);
+        assert!((viewport.rect[1] + viewport.rect[3] - page[1] - page[3] + 88.0).abs() <= 1.0);
         let copy = recovery(&rt);
         assert!(copy.visible[3] + 1.0 >= copy.rect[3]);
 

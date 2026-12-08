@@ -134,8 +134,9 @@ mod tests {
         let notes = element(&rt, "live-notes").rect;
         let editor = element(&rt, "live-notes-input").rect;
         assert!(
-            editor[1] + editor[3] >= viewport[1] + viewport[3] - 20.0,
-            "editor {editor:?} should fill the live column viewport {viewport:?} through notes {notes:?}"
+            editor[1] + editor[3] >= viewport[1] + viewport[3] - 90.0
+                && editor[1] + editor[3] <= viewport[1] + viewport[3] - 86.0,
+            "editor {editor:?} should fill the live column viewport {viewport:?} up to the floating Ask bar through notes {notes:?}"
         );
         assert!(
             editor[3] > 200.0,

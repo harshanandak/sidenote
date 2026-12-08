@@ -1643,71 +1643,12 @@ fn stamp(seconds: u64) -> String {
     }
 }
 
-/// Ask dock budget on the live page; the in-page transcript takes no share.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct PanelLimits {
-    pub space: f32,
-    pub thread: f32,
-}
-
-/// Bottom padding of the live page; the Making phase leaves room for its footer.
-fn live_page_bottom(s: &State) -> f32 {
-    if s.live
-        .as_ref()
-        .is_some_and(|live| live.phase == Phase::Making)
-    {
-        56.0
-    } else {
-        12.0
-    }
+/// Bottom padding of the live page: the 48 px Ask bar, its 20 px bottom inset and
+/// a 20 px margin, so the last line can scroll clear of the floating bar and fade.
+fn live_page_bottom(_s: &State) -> f32 {
+    88.0
 }
 const TRANSCRIPT_MIN_HEIGHT: f32 = 2.0 * roles::COMPACT_READ.lh;
-
-fn document_height(pane: f32, measured: f32) -> f32 {
-    measured.min(pane * 0.42)
-}
-
-fn panel_limits(pane: f32, document: f32, has_ask: bool, notice: bool) -> PanelLimits {
-    let space = pane - document_height(pane, document);
-    // The dock (pill, prompt row, gaps and bottom inset) plus the margin the page
-    // still needs above it. The thread spends only the space left over.
-    let available = (space - 160.0 - if notice { 64.0 } else { 0.0 }).max(0.0);
-    PanelLimits {
-        space,
-        thread: if has_ask { available.min(300.0) } else { 0.0 },
-    }
-}
-pub(super) fn limits(s: &State) -> PanelLimits {
-    let id = s.ask_key();
-    let pending = s.asks.contains_key(&id);
-    let has_ask = !s.saved.messages.is_empty() || pending || s.ask_errors.contains_key(&id);
-    let mut limits = panel_limits(
-        s.pane_h.get(),
-        s.live_document_h.get(),
-        has_ask,
-        s.ask_settings.fallback_notice.is_some(),
-    );
-    if has_ask && s.thread_hidden && !pending {
-        // The header keeps its natural height even when the thread clips.
-        let height =
-            |key, fallback| rune::memo::layout_with(key, |rect| rect[3]).unwrap_or(fallback);
-        let header = height("ask-caption", 0.0).max(height("ask-toggle", 28.0)) + 16.0;
-        let dock = height("ask-controls", 48.0) + 8.0;
-        let dock = if s.runner_error.is_some() {
-            dock.max(140.0)
-        } else {
-            dock
-        };
-        let notice = if s.ask_settings.fallback_notice.is_some() {
-            64.0
-        } else {
-            0.0
-        };
-        let available = (limits.space - dock - notice - 6.0).max(0.0);
-        limits.thread = header.min(available);
-    }
-    limits
-}
 
 const TRANSCRIPT_SCROLL: &str = "live-tx-scroll";
 
@@ -1980,6 +1921,19 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
 
 fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     ask::overlay_with(s, k, p, layer, parts_control(s, p), None).focus_return("live-title")
+}
+
+/// The 120 px fade under the floating Ask bar: transparent at the top, fully the
+/// page background by 78% of its height, so scrolling content dissolves into the page.
+fn ask_fade(p: Palette) -> El {
+    el().key("live-ask-fade")
+        .pin(Some(0.0), None, Some(0.0), Some(0.0))
+        .h(120.0)
+        .inert()
+        .linear_gradient(
+            std::f32::consts::PI,
+            [(0.0, p.bg.alpha(0.0)), (0.78, p.bg), (1.0, p.bg)],
+        )
 }
 
 fn recording_facts(s: &State, p: Palette) -> Vec<El> {
@@ -2718,22 +2672,14 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .min_h(0.0)
         .w_full()
         .fill(p.bg)
-        .child(
-            ask::page_scroll(s, page_shell(doc, None, p), "live-scroll").min_h(
-                if phase == Phase::Making || stopping {
-                    0.0
-                } else {
-                    document_height(s.pane_h.get(), s.live_document_h.get())
-                },
-            ),
-        );
+        .child(ask::page_scroll(s, page_shell(doc, None, p), "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
     if !stopping
         && (phase != Phase::Making
             || s.question.focused
             || s.live.as_ref().is_some_and(|l| l.session.is_some()))
     {
-        pane = pane.child(bar(s, k, p, layer));
+        pane = pane.child(ask_fade(p)).child(bar(s, k, p, layer));
     }
     pane
 }
@@ -2822,17 +2768,6 @@ mod writer_tests {
         assert_eq!(second.take_notes_timing(second.recording_id), 29);
     }
 
-    #[test]
-    fn panel_budget_preserves_the_document_and_caps_the_thread() {
-        for (pane, document) in [(748.0, 340.0), (748.0, 410.0)] {
-            let idle = panel_limits(pane, document, false, false);
-            let answer = panel_limits(pane, document, true, false);
-            assert_eq!(idle.thread, 0.0);
-            assert!(answer.thread <= 300.0);
-            assert!(answer.thread + 160.0 <= answer.space + 0.1);
-            assert!(answer.space + document_height(pane, document) <= pane + 0.1);
-        }
-    }
     #[test]
     fn pending_notes_status_survives_switching_live_meetings() {
         use sidenote::core::meeting_parts;

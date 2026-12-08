@@ -281,7 +281,67 @@ fn a_tray_start_leaves_the_watcher_paused() {
         Err(TryRecvError::Empty),
         "nothing resumes a window that is never shown"
     );
-    assert!(!state.hex.connection.expired());
+    state.hex.connection.expire_for_tests();
+    let mut recheck = Tx::default();
+    state.hex_connection_tick(&mut recheck);
+    assert!(
+        !state.hex.visible,
+        "a recheck tick does not resume a window that is never shown"
+    );
+    assert!(
+        !state.hex.connection.expired(),
+        "only the paused gate hides an answer already past the limit while paused"
+    );
+    assert!(
+        scheduled_a_wake(&recheck),
+        "a paused tick schedules the 1s window recheck wake, got {recheck:?}"
+    );
+}
+
+#[test]
+fn a_paused_watcher_resumes_when_its_recheck_finds_the_window_shown() {
+    if isolated_api_test(
+        "recovery::a_paused_watcher_resumes_when_its_recheck_finds_the_window_shown",
+    ) {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start();
+    let window = WindowShown::new(false);
+    state.hex_visibility(false);
+    let (commands, watcher) = mpsc::channel();
+    state.hex.visibility = Some(commands);
+    state.hex_visibility(true);
+    assert_eq!(watcher.try_recv(), Ok(true));
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+    assert!(!state.hex.visible, "the hidden look pauses the watcher");
+    assert_eq!(watcher.try_recv(), Ok(false));
+
+    let mut tx = Tx::default();
+    state.hex_connection_tick(&mut tx);
+    assert!(
+        scheduled_a_wake(&tx),
+        "the paused tick schedules a recheck within about 1s, got {tx:?}"
+    );
+    assert!(!state.hex.visible, "still hidden, still paused");
+    assert_eq!(
+        watcher.try_recv(),
+        Err(TryRecvError::Empty),
+        "the recheck wake makes no Hex call while the window stays hidden"
+    );
+
+    window.set(true);
+    state.hex_connection_tick(&mut Tx::default());
+    assert!(
+        state.hex.visible,
+        "the recheck tick resumes the watcher once shown, with no focus event and no frame"
+    );
+    assert_eq!(
+        watcher.try_recv(),
+        Ok(true),
+        "a resume asks for one sample at once"
+    );
 }
 
 #[test]
@@ -307,4 +367,11 @@ fn an_expired_visible_connection_asks_for_a_sample() {
         "expected a fresh sample, got {}",
         event_description(&event)
     );
+}
+
+/// The recheck is anchored to the pause, so its exact wait depends on the real clock here;
+/// the anchored durations are pinned in `connection/tests.rs`.
+fn scheduled_a_wake(tx: &Tx) -> bool {
+    let debug = format!("{tx:?}");
+    debug.contains("wakes: [") && !debug.contains("wakes: []")
 }

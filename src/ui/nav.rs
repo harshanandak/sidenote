@@ -1189,7 +1189,9 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             let summary_issue = helper_issue && idle_status;
             let name = match recorder {
                 hex::RecorderState::NeedsAttention(
-                    hex::RecorderAction::TurnOn | hex::RecorderAction::Restart,
+                    hex::RecorderAction::TurnOn
+                    | hex::RecorderAction::Restart
+                    | hex::RecorderAction::Unavailable,
                 ) => status.clone(),
                 _ => sentence_then(&status, recorder.action_label().unwrap_or("Fix")),
             };
@@ -1327,10 +1329,22 @@ mod tests {
             );
         }
         let palette = super::super::theme::palette(false);
-        assert_eq!(
-            hex::short_status(&rt.state, palette),
-            (palette.faint, hex::RecorderState::SettingUp.label().into())
-        );
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                hex::short_status(&rt.state, palette),
+                (
+                    palette.warn,
+                    hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
+                        .label()
+                        .into()
+                )
+            );
+        } else {
+            assert_eq!(
+                hex::short_status(&rt.state, palette),
+                (palette.faint, hex::RecorderState::SettingUp.label().into())
+            );
+        }
 
         tap(&mut rt, TITLEBAR_NEW_MEETING);
         let reason = if cfg!(windows) {
