@@ -270,6 +270,33 @@ fn an_expired_connection_under_the_recovery_cap_reads_setting_up() {
 }
 
 #[test]
+fn an_expired_connection_inside_the_recovery_window_without_probes_reads_setting_up() {
+    let (mut state, mut client) = setup([], true);
+    client.poll(&mut state);
+    state.hex.connection.expire_for_tests();
+    assert!(state.hex.connection.expired());
+    assert_eq!(state.hex.connection.recovery_attempts, 0);
+    assert!(!state.hex.connection.recovery_exhausted());
+    assert_eq!(hex::recorder_state(&state), hex::RecorderState::SettingUp);
+}
+
+#[test]
+fn an_expired_connection_past_the_recovery_window_without_probes_reads_needs_attention() {
+    let (mut state, mut client) = setup([], true);
+    client.poll(&mut state);
+    let at = Instant::now() - STALE_LIMIT - RECOVERY_WINDOW - Duration::from_secs(1);
+    state.hex.connection.good_at = Some(at);
+    state.hex.connection.sampled_at = Some(at);
+    assert!(state.hex.connection.expired());
+    assert_eq!(state.hex.connection.recovery_attempts, 0);
+    assert!(state.hex.connection.recovery_exhausted());
+    assert_eq!(
+        hex::recorder_state(&state),
+        hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+    );
+}
+
+#[test]
 fn an_exhausted_expiry_reads_needs_attention() {
     let (mut state, mut client) = setup([], true);
     client.poll(&mut state);
@@ -309,6 +336,28 @@ fn an_accepted_sample_resets_the_recovery_count() {
     }
     assert!(connection.recovery_exhausted());
     connection.apply(&None, &Ok(good), now);
+    assert_eq!(connection.recovery_attempts, 0);
+    assert!(!connection.recovery_exhausted());
+}
+
+#[test]
+fn an_accepted_sample_clears_recovery_window_exhaustion() {
+    let (_, mut client) = setup([], false);
+    let Some(Ok(good)) = client.replies.pop_front() else {
+        unreachable!("setup queues one good reply first")
+    };
+    let start = Instant::now() - STALE_LIMIT - RECOVERY_WINDOW - Duration::from_secs(2);
+    let mut connection = Connection::default();
+    connection.apply(&None, &Ok(good.clone()), start);
+    connection.apply(
+        &Some(Ok(good.clone())),
+        &Err(HexError::Timeout),
+        start + Duration::from_secs(1),
+    );
+    assert!(connection.expired());
+    assert_eq!(connection.recovery_attempts, 0);
+    assert!(connection.recovery_exhausted());
+    connection.apply(&None, &Ok(good), Instant::now());
     assert_eq!(connection.recovery_attempts, 0);
     assert!(!connection.recovery_exhausted());
 }

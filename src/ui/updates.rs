@@ -105,6 +105,16 @@ impl Updates {
     fn heal_exhausted(&self) -> bool {
         self.listener_heal_attempts >= LISTENER_HEAL_MAX_ATTEMPTS
     }
+    /// True while the automatic retries still have budget or one is in flight.
+    pub(in crate::ui) fn listener_heal_unfinished(&self) -> bool {
+        self.listener_heal_attempts < LISTENER_HEAL_MAX_ATTEMPTS || self.listener_busy
+    }
+    #[cfg(test)]
+    pub(in crate::ui) fn spend_listener_heal_for_tests(&mut self, in_flight: bool) {
+        self.listener_heal_attempts = LISTENER_HEAL_MAX_ATTEMPTS;
+        self.listener_heal_due = None;
+        self.listener_busy = in_flight;
+    }
     fn heal_arm(&mut self, now: std::time::Instant) {
         if self.heal_exhausted() || self.listener_heal_due.is_some() {
             return;

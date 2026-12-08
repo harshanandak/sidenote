@@ -2267,7 +2267,11 @@ fn recorder_state_with_listener(s: &State, listener: Option<&str>) -> RecorderSt
     let h = &s.hex;
     match listener {
         Some(super::updates::LISTENER_DOWN) => {
-            return RecorderState::NeedsAttention(RecorderAction::Restart);
+            return if s.updates.listener_heal_unfinished() {
+                RecorderState::SettingUp
+            } else {
+                RecorderState::NeedsAttention(RecorderAction::Restart)
+            };
         }
         Some(_) => return RecorderState::SettingUp,
         None => {}
@@ -3447,7 +3451,7 @@ pub(super) mod notes_stop_tests {
 
     fn recorder_input(input: usize, s: &mut State) {
         match input {
-            0 | 1 => {}
+            0 | 1 | 10 => {}
             2 => s.hex.status = None,
             3 => s.hex.status = Some(Err(HexError::Timeout)),
             4 => s.hex.connection.expire_for_tests(),
@@ -3491,9 +3495,11 @@ pub(super) mod notes_stop_tests {
             "meetings off",
             "meetings turning on",
             "stale status, recovery exhausted",
+            "listener not ready, heal exhausted",
         ];
         let wants = [
-            Ready, restart, SettingUp, SettingUp, SettingUp, repair, repair, turn, SettingUp, fix,
+            Ready, SettingUp, SettingUp, SettingUp, SettingUp, repair, repair, turn, SettingUp,
+            fix, restart,
         ];
         let labels = [
             "Ready to record",
@@ -3503,11 +3509,14 @@ pub(super) mod notes_stop_tests {
             "Turn on meeting recording",
             "Recording is unavailable",
         ];
-        let order = [0, 5, 2, 2, 2, 3, 3, 4, 2, 1];
+        let order = [0, 2, 2, 2, 2, 3, 3, 4, 2, 1, 5];
         for input in 0..inputs.len() {
             let mut s = recorder_fixture();
             recorder_input(input, &mut s);
-            set_listener_ready(&mut s, input != 1);
+            set_listener_ready(&mut s, !matches!(input, 1 | 10));
+            if input == 10 {
+                s.updates.spend_listener_heal_for_tests(false);
+            }
             let state = recorder_state(&s);
             assert_eq!(state, wants[input], "{}", inputs[input]);
             assert_eq!(wants[input].label(), labels[order[input]]);
@@ -3527,6 +3536,29 @@ pub(super) mod notes_stop_tests {
         );
     }
 
+    #[test]
+    fn listener_down_follows_the_self_heal_budget() {
+        let mut s = recorder_fixture();
+        set_listener_ready(&mut s, false);
+        assert_eq!(
+            recorder_state(&s),
+            RecorderState::SettingUp,
+            "the heal still has attempts left"
+        );
+        s.updates.spend_listener_heal_for_tests(true);
+        assert_eq!(
+            recorder_state(&s),
+            RecorderState::SettingUp,
+            "the final automatic retry is still in flight"
+        );
+        s.updates.spend_listener_heal_for_tests(false);
+        assert_eq!(
+            recorder_state(&s),
+            RecorderState::NeedsAttention(RecorderAction::Restart),
+            "the budget is spent and the listener is still down"
+        );
+    }
+
     fn expect_copy(surface: &str, name: &str, copy: Option<&str>, want: Option<&str>) {
         let slowed = name == "status timeout" && want.is_some();
         let slowed = slowed && copy.is_some_and(|copy| copy.starts_with(connection::SLOW));
@@ -3539,11 +3571,10 @@ pub(super) mod notes_stop_tests {
     fn surfaces_agree(s: &State, state: RecorderState, input: usize, name: &str) {
         let p = crate::ui::theme::palette(false);
         if input == 1 {
-            let both = format!("{}. {}", state.label(), state.guidance());
             let want = if cfg!(target_os = "linux") {
-                state.guidance()
+                LINUX_OFF
             } else {
-                &both
+                crate::ui::updates::LISTENER_DOWN
             };
             assert_eq!(start_block_reason(s), Some(want));
         }
