@@ -1160,9 +1160,11 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                         s.enable_hex_meetings();
                     }
                     s.open_hex();
-                    if summary_issue {
-                        s.hex.section = hex::Section::Connect;
-                    }
+                    s.hex.section = if summary_issue {
+                        hex::Section::Connect
+                    } else {
+                        hex::Section::Dictation
+                    };
                 },
             ));
         }
@@ -2644,6 +2646,7 @@ mod tests {
             el(&rt, "profile-fix").label.as_deref(),
             Some("Turn on meeting recording")
         );
+        rt.state.hex.section = hex::Section::Connect;
         tap(&mut rt, "profile-fix");
         assert_eq!(
             hex::recorder_state(&rt.state),
@@ -2658,7 +2661,7 @@ mod tests {
             }
         }
         assert!(rt.state.on_hex());
-        assert_ne!(rt.state.hex.section, hex::Section::Connect);
+        assert_eq!(rt.state.hex.section, hex::Section::Dictation);
     }
 
     #[test]
