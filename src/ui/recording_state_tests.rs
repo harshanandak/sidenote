@@ -326,8 +326,11 @@ fn recording_clock_stays_visible_on_the_live_page() {
     rt.update(|s, _| s.open_live());
     rt.frame(0.2);
     assert!(rt.find("meeting-pause").is_some());
-    let clock = element(&rt, "recording-open");
-    assert_eq!(clock.label.as_deref(), Some("12:04. Open the live meeting"));
+    assert!(
+        rt.find("recording-open").is_none(),
+        "the live page already shows the recording clock"
+    );
+    assert!(rt.find("recording-live-dot").is_none());
     assert!(
         rt.find("recording-pill").is_none(),
         "the live page shows a second recording action"

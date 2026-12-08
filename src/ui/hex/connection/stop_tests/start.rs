@@ -271,11 +271,11 @@ fn recording_without_id_keeps_safety_stop() {
     deliver_status(&mut rt);
     assert_eq!(session(&rt).id, first);
     assert!(session(&rt).pending_start_ms.is_some());
-    assert_eq!(
-        element(&rt, "recording-open").label.as_deref(),
-        Some("0:01. Open the live meeting")
+    assert!(
+        rt.find("recording-open").is_none(),
+        "the live page already shows the recording clock"
     );
-    assert!(rt.find("recording-live-dot").is_some());
+    assert!(rt.find("recording-live-dot").is_none());
     assert!(element(&rt, "hex-stop").focusable);
     expire_pending(&mut rt);
     deliver_status(&mut rt);
