@@ -790,7 +790,7 @@ fn preview_rows(
     data: &Data,
     owner: &str,
     now: chrono::DateTime<chrono::Local>,
-) -> Vec<projection::PreviewRow> {
+) -> Option<Vec<projection::PreviewRow>> {
     use projection::PreviewKind::{BriefDecided, BriefOpen, TaskNeeds, TaskWaiting};
     let today = now.date_naive();
     let recent: Vec<_> = core::home_rows::recent_meetings(&data.meetings, now).collect();
@@ -834,7 +834,7 @@ fn preview_rows(
         overrides,
         &checked,
     );
-    let teams = core::TaskStore::default().load_teams().unwrap_or_default();
+    let teams = core::TaskStore::default().load_teams().ok()?;
     teams.apply(&mut tasks);
     let cutoff = data.cutoff.flatten();
     let (needs, waiting) = core::home_rows::task_sections(&tasks, owner, &teams, cutoff, today);
@@ -862,7 +862,7 @@ fn preview_rows(
         }
     }
     rows.truncate(projection::MAX_ROWS);
-    rows
+    Some(rows)
 }
 fn catalog_stamp(meetings: &[Meeting], revision: (u64, u64)) -> String {
     let mut hash = blake3::Hasher::new();
@@ -909,7 +909,7 @@ fn derive_preview(
         version: projection::SCHEMA_VERSION,
         context,
         opener: Some("Daily brief.".into()),
-        rows: preview_rows(data, &owner_name, now),
+        rows: preview_rows(data, &owner_name, now)?,
     })
 }
 fn publish_home_preview(
@@ -925,13 +925,13 @@ fn publish_home_preview(
 }
 fn publish_accepted(
     data: &Data,
-    panicked: bool,
+    incomplete: bool,
     before: (u64, u64),
     after: (u64, u64),
-    retry: &mut Retry,
+    declined: &mut Retry,
     publish: impl FnOnce() -> std::io::Result<bool>,
 ) {
-    if panicked
+    if incomplete
         || !data.errors.is_empty()
         || data.temporary
         || !data.retained.is_empty()
@@ -939,8 +939,10 @@ fn publish_accepted(
     {
         return;
     }
-    if !matches!(publish(), Ok(true)) {
-        retry.failed();
+    if matches!(publish(), Ok(true)) {
+        declined.clear();
+    } else {
+        declined.failed();
     }
 }
 pub(super) fn start(waker: Waker, initial: Options) -> Handle {
@@ -965,6 +967,7 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
         let mut previous_meetings = None;
         let mut previous_background = None;
         let mut retry = Retry::default();
+        let mut declined = Retry::default();
         let mut next = Instant::now();
         let mut next_background = next;
         loop {
@@ -995,7 +998,8 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
                 previous_background = Some(background);
                 next_background = now + EVERY;
             }
-            let data = if refresh_needed(force, changed, &retry) {
+            let data = if refresh_needed(force, changed, &retry) || declined.ready() {
+                declined.due = None;
                 let before = revision();
                 let (mut data, panicked) = read_caught(options);
                 let after = revision();
@@ -1004,9 +1008,14 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
                     let index = index_catalog(&data.meetings, generation, panicked)?;
                     SearchCandidate::admit(index, reclaim)
                 });
-                publish_accepted(&data, panicked, before, after, &mut retry, || {
-                    publish_home_preview(&data, options, before, after)
-                });
+                publish_accepted(
+                    &data,
+                    panicked || temporary,
+                    before,
+                    after,
+                    &mut declined,
+                    || publish_home_preview(&data, options, before, after),
+                );
                 Some(Box::new(data))
             } else {
                 None
@@ -1173,21 +1182,29 @@ mod startup_publish_tests {
         }
     }
     #[test]
-    fn declined_publish_retries_without_a_hot_loop() {
-        let mut retry = Retry::default();
-        publish_accepted(&Data::default(), false, (1, 1), (1, 1), &mut retry, || {
-            Ok(false)
-        });
-        let due = retry.due.expect("declined publish schedules a retry");
-        let delay = due.saturating_duration_since(Instant::now());
-        assert!(delay > Duration::ZERO && delay <= Duration::from_secs(10));
-        retry.due = Some(Instant::now());
-        assert!(refresh_needed(false, false, &retry));
-        for _ in 0..8 {
-            retry.failed();
+    fn unreadable_teams_never_publish() {
+        if isolated("unreadable_teams_never_publish", |state| {
+            seed(state);
+            fs::write(state.join("teams.json"), b"{not json").unwrap();
+        }) {
+            return;
         }
-        let delay = retry.due.unwrap().saturating_duration_since(Instant::now());
-        assert!(delay <= Duration::from_secs(300));
+        let (now, data) = (revision(), Data::default());
+        assert!(!publish_home_preview(&data, Options::default(), now, now).unwrap());
+        assert!(!sidenote::desktop::startup::projection::path(&core::state_dir()).exists());
+        isolated_process::acknowledge_pass();
+    }
+    #[test]
+    fn declined_publish_backs_off_across_clean_reads() {
+        let (mut declined, mut delays, data) = (Retry::default(), Vec::new(), Data::default());
+        for ok in [false, false, false, false, false, true] {
+            declined.due = None;
+            publish_accepted(&data, false, (1, 1), (1, 1), &mut declined, || Ok(ok));
+            let due = declined.due.map(|due| due - Instant::now());
+            delays.push(due.map(|delay| delay.as_secs_f64().ceil() as u64));
+        }
+        let expected = [Some(10), Some(30), Some(60), Some(300), Some(300), None];
+        assert_eq!(delays, expected);
     }
 }
 #[cfg(test)]
