@@ -1140,12 +1140,11 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         }
         if attention && !update_ready {
             let recorder = hex::recorder_state(s);
-            let turn_on =
-                recorder == hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn);
-            let name = if turn_on {
-                status.clone()
-            } else {
-                sentence_then(&status, recorder.action_label().unwrap_or("Fix"))
+            let name = match recorder {
+                hex::RecorderState::NeedsAttention(
+                    hex::RecorderAction::TurnOn | hex::RecorderAction::Restart,
+                ) => status.clone(),
+                _ => sentence_then(&status, recorder.action_label().unwrap_or("Fix")),
             };
             menu = menu.child(profile_item(
                 &name,
