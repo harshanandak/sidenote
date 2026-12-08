@@ -1962,6 +1962,8 @@ fn recording_facts(s: &State, p: Palette) -> Vec<El> {
     };
     let fact = row()
         .flex_wrap()
+        .shrink()
+        .min_w(0.0)
         .gaps(2.0, 6.0)
         .items_center()
         .role("status")
