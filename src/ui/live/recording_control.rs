@@ -402,7 +402,11 @@ mod tests {
                 .iter()
                 .find(|element| element.key.as_deref() == Some("recording-open"))
                 .and_then(|element| element.label.clone());
-            (chip, title)
+            let header = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("live-recording-fact"))
+                .and_then(|element| element.text.clone());
+            (chip, title, header)
         };
         let first: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
         std::thread::sleep(Duration::from_millis(1100));
@@ -411,10 +415,12 @@ mod tests {
             (
                 Some("12:34".into()),
                 Some("Recording 12:34. Open the live meeting".into()),
+                Some("Recording 12:34".into()),
             ),
             (
                 Some("12:34".into()),
                 Some("Recording 12:34. Open the live meeting".into()),
+                Some("Recording 12:34".into()),
             ),
         ];
         assert_eq!(
