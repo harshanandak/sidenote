@@ -107,7 +107,7 @@ impl Updates {
     }
     /// True only once a retry has actually started and the episode is not spent, so a
     /// listener the heal can never touch (applying, scene, headless) still reads unavailable.
-    fn listener_heal_unfinished(&self) -> bool {
+    pub(in crate::ui) fn listener_heal_unfinished(&self) -> bool {
         self.listener_heal_due.is_some()
             || self.listener_busy
             || (self.listener_heal_attempts > 0
@@ -363,6 +363,15 @@ impl State {
         };
         if ok {
             self.updates.heal_reset();
+        } else if listener_heal_eligible(
+            self.updates.listener.preparing,
+            self.updates.listener_busy,
+            self.updates.applying,
+            &self.updates.status.phase,
+            self.updates.scene,
+            rune::tooling::headless_run().is_some(),
+        ) {
+            self.updates.heal_arm(std::time::Instant::now());
         }
     }
     pub(super) fn retry_listener(&mut self) -> Option<std::thread::JoinHandle<()>> {
@@ -1495,32 +1504,73 @@ mod listener_tests {
     }
 
     #[test]
+    fn listener_failure_arms_the_heal_before_the_next_probe() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = false;
+        state.updates.status.phase = Phase::Idle;
+        state.listener_finished(Err("Synthetic listener down".into()));
+        assert_eq!(
+            state.updates.listener.error.as_deref(),
+            Some("Synthetic listener down")
+        );
+        assert!(state.updates.listener_heal_unfinished());
+        assert!(state.updates.heal_armed());
+        state.updates.scene = true;
+        assert_eq!(listener_start_blocked(&state), Some(LISTENER_HEAL_STARTING));
+        state.updates.spend_listener_heal_for_tests(false);
+        assert!(state.updates.heal_exhausted());
+        assert_eq!(listener_start_blocked(&state), Some(LISTENER_DOWN));
+        while state.events_rx.try_recv().is_ok() {}
+    }
+
+    #[test]
     fn heal_backoff_sequence_stops_after_four_attempts() {
-        let mut updates = Updates {
-            status: Status {
-                phase: Phase::Idle,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut now = std::time::Instant::now();
-        updates.heal_arm(now);
-        let mut fired = 0;
-        for (index, wait) in [10u64, 30, 60, 120].into_iter().enumerate() {
-            now += std::time::Duration::from_secs(wait);
-            assert!(updates.heal_consume_due(now), "attempt {}", index + 1);
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = false;
+        state.updates.status.phase = Phase::Idle;
+        state.listener_finished(Err("Synthetic listener down".into()));
+        let mut due = state
+            .updates
+            .listener_heal_due
+            .expect("a failure arms the first deadline");
+        let mut fired = 0u8;
+        for wait in [30u64, 60, 120] {
+            assert!(state.heal_fire_if_due(due), "attempt {}", fired + 1);
             fired += 1;
-            assert_eq!(updates.listener_heal_attempts, fired);
+            assert_eq!(state.updates.listener_heal_attempts, fired);
+            state.listener_finished(Err("Synthetic listener down".into()));
+            let next = state
+                .updates
+                .listener_heal_due
+                .expect("the next deadline stays armed");
+            assert_eq!(
+                next.duration_since(due),
+                std::time::Duration::from_secs(wait)
+            );
+            due = next;
         }
-        assert_eq!(fired, 4);
-        assert!(updates.heal_exhausted());
-        assert!(updates.listener_heal_due.is_none());
+        assert!(state.heal_fire_if_due(due), "attempt 4");
+        fired += 1;
+        assert_eq!(fired, LISTENER_HEAL_MAX_ATTEMPTS);
+        assert!(state.updates.heal_exhausted());
+        assert!(state.updates.listener_heal_due.is_none());
+        state.listener_finished(Err("Synthetic listener down".into()));
+        assert!(
+            state.updates.listener_heal_due.is_none(),
+            "an exhausted episode is not re-armed"
+        );
         // A fifth deadline never arms and never fires.
-        now += std::time::Duration::from_secs(120);
-        updates.heal_arm(now);
-        assert!(!updates.heal_consume_due(now));
-        assert!(!updates.heal_consume_due(now + std::time::Duration::from_secs(3600)));
-        assert_eq!(updates.listener_heal_attempts, 4);
+        state
+            .updates
+            .heal_arm(due + std::time::Duration::from_secs(120));
+        assert!(!state.heal_fire_if_due(due + std::time::Duration::from_secs(3600)));
+        assert_eq!(
+            state.updates.listener_heal_attempts,
+            LISTENER_HEAL_MAX_ATTEMPTS
+        );
+        while state.events_rx.try_recv().is_ok() {}
     }
 
     #[test]
