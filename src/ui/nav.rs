@@ -1283,7 +1283,7 @@ mod tests {
         let palette = super::super::theme::palette(false);
         assert_eq!(
             hex::short_status(&rt.state, palette),
-            (palette.warn, "Recording needs attention".into())
+            (palette.faint, hex::RecorderState::SettingUp.label().into())
         );
 
         tap(&mut rt, TITLEBAR_NEW_MEETING);
