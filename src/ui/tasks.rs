@@ -3220,8 +3220,10 @@ fn meta_fact(name: &str, value: El, p: Palette) -> El {
     row()
         .gap(4.0)
         .items_center()
+        .min_w(0.0)
+        .shrink()
         .child(roles::META.wrap(name, p.faint))
-        .child(value)
+        .child(value.min_w(0.0).shrink())
 }
 
 /// The Advanced metadata row: one tidy row of label/value pairs.
@@ -3243,18 +3245,31 @@ fn advanced_meta(s: &State, t: &TaskItem, p: Palette) -> El {
         let id = m.id.clone();
         facts = facts.child(meta_fact(
             "Source",
-            pressable(roles::SMALL.wrap(&m.title, p.ink))
-                .key(format!("tsrc-meet-{}-{}", t.meeting_id, t.index))
-                .label(format!("Open the meeting {}", m.title))
-                .radius(5.0)
-                .hover(p.chip)
-                .on_press_tx(move |s: &mut State, tx| s.open_meeting(&id, tx)),
+            pressable(
+                roles::SMALL
+                    .wrap(&m.title, p.ink)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .shrink(),
+            )
+            .grow(1.0)
+            .min_w(0.0)
+            .shrink()
+            .key(format!("tsrc-meet-{}-{}", t.meeting_id, t.index))
+            .label(format!("Open the meeting {}", m.title))
+            .radius(5.0)
+            .hover(p.chip)
+            .on_press_tx(move |s: &mut State, tx| s.open_meeting(&id, tx)),
             p,
         ));
     } else {
         facts = facts.child(meta_fact(
             "Source",
-            roles::SMALL.wrap(&t.meeting_title, p.soft),
+            roles::SMALL
+                .wrap(&t.meeting_title, p.soft)
+                .grow(1.0)
+                .min_w(0.0)
+                .shrink(),
             p,
         ));
     }
@@ -6015,13 +6030,19 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let rt = inspector_advanced_fixture(root.path());
         let elements = rt.elements();
-        let list_idx = elements
+        let list = elements
             .iter()
-            .position(|e| e.key.as_deref() == Some("panel-subtasks"))
+            .find(|e| e.key.as_deref() == Some("panel-subtasks"))
             .expect("missing panel-subtasks list");
+        let list_path = list.path.clone();
         let mut kids: Vec<_> = elements
             .iter()
-            .filter(|e| e.parent == Some(list_idx) && !e.exiting)
+            .filter(|e| {
+                !e.exiting
+                    && e.path
+                        .rsplit_once('/')
+                        .is_some_and(|(path, _)| path == list_path)
+            })
             .collect();
         kids.sort_by(|a, b| a.rect[1].partial_cmp(&b.rect[1]).unwrap());
         assert!(kids.len() >= 2, "expected subtask rows: {kids:?}");
@@ -6038,6 +6059,42 @@ mod tests {
             kids.last().unwrap().key.as_deref(),
             Some("subtask-add-open"),
             "Add subtask is the last row of the list"
+        );
+    }
+
+    #[test]
+    fn task_inspector_long_meeting_title_stays_inside_drawer() {
+        const LONG: &str = "A very long meeting title about the synthetic regional delivery \
+            planning and the quarterly board review preparations for the coming season";
+        let root = tempfile::tempdir().unwrap();
+        let mut rt = inspector_advanced_fixture(root.path());
+        rt.update(|s, _| s.meetings[0].title = LONG.into());
+        rt.settle_all();
+        rt.frame(0.0);
+        let drawer = rt.presented("tasks-panel").expect("missing task drawer").0;
+        let source = task_element(&rt, &format!("tsrc-meet-{MEETING}-0"));
+        let value = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting && e.path.starts_with(&source.path) && e.text.as_deref() == Some(LONG)
+            })
+            .expect("missing Source value text");
+        for rect in [source.rect, value.rect] {
+            assert!(
+                rect[0] >= drawer[0] - 0.5
+                    && rect[1] >= drawer[1] - 0.5
+                    && rect[0] + rect[2] <= drawer[0] + drawer[2] + 0.5
+                    && rect[1] + rect[3] <= drawer[1] + drawer[3] + 0.5,
+                "Source value {:?} overflows drawer {:?}",
+                rect,
+                drawer
+            );
+        }
+        assert!(
+            value.rect[3] > 24.0,
+            "the long title wraps: {:?}",
+            value.rect
         );
     }
 
