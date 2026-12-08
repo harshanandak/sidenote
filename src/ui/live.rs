@@ -7,8 +7,7 @@ use super::{
     roles,
     theme::Palette,
     widgets::{
-        ButtonRole, dot, hairline, icon_button, label, link, page_shell, quiet_button,
-        screen_header,
+        ButtonRole, dot, icon_button, label, link, page_shell, quiet_button, screen_header,
         state::{empty_state, error_state},
     },
 };
@@ -1651,10 +1650,7 @@ fn live_page_bottom(s: &State) -> f32 {
         12.0
     }
 }
-const TRANSCRIPT_HEADER_HEIGHT: f32 = 44.0;
-const TRANSCRIPT_CHROME_HEIGHT: f32 = TRANSCRIPT_HEADER_HEIGHT + 1.0;
-// An 18 px line plus its trailing row and scroll padding takes 27 px.
-const TRANSCRIPT_MAX_HEIGHT: f32 = 384.0;
+const TRANSCRIPT_MIN_HEIGHT: f32 = 2.0 * roles::COMPACT_READ.lh;
 
 fn document_height(pane: f32, measured: f32) -> f32 {
     measured.min(pane * 0.42)
@@ -1712,21 +1708,24 @@ enum TranscriptBody {
 }
 
 fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
-    let colors = (p.ink, p.soft, p.faint);
+    let colors = (p.ink, p.soft, p.faint, p.body);
     memo(
         "live-tx-rows",
         (live.recording_id, feed.version, colors),
         || {
-            let hours = feed.lines.iter().any(|line| line.seconds >= 3600);
-            let time_width = if hours { 62.0 } else { 44.0 };
-            let named_speakers = feed.lines.iter().any(|line| line.speaker.is_some());
-            let speaker_width = if named_speakers { 84.0 } else { 40.0 };
-            let row_context = (live.recording_id, hours, colors, named_speakers);
+            let row_context = (live.recording_id, colors);
+            let time_role = roles::Role {
+                lh: 21.0,
+                ..roles::TIME
+            };
+            let speaker_role = roles::Role {
+                lh: 21.0,
+                ..roles::NAME
+            };
             let mut occurrences = HashMap::<_, usize>::new();
             col()
                 .w_full()
-                .px(16.0)
-                .py(6.0)
+                .pb(8.0)
                 .children(feed.lines.iter().map(|line| {
                     let gap = line.text == "Recording resumed";
                     // The feed exposes seconds and speaker. Distinguish repeated rows within that slot.
@@ -1754,45 +1753,80 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                         let elapsed = format!("+{}", time.strip_prefix('0').unwrap_or(&time));
                         row()
                             .w_full()
-                            .gap(10.0)
+                            .gap(14.0)
                             .items_start()
-                            .py(3.0)
-                            .child(roles::META.line(elapsed, p.soft).w(time_width))
+                            .py(7.0)
                             .child(
-                                roles::META
-                                    .bold()
-                                    .wrap(speaker, if line.you { p.ink } else { p.soft })
-                                    .w(speaker_width),
+                                time_role
+                                    .line(elapsed, p.soft)
+                                    .w(42.0)
+                                    .key("live-transcript-time"),
                             )
-                            .child(roles::SMALL.wrap(&line.text, p.ink).grow(1.0).min_w(0.0))
+                            .child(
+                                speaker_role
+                                    .line(speaker, if line.you { p.ink } else { p.soft })
+                                    .help_when_truncated(speaker)
+                                    .w(78.0)
+                                    .key("live-transcript-speaker"),
+                            )
+                            .child(
+                                roles::COMPACT_READ
+                                    .wrap(&line.text, p.body)
+                                    .wrap_anywhere()
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .key("live-transcript-words"),
+                            )
                     })
                 }))
         },
     )
 }
 
+fn transcript_height(s: &State) -> f32 {
+    let viewport_h = rune::memo::layout_with("live-scroll", |rect| rect[3]);
+    let document_top = rune::memo::layout_with("live", |rect| rect[1]);
+    let transcript_top = rune::memo::layout_with(TRANSCRIPT_SCROLL, |rect| rect[1]);
+    if let (Some(viewport_h), Some(document_top), Some(transcript_top)) =
+        (viewport_h, document_top, transcript_top)
+    {
+        (viewport_h - (transcript_top - document_top) - live_page_bottom(s))
+            .max(TRANSCRIPT_MIN_HEIGHT)
+    } else {
+        TRANSCRIPT_MIN_HEIGHT
+    }
+}
+
+fn transcript_stats(feed: &Feed) -> (usize, usize, Option<u64>) {
+    let mut words = 0;
+    let mut speakers = HashSet::new();
+    let mut last_seconds = None;
+    for line in feed
+        .lines
+        .iter()
+        .filter(|line| line.text != "Recording resumed")
+    {
+        words += line.text.split_whitespace().count();
+        speakers.insert(
+            line.speaker
+                .as_deref()
+                .unwrap_or(if line.you { "You" } else { "Others" }),
+        );
+        last_seconds = Some(last_seconds.unwrap_or(0).max(line.seconds));
+    }
+    let minutes = last_seconds.map(|seconds| seconds.saturating_add(1).div_ceil(60));
+    (words, speakers.len(), minutes)
+}
+
 fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
-    col().key("live-transcript-view").w_full().child(
-        col()
-            .key("live-transcript-surface")
-            .w_full()
-            .child(transcript_section(s, live, p)),
-    )
+    col()
+        .key("live-transcript-view")
+        .w_full()
+        .child(transcript_section(s, live, p))
 }
 
 fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     let feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
-    let header = row()
-        .w_full()
-        .h(TRANSCRIPT_HEADER_HEIGHT)
-        .items_center()
-        .px(16.0)
-        .child(
-            roles::CONTROL
-                .medium()
-                .line("Transcript", p.ink)
-                .key("live-panel-title"),
-        );
     let (kind, region_label, content) = if let Some(error) = &live.transcript_error {
         (
             TranscriptBody::Error,
@@ -1842,7 +1876,6 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
         let content = col()
             .key("live-tx-empty")
             .w_full()
-            .px(16.0)
             .py(6.0)
             .gap(8.0)
             .child(message.key("live-panel-note").role("status"))
@@ -1885,9 +1918,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     let body = col()
         .key(TRANSCRIPT_SCROLL)
         .w_full()
-        .max_h(TRANSCRIPT_MAX_HEIGHT - TRANSCRIPT_CHROME_HEIGHT)
-        .min_h(0.0)
-        .shrink()
+        .h(transcript_height(s))
         .scroll(ScrollSpec { stick_bottom })
         .role("region")
         .label(region_label)
@@ -1902,17 +1933,18 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             .combined(Transition::opacity())
             .springs(pair::SNAP)
     };
-    col()
-        .key("live-panel")
+    let surface = col()
+        .key("live-transcript-surface")
         .w_full()
-        .radius(16.0)
-        .fill(p.card)
-        .border(1.0, p.line)
-        .clip_rounded(16.0)
-        .transition(transition)
-        .child(header)
-        .child(hairline(p))
-        .child(body)
+        .transition(transition);
+    if kind == TranscriptBody::Rows {
+        let (words, speakers, minutes) = transcript_stats(&feed);
+        surface
+            .child(meeting::transcript_intro((words, speakers, minutes), p))
+            .child(body)
+    } else {
+        surface.child(body)
+    }
 }
 
 fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {

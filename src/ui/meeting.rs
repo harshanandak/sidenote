@@ -424,6 +424,31 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
 
 // ---- the transcript panel ----------------------------------------------------------------
 
+pub(in crate::ui) fn transcript_intro(
+    (words, speakers, minutes): (usize, usize, Option<u64>),
+    p: Palette,
+) -> El {
+    let mut counts = vec![format!("{words} words")];
+    if speakers > 0 {
+        counts.push(format!(
+            "{speakers} {}",
+            if speakers == 1 { "speaker" } else { "speakers" }
+        ));
+    }
+    if let Some(minutes) = minutes {
+        counts.push(format!("{minutes} min"));
+    }
+    col()
+        .key("transcript-intro")
+        .gap(4.0)
+        .child(
+            roles::SMALL
+                .wrap("To search this transcript, ask below.", p.soft)
+                .key("transcript-ask-hint"),
+        )
+        .child(roles::meta(counts.join(" \u{b7} "), p))
+}
+
 /// Where `needle` (already lower case) occurs in `text`, as byte ranges that are safe to
 /// highlight. Case folding can change a text's length; then nothing is highlighted, though the
 /// line still matches.
@@ -1032,30 +1057,8 @@ fn transcript_panel(
             );
         }
         if total != 0 {
-            let words = window.words;
-            let speakers = window.speakers;
-            let mut counts = vec![format!("{words} words")];
-            if speakers > 0 {
-                counts.push(format!(
-                    "{speakers} {}",
-                    if speakers == 1 { "speaker" } else { "speakers" }
-                ));
-            }
-            if let Some(minutes) = m.minutes {
-                counts.push(format!("{minutes} min"));
-            }
-            frame = frame.child(
-                col()
-                    .key("transcript-intro")
-                    .px(14.0)
-                    .gap(4.0)
-                    .child(
-                        roles::SMALL
-                            .wrap("To search this transcript, ask below.", p.soft)
-                            .key("transcript-ask-hint"),
-                    )
-                    .child(roles::meta(counts.join(" \u{b7} "), p)),
-            );
+            frame = frame
+                .child(transcript_intro((window.words, window.speakers, m.minutes), p).px(14.0));
         }
     } else if overlay {
         frame = frame.child(el().h(8.0));

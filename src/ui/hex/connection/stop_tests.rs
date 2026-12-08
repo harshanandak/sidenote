@@ -3362,8 +3362,8 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
             Some("12:04 recorded")
         );
         assert_eq!(
-            keyed("live-panel-title").text.as_deref(),
-            Some("Transcript")
+            keyed("transcript-ask-hint").text.as_deref(),
+            Some("To search this transcript, ask below.")
         );
         assert!(keyed("live-tx-scroll").visible[3] > 0.0);
         assert!(

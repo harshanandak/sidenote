@@ -7428,7 +7428,7 @@ fn a_no_id_wait_has_a_bounded_end() {
     assert!(rt.state.on_live() && rt.state.live.as_ref().unwrap().close_failed);
     assert_eq!(rt.state.live_notes.text, NOTES);
     assert!(rt.find("live-save-warning").is_some());
-    assert!(rt.find("live-panel").is_none());
+    assert!(rt.find("live-transcript-surface").is_none());
     std::fs::remove_file(&recovery).unwrap();
     rt.update(|s, _| assert!(s.live_close()));
     rt.frame(0.0);
@@ -7716,9 +7716,16 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                     assert!(rt.find("live-notes").is_none(), "{context}");
                     assert_eq!(surface[0], header[0], "{context}");
                     assert!(surface[1] >= header[1] + header[3], "{context}");
-                    let title = element(&rt, "live-panel-title").text.clone();
-                    assert_eq!(title.as_deref(), Some("Transcript"));
-                    assert!(!element(&rt, "live-panel").path.contains("ask-overlay"));
+                    let hint = element(&rt, "transcript-ask-hint").text.clone();
+                    assert_eq!(
+                        hint.as_deref(),
+                        Some("To search this transcript, ask below.")
+                    );
+                    assert!(
+                        !element(&rt, "live-transcript-surface")
+                            .path
+                            .contains("ask-overlay")
+                    );
                     assert_eq!(key_count(&rt, "meeting-transcript"), 0);
                     assert_eq!(key_count(&rt, "live-panel-hide"), 0);
                 }
@@ -7842,8 +7849,8 @@ fn live_transcript_tab_surface_sits_in_the_reading_column() {
         assert!(rt.find("live-notes").is_none(), "{context}");
         assert_eq!(surface[0], header[0], "{context}");
         assert!(surface[1] >= header[1] + header[3], "{context}");
-        let panel = element(&rt, "live-panel").path;
-        assert!(!panel.contains("ask-overlay"), "{context}");
+        let surface_path = element(&rt, "live-transcript-surface").path;
+        assert!(!surface_path.contains("ask-overlay"), "{context}");
     }
 }
 
