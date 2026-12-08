@@ -61,9 +61,9 @@ pub(crate) fn install_root() -> Option<PathBuf> {
 
 static DETECTOR: LazyLock<Mutex<Detector>> = LazyLock::new(Mutex::default);
 
-pub(crate) fn verify_for_reconcile(root: &Path, install: &Installation) -> bool {
+pub(crate) fn verify_for_reconcile(root: &Path, install: &Installation) -> InstallCheck {
     let Ok(mut detector) = DETECTOR.lock() else {
-        return false;
+        return InstallCheck::Rejected;
     };
     let pin = hex_dependency::select_asset(hex_dependency::PACKAGED, std::env::consts::ARCH);
     detector.verify_for_reconcile(install, pin.as_ref().ok(), || detect_raw(root))
@@ -85,18 +85,29 @@ struct Detector {
     rejected: bool,
 }
 
+/// How an installed Hex compares with the build this Sidenote pins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InstallCheck {
+    /// The installed files are the pinned build, byte for byte.
+    #[default]
+    Verified,
+    /// A different build is installed, so the pin cannot check its files at all.
+    Unpinned,
+    /// The pinned build is installed, but its files fail verification.
+    Rejected,
+}
+
 impl Detector {
     fn verify_for_reconcile(
         &mut self,
         install: &Installation,
         pin: Option<&HexDependency>,
         raw: impl FnOnce() -> Installation,
-    ) -> bool {
+    ) -> InstallCheck {
         self.verified = None;
-        self.rejected = !pin.is_some_and(|pin| {
-            verify_installed(install, pin, &mut self.verified, raw, || Ok(())).is_ok()
-        });
-        !self.rejected
+        let check = check_installed(install, pin, &mut self.verified, raw);
+        self.rejected = check == InstallCheck::Rejected;
+        check
     }
 
     fn detect_in(
@@ -125,6 +136,12 @@ impl Detector {
             })
             .is_ok()
         }) {
+            return installation;
+        }
+        if let Installation::Installed { version, .. } = &installation
+            && journal.accepted().as_deref() == Some(version.as_str())
+        {
+            self.verified = None;
             return installation;
         }
         self.verified = None;
@@ -157,6 +174,30 @@ fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
         time(info.ftLastWriteTime),
         (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
     ))
+}
+
+/// Classifies an installed Hex before anything acts on it. Only a build the pin can vouch for is
+/// verified; a different version cannot be hash-checked at all, so it is reported as unpinned.
+fn check_installed(
+    installation: &Installation,
+    pin: Option<&HexDependency>,
+    cached: &mut Option<(Installation, [FileStamp; 2])>,
+    redetect: impl FnOnce() -> Installation,
+) -> InstallCheck {
+    let Installation::Installed { version, .. } = installation else {
+        return InstallCheck::Rejected;
+    };
+    let Some(pin) = pin else {
+        return InstallCheck::Unpinned;
+    };
+    if version != &pin.version {
+        return InstallCheck::Unpinned;
+    }
+    if verify_installed(installation, pin, cached, redetect, || Ok(())).is_ok() {
+        InstallCheck::Verified
+    } else {
+        InstallCheck::Rejected
+    }
 }
 
 fn verify_installed(
@@ -546,6 +587,38 @@ mod tests {
         assert_eq!(
             detector.detect_in(&journal, Some(&pin), || raw.take().unwrap()),
             installed
+        );
+    }
+
+    #[test]
+    fn detection_accepts_only_the_build_a_reconcile_accepted() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("hex");
+        let journal = temp.path().join("journal");
+        let (pin, version) = verified_fixture(&root);
+        fs::rename(&version, root.join("versions/1.2.3")).unwrap();
+        fs::write(root.join("current-version"), "1.2.3").unwrap();
+        let raw = || detect_raw(&root);
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete
+        );
+        let accepted = |version: &str| {
+            let session = Session::open(&journal).unwrap();
+            session
+                .set_phase(Phase::Pending(hex_pin::Pending::AwaitExit))
+                .unwrap();
+            session.accept(Some(version)).unwrap();
+        };
+        accepted("1.2.4");
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete
+        );
+        accepted("1.2.3");
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            raw()
         );
     }
 

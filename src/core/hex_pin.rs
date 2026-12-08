@@ -72,6 +72,12 @@ pub(super) struct Journal {
     operation: Option<Operation>,
     #[serde(deserialize_with = "Deserialize::deserialize")]
     exit_after_apply: Option<u64>,
+    #[serde(default)]
+    rejection_attempts: u8,
+    #[serde(default)]
+    rejection_install: String,
+    #[serde(default)]
+    accepted: Option<String>,
 }
 
 impl Default for Journal {
@@ -84,6 +90,9 @@ impl Default for Journal {
             ownership: None,
             operation: None,
             exit_after_apply: None,
+            rejection_attempts: 0,
+            rejection_install: String::new(),
+            accepted: None,
         }
     }
 }
@@ -137,6 +146,8 @@ impl Journal {
         self.ownership = None;
         self.operation = None;
         self.exit_after_apply = None;
+        self.rejection_attempts = 0;
+        self.rejection_install.clear();
     }
 }
 
@@ -146,6 +157,9 @@ const CONFLICT: Phase = Phase::Failed(Failed::PolicyConflict);
 const UNCERTAIN: Phase = Phase::Pending(Pending::PolicyUncertain);
 const APPLY_FINALIZE: Phase = Phase::Pending(Pending::PolicyFinalize);
 const REVERSE_FINALIZE: Phase = Phase::Pending(Pending::ReverseFinalize);
+/// Startup re-tests a rejected install at most this many times for the same install and pin.
+#[cfg(windows)]
+pub(crate) const REJECTION_ATTEMPTS: u8 = 3;
 
 pub(crate) struct Session {
     _lock: File,
@@ -209,7 +223,65 @@ impl Session {
         if self.journal.borrow().phase == phase {
             return Ok(());
         }
-        self.save(|journal| journal.phase = phase)
+        self.save(|journal| {
+            if journal.phase == Phase::Failed(Failed::RejectedInstall) {
+                journal.rejection_attempts = 0;
+                journal.rejection_install.clear();
+            }
+            journal.phase = phase;
+        })
+    }
+
+    /// True when this journal last worked against a different pinned manifest.
+    #[cfg(windows)]
+    pub(crate) fn pin_changed(&self) -> bool {
+        self.journal.borrow().manifest_fingerprint != fingerprint()
+    }
+
+    /// Startup re-tests a rejection, but the count persists, so the same install under the same pin
+    /// cannot retry on every start forever. A different install or a newer pin starts a new budget.
+    #[cfg(windows)]
+    pub(crate) fn retry_rejection(&self, install: &str, pin_changed: bool) -> Result<bool> {
+        if self.journal.borrow().phase != Phase::Failed(Failed::RejectedInstall) {
+            return Ok(true);
+        }
+        let attempts = {
+            let journal = self.journal.borrow();
+            if pin_changed || journal.rejection_install != install {
+                0
+            } else {
+                journal.rejection_attempts
+            }
+        };
+        if attempts >= REJECTION_ATTEMPTS {
+            return Ok(false);
+        }
+        self.save(|journal| {
+            journal.rejection_attempts = attempts.saturating_add(1);
+            journal.rejection_install = install.into();
+        })
+        .map_err(|_| INVALID)?;
+        Ok(true)
+    }
+
+    /// Records the build Hex itself reported, so detection does not reject again what a reconcile
+    /// already accepted. Only an install a fresh reconcile confirmed may be recorded here.
+    #[cfg(windows)]
+    pub(crate) fn accept(&self, version: Option<&str>) -> io::Result<()> {
+        if self.journal.borrow().accepted.as_deref() == version {
+            return Ok(());
+        }
+        self.save(|journal| journal.accepted = version.map(Into::into))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn accepted(&self) -> Option<String> {
+        self.journal.borrow().accepted.clone()
+    }
+
+    #[cfg(all(windows, test))]
+    pub(crate) fn rejection_attempts(&self) -> u8 {
+        self.journal.borrow().rejection_attempts
     }
 
     #[cfg(windows)]

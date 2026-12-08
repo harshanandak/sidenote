@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use std::collections::VecDeque;
+use std::{cell::Cell, collections::VecDeque};
 
 #[derive(Default)]
 struct Fake<'a> {
@@ -9,7 +9,9 @@ struct Fake<'a> {
     status: Option<EngineState>,
     install: Option<Installation>,
     swap_pointer: bool,
-    verifier: Option<&'a mut dyn FnMut(&Installation) -> bool>,
+    verifier: Option<&'a mut dyn FnMut(&Installation) -> InstallCheck>,
+    check: InstallCheck,
+    checks: Cell<usize>,
 }
 
 impl Backend for Fake<'_> {
@@ -24,8 +26,12 @@ impl Backend for Fake<'_> {
                 exe: PathBuf::from("fixture/hex.exe"),
             })
     }
-    fn verify(&mut self, install: &Installation) -> bool {
-        self.verifier.as_mut().is_none_or(|verify| verify(install))
+    fn verify(&mut self, install: &Installation) -> InstallCheck {
+        self.checks.set(self.checks.get() + 1);
+        let check = self.check;
+        self.verifier
+            .as_mut()
+            .map_or(check, |verify| verify(install))
     }
     fn status(&mut self) -> Option<EngineState> {
         if self.swap_pointer {
@@ -192,13 +198,13 @@ fn busy_unknown_and_identity_change_defer() {
 }
 
 pub(crate) fn reconcile_fixture(root: &Path, install: Installation) -> Result<Phase> {
-    reconcile_fixture_with_verifier(root, install, &mut |_| true)
+    reconcile_fixture_with_verifier(root, install, &mut |_| InstallCheck::Verified)
 }
 
 pub(crate) fn reconcile_fixture_with_verifier(
     root: &Path,
     install: Installation,
-    verifier: &mut dyn FnMut(&Installation) -> bool,
+    verifier: &mut dyn FnMut(&Installation) -> InstallCheck,
 ) -> Result<Phase> {
     let mut fake = Fake {
         install: Some(install),
@@ -207,6 +213,75 @@ pub(crate) fn reconcile_fixture_with_verifier(
         ..Fake::default()
     };
     reconcile_in(root, &mut fake)
+}
+
+/// A journal whose install never matched the pin, left behind by an older start.
+fn stuck_rejection(root: &Path) {
+    hex_pin::Session::open(root)
+        .unwrap()
+        .set_phase(REJECTED)
+        .unwrap();
+}
+
+#[test]
+fn stuck_rejection_recovers_when_hex_answers_with_the_installed_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    stuck_rejection(root);
+    let mut fake = Fake {
+        check: InstallCheck::Unpinned,
+        status: Some(idle()),
+        ..Fake::default()
+    };
+    assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
+    let session = hex_pin::Session::open(root).unwrap();
+    assert_eq!(session.phase(), AWAIT_EXIT);
+    assert!(!session.refuses_detection());
+    assert_eq!(session.accepted().as_deref(), Some("1.2.3"));
+}
+
+#[test]
+fn genuine_rejection_is_retried_only_up_to_the_bound() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    stuck_rejection(root);
+    let mut fake = Fake {
+        check: InstallCheck::Rejected,
+        ..Fake::default()
+    };
+    for _ in 0..hex_pin::REJECTION_ATTEMPTS {
+        assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
+    }
+    let bound = usize::from(hex_pin::REJECTION_ATTEMPTS);
+    assert_eq!(fake.checks.get(), bound);
+    for _ in 0..2 {
+        assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
+    }
+    assert_eq!(fake.checks.get(), bound);
+}
+
+#[test]
+fn rejection_retry_bound_survives_a_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    stuck_rejection(root);
+    let mut fake = Fake {
+        check: InstallCheck::Rejected,
+        ..Fake::default()
+    };
+    for _ in 0..hex_pin::REJECTION_ATTEMPTS {
+        assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
+    }
+    assert_eq!(
+        hex_pin::Session::open(root).unwrap().rejection_attempts(),
+        hex_pin::REJECTION_ATTEMPTS
+    );
+    let mut restarted = Fake {
+        check: InstallCheck::Rejected,
+        ..Fake::default()
+    };
+    assert_eq!(reconcile_in(root, &mut restarted), Ok(REJECTED));
+    assert_eq!(restarted.checks.get(), 0);
 }
 
 #[test]

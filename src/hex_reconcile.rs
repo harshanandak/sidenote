@@ -2,7 +2,7 @@
 use crate::{
     core::hex_pin::{self, Failed, Pending, Phase, Session},
     hex_engine::{EngineState, HexEngine, PROTOCOL},
-    hex_install::{self, Installation},
+    hex_install::{self, InstallCheck, Installation},
     hex_policy::{self, UserRegistry},
 };
 use std::{
@@ -14,7 +14,7 @@ use std::{
 trait Backend {
     fn registry(&mut self) -> &mut impl hex_policy::Backend;
     fn detect(&mut self) -> Installation;
-    fn verify(&mut self, install: &Installation) -> bool;
+    fn verify(&mut self, install: &Installation) -> InstallCheck;
     fn status(&mut self) -> Option<EngineState>;
     fn running(&mut self) -> Option<bool>;
 }
@@ -30,23 +30,49 @@ fn reconcile_in(root: &Path, backend: &mut impl Backend) -> Result<Phase> {
     if session.recover(backend.registry())? {
         return Ok(Phase::Unmanaged);
     }
+    let pin_changed = session.pin_changed();
     session.invalidate_ready().map_err(|_| INVALID)?;
-    let phase = qualify(&session, backend)?;
+    let phase = qualify(&session, backend, pin_changed)?;
     session.set_phase(phase).map_err(|_| INVALID)?;
     Ok(phase)
 }
 
-fn qualify(session: &Session, backend: &mut impl Backend) -> Result<Phase> {
+/// A rejected install is re-tested on startup, but a spent budget stops the retry rather than
+/// re-verifying the same files on every start.
+fn qualify(session: &Session, backend: &mut impl Backend, pin_changed: bool) -> Result<Phase> {
     let install = backend.detect();
-    let version = match &install {
+    if !session
+        .retry_rejection(&install_key(&install), pin_changed)
+        .map_err(|_| INVALID)?
+    {
+        return Ok(REJECTED);
+    }
+    let (version, check) = match &install {
         Installation::Missing if session.phase() != REJECTED => {
             return Ok(Phase::Pending(Pending::Missing));
         }
-        Installation::Installed { version, .. } if backend.verify(&install) => version,
-        _ => return Ok(REJECTED),
+        Installation::Installed { version, .. } => (version, backend.verify(&install)),
+        _ => {
+            session.accept(None).map_err(|_| INVALID)?;
+            return Ok(REJECTED);
+        }
     };
     let status = backend.status();
     let running = backend.running();
+    // Another build cannot be hash-checked, so it only counts as installed while Hex itself
+    // answers with exactly the version on disk over the current protocol.
+    let answering = status.as_ref().is_some_and(|state| {
+        state.running && state.protocol == PROTOCOL && state.version == *version
+    });
+    session
+        .accept((check == InstallCheck::Unpinned && answering).then_some(version.as_str()))
+        .map_err(|_| INVALID)?;
+    if check == InstallCheck::Rejected {
+        return Ok(REJECTED);
+    }
+    if check == InstallCheck::Unpinned && !answering {
+        return Ok(AWAIT_EXIT);
+    }
     match (backend.detect() == install, running, status) {
         (false, Some(true), _) => Ok(AWAIT_EXIT),
         (false, _, _) => Ok(REJECTED),
@@ -93,7 +119,7 @@ impl Backend for Windows {
     fn detect(&mut self) -> Installation {
         hex_install::detect_raw(&self.root)
     }
-    fn verify(&mut self, install: &Installation) -> bool {
+    fn verify(&mut self, install: &Installation) -> InstallCheck {
         hex_install::verify_for_reconcile(&self.root, install)
     }
     fn status(&mut self) -> Option<EngineState> {
@@ -106,6 +132,26 @@ impl Backend for Windows {
 
 fn desktop_command(args: &[OsString]) -> bool {
     args.is_empty() || matches!(args, [flag, _] if flag == "--data-dir")
+}
+
+/// Identifies the install a rejection was recorded for, so a repaired or replaced Hex earns a
+/// fresh retry budget instead of inheriting a spent one.
+fn install_key(install: &Installation) -> String {
+    let Installation::Installed { version, exe } = install else {
+        return String::new();
+    };
+    let Ok(metadata) = std::fs::metadata(exe) else {
+        return version.clone();
+    };
+    let modified = metadata
+        .modified()
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok());
+    format!(
+        "{version}:{}:{}",
+        metadata.len(),
+        modified.map_or(0, |age| age.as_nanos())
+    )
 }
 
 fn reconcile_failure_message(outcome: Result<Phase>) -> Option<String> {
