@@ -256,21 +256,12 @@ mod tests {
         );
     }
 
-    fn assert_pill(rt: &Runtime<State>, expected: &str) {
-        assert_eq!(
-            element(rt, "recording-open").label.unwrap(),
-            format!("{expected}. Open the live meeting")
+    fn assert_pill_absent(rt: &Runtime<State>) {
+        assert!(
+            rt.find("recording-open").is_none(),
+            "the page already shows the recording status"
         );
-    }
-
-    fn text_under(rt: &Runtime<State>, key: &str) -> Vec<String> {
-        let root = element(rt, key).path;
-        let nested = format!("{root}/");
-        rt.elements()
-            .into_iter()
-            .filter(|e| e.path == root || e.path.starts_with(&nested))
-            .filter_map(|e| e.text)
-            .collect()
+        assert!(rt.find("recording-live-dot").is_none());
     }
 
     fn status_occurrences(rt: &Runtime<State>, status: &str) -> usize {
@@ -290,20 +281,6 @@ mod tests {
         let facts_row = format!("{}/", element(rt, "live-facts-row").path);
         assert!(fact.path.starts_with(&facts_row));
         assert_eq!(status_occurrences(rt, status), 1, "{status} repeated");
-    }
-
-    fn assert_pill_has_no_status_words(rt: &Runtime<State>, status: &str) {
-        let open = element(rt, "recording-open");
-        assert!(
-            !open
-                .label
-                .as_deref()
-                .is_some_and(|label| label.contains(status)),
-            "pill label repeats {status}"
-        );
-        for text in text_under(rt, "recording-open") {
-            assert!(!text.contains(status), "pill text repeats {status}: {text}");
-        }
     }
 
     fn assert_recorder_banner_gone(rt: &Runtime<State>) {
@@ -338,8 +315,7 @@ mod tests {
                 element(&rt, "live-recording-sentence").text.as_deref(),
                 Some("You can generate notes after pausing.")
             );
-            assert_pill_has_no_status_words(&rt, "Recording");
-            assert!(rt.find("recording-live-dot").is_some());
+            assert_pill_absent(&rt);
             assert_recorder_banner_gone(&rt);
 
             stale_checking_status(&mut rt);
@@ -348,7 +324,7 @@ mod tests {
                 element(&rt, "live-recording-sentence").text.as_deref(),
                 Some("Pause will check the recording before stopping it.")
             );
-            assert_pill_has_no_status_words(&rt, "Checking the recording\u{2026}");
+            assert_pill_absent(&rt);
             assert_recorder_banner_gone(&rt);
 
             rt.update(|s, _| {
@@ -456,7 +432,7 @@ mod tests {
     }
 
     facts_fixture!(
-        saved_resume_agrees_with_the_pill_and_keeps_the_accumulated_clock,
+        saved_resume_agrees_with_the_status_line_and_keeps_the_accumulated_clock,
         |rt| {
             rt.update(|s, tx| s.select(&s.meetings[0].id.clone(), tx));
             observe_start(&mut rt, Phase::Paused, Some("1800001000000-2"));
@@ -464,8 +440,11 @@ mod tests {
                 element(&rt, "meeting-recorded-time").text.as_deref(),
                 Some("Recording · 12:04 recorded")
             );
-            assert_pill(&rt, "Recording 12:04");
-            assert!(rt.find("recording-live-dot").is_some());
+            assert_pill_absent(&rt);
+            assert!(
+                rt.find("hex-stop").is_some(),
+                "the page keeps Stop for the recording it does not own"
+            );
         }
     );
 
@@ -624,4 +603,74 @@ mod tests {
             }
         }
     });
+
+    facts_fixture!(
+        the_titlebar_pill_repeats_the_live_status_only_off_the_live_page,
+        |rt| {
+            rt.update(|s, _| s.leave_live());
+            settle(&mut rt);
+            assert!(!rt.state.on_live());
+            let open = element(&rt, "recording-open");
+            let label = open.label.unwrap();
+            assert!(
+                label.contains("12:04"),
+                "the off-page pill keeps its clock: {label}"
+            );
+            assert!(rt.find("recording-live-dot").is_some());
+            tap(&mut rt, "recording-open");
+            assert!(rt.state.on_live());
+            assert_pill_absent(&rt);
+        }
+    );
+
+    facts_fixture!(live_facts_sentence_stays_inside_the_row_at_360, |rt| {
+        rt.set_viewport((360.0, 780.0), 1.0);
+        rt.update(|s, _| {
+            s.sidebar_open.set(false);
+            s.drawer_open.set(false);
+        });
+        settle(&mut rt);
+        let row = element(&rt, "live-facts-row").rect;
+        let sentence = element(&rt, "live-recording-sentence").rect;
+        assert!(
+            sentence[0] >= row[0] - 0.01,
+            "sentence starts outside the row: {sentence:?} vs {row:?}"
+        );
+        assert!(
+            sentence[0] + sentence[2] <= row[0] + row[2] + 0.01,
+            "sentence ends outside the row: {sentence:?} vs {row:?}"
+        );
+        assert!(
+            sentence[1] >= row[1] - 0.01 && sentence[1] + sentence[3] <= row[1] + row[3] + 0.01,
+            "sentence overflows the row vertically: {sentence:?} vs {row:?}"
+        );
+    });
+
+    facts_fixture!(
+        an_ended_live_page_keeps_the_dot_while_hex_records_another_meeting,
+        |rt| {
+            rt.update(|s, _| {
+                let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();
+                saved.phase = SavedPhase::Ended;
+                saved.terminal_reason = Some(meeting_parts::TerminalReason::EndedInHex);
+                s.hex.status = None;
+                s.apply_hex_recording_end(saved);
+            });
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let mut status = hex_engine_recording();
+                status.recording.as_mut().unwrap().id = Some("1800009000000-9".into());
+                s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), Ok(status))));
+            });
+            settle(&mut rt);
+            assert!(rt.state.on_live());
+            assert!(rt.state.hex_recording());
+            assert_fact(&rt, "Ended");
+            assert!(
+                rt.find("recording-live-dot").is_some(),
+                "the titlebar still shows a recording the ended page does not"
+            );
+            assert!(rt.find("recording-open").is_some());
+        }
+    );
 }

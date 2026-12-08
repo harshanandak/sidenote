@@ -412,16 +412,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         let second: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
         let expected = vec![
-            (
-                Some("12:34".into()),
-                Some("12:34. Open the live meeting".into()),
-                Some("12:34".into()),
-            ),
-            (
-                Some("12:34".into()),
-                Some("12:34. Open the live meeting".into()),
-                Some("12:34".into()),
-            ),
+            (Some("12:34".into()), None, Some("12:34".into())),
+            (Some("12:34".into()), None, Some("12:34".into())),
         ];
         assert_eq!(
             first, expected,
@@ -1595,24 +1587,18 @@ mod tests {
                     .find(|element| element.key.as_deref() == Some(key))
                     .unwrap_or_else(|| panic!("missing {key} at {width} px"))
             };
-            let status = keyed("recording-open");
-            let [x, y, w, h] = status.rect;
             let pause = keyed("meeting-pause");
             assert!(pause.rect[1] >= 0.0 && pause.rect[1] + pause.rect[3] <= height);
             assert_eq!(pause.label.as_deref(), Some("Pause recording"));
             assert_eq!(pause.help.as_deref(), Some("Pause"));
             assert!(rt.find("meeting-generate").is_none());
             let clock = "12:34";
-            assert_eq!(
-                status.label,
-                Some(format!("{clock}. Open the live meeting"))
-            );
             assert!(
-                elements
-                    .iter()
-                    .any(|e| e.path.starts_with(&status.path) && e.text.as_deref() == Some(clock))
+                rt.find("recording-open").is_none(),
+                "the live page already shows the clock at {width} px"
             );
-            assert!(x >= 0.0 && x + w <= width && y + h <= 48.0);
+            assert!(rt.find("recording-live-dot").is_none());
+            assert_eq!(keyed("live-recording-clock").text.as_deref(), Some(clock));
             assert!(
                 keyed("ask-input").rect[2] >= 90.0,
                 "Ask is squeezed at {width} px with the recording rail"
