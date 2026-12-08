@@ -174,6 +174,7 @@ fn a_pre_show_sample_pauses_the_watcher_and_the_clock() {
     }
     let (_api, mut state, _) = Fixture::start();
     let window = WindowShown::new(true);
+    state.hex_visibility(false);
     let (commands, watcher) = mpsc::channel();
     state.hex.visibility = Some(commands);
     state.hex_visibility(true);
@@ -254,6 +255,7 @@ fn a_tray_start_leaves_the_watcher_paused() {
     }
     let (_api, mut state, _) = Fixture::start();
     let _window = WindowShown::new(false);
+    state.hex_visibility(false);
     let (commands, watcher) = mpsc::channel();
     state.hex.visibility = Some(commands);
     state.hex_visibility(true);
