@@ -110,6 +110,8 @@ const NO_FEED_AFTER: Duration = Duration::from_secs(45);
 /// misses. A transient miss must not override live evidence; only when neither status nor
 /// evidence has been seen within this bound does the page admit it does not know.
 pub(super) const LIVE_EVIDENCE_BOUND: Duration = Duration::from_secs(10);
+/// Seconds elapsed in the synthetic recording scenes.
+const SCENE_RECORDING_SECONDS: i64 = 754;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -355,6 +357,8 @@ pub struct Live {
     timer_armed: Arc<AtomicBool>,
     /// A render scene: nothing is read, and the bars hold still.
     scene: bool,
+    /// The fixed wall clock for a render scene.
+    scene_now: Option<DateTime<Local>>,
     pub close_failed: bool,
     pub(super) start_failed: bool,
     retirement_error: Option<i64>,
@@ -506,6 +510,7 @@ impl Live {
             saving: Saving::Quiet,
             timer_armed: Arc::new(AtomicBool::new(false)),
             scene: false,
+            scene_now: None,
             close_failed: false,
             start_failed: false,
             retirement_error: None,
@@ -523,10 +528,15 @@ impl Live {
             .with_ymd_and_hms(2026, 11, 8, 14, 30, 0)
             .single()
             .unwrap_or(live.wall_start);
+        live.scene_now = Some(live.wall_start + chrono::Duration::seconds(SCENE_RECORDING_SECONDS));
         live.exact = true;
         live.scene = true;
         *live.quick_title.lock().unwrap_or_else(|e| e.into_inner()) = title.map(str::to_string);
         live
+    }
+
+    fn wall_now(&self) -> DateTime<Local> {
+        self.scene_now.unwrap_or_else(Local::now)
     }
 
     fn meeting_id(&self) -> Option<String> {
@@ -1630,6 +1640,17 @@ pub(super) struct PanelLimits {
     pub thread: f32,
 }
 
+/// Bottom padding of the live page; the Making phase leaves room for its footer.
+fn live_page_bottom(s: &State) -> f32 {
+    if s.live
+        .as_ref()
+        .is_some_and(|live| live.phase == Phase::Making)
+    {
+        56.0
+    } else {
+        12.0
+    }
+}
 const TRANSCRIPT_HEADER_HEIGHT: f32 = 44.0;
 const TRANSCRIPT_CHROME_HEIGHT: f32 = TRANSCRIPT_HEADER_HEIGHT + 1.0;
 // An 18 px line plus its trailing row and scroll padding takes 27 px.
@@ -1981,6 +2002,10 @@ fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
         LiveTab::Notes => 0,
         LiveTab::Transcript => 1,
     };
+    let transcript_error = s
+        .live
+        .as_ref()
+        .is_some_and(|live| live.transcript_error.is_some());
     meeting::note_frame::tab_group(p)
         .key("live-view")
         .label("Live view")
@@ -1989,13 +2014,18 @@ fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
             row()
                 .key(KEYS[index].to_owned())
                 .role("radio")
-                .label(name)
+                .label(if index == 1 && transcript_error {
+                    "Transcript, has an error"
+                } else {
+                    name
+                })
                 .position_in_set(index + 1, 2)
                 .focusable(true)
                 .focus_selected(on)
                 .focus_ring(2.0, 1.0, p.accent)
                 .h(24.0)
                 .px(12.0)
+                .gap(6.0)
                 .center()
                 .radius(7.0)
                 .fill(p.card.alpha(if on { 1.0 } else { 0.0 }))
@@ -2021,6 +2051,11 @@ fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
                     .key(format!("live-view-label-{index}"))
                     .a11y_hidden(),
                 )
+                .children((index == 1 && transcript_error).then(|| {
+                    dot(6.0, p.warn)
+                        .key("live-transcript-error-dot")
+                        .a11y_hidden()
+                }))
         }))
 }
 
@@ -2057,10 +2092,20 @@ fn notes_view(
     } else {
         "Your notes save as you type. You can generate notes after pausing."
     };
+    let notes_min_h = 2.0 * roles::READ.lh;
+    let viewport_h = rune::memo::layout_with("live-scroll", |rect| rect[3]);
+    let document_top = rune::memo::layout_with("live", |rect| rect[1]);
+    let notes_top = rune::memo::layout_with("live-notes", |rect| rect[1]);
+    let notes_h = match (viewport_h, document_top, notes_top) {
+        (Some(viewport_h), Some(document_top), Some(notes_top)) => {
+            (viewport_h - (notes_top - document_top) - live_page_bottom(s)).max(notes_min_h)
+        }
+        _ => notes_min_h,
+    };
     let field = rune::text_input(&s.live_notes, roles::READ.style())
         .key("live-notes-input")
         .w_full()
-        .min_h(2.0 * roles::READ.lh)
+        .min_h(notes_h)
         .color(p.ink)
         .placeholder("\u{2009}Write notes\u{2026}", p.faint)
         .caret(p.ink, k.selection())
@@ -2192,12 +2237,13 @@ fn notes_view(
             col()
                 .key("live-notes")
                 .w_full()
-                .min_h(0.0)
+                .h(notes_h)
+                .min_h(notes_min_h)
                 .scroll(ScrollSpec {
                     stick_bottom: false,
                 })
                 .mt(if tabs { 0.0 } else { top })
-                .child(rune::auto_grow(field, 2, 400)),
+                .child(field),
         );
     }
     if transcript_open {
@@ -2561,7 +2607,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .focus_return("meetings-title-more")
         .w_full()
         .pt(if narrow { 20.0 } else { 40.0 })
-        .pb(if phase == Phase::Making { 56.0 } else { 12.0 })
+        .pb(live_page_bottom(s))
         .items_start()
         .gap(16.0);
     if phase == Phase::Making
