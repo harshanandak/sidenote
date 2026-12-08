@@ -8439,13 +8439,17 @@ fn ask_hidden_ctrl_j_tucks_and_restores_on_home_and_meeting() {
         return;
     }
     let mut rt = ask_page_fixture(DEFAULT_SIZE);
-    for open in [State::go_home as fn(&mut State), stay_on_meeting] {
+    for (open, on_meeting) in [
+        (stay_on_meeting as fn(&mut State), true),
+        (State::go_home, false),
+    ] {
         rt.update(|s, _| {
             s.ask_hidden = false;
             open(s);
             ask_hidden_seed_thread(s);
         });
         settle_ask_bar(&mut rt);
+        assert_eq!(rt.state.selected.as_deref() == Some(MEETING), on_meeting);
         assert_ask_shown(&rt);
         ask_hidden_ctrl_j(&mut rt);
         settle_ask_bar(&mut rt);
