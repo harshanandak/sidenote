@@ -299,7 +299,7 @@ pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
     let m = session(s)?;
     if m.phase == SavedPhase::Ended {
         return (m.terminal_reason == Some(TerminalReason::EndedInHex)).then(|| {
-            let reason = roles::SMALL.wrap("Recording ended in Hex.", p.soft);
+            let reason = roles::SMALL.wrap("Recording ended outside Sidenote.", p.soft);
             let reason = reason.key("meeting-ended-in-hex");
             if s.on_live() {
                 return reason;
@@ -731,7 +731,7 @@ mod tests {
     #[test]
     fn live_transcript_empty_copy_is_reachable_in_the_page() {
         const DELAYED: &str =
-            "Nothing has come from Hex yet. The full transcript still appears after you stop.";
+            "No words have arrived yet. The full transcript still appears after you stop.";
 
         crate::test_paths::isolate();
         let listening = [(
@@ -1109,7 +1109,7 @@ mod tests {
         assert!(!pause.focusable);
         let help = pause.help.unwrap();
         assert_eq!(help.lines().next(), Some("Pause"));
-        assert!(help.contains("Stop it from Hex"));
+        assert!(help.contains("Checking the recording\u{2026}"));
         assert!(rt.find("meeting-resume").is_none());
         isolated_process::acknowledge_pass();
     }

@@ -237,7 +237,9 @@ fn meetings_card(s: &State, p: Palette) -> Option<El> {
     if can_enable {
         actions = actions.child(
             button(
-                "Turn on Meetings",
+                super::RecorderState::NeedsAttention(super::RecorderAction::TurnOn)
+                    .action_label()
+                    .expect("turn-on state has an action"),
                 "hex-meetings-enable",
                 ButtonRole::Primary,
                 p,
@@ -260,10 +262,10 @@ fn meetings_card(s: &State, p: Palette) -> Option<El> {
     );
     Some(col().key("hex-meetings-setup").w_full().px(20.0).py(20.0).mt(16.0).mb(16.0).gap(12.0)
         .fill(p.card).border(1.0, p.line).radius(10.0)
-        .child(roles::SECTION.wrap("Turn on Meetings in Hex", p.ink))
-        .child(roles::SMALL.wrap("Meetings is a beta feature in Hex Labs. Turn it on so Sidenote can record and transcribe meetings.", p.soft))
-        .child(roles::SMALL.wrap("In Hex, open Settings > Labs > Meetings and turn it on, then check again.", p.soft).key("hex-meetings-instructions"))
-        .children(busy.then(|| roles::SMALL.wrap("Turning on Meetings and checking Hex.", p.soft).role("status")))
+        .child(roles::SECTION.wrap(super::RecorderState::NeedsAttention(super::RecorderAction::TurnOn).label(), p.ink))
+        .child(roles::SMALL.wrap("Meeting recording is off. Turn it on so Sidenote can record and transcribe meetings.", p.soft))
+        .child(roles::SMALL.wrap(if can_enable { "Turn it on, then check again." } else { "In Hex, open Settings > Labs > Meetings and turn it on, then check again." }, p.soft).key("hex-meetings-instructions"))
+        .children(busy.then(|| roles::SMALL.wrap("Turning on meeting recording and checking again.", p.soft).role("status")))
         .children(s.hex.row_errors.get("meetings.enabled").map(|error| roles::SMALL.wrap(error, p.warn).role("alert")))
         .child(actions))
 }
@@ -345,7 +347,10 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
         );
     }
     let (title, message) = match (&h.install, &h.installation) {
-        (InstallState::Idle, Installation::Checking) => ("Checking Hex", CHECKING.into()),
+        (InstallState::Idle, Installation::Checking) => (
+            super::RecorderState::SettingUp.label(),
+            CHECKING.into(),
+        ),
         (InstallState::Idle, Installation::Installed { version, .. }) => (
             "Open Hex", format!("Hex {version} is installed. Open Hex to record and transcribe."),
         ),
@@ -353,7 +358,10 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
             "Check the Hex installation", "Sidenote found Hex files but could not read a working installation. Use the download page to repair it, then check again.".into(),
         ),
         (InstallState::Complete, _) => ("Hex is installed", h.install.message()),
-        (InstallState::Failed(_), _) => ("Hex setup needs attention", h.install.message()),
+        (InstallState::Failed(_), _) => (
+            super::RecorderState::NeedsAttention(super::RecorderAction::Repair).label(),
+            h.install.message(),
+        ),
         _ => ("Set up recording", h.install.message()),
     };
     let mut actions = row().w_full().flex_wrap().gap(8.0);
@@ -371,7 +379,9 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
                         if matches!(h.install, InstallState::Failed(_)) {
                             "Try again"
                         } else {
-                            "Install Hex"
+                            super::RecorderState::NeedsAttention(super::RecorderAction::Repair)
+                                .action_label()
+                                .expect("repair state has an action")
                         },
                         "hex-install",
                         ButtonRole::Primary,
@@ -568,11 +578,11 @@ mod tests {
         assert!(state.hex.busy_keys.contains("meetings.enabled"));
         assert!(state.hex.meetings_auto_lease.is_some());
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
-        assert_eq!(words, "Getting recording ready...");
+        assert_eq!(words, "Setting up recording\u{2026}");
         assert!(!words.contains("Hex"));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some("Getting recording ready...")
+            Some("Setting up recording\u{2026}")
         );
         discard_auto_call(&mut state);
         state.hex_apply(Msg::Meetings(Ok((std::time::Instant::now(), on()))));
@@ -585,7 +595,7 @@ mod tests {
         assert_no_auto_call(&mut state);
         assert!(!meetings_auto_pending(&state));
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
-        assert_eq!(words, "Recording needs setup");
+        assert_eq!(words, "Turn on meeting recording");
     }
 
     #[test]
@@ -738,7 +748,7 @@ mod tests {
         assert_no_auto_call(&mut state);
         assert!(!meetings_auto_pending(&state));
         let (_, words) = super::super::indicator(&state, crate::ui::theme::palette(false));
-        assert_eq!(words, "Recording needs setup");
+        assert_eq!(words, "Turn on meeting recording");
     }
 
     #[test]
@@ -750,7 +760,7 @@ mod tests {
         assert!(!meetings_auto_pending(&state));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some("Recording needs setup. Open Settings > Hex and dictation.")
+            Some("Turn on meeting recording")
         );
         state.hex.caps = None;
         state.hex.caps_retry_at = Some(std::time::Instant::now());

@@ -855,6 +855,15 @@ pub(super) fn recording_words(s: &State, narrow: bool) -> String {
     }
 }
 
+fn sentence_then(label: &str, action: &str) -> String {
+    let end = if label.ends_with('.') || label.ends_with('\u{2026}') {
+        ""
+    } else {
+        "."
+    };
+    format!("{label}{end} {action}")
+}
+
 pub(super) fn live_recording_dot(size: f32, p: Palette) -> El {
     dot(size, p.danger).looping(rune_motion::LoopSpec::opacity(1.8, 0.0, 0.55, 1.0))
 }
@@ -913,7 +922,7 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
                     .max_w((if narrow { 70.0_f32 } else { 230.0 }).min(room)),
             ),
         )
-        .label(format!("{words}. Open the live meeting"))
+        .label(sentence_then(&words, "Open the live meeting"))
         .help("Open the live meeting")
         .on_press(|s: &mut State| s.open_live());
     let expected_id = hex::recording_id(s);
@@ -1025,6 +1034,8 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         .filter(|name| !name.is_empty())
         .unwrap_or("You");
     let (_, status) = hex::short_status(s, p);
+    let idle_status = status == hex::RecorderState::Ready.label()
+        || status == hex::RecorderState::SettingUp.label();
     let helper_issue = s
         .ai_notes
         .settings
@@ -1034,17 +1045,16 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             || s.ai_notes.test_results.values().any(|result| {
                 !result.starts_with("Worked in ") && !result.starts_with("Claude Code replied")
             }));
-    let status = if helper_issue && matches!(status.as_str(), "Ready" | "Checking") {
+    let status = if helper_issue && idle_status {
         "Meeting summary needs attention".into()
     } else {
         status
     };
     let update_ready = super::updates::footer(s, p, wide).is_some();
     let attention = update_ready
-        || !matches!(
-            status.as_str(),
-            "Ready" | "Recording" | "Checking" | "Dictating"
-        ) && !s.hex_recording();
+        || (helper_issue && idle_status)
+        || !(idle_status || matches!(status.as_str(), "Recording" | "Dictating"))
+            && !s.hex_recording();
     let avatar = |p: Palette, size, dot_size| {
         let mut avatar = profile_avatar(name, p, size);
         if attention {
@@ -1129,8 +1139,9 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             ));
         }
         if attention && !update_ready {
+            let action = hex::recorder_state(s).action_label().unwrap_or("Fix");
             menu = menu.child(profile_item(
-                &format!("{status}. Fix"),
+                &sentence_then(&status, action),
                 "profile-fix",
                 &super::icons::WARNING,
                 p,
@@ -1262,7 +1273,7 @@ mod tests {
         let palette = super::super::theme::palette(false);
         assert_eq!(
             hex::short_status(&rt.state, palette),
-            (palette.warn, "Recording off".into())
+            (palette.warn, "Recording needs attention".into())
         );
 
         tap(&mut rt, TITLEBAR_NEW_MEETING);
@@ -1370,9 +1381,9 @@ mod tests {
         let button = el(&rt, TITLEBAR_NEW_MEETING);
         assert_eq!(
             button.label.as_deref(),
-            Some("New meeting (Checking for Hex)")
+            Some("New meeting (Setting up recording\u{2026})")
         );
-        assert_eq!(button.help.as_deref(), Some("Checking for Hex"));
+        assert_eq!(button.help.as_deref(), Some("Setting up recording\u{2026}"));
         assert!(button.focusable);
         assert!(button.rect[0] >= 0.0 && button.rect[0] + button.rect[2] <= 360.0);
         tap(&mut rt, TITLEBAR_NEW_MEETING);

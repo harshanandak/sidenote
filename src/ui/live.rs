@@ -1828,7 +1828,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             .children((live.began.elapsed() > NO_FEED_AFTER && !live.scene).then(|| {
                 roles::META
                     .wrap(
-                        "Nothing has come from Hex yet. The full transcript still appears after you stop.",
+                        "No words have arrived yet. The full transcript still appears after you stop.",
                         p.faint,
                     )
                     .role("status")

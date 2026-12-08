@@ -1524,7 +1524,7 @@ fn owned_header_pause_dispatches_the_stop_for_the_active_part() {
     ui.update(|state, _| state.hex.record_busy = true);
     ui.frame(0.0);
     let disabled = pause(&ui);
-    let reason = "Stop is already in progress. Stop it from Hex if needed.";
+    let reason = "Stop is already in progress.";
     assert_eq!(disabled.label, Some(format!("Pause ({reason})")));
     assert_eq!(disabled.help.as_deref(), Some(reason));
     assert!(!disabled.focusable);
@@ -2252,7 +2252,7 @@ fn expired_recording_is_unknown_and_new_meeting_rechecks_then_starts() {
     assert!(
         indicator(&state, crate::ui::theme::palette(false))
             .1
-            .contains("status unknown")
+            .contains("Recording needs attention")
     );
     assert_eq!(
         start_blocked(&state),
@@ -3070,7 +3070,7 @@ fn recorder_ready_new_meeting_logs_one_correlated_action_through_recheck() {
     state.new_meeting();
     let mut runtime =
         rune::Runtime::new(state, crate::ui::view, (500.0, 160.0), rune::Env::default());
-    assert_blocked_record_row(&mut runtime, "Checking Hex before New meeting");
+    assert_blocked_record_row(&mut runtime, "Setting up recording\u{2026}");
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let event = runtime

@@ -3103,13 +3103,7 @@ pub fn pane(
     let drawer = drawer_open(s);
     let header_layer = layer.len();
     let hex_unavailable = page == Page::Hex && !s.hex.running();
-    let page_note = s.hex.page_note().map(|reason| {
-        if reason == super::connection::UNKNOWN {
-            "Could not confirm Hex recording status. Checking again automatically.".into()
-        } else {
-            reason
-        }
-    });
+    let page_note = s.hex.page_note();
     let mut doc = col()
         .key("hex-top")
         .on_layout(|s: &mut State, rect| s.hex.shell.jump_origin = rect[1])
@@ -3141,7 +3135,7 @@ pub fn pane(
     if s.hex.settings_status_pending && !hex_unavailable {
         doc = doc.child(
             roles::SMALL
-                .wrap("Checking Hex...", p.soft)
+                .wrap(super::RecorderState::SettingUp.label(), p.soft)
                 .role("status")
                 .key("settings-hex-check"),
         );
@@ -3268,9 +3262,11 @@ pub fn pane(
                                 )))
                         .then(|| {
                             let reason = if s.hex.settings_status_pending {
-                                "Checking Hex."
+                                super::RecorderState::SettingUp.label()
                             } else {
-                                page_note.as_deref().unwrap_or("Checking Hex.")
+                                page_note
+                                    .as_deref()
+                                    .unwrap_or(super::RecorderState::SettingUp.label())
                             };
                             roles::SMALL
                                 .wrap(reason, p.soft)
@@ -3621,7 +3617,7 @@ pub(super) mod tests {
         assert!(
             rt.elements()
                 .iter()
-                .any(|e| e.text.as_deref() == Some("Not installed"))
+                .any(|e| e.text.as_deref() == Some("Recording support needs repair"))
         );
     }
 
