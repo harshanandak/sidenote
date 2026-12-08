@@ -362,6 +362,27 @@ mod tests {
         }
     );
 
+    facts_fixture!(
+        a_paused_live_page_keeps_stop_while_hex_records_another_meeting,
+        |rt| {
+            rt.update(|s, _| s.parts_paused());
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let mut status = hex_engine_recording();
+                status.recording.as_mut().unwrap().id = Some("1800009000000-9".into());
+                s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), Ok(status))));
+            });
+            settle(&mut rt);
+            assert!(rt.state.on_live());
+            assert!(rt.state.hex_recording());
+            assert_fact(&rt, "Paused");
+            assert!(
+                rt.find("hex-stop").is_some(),
+                "the titlebar keeps Stop for a recording the live page does not own"
+            );
+        }
+    );
+
     facts_fixture!(external_end_agrees_with_the_live_header, |rt| {
         rt.update(|s, _| {
             let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();

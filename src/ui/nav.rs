@@ -706,6 +706,7 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
             status,
             RecordingStatus::Recording | RecordingStatus::Unknown
         )
+        && (!s.hex_recording() || s.hex_has_starting_target())
     {
         return (None, None);
     }
