@@ -32,6 +32,9 @@ pub struct Updates {
     notes_open: bool,
     scene: bool,
     pub(super) applying: bool,
+    /// The startup update worker is running. It is not an install, so it must not block
+    /// New meeting, but a second apply must wait for it.
+    startup_update: bool,
     pub(super) summary_running: bool,
     updated_version: Option<String>,
 }
@@ -58,6 +61,7 @@ impl Default for Updates {
             notes_open: false,
             scene: false,
             applying: false,
+            startup_update: false,
             summary_running: false,
             updated_version: None,
         }
@@ -297,6 +301,7 @@ impl State {
         run: impl FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send + 'static,
     ) -> std::thread::JoinHandle<()> {
         self.updates.listener_busy = true;
+        self.updates.startup_update = true;
         self.update_worker(run)
     }
     fn update_worker(
@@ -346,6 +351,7 @@ impl State {
     }
     pub fn update_finished(&mut self, result: Result<Status, String>) {
         self.updates.applying = false;
+        self.updates.startup_update = false;
         self.updates.listener_busy = false;
         if updates::installed() {
             self.updates.listener = updates::listener_status();
@@ -506,7 +512,7 @@ impl State {
         Some(self.update_worker(run))
     }
     pub(super) fn install_blocker(&self) -> Option<&'static str> {
-        if self.updates.applying {
+        if self.updates.applying || self.updates.startup_update {
             Some("Sidenote is getting the update ready to install.")
         } else if self.hex_record_busy() || self.hex_start_unresolved(None) {
             Some("Waiting for the Hex recording command.")
@@ -1314,6 +1320,36 @@ mod listener_tests {
             rt.state.apply_event(event);
         }
         assert!(!rt.state.updates.applying);
+    }
+    #[test]
+    fn install_waits_for_the_startup_update_worker() {
+        let mut rt = notice_window();
+        rt.state.updates.status.phase = Phase::Ready;
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let startup = rt.state.start_pending_update(move |_| {
+            let _ = wait.recv();
+            Ok(())
+        });
+        assert!(!rt.state.updates.applying);
+        assert_ne!(
+            listener_start_blocked(&rt.state),
+            Some("Wait for Sidenote to finish installing the update.")
+        );
+        assert_eq!(
+            rt.state.install_blocker(),
+            Some("Sidenote is getting the update ready to install.")
+        );
+        assert!(rt.state.install_update_with(|_| Ok(())).is_none());
+        let _ = release.send(());
+        startup.join().unwrap();
+        while let Ok(event) = rt.state.events_rx.try_recv() {
+            rt.state.apply_event(event);
+        }
+        assert!(!rt.state.updates.startup_update);
+        assert_ne!(
+            rt.state.install_blocker(),
+            Some("Sidenote is getting the update ready to install.")
+        );
     }
     #[test]
     fn install_action_waits_for_a_verified_download() {
