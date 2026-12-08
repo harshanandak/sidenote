@@ -3103,7 +3103,7 @@ pub fn pane(
     let drawer = drawer_open(s);
     let header_layer = layer.len();
     let hex_unavailable = page == Page::Hex && !s.hex.running();
-    let page_note = s.hex.page_note();
+    let page_note = super::page_note(s);
     let mut doc = col()
         .key("hex-top")
         .on_layout(|s: &mut State, rect| s.hex.shell.jump_origin = rect[1])
@@ -3261,12 +3261,16 @@ pub fn pane(
                                     None | Some(Err(HexError::HexNotRunning))
                                 )))
                         .then(|| {
-                            let reason = if s.hex.settings_status_pending {
-                                super::RecorderState::SettingUp.label()
+                            let reason: String = if s.hex.settings_status_pending {
+                                super::RecorderState::SettingUp.label().into()
+                            } else if let (Some(Err(HexError::Unsupported(detail))), Some(note)) =
+                                (&s.hex.status, page_note.as_deref())
+                            {
+                                format!("{note} {}", detail.message())
                             } else {
-                                page_note
-                                    .as_deref()
-                                    .unwrap_or(super::RecorderState::SettingUp.label())
+                                page_note.clone().unwrap_or_else(|| {
+                                    super::RecorderState::SettingUp.label().into()
+                                })
                             };
                             roles::SMALL
                                 .wrap(reason, p.soft)
