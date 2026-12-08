@@ -251,7 +251,11 @@ fn saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers() 
     hex_records(&mut rt);
     assert_eq!(
         element(&rt, "live-recording-fact").text.as_deref(),
-        Some("Recording 12:04")
+        Some("Recording")
+    );
+    assert_eq!(
+        element(&rt, "live-recording-clock").text.as_deref(),
+        Some("12:04")
     );
     rt.update(|s, _| s.parts_paused());
     rt.frame(0.2);
@@ -323,10 +327,7 @@ fn recording_clock_stays_visible_on_the_live_page() {
     rt.frame(0.2);
     assert!(rt.find("meeting-pause").is_some());
     let clock = element(&rt, "recording-open");
-    assert_eq!(
-        clock.label.as_deref(),
-        Some("Recording 12:04. Open the live meeting")
-    );
+    assert_eq!(clock.label.as_deref(), Some("12:04. Open the live meeting"));
     assert!(
         rt.find("recording-pill").is_none(),
         "the live page shows a second recording action"

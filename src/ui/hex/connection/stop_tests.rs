@@ -3351,7 +3351,7 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
         };
         assert_eq!(
             keyed("recording-open").label.as_deref(),
-            Some("Paused. Open the live meeting")
+            Some("Open the live meeting")
         );
         assert_eq!(keyed("live-recording-fact").text.as_deref(), Some("Paused"));
         assert_eq!(

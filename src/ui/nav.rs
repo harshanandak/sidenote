@@ -816,21 +816,8 @@ fn start_meeting_control<'a>(
     (control, blocked.map(|reason| (reason, false)))
 }
 
-pub(super) fn recording_words(s: &State, narrow: bool) -> String {
-    let status = recording_status(s);
-    if status == super::live::RecordingStatus::Unknown {
-        return if narrow {
-            "Status unknown"
-        } else {
-            status.label()
-        }
-        .into();
-    }
-    if status != super::live::RecordingStatus::Recording {
-        return status.label().into();
-    }
-    let clock = s
-        .live
+pub(super) fn recording_clock(s: &State) -> Option<String> {
+    s.live
         .as_ref()
         .filter(|live| {
             s.pending_recording_start()
@@ -847,9 +834,24 @@ pub(super) fn recording_words(s: &State, narrow: bool) -> String {
             let seconds = super::live::recording_elapsed_secs(live, m);
             format!("{}:{:02}", seconds / 60, seconds % 60)
         })
-        .or_else(|| hex::recording_clock(s));
-    match (&clock, narrow) {
-        (Some(c), true) => c.clone(),
+        .or_else(|| hex::recording_clock(s))
+}
+
+pub(super) fn recording_words(s: &State, narrow: bool) -> String {
+    let status = recording_status(s);
+    if status == super::live::RecordingStatus::Unknown {
+        return if narrow {
+            "Status unknown"
+        } else {
+            status.label()
+        }
+        .into();
+    }
+    if status != super::live::RecordingStatus::Recording {
+        return status.label().into();
+    }
+    match (recording_clock(s), narrow) {
+        (Some(c), true) => c,
         (Some(c), false) => format!("Recording {c}"),
         (None, _) => "Recording".into(),
     }
@@ -898,33 +900,50 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
         .and_then(|r| r.as_ref().ok())
         .and_then(|state| state.recording.as_ref())
         .and_then(|r| r.title.as_deref());
-    let display = match (status, title.filter(|t| !t.trim().is_empty())) {
-        (RecordingStatus::Recording, _) if s.on_live() => words.clone(),
-        (RecordingStatus::Recording, Some(title)) if narrow => title.to_owned(),
-        (RecordingStatus::Recording, Some(title)) => format!("{title} \u{b7} {words}"),
-        (RecordingStatus::Unknown, _) if narrow => "Unknown".into(),
-        _ => words.clone(),
+    let display = if s.on_live() {
+        (status == RecordingStatus::Recording)
+            .then(|| recording_clock(s))
+            .flatten()
+            .unwrap_or_default()
+    } else {
+        match (status, title.filter(|t| !t.trim().is_empty())) {
+            (RecordingStatus::Recording, Some(title)) if narrow => title.to_owned(),
+            (RecordingStatus::Recording, Some(title)) => format!("{title} \u{b7} {words}"),
+            (RecordingStatus::Unknown, _) if narrow => "Unknown".into(),
+            _ => words.clone(),
+        }
+    };
+    let label_words = if s.on_live() {
+        display.clone()
+    } else {
+        words.clone()
+    };
+    let label = if label_words.is_empty() {
+        "Open the live meeting".into()
+    } else {
+        sentence_then(&label_words, "Open the live meeting")
     };
     let dot = match status {
         RecordingStatus::Recording => Some(live_recording_dot(8.0, p).key("recording-live-dot")),
         RecordingStatus::Unknown => Some(dot(8.0, p.warn).key("recording-live-dot")),
         _ => None,
     };
-    let open = super::widgets::button("", "recording-open", super::widgets::ButtonRole::Ghost, p)
-        .h(26.0)
-        .px(8.0)
-        .gap(0.0)
-        .child(
-            row().gap(6.0).items_center().children(dot).child(
-                roles::CONTROL
-                    .line(display, p.soft)
-                    .truncate()
-                    .max_w((if narrow { 70.0_f32 } else { 230.0 }).min(room)),
-            ),
-        )
-        .label(sentence_then(&words, "Open the live meeting"))
-        .help("Open the live meeting")
-        .on_press(|s: &mut State| s.open_live());
+    let open =
+        super::widgets::button("", "recording-open", super::widgets::ButtonRole::Ghost, p)
+            .h(26.0)
+            .px(8.0)
+            .gap(0.0)
+            .child(row().gap(6.0).items_center().children(dot).children(
+                (!display.is_empty()).then(|| {
+                    roles::CONTROL
+                        .line(display, p.soft)
+                        .truncate()
+                        .max_w((if narrow { 70.0_f32 } else { 230.0 }).min(room))
+                }),
+            ))
+            .label(label)
+            .help("Open the live meeting")
+            .on_press(|s: &mut State| s.open_live());
     let expected_id = hex::recording_id(s);
     let start_ms = hex::recording_start_ms(s);
     let pause = expected_id

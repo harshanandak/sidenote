@@ -263,6 +263,101 @@ mod tests {
         );
     }
 
+    fn text_under(rt: &Runtime<State>, key: &str) -> Vec<String> {
+        let root = element(rt, key).path;
+        let nested = format!("{root}/");
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.path == root || e.path.starts_with(&nested))
+            .filter_map(|e| e.text)
+            .collect()
+    }
+
+    fn status_occurrences(rt: &Runtime<State>, status: &str) -> usize {
+        let root = element(rt, "live").path;
+        let nested = format!("{root}/");
+        rt.elements()
+            .into_iter()
+            .filter(|e| e.path == root || e.path.starts_with(&nested))
+            .filter_map(|e| e.text)
+            .map(|text| text.matches(status).count())
+            .sum()
+    }
+
+    fn assert_status_once_in_facts(rt: &Runtime<State>, status: &str) {
+        let fact = element(rt, "live-recording-fact");
+        assert_eq!(fact.text.as_deref(), Some(status));
+        let facts_row = format!("{}/", element(rt, "live-facts-row").path);
+        assert!(fact.path.starts_with(&facts_row));
+        assert_eq!(status_occurrences(rt, status), 1, "{status} repeated");
+    }
+
+    fn assert_pill_has_no_status_words(rt: &Runtime<State>, status: &str) {
+        let open = element(rt, "recording-open");
+        assert!(
+            !open
+                .label
+                .as_deref()
+                .is_some_and(|label| label.contains(status)),
+            "pill label repeats {status}"
+        );
+        for text in text_under(rt, "recording-open") {
+            assert!(!text.contains(status), "pill text repeats {status}: {text}");
+        }
+    }
+
+    fn assert_recorder_banner_gone(rt: &Runtime<State>) {
+        assert!(rt.elements().iter().all(|e| {
+            e.role != "alert"
+                || e.text
+                    .as_deref()
+                    .is_none_or(|text| !text.contains("recorder") && !text.contains("recording"))
+        }));
+    }
+
+    fn stale_checking_status(rt: &mut Runtime<State>) {
+        rt.update(|s, _| {
+            layout_status(s, Some(760));
+            layout_status(s, None);
+            s.hex.connection.expire_for_tests();
+        });
+        settle(rt);
+    }
+
+    facts_fixture!(
+        live_status_stays_in_one_facts_row_without_banner_or_pill_words,
+        |rt| {
+            rt.update(|s, _| layout_status(s, Some(724)));
+            settle(&mut rt);
+            assert_status_once_in_facts(&rt, "Recording");
+            assert_eq!(
+                element(&rt, "live-recording-clock").text.as_deref(),
+                Some("12:04")
+            );
+            assert_eq!(
+                element(&rt, "live-recording-sentence").text.as_deref(),
+                Some("You can generate notes after pausing.")
+            );
+            assert_pill_has_no_status_words(&rt, "Recording");
+            assert_recorder_banner_gone(&rt);
+
+            stale_checking_status(&mut rt);
+            assert_status_once_in_facts(&rt, "Checking the recording\u{2026}");
+            assert_eq!(
+                element(&rt, "live-recording-sentence").text.as_deref(),
+                Some("Pause will check the recording before stopping it.")
+            );
+            assert_pill_has_no_status_words(&rt, "Checking the recording\u{2026}");
+            assert_recorder_banner_gone(&rt);
+
+            rt.update(|s, _| s.parts_paused());
+            settle(&mut rt);
+            assert_status_once_in_facts(&rt, "Paused");
+            assert_pill_has_no_status_words(&rt, "Paused");
+            assert_recorder_banner_gone(&rt);
+        }
+    );
+
     facts_fixture!(external_end_agrees_with_the_live_header, |rt| {
         rt.update(|s, _| {
             let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();
@@ -342,7 +437,11 @@ mod tests {
         idless_initial_capture_updates_the_header_before_adoption,
         |rt| {
             observe_start(&mut rt, Phase::Starting, None);
-            assert_fact(&rt, "Recording 0:01");
+            assert_fact(&rt, "Recording");
+            assert_eq!(
+                element(&rt, "live-recording-clock").text.as_deref(),
+                Some("0:01")
+            );
             assert!(rt.find("live-recorded-duration").is_none());
         }
     );
@@ -382,7 +481,8 @@ mod tests {
         assert_eq!(words(&rt, "live-recorded-duration"), "00:00 recorded");
         rt.update(|s, _| layout_status(s, Some(760)));
         settle(&mut rt);
-        assert_eq!(words(&rt, "live-recording-fact"), "Recording 12:40");
+        assert_eq!(words(&rt, "live-recording-fact"), "Recording");
+        assert_eq!(words(&rt, "live-recording-clock"), "12:40");
         rt.update(|s, _| layout_status(s, None));
         settle(&mut rt);
         let unknown = words(&rt, "live-recording-fact");
