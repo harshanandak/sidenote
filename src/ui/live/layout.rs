@@ -164,7 +164,7 @@ mod tests {
             s.hex.status = None;
         });
         settle(&mut rt);
-        assert_fact(&rt, "Checking the recording\u{2026}");
+        assert_fact(&rt, "Setting up recording...");
         let notice = "The recorder is not answering. Your recording may still be running.";
         assert!(
             rt.elements()
@@ -256,7 +256,7 @@ mod tests {
         rt.update(|s, _| layout_status(s, None));
         settle(&mut rt);
         let unknown = words(&rt, "live-recording-fact");
-        assert_eq!(unknown, "Checking the recording\u{2026}");
+        assert_eq!(unknown, "Setting up recording...");
         assert_eq!(words(&rt, "live-saved"), "Saved");
         rt.update(|s, _| s.parts_paused());
         settle(&mut rt);

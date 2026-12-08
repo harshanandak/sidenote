@@ -455,7 +455,7 @@ fn pause_icon_is_distinct_from_stop_and_works_by_mouse_and_keyboard() {
         unavailable.help.as_deref(),
         Some(
             "Pause
-Hex is not running. Stop it from Hex if it is recording."
+Setting up recording..."
         )
     );
     assert!(!unavailable.focusable);

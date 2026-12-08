@@ -128,7 +128,7 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
     state.hex_apply(Msg::Installation(Installation::Missing, None));
     assert_eq!(
         recorder_start_block_reason(&state),
-        Some("Install Hex in Settings > Hex and dictation to record and transcribe.")
+        Some("Recording support needs repair")
     );
     assert!(state.hex.install.begin(&state.hex.installation));
     assert!(state.hex.install_busy());
@@ -245,7 +245,7 @@ fn stale_bound_expires_availability_but_keeps_stop() {
     assert!(
         hex::indicator(&state, theme::palette(false))
             .1
-            .contains("status unknown")
+            .contains("Setting up recording")
     );
     assert_eq!(hex::stop_blocked(&state), None);
     client.poll(&mut state);

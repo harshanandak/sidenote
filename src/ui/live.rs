@@ -1828,7 +1828,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             .children((live.began.elapsed() > NO_FEED_AFTER && !live.scene).then(|| {
                 roles::META
                     .wrap(
-                        "Nothing has come from Hex yet. The full transcript still appears after you stop.",
+                        "No words have arrived yet. The full transcript still appears after you stop.",
                         p.faint,
                     )
                     .role("status")
@@ -2087,7 +2087,7 @@ fn notes_view(
         && !s.hex_running()
     {
         let notice = if s.hex_status_unknown() {
-            "Checking the recording\u{2026} Pause will check the recording before stopping it."
+            "Setting up recording... Pause will check the recording before stopping it."
         } else {
             "The recorder is not answering. Your recording may still be running."
         };

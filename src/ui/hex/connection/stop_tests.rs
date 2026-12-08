@@ -1524,7 +1524,7 @@ fn owned_header_pause_dispatches_the_stop_for_the_active_part() {
     ui.update(|state, _| state.hex.record_busy = true);
     ui.frame(0.0);
     let disabled = pause(&ui);
-    let reason = "Stop is already in progress. Stop it from Hex if needed.";
+    let reason = "Stop is already in progress.";
     assert_eq!(disabled.label, Some(format!("Pause ({reason})")));
     assert_eq!(disabled.help.as_deref(), Some(reason));
     assert!(!disabled.focusable);
@@ -1582,7 +1582,7 @@ fn expired_header_stop_reconciles_each_hex_outcome() {
         let (x, y) = (x + w / 2.0, y + h / 2.0);
         assert_eq!(
             crate::ui::nav::recording_words(&ui.state, false),
-            "Checking the recording\u{2026}"
+            "Setting up recording..."
         );
         ui.pointer_move(x, y);
         ui.pointer_down(x, y);
@@ -1596,11 +1596,7 @@ fn expired_header_stop_reconciles_each_hex_outcome() {
         let active = unknown || phase == "recording";
         assert_eq!(state.hex.connection.expired(), unknown, "{phase}");
         let words = crate::ui::nav::recording_words(state, false);
-        assert_eq!(
-            words == "Checking the recording\u{2026}",
-            unknown,
-            "{phase}"
-        );
+        assert_eq!(words == "Setting up recording...", unknown, "{phase}");
         assert_eq!(state.ask_live_meeting(), active, "{phase}");
         assert_eq!(state.hex_stop_pending(), phase == "transcribing");
         assert_eq!(
@@ -2247,12 +2243,12 @@ fn expired_recording_is_unknown_and_new_meeting_rechecks_then_starts() {
     state.hex_status_at(Err(HexError::Timeout), now + Duration::from_secs(11));
     assert_eq!(
         crate::ui::nav::recording_words(&state, false),
-        "Checking the recording\u{2026}"
+        "Setting up recording..."
     );
     assert!(
         indicator(&state, crate::ui::theme::palette(false))
             .1
-            .contains("status unknown")
+            .contains("Setting up recording")
     );
     assert_eq!(
         start_blocked(&state),
@@ -2616,7 +2612,7 @@ fn successful_snapshot_expires_without_another_poll() {
     assert!(!state.hex_running());
     assert_eq!(
         crate::ui::nav::recording_words(&state, false),
-        "Checking the recording\u{2026}"
+        "Setting up recording..."
     );
     assert_eq!(recorder_start_block_reason(&state), None);
     assert_eq!(stop_blocked(&state), None);
@@ -3070,7 +3066,7 @@ fn recorder_ready_new_meeting_logs_one_correlated_action_through_recheck() {
     state.new_meeting();
     let mut runtime =
         rune::Runtime::new(state, crate::ui::view, (500.0, 160.0), rune::Env::default());
-    assert_blocked_record_row(&mut runtime, "Checking Hex before New meeting");
+    assert_blocked_record_row(&mut runtime, "Setting up recording...");
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         let event = runtime
