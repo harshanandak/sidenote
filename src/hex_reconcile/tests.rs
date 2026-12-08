@@ -12,6 +12,7 @@ struct Fake<'a> {
     verifier: Option<&'a mut dyn FnMut(&Installation) -> InstallCheck>,
     check: InstallCheck,
     checks: Cell<usize>,
+    key: Option<String>,
 }
 
 impl Backend for Fake<'_> {
@@ -32,6 +33,11 @@ impl Backend for Fake<'_> {
         self.verifier
             .as_mut()
             .map_or(check, |verify| verify(install))
+    }
+    fn install_key(&mut self, install: &Installation) -> String {
+        self.key
+            .clone()
+            .unwrap_or_else(|| hex_install::install_key(install))
     }
     fn status(&mut self) -> Option<EngineState> {
         if self.swap_pointer {
@@ -231,6 +237,7 @@ fn stuck_rejection_recovers_when_hex_answers_with_the_installed_version() {
     let mut fake = Fake {
         check: InstallCheck::Unpinned,
         status: Some(idle()),
+        key: Some(String::from("1.2.3")),
         ..Fake::default()
     };
     assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
@@ -241,12 +248,63 @@ fn stuck_rejection_recovers_when_hex_answers_with_the_installed_version() {
 }
 
 #[test]
+fn acceptance_needs_a_live_answer_matching_the_installed_version() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut not_running = idle();
+    not_running.running = false;
+    let mut other_protocol = idle();
+    other_protocol.protocol = PROTOCOL + 1;
+    let mut other_version = idle();
+    other_version.version = "9.9.9".into();
+    for (name, status) in [
+        ("no answer", None),
+        ("not running", Some(not_running)),
+        ("other protocol", Some(other_protocol)),
+        ("other version", Some(other_version)),
+    ] {
+        stuck_rejection(root);
+        let mut fake = Fake {
+            check: InstallCheck::Unpinned,
+            status,
+            ..Fake::default()
+        };
+        assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT), "{name}");
+        assert_eq!(
+            hex_pin::Session::open(root).unwrap().accepted(),
+            None,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn reconcile_clears_an_acceptance_it_cannot_reconfirm() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let session = hex_pin::Session::open(root).unwrap();
+    session.set_phase(AWAIT_EXIT).unwrap();
+    session.accept("install-gone").unwrap();
+    drop(session);
+    let mut fake = Fake {
+        install: Some(Installation::Missing),
+        ..Fake::default()
+    };
+    assert_eq!(
+        reconcile_in(root, &mut fake),
+        Ok(Phase::Pending(Pending::Missing))
+    );
+    assert_eq!(hex_pin::Session::open(root).unwrap().accepted(), None);
+}
+
+#[test]
 fn genuine_rejection_is_retried_only_up_to_the_bound() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     stuck_rejection(root);
     let mut fake = Fake {
         check: InstallCheck::Rejected,
+        key: Some(String::from("1.2.3")),
         ..Fake::default()
     };
     for _ in 0..hex_pin::REJECTION_ATTEMPTS {
@@ -278,10 +336,37 @@ fn rejection_retry_bound_survives_a_restart() {
     );
     let mut restarted = Fake {
         check: InstallCheck::Rejected,
+        key: Some(String::from("1.2.3")),
         ..Fake::default()
     };
     assert_eq!(reconcile_in(root, &mut restarted), Ok(REJECTED));
     assert_eq!(restarted.checks.get(), 0);
+}
+
+#[test]
+fn rejection_budget_resets_only_on_new_evidence() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    stuck_rejection(root);
+    let mut fake = Fake {
+        check: InstallCheck::Rejected,
+        key: Some(String::from("install-a")),
+        ..Fake::default()
+    };
+    for _ in 0..hex_pin::REJECTION_ATTEMPTS {
+        assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
+    }
+    let attempts = |root: &Path| hex_pin::Session::open(root).unwrap().rejection_attempts();
+    assert_eq!(attempts(root), hex_pin::REJECTION_ATTEMPTS);
+    fake.key = Some(String::from("install-b"));
+    assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
+    assert_eq!(attempts(root), 1);
+    hex_pin::Session::open(root)
+        .unwrap()
+        .stale_pin_for_test()
+        .unwrap();
+    assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
+    assert_eq!(attempts(root), 1);
 }
 
 #[test]

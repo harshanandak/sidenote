@@ -264,19 +264,34 @@ impl Session {
         Ok(true)
     }
 
-    /// Records the build Hex itself reported, so detection does not reject again what a reconcile
-    /// already accepted. Only an install a fresh reconcile confirmed may be recorded here.
+    /// Records the exact install a reconcile accepted despite the pin disagreement, so detection
+    /// does not reject again what Hex itself was seen answering with. Only a reconcile may record
+    /// this, and reconcile also clears it whenever it does not re-confirm the same install.
     #[cfg(windows)]
-    pub(crate) fn accept(&self, version: Option<&str>) -> io::Result<()> {
-        if self.journal.borrow().accepted.as_deref() == version {
+    pub(crate) fn accept(&self, install: &str) -> io::Result<()> {
+        if self.journal.borrow().accepted.as_deref() == Some(install) {
             return Ok(());
         }
-        self.save(|journal| journal.accepted = version.map(Into::into))
+        self.save(|journal| journal.accepted = Some(install.into()))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn clear_acceptance(&self) -> io::Result<()> {
+        if self.journal.borrow().accepted.is_none() {
+            return Ok(());
+        }
+        self.save(|journal| journal.accepted = None)
     }
 
     #[cfg(windows)]
     pub(crate) fn accepted(&self) -> Option<String> {
         self.journal.borrow().accepted.clone()
+    }
+
+    /// Tests only: simulates a Sidenote update that ships a different pinned manifest.
+    #[cfg(all(windows, test))]
+    pub(crate) fn stale_pin_for_test(&self) -> io::Result<()> {
+        self.save(|journal| journal.manifest_fingerprint = [7; 32])
     }
 
     #[cfg(all(windows, test))]

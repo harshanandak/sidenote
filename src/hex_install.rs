@@ -138,8 +138,8 @@ impl Detector {
         }) {
             return installation;
         }
-        if let Installation::Installed { version, .. } = &installation
-            && journal.accepted().as_deref() == Some(version.as_str())
+        if let Some(accepted) = journal.accepted()
+            && accepted == install_key(&installation)
         {
             self.verified = None;
             return installation;
@@ -198,6 +198,30 @@ fn check_installed(
     } else {
         InstallCheck::Rejected
     }
+}
+
+/// Identifies the exact files behind an install: the version plus the size and modification time
+/// of both binaries, so a same-version swap of either file is a different install.
+pub(crate) fn install_key(install: &Installation) -> String {
+    let Installation::Installed { version, exe } = install else {
+        return String::new();
+    };
+    let stamp = |path: &Path| match fs::metadata(path) {
+        Ok(meta) => format!(
+            "{}:{}",
+            meta.len(),
+            meta.modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |age| age.as_nanos())
+        ),
+        Err(_) => String::from("absent"),
+    };
+    format!(
+        "{version}:{}/{}",
+        stamp(exe),
+        stamp(&exe.with_file_name("hex.com"))
+    )
 }
 
 fn verify_installed(
@@ -603,22 +627,27 @@ mod tests {
             Detector::default().detect_in(&journal, Some(&pin), raw),
             Installation::Incomplete
         );
-        let accepted = |version: &str| {
+        let accepted = |key: &str| {
             let session = Session::open(&journal).unwrap();
             session
                 .set_phase(Phase::Pending(hex_pin::Pending::AwaitExit))
                 .unwrap();
-            session.accept(Some(version)).unwrap();
+            session.accept(key).unwrap();
         };
-        accepted("1.2.4");
+        accepted("stale");
         assert_eq!(
             Detector::default().detect_in(&journal, Some(&pin), raw),
             Installation::Incomplete
         );
-        accepted("1.2.3");
+        accepted(&install_key(&raw()));
         assert_eq!(
             Detector::default().detect_in(&journal, Some(&pin), raw),
             raw()
+        );
+        fs::write(root.join("versions/1.2.3/hex.exe"), b"defg").unwrap();
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete
         );
     }
 
