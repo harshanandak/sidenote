@@ -426,7 +426,6 @@ pub struct State {
     pub pane_h: Cell<f32>,
     /// Height of the floating Ask bar, so the column can scroll its last line above it.
     pub overlay_h: Cell<f32>,
-    pub live_document_h: Cell<f32>,
     /// A scroll to repeat for a few frames, until the element it names has been laid out.
     pending_scroll: Option<PendingScroll>,
     /// Puts the latest question at the top of the thread once it is laid out.
@@ -676,7 +675,6 @@ impl State {
             chrome: Cell::new((0.0, 0.0, 0.0)),
             app_h: Cell::new(DEFAULT_SIZE.1),
             pane_h: Cell::new(800.0),
-            live_document_h: Cell::new(340.0),
             overlay_h: Cell::new(78.0),
             pending_scroll: None,
             pending_thread: None,
@@ -1153,7 +1151,7 @@ impl State {
                 self.nav_done();
             }
             // The filter is still set; reapplying it would reset an Area's inactive toggle.
-            nav::Page::Meetings => {
+            nav::Page::Meetings | nav::Page::Hex => {
                 self.refresh_list();
                 self.nav_done();
             }
@@ -1170,7 +1168,6 @@ impl State {
                 self.open_check();
                 self.nav_done();
             }
-            nav::Page::Hex => hex::settings::reopen(self),
             nav::Page::Annotations => self.open_annotations(),
             // The sidebar's own entry: checks the People switch and reloads the catalog.
             nav::Page::Companies => self.open_company(self.companies.selected.clone()),
@@ -2655,11 +2652,6 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some(h) = cx.layout_with("live-pane", |r| r[3].round() as i32) {
         s.pane_h.set(h as f32);
-    }
-    if s.on_live()
-        && let Some(h) = cx.layout_with("live", |r| r[3].round() as i32)
-    {
-        s.live_document_h.set(h as f32);
     }
     if s.selected.is_some()
         && (s.meeting_ui.tabs || meeting::phone(s))
