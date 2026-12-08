@@ -981,7 +981,8 @@ impl HexEngine {
         Ok(self.status()?.model)
     }
 
-    /// Setup, profile, and automatic Turn on reach this. Never use `labs on meetings` on Windows.
+    /// The Meetings setup card, the profile Turn on action, and the automatic enable path
+    /// call this through `enable_hex_meetings`. Never use `labs on meetings` on Windows.
     pub fn enable_meetings(&self) -> Result<(Instant, EngineState)> {
         let sent = Instant::now();
         let state = self.status()?;

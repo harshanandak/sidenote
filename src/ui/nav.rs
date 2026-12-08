@@ -1160,7 +1160,10 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                     if helper_issue {
                         s.open_hex();
                         s.hex.section = hex::Section::Connect;
-                    } else if !turn_on || !s.enable_hex_meetings() {
+                    } else {
+                        if turn_on {
+                            s.enable_hex_meetings();
+                        }
                         s.open_hex();
                     }
                 },
@@ -2621,7 +2624,15 @@ mod tests {
             hex::recorder_state(&rt.state),
             hex::RecorderState::SettingUp
         );
-        assert!(!rt.state.on_hex());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let event = rt.state.events_rx.recv_timeout(left).unwrap();
+            if matches!(event, crate::ui::Event::Hex(hex::Msg::Meetings(_))) {
+                break;
+            }
+        }
+        assert!(rt.state.on_hex());
     }
 
     #[test]

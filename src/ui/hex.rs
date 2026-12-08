@@ -3595,6 +3595,23 @@ pub(super) mod notes_stop_tests {
     }
 
     #[test]
+    fn unsupported_status_reaches_the_bare_stop_fallback() {
+        let mut s = recorder_fixture();
+        set_listener_ready(&mut s, true);
+        s.hex_set_recorder_status_for_tests(Err(HexError::unsupported(
+            sidenote::hex_engine::CompatibilityReason::CommandUnavailable,
+        )));
+        assert_eq!(
+            recorder_state(&s),
+            RecorderState::NeedsAttention(RecorderAction::Fix)
+        );
+        assert_eq!(
+            stop_blocked(&s),
+            Some(RecorderState::NeedsAttention(RecorderAction::Fix).guidance())
+        );
+    }
+
+    #[test]
     fn recoverable_labels_and_actions_never_name_hex() {
         use RecorderAction::*;
         use RecorderState::*;

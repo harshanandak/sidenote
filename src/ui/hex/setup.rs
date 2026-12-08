@@ -890,14 +890,17 @@ mod tests {
         assert!(super::super::auto_launch_starting(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some("Setting up recording\u{2026}")
+            Some(super::super::RecorderState::SettingUp.label())
         );
         assert!(!super::super::STARTING_RECORDER.contains("Hex"));
         state.hex.launch_attempts = super::super::AUTO_LAUNCH_MAX;
         assert!(super::super::auto_launch_failed_copy(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some("Recording needs attention")
+            Some(
+                super::super::RecorderState::NeedsAttention(super::super::RecorderAction::Fix)
+                    .label()
+            )
         );
         assert!(!super::super::RECORDER_DID_NOT_START.contains("Hex"));
     }
@@ -973,7 +976,7 @@ mod tests {
         );
         assert_eq!(
             super::super::recorder_start_block_reason(&rt.state),
-            Some("Setting up recording\u{2026}")
+            Some(super::super::RecorderState::SettingUp.label())
         );
         while let Ok(event) = rt.state.events_rx.try_recv() {
             rt.update(|s, _| s.apply_event(event));
