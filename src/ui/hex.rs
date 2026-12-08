@@ -149,6 +149,13 @@ pub(super) fn retry_failed_start(s: &mut State) {
 #[cfg(windows)]
 static WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
+#[cfg(all(test, windows))]
+thread_local! {
+    /// What the tests answer for `window_shown`, so none needs a real native window.
+    pub(in crate::ui) static TEST_WINDOW_SHOWN: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Called once with the window's handle, so the indicator can tell shown from minimized.
 #[cfg(windows)]
 pub fn remember_window(hwnd: isize) {
@@ -160,6 +167,10 @@ pub fn remember_window(hwnd: isize) {
 /// On screen and not minimized. Before the handle is known the window counts as shown.
 #[cfg(windows)]
 pub fn window_shown() -> bool {
+    #[cfg(test)]
+    if let Some(shown) = TEST_WINDOW_SHOWN.get() {
+        return shown;
+    }
     use std::sync::atomic::Ordering;
     let hwnd = WINDOW.load(Ordering::Relaxed);
     if hwnd == 0 {
@@ -687,7 +698,7 @@ impl State {
         if self.hex.installation == Installation::Checking {
             self.hex_refresh_installation();
         }
-        self.hex.visible = window_shown();
+        self.hex_visibility(window_shown());
         let watcher = match self.hex.engine.watch() {
             Ok(w) => w,
             Err(e) => {
@@ -751,15 +762,18 @@ impl State {
         }
     }
 
-    /// Tells the watcher the window is shown or hidden. It makes no Hex calls while hidden.
+    /// Tells the watcher the window is shown or hidden. It makes no Hex calls while hidden,
+    /// and a paused watcher sends no samples, so the connection's clock pauses with it.
     pub fn hex_visibility(&mut self, visible: bool) {
-        if self.hex.visible == visible {
-            return;
+        if self.hex.visible != visible {
+            self.hex.visible = visible;
+            if let Some(tx) = &self.hex.visibility {
+                let _ = tx.send(visible);
+            }
         }
-        self.hex.visible = visible;
-        if let Some(tx) = &self.hex.visibility {
-            let _ = tx.send(visible);
-        }
+        self.hex
+            .connection
+            .set_paused(!self.hex.visible, Instant::now());
     }
 
     pub fn hex_apply(&mut self, msg: Msg) {
@@ -1243,10 +1257,7 @@ impl State {
             self.parts_recover_interrupted_starts(now);
         }
         self.hex_refresh_if_due();
-        // A minimize can slip past the focus event; this catches it on the next sample.
-        if !window_shown() {
-            self.hex_visibility(false);
-        }
+        self.hex_visibility(window_shown());
     }
 
     fn hex_refresh_if_due(&mut self) {
@@ -1541,6 +1552,7 @@ impl State {
 
     pub(super) fn hex_connection_tick(&mut self, tx: &mut Tx) -> bool {
         let now = Instant::now();
+        self.hex_visibility(window_shown());
         let expired = self.hex_expire_start();
         if let Some(left) = self
             .start_confirmation_left()
