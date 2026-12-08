@@ -117,7 +117,7 @@ pub(in crate::ui) fn recording_elapsed_secs(live: &Live, m: &meeting_parts::Meet
     if live.phase != Phase::Recording {
         return stored / 1000;
     }
-    let now_ms = Local::now().timestamp_millis();
+    let now_ms = live.wall_now().timestamp_millis();
     match m.parts.last() {
         // Only a fresh part runs on the wall clock, and only while live words prove the
         // recording: a part with a saved duration may have been resumed under the same id,
@@ -202,7 +202,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
                     .filter(|live| live.phase == Phase::Recording)
                     .map(|live| {
                         stamp(
-                            Local::now()
+                            live.wall_now()
                                 .signed_duration_since(live.wall_start)
                                 .num_seconds()
                                 .max(0) as u64,
@@ -359,6 +359,80 @@ mod tests {
     use super::*;
     use crate::ui::{Event::Hex, isolated_process, nav, theme, view};
     use rune::{Env, Runtime, text::TextSystem};
+
+    #[test]
+    fn live_scene_recording_pill_uses_the_scene_clock() {
+        const TEST: &str =
+            "ui::live::recording_control::tests::live_scene_recording_pill_uses_the_scene_clock";
+        if isolated_process::run("SIDENOTE_LIVE_SCENE_CLOCK_TEST", TEST, |state| {
+            std::fs::write(
+                state.join("hex-fixture.json"),
+                include_str!("../../../tools/ui-fixtures/hex.json"),
+            )
+            .unwrap();
+        }) {
+            return;
+        }
+        let spec = crate::ui::spec();
+        let scenes = ["live-panel", "live-transcript-tab"].map(|scene| {
+            spec.scenes
+                .iter()
+                .find(|(name, _)| *name == scene)
+                .unwrap_or_else(|| panic!("{scene} is not registered"))
+                .1
+        });
+        let render = |scene: fn(&mut State)| {
+            let mut s = State::new();
+            scene(&mut s);
+            let mut rt = Runtime::with_text(
+                s,
+                view,
+                (1320.0, 900.0),
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            let elements = rt.elements();
+            let chip = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("recording-pill-time"))
+                .and_then(|element| element.text.clone());
+            let title = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("recording-open"))
+                .and_then(|element| element.label.clone());
+            let header = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("live-recording-fact"))
+                .and_then(|element| element.text.clone());
+            (chip, title, header)
+        };
+        let first: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
+        std::thread::sleep(Duration::from_millis(1100));
+        let second: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
+        let expected = vec![
+            (
+                Some("12:34".into()),
+                Some("Recording 12:34. Open the live meeting".into()),
+                Some("Recording 12:34".into()),
+            ),
+            (
+                Some("12:34".into()),
+                Some("Recording 12:34. Open the live meeting".into()),
+                Some("Recording 12:34".into()),
+            ),
+        ];
+        assert_eq!(
+            first, expected,
+            "the scene clocks must use their fixed values, not wall time"
+        );
+        assert_eq!(
+            second, expected,
+            "the scene clocks must not advance with wall time"
+        );
+        isolated_process::acknowledge_pass();
+    }
 
     #[test]
     fn live_document_uses_the_shared_shell_and_keeps_ask_at_the_bottom() {
