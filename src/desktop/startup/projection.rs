@@ -175,6 +175,21 @@ fn write_atomic_checked(
     store_io::atomic_write_checked(&target, &bytes, check)
 }
 
+pub fn publish_candidate(
+    state: &Path,
+    preview: &HomePreview,
+    before: (u64, u64),
+    after: (u64, u64),
+    live_revision: impl Fn() -> (u64, u64),
+) -> io::Result<bool> {
+    let req = publisher::PublishRequest {
+        preview,
+        before,
+        after,
+    };
+    publisher::publish_candidate(state, req, live_revision)
+        .map(|outcome| outcome == publisher::PublishOutcome::Published)
+}
 /// 152a publisher: publish finished Home rows atomically
 /// (row mapping from live Home rendering lands in a follow-up).
 #[cfg_attr(not(test), allow(dead_code))]

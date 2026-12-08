@@ -4,7 +4,10 @@
 mod coalesce;
 
 use super::{Waker, check, memory};
-use sidenote::core::{self, Meeting, Saved};
+use sidenote::{
+    core::{self, Meeting, Saved},
+    desktop::startup::projection,
+};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -218,6 +221,7 @@ impl Options {
         self.people || self.memory
     }
 }
+#[derive(Default)]
 pub(super) struct Data {
     pub meetings: Vec<Meeting>,
     // Candidate for these exact rows. The receiver must check the catalog after retention/deletion.
@@ -734,29 +738,208 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
             PANICS.fetch_add(1, Ordering::Relaxed);
             (
                 Data {
-                    recent_meeting: None,
-                    short_recordings: None,
-                    meetings: vec![],
-                    search_index: None,
-                    notes_jobs: Default::default(),
                     retained: vec![core::meetings_dir(), core::peers_dir()],
-                    temporary: false,
                     errors: vec!["Refresh hit a problem and will retry".into()],
-                    pipeline: HashMap::new(),
-                    shared: None,
-                    projects: None,
-                    companies: None,
-                    affiliations: None,
-                    overrides: None,
-                    cutoff: None,
-                    saved: HashMap::new(),
-                    memory: None,
-                    profile: None,
-                    check: None,
+                    ..Default::default()
                 },
                 true,
             )
         }
+    }
+}
+fn preview_text(value: &str, max: usize) -> String {
+    let mut out = String::new();
+    for c in core::home_rows::tidy(value)
+        .chars()
+        .filter(|c| !c.is_control())
+    {
+        if out.len() + c.len_utf8() > max {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+fn preview_row(
+    kind: projection::PreviewKind,
+    id: String,
+    meeting_id: String,
+    title: &str,
+    meta: &str,
+    due: Option<&str>,
+    overdue: bool,
+) -> projection::PreviewRow {
+    let meta = preview_text(meta, projection::MAX_LABEL_BYTES);
+    projection::PreviewRow {
+        kind,
+        id,
+        meeting_id,
+        title: preview_text(title, projection::MAX_TITLE_BYTES),
+        meta: (!meta.is_empty()).then_some(meta),
+        due_label: due.map(|d| preview_text(d, projection::MAX_LABEL_BYTES)),
+        overdue,
+    }
+}
+fn preview_rows(
+    data: &Data,
+    owner: &str,
+    now: chrono::DateTime<chrono::Local>,
+) -> Vec<projection::PreviewRow> {
+    use projection::PreviewKind::{BriefDecided, BriefOpen, TaskNeeds, TaskWaiting};
+    let today = now.date_naive();
+    let recent: Vec<_> = core::home_rows::recent_meetings(&data.meetings, now).collect();
+    let mut rows = Vec::new();
+    for (kind, mut items) in [
+        (
+            BriefDecided,
+            core::home_rows::collect_brief_items(&recent, "decided", false),
+        ),
+        (
+            BriefOpen,
+            core::home_rows::collect_brief_items(&recent, "open", true),
+        ),
+    ] {
+        items.truncate(core::home_rows::BRIEF_ROWS);
+        for item in &items {
+            rows.push(preview_row(
+                kind,
+                item.id.clone(),
+                item.meeting_id.clone(),
+                &item.text,
+                &item.attribution,
+                None,
+                false,
+            ));
+        }
+    }
+    let default_projects = core::Projects::default();
+    let default_overrides = core::Overrides::default();
+    let projects = data.projects.as_ref().unwrap_or(&default_projects);
+    let overrides = data.overrides.as_ref().unwrap_or(&default_overrides);
+    let checked: HashMap<_, _> = data
+        .saved
+        .iter()
+        .map(|(id, saved)| (id.clone(), saved.checked.clone()))
+        .collect();
+    let mut tasks = core::build_tasks(
+        &data.meetings,
+        &data.pipeline,
+        projects,
+        overrides,
+        &checked,
+    );
+    let teams = core::TaskStore::default().load_teams().unwrap_or_default();
+    teams.apply(&mut tasks);
+    let cutoff = data.cutoff.flatten();
+    let (needs, waiting) = core::home_rows::task_sections(&tasks, owner, &teams, cutoff, today);
+    let future: std::collections::HashSet<_> = data
+        .meetings
+        .iter()
+        .filter(|meeting| meeting.started > Some(now))
+        .map(|meeting| meeting.id.as_str())
+        .collect();
+    for (kind, section) in [(TaskNeeds, needs), (TaskWaiting, waiting)] {
+        for row in section {
+            let task = &tasks[row.index];
+            if kind == TaskNeeds && future.contains(task.meeting_id.as_str()) {
+                continue;
+            }
+            rows.push(preview_row(
+                kind,
+                row.id,
+                task.meeting_id.clone(),
+                &task.title,
+                &task.meeting_title,
+                task.due.as_deref(),
+                row.overdue,
+            ));
+        }
+    }
+    rows.truncate(projection::MAX_ROWS);
+    rows
+}
+fn catalog_stamp(meetings: &[Meeting], revision: (u64, u64)) -> String {
+    let mut hash = blake3::Hasher::new();
+    for meeting in meetings {
+        for part in [&meeting.id, &meeting.routed_revision, &meeting.summary_raw] {
+            hash.update(part.as_bytes());
+            hash.update(b"\0");
+        }
+    }
+    hash.update(&revision.0.to_le_bytes());
+    hash.update(&revision.1.to_le_bytes());
+    hash.finalize().to_hex().to_string()
+}
+fn derive_preview(
+    data: &Data,
+    options: Options,
+    revision: (u64, u64),
+) -> Option<projection::HomePreview> {
+    let now = chrono::Local::now();
+    let today = now.date_naive();
+    let state = core::state_dir();
+    let meetings = core::meetings_dir();
+    let peers = core::peers_dir();
+    let device = core::DeviceSettings::load().ok()?;
+    let roots = projection::RootIdentity::from_paths(device.id, &state, &meetings, &peers).ok()?;
+    let owner_name = preview_text(
+        data.profile
+            .as_ref()
+            .map_or("", |profile| profile.your_name.as_str()),
+        projection::MAX_LABEL_BYTES,
+    );
+    let context = projection::PreviewContext {
+        roots,
+        mutation_generation: revision.0,
+        catalog_stamp: catalog_stamp(&data.meetings, revision),
+        visibility_mask: u8::from(options.people)
+            | (u8::from(options.memory) << 1)
+            | (u8::from(options.check) << 2),
+        owner_name: owner_name.clone(),
+        window_from: today.pred_opt().unwrap_or(today),
+        window_to: today,
+    };
+    Some(projection::HomePreview {
+        version: projection::SCHEMA_VERSION,
+        context,
+        opener: Some("Daily brief.".into()),
+        rows: preview_rows(data, &owner_name, now),
+    })
+}
+fn publish_home_preview(
+    data: &Data,
+    options: Options,
+    before: (u64, u64),
+    after: (u64, u64),
+) -> std::io::Result<bool> {
+    let Some(preview) = derive_preview(data, options, after) else {
+        return Ok(false);
+    };
+    projection::publish_candidate(&core::state_dir(), &preview, before, after, || {
+        (
+            core::mutation_generation(),
+            *core::meeting_delete::read_visibility(),
+        )
+    })
+}
+fn publish_accepted(
+    data: &Data,
+    panicked: bool,
+    before: (u64, u64),
+    after: (u64, u64),
+    retry: &mut Retry,
+    publish: impl FnOnce() -> std::io::Result<bool>,
+) {
+    if panicked
+        || !data.errors.is_empty()
+        || data.temporary
+        || !data.retained.is_empty()
+        || before != after
+    {
+        return;
+    }
+    if !matches!(publish(), Ok(true)) {
+        retry.failed();
     }
 }
 pub(super) fn start(waker: Waker, initial: Options) -> Handle {
@@ -764,7 +947,6 @@ pub(super) fn start(waker: Waker, initial: Options) -> Handle {
         FIRST_FRAME.load(Ordering::Acquire) && visible()
     })
 }
-
 fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 'static) -> Handle {
     let (tx, rx) = mpsc::sync_channel(1);
     let tx = Arc::new(tx);
@@ -812,11 +994,22 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
                 next_background = now + EVERY;
             }
             let data = if refresh_needed(force, changed, &retry) {
+                let before = (
+                    core::mutation_generation(),
+                    *core::meeting_delete::read_visibility(),
+                );
                 let (mut data, panicked) = read_caught(options);
+                let after = (
+                    core::mutation_generation(),
+                    *core::meeting_delete::read_visibility(),
+                );
                 retry.complete(panicked || temporary || data.temporary);
                 data.search_index = reclaim.as_ref().and_then(|reclaim| {
                     let index = index_catalog(&data.meetings, generation, panicked)?;
                     SearchCandidate::admit(index, reclaim)
+                });
+                publish_accepted(&data, panicked, before, after, &mut retry, || {
+                    publish_home_preview(&data, options, before, after)
                 });
                 Some(Box::new(data))
             } else {
@@ -876,9 +1069,148 @@ mod final_refresh_proofs;
 mod delivery_tests;
 
 #[cfg(test)]
+mod startup_publish_tests {
+    use super::*;
+    use crate::ui::isolated_process;
+    use std::fs;
+    const MARKER: &str = "SIDENOTE_STARTUP_PUBLISH_TEST";
+    fn isolated(name: &str, seed: impl FnOnce(&Path)) -> bool {
+        let name = format!("ui::refresh::startup_publish_tests::{name}");
+        if isolated_process::run(MARKER, &name, seed) {
+            return true;
+        }
+        crate::test_paths::isolate();
+        false
+    }
+    fn seed(state: &Path) {
+        fs::create_dir_all(state.join("local")).unwrap();
+        fs::write(
+            state.join("device.json"),
+            r#"{"name":"Casey","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","daily_check":true}"#,
+        )
+        .unwrap();
+        fs::write(state.join("local/settle-log.lock"), b"").unwrap();
+        fs::write(state.join("local/deleted-meetings.lock"), b"").unwrap();
+        let meetings = state.parent().unwrap().join("meetings");
+        let started = chrono::Utc::now().timestamp_millis();
+        let id = format!("{started}-1");
+        let folder = meetings.join(id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(
+            folder.join("manifest.json"),
+            format!(r#"{{"status":"complete","created_at_ms":{started}}}"#),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("english-summary.json"),
+            r#"{"title":"Synthetic planning","topics":[{"title":"Review","points":[{"type":"decided","text":"Approve the synthetic release"}]}],"todo":[{"task":"Send the synthetic agenda","owner":"Casey"}]}"#,
+        )
+        .unwrap();
+    }
+    fn snapshot(handle: &Handle, wake: &mpsc::Receiver<()>) -> Result {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            wake.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("no refresh snapshot");
+            if let Some(result) = handle.take().filter(|result| result.data.is_some()) {
+                return result;
+            }
+        }
+    }
+    #[test]
+    fn clean_refresh_publishes_startup_home_preview() {
+        if isolated("clean_refresh_publishes_startup_home_preview", seed) {
+            return;
+        }
+        let state = core::state_dir();
+        let (send, wake) = mpsc::channel();
+        let handle = start_when(
+            Arc::new(move || {
+                let _ = send.send(());
+            }),
+            Options::default(),
+            || true,
+        );
+        let result = snapshot(&handle, &wake);
+        assert!(result.data.is_some());
+        let path = sidenote::desktop::startup::projection::path(&state);
+        assert!(
+            path.is_file(),
+            "clean refresh did not publish the startup Home preview"
+        );
+        let saved = fs::read(&path).unwrap();
+        let preview = sidenote::desktop::startup::projection::decode(&saved).unwrap();
+        assert!(!preview.rows.is_empty());
+        let data = result.data.unwrap();
+        let revision = (
+            core::mutation_generation(),
+            *core::meeting_delete::read_visibility(),
+        );
+        let mut samples = Vec::new();
+        for _ in 0..50 {
+            let started = Instant::now();
+            assert!(publish_home_preview(&data, Options::default(), revision, revision).unwrap());
+            samples.push(started.elapsed().as_micros());
+        }
+        samples.sort_unstable();
+        println!("startup_home_worker_publish_p95_us={}", samples[47]);
+        isolated_process::acknowledge_pass();
+    }
+    fn blocked(data: &Data, panicked: bool, before: (u64, u64), after: (u64, u64)) {
+        let called = std::cell::Cell::new(false);
+        let mut retry = Retry::default();
+        publish_accepted(data, panicked, before, after, &mut retry, || {
+            called.set(true);
+            Ok(true)
+        });
+        assert!(!called.get());
+    }
+    #[test]
+    fn incomplete_reads_never_publish() {
+        let mut partial = Data::default();
+        partial.retained.push(PathBuf::from("synthetic"));
+        let temporary = Data {
+            temporary: true,
+            ..Default::default()
+        };
+        let mut errored = Data::default();
+        errored.errors.push("synthetic".into());
+        for (data, panicked) in [
+            (partial, false),
+            (temporary, false),
+            (errored, false),
+            (Data::default(), true),
+        ] {
+            blocked(&data, panicked, (1, 2), (1, 2));
+        }
+    }
+    #[test]
+    fn generation_or_visibility_change_never_publishes() {
+        for (before, after) in [((1, 2), (2, 2)), ((1, 2), (1, 3))] {
+            blocked(&Data::default(), false, before, after);
+        }
+    }
+    #[test]
+    fn declined_publish_retries_without_a_hot_loop() {
+        let mut retry = Retry::default();
+        publish_accepted(&Data::default(), false, (1, 1), (1, 1), &mut retry, || {
+            Ok(false)
+        });
+        let due = retry.due.expect("declined publish schedules a retry");
+        let delay = due.saturating_duration_since(Instant::now());
+        assert!(delay > Duration::ZERO && delay <= Duration::from_secs(10));
+        retry.due = Some(Instant::now());
+        assert!(refresh_needed(false, false, &retry));
+        for _ in 0..8 {
+            retry.failed();
+        }
+        let delay = retry.due.unwrap().saturating_duration_since(Instant::now());
+        assert!(delay <= Duration::from_secs(300));
+    }
+}
+#[cfg(test)]
 mod recycle_tests {
     use super::*;
-
     #[test]
     fn stale_refresh_cannot_admit_or_retain_deleted_meetings() {
         use sidenote::core::meeting_delete::{Eligibility, Storage};
@@ -918,7 +1250,6 @@ mod recycle_tests {
             1
         );
     }
-
     #[test]
     fn failed_peer_copy_is_not_retained_beside_a_readable_copy() {
         let temp = tempfile::tempdir().unwrap();
