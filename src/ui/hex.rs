@@ -2236,6 +2236,7 @@ impl RecorderState {
                 "Turn on meeting recording in settings."
             }
             Self::NeedsAttention(RecorderAction::Repair) => "Repair recording support in settings.",
+            Self::NeedsAttention(RecorderAction::Restart) if cfg!(target_os = "linux") => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) => "Restart Sidenote to retry.",
         }
     }
@@ -2385,6 +2386,7 @@ pub fn recording_start(s: &State) -> Option<(chrono::DateTime<chrono::Local>, bo
     ))
 }
 
+const LINUX_OFF: &str = "Recording is not available on Linux yet.";
 pub(super) const CHECKING: &str = RecorderState::SettingUp.label();
 pub(super) const WAIT_FOR_STOP: &str = "Check that Hex has finished the previous recording.";
 
@@ -2397,7 +2399,7 @@ pub fn start_blocked(s: &State) -> Option<&'static str> {
 
 fn start_block_reason(s: &State) -> Option<&'static str> {
     if cfg!(target_os = "linux") {
-        Some("Recording is not available on Linux yet.")
+        Some(LINUX_OFF)
     } else {
         super::updates::listener_start_blocked(s).or_else(|| recorder_start_block_reason(s))
     }
@@ -3513,8 +3515,12 @@ pub(super) mod notes_stop_tests {
         let p = crate::ui::theme::palette(false);
         if input == 1 {
             let both = format!("{}. {}", state.label(), state.guidance());
-            let start = crate::ui::updates::listener_start_blocked(s);
-            assert_eq!(start, Some(both.as_str()));
+            let want = if cfg!(target_os = "linux") {
+                state.guidance()
+            } else {
+                &both
+            };
+            assert_eq!(start_block_reason(s), Some(want));
         }
         let (color, indicator) = indicator(s, p);
         assert!(input == 3 || color == recorder_color(state, p), "{name}");
