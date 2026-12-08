@@ -1000,16 +1000,15 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
             }
         }),
     };
-    Some(
-        row()
-            .key("recording-pill")
-            .radius(14.0)
-            .fill(p.card)
-            .border(1.0, p.line)
-            .items_center()
-            .children(open)
-            .child(action),
-    )
+    let pill = row()
+        .key("recording-pill")
+        .radius(14.0)
+        .fill(p.card)
+        .border(1.0, p.line)
+        .items_center()
+        .children(open)
+        .child(action);
+    Some(pill)
 }
 
 fn logo(p: Palette) -> El {
