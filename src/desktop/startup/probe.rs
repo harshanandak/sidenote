@@ -1,12 +1,15 @@
 use serde::Serialize;
+use sha2::Digest;
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
-    time::Instant,
+    time::{Instant, SystemTime, UNIX_EPOCH},
 };
 mod fixture;
 use fixture::PrivateRoot;
+#[cfg(test)]
+mod useful_tests;
 
 const ROOT: &str = "SIDENOTE_STARTUP_PROBE_ROOT";
 const EXPECT: &str = "SIDENOTE_STARTUP_PROBE_EXPECT";
@@ -41,11 +44,15 @@ pub enum Stage {
     Drawn,
     Copied,
     Shown,
+    FixtureCopied,
+    Useful,
 }
 #[derive(Serialize)]
 struct Receipt {
     schema: u8,
     clock: &'static str,
+    rust_entry_unix_us: u128,
+    content_token: u64,
     marks_us: Marks,
     expected_elements: usize,
     matched_elements: usize,
@@ -53,6 +60,8 @@ struct Receipt {
 struct Probe {
     _fixture: PrivateRoot,
     entry: Instant,
+    rust_entry_unix_us: u128,
+    content_token: u64,
     output: PathBuf,
     expected: Vec<(String, String)>,
     marks: Mutex<Option<Marks>>,
@@ -63,6 +72,10 @@ pub fn active() -> bool {
 }
 
 pub fn start(args: &[OsString], entry: Instant, get: EnvLookup) -> Result<bool, &'static str> {
+    let rust_entry_unix_us = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros())
+        .unwrap_or(u128::MAX);
     let Some(root) = get(ROOT) else {
         return Ok(false);
     };
@@ -87,8 +100,8 @@ pub fn start(args: &[OsString], entry: Instant, get: EnvLookup) -> Result<bool, 
     }
     let invalid = "STARTUP_PROBE_EXPECTED_CONTENT";
     let value = get(EXPECT).ok_or(invalid)?;
-    let expected: Vec<(String, String)> =
-        serde_json::from_str(value.to_str().ok_or(invalid)?).map_err(|_| invalid)?;
+    let raw = value.to_str().ok_or(invalid)?;
+    let expected: Vec<(String, String)> = serde_json::from_str(raw).map_err(|_| invalid)?;
     if !(1..=32).contains(&expected.len())
         || expected
             .iter()
@@ -98,6 +111,7 @@ pub fn start(args: &[OsString], entry: Instant, get: EnvLookup) -> Result<bool, 
     }
     let source = Path::new(&root);
     let fixture = prepare_fixture(source)?;
+    let fixture_copied = Instant::now();
     std::env::set_current_dir(fixture.path())
         .map_err(|_| "STARTUP_PROBE_INVALID_WORKING_DIRECTORY")?;
     // Entry runs before dispatch, worker creation, or any application path lookup.
@@ -108,9 +122,14 @@ pub fn start(args: &[OsString], entry: Instant, get: EnvLookup) -> Result<bool, 
         .set(Probe {
             _fixture: fixture,
             entry,
+            rust_entry_unix_us,
+            content_token: content_token(raw),
             output: source.join("receipts").join("launch.json"),
             expected,
-            marks: Mutex::new(Some(vec![(Stage::RustEntry, 0)])),
+            marks: Mutex::new(Some(vec![
+                (Stage::RustEntry, 0),
+                (Stage::FixtureCopied, elapsed(entry, fixture_copied)),
+            ])),
         })
         .map_err(|_| "STARTUP_PROBE_ALREADY_STARTED")?;
     Ok(true)
@@ -144,6 +163,11 @@ fn validate_device(data: &Path) -> Result<(), &'static str> {
     Ok(())
 }
 
+fn content_token(raw: &str) -> u64 {
+    let digest = sha2::Sha256::digest(raw.as_bytes());
+    u64::from_le_bytes(digest[..8].try_into().unwrap())
+}
+
 fn elapsed(entry: Instant, at: Instant) -> u128 {
     at.checked_duration_since(entry)
         .map(|d| d.as_micros())
@@ -159,12 +183,53 @@ pub fn mark(stage: Stage, at: impl FnOnce() -> Instant) {
     }
 }
 
+fn within(path: &str, parent: &str) -> bool {
+    path == parent || path.starts_with(&format!("{parent}/"))
+}
+fn exposed<S: 'static>(rt: &rune::Runtime<S>, el: &rune::ElementInfo) -> bool {
+    let [x, y, w, h] = el.rect;
+    let [vx, vy, vw, vh] = el.visible;
+    let (width, height) = rt.window_viewport();
+    let inside = (w > 0.0 && h > 0.0 && x >= -0.5 && y >= -0.5)
+        && (x + w <= width + 0.5 && y + h <= height + 0.5);
+    let unclipped = vx <= x + 0.5 && vy <= y + 0.5 && vw + 0.5 >= w && vh + 0.5 >= h;
+    let picked = rt
+        .element_at(x + w * 0.5, y + h * 0.5)
+        .is_some_and(|picked| picked.path() == el.path);
+    inside && unclipped && picked
+}
+fn useful_content<S: 'static>(rt: &rune::Runtime<S>, expected: &[(String, String)]) -> usize {
+    let elements = rt.elements();
+    expected
+        .iter()
+        .filter(|(key, text)| {
+            elements.iter().any(|anchor| {
+                anchor.key.as_ref() == Some(key)
+                    && elements.iter().any(|el| {
+                        el.text.as_ref() == Some(text)
+                            && within(&el.path, &anchor.path)
+                            && el.opacity >= 0.999
+                            && !el.exiting
+                            && !el.inert
+                            && !el.revealing
+                            && exposed(rt, el)
+                    })
+            })
+        })
+        .count()
+}
+
 pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
     let Some(probe) = PROBE.get() else { return };
-    let Some(mut marks_us) = probe.marks.lock().unwrap().take() else {
+    let matched_elements = useful_content(rt, &probe.expected);
+    let mut guard = probe.marks.lock().unwrap();
+    let Some(marks_us) = guard.as_mut() else {
         return;
     };
-    marks_us.push((Stage::Drawn, elapsed(probe.entry, Instant::now())));
+    let now = Instant::now();
+    if !marks_us.iter().any(|&(stage, _)| stage == Stage::Drawn) {
+        marks_us.push((Stage::Drawn, elapsed(probe.entry, now)));
+    }
     for (name, at) in rune::marks::marks() {
         let stage = match name {
             "window.created" => Stage::NativeCreated,
@@ -174,30 +239,20 @@ pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
             "text.complete" => Stage::TextComplete,
             _ => continue,
         };
-        marks_us.push((stage, elapsed(probe.entry, at)));
+        if !marks_us.iter().any(|&(seen, _)| seen == stage) {
+            marks_us.push((stage, elapsed(probe.entry, at)));
+        }
     }
-    let elements = rt.elements();
-    let (width, height) = rt.window_viewport();
-    let matched_elements = probe
-        .expected
-        .iter()
-        .filter(|(key, text)| {
-            elements.iter().any(|el| {
-                let [x, y, w, h] = el.visible;
-                let visible =
-                    w > 0.0 && h > 0.0 && x < width && y < height && x + w > 0.0 && y + h > 0.0;
-                visible
-                    && el.opacity > 0.0
-                    && !el.exiting
-                    && !el.revealing
-                    && el.key.as_ref() == Some(key)
-                    && el.text.as_ref() == Some(text)
-            })
-        })
-        .count();
+    if matched_elements != probe.expected.len() {
+        return;
+    }
+    marks_us.push((Stage::Useful, elapsed(probe.entry, now)));
+    let marks_us = guard.take().unwrap();
     let receipt = Receipt {
-        schema: 1,
+        schema: 2,
         clock: CLOCK,
+        rust_entry_unix_us: probe.rust_entry_unix_us,
+        content_token: probe.content_token,
         marks_us,
         expected_elements: probe.expected.len(),
         matched_elements,
@@ -217,7 +272,7 @@ pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
 impl Receipt {
     fn valid(&self) -> bool {
         use Stage::*;
-        let mut times = [None; Shown as usize + 1];
+        let mut times = [None; Useful as usize + 1];
         for &(stage, at) in &self.marks_us {
             if at == u128::MAX || times[stage as usize].replace(at).is_some() {
                 return false;
@@ -227,8 +282,13 @@ impl Receipt {
         let stamp = |stage: Stage| times[stage as usize];
         let submitted = stamp(Copied).or_else(|| stamp(Presented));
         let revealed = [stamp(ViewBuilt), submitted, stamp(Shown), stamp(Drawn)];
-        self.clock == CLOCK
+        self.schema == 2
+            && self.clock == CLOCK
+            && self.rust_entry_unix_us != u128::MAX
             && times[RustEntry as usize] == Some(0)
+            && stamp(FixtureCopied).is_some()
+            && stamp(FixtureCopied) <= stamp(LocksAcquired)
+            && stamp(Useful) >= stamp(Drawn)
             && self.expected_elements > 0
             && self.matched_elements == self.expected_elements
             && times[..=Drawn as usize].windows(2).all(ordered)
@@ -273,8 +333,10 @@ mod tests {
 
     fn sample(stages: &[Stage]) -> Receipt {
         Receipt {
-            schema: 1,
+            schema: 2,
             clock: CLOCK,
+            rust_entry_unix_us: 1,
+            content_token: 1,
             marks_us: stages
                 .iter()
                 .enumerate()
@@ -290,7 +352,8 @@ mod tests {
         let receipt = sample(&[Stage::RustEntry, Stage::Encoded]);
         assert!(!receipt.valid());
         let expected = serde_json::json!({
-            "schema": 1, "clock": CLOCK, "marks_us": [["rust_entry", 0], ["encoded", 1]],
+            "schema": 2, "clock": CLOCK, "rust_entry_unix_us": 1, "content_token": 1,
+            "marks_us": [["rust_entry", 0], ["encoded", 1]],
             "expected_elements": 1, "matched_elements": 1
         });
         assert_eq!(serde_json::to_value(&receipt).unwrap(), expected);
@@ -301,6 +364,7 @@ mod tests {
         use Stage::*;
         let stages = [
             RustEntry,
+            FixtureCopied,
             LocksAcquired,
             ConstructorComplete,
             SetupComplete,
@@ -312,6 +376,7 @@ mod tests {
             Presented,
             TextComplete,
             Drawn,
+            Useful,
         ];
         let mut receipt = sample(&stages);
         assert!(receipt.valid());

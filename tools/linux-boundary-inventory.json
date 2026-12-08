@@ -367,6 +367,8 @@
 
   "src/desktop/startup/probe.rs": "0cb396be64dd607581a88c919d2cf65aa631bf2e9ec76f376fcf2d62073e55d5",
 
+  "src/desktop/startup/probe/useful_tests.rs": "48edc7c147f689d4eb0b06bcd87be41dfe82c20c3f6adc114b1488d877deb418",
+
   "src/desktop/startup/projection.rs": "d13824e60ce309d3128d60b5a1a5f90d15c093b2e46b0efeb55f9a7e88bd7679",
 
   "src/desktop/startup/projection/publish_tests.rs": "54bc791233837a9714c4ef27e6474117ffc83fbd5c510eb4936241d9a983405e",
