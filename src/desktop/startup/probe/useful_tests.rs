@@ -17,11 +17,11 @@ fn fixture() -> (tempfile::TempDir, PathBuf) {
     }
     (temp, root)
 }
-fn spawn(test: &str, root: &Path) -> std::process::Output {
+fn spawn(test: &str, case: &str, root: &Path) -> std::process::Output {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
         .args([test, "--nocapture"])
-        .env(CASE, "1")
+        .env(CASE, case)
         .env(CASE_ROOT, root);
     #[cfg(windows)]
     {
@@ -31,8 +31,22 @@ fn spawn(test: &str, root: &Path) -> std::process::Output {
     command.output().unwrap()
 }
 fn activate() {
+    use Stage::*;
     let root = PathBuf::from(std::env::var_os(CASE_ROOT).unwrap());
     let fixture = prepare_fixture(&root).unwrap();
+    let native = [
+        RustEntry,
+        FixtureCopied,
+        LocksAcquired,
+        ConstructorComplete,
+        SetupComplete,
+        NativeCreated,
+        ViewBuilt,
+        Encoded,
+        Presented,
+        Copied,
+        Shown,
+    ];
     let probe = Probe {
         _fixture: fixture,
         entry: Instant::now(),
@@ -40,7 +54,7 @@ fn activate() {
         content_token: 1,
         output: root.join("receipts").join("launch.json"),
         expected: vec![(USEFUL.0.into(), USEFUL.1.into())],
-        marks: Mutex::new(Some(vec![(Stage::RustEntry, 0)])),
+        marks: Mutex::new(Some(native.into_iter().zip(0..).collect())),
     };
     assert!(PROBE.set(probe).is_ok());
 }
@@ -100,11 +114,23 @@ fn exiting_runtime() -> Runtime<(u8, bool)> {
     rt
 }
 fn child() -> bool {
-    if std::env::var_os(CASE).is_none() {
+    let Some(case) = std::env::var_os(CASE) else {
         return false;
-    }
+    };
     activate();
     first_drawn(&runtime(0));
+    if case == "useful" {
+        let probe = PROBE.get().unwrap();
+        let late = elapsed(probe.entry, Instant::now());
+        if let Some(marks) = probe.marks.lock().unwrap().as_mut()
+            && !marks.iter().any(|&(stage, _)| stage == Stage::TextComplete)
+        {
+            marks.push((Stage::TextComplete, late));
+        }
+        first_drawn(&runtime(5));
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        panic!("the receipt writer did not exit");
+    }
     std::thread::sleep(std::time::Duration::from_millis(150));
     eprintln!("{SURVIVED}");
     true
@@ -115,13 +141,36 @@ fn shell_frame_does_not_finish_useful_content() {
         return;
     }
     let (_temp, root) = fixture();
-    let output = spawn("shell_frame_does_not_finish_useful_content", &root);
+    let output = spawn("shell_frame_does_not_finish_useful_content", "shell", &root);
     assert!(
         output.status.success() && String::from_utf8_lossy(&output.stderr).contains(SURVIVED),
         "shell child: {}",
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!root.join("receipts").join("launch.json").exists());
+}
+#[test]
+fn useful_frame_after_a_shell_writes_a_valid_receipt() {
+    if child() {
+        return;
+    }
+    let (_temp, root) = fixture();
+    let output = spawn(
+        "useful_frame_after_a_shell_writes_a_valid_receipt",
+        "useful",
+        &root,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let receipt = std::fs::read_to_string(root.join("receipts").join("launch.json")).unwrap();
+    let receipt: serde_json::Value = serde_json::from_str(&receipt).unwrap();
+    let marks: Vec<(String, u64)> = serde_json::from_value(receipt["marks_us"].clone()).unwrap();
+    let marks: std::collections::HashMap<_, _> = marks.into_iter().collect();
+    assert_eq!(marks["drawn"], marks["useful"]);
+    assert!(marks["drawn"] > marks["shown"]);
 }
 #[test]
 fn covered_or_exiting_text_cannot_pass() {
