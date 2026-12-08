@@ -1587,6 +1587,8 @@ impl State {
     fn hex_unreachable_for_probe(&self) -> bool {
         (self.hex.stopped() || self.hex.connection.stopped() || self.hex.connection.expired())
             && !self.hex_recording()
+            && !self.hex_stop_pending()
+            && !self.hex.record_busy
     }
 
     /// Requests an immediate status sample through the existing watcher sample path,

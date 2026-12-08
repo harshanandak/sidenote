@@ -1477,12 +1477,12 @@ mod tests {
     }
 
     #[test]
-    fn clicking_disabled_new_meeting_while_not_running_requests_a_probe() {
+    fn pressing_disabled_new_meeting_while_not_running_requests_a_probe_via_hover() {
         let mut rt = not_running_meeting_runtime();
         tap(&mut rt, TITLEBAR_NEW_MEETING);
         assert!(
             rt.state.hex.connection.trigger_probe_at().is_some(),
-            "clicking the disabled New meeting button requests a probe"
+            "pressing the disabled New meeting button (hover enter) requests a probe"
         );
     }
 
