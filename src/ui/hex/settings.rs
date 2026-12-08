@@ -3145,7 +3145,11 @@ pub fn pane(
             !hex_unavailable && matches!(page, Page::Hex | Page::Appearance | Page::Meetings)
         })
         .filter(|_| {
-            !has_setup || !matches!(s.hex.status, None | Some(Err(HexError::HexNotRunning)))
+            !has_setup
+                || !matches!(
+                    s.hex.status,
+                    None | Some(Ok(_) | Err(HexError::HexNotRunning))
+                )
         })
     {
         doc = doc.child(note(note_, p).wrap_anywhere());
