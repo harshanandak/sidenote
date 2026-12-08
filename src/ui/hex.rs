@@ -2277,7 +2277,11 @@ fn recorder_state_with_listener(s: &State, listener: Option<&str>) -> RecorderSt
     }
     let meetings_off = setup::meetings_step(h).is_some();
     if h.connection.expired() {
-        return RecorderState::NeedsAttention(RecorderAction::Fix);
+        return if h.connection.recovery_exhausted() {
+            RecorderState::NeedsAttention(RecorderAction::Fix)
+        } else {
+            RecorderState::SettingUp
+        };
     }
     if h.connection.slow(&h.status)
         || h.status.is_none()
@@ -3457,9 +3461,13 @@ pub(super) mod notes_stop_tests {
                 }
             }
             7 => s.hex.status = Some(Ok(meetings_off())),
-            _ => {
+            8 => {
                 s.hex.status = Some(Ok(meetings_off()));
                 s.hex.busy_keys.insert("meetings.enabled".into());
+            }
+            _ => {
+                s.hex.connection.expire_for_tests();
+                s.hex.connection.exhaust_recovery_for_tests();
             }
         }
     }
@@ -3482,9 +3490,10 @@ pub(super) mod notes_stop_tests {
             "missing setup",
             "meetings off",
             "meetings turning on",
+            "stale status, recovery exhausted",
         ];
         let wants = [
-            Ready, restart, SettingUp, SettingUp, fix, repair, repair, turn, SettingUp,
+            Ready, restart, SettingUp, SettingUp, SettingUp, repair, repair, turn, SettingUp, fix,
         ];
         let labels = [
             "Ready to record",
@@ -3494,7 +3503,7 @@ pub(super) mod notes_stop_tests {
             "Turn on meeting recording",
             "Recording is unavailable",
         ];
-        let order = [0, 5, 2, 2, 1, 3, 3, 4, 2];
+        let order = [0, 5, 2, 2, 2, 3, 3, 4, 2, 1];
         for input in 0..inputs.len() {
             let mut s = recorder_fixture();
             recorder_input(input, &mut s);
@@ -3554,7 +3563,7 @@ pub(super) mod notes_stop_tests {
             (
                 "start reason",
                 start,
-                (!matches!(input, 0 | 4)).then_some(state.label()),
+                (!matches!(input, 0 | 4 | 9)).then_some(state.label()),
             ),
             (
                 "stop reason",
@@ -3581,6 +3590,7 @@ pub(super) mod notes_stop_tests {
         let p = crate::ui::theme::palette(false);
         let mut s = recording_command_state(true);
         s.hex.connection.expire_for_tests();
+        s.hex.connection.exhaust_recovery_for_tests();
         set_listener_ready(&mut s, true);
         let fix = RecorderState::NeedsAttention(RecorderAction::Fix);
         assert_eq!(indicator(&s, p), (p.warn, fix.label().into()));

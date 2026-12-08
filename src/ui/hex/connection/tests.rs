@@ -243,6 +243,7 @@ fn stale_bound_expires_availability_but_keeps_stop() {
         "expired status must not claim availability"
     );
     assert_eq!(super::super::recorder_start_block_reason(&state), None);
+    state.hex.connection.exhaust_recovery_for_tests();
     assert!(
         hex::indicator(&state, theme::palette(false))
             .1
@@ -252,6 +253,77 @@ fn stale_bound_expires_availability_but_keeps_stop() {
     client.poll(&mut state);
     assert!(!state.hex_recording());
     assert!(hex::stop_blocked(&state).is_some());
+}
+
+#[test]
+fn an_expired_connection_under_the_recovery_cap_reads_setting_up() {
+    let (mut state, mut client) = setup([], true);
+    client.poll(&mut state);
+    state.hex.connection.expire_for_tests();
+    assert!(state.hex.connection.expired());
+    assert!(!state.hex.connection.recovery_exhausted());
+    assert_eq!(
+        hex::recorder_state(&state),
+        hex::RecorderState::SettingUp,
+        "recovery is still running, so the label stays quiet"
+    );
+}
+
+#[test]
+fn an_exhausted_expiry_reads_needs_attention() {
+    let (mut state, mut client) = setup([], true);
+    client.poll(&mut state);
+    state.hex.connection.expire_for_tests();
+    let now = Instant::now();
+    for _ in 1..RECOVERY_ATTEMPTS {
+        state.hex.connection.finish_recovery(now);
+    }
+    assert_eq!(
+        hex::recorder_state(&state),
+        hex::RecorderState::SettingUp,
+        "one attempt short of the cap still reads as setting up"
+    );
+    state.hex.connection.finish_recovery(now);
+    assert!(state.hex.connection.recovery_exhausted());
+    assert_eq!(
+        hex::recorder_state(&state),
+        hex::RecorderState::NeedsAttention(hex::RecorderAction::Fix)
+    );
+    assert!(
+        !state.hex.connection.recovering,
+        "exhaustion only changes the label, not the recovery"
+    );
+}
+
+#[test]
+fn an_accepted_sample_resets_the_recovery_count() {
+    let (_, mut client) = setup([], false);
+    let Some(Ok(good)) = client.replies.pop_front() else {
+        unreachable!("setup queues one good reply first")
+    };
+    let now = Instant::now();
+    let mut connection = Connection::default();
+    connection.apply(&None, &Err(HexError::Timeout), now);
+    for _ in 0..RECOVERY_ATTEMPTS {
+        connection.finish_recovery(now);
+    }
+    assert!(connection.recovery_exhausted());
+    connection.apply(&None, &Ok(good), now);
+    assert_eq!(connection.recovery_attempts, 0);
+    assert!(!connection.recovery_exhausted());
+}
+
+#[test]
+fn a_backoff_reset_clears_the_recovery_count() {
+    let mut connection = Connection::default();
+    let now = Instant::now();
+    for _ in 0..RECOVERY_ATTEMPTS {
+        connection.finish_recovery(now);
+    }
+    assert!(connection.recovery_exhausted());
+    connection.reset_recovery_backoff();
+    assert_eq!(connection.recovery_attempts, 0);
+    assert!(!connection.recovery_exhausted());
 }
 
 #[test]
