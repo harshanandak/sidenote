@@ -148,3 +148,129 @@ fn recovery_restarts_stopped_watcher_and_rejects_an_older_reply() {
     assert!(!state.ask_live_meeting());
     assert!(!state.hex_status_unknown());
 }
+
+/// Answers `window_shown` for one test and puts the real query back afterwards.
+struct WindowShown(Option<bool>);
+impl WindowShown {
+    fn new(shown: bool) -> Self {
+        Self(crate::ui::hex::TEST_WINDOW_SHOWN.replace(Some(shown)))
+    }
+    fn set(&self, shown: bool) {
+        crate::ui::hex::TEST_WINDOW_SHOWN.set(Some(shown));
+    }
+}
+impl Drop for WindowShown {
+    fn drop(&mut self) {
+        crate::ui::hex::TEST_WINDOW_SHOWN.set(self.0);
+    }
+}
+
+#[test]
+fn a_sample_before_the_first_show_does_not_pause_the_watcher() {
+    if isolated_api_test("recovery::a_sample_before_the_first_show_does_not_pause_the_watcher") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start();
+    let window = WindowShown::new(false);
+    assert!(!state.hex.shown, "the window has not been shown yet");
+    state.hex_visibility(true);
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+    assert!(
+        state.hex.visible,
+        "a sample that arrives before the first show must not pause the watcher"
+    );
+    assert!(!state.hex.connection.expired());
+    window.set(true);
+    state.hex_window_state(true);
+    assert!(state.hex.shown && state.hex.visible);
+    assert!(
+        !state.hex.connection.expired(),
+        "nothing is expired when the window shows"
+    );
+}
+
+#[test]
+fn a_window_never_shown_has_no_expired_connection() {
+    if isolated_api_test("recovery::a_window_never_shown_has_no_expired_connection") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start();
+    let _window = WindowShown::new(false);
+    state.hex_visibility(true);
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+    state.hex.connection.expire_for_tests();
+    assert!(
+        !state.hex.connection.expired(),
+        "no sample is late before the window has been shown"
+    );
+    assert!(!state.hex_status_unknown());
+}
+
+#[test]
+fn a_hidden_window_keeps_the_connection_for_the_resume() {
+    if isolated_api_test("recovery::a_hidden_window_keeps_the_connection_for_the_resume") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start();
+    let window = WindowShown::new(true);
+    let (commands, watcher) = mpsc::channel();
+    state.hex.visibility = Some(commands);
+    state.hex_window_state(true);
+    assert_eq!(watcher.try_recv(), Ok(true));
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+
+    window.set(false);
+    state.hex_window_state(false);
+    assert!(!state.hex.visible, "a hidden window pauses the watcher");
+    assert_eq!(watcher.try_recv(), Ok(false));
+    state
+        .hex
+        .connection
+        .hide_for_tests(super::super::STALE_LIMIT + Duration::from_secs(1));
+    assert!(
+        !state.hex.connection.expired(),
+        "a paused watcher never expires the connection"
+    );
+
+    window.set(true);
+    state.hex_window_state(true);
+    assert_eq!(
+        watcher.try_recv(),
+        Ok(true),
+        "a resume asks for one sample at once"
+    );
+    assert!(
+        !state.hex.connection.expired(),
+        "the resume hands back the time the pause froze"
+    );
+}
+
+#[test]
+fn an_expired_visible_connection_asks_for_a_sample() {
+    if isolated_api_test("recovery::an_expired_visible_connection_asks_for_a_sample") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start();
+    state.waker = Some(std::sync::Arc::new(|| {}));
+    let (commands, _watcher) = mpsc::channel();
+    state.hex.visibility = Some(commands);
+    state.hex_window_state(true);
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+    state.hex.connection.expire_for_tests();
+    assert!(state.hex.connection.expired());
+    state.hex_connection_tick(&mut Tx::default());
+    let event = next_recovery_event(&mut state, Instant::now() + Duration::from_secs(2)).unwrap();
+    assert!(
+        matches!(&event, Event::Hex(Msg::RecoveryStatus((_, Ok(_))))),
+        "expected a fresh sample, got {}",
+        event_description(&event)
+    );
+}

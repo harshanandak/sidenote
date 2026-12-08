@@ -12,6 +12,7 @@ pub(in crate::ui) struct Connection {
     good: Option<EngineState>,
     good_at: Option<Instant>,
     slow_at: Option<Instant>,
+    paused_at: Option<Instant>,
     expiry_shown: bool,
     sampled_at: Option<Instant>,
     phase: &'static str,
@@ -29,6 +30,35 @@ impl Connection {
         let old = Instant::now() - STALE_LIMIT - Duration::from_secs(1);
         self.good_at = Some(old);
         self.sampled_at = Some(old);
+    }
+
+    /// Pushes the pause back, as if the window had stayed hidden that long.
+    #[cfg(test)]
+    pub(in crate::ui) fn hide_for_tests(&mut self, hidden: Duration) {
+        if let Some(at) = self.paused_at {
+            self.paused_at = Some(at - hidden);
+        }
+    }
+
+    /// A paused watcher sends no samples, so the last answer must not age out from under it.
+    /// The pause freezes the clock and the resume hands the frozen time back, never past now,
+    /// so a pause longer than the window leaves a whole fresh one.
+    pub(super) fn set_paused(&mut self, paused: bool, now: Instant) {
+        if paused {
+            if self.paused_at.is_none() {
+                self.paused_at = Some(now);
+            }
+            return;
+        }
+        let Some(from) = self.paused_at.take() else {
+            return;
+        };
+        let frozen = now.saturating_duration_since(from);
+        for at in [&mut self.good_at, &mut self.slow_at, &mut self.sampled_at] {
+            if let Some(at) = at {
+                *at = (*at + frozen).min(now);
+            }
+        }
     }
 
     pub(crate) fn begin_action(&mut self) -> bool {
@@ -97,7 +127,7 @@ impl Connection {
         })
     }
     pub(super) fn expired(&self) -> bool {
-        self.limit_age().is_some_and(|age| age > STALE_LIMIT)
+        self.paused_at.is_none() && self.limit_age().is_some_and(|age| age > STALE_LIMIT)
     }
     /// Hex answered that it is not running. Unlike a slow or stale answer, this
     /// is definitive: only a relaunch can bring the recorder back.
@@ -129,9 +159,14 @@ impl Connection {
         self.recovery_delay = Duration::ZERO;
     }
 
+    /// Reports an expiry flip and schedules the next look at it. A paused clock is frozen,
+    /// so it has no deadline to wake for.
     pub(super) fn tick(&mut self, tx: &mut Tx) -> bool {
         let expired = self.expired();
-        if !expired && let Some(age) = self.limit_age() {
+        if !expired
+            && self.paused_at.is_none()
+            && let Some(age) = self.limit_age()
+        {
             tx.wake_after(STALE_LIMIT.saturating_sub(age) + Duration::from_millis(1));
         }
         let changed = self.expiry_shown != expired;
