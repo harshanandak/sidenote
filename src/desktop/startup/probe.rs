@@ -72,13 +72,13 @@ pub fn active() -> bool {
 }
 
 pub fn start(args: &[OsString], entry: Instant, get: EnvLookup) -> Result<bool, &'static str> {
-    let rust_entry_unix_us = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros())
-        .unwrap_or(u128::MAX);
     let Some(root) = get(ROOT) else {
         return Ok(false);
     };
+    let rust_entry_unix_us = SystemTime::now()
+        .checked_sub(entry.elapsed())
+        .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
+        .map_or(u128::MAX, |d| d.as_micros());
     static START: Mutex<()> = Mutex::new(());
     let _start = START.lock().unwrap();
     if active() {
@@ -226,10 +226,7 @@ pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
     let Some(marks_us) = guard.as_mut() else {
         return;
     };
-    let now = Instant::now();
-    if !marks_us.iter().any(|&(stage, _)| stage == Stage::Drawn) {
-        marks_us.push((Stage::Drawn, elapsed(probe.entry, now)));
-    }
+    let now = elapsed(probe.entry, Instant::now());
     for (name, at) in rune::marks::marks() {
         let stage = match name {
             "window.created" => Stage::NativeCreated,
@@ -246,7 +243,7 @@ pub fn first_drawn<S: 'static>(rt: &rune::Runtime<S>) {
     if matched_elements != probe.expected.len() {
         return;
     }
-    marks_us.push((Stage::Useful, elapsed(probe.entry, now)));
+    marks_us.extend([(Stage::Drawn, now), (Stage::Useful, now)]);
     let marks_us = guard.take().unwrap();
     let receipt = Receipt {
         schema: 2,
