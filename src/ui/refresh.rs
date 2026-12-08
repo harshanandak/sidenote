@@ -747,6 +747,12 @@ fn read_caught_with(read: impl FnOnce() -> Data + std::panic::UnwindSafe) -> (Da
         }
     }
 }
+fn revision() -> (u64, u64) {
+    (
+        core::mutation_generation(),
+        *core::meeting_delete::read_visibility(),
+    )
+}
 fn preview_text(value: &str, max: usize) -> String {
     let mut out = String::new();
     for c in core::home_rows::tidy(value)
@@ -800,8 +806,8 @@ fn preview_rows(
         ),
     ] {
         items.truncate(core::home_rows::BRIEF_ROWS);
-        for item in &items {
-            rows.push(preview_row(
+        rows.extend(items.iter().map(|item| {
+            preview_row(
                 kind,
                 item.id.clone(),
                 item.meeting_id.clone(),
@@ -809,8 +815,8 @@ fn preview_rows(
                 &item.attribution,
                 None,
                 false,
-            ));
-        }
+            )
+        }));
     }
     let default_projects = core::Projects::default();
     let default_overrides = core::Overrides::default();
@@ -915,12 +921,7 @@ fn publish_home_preview(
     let Some(preview) = derive_preview(data, options, after) else {
         return Ok(false);
     };
-    projection::publish_candidate(&core::state_dir(), &preview, before, after, || {
-        (
-            core::mutation_generation(),
-            *core::meeting_delete::read_visibility(),
-        )
-    })
+    projection::publish_candidate(&core::state_dir(), &preview, before, after, revision)
 }
 fn publish_accepted(
     data: &Data,
@@ -947,6 +948,7 @@ pub(super) fn start(waker: Waker, initial: Options) -> Handle {
         FIRST_FRAME.load(Ordering::Acquire) && visible()
     })
 }
+
 fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 'static) -> Handle {
     let (tx, rx) = mpsc::sync_channel(1);
     let tx = Arc::new(tx);
@@ -994,15 +996,9 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
                 next_background = now + EVERY;
             }
             let data = if refresh_needed(force, changed, &retry) {
-                let before = (
-                    core::mutation_generation(),
-                    *core::meeting_delete::read_visibility(),
-                );
+                let before = revision();
                 let (mut data, panicked) = read_caught(options);
-                let after = (
-                    core::mutation_generation(),
-                    *core::meeting_delete::read_visibility(),
-                );
+                let after = revision();
                 retry.complete(panicked || temporary || data.temporary);
                 data.search_index = reclaim.as_ref().and_then(|reclaim| {
                     let index = index_catalog(&data.meetings, generation, panicked)?;
@@ -1084,28 +1080,18 @@ mod startup_publish_tests {
     }
     fn seed(state: &Path) {
         fs::create_dir_all(state.join("local")).unwrap();
-        fs::write(
-            state.join("device.json"),
-            r#"{"name":"Casey","id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","daily_check":true}"#,
-        )
-        .unwrap();
+        let device = r#"{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+        fs::write(state.join("device.json"), device).unwrap();
         fs::write(state.join("local/settle-log.lock"), b"").unwrap();
         fs::write(state.join("local/deleted-meetings.lock"), b"").unwrap();
         let meetings = state.parent().unwrap().join("meetings");
         let started = chrono::Utc::now().timestamp_millis();
-        let id = format!("{started}-1");
-        let folder = meetings.join(id);
+        let folder = meetings.join(format!("{started}-1"));
         fs::create_dir_all(&folder).unwrap();
-        fs::write(
-            folder.join("manifest.json"),
-            format!(r#"{{"status":"complete","created_at_ms":{started}}}"#),
-        )
-        .unwrap();
-        fs::write(
-            folder.join("english-summary.json"),
-            r#"{"title":"Synthetic planning","topics":[{"title":"Review","points":[{"type":"decided","text":"Approve the synthetic release"}]}],"todo":[{"task":"Send the synthetic agenda","owner":"Casey"}]}"#,
-        )
-        .unwrap();
+        let manifest = format!(r#"{{"status":"complete","created_at_ms":{started}}}"#);
+        fs::write(folder.join("manifest.json"), manifest).unwrap();
+        let summary = r#"{"title":"Synthetic planning","topics":[{"points":[{"type":"decided","text":"Approve the synthetic release"}]}]}"#;
+        fs::write(folder.join("english-summary.json"), summary).unwrap();
     }
     fn snapshot(handle: &Handle, wake: &mpsc::Receiver<()>) -> Result {
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -1132,7 +1118,6 @@ mod startup_publish_tests {
             || true,
         );
         let result = snapshot(&handle, &wake);
-        assert!(result.data.is_some());
         let path = sidenote::desktop::startup::projection::path(&state);
         assert!(
             path.is_file(),
@@ -1142,14 +1127,11 @@ mod startup_publish_tests {
         let preview = sidenote::desktop::startup::projection::decode(&saved).unwrap();
         assert!(!preview.rows.is_empty());
         let data = result.data.unwrap();
-        let revision = (
-            core::mutation_generation(),
-            *core::meeting_delete::read_visibility(),
-        );
+        let current = revision();
         let mut samples = Vec::new();
         for _ in 0..50 {
             let started = Instant::now();
-            assert!(publish_home_preview(&data, Options::default(), revision, revision).unwrap());
+            assert!(publish_home_preview(&data, Options::default(), current, current).unwrap());
             samples.push(started.elapsed().as_micros());
         }
         samples.sort_unstable();
@@ -1211,6 +1193,7 @@ mod startup_publish_tests {
 #[cfg(test)]
 mod recycle_tests {
     use super::*;
+
     #[test]
     fn stale_refresh_cannot_admit_or_retain_deleted_meetings() {
         use sidenote::core::meeting_delete::{Eligibility, Storage};
@@ -1250,6 +1233,7 @@ mod recycle_tests {
             1
         );
     }
+
     #[test]
     fn failed_peer_copy_is_not_retained_beside_a_readable_copy() {
         let temp = tempfile::tempdir().unwrap();
