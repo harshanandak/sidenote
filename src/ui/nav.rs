@@ -2562,8 +2562,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn profile_turn_on_item_names_and_starts_the_action() {
+    fn profile_recorder_fixture(meetings_on: bool) -> Runtime<State> {
         use sidenote::hex_engine::{Feature, Support};
         crate::test_paths::isolate();
         let mut state = State::new();
@@ -2585,7 +2584,7 @@ mod tests {
         );
         state.hex.settings = vec![
             serde_json::from_value(serde_json::json!({
-                "key": "meetings.enabled", "value": false,
+                "key": "meetings.enabled", "value": meetings_on,
                 "kind": "bool", "writable": true, "available": true
             }))
             .unwrap(),
@@ -2595,7 +2594,10 @@ mod tests {
             exe: "fixture/hex.exe".into(),
         };
         let mut status = hex::notes_stop_tests::status(false);
-        status.labs.states.insert("meetings".into(), Some(false));
+        status
+            .labs
+            .states
+            .insert("meetings".into(), Some(meetings_on));
         state.hex.status = Some(Ok(status));
         state.hex.meetings_auto_failures = 2;
         state.ai_notes.settings = Some(sidenote::core::notes::NotesSettings {
@@ -2604,10 +2606,6 @@ mod tests {
             ..Default::default()
         });
         state.ai_notes.error = Some("synthetic helper failure".into());
-        assert_eq!(
-            hex::recorder_state(&state),
-            hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
-        );
         state.nav.profile_menu = true;
         let view = |s: &State, _: &mut rune::Cx<State>| {
             let mut layer = Vec::new();
@@ -2618,6 +2616,30 @@ mod tests {
         };
         let mut rt = Runtime::new(state, view, (400.0, 600.0), Env::new(true, 1.0));
         rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn profile_summary_item_opens_the_connect_section() {
+        let mut rt = profile_recorder_fixture(true);
+        assert_eq!(hex::recorder_state(&rt.state), hex::RecorderState::Ready);
+        assert_eq!(
+            el(&rt, "profile-fix").label.as_deref(),
+            Some("Meeting summary needs attention. Fix")
+        );
+        tap(&mut rt, "profile-fix");
+        assert!(rt.state.on_hex());
+        assert_eq!(rt.state.hex.section, hex::Section::Connect);
+        assert!(!rt.state.hex.busy_keys.contains("meetings.enabled"));
+    }
+
+    #[test]
+    fn profile_turn_on_item_names_and_starts_the_action() {
+        let mut rt = profile_recorder_fixture(false);
+        assert_eq!(
+            hex::recorder_state(&rt.state),
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
+        );
         assert_eq!(
             el(&rt, "profile-fix").label.as_deref(),
             Some("Turn on meeting recording")
