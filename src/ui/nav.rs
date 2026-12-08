@@ -1189,7 +1189,9 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             let summary_issue = helper_issue && idle_status;
             let name = match recorder {
                 hex::RecorderState::NeedsAttention(
-                    hex::RecorderAction::TurnOn | hex::RecorderAction::Restart,
+                    hex::RecorderAction::TurnOn
+                    | hex::RecorderAction::Restart
+                    | hex::RecorderAction::Unavailable,
                 ) => status.clone(),
                 _ => sentence_then(&status, recorder.action_label().unwrap_or("Fix")),
             };

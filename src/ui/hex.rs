@@ -2216,6 +2216,7 @@ pub(in crate::ui) enum RecorderAction {
     TurnOn,
     Repair,
     Restart,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2233,6 +2234,8 @@ impl RecorderState {
             Self::NeedsAttention(RecorderAction::Fix) => "Recording needs attention",
             Self::NeedsAttention(RecorderAction::TurnOn) => "Turn on meeting recording",
             Self::NeedsAttention(RecorderAction::Repair) => "Recording support needs repair",
+            Self::NeedsAttention(RecorderAction::Unavailable) => LINUX_OFF,
+            Self::NeedsAttention(RecorderAction::Restart) if cfg!(target_os = "linux") => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) => "Recording is unavailable",
         }
     }
@@ -2248,6 +2251,7 @@ impl RecorderState {
                 "Turn on meeting recording in settings."
             }
             Self::NeedsAttention(RecorderAction::Repair) => "Repair recording support in settings.",
+            Self::NeedsAttention(RecorderAction::Unavailable) => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) if cfg!(target_os = "linux") => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) => "Restart Sidenote to retry.",
         }
@@ -2258,7 +2262,9 @@ impl RecorderState {
             Self::NeedsAttention(RecorderAction::Fix) => Some("Fix"),
             Self::NeedsAttention(RecorderAction::TurnOn) => Some("Turn on"),
             Self::NeedsAttention(RecorderAction::Repair) => Some("Repair"),
-            Self::Ready | Self::SettingUp | Self::NeedsAttention(RecorderAction::Restart) => None,
+            Self::Ready
+            | Self::SettingUp
+            | Self::NeedsAttention(RecorderAction::Restart | RecorderAction::Unavailable) => None,
         }
     }
 }
@@ -2267,7 +2273,11 @@ fn recorder_state_with_listener(s: &State, listener: Option<&str>) -> RecorderSt
     let h = &s.hex;
     match listener {
         Some(super::updates::LISTENER_DOWN) => {
-            return RecorderState::NeedsAttention(RecorderAction::Restart);
+            return if cfg!(target_os = "linux") {
+                RecorderState::NeedsAttention(RecorderAction::Unavailable)
+            } else {
+                RecorderState::NeedsAttention(RecorderAction::Restart)
+            };
         }
         Some(_) => return RecorderState::SettingUp,
         None => {}
@@ -2323,6 +2333,9 @@ fn page_note(s: &State) -> Option<String> {
     }
     if !s.hex.connection.expired() && s.hex.connection.slow(&s.hex.status) {
         return Some(s.hex.connection.message());
+    }
+    if s.hex.recording().is_some() {
+        return None;
     }
     Some(recorder.guidance().into())
 }
@@ -3493,11 +3506,11 @@ pub(super) mod notes_stop_tests {
             "stale status, recovery exhausted",
             "listener not ready, heal exhausted",
         ];
-        let wants = [
+        let mut wants = [
             Ready, SettingUp, SettingUp, SettingUp, SettingUp, repair, repair, turn, SettingUp,
             fix, restart,
         ];
-        let labels = [
+        let mut labels = [
             "Ready to record",
             "Recording needs attention",
             "Setting up recording\u{2026}",
@@ -3505,6 +3518,10 @@ pub(super) mod notes_stop_tests {
             "Turn on meeting recording",
             "Recording is unavailable",
         ];
+        if cfg!(target_os = "linux") {
+            wants[10] = NeedsAttention(Unavailable);
+            labels[5] = LINUX_OFF;
+        }
         let order = [0, 2, 2, 2, 2, 3, 3, 4, 2, 1, 5];
         for input in 0..inputs.len() {
             let mut s = recorder_fixture();
@@ -3538,7 +3555,11 @@ pub(super) mod notes_stop_tests {
     #[test]
     fn listener_down_follows_the_self_heal_budget() {
         use crate::ui::updates::{LISTENER_DOWN, LISTENER_HEAL_STARTING, listener_start_blocked};
-        let restart = RecorderState::NeedsAttention(RecorderAction::Restart);
+        let restart = if cfg!(target_os = "linux") {
+            RecorderState::NeedsAttention(RecorderAction::Unavailable)
+        } else {
+            RecorderState::NeedsAttention(RecorderAction::Restart)
+        };
         let mut s = recorder_fixture();
         set_listener_ready(&mut s, false);
         assert_eq!(recorder_state(&s), restart, "the heal never started");
@@ -3562,6 +3583,81 @@ pub(super) mod notes_stop_tests {
         assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
     }
 
+    #[test]
+    fn listener_preparing_and_update_applying_are_setting_up_on_every_surface() {
+        let p = crate::ui::theme::palette(false);
+        for name in ["listener preparing", "update applying"] {
+            let mut s = recorder_fixture();
+            set_listener_ready(&mut s, true);
+            if name == "listener preparing" {
+                s.listener_probed(
+                    Some(sidenote::updates::ListenerStatus {
+                        ready: false,
+                        preparing: true,
+                        error: None,
+                    }),
+                    None,
+                );
+            } else {
+                s.updates.applying = true;
+                s.updates.status.phase = sidenote::updates::Phase::Preparing;
+            }
+            assert_eq!(recorder_state(&s), RecorderState::SettingUp, "{name} state");
+            assert_eq!(
+                indicator(&s, p),
+                (p.faint, RecorderState::SettingUp.label().into()),
+                "{name} indicator"
+            );
+            assert_eq!(
+                page_note(&s).as_deref(),
+                Some(RecorderState::SettingUp.guidance()),
+                "{name} page note"
+            );
+            let profile_status = short_status(&s, p);
+            assert_eq!(
+                profile_status,
+                (p.faint, RecorderState::SettingUp.label().into()),
+                "{name} profile"
+            );
+            assert!(
+                profile_status.1 == RecorderState::Ready.label()
+                    || profile_status.1 == RecorderState::SettingUp.label(),
+                "{name} profile idle"
+            );
+        }
+    }
+
+    #[test]
+    fn page_note_does_not_claim_recording_is_getting_ready_during_recording() {
+        let mut s = recording_command_state(true);
+        s.hex.installation = Installation::Installed {
+            version: "test".into(),
+            exe: "fixture/hex.exe".into(),
+        };
+        set_listener_ready(&mut s, true);
+        s.updates.applying = true;
+        s.updates.status.phase = sidenote::updates::Phase::Preparing;
+        assert_eq!(recorder_state(&s), RecorderState::SettingUp);
+        assert_eq!(page_note(&s), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_listener_down_is_unavailable_without_a_restart_action() {
+        let p = crate::ui::theme::palette(false);
+        let mut s = recorder_fixture();
+        set_listener_ready(&mut s, false);
+        let state = RecorderState::NeedsAttention(RecorderAction::Unavailable);
+        assert_eq!(recorder_state(&s), state);
+        assert_eq!(state.label(), LINUX_OFF);
+        assert_eq!(state.guidance(), LINUX_OFF);
+        assert_eq!(state.action_label(), None);
+        assert_eq!(indicator(&s, p), (p.warn, LINUX_OFF.into()));
+        assert_eq!(page_note(&s).as_deref(), Some(LINUX_OFF));
+        assert_eq!(start_block_reason(&s), Some(LINUX_OFF));
+        assert_eq!(stop_blocked(&s), Some(LINUX_OFF));
+    }
+
     fn expect_copy(surface: &str, name: &str, copy: Option<&str>, want: Option<&str>) {
         let slowed = name == "status timeout" && want.is_some();
         let slowed = slowed && copy.is_some_and(|copy| copy.starts_with(connection::SLOW));
@@ -3571,6 +3667,7 @@ pub(super) mod notes_stop_tests {
         );
     }
 
+    /// The status-timeout input skips the dot-colour check because the slow overlay paints warn while the underlying `SettingUp` state is faint.
     fn surfaces_agree(s: &State, state: RecorderState, input: usize, name: &str) {
         let p = crate::ui::theme::palette(false);
         if matches!(input, 1 | 10) {
@@ -3703,6 +3800,7 @@ pub(super) mod notes_stop_tests {
             NeedsAttention(TurnOn),
             NeedsAttention(Repair),
             NeedsAttention(Restart),
+            NeedsAttention(Unavailable),
         ] {
             let copy = format!("{} {}", state.label(), state.guidance());
             let copy = format!("{copy} {}", state.action_label().unwrap_or(""));
