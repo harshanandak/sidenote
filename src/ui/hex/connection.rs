@@ -121,20 +121,22 @@ impl Connection {
         self.paused_at.unwrap_or_else(Instant::now)
     }
 
+    /// Age since `at`, counted to the clock or the last sample, whichever is later. A sample
+    /// that lands while paused counts only up to the pause, so it cannot age the frozen clock.
+    fn age_since(&self, at: Instant) -> Duration {
+        let sampled = self.sampled_at.unwrap_or(at);
+        let sampled = self.paused_at.map_or(sampled, |paused| sampled.min(paused));
+        self.clock()
+            .saturating_duration_since(at)
+            .max(sampled.saturating_duration_since(at))
+    }
+
     fn age(&self) -> Duration {
-        let now = self.clock();
-        self.good_at.map_or(Duration::ZERO, |at| {
-            now.saturating_duration_since(at)
-                .max(self.sampled_at.unwrap_or(at).saturating_duration_since(at))
-        })
+        self.good_at.map_or(Duration::ZERO, |at| self.age_since(at))
     }
 
     fn limit_age(&self) -> Option<Duration> {
-        let now = self.clock();
-        self.good_at.or(self.slow_at).map(|at| {
-            now.saturating_duration_since(at)
-                .max(self.sampled_at.unwrap_or(at).saturating_duration_since(at))
-        })
+        self.good_at.or(self.slow_at).map(|at| self.age_since(at))
     }
     pub(super) fn expired(&self) -> bool {
         self.paused_at.is_none() && self.limit_age().is_some_and(|age| age > STALE_LIMIT)
