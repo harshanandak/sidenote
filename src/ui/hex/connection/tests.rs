@@ -255,6 +255,33 @@ fn stale_bound_expires_availability_but_keeps_stop() {
 }
 
 #[test]
+fn a_timeout_while_paused_cannot_expire_the_frozen_clock() {
+    let (_, mut client) = setup([], false);
+    let Some(Ok(good)) = client.replies.pop_front() else {
+        unreachable!("setup queues one good reply first")
+    };
+    let start = Instant::now() - STALE_LIMIT - Duration::from_secs(2);
+    let mut connection = Connection::default();
+    connection.apply(&None, &Ok(good.clone()), start);
+    connection.set_paused(true, start + Duration::from_secs(1));
+    connection.apply(
+        &Some(Ok(good)),
+        &Err(HexError::Timeout),
+        start + STALE_LIMIT + Duration::from_secs(1),
+    );
+    assert_eq!(
+        connection.phase, "stale",
+        "a sample after the pause must not age the answer past the frozen clock"
+    );
+    assert!(!connection.expired());
+    connection.set_paused(false, start + STALE_LIMIT + Duration::from_secs(2));
+    assert!(
+        connection.state().is_some(),
+        "the last good answer is usable again after the resume"
+    );
+}
+
+#[test]
 #[cfg(windows)]
 fn unknown_status_does_not_offer_to_open_an_installed_hex() {
     fn setup_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
