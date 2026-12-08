@@ -3012,7 +3012,7 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
         (pill[0], pill[2], bottom(pill))
     );
     assert_eq!(card, pill);
-    assert_eq!(rect_of(&rt, "ask-options")[3], 24.0);
+    assert_eq!(rect_of(&rt, "ask-options")[3], 32.0);
     assert_eq!(input[1] + input[3] / 2.0, field[1] + field[3] / 2.0);
 
     rt.update(|s, _| s.runner_found.clear());
@@ -3901,6 +3901,12 @@ fn ask_card_fits_at_the_minimum_window_width_while_recording() {
         s.hex.status = Some(Ok(hex_engine_recording()));
     });
     settle_ask_bar(&mut rt);
+    let (bar, field) = (rect_of(&rt, "ask-pill"), rect_of(&rt, "ask-field"));
+    for key in ["ask-input", "ask-options", "ask-send"] {
+        let control = rect_of(&rt, key);
+        assert!(inside(control, field) && inside(control, bar), "{key}");
+    }
+    assert!(rect_of(&rt, "ask-input")[2] >= 40.0, "resting input");
     focus_ask_card(&mut rt);
 
     let field = rect_of(&rt, "ask-field");
@@ -3918,6 +3924,8 @@ fn ask_card_fits_at_the_minimum_window_width_while_recording() {
             "{key} extends outside the card: {control:?} vs {card:?}"
         );
     }
+    let input = rect_of(&rt, "ask-input");
+    assert!(input[2] >= 90.0, "compact input is usable: {input:?}");
 }
 
 #[test]
@@ -5048,24 +5056,27 @@ fn ask_rest_has_no_visible_or_accessible_prompts_on_every_page() {
                 .chain(ASK_PAGES.map(|(open, _, _)| open))
             {
                 let rt = ask_cell(size, dark, open);
+                let live = rt.state.on_live();
                 assert_eq!(rect_of(&rt, "ask-pill")[3], 48.0);
                 assert!(rt.find("ask-prompt").is_none());
-                for chip in rt
-                    .elements()
-                    .into_iter()
-                    .filter(|e| e.key.as_deref().is_some_and(is_ask_prompt_control))
-                {
+                for chip in rt.elements().into_iter().filter(|e| {
+                    e.key.as_deref().is_some_and(is_ask_prompt_control)
+                        && !(live && e.key.as_deref() == Some("ask-options"))
+                }) {
                     assert!(
                         chip.inert && chip.opacity == 0.0 && chip.visible[2] == 0.0,
                         "{chip:?}"
                     );
                 }
                 for (_, node) in rt.accessibility_tree().nodes {
-                    assert!(!node.author_id().is_some_and(is_ask_prompt_control));
                     assert!(
-                        !node.label().is_some_and(
-                            |label| label.starts_with("Ask: ") || label == "Ask options"
-                        )
+                        !node.author_id().is_some_and(is_ask_prompt_control)
+                            || (live && node.author_id() == Some("ask-options"))
+                    );
+                    assert!(
+                        !node.label().is_some_and(|label| {
+                            label.starts_with("Ask: ") || (label == "Ask options" && !live)
+                        })
                     );
                 }
             }
@@ -7642,6 +7653,55 @@ fn suppression_failure_during_ui_apply_retries_unchanged_catalog() {
 }
 
 #[test]
+fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
+    if in_parent("live_resting_ask_bar_orders_controls_and_sizes_the_options_chip") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        scene_live_dock(s, "recording", false);
+        s.hex.status = Some(Ok(hex_engine_recording()));
+    });
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.on_live() && !rt.state.ask_open);
+    assert_eq!(rect_of(&rt, "ask-pill")[2..], [640.0, 48.0]);
+    assert!(rt.find("ask-mic").is_none(), "voice input is unavailable");
+    for (before, after) in [
+        ("recording-logo-pill", "ask-input"),
+        ("ask-input", "ask-options"),
+        ("ask-options", "ask-send"),
+    ] {
+        let (a, b) = (rect_of(&rt, before), rect_of(&rt, after));
+        assert!(
+            a[0] + a[2] <= b[0] + 0.5,
+            "{before} must come before {after}: {a:?} vs {b:?}"
+        );
+    }
+    let chip = element(&rt, "ask-options");
+    assert_eq!((chip.rect[3], chip.radius), (32.0, 16.0));
+    assert_eq!(
+        element(&rt, "ask-scope").text.as_deref(),
+        Some("This meeting")
+    );
+    let (provider, scope, chevron) = (
+        rect_of(&rt, "ask-options-provider"),
+        rect_of(&rt, "ask-scope"),
+        rect_of(&rt, "ask-options-chevron"),
+    );
+    assert_eq!(provider[2..], [14.0, 14.0]);
+    assert_eq!(chevron[2..], [11.0, 11.0]);
+    let close = |actual: f32, want: f32| (actual - want).abs() <= 0.5;
+    assert!(close(provider[0] - chip.rect[0], 10.0), "left padding");
+    assert!(close(scope[0] - provider[0] - provider[2], 6.0), "mark gap");
+    assert!(close(chevron[0] - scope[0] - scope[2], 6.0), "label gap");
+    assert!(
+        close(chip.rect[0] + chip.rect[2] - chevron[0] - chevron[2], 8.0),
+        "right padding"
+    );
+}
+
+#[test]
 fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
     if in_parent("live_transcript_tab_surface_sits_below_header_at_short_heights") {
         return;
@@ -8536,6 +8596,50 @@ fn ask_hidden_ctrl_j_toggles_both_ways_and_moves_focus() {
         ask_editor(&rt).focused,
         "showing from elsewhere focuses the box"
     );
+}
+
+fn assert_ctrl_j_tucks_and_restores(rt: &mut Runtime<State>) {
+    ask_hidden_ctrl_j(rt);
+    assert!(rt.state.ask_hidden);
+    assert_ask_tucked(rt);
+    assert!(element(rt, "ask-show").focused);
+    ask_hidden_ctrl_j(rt);
+    assert!(!rt.state.ask_hidden);
+    assert_ask_shown(rt);
+    assert!(ask_editor(rt).focused);
+}
+
+#[test]
+fn ask_hidden_ctrl_j_from_ask_controls_and_menus_matches_the_input() {
+    if in_parent("ask_hidden_ctrl_j_from_ask_controls_and_menus_matches_the_input") {
+        return;
+    }
+    let mut rt = ask_page_fixture(DEFAULT_SIZE);
+    rt.update(|s, _| {
+        s.go_home();
+        ask_hidden_seed_thread(s);
+    });
+    settle_ask_bar(&mut rt);
+    for (key, typed) in [("ask-options", false), ("ask-send", true)] {
+        rt.update(|s, tx| {
+            s.question = TextEdit::new(if typed { "x" } else { "" });
+            s.ask_open = true;
+            tx.focus(key, true);
+        });
+        rt.frame(0.0);
+        assert!(element(&rt, key).focused, "{key}");
+        assert_ctrl_j_tucks_and_restores(&mut rt);
+    }
+    focus_ask_card(&mut rt);
+    tap(&mut rt, "ask-options");
+    assert!(rt.find("ask-options-menu").is_some());
+    assert_ctrl_j_tucks_and_restores(&mut rt);
+    focus_ask_card(&mut rt);
+    tap(&mut rt, "ask-options");
+    tap(&mut rt, "ask-options-model");
+    settle_ask_bar(&mut rt);
+    assert!(rt.find("ask-model-picker-menu").is_some());
+    assert_ctrl_j_tucks_and_restores(&mut rt);
 }
 
 #[test]

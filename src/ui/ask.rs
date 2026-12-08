@@ -824,7 +824,7 @@ fn mount_ask_menus(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, shown: u
             (PICKER_KEY, "Ask model", "ask-wrap", 8.0),
             close_model_picker,
         );
-    } else if s.ask_settings.scope_open && !no_agent && card_open(s) {
+    } else if s.ask_settings.scope_open && !no_agent && (card_open(s) || s.on_live()) {
         let placement = if prompts_open(s) {
             ("ask-prompts", "Saved prompts", "ask-wrap", 8.0)
         } else {
@@ -1099,16 +1099,26 @@ fn options_button(s: &State, k: &Kit, p: Palette, icon_only: bool, layer: &mut V
     pressable(
         row()
             .items_center()
-            .gap(4.0)
-            .child(icons::draw(icons::provider_mark("claude"), icons::INLINE, p.soft).a11y_hidden())
-            .children((!icon_only).then_some(label)),
+            .gap(6.0)
+            .child(
+                icons::draw(icons::provider_mark("claude"), icons::INLINE, p.soft)
+                    .key("ask-options-provider")
+                    .a11y_hidden(),
+            )
+            .children((!icon_only).then_some(label))
+            .children((!icon_only).then(|| {
+                icons::draw(&icons::CHEVRON_DOWN, 11.0, p.soft)
+                    .key("ask-options-chevron")
+                    .a11y_hidden()
+            })),
     )
     .key(OPTIONS_KEY)
     .label("Ask options")
     .description(scope)
-    .h(24.0)
-    .px(5.0)
-    .radius(12.0)
+    .h(32.0)
+    .pl(10.0)
+    .pr(8.0)
+    .radius(16.0)
     .hover(p.button_hover)
     .preserve_focus_on_press(true)
     .expanded(s.ask_settings.scope_open)
@@ -1723,6 +1733,7 @@ fn microphone(p: Palette) -> El {
     keep_disabled_press(col()).child(
         super::widgets::icon_button(&MICROPHONE, "Microphone", "ask-mic", ButtonRole::Ghost, p)
             .size(DOCK_BUTTON, DOCK_BUTTON)
+            .radius(DOCK_BUTTON / 2.0)
             .help("Voice input is unavailable in Ask")
             .help_above()
             .disabled(true)
@@ -2037,11 +2048,13 @@ fn overlay_at(
         (20.0, 8.0, 4.0)
     };
     let show_mic = VOICE_INPUT_AVAILABLE && open && empty && !pending;
+    let show_options = open || s.on_live();
+    let options_icon_only = compact && lead.is_some();
     let editor_min = if compact_lead {
         let mic_room = if show_mic { DOCK_BUTTON + gap } else { 0.0 };
         let field_overhead = left + right + 3.0 * gap + DOCK_BUTTON + mic_room;
         let room = ask_width.min(pane_width - 2.0 * gutter) - lead_width - field_overhead;
-        (room - 24.0).clamp(0.0, 90.0)
+        (room - DOCK_BUTTON).clamp(0.0, 90.0)
     } else {
         0.0
     };
@@ -2149,7 +2162,7 @@ fn overlay_at(
         })
         .on_key(|s: &mut State, e: &KeyEvent, tx: &mut Tx| {
             if e.key == Key::Tab && e.mods == rune::Mods::default() {
-                if card_open(s) {
+                if card_open(s) || s.on_live() {
                     tx.focus(OPTIONS_KEY, true);
                 } else if !s.question.text.trim().is_empty() && !s.asks.contains_key(&s.ask_key()) {
                     tx.focus("ask-send", true);
@@ -2194,8 +2207,8 @@ fn overlay_at(
     let field = field
         .children(lead)
         .child(input)
-        .children(open.then(|| options_button(s, k, p, compact_lead, layer)))
         .children(show_mic.then(|| microphone(p)))
+        .children(show_options.then(|| options_button(s, k, p, options_icon_only, layer)))
         .child(action(s, p, pending, empty));
     let pill = pill
         .fill(fill)
