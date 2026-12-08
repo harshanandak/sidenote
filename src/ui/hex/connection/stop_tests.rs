@@ -3350,9 +3350,11 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
                 .find(|element| !element.exiting && element.key.as_deref() == Some(key))
                 .unwrap_or_else(|| panic!("missing {key} (Hex status expired: {expired})"))
         };
-        assert_eq!(
-            keyed("recording-open").label.as_deref(),
-            Some("Paused. Open the live meeting")
+        assert!(
+            elements
+                .iter()
+                .all(|element| element.exiting || element.key.as_deref() != Some("recording-open")),
+            "a paused live page keeps no empty titlebar pill (Hex status expired: {expired})"
         );
         assert_eq!(keyed("live-recording-fact").text.as_deref(), Some("Paused"));
         assert_eq!(

@@ -1922,22 +1922,65 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
 fn recording_facts(s: &State, p: Palette) -> Vec<El> {
     let live = s.live.as_ref();
     let status = RecordingStatus::for_live(s, live);
-    let (words, show_duration, color) = match status {
-        RecordingStatus::Unknown | RecordingStatus::StartFailed | RecordingStatus::Unidentified => {
-            (status.label().into(), false, p.warn)
-        }
-        RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped => {
-            (status.label().into(), true, p.soft)
-        }
-        RecordingStatus::Recording => (super::nav::recording_words(s, false), false, p.soft),
-        RecordingStatus::Ended => (status.label().into(), false, p.soft),
+    let attention = matches!(
+        status,
+        RecordingStatus::Unknown | RecordingStatus::StartFailed | RecordingStatus::Unidentified
+    );
+    let show_duration = matches!(
+        status,
+        RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped
+    );
+    let clock = (status == RecordingStatus::Recording)
+        .then(|| super::nav::recording_clock(s))
+        .flatten();
+    let notice = if !s.hex_stop_pending()
+        && live.is_some_and(|live| live.phase == Phase::Recording)
+        && !s.hex_running()
+    {
+        Some(if s.hex_status_unknown() {
+            "Pause will check the recording before stopping it."
+        } else {
+            "The recorder is not answering. Your recording may still be running."
+        })
+    } else {
+        None
     };
-    let mut facts = vec![
-        roles::META
-            .wrap(words, color)
-            .key("live-recording-fact")
-            .role("status"),
-    ];
+    let sentence = notice.or_else(|| {
+        matches!(
+            status,
+            RecordingStatus::Recording | RecordingStatus::Unknown
+        )
+        .then_some("You can generate notes after pausing.")
+    });
+    let status_ink = if attention { p.warn } else { p.ink };
+    let dot_ink = if attention {
+        p.warn
+    } else if status == RecordingStatus::Recording {
+        p.danger
+    } else {
+        p.soft
+    };
+    let fact = row()
+        .flex_wrap()
+        .shrink()
+        .min_w(0.0)
+        .gaps(2.0, 6.0)
+        .items_center()
+        .role("status")
+        .child(dot(8.0, dot_ink).key("live-recording-status-dot"))
+        .child(
+            roles::META
+                .bold()
+                .line(status.label(), status_ink)
+                .key("live-recording-fact"),
+        )
+        .children(clock.map(|clock| roles::META.line(clock, p.soft).key("live-recording-clock")))
+        .children(sentence.map(|sentence| {
+            roles::META
+                .wrap(sentence, p.soft)
+                .key("live-recording-sentence")
+        }));
+    let mut facts = vec![fact];
     if show_duration && let Some(session) = live.and_then(|live| live.session.as_ref()) {
         facts.push(
             roles::META
@@ -2090,7 +2133,7 @@ fn notes_view(
     } else if recording == RecordingStatus::Starting {
         "Starting the recording. You can start writing now."
     } else {
-        "Your notes save as you type. You can generate notes after pausing."
+        "Your notes save as you type."
     };
     let notes_min_h = 2.0 * roles::READ.lh;
     let viewport_h = rune::memo::layout_with("live-scroll", |rect| rect[3]);
@@ -2125,19 +2168,6 @@ fn notes_view(
         .items_start()
         .gap(if narrow { 10.0 } else { 12.0 })
         .child(head);
-    if !s.hex_stop_pending()
-        && s.live
-            .as_ref()
-            .is_some_and(|live| live.phase == Phase::Recording)
-        && !s.hex_running()
-    {
-        let notice = if s.hex_status_unknown() {
-            "Checking the recording\u{2026} Pause will check the recording before stopping it."
-        } else {
-            "The recorder is not answering. Your recording may still be running."
-        };
-        c = c.child(roles::SMALL.medium().wrap(notice, p.warn).role("alert"));
-    }
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
         if recording == RecordingStatus::Ended {
             c = c.children(parts_status(s, p));

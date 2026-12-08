@@ -404,7 +404,7 @@ mod tests {
                 .and_then(|element| element.label.clone());
             let header = elements
                 .iter()
-                .find(|element| element.key.as_deref() == Some("live-recording-fact"))
+                .find(|element| element.key.as_deref() == Some("live-recording-clock"))
                 .and_then(|element| element.text.clone());
             (chip, title, header)
         };
@@ -414,13 +414,13 @@ mod tests {
         let expected = vec![
             (
                 Some("12:34".into()),
-                Some("Recording 12:34. Open the live meeting".into()),
-                Some("Recording 12:34".into()),
+                Some("12:34. Open the live meeting".into()),
+                Some("12:34".into()),
             ),
             (
                 Some("12:34".into()),
-                Some("Recording 12:34. Open the live meeting".into()),
-                Some("Recording 12:34".into()),
+                Some("12:34. Open the live meeting".into()),
+                Some("12:34".into()),
             ),
         ];
         assert_eq!(
@@ -1478,13 +1478,13 @@ mod tests {
     #[test]
     fn live_recording_shows_elapsed_time_in_the_header_and_in_the_dock() {
         crate::test_paths::isolate();
-        for (width, height, narrow) in [
-            (1334.0, 900.0, false),
-            (390.0, 900.0, true),
-            (360.0, 900.0, true),
-            (1334.0, 600.0, false),
-            (390.0, 600.0, true),
-            (360.0, 600.0, true),
+        for (width, height) in [
+            (1334.0, 900.0),
+            (390.0, 900.0),
+            (360.0, 900.0),
+            (1334.0, 600.0),
+            (390.0, 600.0),
+            (360.0, 600.0),
         ] {
             let previous = crate::ui::hex::SKIP_INSTALL_DETECT.replace(true);
             let mut state = State::new();
@@ -1537,7 +1537,7 @@ mod tests {
             assert_eq!(pause.label.as_deref(), Some("Pause recording"));
             assert_eq!(pause.help.as_deref(), Some("Pause"));
             assert!(rt.find("meeting-generate").is_none());
-            let clock = if narrow { "12:34" } else { "Recording 12:34" };
+            let clock = "12:34";
             assert_eq!(
                 status.label,
                 Some(format!("{clock}. Open the live meeting"))
