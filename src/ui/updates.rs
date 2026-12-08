@@ -32,6 +32,9 @@ pub struct Updates {
     notes_open: bool,
     scene: bool,
     pub(super) applying: bool,
+    /// The startup update worker is running. It is not an install, so it must not block
+    /// New meeting, but a second apply must wait for it.
+    startup_update: bool,
     pub(super) summary_running: bool,
     updated_version: Option<String>,
 }
@@ -58,6 +61,7 @@ impl Default for Updates {
             notes_open: false,
             scene: false,
             applying: false,
+            startup_update: false,
             summary_running: false,
             updated_version: None,
         }
@@ -160,6 +164,27 @@ impl Updates {
             && let Some(status) = status
         {
             self.listener = status;
+        }
+    }
+}
+struct FinishUpdate {
+    events: std::sync::mpsc::Sender<Event>,
+    wake: Option<rune::Waker>,
+    done: bool,
+}
+impl FinishUpdate {
+    fn send(&mut self, result: Result<Status, String>) {
+        self.done = true;
+        let _ = self.events.send(Event::UpdateFinished(result));
+        if let Some(wake) = &self.wake {
+            wake();
+        }
+    }
+}
+impl Drop for FinishUpdate {
+    fn drop(&mut self) {
+        if !self.done {
+            self.send(Err("The update stopped unexpectedly.".into()));
         }
     }
 }
@@ -276,7 +301,7 @@ impl State {
         run: impl FnOnce(&dyn Fn(Phase)) -> Result<(), String> + Send + 'static,
     ) -> std::thread::JoinHandle<()> {
         self.updates.listener_busy = true;
-        self.updates.applying = true;
+        self.updates.startup_update = true;
         self.update_worker(run)
     }
     fn update_worker(
@@ -287,6 +312,11 @@ impl State {
         let wake = self.waker.clone();
         let status = self.updates.status.clone();
         std::thread::spawn(move || {
+            let mut finish = FinishUpdate {
+                events: events.clone(),
+                wake: wake.clone(),
+                done: false,
+            };
             let result = run(&|phase| {
                 let _ = events.send(Event::Update(Status {
                     phase,
@@ -296,10 +326,7 @@ impl State {
                     wake();
                 }
             });
-            let _ = events.send(Event::UpdateFinished(result.map(|_| updates::load())));
-            if let Some(wake) = &wake {
-                wake();
-            }
+            finish.send(result.map(|_| updates::load()));
         })
     }
     pub fn update_status(&mut self, status: Status) {
@@ -324,6 +351,7 @@ impl State {
     }
     pub fn update_finished(&mut self, result: Result<Status, String>) {
         self.updates.applying = false;
+        self.updates.startup_update = false;
         self.updates.listener_busy = false;
         if updates::installed() {
             self.updates.listener = updates::listener_status();
@@ -493,7 +521,7 @@ impl State {
         Some(self.update_worker(run))
     }
     pub(super) fn install_blocker(&self) -> Option<&'static str> {
-        if self.updates.applying {
+        if self.updates.applying || self.updates.startup_update {
             Some("Sidenote is getting the update ready to install.")
         } else if self.hex_record_busy() || self.hex_start_unresolved(None) {
             Some("Waiting for the Hex recording command.")
@@ -1124,7 +1152,7 @@ pub(in crate::ui) const LISTENER_DOWN: &str =
     "Recording is unavailable. Restart Sidenote to retry.";
 
 pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
-    if s.updates.applying {
+    if s.updates.applying && applying_phase(&s.updates.status.phase) {
         return Some("Wait for Sidenote to finish installing the update.");
     }
     let status = if s.updates.scene {
@@ -1234,6 +1262,103 @@ mod listener_tests {
             assert!(!updates.listener.ready);
             assert_eq!(updates.listener.error.as_deref(), Some("retry in progress"));
         }
+    }
+    #[test]
+    fn ready_update_with_listener_catch_up_activity_never_blocks_new_meeting() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = true;
+        state.updates.status.phase = Phase::Ready;
+        state.updates.listener = updates::ListenerStatus {
+            ready: true,
+            preparing: false,
+            error: None,
+        };
+        state.updates.applying = true;
+        assert_eq!(listener_start_blocked(&state), None);
+
+        state.updates.listener.ready = false;
+        assert_ne!(
+            listener_start_blocked(&state),
+            Some("Wait for Sidenote to finish installing the update.")
+        );
+        while state.events_rx.try_recv().is_ok() {}
+    }
+    #[test]
+    fn real_apply_blocks_new_meeting() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = true;
+        state.updates.status.phase = Phase::Preparing;
+        state.updates.listener = updates::ListenerStatus {
+            ready: true,
+            preparing: false,
+            error: None,
+        };
+        state.updates.applying = true;
+        assert_eq!(
+            listener_start_blocked(&state),
+            Some("Wait for Sidenote to finish installing the update.")
+        );
+        while state.events_rx.try_recv().is_ok() {}
+    }
+    #[test]
+    fn applying_clears_when_the_update_fails() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.status = Status {
+            phase: Phase::Preparing,
+            version: "0.2.0".into(),
+            ..Default::default()
+        };
+        state.updates.applying = true;
+        state.update_finished(Err("Apply failed".into()));
+        assert!(!state.updates.applying);
+        assert_eq!(state.updates.status.phase, Phase::Ready);
+        while state.events_rx.try_recv().is_ok() {}
+    }
+    #[test]
+    fn applying_clears_when_the_update_is_abandoned() {
+        let mut rt = notice_window();
+        let attempt = rt.state.start_pending_update(|publish| {
+            publish(Phase::Preparing);
+            panic!("abandoned update");
+        });
+        assert!(attempt.join().is_err());
+        while let Ok(event) = rt.state.events_rx.try_recv() {
+            rt.state.apply_event(event);
+        }
+        assert!(!rt.state.updates.applying);
+    }
+    #[test]
+    fn install_waits_for_the_startup_update_worker() {
+        let mut rt = notice_window();
+        rt.state.updates.status.phase = Phase::Ready;
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let startup = rt.state.start_pending_update(move |_| {
+            let _ = wait.recv();
+            Ok(())
+        });
+        assert!(!rt.state.updates.applying);
+        assert_ne!(
+            listener_start_blocked(&rt.state),
+            Some("Wait for Sidenote to finish installing the update.")
+        );
+        assert_eq!(
+            rt.state.install_blocker(),
+            Some("Sidenote is getting the update ready to install.")
+        );
+        assert!(rt.state.install_update_with(|_| Ok(())).is_none());
+        let _ = release.send(());
+        startup.join().unwrap();
+        while let Ok(event) = rt.state.events_rx.try_recv() {
+            rt.state.apply_event(event);
+        }
+        assert!(!rt.state.updates.startup_update);
+        assert_ne!(
+            rt.state.install_blocker(),
+            Some("Sidenote is getting the update ready to install.")
+        );
     }
     #[test]
     fn install_action_waits_for_a_verified_download() {
