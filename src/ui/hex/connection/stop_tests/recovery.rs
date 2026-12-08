@@ -54,10 +54,12 @@ fn recovery_retries_expired_status_through_tick() {
     assert!(!state.hex.connection.recovering, "the watcher is healthy");
 
     expire_status(&mut state);
+    let window = WindowShown::new(false);
     state.hex_visibility(false);
     state.hex_connection_tick(&mut tx);
     assert!(!state.hex.connection.recovering, "the window is hidden");
 
+    window.set(true);
     state.hex_visibility(true);
     api.data.lock().unwrap().status_timeout = true;
     state.hex_connection_tick(&mut tx);
@@ -166,69 +168,65 @@ impl Drop for WindowShown {
 }
 
 #[test]
-fn a_sample_before_the_first_show_does_not_pause_the_watcher() {
-    if isolated_api_test("recovery::a_sample_before_the_first_show_does_not_pause_the_watcher") {
-        return;
-    }
-    let (_api, mut state, _) = Fixture::start();
-    let window = WindowShown::new(false);
-    assert!(!state.hex.shown, "the window has not been shown yet");
-    state.hex_visibility(true);
-    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
-        &state,
-    ))));
-    assert!(
-        state.hex.visible,
-        "a sample that arrives before the first show must not pause the watcher"
-    );
-    assert!(!state.hex.connection.expired());
-    window.set(true);
-    state.hex_window_state(true);
-    assert!(state.hex.shown && state.hex.visible);
-    assert!(
-        !state.hex.connection.expired(),
-        "nothing is expired when the window shows"
-    );
-}
-
-#[test]
-fn a_window_never_shown_has_no_expired_connection() {
-    if isolated_api_test("recovery::a_window_never_shown_has_no_expired_connection") {
-        return;
-    }
-    let (_api, mut state, _) = Fixture::start();
-    let _window = WindowShown::new(false);
-    state.hex_visibility(true);
-    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
-        &state,
-    ))));
-    state.hex.connection.expire_for_tests();
-    assert!(
-        !state.hex.connection.expired(),
-        "no sample is late before the window has been shown"
-    );
-    assert!(!state.hex_status_unknown());
-}
-
-#[test]
-fn a_hidden_window_keeps_the_connection_for_the_resume() {
-    if isolated_api_test("recovery::a_hidden_window_keeps_the_connection_for_the_resume") {
+fn a_pre_show_sample_pauses_the_watcher_and_the_clock() {
+    if isolated_api_test("recovery::a_pre_show_sample_pauses_the_watcher_and_the_clock") {
         return;
     }
     let (_api, mut state, _) = Fixture::start();
     let window = WindowShown::new(true);
     let (commands, watcher) = mpsc::channel();
     state.hex.visibility = Some(commands);
-    state.hex_window_state(true);
+    state.hex_visibility(true);
     assert_eq!(watcher.try_recv(), Ok(true));
     state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
         &state,
     ))));
 
     window.set(false);
-    state.hex_window_state(false);
-    assert!(!state.hex.visible, "a hidden window pauses the watcher");
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+    assert!(!state.hex.visible, "a pre-show sample pauses the watcher");
     assert_eq!(watcher.try_recv(), Ok(false));
+    state.hex.connection.expire_for_tests();
+    state
+        .hex
+        .connection
+        .hide_for_tests(super::super::STALE_LIMIT + Duration::from_secs(1));
+    assert!(
+        !state.hex.connection.expired(),
+        "and freezes the clock with it, however old the sample is"
+    );
+
+    window.set(true);
+    state.hex_connection_tick(&mut Tx::default());
+    assert!(state.hex.visible, "the frame tick resumes the watcher");
+    assert_eq!(
+        watcher.try_recv(),
+        Ok(true),
+        "a resume asks for one sample at once"
+    );
+    assert!(
+        !state.hex.connection.expired(),
+        "the pause cannot expire the connection before the next sample"
+    );
+}
+
+#[test]
+fn a_pause_moves_the_clock_so_the_resume_does_not_expire() {
+    if isolated_api_test("recovery::a_pause_moves_the_clock_so_the_resume_does_not_expire") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start();
+    let (commands, _watcher) = mpsc::channel();
+    state.hex.visibility = Some(commands);
+    state.hex_visibility(true);
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+
+    state.hex_visibility(false);
+    state.hex.connection.expire_for_tests();
     state
         .hex
         .connection
@@ -237,18 +235,51 @@ fn a_hidden_window_keeps_the_connection_for_the_resume() {
         !state.hex.connection.expired(),
         "a paused watcher never expires the connection"
     );
-
-    window.set(true);
-    state.hex_window_state(true);
-    assert_eq!(
-        watcher.try_recv(),
-        Ok(true),
-        "a resume asks for one sample at once"
+    assert!(
+        state.hex.connection.age() <= super::super::STALE_LIMIT,
+        "the ages are frozen at the pause, not the wall clock"
     );
+
+    state.hex_visibility(true);
     assert!(
         !state.hex.connection.expired(),
         "the resume hands back the time the pause froze"
     );
+}
+
+#[test]
+fn a_tray_start_leaves_the_watcher_paused() {
+    if isolated_api_test("recovery::a_tray_start_leaves_the_watcher_paused") {
+        return;
+    }
+    let (_api, mut state, _) = Fixture::start();
+    let _window = WindowShown::new(false);
+    let (commands, watcher) = mpsc::channel();
+    state.hex.visibility = Some(commands);
+    state.hex_visibility(true);
+    assert_eq!(watcher.try_recv(), Ok(true));
+
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+    assert!(
+        !state.hex.visible,
+        "the first hidden look pauses the watcher"
+    );
+    assert_eq!(watcher.try_recv(), Ok(false));
+    let mut tx = Tx::default();
+    state.hex_connection_tick(&mut tx);
+    state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
+        &state,
+    ))));
+    state.hex_connection_tick(&mut tx);
+    assert!(!state.hex.visible, "a window that never shows stays paused");
+    assert_eq!(
+        watcher.try_recv(),
+        Err(TryRecvError::Empty),
+        "nothing resumes a window that is never shown"
+    );
+    assert!(!state.hex.connection.expired());
 }
 
 #[test]
@@ -257,10 +288,11 @@ fn an_expired_visible_connection_asks_for_a_sample() {
         return;
     }
     let (_api, mut state, _) = Fixture::start();
+    let _window = WindowShown::new(true);
     state.waker = Some(std::sync::Arc::new(|| {}));
     let (commands, _watcher) = mpsc::channel();
     state.hex.visibility = Some(commands);
-    state.hex_window_state(true);
+    state.hex_visibility(true);
     state.apply_event(Event::Hex(Msg::ObservedStatus(command_status_sample(
         &state,
     ))));

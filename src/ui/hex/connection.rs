@@ -41,8 +41,9 @@ impl Connection {
     }
 
     /// A paused watcher sends no samples, so the last answer must not age out from under it.
-    /// The pause freezes the clock and the resume hands the frozen time back, never past now,
-    /// so a pause longer than the window leaves a whole fresh one.
+    /// The pause freezes the ages (see `clock`), and clearing it moves the clock on by the
+    /// pause, so the resume adds no time to them: a pause at least as long as the answer is
+    /// old hands the connection a whole fresh window before it can expire.
     pub(super) fn set_paused(&mut self, paused: bool, now: Instant) {
         if paused {
             if self.paused_at.is_none() {
@@ -114,16 +115,24 @@ impl Connection {
         ));
     }
 
+    /// The instant the ages count up to: the pause while the watcher is quiet, so an answer
+    /// cannot age while no sample is due.
+    fn clock(&self) -> Instant {
+        self.paused_at.unwrap_or_else(Instant::now)
+    }
+
     fn age(&self) -> Duration {
+        let now = self.clock();
         self.good_at.map_or(Duration::ZERO, |at| {
-            at.elapsed()
+            now.saturating_duration_since(at)
                 .max(self.sampled_at.unwrap_or(at).saturating_duration_since(at))
         })
     }
 
     fn limit_age(&self) -> Option<Duration> {
+        let now = self.clock();
         self.good_at.or(self.slow_at).map(|at| {
-            at.elapsed()
+            now.saturating_duration_since(at)
                 .max(self.sampled_at.unwrap_or(at).saturating_duration_since(at))
         })
     }
