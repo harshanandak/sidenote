@@ -373,13 +373,15 @@ mod tests {
         }) {
             return;
         }
-        let scene = crate::ui::spec()
-            .scenes
-            .iter()
-            .find(|(name, _)| *name == "live-panel")
-            .expect("live-panel is not registered")
-            .1;
-        let render = || {
+        let spec = crate::ui::spec();
+        let scenes = ["live-panel", "live-transcript-tab"].map(|scene| {
+            spec.scenes
+                .iter()
+                .find(|(name, _)| *name == scene)
+                .unwrap_or_else(|| panic!("{scene} is not registered"))
+                .1
+        });
+        let render = |scene: fn(&mut State)| {
             let mut s = State::new();
             scene(&mut s);
             let mut rt = Runtime::with_text(
@@ -391,18 +393,37 @@ mod tests {
             );
             rt.settle_all();
             rt.frame(0.0);
-            rt.elements()
-                .into_iter()
+            let elements = rt.elements();
+            let chip = elements
+                .iter()
                 .find(|element| element.key.as_deref() == Some("recording-pill-time"))
-                .and_then(|element| element.text)
+                .and_then(|element| element.text.clone());
+            let title = elements
+                .iter()
+                .find(|element| element.key.as_deref() == Some("recording-open"))
+                .and_then(|element| element.label.clone());
+            (chip, title)
         };
-        let first = render();
+        let first: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
         std::thread::sleep(Duration::from_millis(1100));
-        let second = render();
+        let second: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
+        let expected = vec![
+            (
+                Some("12:34".into()),
+                Some("Recording 12:34. Open the live meeting".into()),
+            ),
+            (
+                Some("12:34".into()),
+                Some("Recording 12:34. Open the live meeting".into()),
+            ),
+        ];
         assert_eq!(
-            (first.as_deref(), second.as_deref()),
-            (Some("12:34"), Some("12:34")),
-            "the scene pill must use its fixed clock, not wall time"
+            first, expected,
+            "the scene clocks must use their fixed values, not wall time"
+        );
+        assert_eq!(
+            second, expected,
+            "the scene clocks must not advance with wall time"
         );
         isolated_process::acknowledge_pass();
     }
