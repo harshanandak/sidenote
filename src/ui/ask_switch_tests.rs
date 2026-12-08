@@ -7859,14 +7859,13 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
             assert!(rect_of(&rt, "ask-connection-recovery-2")[1] > retry[1]);
         }
         assert!(rt.find("ask-endpoint-timing").is_some());
-        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-ask-scroll"));
         rt.settle_all();
         rt.frame(0.0);
         for key in ["ask-pill", "ask-input", "meeting-pause"] {
             let [_, y, _, h] = rect_of(&rt, key);
             let [_, top, _, viewport] = rect_of(&rt, "ask-overlay");
             assert!(
-                h > 0.0 && y >= top && y + h <= (top + viewport).min(600.0),
+                h > 0.0 && y >= top.max(0.0) && y + h <= (top + viewport).min(600.0),
                 "{key} is out of reach: {y}+{h}, viewport {top}+{viewport}, remote={remote}, slow={slow}"
             );
         }
@@ -8733,4 +8732,144 @@ fn ask_hidden_settings_mounts_no_ask_either_way() {
         assert!(rt.find("ask-controls").is_none(), "hidden={hidden}");
         assert!(rt.find("settings-title").is_some(), "hidden={hidden}");
     }
+}
+
+fn live_ask_rt(size: (f32, f32)) -> Runtime<State> {
+    let mut rt = ask_page_fixture(size);
+    rt.update(|s, _| {
+        s.go_home();
+        scene_live_dock(s, "recording", false);
+        s.hex.status = Some(Ok(hex_engine_recording()));
+    });
+    settle_ask_bar(&mut rt);
+    rt
+}
+
+#[test]
+fn live_ask_bar_floats_20px_above_the_pane_bottom_over_a_120px_fade() {
+    if in_parent("live_ask_bar_floats_20px_above_the_pane_bottom_over_a_120px_fade") {
+        return;
+    }
+    for size in [(1320.0, 900.0), (360.0, 800.0)] {
+        let mut rt = live_ask_rt(size);
+        assert!(rt.state.on_live(), "{size:?}");
+        let pane = rect_of(&rt, "live-pane");
+        let pane_bottom = bottom(pane);
+        let pill = rect_of(&rt, "ask-pill");
+        assert!(
+            (pane_bottom - bottom(pill) - 20.0).abs() <= 1.0,
+            "{size:?} pane {pane:?} pill {pill:?}"
+        );
+        let fade = element(&rt, "live-ask-fade");
+        assert!(
+            (fade.rect[3] - 120.0).abs() <= 0.5 && (bottom(fade.rect) - pane_bottom).abs() <= 1.0,
+            "{size:?} fade {:?} pane {pane:?}",
+            fade.rect
+        );
+        assert!(fade.inert, "{size:?} the fade must never take input");
+        let order: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let at = |key: &str| order.iter().position(|k| k == key).unwrap();
+        assert!(
+            at("live-scroll") < at("live-ask-fade") && at("live-ask-fade") < at("ask-pill"),
+            "{size:?} the fade must paint over the page and under the bar"
+        );
+        focus_ask_card(&mut rt);
+        settle_ask_bar(&mut rt);
+        let open = rect_of(&rt, "ask-pill");
+        assert!(
+            pill.into_iter()
+                .zip(open)
+                .all(|(before, after)| (before - after).abs() <= 1.0),
+            "{size:?} pill moved when the card opened: {pill:?} -> {open:?}"
+        );
+        assert!(
+            (pane_bottom - bottom(open) - 20.0).abs() <= 1.0,
+            "{size:?} pane {pane:?} open pill {open:?}"
+        );
+    }
+}
+
+#[test]
+fn live_last_transcript_row_scrolls_clear_of_the_floating_bar() {
+    if in_parent("live_last_transcript_row_scrolls_clear_of_the_floating_bar") {
+        return;
+    }
+    let mut rt = ask_page_fixture((1320.0, 900.0));
+    rt.update(|s, _| {
+        s.go_home();
+        scene_live_dock(s, "transcript", false);
+        s.hex.status = Some(Ok(hex_engine_recording()));
+        let lines: Vec<(u64, bool, &str)> = (0..40)
+            .map(|i| {
+                (
+                    i * 15,
+                    i % 2 == 0,
+                    "Synthetic transcript line for the floating bar.",
+                )
+            })
+            .collect();
+        let live = s.live.take().unwrap().scene_feed(&lines);
+        s.live = Some(live);
+        s.live.as_mut().unwrap().tab = super::live::LiveTab::Transcript;
+    });
+    settle_ask_bar(&mut rt);
+    rt.update(|_, tx| {
+        tx.scroll_to_bottom_instant("live-scroll");
+        tx.scroll_to_bottom_instant("live-tx-scroll");
+    });
+    settle_ask_bar(&mut rt);
+    let bar_top = rect_of(&rt, "ask-pill")[1];
+    let last = last_scroll_text_bottom(&rt, "live-scroll");
+    assert!(
+        last <= bar_top + 1.0,
+        "last row bottom {last} crosses the Ask bar top {bar_top}"
+    );
+}
+
+#[test]
+fn live_tab_from_the_input_reaches_options_then_send() {
+    if in_parent("live_tab_from_the_input_reaches_options_then_send") {
+        return;
+    }
+    let mut rt = live_ask_rt((1320.0, 900.0));
+    focus_ask_card(&mut rt);
+    rt.update(|s, tx| {
+        s.question = TextEdit::new("x");
+        s.question.focused = true;
+        tx.focus("ask-input", true);
+    });
+    rt.frame(0.0);
+    assert!(rt.state.question.focused);
+    for key in ["ask-options", "ask-send"] {
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: rune::Mods::default(),
+        });
+        rt.frame(0.0);
+        rt.update_if(|s, tx| poll(s, 0.0, tx));
+        settle_ask_bar(&mut rt);
+        assert!(element(&rt, key).focused, "Tab should reach {key}");
+    }
+}
+
+#[test]
+fn live_ctrl_j_from_the_options_chip_tucks_ask_and_closes_its_menus() {
+    if in_parent("live_ctrl_j_from_the_options_chip_tucks_ask_and_closes_its_menus") {
+        return;
+    }
+    let mut rt = live_ask_rt((1320.0, 900.0));
+    focus_ask_card(&mut rt);
+    rt.update(|_, tx| tx.focus("ask-options", true));
+    rt.frame(0.0);
+    assert!(element(&rt, "ask-options").focused);
+    rt.key(Key::Enter.into());
+    rt.frame(0.2);
+    assert!(rt.state.ask_settings.scope_open);
+    assert!(rt.find("ask-options-menu").is_some());
+    ask_hidden_ctrl_j(&mut rt);
+    settle_ask_bar(&mut rt);
+    assert!(rt.state.ask_hidden);
+    assert!(!rt.state.ask_settings.scope_open);
+    assert!(!rt.state.runner_open);
+    assert!(rt.find("ask-options-menu").is_none());
 }
