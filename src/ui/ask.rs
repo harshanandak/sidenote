@@ -431,11 +431,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         p,
     );
     let panel = if s.on_live() {
-        panel
-            .max_h(super::live::limits(s).thread)
-            .min_h(0.0)
-            .shrink()
-            .clip_rounded(22.0)
+        panel.min_h(0.0).shrink().clip_rounded(22.0)
     } else {
         panel
     };
@@ -497,7 +493,7 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
     messages = messages.children(endpoint_details(s, id, p));
     // Leave room for the document and any open transcript above the dock.
     let max_h = if s.on_live() {
-        (super::live::limits(s).thread - 44.0).max(0.0)
+        (s.pane_h.get() * 0.5).clamp(180.0, 460.0)
     } else if s.meeting_tab == meeting::Tab::Transcript && !s.meeting_ui.tabs {
         (s.pane_h.get() * 0.22).clamp(96.0, 220.0)
     } else {
@@ -1899,11 +1895,11 @@ fn overlay_at(
     (reading, _scroll): (Option<ReadingPlacement>, Option<&'static str>),
 ) -> El {
     if s.ask_hidden {
-        let bottom_inset = if reading.is_some() {
+        let bottom_inset = if reading.is_some() || s.on_live() {
             SAVED_MEETING_ASK_INSET
         } else if s.companies.open {
             0.0
-        } else if s.on_live() || s.selected.is_some() {
+        } else if s.selected.is_some() {
             8.0
         } else {
             14.0
@@ -2094,11 +2090,11 @@ fn overlay_at(
         .self_stretch()
         .mx(-layer_pad)
         .mb(-layer_bottom_pad);
-    let bottom_inset = if reading.is_some() {
+    let bottom_inset = if reading.is_some() || s.on_live() {
         SAVED_MEETING_ASK_INSET
     } else if s.companies.open {
         0.0
-    } else if s.on_live() || s.selected.is_some() {
+    } else if s.selected.is_some() {
         8.0
     } else {
         14.0
@@ -2225,24 +2221,11 @@ fn overlay_at(
 
 fn place(s: &State, stack: El, bottom_inset: f32) -> El {
     let overlay = if s.on_live() {
-        let space = super::live::limits(s).space;
         col()
             .key("ask-overlay")
-            .w_full()
-            .max_h(space)
-            .min_h(0.0)
-            .shrink()
+            .pin(Some(0.0), None, Some(0.0), Some(0.0))
             .items_center()
-            .child(
-                stack
-                    .key("live-ask-scroll")
-                    .max_h((space - bottom_inset).max(0.0))
-                    .min_h(0.0)
-                    .shrink()
-                    .scroll(rune::ScrollSpec {
-                        stick_bottom: false,
-                    }),
-            )
+            .child(stack.min_h(0.0).shrink())
     } else if !s.companies.open && (s.selected.is_none() || !s.meeting_ui.tabs) {
         col()
             .key("ask-overlay")
