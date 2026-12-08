@@ -7865,7 +7865,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
             let [_, y, _, h] = rect_of(&rt, key);
             let [_, top, _, viewport] = rect_of(&rt, "ask-overlay");
             assert!(
-                h > 0.0 && y >= top && y + h <= (top + viewport).min(600.0),
+                h > 0.0 && y >= top.max(0.0) && y + h <= (top + viewport).min(600.0),
                 "{key} is out of reach: {y}+{h}, viewport {top}+{viewport}, remote={remote}, slow={slow}"
             );
         }
@@ -8765,6 +8765,13 @@ fn live_ask_bar_floats_20px_above_the_pane_bottom_over_a_120px_fade() {
             (fade.rect[3] - 120.0).abs() <= 0.5 && (bottom(fade.rect) - pane_bottom).abs() <= 1.0,
             "{size:?} fade {:?} pane {pane:?}",
             fade.rect
+        );
+        assert!(fade.inert, "{size:?} the fade must never take input");
+        let order: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let at = |key: &str| order.iter().position(|k| k == key).unwrap();
+        assert!(
+            at("live-scroll") < at("live-ask-fade") && at("live-ask-fade") < at("ask-pill"),
+            "{size:?} the fade must paint over the page and under the bar"
         );
         focus_ask_card(&mut rt);
         settle_ask_bar(&mut rt);
