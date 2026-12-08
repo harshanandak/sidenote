@@ -356,7 +356,7 @@ pub struct State {
     pub thread_hidden: bool,
     /// The Ask dock tucked away for the session (in memory only, never written to disk).
     /// When true no page mounts its pill, prompt row or thread; the live page keeps its
-    /// recording pill. Toggled by the dock button and Ctrl+J.
+    /// recording pill. Ctrl+J toggles it; Show Ask brings it back.
     pub ask_hidden: bool,
     pub asks: HashMap<String, AskRun>,
     pub ask_errors: HashMap<String, String>,

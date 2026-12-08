@@ -3021,6 +3021,10 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
     assert_eq!(rect_of(&rt, "ask-pill")[3], 48.0);
     assert_eq!(rect_of(&rt, "ask-recheck")[3], 32.0);
     assert!(rt.find("ask-input").is_none());
+    assert!(
+        rt.find("ask-hide").is_none(),
+        "no hide button without an agent"
+    );
 }
 
 #[test]
@@ -8384,7 +8388,7 @@ fn recording_meeting_ask_stays_in_the_live_chat_scope() {
     assert_ne!(rt.state.ask_key(), MEETING);
 }
 
-/// The Ask hide/show toggle (item 4): a session flag, a dock button and Ctrl+J.
+/// The Ask hide/show toggle (item 4): a session flag, Show Ask and Ctrl+J.
 /// New tests live here at the end of the file, away from the retiring_memory region.
 fn ask_hidden_ctrl_j(rt: &mut Runtime<State>) {
     rt.key(KeyEvent {
@@ -8417,7 +8421,7 @@ fn ask_hidden_seed_thread(s: &mut State) {
 fn assert_ask_shown(rt: &Runtime<State>) {
     assert!(rt.find("ask-pill").is_some());
     assert!(rt.find("ask-input").is_some());
-    assert!(rt.find("ask-hide").is_some());
+    assert!(rt.find("ask-hide").is_none(), "no hide button");
     assert!(rt.find("ask-show").is_none());
 }
 
@@ -8430,20 +8434,24 @@ fn assert_ask_tucked(rt: &Runtime<State>) {
 }
 
 #[test]
-fn ask_hidden_button_tucks_and_restores_on_home_and_meeting() {
-    if in_parent("ask_hidden_button_tucks_and_restores_on_home_and_meeting") {
+fn ask_hidden_ctrl_j_tucks_and_restores_on_home_and_meeting() {
+    if in_parent("ask_hidden_ctrl_j_tucks_and_restores_on_home_and_meeting") {
         return;
     }
     let mut rt = ask_page_fixture(DEFAULT_SIZE);
-    for open in [State::go_home as fn(&mut State), stay_on_meeting] {
+    for (open, on_meeting) in [
+        (stay_on_meeting as fn(&mut State), true),
+        (State::go_home, false),
+    ] {
         rt.update(|s, _| {
             s.ask_hidden = false;
             open(s);
             ask_hidden_seed_thread(s);
         });
         settle_ask_bar(&mut rt);
+        assert_eq!(rt.state.selected.as_deref() == Some(MEETING), on_meeting);
         assert_ask_shown(&rt);
-        tap(&mut rt, "ask-hide");
+        ask_hidden_ctrl_j(&mut rt);
         settle_ask_bar(&mut rt);
         assert!(rt.state.ask_hidden);
         assert_ask_tucked(&rt);
@@ -8473,7 +8481,7 @@ fn ask_hidden_keeps_the_live_recording_pill() {
     assert!(rt.state.on_live());
     assert_ask_shown(&rt);
     assert!(rt.find("meeting-recording-control").is_some());
-    tap(&mut rt, "ask-hide");
+    ask_hidden_ctrl_j(&mut rt);
     settle_ask_bar(&mut rt);
     assert_ask_tucked(&rt);
     assert!(
@@ -8562,7 +8570,7 @@ fn ask_hidden_pending_run_survives_hide_and_show() {
     let scope = rt.state.ask_key();
     let cancel = rt.state.asks[&scope].cancel.clone();
     assert!(rt.state.asks.contains_key(&scope));
-    tap(&mut rt, "ask-hide");
+    ask_hidden_ctrl_j(&mut rt);
     settle_ask_bar(&mut rt);
     assert_ask_tucked(&rt);
     assert!(
