@@ -1,5 +1,5 @@
 mod tests {
-    use super::super::{Phase, Saving, TextEdit, parts_scene, parts_scene::layout_status};
+    use super::super::{LiveTab, Phase, Saving, TextEdit, parts_scene, parts_scene::layout_status};
     use crate::ui::{
         State, ask_switch_tests::hex_engine_recording, hex, isolated_process, nav, view,
     };
@@ -58,6 +58,116 @@ mod tests {
             .into_iter()
             .find(|el| !el.exiting && el.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("missing {key}"))
+    }
+
+    #[test]
+    fn transcript_error_marks_the_transcript_tab_while_notes_is_selected() {
+        if isolated_process::run(
+            "SIDENOTE_LIVE_LAYOUT_TEST",
+            "ui::live::layout::tests::transcript_error_marks_the_transcript_tab_while_notes_is_selected",
+            |_| {},
+        ) {
+            return;
+        }
+        let mut rt = fixture();
+        rt.update(|s, _| {
+            let live = s.live.as_mut().unwrap();
+            live.tab = LiveTab::Notes;
+            live.transcript_error = Some("synthetic transcript read failure".into());
+        });
+        settle(&mut rt);
+        assert!(element(&rt, "live-view-notes").item_selected);
+        assert!(rt.find("live-transcript-error-dot").is_some());
+        rt.update(|s, _| s.live.as_mut().unwrap().transcript_error = None);
+        settle(&mut rt);
+        assert!(rt.find("live-transcript-error-dot").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn live_tab_row_arrow_reaches_and_opens_the_transcript() {
+        if isolated_process::run(
+            "SIDENOTE_LIVE_LAYOUT_TEST",
+            "ui::live::layout::tests::live_tab_row_arrow_reaches_and_opens_the_transcript",
+            |_| {},
+        ) {
+            return;
+        }
+        let mut rt = fixture();
+        rt.update(|_, tx| tx.focus("live-view-notes", true));
+        settle(&mut rt);
+        assert!(element(&rt, "live-view-notes").focused);
+        rt.key(rune::Key::Right.into());
+        settle(&mut rt);
+        assert_eq!(rt.state.live.as_ref().unwrap().tab, LiveTab::Transcript);
+        assert!(element(&rt, "live-view-transcript").focused);
+        assert!(rt.find("live-transcript-surface").is_some());
+        assert!(rt.find("live-notes").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn notes_editor_fills_the_live_column_and_accepts_clicks_below_the_draft() {
+        if isolated_process::run(
+            "SIDENOTE_LIVE_LAYOUT_TEST",
+            "ui::live::layout::tests::notes_editor_fills_the_live_column_and_accepts_clicks_below_the_draft",
+            |_| {},
+        ) {
+            return;
+        }
+        let mut rt = fixture();
+        rt.set_viewport((1320.0, 1100.0), 1.0);
+        rt.update(|s, _| {
+            s.live_notes = TextEdit::new("One synthetic line.");
+            s.live.as_mut().unwrap().tab = LiveTab::Notes;
+        });
+        settle(&mut rt);
+        let viewport = element(&rt, "live-scroll").rect;
+        let notes = element(&rt, "live-notes").rect;
+        let editor = element(&rt, "live-notes-input").rect;
+        assert!(
+            editor[1] + editor[3] >= viewport[1] + viewport[3] - 20.0,
+            "editor {editor:?} should fill the live column viewport {viewport:?} through notes {notes:?}"
+        );
+        assert!(
+            editor[3] > 200.0,
+            "a tall window leaves the editor capped at {editor:?}"
+        );
+        let x = editor[0] + editor[2] / 2.0;
+        let y = (editor[1] + 80.0).min(viewport[1] + viewport[3] - 12.0);
+        assert!(
+            y > editor[1] + 30.0,
+            "click below the one-line draft at {y}"
+        );
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(&mut rt);
+        assert!(element(&rt, "live-notes-input").focused);
+        assert!(rt.state.live_notes.focused);
+        let fill_h = element(&rt, "live-notes").rect[3];
+        rt.update(|s, _| {
+            s.live_notes = TextEdit::new(
+                (0..80)
+                    .map(|line| format!("Synthetic long-draft line {line}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            );
+        });
+        settle(&mut rt);
+        let long_notes = element(&rt, "live-notes").rect;
+        let long_editor = element(&rt, "live-notes-input").rect;
+        assert!(
+            (long_notes[3] - fill_h).abs() < 0.01,
+            "long drafts must not resize the notes viewport: short {fill_h}, long {long_notes:?}"
+        );
+        assert!(
+            long_editor[3] > long_notes[3],
+            "the long draft should scroll inside {long_notes:?}, editor {long_editor:?}"
+        );
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("live-notes"));
+        settle(&mut rt);
+        assert!(element(&rt, "live-notes-input").scrolled[1] > 100.0);
+        isolated_process::acknowledge_pass();
     }
 
     #[test]
