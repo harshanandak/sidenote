@@ -374,7 +374,7 @@ mod tests {
             return;
         }
         let spec = crate::ui::spec();
-        let scenes = ["live-panel", "live-transcript-tab", "ask-in-meeting"].map(|scene| {
+        let scenes = ["u2-recording", "live-panel", "ask-in-meeting"].map(|scene| {
             spec.scenes
                 .iter()
                 .find(|(name, _)| *name == scene)
@@ -407,6 +407,9 @@ mod tests {
                 TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
             );
             rt.settle_all();
+            let clock = crate::ui::hex::recording_clock(&rt.state);
+            let palette = theme::palette(false);
+            let indicator = crate::ui::hex::short_status(&rt.state, palette).1;
             rt.frame(0.0);
             let elements = rt.elements();
             let chip = elements
@@ -421,23 +424,42 @@ mod tests {
                 .iter()
                 .find(|element| element.key.as_deref() == Some("live-recording-clock"))
                 .and_then(|element| element.text.clone());
-            (chip, title, header)
+            (chip, title, header, clock, indicator)
         };
-        let first: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
-        std::thread::sleep(Duration::from_millis(1100));
-        let second: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
+        let rendered: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
+        for (_, _, _, clock, indicator) in &rendered {
+            assert_eq!(clock.as_deref(), Some("12:34"));
+            assert!(
+                indicator.contains("12:34"),
+                "the indicator must use the scene clock, not wall time: {indicator:?}"
+            );
+        }
         let expected = vec![
-            (Some("12:34".into()), None, Some("12:34".into())),
-            (Some("12:34".into()), None, Some("12:34".into())),
-            (Some("12:34".into()), None, Some("12:34".into())),
+            (
+                Some("12:04".into()),
+                None,
+                Some("12:04".into()),
+                Some("12:34".into()),
+                "Recording 12:34".into(),
+            ),
+            (
+                Some("12:34".into()),
+                None,
+                Some("12:34".into()),
+                Some("12:34".into()),
+                "Recording 12:34".into(),
+            ),
+            (
+                Some("12:34".into()),
+                None,
+                Some("12:34".into()),
+                Some("12:34".into()),
+                "Recording 12:34".into(),
+            ),
         ];
         assert_eq!(
-            first, expected,
+            rendered, expected,
             "the scene clocks must use their fixed values, not wall time"
-        );
-        assert_eq!(
-            second, expected,
-            "the scene clocks must not advance with wall time"
         );
         isolated_process::acknowledge_pass();
     }

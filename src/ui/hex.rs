@@ -650,9 +650,6 @@ fn elapsed(s: &State, r: &Recording) -> Option<u64> {
             .map(|d| d.as_secs())
             .or(r.elapsed_seconds);
     }
-    if super::isolated() {
-        return r.elapsed_seconds;
-    }
     r.since
         .and_then(|t| SystemTime::now().duration_since(t).ok())
         .map(|d| d.as_secs())
