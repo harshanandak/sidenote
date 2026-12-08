@@ -1578,7 +1578,7 @@ impl State {
                 tx.wake_after(self.hex.connection.finish_recovery(now));
             }
         }
-        expired | self.hex.connection.tick(tx) | self.hex_stop_tick(now, tx)
+        expired | self.hex.connection.tick(tx, now) | self.hex_stop_tick(now, tx)
     }
     fn hex_live_meeting_id(&self) -> Option<&str> {
         Some(self.live.as_ref()?.session.as_ref()?.id.as_str())

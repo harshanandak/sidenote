@@ -293,7 +293,7 @@ fn a_tray_start_leaves_the_watcher_paused() {
         "only the paused gate hides an answer already past the limit while paused"
     );
     assert!(
-        format!("{recheck:?}").contains("1s"),
+        scheduled_a_wake(&recheck),
         "a paused tick schedules the 1s window recheck wake, got {recheck:?}"
     );
 }
@@ -321,7 +321,7 @@ fn a_paused_watcher_resumes_when_its_recheck_finds_the_window_shown() {
     let mut tx = Tx::default();
     state.hex_connection_tick(&mut tx);
     assert!(
-        format!("{tx:?}").contains("1s"),
+        scheduled_a_wake(&tx),
         "the paused tick schedules a recheck within about 1s, got {tx:?}"
     );
     assert!(!state.hex.visible, "still hidden, still paused");
@@ -367,4 +367,11 @@ fn an_expired_visible_connection_asks_for_a_sample() {
         "expected a fresh sample, got {}",
         event_description(&event)
     );
+}
+
+/// The recheck is anchored to the pause, so its exact wait depends on the real clock here;
+/// the anchored durations are pinned in `connection/tests.rs`.
+fn scheduled_a_wake(tx: &Tx) -> bool {
+    let debug = format!("{tx:?}");
+    debug.contains("wakes: [") && !debug.contains("wakes: []")
 }

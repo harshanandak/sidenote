@@ -443,21 +443,44 @@ fn a_paused_tick_schedules_a_window_recheck() {
     let mut connection = Connection::default();
     let now = Instant::now();
     connection.set_paused(true, now);
-    let mut tx = Tx::default();
-    assert!(
-        !connection.tick(&mut tx),
-        "a paused tick reports no expiry flip"
-    );
-    let mut expected = Tx::default();
-    expected.wake_after(Duration::from_secs(1));
+    let wakes = |connection: &mut Connection, at: Duration| {
+        let mut tx = Tx::default();
+        assert!(
+            !connection.tick(&mut tx, now + at),
+            "a paused tick reports no expiry flip"
+        );
+        format!("{tx:?}")
+    };
+    let after = |wait: Option<Duration>| {
+        let mut tx = Tx::default();
+        if let Some(wait) = wait {
+            tx.wake_after(wait);
+        }
+        format!("{tx:?}")
+    };
     assert_eq!(
-        format!("{tx:?}"),
-        format!("{expected:?}"),
+        wakes(&mut connection, Duration::ZERO),
+        after(Some(Duration::from_secs(1))),
         "a paused tick schedules only the 1s window recheck wake"
     );
-    connection.set_paused(false, now + Duration::from_secs(1));
+    assert_eq!(
+        wakes(&mut connection, Duration::from_millis(400)),
+        after(Some(Duration::from_millis(600))),
+        "a tick woken by anything else keeps the same deadline, not a second 1s chain"
+    );
+    assert_eq!(
+        wakes(&mut connection, Duration::from_millis(29_500)),
+        after(Some(Duration::from_millis(500))),
+        "the last recheck lands at the end of the window"
+    );
+    assert_eq!(
+        wakes(&mut connection, Duration::from_secs(30)),
+        after(None),
+        "a window hidden past the recheck window takes no more wakes"
+    );
+    connection.set_paused(false, now + Duration::from_secs(31));
     let mut tx = Tx::default();
-    connection.tick(&mut tx);
+    connection.tick(&mut tx, now + Duration::from_secs(31));
     assert_eq!(
         format!("{tx:?}"),
         format!("{:?}", Tx::default()),

@@ -6,6 +6,10 @@ const STALE_LIMIT: Duration = Duration::from_secs(10);
 /// How often a paused watcher re-reads `window_shown` on its next tick. The tick that
 /// schedules this wake makes no Hex call while the window stays hidden.
 const PAUSED_RECHECK: Duration = Duration::from_secs(1);
+/// How long after a pause begins the recheck keeps running. A first launch can show the
+/// window with no focus and no later frame; after this a hidden (tray) window takes no
+/// wakes and resumes on focus or a frame, as before.
+const PAUSED_RECHECK_FOR: Duration = Duration::from_secs(30);
 pub(super) const UNKNOWN: &str =
     super::RecorderState::NeedsAttention(super::RecorderAction::Fix).label();
 pub(super) const SLOW: &str = "The recorder is slow to answer, trying again";
@@ -205,12 +209,15 @@ impl Connection {
     /// frozen, so there is no expiry deadline to wake for; instead schedule a cheap recheck.
     /// The recheck tick re-reads `window_shown` (in `hex_connection_tick`) before calling
     /// this and resumes the watcher if the window is shown, so a window first shown without
-    /// focus or a later frame still resumes within `PAUSED_RECHECK`. While the window stays
-    /// hidden the recheck makes no Hex call.
-    pub(super) fn tick(&mut self, tx: &mut Tx) -> bool {
+    /// focus or a later frame still resumes within `PAUSED_RECHECK`, for the first
+    /// `PAUSED_RECHECK_FOR` of the pause. While the window stays hidden the recheck makes no
+    /// Hex call.
+    pub(super) fn tick(&mut self, tx: &mut Tx, now: Instant) -> bool {
         let expired = self.expired();
-        if self.paused_at.is_some() {
-            tx.wake_after(PAUSED_RECHECK);
+        if let Some(paused) = self.paused_at {
+            if let Some(wait) = recheck_wait(now.saturating_duration_since(paused)) {
+                tx.wake_after(wait);
+            }
         } else if !expired && let Some(age) = self.limit_age() {
             tx.wake_after(STALE_LIMIT.saturating_sub(age) + Duration::from_millis(1));
         }
@@ -331,3 +338,13 @@ mod tests;
 
 #[cfg(test)]
 mod stop_tests;
+
+/// The wait to the next window recheck, on a grid anchored at the pause, so ticks woken by
+/// anything else ask for the same deadline instead of starting another 1 s chain. None once
+/// the pause has lasted `PAUSED_RECHECK_FOR`.
+fn recheck_wait(paused_for: Duration) -> Option<Duration> {
+    let step = PAUSED_RECHECK.as_millis();
+    let next = u64::try_from((paused_for.as_millis() / step + 1) * step).ok()?;
+    let next = Duration::from_millis(next);
+    (next <= PAUSED_RECHECK_FOR).then(|| next - paused_for)
+}
