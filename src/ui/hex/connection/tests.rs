@@ -403,6 +403,69 @@ fn a_timeout_while_paused_cannot_expire_the_frozen_clock() {
 }
 
 #[test]
+fn an_answer_already_expired_at_pause_stays_expired_after_resume() {
+    let (_, mut client) = setup([], false);
+    let Some(Ok(good)) = client.replies.pop_front() else {
+        unreachable!("setup queues one good reply first")
+    };
+    let start = Instant::now() - STALE_LIMIT - Duration::from_secs(30);
+    let mut connection = Connection::default();
+    connection.apply(&None, &Ok(good), start);
+    connection.set_paused(true, start + Duration::from_secs(12));
+    assert!(
+        connection.limit_age().is_some_and(|age| age > STALE_LIMIT),
+        "the answer was already past the limit when the pause began, at {}s",
+        connection.limit_age().unwrap().as_secs()
+    );
+    assert!(
+        !connection.expired(),
+        "only the paused gate in expired() hides that while paused"
+    );
+    assert_eq!(
+        connection.age(),
+        Duration::from_secs(12),
+        "while paused the age is frozen at the age when the pause began"
+    );
+    connection.set_paused(false, start + Duration::from_secs(40));
+    assert!(
+        connection.age() >= Duration::from_secs(12) && connection.age() < Duration::from_secs(13),
+        "the resume adds no time: the age restarts from the age at pause, got {:?}",
+        connection.age()
+    );
+    assert!(
+        connection.expired(),
+        "and an answer expired at pause is expired again the moment it resumes"
+    );
+}
+
+#[test]
+fn a_paused_tick_schedules_a_window_recheck() {
+    let mut connection = Connection::default();
+    let now = Instant::now();
+    connection.set_paused(true, now);
+    let mut tx = Tx::default();
+    assert!(
+        !connection.tick(&mut tx),
+        "a paused tick reports no expiry flip"
+    );
+    let mut expected = Tx::default();
+    expected.wake_after(Duration::from_secs(1));
+    assert_eq!(
+        format!("{tx:?}"),
+        format!("{expected:?}"),
+        "a paused tick schedules only the 1s window recheck wake"
+    );
+    connection.set_paused(false, now + Duration::from_secs(1));
+    let mut tx = Tx::default();
+    connection.tick(&mut tx);
+    assert_eq!(
+        format!("{tx:?}"),
+        format!("{:?}", Tx::default()),
+        "an unpaused tick with no sample schedules nothing"
+    );
+}
+
+#[test]
 #[cfg(windows)]
 fn unknown_status_does_not_offer_to_open_an_installed_hex() {
     fn setup_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {

@@ -3,6 +3,9 @@ use std::{cell::Cell, time::Duration};
 
 // 10 s covers the lead's 2.694 s CLI delay and several 1.5 s + 750 ms status polls.
 const STALE_LIMIT: Duration = Duration::from_secs(10);
+/// How often a paused watcher re-reads `window_shown` on its next tick. The tick that
+/// schedules this wake makes no Hex call while the window stays hidden.
+const PAUSED_RECHECK: Duration = Duration::from_secs(1);
 pub(super) const UNKNOWN: &str =
     super::RecorderState::NeedsAttention(super::RecorderAction::Fix).label();
 pub(super) const SLOW: &str = "The recorder is slow to answer, trying again";
@@ -51,8 +54,9 @@ impl Connection {
 
     /// A paused watcher sends no samples, so the last answer must not age out from under it.
     /// The pause freezes the ages (see `clock`), and clearing it moves the clock on by the
-    /// pause, so the resume adds no time to them: a pause at least as long as the answer is
-    /// old hands the connection a whole fresh window before it can expire.
+    /// pause, so the resume adds no time to them: the age after resume equals the age at
+    /// pause. An answer already past `STALE_LIMIT` when the pause began therefore stays
+    /// expired after the resume; `expired` reports it only once unpaused.
     pub(super) fn set_paused(&mut self, paused: bool, now: Instant) {
         if paused {
             if self.paused_at.is_none() {
@@ -197,14 +201,17 @@ impl Connection {
         self.recovery_attempts = 0;
     }
 
-    /// Reports an expiry flip and schedules the next look at it. A paused clock is frozen,
-    /// so it has no deadline to wake for.
+    /// Reports an expiry flip and schedules the next look at it. While paused the clock is
+    /// frozen, so there is no expiry deadline to wake for; instead schedule a cheap recheck.
+    /// The recheck tick re-reads `window_shown` (in `hex_connection_tick`) before calling
+    /// this and resumes the watcher if the window is shown, so a window first shown without
+    /// focus or a later frame still resumes within `PAUSED_RECHECK`. While the window stays
+    /// hidden the recheck makes no Hex call.
     pub(super) fn tick(&mut self, tx: &mut Tx) -> bool {
         let expired = self.expired();
-        if !expired
-            && self.paused_at.is_none()
-            && let Some(age) = self.limit_age()
-        {
+        if self.paused_at.is_some() {
+            tx.wake_after(PAUSED_RECHECK);
+        } else if !expired && let Some(age) = self.limit_age() {
             tx.wake_after(STALE_LIMIT.saturating_sub(age) + Duration::from_millis(1));
         }
         let changed = self.expiry_shown != expired;
