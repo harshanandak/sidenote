@@ -4649,14 +4649,8 @@ fn core_spec() -> AppSpec<State> {
                     live.saving = live::Saving::Failed("Could not save your notes or a recovery copy. Keep this text before closing Sidenote.".into());
                 }
             }),
-            ("u2-recording-open", |s| {
-                scene_live_dock(s, "transcript", false)
-            }),
-            ("u2-recording-closed", |s| {
-                scene_live_dock(s, "recording", false)
-            }),
-            ("u2-paused-open", |s| scene_live_dock(s, "paused", false)),
-            ("u2-paused-closed", |s| scene_live_dock(s, "paused", false)),
+            ("u2-recording", |s| scene_live_dock(s, "recording", false)),
+            ("u2-paused", |s| scene_live_dock(s, "paused", false)),
             ("u2-recording-answer", |s| {
                 scene_live_dock(s, "transcript", true)
             }),
