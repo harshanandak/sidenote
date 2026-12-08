@@ -768,6 +768,12 @@ pub(super) fn titlebar_new_meeting(s: &State, p: Palette, narrow: bool, layer: &
         .transition(rune::Transition::none())
 }
 
+/// The listener error the New meeting control should surface. While the automatic
+/// self-heal is still running, the normal start-block copy explains the wait instead.
+fn listener_error_block(error: Option<&str>, heal_unfinished: bool) -> Option<&str> {
+    error.filter(|_| !heal_unfinished)
+}
+
 fn start_meeting_control<'a>(
     s: &'a State,
     name: &str,
@@ -785,7 +791,10 @@ fn start_meeting_control<'a>(
         .map(|live| live.phase);
     let blocked = if cfg!(windows) && phase == Some(Phase::Paused) && !s.hex_stop_pending() {
         Some("Finish the paused meeting first")
-    } else if let Some(error) = super::updates::listener_problem(s) {
+    } else if let Some(error) = listener_error_block(
+        super::updates::listener_problem(s),
+        s.updates.listener_heal_unfinished(),
+    ) {
         let trigger = control
             .label(format!("{name} ({error})"))
             .help(error)
@@ -1340,6 +1349,17 @@ mod tests {
         assert!(rt.state.finder.is_some(), "startup kept the open finder");
         assert!(rt.find("home-greeting").is_some());
         assert!(rt.find("listener-startup-status").is_none());
+    }
+
+    #[test]
+    fn listener_error_only_blocks_while_the_heal_is_not_running() {
+        assert_eq!(listener_error_block(Some("raw listener error"), true), None);
+        assert_eq!(
+            listener_error_block(Some("raw listener error"), false),
+            Some("raw listener error")
+        );
+        assert_eq!(listener_error_block(None, true), None);
+        assert_eq!(listener_error_block(None, false), None);
     }
 
     fn start_notice(rt: &rune::Runtime<State>, reason: &str) -> rune::ElementInfo {
