@@ -26,7 +26,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 type Work = Box<dyn FnOnce() + Send>;
@@ -525,8 +525,14 @@ impl Live {
         let mut live = Self::new(phase, HashSet::new());
         live.wall_start = Local
             .with_ymd_and_hms(2026, 11, 8, 14, 30, 0)
-            .single()
-            .unwrap_or(live.wall_start);
+            .earliest()
+            .unwrap_or_else(|| {
+                chrono::Utc
+                    .with_ymd_and_hms(2026, 11, 8, 14, 30, 0)
+                    .single()
+                    .expect("the UTC scene start is always unambiguous")
+                    .with_timezone(&Local)
+            });
         live.scene_now = Some(live.wall_start + chrono::Duration::seconds(SCENE_RECORDING_SECONDS));
         live.exact = true;
         live.scene = true;
@@ -536,6 +542,11 @@ impl Live {
 
     fn wall_now(&self) -> DateTime<Local> {
         self.scene_now.unwrap_or_else(Local::now)
+    }
+
+    /// The fixed scene clock as a `SystemTime`, or `None` outside a render scene.
+    pub(in crate::ui) fn scene_system_now(&self) -> Option<SystemTime> {
+        self.scene.then(|| SystemTime::from(self.wall_now()))
     }
 
     fn meeting_id(&self) -> Option<String> {

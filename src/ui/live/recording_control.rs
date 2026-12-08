@@ -374,7 +374,7 @@ mod tests {
             return;
         }
         let spec = crate::ui::spec();
-        let scenes = ["live-panel", "live-transcript-tab"].map(|scene| {
+        let scenes = ["live-panel", "live-transcript-tab", "ask-in-meeting"].map(|scene| {
             spec.scenes
                 .iter()
                 .find(|(name, _)| *name == scene)
@@ -384,6 +384,21 @@ mod tests {
         let render = |scene: fn(&mut State)| {
             let mut s = State::new();
             scene(&mut s);
+            let scene_now = s
+                .live
+                .as_ref()
+                .expect("the scene has a live page")
+                .wall_now();
+            let recording = s
+                .hex
+                .status
+                .as_mut()
+                .and_then(|status| status.as_mut().ok())
+                .and_then(|status| status.recording.as_mut())
+                .expect("the scene has a Hex recording");
+            recording.since =
+                Some(std::time::SystemTime::from(scene_now) - Duration::from_secs(754));
+            recording.elapsed_seconds = None;
             let mut rt = Runtime::with_text(
                 s,
                 view,
@@ -412,6 +427,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1100));
         let second: Vec<_> = scenes.into_iter().map(|scene| render(scene)).collect();
         let expected = vec![
+            (Some("12:34".into()), None, Some("12:34".into())),
             (Some("12:34".into()), None, Some("12:34".into())),
             (Some("12:34".into()), None, Some("12:34".into())),
         ];
