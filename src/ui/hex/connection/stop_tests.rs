@@ -1167,7 +1167,10 @@ fn no_id_hex_idle_or_transcribing_does_not_stop_through_ui_and_engine() {
     Fixture::stop_status(&mut state);
     Fixture::stop(&mut state);
     assert_eq!(api.data.lock().unwrap().stops, 0);
-    assert_eq!(state.hex.error, Some("Hex says no meeting is recording."));
+    assert_eq!(
+        state.hex.error,
+        Some("No meeting is recording, so there is nothing to stop.")
+    );
 }
 
 #[test]

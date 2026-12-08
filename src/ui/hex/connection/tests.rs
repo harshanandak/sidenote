@@ -123,7 +123,9 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
     control.poll(&mut state);
     assert_eq!(
         recorder_start_block_reason(&state),
-        Some("Open Hex, then try New meeting again.")
+        Some(
+            "The recorder is not running. Open Settings > Hex and dictation, then try New meeting again."
+        )
     );
     state.hex_apply(Msg::Installation(Installation::Missing, None));
     assert_eq!(
@@ -210,7 +212,9 @@ fn not_running_clears_immediately_and_initial_timeout_never_says_open_hex() {
     state.hex.installation = sidenote::hex_install::Installation::Incomplete;
     assert_eq!(
         super::super::recorder_start_block_reason(&state),
-        Some("Open Hex, then try New meeting again.")
+        Some(
+            "The recorder is not running. Open Settings > Hex and dictation, then try New meeting again."
+        )
     );
     state.hex_apply(Msg::ObservedStatus(sample_status(|| {
         Err(HexError::Timeout)
