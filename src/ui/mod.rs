@@ -1078,7 +1078,13 @@ impl State {
 
     fn scroll_to_centered_target(&self, key: String, tx: &mut Tx) {
         if !self.meeting_ui.tabs && key.starts_with("line-") {
-            tx.scroll_center_in_instant("transcript-scroll", format!("{key}/transcript-words"));
+            if meeting::reading::stacked_transcript(self) {
+                tx.scroll_to_y("transcript-scroll", 0.0);
+            }
+            tx.scroll_center_in_instant(
+                meeting::reading::transcript_line_scroll(self),
+                format!("{key}/transcript-words"),
+            );
         } else {
             tx.scroll_key_to(key, self.panel_offset());
         }

@@ -962,6 +962,49 @@ pub fn transcript_height(s: &State) -> f32 {
     (s.pane_h.get() * 0.34).clamp(minimum, 320.0)
 }
 
+pub(in crate::ui) fn stacked_transcript(s: &State) -> bool {
+    if s.meeting_ui.tabs || wide(s) {
+        return false;
+    }
+    let Some(m) = s.current() else {
+        return false;
+    };
+    let tasks = s
+        .tasks
+        .all
+        .iter()
+        .any(|t| t.meeting_id == m.id && !t.manual);
+    let task_notice = notes_status::job(s, m).is_some_and(|job| {
+        matches!(
+            job.state,
+            core::notes::JobState::Done {
+                tasks_failed: true,
+                ..
+            }
+        )
+    });
+    tasks
+        || task_notice
+        || !m.summary.to_settle.is_empty()
+        || crate::ui::memory::settled::meeting_count(s, m) > 0
+}
+
+pub(in crate::ui) fn transcript_line_scroll(s: &State) -> &'static str {
+    if stacked_transcript(s) {
+        "transcript-lines-scroll"
+    } else {
+        "transcript-scroll"
+    }
+}
+
+/// Room left below a stacked transcript card so the first rail heading shows.
+const STACKED_RAIL_PEEK: f32 = 64.0;
+
+/// A stacked card fills the visible page, leaving the rail heading in view below it.
+fn stacked_card_height(s: &State) -> f32 {
+    (measured_height("meeting-transcript-view") - STACKED_RAIL_PEEK).max(transcript_height(s))
+}
+
 fn measured_height(key: &str) -> f32 {
     rune::memo::layout_with(key, |rect| rect[3]).unwrap_or_default()
 }
@@ -1080,23 +1123,30 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     };
     main = main.children(notes_frame);
     if transcript {
-        main = main.child(
-            col()
-                .key("meeting-transcript-view")
-                .focus_return("meeting-transcript")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .px(side)
-                .child(
-                    col()
-                        .key("meeting-transcript-surface")
-                        .w_full()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .child(transcript_panel(s, k, m, false, true, p)),
-                ),
-        );
+        let surface = col()
+            .key("meeting-transcript-surface")
+            .w_full()
+            .child(transcript_panel(s, k, m, false, true, p));
+        let view = col()
+            .key("meeting-transcript-view")
+            .focus_return("meeting-transcript")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0);
+        main = main.child(if stacked_transcript(s) {
+            view.child(ask::page_scroll(
+                s,
+                col()
+                    .w_full()
+                    .px(side)
+                    .pb(bottom_pad)
+                    .child(surface.h(stacked_card_height(s)))
+                    .child(rail(s, m, p).mt(roles::SECTION_TOP)),
+                "transcript-scroll",
+            ))
+        } else {
+            view.px(side).child(surface.grow(1.0).min_h(0.0))
+        });
     }
     let dock = col()
         .key("meeting-bottom-bar")
@@ -2048,6 +2098,89 @@ mod tests {
         assert_isolated_catalog(&rt, &[&id]);
         assert!(!element(&rt, "meeting-transcript").focusable);
         section_absent(&rt, "transcript-scroll");
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn phone_transcript_stacks_tasks_below_the_card() {
+        if reading_test_in_parent("phone_transcript_stacks_tasks_below_the_card") {
+            return;
+        }
+        let id = header_fixture(103, false, true, Some("routed"));
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            r#"{"title":"Workshop","made_by":{"language_passes":"routed"},"topics":[{"title":"Venue","points":[{"type":"decided","text":"Book the hall.","at":["00:06"]}]}],"todo":[{"task":"Set up table"}]}"#,
+        )
+        .unwrap();
+        let mut rt = header_list((360.0, 600.0), false, &[&id], Some(&id));
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "meeting-transcript");
+        rt.settle_all();
+        rt.frame(0.0);
+        let card = element(&rt, "transcript-panel").rect;
+        let view = element(&rt, "meeting-transcript-view").rect;
+        assert!(
+            card[3] >= view[3] - STACKED_RAIL_PEEK - 0.5,
+            "The stacked card at {card:?} must fill the view at {view:?} down to the peek"
+        );
+        let heading = element(&rt, "meeting-task-count");
+        assert_eq!(
+            heading.visible, heading.rect,
+            "The Tasks heading must peek below the card"
+        );
+        let tasks = heading.rect;
+        let copy = element(&rt, "transcript-copy").rect;
+        assert!(
+            tasks[1] >= card[1] + card[3],
+            "Tasks heading at {tasks:?} must start below the transcript card at {card:?}"
+        );
+        assert!(
+            copy[0] >= card[0]
+                && copy[1] >= card[1]
+                && copy[0] + copy[2] <= card[0] + card[2]
+                && copy[1] + copy[3] <= card[1] + card[3],
+            "Copy transcript at {copy:?} must stay inside the transcript card at {card:?}"
+        );
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn phone_jump_brings_the_stacked_card_back_into_view() {
+        if reading_test_in_parent("phone_jump_brings_the_stacked_card_back_into_view") {
+            return;
+        }
+        let id = header_fixture(104, false, true, Some("routed"));
+        let todo = (0..12)
+            .map(|i| format!(r#"{{"task":"Task {i}"}}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        std::fs::write(
+            core::meetings_dir().join(&id).join("english-summary.json"),
+            format!(r#"{{"title":"Workshop","made_by":{{"language_passes":"routed"}},"topics":[],"todo":[{todo}]}}"#),
+        )
+        .unwrap();
+        let mut rt = header_list((360.0, 600.0), false, &[&id], Some(&id));
+        press_visible(&mut rt, &format!("meeting-{id}"));
+        press_visible(&mut rt, "meeting-transcript");
+        assert!(stacked_transcript(&rt.state));
+        rt.update(|_, tx| tx.scroll_to_bottom_instant("transcript-scroll"));
+        rt.settle_all();
+        rt.frame(0.0);
+        let card = element(&rt, "transcript-panel");
+        assert_ne!(
+            card.visible, card.rect,
+            "precondition: the card must be scrolled away"
+        );
+
+        rt.update(|s, tx| s.jump("0:06", "meeting-source".into(), tx));
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.state.highlight.is_some());
+        let card = element(&rt, "transcript-panel");
+        assert_eq!(
+            card.visible, card.rect,
+            "the jump must show the whole transcript card"
+        );
         isolated_process::acknowledge_pass();
     }
 
