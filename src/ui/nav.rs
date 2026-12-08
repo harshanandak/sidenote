@@ -699,7 +699,17 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
                 .then(|| super::annotations::new_button(s, p, narrow)),
         );
     }
-    if recording_status(s) == super::live::RecordingStatus::Paused {
+    use super::live::RecordingStatus;
+    let status = recording_status(s);
+    if s.on_live()
+        && !matches!(
+            status,
+            RecordingStatus::Recording | RecordingStatus::Unknown
+        )
+    {
+        return (None, None);
+    }
+    if status == RecordingStatus::Paused {
         return (Some(recording_pill(s, p, narrow)), None);
     }
     let recording = s.hex_recording();

@@ -339,6 +339,7 @@ mod tests {
                 Some("You can generate notes after pausing.")
             );
             assert_pill_has_no_status_words(&rt, "Recording");
+            assert!(rt.find("recording-live-dot").is_some());
             assert_recorder_banner_gone(&rt);
 
             stale_checking_status(&mut rt);
@@ -353,7 +354,10 @@ mod tests {
             rt.update(|s, _| s.parts_paused());
             settle(&mut rt);
             assert_status_once_in_facts(&rt, "Paused");
-            assert_pill_has_no_status_words(&rt, "Paused");
+            assert!(
+                rt.find("recording-open").is_none(),
+                "a paused live page keeps no empty titlebar pill"
+            );
             assert_recorder_banner_gone(&rt);
         }
     );

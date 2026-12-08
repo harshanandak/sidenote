@@ -1638,10 +1638,7 @@ restore_test!(
         rt.update(|s, _| s.hex_apply(Msg::ObservedStatus(before_click)));
         rt.frame(0.2);
         assert!(rt.state.hex_fresh_recording());
-        assert_eq!(
-            element(&rt, "recording-open").label.as_deref(),
-            Some("Open the live meeting")
-        );
+        assert!(rt.find("recording-open").is_none());
         assert!(rt.find("recording-live-dot").is_none());
         finish_busy(&mut rt);
         let root = sidenote::core::state_dir();
