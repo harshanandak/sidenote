@@ -1139,9 +1139,15 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             ));
         }
         if attention && !update_ready {
-            let action = hex::recorder_state(s).action_label().unwrap_or("Fix");
+            let recorder = hex::recorder_state(s);
+            let name = match recorder {
+                hex::RecorderState::NeedsAttention(
+                    hex::RecorderAction::TurnOn | hex::RecorderAction::Restart,
+                ) => status.clone(),
+                _ => sentence_then(&status, recorder.action_label().unwrap_or("Fix")),
+            };
             menu = menu.child(profile_item(
-                &sentence_then(&status, action),
+                &name,
                 "profile-fix",
                 &super::icons::WARNING,
                 p,
@@ -1273,7 +1279,7 @@ mod tests {
         let palette = super::super::theme::palette(false);
         assert_eq!(
             hex::short_status(&rt.state, palette),
-            (palette.warn, "Recording needs attention".into())
+            (palette.faint, hex::RecorderState::SettingUp.label().into())
         );
 
         tap(&mut rt, TITLEBAR_NEW_MEETING);

@@ -99,6 +99,7 @@ impl Fixture {
             "use isolated_api_test before starting a loopback Hex API"
         );
         let mut state = State::new();
+        crate::ui::hex::notes_stop_tests::set_listener_ready(&mut state, true);
         state.hex.installation = Installation::Incomplete;
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let addr = listener.local_addr().unwrap();

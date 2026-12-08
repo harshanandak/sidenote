@@ -43,7 +43,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 const CAPS_RETRY: Duration = Duration::from_secs(30);
 /// How long after a failed automatic Meetings enable the next lease may try again.
 const MEETINGS_AUTO_RETRY: Duration = Duration::from_secs(60);
-const MEETINGS_GETTING_READY: &str = RecorderState::SettingUp.label();
 /// How often the forwarder looks for a visibility change while the window is visible.
 const FORWARD_TICK: Duration = Duration::from_millis(500);
 
@@ -72,7 +71,7 @@ fn auto_launch_guarded(h: &HexState) -> bool {
 /// install or repair; otherwise Windows would show Open Hex while the recorder starts.
 /// Scenes still show the copy (they never launch), so renders can inspect it.
 fn auto_launch_copy_guarded(h: &HexState) -> bool {
-    h.install.busy()
+    h.install.busy() || matches!(h.install, InstallState::Failed(_))
 }
 
 /// New copy replaces the Open Hex prompts wherever the automatic path applies.
@@ -562,26 +561,6 @@ impl HexState {
 
     fn setting(&self, key: &str) -> Option<&Setting> {
         self.settings.iter().find(|s| s.key == key)
-    }
-
-    /// Why nothing on the page can be read or changed right now.
-    fn page_note(&self) -> Option<String> {
-        if self.connection.expired() {
-            return Some(self.connection.message());
-        }
-        match &self.status {
-            None => Some(RecorderState::SettingUp.label().into()),
-            Some(Err(HexError::HexNotRunning)) => Some(
-                RecorderState::NeedsAttention(RecorderAction::Fix)
-                    .label()
-                    .into(),
-            ),
-            Some(Err(HexError::Timeout | HexError::Failed { .. })) => {
-                Some(self.connection.message())
-            }
-            Some(Err(HexError::Unsupported(detail))) => Some(detail.message()),
-            Some(Ok(_)) => None,
-        }
     }
 }
 
@@ -2224,6 +2203,7 @@ pub(in crate::ui) enum RecorderAction {
     Fix,
     TurnOn,
     Repair,
+    Restart,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2241,6 +2221,23 @@ impl RecorderState {
             Self::NeedsAttention(RecorderAction::Fix) => "Recording needs attention",
             Self::NeedsAttention(RecorderAction::TurnOn) => "Turn on meeting recording",
             Self::NeedsAttention(RecorderAction::Repair) => "Recording support needs repair",
+            Self::NeedsAttention(RecorderAction::Restart) => "Recording is unavailable",
+        }
+    }
+
+    pub(in crate::ui) const fn guidance(self) -> &'static str {
+        match self {
+            Self::Ready => "Start a new meeting.",
+            Self::SettingUp => "Wait while recording gets ready.",
+            Self::NeedsAttention(RecorderAction::Fix) => {
+                "Use recording settings to fix the problem."
+            }
+            Self::NeedsAttention(RecorderAction::TurnOn) => {
+                "Turn on meeting recording in settings."
+            }
+            Self::NeedsAttention(RecorderAction::Repair) => "Repair recording support in settings.",
+            Self::NeedsAttention(RecorderAction::Restart) if cfg!(target_os = "linux") => LINUX_OFF,
+            Self::NeedsAttention(RecorderAction::Restart) => "Restart Sidenote to retry.",
         }
     }
 
@@ -2249,15 +2246,19 @@ impl RecorderState {
             Self::NeedsAttention(RecorderAction::Fix) => Some("Fix"),
             Self::NeedsAttention(RecorderAction::TurnOn) => Some("Turn on"),
             Self::NeedsAttention(RecorderAction::Repair) => Some("Repair"),
-            Self::Ready | Self::SettingUp => None,
+            Self::Ready | Self::SettingUp | Self::NeedsAttention(RecorderAction::Restart) => None,
         }
     }
 }
 
-fn recorder_state_with_listener(s: &State, listener_ready: bool) -> RecorderState {
+fn recorder_state_with_listener(s: &State, listener: Option<&str>) -> RecorderState {
     let h = &s.hex;
-    if !listener_ready {
-        return RecorderState::NeedsAttention(RecorderAction::Fix);
+    match listener {
+        Some(super::updates::LISTENER_DOWN) => {
+            return RecorderState::NeedsAttention(RecorderAction::Restart);
+        }
+        Some(_) => return RecorderState::SettingUp,
+        None => {}
     }
     if !h.running() && matches!(h.install, InstallState::Failed(_)) {
         return RecorderState::NeedsAttention(RecorderAction::Repair);
@@ -2269,7 +2270,7 @@ fn recorder_state_with_listener(s: &State, listener_ready: bool) -> RecorderStat
     if h.connection.slow(&h.status)
         || h.status.is_none()
         || h.installation == Installation::Checking
-        || h.install_busy()
+        || (!h.running() && h.install_busy())
         || auto_launch_starting(h)
         || (meetings_off && setup::meetings_auto_pending(s))
     {
@@ -2292,30 +2293,37 @@ fn recorder_state_with_listener(s: &State, listener_ready: bool) -> RecorderStat
     RecorderState::Ready
 }
 
+/// The one recorder state behind the indicator, Hex page note, start and stop blockers,
+/// and the profile action. Meetings auto-enable shares these inputs through its pending check.
 pub(in crate::ui) fn recorder_state(s: &State) -> RecorderState {
-    recorder_state_with_listener(s, super::updates::listener_ready(s))
+    recorder_state_with_listener(s, super::updates::listener_start_blocked(s))
+}
+
+/// Why nothing on the page can be read or changed right now.
+fn page_note(s: &State) -> Option<String> {
+    let recorder = recorder_state(s);
+    if recorder == RecorderState::Ready {
+        return None;
+    }
+    if !s.hex.connection.expired() && s.hex.connection.slow(&s.hex.status) {
+        return Some(s.hex.connection.message());
+    }
+    Some(recorder.guidance().into())
 }
 
 /// The dot and words for the indicator, from the latest sample.
 fn indicator(s: &State, p: Palette) -> (Color, String) {
-    let recorder = recorder_state_with_listener(s, true);
-    if s.hex.connection.expired() || s.hex.connection.slow(&s.hex.status) {
+    let recorder = recorder_state(s);
+    let expired = s.hex.connection.expired();
+    if !expired && s.hex.connection.slow(&s.hex.status) {
         return (p.warn, s.hex.connection.message());
     }
-    match &s.hex.status {
-        None => (p.faint, recorder.label().into()),
-        Some(Err(HexError::HexNotRunning))
-            if s.hex.installation == sidenote::hex_install::Installation::Missing =>
-        {
-            (p.warn, recorder.label().into())
-        }
-        Some(Err(HexError::HexNotRunning)) => (p.faint, recorder.label().into()),
-        Some(Err(HexError::Timeout)) => (p.warn, recorder.label().into()),
-        Some(Err(_)) => (p.warn, recorder.label().into()),
-        Some(Ok(st)) if st.labs.state("meetings") == Some(false) => {
-            (p.warn, recorder.label().into())
-        }
-        Some(Ok(st)) => match (&st.recording, st.dictating) {
+    let color = recorder_color(recorder, p);
+    if let Some(Ok(st)) = &s.hex.status
+        && !expired
+        && st.labs.state("meetings") != Some(false)
+    {
+        return match (&st.recording, st.dictating) {
             (Some(r), _) => (
                 p.warn,
                 match elapsed(r) {
@@ -2324,32 +2332,23 @@ fn indicator(s: &State, p: Palette) -> (Color, String) {
                 },
             ),
             (None, Some(true)) => (p.open, "Dictating".into()),
-            (None, _) => (p.ok, recorder.label().into()),
-        },
+            (None, _) => (color, recorder.label().into()),
+        };
+    }
+    (color, recorder.label().into())
+}
+
+fn recorder_color(recorder: RecorderState, p: Palette) -> Color {
+    match recorder {
+        RecorderState::Ready => p.ok,
+        RecorderState::SettingUp => p.faint,
+        RecorderState::NeedsAttention(_) => p.warn,
     }
 }
 
 /// The dot and short words for the sidebar's Hex line.
 pub fn short_status(s: &State, p: Palette) -> (Color, String) {
-    let recorder = recorder_state(s);
-    if !super::updates::listener_ready(s) {
-        return (p.warn, recorder.label().into());
-    }
-    if s.hex.connection.expired() || s.hex.connection.slow(&s.hex.status) {
-        return indicator(s, p);
-    }
-    match &s.hex.status {
-        None => (p.faint, recorder.label().into()),
-        Some(Err(HexError::HexNotRunning))
-            if s.hex.installation == sidenote::hex_install::Installation::Missing =>
-        {
-            (p.warn, recorder.label().into())
-        }
-        Some(Err(HexError::HexNotRunning)) => (p.faint, recorder.label().into()),
-        Some(Err(HexError::Timeout)) => (p.warn, recorder.label().into()),
-        Some(Err(_)) => (p.warn, recorder.label().into()),
-        Some(Ok(_)) => indicator(s, p),
-    }
+    indicator(s, p)
 }
 
 /// The id Hex gives the running recording, which is the name of its meeting folder.
@@ -2387,6 +2386,9 @@ pub fn recording_start(s: &State) -> Option<(chrono::DateTime<chrono::Local>, bo
     ))
 }
 
+const LINUX_OFF: &str = "Recording is not available on Linux yet.";
+/// Matches the live page's fact for a recording whose state is not known yet.
+const CHECKING_RECORDING: &str = "Checking the recording\u{2026}";
 pub(super) const CHECKING: &str = RecorderState::SettingUp.label();
 pub(super) const WAIT_FOR_STOP: &str = "Check that Hex has finished the previous recording.";
 
@@ -2399,7 +2401,7 @@ pub fn start_blocked(s: &State) -> Option<&'static str> {
 
 fn start_block_reason(s: &State) -> Option<&'static str> {
     if cfg!(target_os = "linux") {
-        Some("Recording is not available on Linux yet.")
+        Some(LINUX_OFF)
     } else {
         super::updates::listener_start_blocked(s).or_else(|| recorder_start_block_reason(s))
     }
@@ -2417,41 +2419,23 @@ pub(in crate::ui) fn recorder_start_block_reason(s: &State) -> Option<&'static s
         if h.record_busy { Some(CHECKING) } else { None }
     } else if h.connection.slow(&h.status) {
         Some(connection::SLOW)
-    } else if matches!(h.status, Some(Err(HexError::HexNotRunning)))
-        && h.installation == sidenote::hex_install::Installation::Missing
-    {
-        Some(RecorderState::NeedsAttention(RecorderAction::Repair).label())
-    } else if matches!(h.status, Some(Err(HexError::HexNotRunning))) {
-        if auto_launch_failed_copy(h) {
-            Some(RECORDER_DID_NOT_START)
-        } else if auto_launch_starting(h) {
-            Some(STARTING_RECORDER)
-        } else {
-            Some("Open Hex, then try New meeting again.")
-        }
-    } else if h.status.is_none() || h.caps_loading {
-        Some(CHECKING)
-    } else if !h.running() {
-        Some("Hex is unavailable. Open Settings > Hex and dictation for details.")
-    } else if h
-        .state()
-        .is_some_and(|state| state.labs.state("meetings") == Some(false))
-    {
-        Some(if setup::meetings_auto_pending(s) {
-            MEETINGS_GETTING_READY
-        } else {
-            "Turn on meeting recording"
-        })
-    } else if h.recording().is_some() {
-        Some("Already recording")
-    } else if h.record_busy {
-        Some("Working")
-    } else if h.lacks(Feature::RecordStart) {
-        Some("This Hex build cannot record")
-    } else if !h.can(Feature::RecordStart) {
-        Some(CHECKING)
     } else {
-        None
+        let recorder = recorder_state(s);
+        if recorder != RecorderState::Ready {
+            Some(recorder.label())
+        } else if h.caps_loading {
+            Some(CHECKING)
+        } else if h.recording().is_some() {
+            Some("Already recording")
+        } else if h.record_busy {
+            Some("Working")
+        } else if h.lacks(Feature::RecordStart) {
+            Some("This Hex build cannot record")
+        } else if !h.can(Feature::RecordStart) {
+            Some(CHECKING)
+        } else {
+            None
+        }
     }
 }
 
@@ -2460,16 +2444,17 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
     let h = &s.hex;
     if s.hex_stop_pending() {
         Some("Stop is already in progress. Check the meeting page.")
-    } else if !h.running() && h.recording().is_none() {
-        Some(if h.connection.slow(&h.status) {
-            "The recorder is slow to answer. Try again in a moment."
-        } else if h.status.is_none() || auto_launch_starting(h) {
-            "Checking the recording\u{2026}"
-        } else {
-            RecorderState::NeedsAttention(RecorderAction::Fix).label()
-        })
     } else if h.recording().is_none() {
-        Some("Hex says no meeting is recording.")
+        let recorder = recorder_state(s);
+        Some(if !h.connection.expired() && h.connection.slow(&h.status) {
+            connection::SLOW
+        } else if h.status.is_none() {
+            CHECKING_RECORDING
+        } else if recorder != RecorderState::Ready {
+            recorder.guidance()
+        } else {
+            "No meeting is recording, so there is nothing to stop."
+        })
     } else if h.record_busy {
         Some("Stop is already in progress.")
     } else if h.caps.as_ref().and_then(|c| c.get(&Feature::RecordStop)) != Some(&Support::Supported)
@@ -3043,7 +3028,7 @@ fn keep_audio_row(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
         "Sidenote keeps the sound file next to the transcript.",
         p.soft,
     ));
-    if let Some(reason) = h.page_note().or_else(|| h.settings_note.map(str::to_owned)) {
+    if let Some(reason) = page_note(s).or_else(|| h.settings_note.map(str::to_owned)) {
         text = text.child(roles::SMALL.wrap(reason, p.soft).wrap_anywhere());
     } else if !can && !busy {
         text = text.child(roles::SMALL.wrap("This Hex build cannot change audio expiry.", p.soft));
@@ -3474,6 +3459,7 @@ pub(super) mod notes_stop_tests {
         let fix = NeedsAttention(Fix);
         let turn = NeedsAttention(TurnOn);
         let repair = NeedsAttention(Repair);
+        let restart = NeedsAttention(Restart);
         let inputs = [
             "ready",
             "listener not ready",
@@ -3486,7 +3472,7 @@ pub(super) mod notes_stop_tests {
             "meetings turning on",
         ];
         let wants = [
-            Ready, fix, SettingUp, SettingUp, fix, repair, repair, turn, SettingUp,
+            Ready, restart, SettingUp, SettingUp, fix, repair, repair, turn, SettingUp,
         ];
         let labels = [
             "Ready to record",
@@ -3494,14 +3480,135 @@ pub(super) mod notes_stop_tests {
             "Setting up recording\u{2026}",
             "Recording support needs repair",
             "Turn on meeting recording",
+            "Recording is unavailable",
         ];
-        let order = [0, 1, 2, 2, 1, 3, 3, 4, 2];
+        let order = [0, 5, 2, 2, 1, 3, 3, 4, 2];
         for input in 0..inputs.len() {
             let mut s = recorder_fixture();
             recorder_input(input, &mut s);
-            let state = recorder_state_with_listener(&s, input != 1);
+            set_listener_ready(&mut s, input != 1);
+            let state = recorder_state(&s);
             assert_eq!(state, wants[input], "{}", inputs[input]);
             assert_eq!(wants[input].label(), labels[order[input]]);
+            surfaces_agree(&s, state, input, inputs[input]);
+        }
+    }
+
+    pub(in crate::ui) fn set_listener_ready(s: &mut State, ready: bool) {
+        crate::ui::updates::settings_fixture(s);
+        s.listener_probed(
+            Some(sidenote::updates::ListenerStatus {
+                ready,
+                preparing: false,
+                error: None,
+            }),
+            None,
+        );
+    }
+
+    fn expect_copy(surface: &str, name: &str, copy: Option<&str>, want: Option<&str>) {
+        let slowed = name == "status timeout" && want.is_some();
+        let slowed = slowed && copy.is_some_and(|copy| copy.starts_with(connection::SLOW));
+        assert!(
+            copy == want || slowed,
+            "{surface}: {name} got {copy:?}, want {want:?}"
+        );
+    }
+
+    fn surfaces_agree(s: &State, state: RecorderState, input: usize, name: &str) {
+        let p = crate::ui::theme::palette(false);
+        if input == 1 {
+            let both = format!("{}. {}", state.label(), state.guidance());
+            let want = if cfg!(target_os = "linux") {
+                state.guidance()
+            } else {
+                &both
+            };
+            assert_eq!(start_block_reason(s), Some(want));
+        }
+        let (color, indicator) = indicator(s, p);
+        assert!(input == 3 || color == recorder_color(state, p), "{name}");
+        let note = page_note(s);
+        let start = recorder_start_block_reason(s);
+        let stop = stop_blocked(s);
+        let no_meeting = "No meeting is recording, so there is nothing to stop.";
+        for (surface, copy, want) in [
+            ("indicator", Some(indicator.as_str()), Some(state.label())),
+            (
+                "page note",
+                note.as_deref(),
+                (input != 0).then_some(state.guidance()),
+            ),
+            (
+                "start reason",
+                start,
+                (!matches!(input, 0 | 4)).then_some(state.label()),
+            ),
+            (
+                "stop reason",
+                stop,
+                Some(match input {
+                    0 => no_meeting,
+                    2 => CHECKING_RECORDING,
+                    _ => state.guidance(),
+                }),
+            ),
+        ] {
+            expect_copy(surface, name, copy, want);
+        }
+        let copy = format!("{indicator} {note:?} {start:?} {stop:?}");
+        assert!(!copy.contains("Hex"), "{name}: {copy}");
+        if state == RecorderState::NeedsAttention(RecorderAction::Repair) {
+            let asks_start = copy.contains("Start") || copy.contains("start");
+            assert!(!asks_start, "repair copy must not ask for Start: {name}");
+        }
+    }
+
+    #[test]
+    fn stale_sample_never_shows_an_old_recording_clock() {
+        let p = crate::ui::theme::palette(false);
+        let mut s = recording_command_state(true);
+        s.hex.connection.expire_for_tests();
+        set_listener_ready(&mut s, true);
+        let fix = RecorderState::NeedsAttention(RecorderAction::Fix);
+        assert_eq!(indicator(&s, p), (p.warn, fix.label().into()));
+    }
+
+    #[test]
+    fn install_busy_alone_leaves_a_usable_recorder_ready() {
+        let mut s = recorder_fixture();
+        s.hex.install_check_pending = true;
+        set_listener_ready(&mut s, true);
+        let p = crate::ui::theme::palette(false);
+        assert_eq!(recorder_start_block_reason(&s), None);
+        assert_eq!(short_status(&s, p).1, "Ready to record");
+    }
+
+    #[test]
+    fn stopped_installation_and_unsupported_stop_blocks_use_state_guidance() {
+        use RecorderAction::*;
+        for (error, installation, action) in [
+            (HexError::HexNotRunning, Installation::Incomplete, Repair),
+            (
+                HexError::unsupported(
+                    sidenote::hex_engine::CompatibilityReason::CommandUnavailable,
+                ),
+                Installation::Installed {
+                    version: "test".into(),
+                    exe: "fixture/hex.exe".into(),
+                },
+                Fix,
+            ),
+        ] {
+            let mut s = recorder_fixture();
+            s.hex.status = Some(Err(error));
+            s.hex.installation = installation;
+            set_listener_ready(&mut s, true);
+            let stop = stop_blocked(&s);
+            assert_eq!(stop, Some(RecorderState::NeedsAttention(action).guidance()));
+            let start = recorder_start_block_reason(&s);
+            let copy = format!("{start:?} {stop:?} {:?}", page_note(&s));
+            assert!(!copy.contains("Hex"), "{copy}");
         }
     }
 
@@ -3515,8 +3622,10 @@ pub(super) mod notes_stop_tests {
             NeedsAttention(Fix),
             NeedsAttention(TurnOn),
             NeedsAttention(Repair),
+            NeedsAttention(Restart),
         ] {
-            let copy = format!("{} {}", state.label(), state.action_label().unwrap_or(""));
+            let copy = format!("{} {}", state.label(), state.guidance());
+            let copy = format!("{copy} {}", state.action_label().unwrap_or(""));
             assert!(!copy.contains("Hex"), "{copy}");
         }
     }

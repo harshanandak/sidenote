@@ -426,6 +426,7 @@ pub(super) fn card(s: &State, p: Palette) -> Option<El> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::notes_stop_tests::set_listener_ready;
     use super::*;
 
     #[test]
@@ -503,6 +504,7 @@ mod tests {
         crate::test_paths::isolate();
         let mut state = State::new();
         (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
+        set_listener_ready(&mut state, true);
         state.hex.caps = Some(
             [
                 (Feature::SettingsGet, Support::Supported),
@@ -783,6 +785,7 @@ mod tests {
         crate::test_paths::isolate();
         let mut state = State::new();
         (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
+        set_listener_ready(&mut state, true);
         state.hex.installation = Installation::Installed {
             version: "test".into(),
             exe: "fixture/hex.exe".into(),
@@ -887,14 +890,14 @@ mod tests {
         assert!(super::super::auto_launch_starting(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(super::super::STARTING_RECORDER)
+            Some("Setting up recording\u{2026}")
         );
         assert!(!super::super::STARTING_RECORDER.contains("Hex"));
         state.hex.launch_attempts = super::super::AUTO_LAUNCH_MAX;
         assert!(super::super::auto_launch_failed_copy(&state.hex));
         assert_eq!(
             super::super::recorder_start_block_reason(&state),
-            Some(super::super::RECORDER_DID_NOT_START)
+            Some("Recording needs attention")
         );
         assert!(!super::super::RECORDER_DID_NOT_START.contains("Hex"));
     }
@@ -918,6 +921,7 @@ mod tests {
         crate::test_paths::isolate();
         let mut state = State::new();
         (state.events_tx, state.events_rx) = std::sync::mpsc::channel();
+        set_listener_ready(&mut state, true);
         state.hex.installation = Installation::Installed {
             version: "test".into(),
             exe: "fixture/hex.exe".into(),
@@ -969,7 +973,7 @@ mod tests {
         );
         assert_eq!(
             super::super::recorder_start_block_reason(&rt.state),
-            Some(super::super::STARTING_RECORDER)
+            Some("Setting up recording\u{2026}")
         );
         while let Ok(event) = rt.state.events_rx.try_recv() {
             rt.update(|s, _| s.apply_event(event));

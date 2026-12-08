@@ -23,6 +23,7 @@ fn setup(
     recording: bool,
 ) -> (State, FakeControl) {
     let mut state = State::new();
+    hex::notes_stop_tests::set_listener_ready(&mut state, true);
     state.hex.installation = Installation::Incomplete;
     state.hex.caps_version = Some("test".into());
     state.hex.caps = Some(Capabilities::from([
@@ -123,7 +124,7 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
     control.poll(&mut state);
     assert_eq!(
         recorder_start_block_reason(&state),
-        Some("Open Hex, then try New meeting again.")
+        Some(hex::RecorderState::NeedsAttention(hex::RecorderAction::Repair).label())
     );
     state.hex_apply(Msg::Installation(Installation::Missing, None));
     assert_eq!(
@@ -144,7 +145,7 @@ fn unresolved_and_resolved_hex_keep_their_action_guards() {
     ));
     assert_eq!(
         recorder_start_block_reason(&state),
-        Some(super::super::STARTING_RECORDER)
+        Some(super::super::RecorderState::SettingUp.label())
     );
     assert!(!state.hex.install.begin(&state.hex.installation));
     control.replies.push_back(running);
@@ -210,7 +211,7 @@ fn not_running_clears_immediately_and_initial_timeout_never_says_open_hex() {
     state.hex.installation = sidenote::hex_install::Installation::Incomplete;
     assert_eq!(
         super::super::recorder_start_block_reason(&state),
-        Some("Open Hex, then try New meeting again.")
+        Some(hex::RecorderState::NeedsAttention(hex::RecorderAction::Repair).label())
     );
     state.hex_apply(Msg::ObservedStatus(sample_status(|| {
         Err(HexError::Timeout)
