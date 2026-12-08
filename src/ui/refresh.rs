@@ -861,6 +861,7 @@ fn preview_rows(
             ));
         }
     }
+    rows.retain(|row| !row.title.trim().is_empty());
     rows.truncate(projection::MAX_ROWS);
     Some(rows)
 }
@@ -888,12 +889,8 @@ fn derive_preview(
     let peers = core::peers_dir();
     let device = core::DeviceSettings::load().ok()?;
     let roots = projection::RootIdentity::from_paths(device.id, &state, &meetings, &peers).ok()?;
-    let owner_name = preview_text(
-        data.profile
-            .as_ref()
-            .map_or("", |profile| profile.your_name.as_str()),
-        projection::MAX_LABEL_BYTES,
-    );
+    let owner = data.profile.as_ref().map_or("", |p| p.your_name.trim());
+    let owner_name = preview_text(owner, projection::MAX_LABEL_BYTES);
     let context = projection::PreviewContext {
         roots,
         mutation_generation: revision.0,
@@ -901,7 +898,7 @@ fn derive_preview(
         visibility_mask: u8::from(options.people)
             | (u8::from(options.memory) << 1)
             | (u8::from(options.check) << 2),
-        owner_name: owner_name.clone(),
+        owner_name,
         window_from: today.pred_opt().unwrap_or(today),
         window_to: today,
     };
@@ -909,7 +906,7 @@ fn derive_preview(
         version: projection::SCHEMA_VERSION,
         context,
         opener: Some("Daily brief.".into()),
-        rows: preview_rows(data, &owner_name, now)?,
+        rows: preview_rows(data, owner, now)?,
     })
 }
 fn publish_home_preview(
@@ -937,6 +934,9 @@ fn publish_accepted(
         || !data.retained.is_empty()
         || before != after
     {
+        if declined.attempts > 0 {
+            declined.failed();
+        }
         return;
     }
     if matches!(publish(), Ok(true)) {
@@ -1197,13 +1197,15 @@ mod startup_publish_tests {
     #[test]
     fn declined_publish_backs_off_across_clean_reads() {
         let (mut declined, mut delays, data) = (Retry::default(), Vec::new(), Data::default());
-        for ok in [false, false, false, false, false, true] {
+        let incomplete = [true, false, false, true, false, false];
+        let ok = [false, false, false, true, false, true];
+        for (incomplete, ok) in incomplete.into_iter().zip(ok) {
             declined.due = None;
-            publish_accepted(&data, false, (1, 1), (1, 1), &mut declined, || Ok(ok));
+            publish_accepted(&data, incomplete, (1, 1), (1, 1), &mut declined, || Ok(ok));
             let due = declined.due.map(|due| due - Instant::now());
             delays.push(due.map(|delay| delay.as_secs_f64().ceil() as u64));
         }
-        let expected = [Some(10), Some(30), Some(60), Some(300), Some(300), None];
+        let expected = [None, Some(10), Some(30), Some(60), Some(300), None];
         assert_eq!(delays, expected);
     }
 }
