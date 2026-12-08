@@ -6,6 +6,7 @@ const STALE_LIMIT: Duration = Duration::from_secs(10);
 pub(super) const UNKNOWN: &str =
     super::RecorderState::NeedsAttention(super::RecorderAction::Fix).label();
 pub(super) const SLOW: &str = "The recorder is slow to answer, trying again";
+pub(super) const RECOVERY_ATTEMPTS: u32 = 6;
 
 #[derive(Default)]
 pub(in crate::ui) struct Connection {
@@ -19,6 +20,7 @@ pub(in crate::ui) struct Connection {
     blocked: Cell<Option<&'static str>>,
     action: Option<u64>,
     recovering: bool,
+    recovery_attempts: u32,
     recovery_delay: Duration,
     recovery_at: Option<Instant>,
 }
@@ -30,6 +32,12 @@ impl Connection {
         let old = Instant::now() - STALE_LIMIT - Duration::from_secs(1);
         self.good_at = Some(old);
         self.sampled_at = Some(old);
+    }
+
+    /// Counts finished recoveries to the cap, as if recovery had already run that long.
+    #[cfg(test)]
+    pub(in crate::ui) fn exhaust_recovery_for_tests(&mut self) {
+        self.recovery_attempts = RECOVERY_ATTEMPTS;
     }
 
     /// Pushes the pause back, as if the window had stayed hidden that long.
@@ -158,8 +166,19 @@ impl Connection {
         true
     }
 
+    /// Recovery never stops itself: past the cap it keeps retrying and only the label changes.
+    pub(super) fn recovery_exhausted(&self) -> bool {
+        self.recovery_attempts >= RECOVERY_ATTEMPTS
+    }
+
     pub(super) fn finish_recovery(&mut self, now: Instant) -> Duration {
         self.recovering = false;
+        self.recovery_attempts = self.recovery_attempts.saturating_add(1);
+        if self.recovery_attempts == RECOVERY_ATTEMPTS {
+            sidenote::listener::log(&format!(
+                "hex connection recovery exhausted attempts={RECOVERY_ATTEMPTS}"
+            ));
+        }
         self.recovery_delay =
             (self.recovery_delay * 2).clamp(Duration::from_secs(1), Duration::from_secs(16));
         self.recovery_at = Some(now + self.recovery_delay);
@@ -169,6 +188,7 @@ impl Connection {
     pub(super) fn reset_recovery_backoff(&mut self) {
         self.recovery_at = None;
         self.recovery_delay = Duration::ZERO;
+        self.recovery_attempts = 0;
     }
 
     /// Reports an expiry flip and schedules the next look at it. A paused clock is frozen,
@@ -267,6 +287,7 @@ impl Connection {
         self.phase = phase;
         match result {
             Ok(_) => {
+                self.recovery_attempts = 0;
                 self.good = None;
                 self.good_at = Some(now);
                 self.slow_at = None;

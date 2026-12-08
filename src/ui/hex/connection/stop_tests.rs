@@ -2255,7 +2255,8 @@ fn expired_recording_is_unknown_and_new_meeting_rechecks_then_starts() {
     assert!(
         indicator(&state, crate::ui::theme::palette(false))
             .1
-            .contains("Recording needs attention")
+            .contains("Setting up recording"),
+        "an expiry under the recovery cap reads as setting up, not as an error"
     );
     assert_eq!(
         start_blocked(&state),
