@@ -78,9 +78,17 @@ mod tests {
         settle(&mut rt);
         assert!(element(&rt, "live-view-notes").item_selected);
         assert!(rt.find("live-transcript-error-dot").is_some());
+        assert_eq!(
+            element(&rt, "live-view-transcript").label.as_deref(),
+            Some("Transcript, has an error")
+        );
         rt.update(|s, _| s.live.as_mut().unwrap().transcript_error = None);
         settle(&mut rt);
         assert!(rt.find("live-transcript-error-dot").is_none());
+        assert_eq!(
+            element(&rt, "live-view-transcript").label.as_deref(),
+            Some("Transcript")
+        );
         isolated_process::acknowledge_pass();
     }
 
@@ -167,6 +175,18 @@ mod tests {
         rt.update(|_, tx| tx.scroll_to_bottom_instant("live-notes"));
         settle(&mut rt);
         assert!(element(&rt, "live-notes-input").scrolled[1] > 100.0);
+        rt.update(|s, _| {
+            s.live_notes = TextEdit::new("One synthetic line.");
+            s.live_notes.focused = true;
+            s.live.as_mut().unwrap().phase = Phase::Making;
+        });
+        settle(&mut rt);
+        let page = element(&rt, "live").rect;
+        let viewport = element(&rt, "live-scroll").rect;
+        assert!(
+            page[3] <= viewport[3] + 0.5,
+            "the Making page {page:?} must not overflow {viewport:?}"
+        );
         isolated_process::acknowledge_pass();
     }
 
