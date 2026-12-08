@@ -2235,7 +2235,6 @@ impl RecorderState {
             Self::NeedsAttention(RecorderAction::TurnOn) => "Turn on meeting recording",
             Self::NeedsAttention(RecorderAction::Repair) => "Recording support needs repair",
             Self::NeedsAttention(RecorderAction::Unavailable) => LINUX_OFF,
-            Self::NeedsAttention(RecorderAction::Restart) if cfg!(target_os = "linux") => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) => "Recording is unavailable",
         }
     }
@@ -2252,7 +2251,6 @@ impl RecorderState {
             }
             Self::NeedsAttention(RecorderAction::Repair) => "Repair recording support in settings.",
             Self::NeedsAttention(RecorderAction::Unavailable) => LINUX_OFF,
-            Self::NeedsAttention(RecorderAction::Restart) if cfg!(target_os = "linux") => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) => "Restart Sidenote to retry.",
         }
     }
@@ -2272,12 +2270,11 @@ impl RecorderState {
 fn recorder_state_with_listener(s: &State, listener: Option<&str>) -> RecorderState {
     let h = &s.hex;
     match listener {
+        Some(_) if cfg!(target_os = "linux") => {
+            return RecorderState::NeedsAttention(RecorderAction::Unavailable);
+        }
         Some(super::updates::LISTENER_DOWN) => {
-            return if cfg!(target_os = "linux") {
-                RecorderState::NeedsAttention(RecorderAction::Unavailable)
-            } else {
-                RecorderState::NeedsAttention(RecorderAction::Restart)
-            };
+            return RecorderState::NeedsAttention(RecorderAction::Restart);
         }
         Some(_) => return RecorderState::SettingUp,
         None => {}
@@ -2334,7 +2331,7 @@ fn page_note(s: &State) -> Option<String> {
     if !s.hex.connection.expired() && s.hex.connection.slow(&s.hex.status) {
         return Some(s.hex.connection.message());
     }
-    if s.hex.recording().is_some() {
+    if recorder == RecorderState::SettingUp && s.hex.recording().is_some() {
         return None;
     }
     Some(recorder.guidance().into())
@@ -3519,6 +3516,7 @@ pub(super) mod notes_stop_tests {
             "Recording is unavailable",
         ];
         if cfg!(target_os = "linux") {
+            wants[1] = NeedsAttention(Unavailable);
             wants[10] = NeedsAttention(Unavailable);
             labels[5] = LINUX_OFF;
         }
@@ -3535,7 +3533,12 @@ pub(super) mod notes_stop_tests {
             }
             let state = recorder_state(&s);
             assert_eq!(state, wants[input], "{}", inputs[input]);
-            assert_eq!(wants[input].label(), labels[order[input]]);
+            let want_label = if cfg!(target_os = "linux") && input == 1 {
+                LINUX_OFF
+            } else {
+                labels[order[input]]
+            };
+            assert_eq!(wants[input].label(), want_label);
             surfaces_agree(&s, state, input, inputs[input]);
         }
     }
@@ -3560,21 +3563,22 @@ pub(super) mod notes_stop_tests {
         } else {
             RecorderState::NeedsAttention(RecorderAction::Restart)
         };
+        let healing = if cfg!(target_os = "linux") {
+            RecorderState::NeedsAttention(RecorderAction::Unavailable)
+        } else {
+            RecorderState::SettingUp
+        };
         let mut s = recorder_fixture();
         set_listener_ready(&mut s, false);
         assert_eq!(recorder_state(&s), restart, "the heal never started");
         assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
         s.updates.arm_listener_heal_for_tests();
-        assert_eq!(
-            recorder_state(&s),
-            RecorderState::SettingUp,
-            "the heal is armed"
-        );
+        assert_eq!(recorder_state(&s), healing, "the heal is armed");
         assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
         s.updates.spend_listener_heal_for_tests(true);
         assert_eq!(
             recorder_state(&s),
-            RecorderState::SettingUp,
+            healing,
             "the final automatic retry is still in flight"
         );
         assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
@@ -3602,26 +3606,31 @@ pub(super) mod notes_stop_tests {
                 s.updates.applying = true;
                 s.updates.status.phase = sidenote::updates::Phase::Preparing;
             }
-            assert_eq!(recorder_state(&s), RecorderState::SettingUp, "{name} state");
+            let want = if cfg!(target_os = "linux") {
+                RecorderState::NeedsAttention(RecorderAction::Unavailable)
+            } else {
+                RecorderState::SettingUp
+            };
+            assert_eq!(recorder_state(&s), want, "{name} state");
             assert_eq!(
                 indicator(&s, p),
-                (p.faint, RecorderState::SettingUp.label().into()),
+                (recorder_color(want, p), want.label().into()),
                 "{name} indicator"
             );
             assert_eq!(
                 page_note(&s).as_deref(),
-                Some(RecorderState::SettingUp.guidance()),
+                Some(want.guidance()),
                 "{name} page note"
             );
             let profile_status = short_status(&s, p);
             assert_eq!(
                 profile_status,
-                (p.faint, RecorderState::SettingUp.label().into()),
+                (recorder_color(want, p), want.label().into()),
                 "{name} profile"
             );
             assert!(
                 profile_status.1 == RecorderState::Ready.label()
-                    || profile_status.1 == RecorderState::SettingUp.label(),
+                    || profile_status.1 == want.label(),
                 "{name} profile idle"
             );
         }
@@ -3637,8 +3646,32 @@ pub(super) mod notes_stop_tests {
         set_listener_ready(&mut s, true);
         s.updates.applying = true;
         s.updates.status.phase = sidenote::updates::Phase::Preparing;
-        assert_eq!(recorder_state(&s), RecorderState::SettingUp);
-        assert_eq!(page_note(&s), None);
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                recorder_state(&s),
+                RecorderState::NeedsAttention(RecorderAction::Unavailable)
+            );
+            assert_eq!(page_note(&s).as_deref(), Some(LINUX_OFF));
+        } else {
+            assert_eq!(recorder_state(&s), RecorderState::SettingUp);
+            assert_eq!(page_note(&s), None);
+        }
+    }
+
+    #[test]
+    fn page_note_still_guides_fix_during_recording_when_recovery_exhausted() {
+        let mut s = recording_command_state(true);
+        s.hex.connection.expire_for_tests();
+        s.hex.connection.exhaust_recovery_for_tests();
+        set_listener_ready(&mut s, true);
+        assert_eq!(
+            recorder_state(&s),
+            RecorderState::NeedsAttention(RecorderAction::Fix)
+        );
+        assert_eq!(
+            page_note(&s).as_deref(),
+            Some("Use recording settings to fix the problem.")
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -3667,7 +3700,7 @@ pub(super) mod notes_stop_tests {
         );
     }
 
-    /// The status-timeout input skips the dot-colour check because the slow overlay paints warn while the underlying `SettingUp` state is faint.
+    /// The status-timeout input expects `p.warn` for the dot colour because the slow overlay paints warn while the underlying `SettingUp` state is faint.
     fn surfaces_agree(s: &State, state: RecorderState, input: usize, name: &str) {
         let p = crate::ui::theme::palette(false);
         if matches!(input, 1 | 10) {
@@ -3686,7 +3719,11 @@ pub(super) mod notes_stop_tests {
             assert_eq!(start_block_reason(s), Some(want));
         }
         let (color, indicator) = indicator(s, p);
-        assert!(input == 3 || color == recorder_color(state, p), "{name}");
+        if input == 3 {
+            assert_eq!(color, p.warn, "{name}");
+        } else {
+            assert_eq!(color, recorder_color(state, p), "{name}");
+        }
         let note = page_note(s);
         let start = recorder_start_block_reason(s);
         let stop = stop_blocked(s);
