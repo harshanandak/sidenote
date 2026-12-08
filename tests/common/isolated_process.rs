@@ -29,12 +29,6 @@ pub(super) fn run(marker: &str, name: &str, seed_state: impl FnOnce(&Path)) -> b
         command.creation_flags(0x08000000);
     }
     let output = command.output().unwrap();
-    for line in String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter(|line| line.contains("_p95_us="))
-    {
-        println!("{line}");
-    }
     assert!(
         output.status.success() && state.join(PASS_FILE).is_file(),
         "{name} did not complete successfully:\n{}\n{}",

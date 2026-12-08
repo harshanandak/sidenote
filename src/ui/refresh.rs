@@ -934,7 +934,7 @@ fn publish_accepted(
         || !data.retained.is_empty()
         || before != after
     {
-        if declined.attempts > 0 {
+        if (incomplete || data.temporary) && declined.attempts > 0 {
             declined.failed();
         }
         return;
@@ -1135,16 +1135,8 @@ mod startup_publish_tests {
         let saved = fs::read(&path).unwrap();
         let preview = sidenote::desktop::startup::projection::decode(&saved).unwrap();
         assert!(!preview.rows.is_empty());
-        let data = result.data.unwrap();
-        let current = revision();
-        let mut samples = Vec::new();
-        for _ in 0..50 {
-            let started = Instant::now();
-            assert!(publish_home_preview(&data, Options::default(), current, current).unwrap());
-            samples.push(started.elapsed().as_micros());
-        }
-        samples.sort_unstable();
-        println!("startup_home_worker_publish_p95_us={}", samples[47]);
+        let (data, current) = (result.data.unwrap(), revision());
+        assert!(publish_home_preview(&data, Options::default(), current, current).unwrap());
         isolated_process::acknowledge_pass();
     }
     fn blocked(data: &Data, panicked: bool, before: (u64, u64), after: (u64, u64)) {
@@ -1197,15 +1189,19 @@ mod startup_publish_tests {
     #[test]
     fn declined_publish_backs_off_across_clean_reads() {
         let (mut declined, mut delays, data) = (Retry::default(), Vec::new(), Data::default());
-        let incomplete = [true, false, false, true, false, false];
-        let ok = [false, false, false, true, false, true];
-        for (incomplete, ok) in incomplete.into_iter().zip(ok) {
+        let mut errored = Data::default();
+        errored.errors.push("synthetic".into());
+        let incomplete = [true, false, false, true, false, false, false];
+        let error = [false, false, false, false, true, false, false];
+        let ok = [false, false, false, true, true, false, true];
+        for ((incomplete, error), ok) in incomplete.into_iter().zip(error).zip(ok) {
             declined.due = None;
-            publish_accepted(&data, incomplete, (1, 1), (1, 1), &mut declined, || Ok(ok));
+            let read = if error { &errored } else { &data };
+            publish_accepted(read, incomplete, (1, 1), (1, 1), &mut declined, || Ok(ok));
             let due = declined.due.map(|due| due - Instant::now());
             delays.push(due.map(|delay| delay.as_secs_f64().ceil() as u64));
         }
-        let expected = [None, Some(10), Some(30), Some(60), Some(300), None];
+        let expected = [None, Some(10), Some(30), Some(60), None, Some(300), None];
         assert_eq!(delays, expected);
     }
 }
