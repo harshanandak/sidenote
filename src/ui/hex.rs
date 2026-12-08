@@ -3447,7 +3447,7 @@ pub(super) mod notes_stop_tests {
 
     fn recorder_input(input: usize, s: &mut State) {
         match input {
-            0 | 1 => {}
+            0 | 1 | 10 => {}
             2 => s.hex.status = None,
             3 => s.hex.status = Some(Err(HexError::Timeout)),
             4 => s.hex.connection.expire_for_tests(),
@@ -3491,9 +3491,11 @@ pub(super) mod notes_stop_tests {
             "meetings off",
             "meetings turning on",
             "stale status, recovery exhausted",
+            "listener not ready, heal exhausted",
         ];
         let wants = [
-            Ready, restart, SettingUp, SettingUp, SettingUp, repair, repair, turn, SettingUp, fix,
+            Ready, SettingUp, SettingUp, SettingUp, SettingUp, repair, repair, turn, SettingUp,
+            fix, restart,
         ];
         let labels = [
             "Ready to record",
@@ -3503,11 +3505,17 @@ pub(super) mod notes_stop_tests {
             "Turn on meeting recording",
             "Recording is unavailable",
         ];
-        let order = [0, 5, 2, 2, 2, 3, 3, 4, 2, 1];
+        let order = [0, 2, 2, 2, 2, 3, 3, 4, 2, 1, 5];
         for input in 0..inputs.len() {
             let mut s = recorder_fixture();
             recorder_input(input, &mut s);
-            set_listener_ready(&mut s, input != 1);
+            set_listener_ready(&mut s, !matches!(input, 1 | 10));
+            if input == 1 {
+                s.updates.arm_listener_heal_for_tests();
+            }
+            if input == 10 {
+                s.updates.spend_listener_heal_for_tests(false);
+            }
             let state = recorder_state(&s);
             assert_eq!(state, wants[input], "{}", inputs[input]);
             assert_eq!(wants[input].label(), labels[order[input]]);
@@ -3527,6 +3535,33 @@ pub(super) mod notes_stop_tests {
         );
     }
 
+    #[test]
+    fn listener_down_follows_the_self_heal_budget() {
+        use crate::ui::updates::{LISTENER_DOWN, LISTENER_HEAL_STARTING, listener_start_blocked};
+        let restart = RecorderState::NeedsAttention(RecorderAction::Restart);
+        let mut s = recorder_fixture();
+        set_listener_ready(&mut s, false);
+        assert_eq!(recorder_state(&s), restart, "the heal never started");
+        assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
+        s.updates.arm_listener_heal_for_tests();
+        assert_eq!(
+            recorder_state(&s),
+            RecorderState::SettingUp,
+            "the heal is armed"
+        );
+        assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
+        s.updates.spend_listener_heal_for_tests(true);
+        assert_eq!(
+            recorder_state(&s),
+            RecorderState::SettingUp,
+            "the final automatic retry is still in flight"
+        );
+        assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
+        s.updates.spend_listener_heal_for_tests(false);
+        assert_eq!(recorder_state(&s), restart, "the budget is spent");
+        assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
+    }
+
     fn expect_copy(surface: &str, name: &str, copy: Option<&str>, want: Option<&str>) {
         let slowed = name == "status timeout" && want.is_some();
         let slowed = slowed && copy.is_some_and(|copy| copy.starts_with(connection::SLOW));
@@ -3538,10 +3573,16 @@ pub(super) mod notes_stop_tests {
 
     fn surfaces_agree(s: &State, state: RecorderState, input: usize, name: &str) {
         let p = crate::ui::theme::palette(false);
-        if input == 1 {
+        if matches!(input, 1 | 10) {
             let both = format!("{}. {}", state.label(), state.guidance());
             let want = if cfg!(target_os = "linux") {
-                state.guidance()
+                if input == 1 {
+                    LINUX_OFF
+                } else {
+                    state.guidance()
+                }
+            } else if input == 1 {
+                crate::ui::updates::LISTENER_HEAL_STARTING
             } else {
                 &both
             };
