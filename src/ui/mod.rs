@@ -1153,7 +1153,7 @@ impl State {
                 self.nav_done();
             }
             // The filter is still set; reapplying it would reset an Area's inactive toggle.
-            nav::Page::Meetings => {
+            nav::Page::Meetings | nav::Page::Hex => {
                 self.refresh_list();
                 self.nav_done();
             }
@@ -1170,7 +1170,6 @@ impl State {
                 self.open_check();
                 self.nav_done();
             }
-            nav::Page::Hex => hex::settings::reopen(self),
             nav::Page::Annotations => self.open_annotations(),
             // The sidebar's own entry: checks the People switch and reloads the catalog.
             nav::Page::Companies => self.open_company(self.companies.selected.clone()),
