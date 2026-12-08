@@ -574,7 +574,19 @@ impl HexState {
         match &self.status {
             None => Some(RecorderState::SettingUp.label().into()),
             Some(Err(HexError::HexNotRunning)) => {
-                Some("The recorder is not running. Start it to read or change these.".into())
+                if self.installation == Installation::Missing {
+                    Some(
+                        RecorderState::NeedsAttention(RecorderAction::Repair)
+                            .label()
+                            .into(),
+                    )
+                } else if auto_launch_failed_copy(self) {
+                    Some(RECORDER_DID_NOT_START.into())
+                } else if auto_launch_starting(self) {
+                    Some(STARTING_RECORDER.into())
+                } else {
+                    Some("The recorder is not running. Start it to read or change these.".into())
+                }
             }
             Some(Err(HexError::Timeout | HexError::Failed { .. })) => {
                 Some(self.connection.message())
@@ -2463,12 +2475,18 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
     if s.hex_stop_pending() {
         Some("Stop is already in progress. Check the meeting page.")
     } else if !h.running() && h.recording().is_none() {
-        Some(if h.connection.slow(&h.status) {
+        Some(if h.connection.expired() {
+            "Recording status is out of date. Sidenote is checking again automatically."
+        } else if h.connection.slow(&h.status) {
             "The recorder is slow to answer. Try again in a moment."
         } else if h.status.is_none() || auto_launch_starting(h) {
             "Checking the recording\u{2026}"
-        } else {
+        } else if h.installation == Installation::Missing {
+            RecorderState::NeedsAttention(RecorderAction::Repair).label()
+        } else if matches!(h.status, Some(Err(HexError::HexNotRunning))) {
             "Recording needs attention. Start the recorder, then stop any meeting that is still recording."
+        } else {
+            RecorderState::NeedsAttention(RecorderAction::Fix).label()
         })
     } else if h.recording().is_none() {
         Some("No meeting is recording, so there is nothing to stop.")
@@ -3549,8 +3567,8 @@ pub(super) mod notes_stop_tests {
             Some("Setting up recording\u{2026}"),
             Some("The recorder is slow to answer, trying again"),
             Some("Recording status is out of date. Sidenote is checking again automatically."),
-            Some("The recorder is not running. Start it to read or change these."),
-            Some("The recorder is not running. Start it to read or change these."),
+            Some("Starting the recorder\u{2026}"),
+            Some("Recording support needs repair"),
             None,
             None,
         ];
@@ -3609,9 +3627,28 @@ pub(super) mod notes_stop_tests {
     }
 
     #[test]
-    fn unreachable_recorder_stop_block_says_what_to_do() {
+    fn stale_status_stop_block_says_it_is_checking_again() {
         let mut s = recorder_fixture();
         s.hex.connection.expire_for_tests();
+        assert_eq!(
+            stop_blocked(&s),
+            Some("Recording status is out of date. Sidenote is checking again automatically.")
+        );
+    }
+
+    #[test]
+    fn missing_install_stop_block_says_repair() {
+        let mut s = recorder_fixture();
+        s.hex.status = Some(Err(HexError::HexNotRunning));
+        s.hex.installation = Installation::Missing;
+        assert_eq!(stop_blocked(&s), Some("Recording support needs repair"));
+    }
+
+    #[test]
+    fn stopped_installed_recorder_stop_block_says_what_to_do() {
+        let mut s = recorder_fixture();
+        s.hex.status = Some(Err(HexError::HexNotRunning));
+        s.hex.installation = Installation::Incomplete;
         assert_eq!(
             stop_blocked(&s),
             Some(
