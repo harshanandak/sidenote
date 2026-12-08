@@ -819,17 +819,10 @@ fn start_meeting_control<'a>(
 pub(super) fn recording_words(s: &State, narrow: bool) -> String {
     let status = recording_status(s);
     if status == super::live::RecordingStatus::Unknown {
-        let live_recording = s
-            .live
-            .as_ref()
-            .is_some_and(|live| live.phase == super::live::Phase::Recording);
-        let identified = hex::recording_id(s).is_some_and(|id| !id.is_empty());
         return if narrow {
             "Status unknown"
-        } else if live_recording || identified {
-            status.label()
         } else {
-            hex::CHECKING
+            status.label()
         }
         .into();
     }

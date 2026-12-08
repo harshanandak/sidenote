@@ -264,7 +264,7 @@ fn meetings_card(s: &State, p: Palette) -> Option<El> {
         .fill(p.card).border(1.0, p.line).radius(10.0)
         .child(roles::SECTION.wrap(super::RecorderState::NeedsAttention(super::RecorderAction::TurnOn).label(), p.ink))
         .child(roles::SMALL.wrap("Meeting recording is off. Turn it on so Sidenote can record and transcribe meetings.", p.soft))
-        .child(roles::SMALL.wrap("Turn it on, then check again.", p.soft).key("hex-meetings-instructions"))
+        .child(roles::SMALL.wrap(if can_enable { "Turn it on, then check again." } else { "In Hex, open Settings > Labs > Meetings and turn it on, then check again." }, p.soft).key("hex-meetings-instructions"))
         .children(busy.then(|| roles::SMALL.wrap("Turning on meeting recording and checking again.", p.soft).role("status")))
         .children(s.hex.row_errors.get("meetings.enabled").map(|error| roles::SMALL.wrap(error, p.warn).role("alert")))
         .child(actions))
