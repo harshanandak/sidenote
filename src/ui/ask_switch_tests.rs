@@ -5073,11 +5073,9 @@ fn ask_rest_has_no_visible_or_accessible_prompts_on_every_page() {
                         !node.author_id().is_some_and(is_ask_prompt_control)
                             || (live && node.author_id() == Some("ask-options"))
                     );
-                    assert!(
-                        !node.label().is_some_and(|label| {
-                            label.starts_with("Ask: ") || (label == "Ask options" && !live)
-                        })
-                    );
+                    assert!(!node.label().is_some_and(|label| {
+                        label.starts_with("Ask: ") || (label == "Ask options" && !live)
+                    }));
                 }
             }
         }
