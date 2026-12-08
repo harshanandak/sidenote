@@ -640,5 +640,37 @@ mod tests {
             sentence[0] + sentence[2] <= row[0] + row[2] + 0.01,
             "sentence ends outside the row: {sentence:?} vs {row:?}"
         );
+        assert!(
+            sentence[1] >= row[1] - 0.01 && sentence[1] + sentence[3] <= row[1] + row[3] + 0.01,
+            "sentence overflows the row vertically: {sentence:?} vs {row:?}"
+        );
     });
+
+    facts_fixture!(
+        an_ended_live_page_keeps_the_dot_while_hex_records_another_meeting,
+        |rt| {
+            rt.update(|s, _| {
+                let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();
+                saved.phase = SavedPhase::Ended;
+                saved.terminal_reason = Some(meeting_parts::TerminalReason::EndedInHex);
+                s.hex.status = None;
+                s.apply_hex_recording_end(saved);
+            });
+            settle(&mut rt);
+            rt.update(|s, _| {
+                let mut status = hex_engine_recording();
+                status.recording.as_mut().unwrap().id = Some("1800009000000-9".into());
+                s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), Ok(status))));
+            });
+            settle(&mut rt);
+            assert!(rt.state.on_live());
+            assert!(rt.state.hex_recording());
+            assert_fact(&rt, "Ended");
+            assert!(
+                rt.find("recording-live-dot").is_some(),
+                "the titlebar still shows a recording the ended page does not"
+            );
+            assert!(rt.find("recording-open").is_some());
+        }
+    );
 }

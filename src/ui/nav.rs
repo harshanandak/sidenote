@@ -890,8 +890,8 @@ fn owns_live_recording(s: &State, id: &str) -> bool {
 }
 
 /// The pill never draws an empty open button: on the live page a state with no dot and no
-/// clock keeps only its Pause or Stop, and with neither the pill is not drawn. A page that
-/// already shows the recording's status line gets no repeated dot or clock.
+/// clock keeps only its Pause or Stop, and with neither the pill is not drawn. A page whose
+/// status line already shows the same recording state gets no repeated dot or clock.
 fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
     let words = recording_words(s, narrow);
     use super::live::RecordingStatus;
@@ -913,7 +913,8 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
         .and_then(|r| r.as_ref().ok())
         .and_then(|state| state.recording.as_ref())
         .and_then(|r| r.title.as_deref());
-    let shown = shown_live(s).is_some();
+    let shown =
+        shown_live(s).is_some_and(|live| RecordingStatus::for_live(s, Some(live)) == status);
     let display = if shown {
         String::new()
     } else if s.on_live() {
