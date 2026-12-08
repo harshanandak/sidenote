@@ -157,6 +157,15 @@ impl Detector {
             self.verified = None;
             return installation;
         }
+        if matches!(
+            journal.phase(),
+            Phase::Pending(hex_pin::Pending::AwaitExit | hex_pin::Pending::AwaitLaunch)
+        ) && let Installation::Installed { version, .. } = &installation
+            && pin.is_some_and(|pin| pin.version != *version)
+        {
+            self.verified = None;
+            return installation;
+        }
         self.verified = None;
         self.rejected = journal
             .set_phase(Phase::Failed(Failed::RejectedInstall))

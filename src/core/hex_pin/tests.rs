@@ -198,6 +198,19 @@ fn journal_round_trip_and_refusals() {
 }
 
 #[test]
+fn a_newer_journal_field_does_not_invalidate_a_downgrade() {
+    let root = tempfile::tempdir().unwrap();
+    let session = Session::open(root.path()).unwrap();
+    session.save(|journal| journal.generation = 1).unwrap();
+    drop(session);
+    let path = root.path().join("journal.json");
+    let mut journal = serde_json::to_value(load_in(root.path()).unwrap()).unwrap();
+    journal["future"] = json!(true);
+    store_io::write(&path, &journal).unwrap();
+    assert_eq!(load_in(root.path()).unwrap().generation, 1);
+}
+
+#[test]
 fn journal_replacement_is_complete() {
     use store_io::WriteStage::{Flush, Replace};
     let root = tempfile::tempdir().unwrap();

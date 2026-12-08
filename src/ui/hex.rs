@@ -1112,6 +1112,7 @@ impl State {
             self.hex.error = None;
         }
         let running = r.is_ok();
+        let reconcile = running && !self.hex.was_running;
         let model_changed = r
             .as_ref()
             .ok()
@@ -1141,6 +1142,9 @@ impl State {
             self.ask_settings.last_live = self.ask_settings.recording_source.take();
         }
         self.hex.connection.apply(&self.hex.status, &r, now);
+        if reconcile {
+            self.hex_reconcile_running(r.as_ref().ok());
+        }
         if !self.hex.record_busy && r.as_ref().is_ok_and(stop::terminal) {
             self.hex_check_stop();
         }
@@ -1259,6 +1263,18 @@ impl State {
         self.hex_refresh_if_due();
         self.hex_visibility(window_shown());
     }
+
+    #[cfg(windows)]
+    fn hex_reconcile_running(&mut self, status: Option<&EngineState>) {
+        if !cfg!(test)
+            && let Some(status) = status
+        {
+            sidenote::hex_reconcile::running(status.clone());
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn hex_reconcile_running(&mut self, _: Option<&EngineState>) {}
 
     fn hex_refresh_if_due(&mut self) {
         if self.on_hex() && self.hex.data_dirty && self.hex.running() && !self.hex.data_loading {
@@ -3645,6 +3661,14 @@ pub(super) mod notes_stop_tests {
         let p = crate::ui::theme::palette(false);
         assert_eq!(recorder_start_block_reason(&s), None);
         assert_eq!(short_status(&s, p).1, "Ready to record");
+    }
+
+    #[test]
+    fn stopped_install_waiting_for_hex_reads_setting_up() {
+        let mut s = recorder_fixture();
+        s.hex.status = Some(Err(HexError::HexNotRunning));
+        set_listener_ready(&mut s, true);
+        assert_eq!(recorder_state(&s), RecorderState::SettingUp);
     }
 
     #[test]

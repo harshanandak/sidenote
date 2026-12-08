@@ -247,6 +247,42 @@ fn stuck_rejection_recovers_when_hex_answers_with_the_installed_version() {
 }
 
 #[test]
+fn later_running_answer_accepts_after_waiting_for_exit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut fake = Fake {
+        check: InstallCheck::Unpinned,
+        key: Some(String::from("1.2.3")),
+        ..Fake::default()
+    };
+    assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
+    assert_eq!(hex_pin::Session::open(root).unwrap().accepted(), None);
+    fake.status = Some(idle());
+    assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
+    let session = hex_pin::Session::open(root).unwrap();
+    assert_eq!(session.accepted().as_deref(), Some("1.2.3"));
+    assert_eq!(session.phase(), AWAIT_EXIT);
+}
+
+#[test]
+fn running_version_that_differs_from_disk_is_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut other_version = idle();
+    other_version.version = "9.9.9".into();
+    let mut fake = Fake {
+        check: InstallCheck::Unpinned,
+        key: Some(String::from("1.2.3")),
+        status: Some(other_version),
+        ..Fake::default()
+    };
+    assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
+    let session = hex_pin::Session::open(root).unwrap();
+    assert_eq!(session.phase(), REJECTED);
+    assert_eq!(session.accepted(), None);
+}
+
+#[test]
 fn acceptance_needs_a_live_answer_matching_the_installed_version() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -256,11 +292,11 @@ fn acceptance_needs_a_live_answer_matching_the_installed_version() {
     other_protocol.protocol = PROTOCOL + 1;
     let mut other_version = idle();
     other_version.version = "9.9.9".into();
-    for (name, status) in [
-        ("no answer", None),
-        ("not running", Some(not_running)),
-        ("other protocol", Some(other_protocol)),
-        ("other version", Some(other_version)),
+    for (name, status, expected) in [
+        ("no answer", None, AWAIT_EXIT),
+        ("not running", Some(not_running), AWAIT_EXIT),
+        ("other protocol", Some(other_protocol), AWAIT_EXIT),
+        ("other version", Some(other_version), REJECTED),
     ] {
         stuck_rejection(root);
         let mut fake = Fake {
@@ -268,7 +304,7 @@ fn acceptance_needs_a_live_answer_matching_the_installed_version() {
             status,
             ..Fake::default()
         };
-        assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT), "{name}");
+        assert_eq!(reconcile_in(root, &mut fake), Ok(expected), "{name}");
         assert_eq!(
             hex_pin::Session::open(root).unwrap().accepted(),
             None,
@@ -363,6 +399,28 @@ fn rejection_budget_resets_only_on_new_evidence() {
         .unwrap();
     assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
     assert_eq!(attempts(root), 1);
+}
+
+#[test]
+fn a_crash_after_invalidate_ready_does_not_lock_out_a_new_pin() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    stuck_rejection(root);
+    let mut fake = Fake {
+        check: InstallCheck::Rejected,
+        key: Some(String::from("1.2.3")),
+        ..Fake::default()
+    };
+    for _ in 0..hex_pin::REJECTION_ATTEMPTS {
+        assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
+    }
+    let session = hex_pin::Session::open(root).unwrap();
+    session.stale_pin_for_test().unwrap();
+    session.invalidate_ready().unwrap();
+    drop(session);
+    let checks = fake.checks.get();
+    assert_eq!(reconcile_in(root, &mut fake), Ok(REJECTED));
+    assert_eq!(fake.checks.get(), checks + 1);
 }
 
 #[test]

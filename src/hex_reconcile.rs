@@ -71,6 +71,14 @@ fn qualify(session: &Session, backend: &mut impl Backend, pin_changed: bool) -> 
                 state.running && state.protocol == PROTOCOL && state.version == *version
             }));
     if !usable {
+        if check == InstallCheck::Unpinned
+            && running == Some(true)
+            && status
+                .as_ref()
+                .is_some_and(|state| state.version != *version)
+        {
+            return Ok(REJECTED);
+        }
         return Ok(AWAIT_EXIT);
     }
     if check == InstallCheck::Unpinned {
@@ -113,6 +121,7 @@ fn qualify(session: &Session, backend: &mut impl Backend, pin_changed: bool) -> 
 struct Windows {
     root: PathBuf,
     registry: UserRegistry,
+    observed: Option<EngineState>,
 }
 
 impl Backend for Windows {
@@ -126,10 +135,16 @@ impl Backend for Windows {
         hex_install::verify_for_reconcile(&self.root, install)
     }
     fn status(&mut self) -> Option<EngineState> {
-        HexEngine::new().status_for_maintenance().ok()
+        self.observed
+            .clone()
+            .or_else(|| HexEngine::new().status_for_maintenance().ok())
     }
     fn running(&mut self) -> Option<bool> {
-        crate::platform::hex_running().ok()
+        if self.observed.is_some() {
+            Some(true)
+        } else {
+            crate::platform::hex_running().ok()
+        }
     }
 }
 
@@ -184,6 +199,23 @@ pub fn startup() {
     let mut backend = Windows {
         root,
         registry: UserRegistry,
+        observed: None,
+    };
+    if let Some(message) = reconcile_failure_message(reconcile_in(&journal, &mut backend)) {
+        crate::listener::log_process(&message);
+    }
+}
+
+/// Reconciles from a status sample that already proves Hex is answering, so a build whose
+/// version differs from the pin is accepted once Hex confirms the exact install on disk.
+pub fn running(status: EngineState) {
+    let (Some(journal), Some(root)) = (hex_pin::root(), hex_install::install_root()) else {
+        return;
+    };
+    let mut backend = Windows {
+        root,
+        registry: UserRegistry,
+        observed: Some(status),
     };
     if let Some(message) = reconcile_failure_message(reconcile_in(&journal, &mut backend)) {
         crate::listener::log_process(&message);

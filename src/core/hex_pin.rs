@@ -60,7 +60,6 @@ struct Operation {
 }
 
 #[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
 pub(super) struct Journal {
     schema: u8,
     manifest_fingerprint: [u8; 32],
@@ -298,8 +297,13 @@ impl Session {
         if journal.phase != Phase::Ready && journal.manifest_fingerprint == manifest {
             return Ok(());
         }
+        let pin_changed = journal.manifest_fingerprint != manifest;
         drop(journal);
         self.save(|journal| {
+            if pin_changed && journal.phase == Phase::Failed(Failed::RejectedInstall) {
+                journal.rejection_attempts = 0;
+                journal.rejection_install.clear();
+            }
             journal.manifest_fingerprint = manifest;
             if journal.phase == Phase::Ready {
                 journal.phase = Phase::Pending(Pending::AwaitExit);
