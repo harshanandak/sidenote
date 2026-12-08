@@ -1630,7 +1630,17 @@ pub(super) struct PanelLimits {
     pub thread: f32,
 }
 
-const LIVE_PAGE_BOTTOM: f32 = 12.0;
+/// Bottom padding of the live page; the Making phase leaves room for its footer.
+fn live_page_bottom(s: &State) -> f32 {
+    if s.live
+        .as_ref()
+        .is_some_and(|live| live.phase == Phase::Making)
+    {
+        56.0
+    } else {
+        12.0
+    }
+}
 const TRANSCRIPT_HEADER_HEIGHT: f32 = 44.0;
 const TRANSCRIPT_CHROME_HEIGHT: f32 = TRANSCRIPT_HEADER_HEIGHT + 1.0;
 // An 18 px line plus its trailing row and scroll padding takes 27 px.
@@ -1994,7 +2004,11 @@ fn live_tab_row(s: &State, k: &Kit, p: Palette) -> El {
             row()
                 .key(KEYS[index].to_owned())
                 .role("radio")
-                .label(name)
+                .label(if index == 1 && transcript_error {
+                    "Transcript, has an error"
+                } else {
+                    name
+                })
                 .position_in_set(index + 1, 2)
                 .focusable(true)
                 .focus_selected(on)
@@ -2074,7 +2088,7 @@ fn notes_view(
     let notes_top = rune::memo::layout_with("live-notes", |rect| rect[1]);
     let notes_h = match (viewport_h, document_top, notes_top) {
         (Some(viewport_h), Some(document_top), Some(notes_top)) => {
-            (viewport_h - (notes_top - document_top) - LIVE_PAGE_BOTTOM).max(notes_min_h)
+            (viewport_h - (notes_top - document_top) - live_page_bottom(s)).max(notes_min_h)
         }
         _ => notes_min_h,
     };
@@ -2583,11 +2597,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .focus_return("meetings-title-more")
         .w_full()
         .pt(if narrow { 20.0 } else { 40.0 })
-        .pb(if phase == Phase::Making {
-            56.0
-        } else {
-            LIVE_PAGE_BOTTOM
-        })
+        .pb(live_page_bottom(s))
         .items_start()
         .gap(16.0);
     if phase == Phase::Making
