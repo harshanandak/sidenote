@@ -1140,15 +1140,12 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         }
         if attention && !update_ready {
             let recorder = hex::recorder_state(s);
-            let action = recorder.action_label().unwrap_or("Fix");
-            let turn_on = matches!(
-                recorder,
-                hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
-            );
+            let turn_on =
+                recorder == hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn);
             let name = if turn_on {
                 status.clone()
             } else {
-                sentence_then(&status, action)
+                sentence_then(&status, recorder.action_label().unwrap_or("Fix"))
             };
             menu = menu.child(profile_item(
                 &name,
@@ -1160,7 +1157,7 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                     if helper_issue {
                         s.open_hex();
                         s.hex.section = hex::Section::Connect;
-                    } else if !turn_on || !s.enable_hex_meetings() {
+                    } else {
                         s.open_hex();
                     }
                 },
@@ -2560,68 +2557,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn profile_turn_on_item_names_and_starts_the_action() {
-        use sidenote::hex_engine::{Feature, Support};
-        crate::test_paths::isolate();
-        let mut state = State::new();
-        crate::ui::updates::settings_fixture(&mut state);
-        state.listener_probed(
-            Some(sidenote::updates::ListenerStatus {
-                ready: true,
-                preparing: false,
-                error: None,
-            }),
-            None,
-        );
-        state.hex_set_caps(
-            [
-                (Feature::SettingsGet, Support::Supported),
-                (Feature::SettingsSet, Support::Supported),
-            ]
-            .into(),
-        );
-        state.hex.settings = vec![
-            serde_json::from_value(serde_json::json!({
-                "key": "meetings.enabled", "value": false,
-                "kind": "bool", "writable": true, "available": true
-            }))
-            .unwrap(),
-        ];
-        state.hex.installation = sidenote::hex_install::Installation::Installed {
-            version: "test".into(),
-            exe: "fixture/hex.exe".into(),
-        };
-        let mut status = hex::notes_stop_tests::status(false);
-        status.labs.states.insert("meetings".into(), Some(false));
-        state.hex.status = Some(Ok(status));
-        state.hex.meetings_auto_failures = 2;
-        assert_eq!(
-            hex::recorder_state(&state),
-            hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
-        );
-        state.nav.profile_menu = true;
-        let view = |s: &State, _: &mut rune::Cx<State>| {
-            let mut layer = Vec::new();
-            let page = super::super::theme::palette(true);
-            let sidebar = super::super::theme::sidebar_palette(true, page);
-            let trigger = profile(s, sidebar, page, true, &mut layer);
-            col().child(trigger).children(layer)
-        };
-        let mut rt = Runtime::new(state, view, (400.0, 600.0), Env::new(true, 1.0));
-        rt.frame(0.0);
-        assert_eq!(
-            el(&rt, "profile-fix").label.as_deref(),
-            Some("Turn on meeting recording")
-        );
-        tap(&mut rt, "profile-fix");
-        assert_eq!(
-            hex::recorder_state(&rt.state),
-            hex::RecorderState::SettingUp
-        );
-        assert!(!rt.state.on_hex());
     }
 
     #[test]

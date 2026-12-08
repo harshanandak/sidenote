@@ -10,7 +10,7 @@ pub(super) fn install_scene() -> bool {
 }
 
 impl State {
-    pub(in crate::ui) fn enable_hex_meetings(&mut self) -> bool {
+    pub(super) fn enable_hex_meetings(&mut self) -> bool {
         if super::super::isolated()
             || !meetings_can_try(&self.hex)
             || self.hex.busy_keys.contains("meetings.enabled")
