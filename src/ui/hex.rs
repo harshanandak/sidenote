@@ -2267,11 +2267,7 @@ fn recorder_state_with_listener(s: &State, listener: Option<&str>) -> RecorderSt
     let h = &s.hex;
     match listener {
         Some(super::updates::LISTENER_DOWN) => {
-            return if s.updates.listener_heal_unfinished() {
-                RecorderState::SettingUp
-            } else {
-                RecorderState::NeedsAttention(RecorderAction::Restart)
-            };
+            return RecorderState::NeedsAttention(RecorderAction::Restart);
         }
         Some(_) => return RecorderState::SettingUp,
         None => {}
@@ -3514,6 +3510,9 @@ pub(super) mod notes_stop_tests {
             let mut s = recorder_fixture();
             recorder_input(input, &mut s);
             set_listener_ready(&mut s, !matches!(input, 1 | 10));
+            if input == 1 {
+                s.updates.arm_listener_heal_for_tests();
+            }
             if input == 10 {
                 s.updates.spend_listener_heal_for_tests(false);
             }
@@ -3538,25 +3537,29 @@ pub(super) mod notes_stop_tests {
 
     #[test]
     fn listener_down_follows_the_self_heal_budget() {
+        use crate::ui::updates::{LISTENER_DOWN, LISTENER_HEAL_STARTING, listener_start_blocked};
+        let restart = RecorderState::NeedsAttention(RecorderAction::Restart);
         let mut s = recorder_fixture();
         set_listener_ready(&mut s, false);
+        assert_eq!(recorder_state(&s), restart, "the heal never started");
+        assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
+        s.updates.arm_listener_heal_for_tests();
         assert_eq!(
             recorder_state(&s),
             RecorderState::SettingUp,
-            "the heal still has attempts left"
+            "the heal is armed"
         );
+        assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
         s.updates.spend_listener_heal_for_tests(true);
         assert_eq!(
             recorder_state(&s),
             RecorderState::SettingUp,
             "the final automatic retry is still in flight"
         );
+        assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
         s.updates.spend_listener_heal_for_tests(false);
-        assert_eq!(
-            recorder_state(&s),
-            RecorderState::NeedsAttention(RecorderAction::Restart),
-            "the budget is spent and the listener is still down"
-        );
+        assert_eq!(recorder_state(&s), restart, "the budget is spent");
+        assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
     }
 
     fn expect_copy(surface: &str, name: &str, copy: Option<&str>, want: Option<&str>) {
@@ -3570,11 +3573,18 @@ pub(super) mod notes_stop_tests {
 
     fn surfaces_agree(s: &State, state: RecorderState, input: usize, name: &str) {
         let p = crate::ui::theme::palette(false);
-        if input == 1 {
+        if matches!(input, 1 | 10) {
+            let both = format!("{}. {}", state.label(), state.guidance());
             let want = if cfg!(target_os = "linux") {
-                LINUX_OFF
+                if input == 1 {
+                    LINUX_OFF
+                } else {
+                    state.guidance()
+                }
+            } else if input == 1 {
+                crate::ui::updates::LISTENER_HEAL_STARTING
             } else {
-                crate::ui::updates::LISTENER_DOWN
+                &both
             };
             assert_eq!(start_block_reason(s), Some(want));
         }

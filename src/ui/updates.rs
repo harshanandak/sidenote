@@ -65,7 +65,7 @@ impl Default for Updates {
 }
 pub(super) const LISTENER_HEAL_BACKOFFS_SECS: [u64; 4] = [10, 30, 60, 120];
 pub(super) const LISTENER_HEAL_MAX_ATTEMPTS: u8 = 4;
-pub(super) const LISTENER_HEAL_STARTING: &str = "Starting the meeting listener…";
+pub(in crate::ui) const LISTENER_HEAL_STARTING: &str = "Starting the meeting listener…";
 
 pub(super) fn listener_heal_backoff(attempt: u8) -> std::time::Duration {
     let secs = LISTENER_HEAL_BACKOFFS_SECS
@@ -105,9 +105,17 @@ impl Updates {
     fn heal_exhausted(&self) -> bool {
         self.listener_heal_attempts >= LISTENER_HEAL_MAX_ATTEMPTS
     }
-    /// True while the automatic retries still have budget or one is in flight.
-    pub(in crate::ui) fn listener_heal_unfinished(&self) -> bool {
-        self.listener_heal_attempts < LISTENER_HEAL_MAX_ATTEMPTS || self.listener_busy
+    /// True only once a retry has actually started and the episode is not spent, so a
+    /// listener the heal can never touch (applying, scene, headless) still reads unavailable.
+    fn listener_heal_unfinished(&self) -> bool {
+        self.listener_heal_due.is_some()
+            || self.listener_busy
+            || (self.listener_heal_attempts > 0
+                && self.listener_heal_attempts < LISTENER_HEAL_MAX_ATTEMPTS)
+    }
+    #[cfg(test)]
+    pub(in crate::ui) fn arm_listener_heal_for_tests(&mut self) {
+        self.heal_arm(std::time::Instant::now());
     }
     #[cfg(test)]
     pub(in crate::ui) fn spend_listener_heal_for_tests(&mut self, in_flight: bool) {
@@ -1118,7 +1126,11 @@ pub fn listener_start_blocked(s: &State) -> Option<&'static str> {
     if status.preparing {
         Some("Checking the meeting listener")
     } else if !status.ready {
-        Some(LISTENER_DOWN)
+        Some(if s.updates.listener_heal_unfinished() {
+            LISTENER_HEAL_STARTING
+        } else {
+            LISTENER_DOWN
+        })
     } else {
         None
     }
