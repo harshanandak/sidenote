@@ -1140,6 +1140,9 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
         }
         if attention && !update_ready {
             let recorder = hex::recorder_state(s);
+            let turn_on =
+                recorder == hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn);
+            let summary_issue = helper_issue && idle_status;
             let name = match recorder {
                 hex::RecorderState::NeedsAttention(
                     hex::RecorderAction::TurnOn | hex::RecorderAction::Restart,
@@ -1153,12 +1156,15 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
                 p,
                 move |s| {
                     s.nav.profile_menu = false;
-                    if helper_issue {
-                        s.open_hex();
-                        s.hex.section = hex::Section::Connect;
-                    } else {
-                        s.open_hex();
+                    if turn_on {
+                        s.enable_hex_meetings();
                     }
+                    s.open_hex();
+                    s.hex.section = if summary_issue {
+                        hex::Section::Connect
+                    } else {
+                        hex::Section::Dictation
+                    };
                 },
             ));
         }
@@ -2556,6 +2562,105 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn profile_recorder_fixture(meetings_on: bool) -> Runtime<State> {
+        use sidenote::hex_engine::{Feature, Support};
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        crate::ui::updates::settings_fixture(&mut state);
+        state.listener_probed(
+            Some(sidenote::updates::ListenerStatus {
+                ready: true,
+                preparing: false,
+                error: None,
+            }),
+            None,
+        );
+        state.hex_set_caps(
+            [
+                (Feature::SettingsGet, Support::Supported),
+                (Feature::SettingsSet, Support::Supported),
+            ]
+            .into(),
+        );
+        state.hex.settings = vec![
+            serde_json::from_value(serde_json::json!({
+                "key": "meetings.enabled", "value": meetings_on,
+                "kind": "bool", "writable": true, "available": true
+            }))
+            .unwrap(),
+        ];
+        state.hex.installation = sidenote::hex_install::Installation::Installed {
+            version: "test".into(),
+            exe: "fixture/hex.exe".into(),
+        };
+        let mut status = hex::notes_stop_tests::status(false);
+        status
+            .labs
+            .states
+            .insert("meetings".into(), Some(meetings_on));
+        state.hex.status = Some(Ok(status));
+        state.hex.meetings_auto_failures = 2;
+        state.ai_notes.settings = Some(sidenote::core::notes::NotesSettings {
+            engine: "app".into(),
+            helper: Some(sidenote::core::notes::Helper::Claude),
+            ..Default::default()
+        });
+        state.ai_notes.error = Some("synthetic helper failure".into());
+        state.nav.profile_menu = true;
+        let view = |s: &State, _: &mut rune::Cx<State>| {
+            let mut layer = Vec::new();
+            let page = super::super::theme::palette(true);
+            let sidebar = super::super::theme::sidebar_palette(true, page);
+            let trigger = profile(s, sidebar, page, true, &mut layer);
+            col().child(trigger).children(layer)
+        };
+        let mut rt = Runtime::new(state, view, (400.0, 600.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn profile_summary_item_opens_the_connect_section() {
+        let mut rt = profile_recorder_fixture(true);
+        assert_eq!(hex::recorder_state(&rt.state), hex::RecorderState::Ready);
+        assert_eq!(
+            el(&rt, "profile-fix").label.as_deref(),
+            Some("Meeting summary needs attention. Fix")
+        );
+        tap(&mut rt, "profile-fix");
+        assert!(rt.state.on_hex());
+        assert_eq!(rt.state.hex.section, hex::Section::Connect);
+    }
+
+    #[test]
+    fn profile_turn_on_item_names_and_starts_the_action() {
+        let mut rt = profile_recorder_fixture(false);
+        assert_eq!(
+            hex::recorder_state(&rt.state),
+            hex::RecorderState::NeedsAttention(hex::RecorderAction::TurnOn)
+        );
+        assert_eq!(
+            el(&rt, "profile-fix").label.as_deref(),
+            Some("Turn on meeting recording")
+        );
+        rt.state.hex.section = hex::Section::Connect;
+        tap(&mut rt, "profile-fix");
+        assert_eq!(
+            hex::recorder_state(&rt.state),
+            hex::RecorderState::SettingUp
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let event = rt.state.events_rx.recv_timeout(left).unwrap();
+            if matches!(event, crate::ui::Event::Hex(hex::Msg::Meetings(_))) {
+                break;
+            }
+        }
+        assert!(rt.state.on_hex());
+        assert_eq!(rt.state.hex.section, hex::Section::Dictation);
     }
 
     #[test]
