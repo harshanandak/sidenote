@@ -3864,10 +3864,31 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
                 assert!(rt.state.ask_open);
                 let lead = rect_of(&rt, key);
                 let field = rect_of(&rt, "ask-field");
-                assert!(inside(lead, field));
+                if key == "meeting-generate" {
+                    let pane = rect_of(&rt, "live-pane");
+                    let ask = rect_of(&rt, "ask-pill");
+                    assert!(
+                        (pane[1] + pane[3] - lead[1] - lead[3] - 78.0).abs() <= 1.0,
+                        "{phase}: {key} bottom {lead:?} pane {pane:?}"
+                    );
+                    assert!(
+                        (lead[0] + lead[2] / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
+                        "{phase}: {key} centre {lead:?} ask {ask:?}"
+                    );
+                    assert!(
+                        !inside(lead, field),
+                        "{phase}: {key} inside the bar {lead:?}"
+                    );
+                    assert!(
+                        lead[1] + lead[3] <= ask[1],
+                        "{phase}: {key} overlaps the bar"
+                    );
+                } else {
+                    assert!(inside(lead, field));
+                    assert!(lead[0] + lead[2] <= rect_of(&rt, "ask-input")[0]);
+                }
                 assert!(inside(rect_of(&rt, "ask-send"), field));
                 let input = rect_of(&rt, "ask-input");
-                assert!(lead[0] + lead[2] <= input[0]);
                 assert!(input[2] >= 40.0);
                 if phase == "recording" {
                     assert!(input[2] >= 90.0);
@@ -7727,7 +7748,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                 } else {
                     ("meeting-pause", "Pause recording")
                 };
-                let keys = std::iter::once(action).chain(paused.then_some("meeting-generate"));
+                let keys = std::iter::once(action);
                 let controls = element(&rt, "meeting-recording-control").path;
                 let elements = rt.elements();
                 let buttons = elements
@@ -7746,6 +7767,25 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                         assert!(inside([x, y, w, h], pill));
                         right = pill[0] + pill[2];
                     }
+                }
+                if paused {
+                    let generate = element(&rt, "meeting-generate");
+                    let [x, y, w, h] = generate.rect;
+                    let pane = rect_of(&rt, "live-pane");
+                    assert_eq!(generate.label.as_deref(), Some("Generate notes"));
+                    assert_eq!((h, generate.radius), (32.0, 16.0));
+                    assert!(
+                        (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
+                        "generate pill at {width}: {generate:?} pane {pane:?}"
+                    );
+                    assert!(
+                        (x + w / 2.0 - idle_pill[0] - idle_pill[2] / 2.0).abs() <= 1.0,
+                        "generate pill centre at {width}"
+                    );
+                    assert!(
+                        y + h <= idle_pill[1],
+                        "generate pill overlaps the bar at {width}"
+                    );
                 }
                 assert!(rect_of(&rt, "ask-input")[0] - right >= 8.0);
                 assert!(rt.find("dock-recording-dot").is_none());

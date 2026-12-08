@@ -699,12 +699,15 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
                 .then(|| super::annotations::new_button(s, p, narrow)),
         );
     }
+    if s.on_live() {
+        return (None, None);
+    }
     if recording_status(s) == super::live::RecordingStatus::Paused {
         return (recording_pill(s, p, narrow), None);
     }
     let recording = s.hex_recording();
     let pending = s.pending_recording_start();
-    let pill = ((recording || pending) && (s.on_live() || !meeting_shows_pause(s)))
+    let pill = ((recording || pending) && !meeting_shows_pause(s))
         .then(|| recording_pill(s, p, narrow))
         .flatten();
     (pill, None)

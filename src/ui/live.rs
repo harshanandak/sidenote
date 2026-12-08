@@ -1912,6 +1912,10 @@ fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     ask::overlay_with(s, k, p, layer, parts_control(s, p), None).focus_return("live-title")
 }
 
+/// The generate pill's bottom offset: the bar's 20 px inset, its 48 px height,
+/// and a 10 px gap.
+const GENERATE_BOTTOM: f32 = 78.0;
+
 /// The 120 px fade under the floating Ask bar: transparent at the top, fully the
 /// page background by 78% of its height, so scrolling content dissolves into the page.
 fn ask_fade(p: Palette) -> El {
@@ -2669,6 +2673,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             || s.live.as_ref().is_some_and(|l| l.session.is_some()))
     {
         pane = pane.child(ask_fade(p)).child(bar(s, k, p, layer));
+        if let Some(pill) = generate_pill(s, p) {
+            pane = pane.child(
+                col()
+                    .key("live-generate-pill")
+                    .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                    .items_center()
+                    .pb(GENERATE_BOTTOM)
+                    .child(pill),
+            );
+        }
     }
     pane
 }
@@ -3493,5 +3507,6 @@ pub(super) use parts_scene::scene_over as parts_scene_over;
 mod recording_control;
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) use recording_control::{
-    RecordingStatus, parts_control, recording_elapsed_secs, recording_note, status as parts_status,
+    RecordingStatus, generate_pill, parts_control, recording_elapsed_secs, recording_note,
+    status as parts_status,
 };

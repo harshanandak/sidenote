@@ -271,6 +271,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         control = control.child(pill::view(p, status, elapsed(), resume));
     }
     if let Some(m) = m
+        && !live
         && m.phase != SavedPhase::Ended
         && !m.parts.is_empty()
         && !recording
@@ -293,6 +294,65 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         });
     }
     Some(control)
+}
+
+/// The next-step pill floating above the Ask bar on the live page.
+pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
+    use crate::ui::{icons, widgets::pressable};
+    if !s.on_live() {
+        return None;
+    }
+    if s.live
+        .as_ref()
+        .is_some_and(|live| live.phase == super::Phase::Making)
+    {
+        return None;
+    }
+    let m = session(s)?;
+    let pending_start = m.pending_start_ms.is_some();
+    let recording = is_recording(s, &Some(m.clone())) && !pending_start;
+    let show_actions = !pending_start || (m.phase == SavedPhase::Paused && !m.parts.is_empty());
+    if m.phase == SavedPhase::Ended || m.parts.is_empty() || recording || !show_actions {
+        return None;
+    }
+    let awaiting_owner = pending_start && s.hex_recording();
+    if awaiting_owner {
+        return Some(el().size(DOCK_BUTTON, DOCK_BUTTON));
+    }
+    let busy = s.hex_record_busy() || pending_start;
+    let label = if m.stale() {
+        "Update notes"
+    } else {
+        "Generate notes"
+    };
+    let ink = p.soft;
+    Some(
+        pressable(
+            row()
+                .h(32.0)
+                .px(14.0)
+                .gap(6.0)
+                .center()
+                .radius(16.0)
+                .fill(p.card)
+                .border(1.0, p.line)
+                .shadow(4.0, 18.0, p.shadow)
+                .child(
+                    icons::draw(&icons::SUMMARY, icons::INLINE, ink)
+                        .key("meeting-generate-icon")
+                        .a11y_hidden(),
+                )
+                .child(icons::styled(label, roles::CONTROL.bold().style(), ink).max_lines(1)),
+        )
+        .key("meeting-generate")
+        .label(label)
+        .help(label)
+        .hover(p.button_hover)
+        .press(p.button_pressed)
+        .focus_ring(2.0, 2.0, p.accent)
+        .button_disabled(busy)
+        .on_press(|s: &mut State| s.meeting_generate()),
+    )
 }
 
 pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
@@ -782,7 +842,7 @@ mod tests {
         }
         let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("hex-stop", true));
+        rt.update(|_, tx| tx.focus("meeting-pause", true));
         settle_transcript(&mut rt);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
@@ -1284,6 +1344,84 @@ mod tests {
     }
 
     #[test]
+    fn generate_pill_floats_above_the_bar_on_the_live_page() {
+        for size in [(1320.0, 900.0), (360.0, 800.0)] {
+            let mut state = isolated_state();
+            super::super::parts_scene(&mut state, "paused");
+            assert!(
+                state.on_live(),
+                "paused scene at {size:?} is not the live page"
+            );
+            let mut rt = Runtime::with_text(
+                state,
+                view,
+                size,
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(
+                rt.find("recording-open").is_none(),
+                "titlebar pill while paused at {size:?}"
+            );
+            assert!(
+                rt.find("recording-pill").is_none(),
+                "titlebar pill while paused at {size:?}"
+            );
+            let pill = transcript_element(&rt, "meeting-generate");
+            assert_eq!(pill.label.as_deref(), Some("Generate notes"), "{size:?}");
+            assert_eq!((pill.rect[3], pill.radius), (32.0, 16.0), "{size:?}");
+            let pane = rt.presented("live-pane").unwrap().0;
+            let ask = rt.presented("ask-pill").unwrap().0;
+            let [x, y, w, h] = pill.rect;
+            assert!(
+                (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
+                "generate pill bottom at {size:?}: {pill:?} pane {pane:?}"
+            );
+            assert!(
+                (x + w / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
+                "generate pill centre at {size:?}: {pill:?} ask {ask:?}"
+            );
+            assert!(
+                y + h <= ask[1],
+                "generate pill inside the bar at {size:?}: {pill:?} ask {ask:?}"
+            );
+            rt.update(|s, _| {
+                super::super::parts_scene(s, "recording");
+                s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+            });
+            settle_transcript(&mut rt);
+            assert!(
+                rt.state.on_live(),
+                "recording scene at {size:?} is not the live page"
+            );
+            assert!(
+                rt.find("meeting-generate").is_none(),
+                "generate while recording at {size:?}"
+            );
+            assert!(
+                rt.find("recording-open").is_none(),
+                "titlebar pill while recording at {size:?}"
+            );
+            assert!(
+                rt.find("recording-pill").is_none(),
+                "titlebar pill while recording at {size:?}"
+            );
+            rt.update(|s, _| s.go_home());
+            settle_transcript(&mut rt);
+            assert!(
+                !rt.state.on_live(),
+                "home at {size:?} still reads as the live page"
+            );
+            assert!(
+                rt.find("recording-open").is_some(),
+                "titlebar pill off the live page while recording at {size:?}"
+            );
+        }
+    }
+
+    #[test]
     fn writing_notes_keeps_resume_on_another_saved_meeting() {
         if run_isolated("writing_notes_keeps_resume_on_another_saved_meeting") {
             return;
@@ -1414,9 +1552,9 @@ mod tests {
         assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
 
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("hex-stop", true));
+        rt.update(|_, tx| tx.focus("meeting-pause", true));
         settle_transcript(&mut rt);
-        assert!(transcript_element(&rt, "hex-stop").focused);
+        assert!(transcript_element(&rt, "meeting-pause").focused);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         assert!(rt.state.hex_stop_pending());

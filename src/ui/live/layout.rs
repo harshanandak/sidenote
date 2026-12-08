@@ -347,7 +347,7 @@ mod tests {
     );
 
     facts_fixture!(
-        a_paused_live_page_keeps_stop_while_hex_records_another_meeting,
+        a_paused_live_page_has_no_titlebar_pill_while_hex_records_another_meeting,
         |rt| {
             rt.update(|s, _| s.parts_paused());
             settle(&mut rt);
@@ -361,13 +361,15 @@ mod tests {
             assert!(rt.state.hex_recording());
             assert_fact(&rt, "Paused");
             assert!(
-                rt.find("hex-stop").is_some(),
-                "the titlebar keeps Stop for a recording the live page does not own"
+                rt.find("hex-stop").is_none(),
+                "the live page keeps no titlebar Stop for a recording it does not own"
             );
             assert!(
                 rt.find("recording-open").is_none(),
-                "Stop stands alone instead of beside an empty open button"
+                "the live page keeps no titlebar pill while paused"
             );
+            assert!(rt.find("recording-pill").is_none());
+            assert!(rt.find("recording-live-dot").is_none());
         }
     );
 
@@ -648,7 +650,7 @@ mod tests {
     });
 
     facts_fixture!(
-        an_ended_live_page_keeps_the_dot_while_hex_records_another_meeting,
+        an_ended_live_page_has_no_titlebar_dot_while_hex_records_another_meeting,
         |rt| {
             rt.update(|s, _| {
                 let mut saved = s.live.as_ref().unwrap().session.clone().unwrap();
@@ -668,10 +670,14 @@ mod tests {
             assert!(rt.state.hex_recording());
             assert_fact(&rt, "Ended");
             assert!(
-                rt.find("recording-live-dot").is_some(),
-                "the titlebar still shows a recording the ended page does not"
+                rt.find("recording-live-dot").is_none(),
+                "the live page keeps no titlebar dot for a recording it does not show"
             );
-            assert!(rt.find("recording-open").is_some());
+            assert!(
+                rt.find("recording-open").is_none(),
+                "the live page keeps no titlebar pill for another recording"
+            );
+            assert!(rt.find("recording-pill").is_none());
         }
     );
 }
