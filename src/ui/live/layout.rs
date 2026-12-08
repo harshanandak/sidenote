@@ -387,6 +387,10 @@ mod tests {
                 rt.find("hex-stop").is_some(),
                 "the titlebar keeps Stop for a recording the live page does not own"
             );
+            assert!(
+                rt.find("recording-open").is_none(),
+                "Stop stands alone instead of beside an empty open button"
+            );
         }
     );
 

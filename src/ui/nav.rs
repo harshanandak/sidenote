@@ -699,24 +699,14 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
                 .then(|| super::annotations::new_button(s, p, narrow)),
         );
     }
-    use super::live::RecordingStatus;
-    let status = recording_status(s);
-    if s.on_live()
-        && !matches!(
-            status,
-            RecordingStatus::Recording | RecordingStatus::Unknown
-        )
-        && (!s.hex_recording() || s.hex_has_starting_target())
-    {
-        return (None, None);
-    }
-    if status == RecordingStatus::Paused {
-        return (Some(recording_pill(s, p, narrow)), None);
+    if recording_status(s) == super::live::RecordingStatus::Paused {
+        return (recording_pill(s, p, narrow), None);
     }
     let recording = s.hex_recording();
     let pending = s.pending_recording_start();
     let pill = ((recording || pending) && (s.on_live() || !meeting_shows_pause(s)))
-        .then(|| recording_pill(s, p, narrow));
+        .then(|| recording_pill(s, p, narrow))
+        .flatten();
     (pill, None)
 }
 
@@ -890,7 +880,9 @@ fn owns_live_recording(s: &State, id: &str) -> bool {
         .is_some_and(|part| part.id == id)
 }
 
-fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
+/// The pill never draws an empty open button: on the live page a state with no dot and no
+/// clock keeps only its Pause or Stop, and with neither the pill is not drawn.
+fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
     let words = recording_words(s, narrow);
     use super::live::RecordingStatus;
     let status = recording_status(s);
@@ -939,7 +931,7 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
         RecordingStatus::Unknown => Some(dot(8.0, p.warn).key("recording-live-dot")),
         _ => None,
     };
-    let open =
+    let open = (dot.is_some() || !display.is_empty()).then(|| {
         super::widgets::button("", "recording-open", super::widgets::ButtonRole::Ghost, p)
             .h(26.0)
             .px(8.0)
@@ -954,7 +946,8 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
             ))
             .label(label)
             .help("Open the live meeting")
-            .on_press(|s: &mut State| s.open_live());
+            .on_press(|s: &mut State| s.open_live())
+    });
     let expected_id = hex::recording_id(s);
     let start_ms = hex::recording_start_ms(s);
     let pause = expected_id
@@ -969,7 +962,7 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
         || !s.hex_recording()
         || ((s.on_live() || current_session) && pause)
     {
-        return open.fill(p.card).radius(13.0);
+        return open.map(|open| open.fill(p.card).radius(13.0));
     }
     let (glyph, name, key, label) = if pause {
         (
@@ -1007,14 +1000,16 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> El {
             }
         }),
     };
-    row()
-        .key("recording-pill")
-        .radius(14.0)
-        .fill(p.card)
-        .border(1.0, p.line)
-        .items_center()
-        .child(open)
-        .child(action)
+    Some(
+        row()
+            .key("recording-pill")
+            .radius(14.0)
+            .fill(p.card)
+            .border(1.0, p.line)
+            .items_center()
+            .children(open)
+            .child(action),
+    )
 }
 
 fn logo(p: Palette) -> El {
