@@ -265,22 +265,14 @@ impl Session {
     }
 
     /// Records the exact install a reconcile accepted despite the pin disagreement, so detection
-    /// does not reject again what Hex itself was seen answering with. Only a reconcile may record
-    /// this, and reconcile also clears it whenever it does not re-confirm the same install.
+    /// does not reject again what Hex itself was seen answering with. Reconcile clears it before
+    /// deciding anything and records it only on the path that re-confirmed the same install.
     #[cfg(windows)]
-    pub(crate) fn accept(&self, install: &str) -> io::Result<()> {
-        if self.journal.borrow().accepted.as_deref() == Some(install) {
+    pub(crate) fn accept(&self, install: Option<&str>) -> io::Result<()> {
+        if self.journal.borrow().accepted.as_deref() == install {
             return Ok(());
         }
-        self.save(|journal| journal.accepted = Some(install.into()))
-    }
-
-    #[cfg(windows)]
-    pub(crate) fn clear_acceptance(&self) -> io::Result<()> {
-        if self.journal.borrow().accepted.is_none() {
-            return Ok(());
-        }
-        self.save(|journal| journal.accepted = None)
+        self.save(|journal| journal.accepted = install.map(Into::into))
     }
 
     #[cfg(windows)]

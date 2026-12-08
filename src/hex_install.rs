@@ -105,7 +105,19 @@ impl Detector {
         raw: impl FnOnce() -> Installation,
     ) -> InstallCheck {
         self.verified = None;
-        let check = check_installed(install, pin, &mut self.verified, raw);
+        let check = match install {
+            Installation::Installed { version, .. } => match pin {
+                Some(pin) if pin.version == *version => {
+                    if verify_installed(install, pin, &mut self.verified, raw, || Ok(())).is_ok() {
+                        InstallCheck::Verified
+                    } else {
+                        InstallCheck::Rejected
+                    }
+                }
+                _ => InstallCheck::Unpinned,
+            },
+            _ => InstallCheck::Rejected,
+        };
         self.rejected = check == InstallCheck::Rejected;
         check
     }
@@ -174,30 +186,6 @@ fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
         time(info.ftLastWriteTime),
         (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
     ))
-}
-
-/// Classifies an installed Hex before anything acts on it. Only a build the pin can vouch for is
-/// verified; a different version cannot be hash-checked at all, so it is reported as unpinned.
-fn check_installed(
-    installation: &Installation,
-    pin: Option<&HexDependency>,
-    cached: &mut Option<(Installation, [FileStamp; 2])>,
-    redetect: impl FnOnce() -> Installation,
-) -> InstallCheck {
-    let Installation::Installed { version, .. } = installation else {
-        return InstallCheck::Rejected;
-    };
-    let Some(pin) = pin else {
-        return InstallCheck::Unpinned;
-    };
-    if version != &pin.version {
-        return InstallCheck::Unpinned;
-    }
-    if verify_installed(installation, pin, cached, redetect, || Ok(())).is_ok() {
-        InstallCheck::Verified
-    } else {
-        InstallCheck::Rejected
-    }
 }
 
 /// Identifies the exact files behind an install: the version plus the size and modification time
@@ -632,7 +620,7 @@ mod tests {
             session
                 .set_phase(Phase::Pending(hex_pin::Pending::AwaitExit))
                 .unwrap();
-            session.accept(key).unwrap();
+            session.accept(Some(key)).unwrap();
         };
         accepted("stale");
         assert_eq!(

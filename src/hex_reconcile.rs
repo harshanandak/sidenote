@@ -30,7 +30,7 @@ type Result<T> = std::result::Result<T, Phase>;
 
 fn reconcile_in(root: &Path, backend: &mut impl Backend) -> Result<Phase> {
     let session = Session::open(root)?;
-    session.clear_acceptance().map_err(|_| INVALID)?;
+    session.accept(None).map_err(|_| INVALID)?;
     if session.recover(backend.registry())? {
         return Ok(Phase::Unmanaged);
     }
@@ -74,7 +74,7 @@ fn qualify(session: &Session, backend: &mut impl Backend, pin_changed: bool) -> 
         return Ok(AWAIT_EXIT);
     }
     if check == InstallCheck::Unpinned {
-        session.accept(&key).map_err(|_| INVALID)?;
+        session.accept(Some(key.as_str())).map_err(|_| INVALID)?;
     }
     match (backend.detect() == install, running, status) {
         (false, Some(true), _) => Ok(AWAIT_EXIT),

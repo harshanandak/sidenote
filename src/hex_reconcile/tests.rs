@@ -284,14 +284,10 @@ fn reconcile_clears_an_acceptance_it_cannot_reconfirm() {
     let root = temp.path();
     let session = hex_pin::Session::open(root).unwrap();
     session.set_phase(AWAIT_EXIT).unwrap();
-    session.accept("install-gone").unwrap();
+    session.accept(Some("install-gone")).unwrap();
     drop(session);
-    let mut fake = Fake {
-        install: Some(Installation::Missing),
-        ..Fake::default()
-    };
     assert_eq!(
-        reconcile_in(root, &mut fake),
+        reconcile_fixture(root, Installation::Missing),
         Ok(Phase::Pending(Pending::Missing))
     );
     assert_eq!(hex_pin::Session::open(root).unwrap().accepted(), None);
