@@ -256,7 +256,10 @@ fn later_running_answer_accepts_after_waiting_for_exit() {
         ..Fake::default()
     };
     assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
-    assert_eq!(hex_pin::Session::open(root).unwrap().accepted(), None);
+    let session = hex_pin::Session::open(root).unwrap();
+    assert_eq!(session.accepted(), None);
+    assert_eq!(session.candidate().as_deref(), Some("1.2.3"));
+    drop(session);
     fake.status = Some(idle());
     assert_eq!(reconcile_in(root, &mut fake), Ok(AWAIT_EXIT));
     let session = hex_pin::Session::open(root).unwrap();

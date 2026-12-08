@@ -200,6 +200,9 @@ fn eligible() -> bool {
 }
 
 pub fn startup() {
+    if STARTUP_CLAIMED.load(Ordering::Acquire) {
+        return;
+    }
     if !eligible() || STARTUP_CLAIMED.swap(true, Ordering::AcqRel) {
         return;
     }

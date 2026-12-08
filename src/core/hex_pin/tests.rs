@@ -198,7 +198,7 @@ fn journal_round_trip_and_refusals() {
 }
 
 #[test]
-fn a_newer_journal_field_does_not_invalidate_a_downgrade() {
+fn this_build_tolerates_unknown_future_journal_fields() {
     let root = tempfile::tempdir().unwrap();
     let session = Session::open(root.path()).unwrap();
     session.save(|journal| journal.generation = 1).unwrap();

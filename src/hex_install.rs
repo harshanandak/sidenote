@@ -687,6 +687,26 @@ mod tests {
     }
 
     #[test]
+    fn awaiting_hex_rejects_an_old_journal_without_a_candidate() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("hex");
+        let journal = temp.path().join("journal");
+        let (pin, version) = verified_fixture(&root);
+        fs::rename(&version, root.join("versions/1.2.3")).unwrap();
+        fs::write(root.join("current-version"), "1.2.3").unwrap();
+        let raw = || detect_raw(&root);
+        let session = Session::open(&journal).unwrap();
+        session
+            .set_phase(Phase::Pending(hex_pin::Pending::AwaitExit))
+            .unwrap();
+        drop(session);
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete
+        );
+    }
+
+    #[test]
     fn detect_refuses_rejected_install() {
         for failure in ["exe", "console", "version", "pointer", "save"] {
             let temp = tempfile::tempdir().unwrap();

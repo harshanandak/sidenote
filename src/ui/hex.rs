@@ -41,26 +41,21 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
 
 /// How long after a failed capability lookup the next status sample may try again.
 const CAPS_RETRY: Duration = Duration::from_secs(30);
-/// At most one Hex reconcile per edge and cooldown, with a few retries if the journal was busy.
+/// At most one Hex reconcile in flight, and one spawn per cooldown while one is still needed.
 const RECONCILE_COOLDOWN: Duration = Duration::from_secs(30);
-const RECONCILE_RETRIES: u8 = 3;
 
-/// Fires only on the edge from unknown or an explicit "not running" into an idle running
-/// answer, never while Hex records or dictates, and at most once per cooldown.
-fn reconcile_due(
-    previous: Option<&Result<EngineState, HexError>>,
-    next: &Result<EngineState, HexError>,
-    last: Option<Instant>,
-    now: Instant,
+/// Whether an idle running sample should start a reconcile: one is needed, none is running,
+/// Hex is not recording or dictating, and the cooldown since the last spawn has passed.
+fn reconcile_should_spawn(
+    needed: bool,
+    in_flight: bool,
+    recording_or_dictating: bool,
+    since_last: Option<Duration>,
 ) -> bool {
-    let Ok(state) = next else {
-        return false;
-    };
-    if state.recording.is_some() || state.dictating == Some(true) {
-        return false;
-    }
-    matches!(previous, None | Some(Err(HexError::HexNotRunning)))
-        && last.is_none_or(|last| now.saturating_duration_since(last) >= RECONCILE_COOLDOWN)
+    needed
+        && !in_flight
+        && !recording_or_dictating
+        && since_last.is_none_or(|since| since >= RECONCILE_COOLDOWN)
 }
 /// How long after a failed automatic Meetings enable the next lease may try again.
 const MEETINGS_AUTO_RETRY: Duration = Duration::from_secs(60);
@@ -378,8 +373,10 @@ pub struct HexState {
     pub(super) pending_recovery_in_flight: bool,
     pub(super) connection: connection::Connection,
     was_running: bool,
+    /// A reconcile is still owed: initially, and whenever a sample is not Ok.
+    reconcile_needed: bool,
+    reconcile_in_flight: bool,
     reconcile_at: Option<Instant>,
-    reconcile_retries: u8,
     settings_status_pending: bool,
     settings_status_at: Option<Instant>,
     caps: Option<Capabilities>,
@@ -465,8 +462,9 @@ impl Default for HexState {
             pending_recovery_in_flight: false,
             connection: connection::Connection::default(),
             was_running: false,
+            reconcile_needed: true,
+            reconcile_in_flight: false,
             reconcile_at: None,
-            reconcile_retries: 0,
             settings_status_pending: false,
             settings_status_at: None,
             caps: None,
@@ -979,8 +977,9 @@ impl State {
             }
             #[cfg(windows)]
             Msg::Reconciled(finished) => {
+                self.hex.reconcile_in_flight = false;
                 if finished {
-                    self.hex.reconcile_retries = 0;
+                    self.hex.reconcile_needed = false;
                     self.hex_refresh_installation();
                 }
             }
@@ -1146,19 +1145,21 @@ impl State {
             self.hex.error = None;
         }
         let running = r.is_ok();
-        let retry = self.hex.reconcile_retries > 0
-            && r.as_ref()
-                .is_ok_and(|state| state.recording.is_none() && state.dictating != Some(true));
-        let reconcile =
-            retry || reconcile_due(self.hex.status.as_ref(), &r, self.hex.reconcile_at, now);
-        if reconcile {
-            if retry {
-                self.hex.reconcile_retries -= 1;
-            } else {
-                self.hex.reconcile_retries = RECONCILE_RETRIES;
-            }
+        if r.is_err() {
+            self.hex.reconcile_needed = true;
+        } else if reconcile_should_spawn(
+            self.hex.reconcile_needed,
+            self.hex.reconcile_in_flight,
+            r.as_ref()
+                .is_ok_and(|state| state.recording.is_some() || state.dictating == Some(true)),
+            self.hex
+                .reconcile_at
+                .map(|last| now.saturating_duration_since(last)),
+        ) {
             self.hex.reconcile_at = Some(now);
-            self.hex_reconcile_running(r.as_ref().ok().cloned());
+            if self.hex_reconcile_running(r.as_ref().ok().cloned()) {
+                self.hex.reconcile_in_flight = true;
+            }
         }
         let model_changed = r
             .as_ref()
@@ -1308,18 +1309,23 @@ impl State {
         self.hex_visibility(window_shown());
     }
 
+    /// Spawns one reconcile for this sample and reports whether it actually started.
     #[cfg(windows)]
-    fn hex_reconcile_running(&mut self, status: Option<EngineState>) {
+    fn hex_reconcile_running(&mut self, status: Option<EngineState>) -> bool {
         if cfg!(test) {
-            return;
+            return false;
         }
-        if let Some(status) = status {
-            self.hex_spawn(move |_| Msg::Reconciled(sidenote::hex_reconcile::running(status)));
-        }
+        let Some(status) = status else {
+            return false;
+        };
+        self.hex_spawn(move |_| Msg::Reconciled(sidenote::hex_reconcile::running(status)));
+        true
     }
 
     #[cfg(not(windows))]
-    fn hex_reconcile_running(&mut self, _: Option<EngineState>) {}
+    fn hex_reconcile_running(&mut self, _: Option<EngineState>) -> bool {
+        false
+    }
 
     fn hex_refresh_if_due(&mut self) {
         if self.on_hex() && self.hex.data_dirty && self.hex.running() && !self.hex.data_loading {
@@ -3719,37 +3725,65 @@ pub(super) mod notes_stop_tests {
     }
 
     #[test]
-    fn reconcile_edge_needs_a_stopped_or_unknown_previous_sample_and_a_cooldown() {
-        let now = Instant::now();
-        let ok = Ok(status(false));
-        let stopped = Err(HexError::HexNotRunning);
-        let timeout = Err(HexError::Timeout);
-        assert!(reconcile_due(None, &ok, None, now));
-        assert!(reconcile_due(Some(&stopped), &ok, None, now));
-        assert!(!reconcile_due(Some(&timeout), &ok, None, now));
-        assert!(!reconcile_due(Some(&ok), &ok, None, now));
-        assert!(!reconcile_due(None, &stopped, None, now));
-        assert!(!reconcile_due(
-            None,
-            &ok,
-            Some(now - Duration::from_secs(29)),
-            now
+    fn reconcile_skips_a_recording_sample_then_spawns_when_idle() {
+        assert!(!reconcile_should_spawn(true, false, true, None));
+        assert!(reconcile_should_spawn(true, false, false, None));
+    }
+
+    #[test]
+    fn reconcile_spawns_on_the_first_ok_sample_after_errors() {
+        // The status path: a non-Ok sample sets `needed`, an Ok sample asks to spawn.
+        fn sample(needed: &mut bool, non_ok: bool) -> bool {
+            if non_ok {
+                *needed = true;
+                return false;
+            }
+            reconcile_should_spawn(*needed, false, false, None)
+        }
+        let mut needed = false;
+        assert!(!sample(&mut needed, true), "NotRunning");
+        assert!(!sample(&mut needed, true), "Timeout");
+        assert!(sample(&mut needed, false), "Ok");
+    }
+
+    #[test]
+    fn reconcile_never_spawns_while_one_is_in_flight() {
+        assert!(!reconcile_should_spawn(true, true, false, None));
+        assert!(!reconcile_should_spawn(true, true, false, Some(RECONCILE_COOLDOWN)));
+    }
+
+    #[test]
+    fn reconcile_respects_the_cooldown() {
+        assert!(!reconcile_should_spawn(
+            true,
+            false,
+            false,
+            Some(RECONCILE_COOLDOWN - Duration::from_secs(1))
         ));
-        assert!(reconcile_due(
-            None,
-            &ok,
-            Some(now - RECONCILE_COOLDOWN),
-            now
+        assert!(reconcile_should_spawn(
+            true,
+            false,
+            false,
+            Some(RECONCILE_COOLDOWN)
         ));
     }
 
     #[test]
-    fn reconcile_edge_skips_recording_and_dictating_samples() {
-        let now = Instant::now();
-        assert!(!reconcile_due(None, &Ok(status(true)), None, now));
-        let mut dictating = status(false);
-        dictating.dictating = Some(true);
-        assert!(!reconcile_due(None, &Ok(dictating), None, now));
+    fn a_finished_reconcile_waits_for_a_new_error() {
+        // done=true clears `needed`, so later Ok samples do not spawn again.
+        assert!(!reconcile_should_spawn(
+            false,
+            false,
+            false,
+            Some(RECONCILE_COOLDOWN)
+        ));
+        // A non-Ok sample sets it again.
+        assert!(reconcile_should_spawn(
+            true,
+            false,
+            false,
+            Some(RECONCILE_COOLDOWN)
+        ));
     }
 
     #[test]

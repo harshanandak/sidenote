@@ -77,7 +77,7 @@ pub(super) struct Journal {
     rejection_install: String,
     #[serde(default)]
     accepted: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     candidate: Option<String>,
 }
 
@@ -229,6 +229,9 @@ impl Session {
             if journal.phase == Phase::Failed(Failed::RejectedInstall) {
                 journal.rejection_attempts = 0;
                 journal.rejection_install.clear();
+            }
+            if phase == Phase::Failed(Failed::RejectedInstall) {
+                journal.candidate = None;
             }
             journal.phase = phase;
         })
