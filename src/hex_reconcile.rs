@@ -79,6 +79,11 @@ fn qualify(session: &Session, backend: &mut impl Backend, pin_changed: bool) -> 
         {
             return Ok(REJECTED);
         }
+        if check == InstallCheck::Unpinned {
+            session
+                .record_candidate(Some(key.as_str()))
+                .map_err(|_| INVALID)?;
+        }
         return Ok(AWAIT_EXIT);
     }
     if check == InstallCheck::Unpinned {
@@ -178,18 +183,24 @@ fn reconcile_failure_message(outcome: Result<Phase>) -> Option<String> {
 }
 
 static STARTUP_ENABLED: AtomicBool = AtomicBool::new(false);
+static STARTUP_CLAIMED: AtomicBool = AtomicBool::new(false);
 
 pub fn enable_startup() {
     STARTUP_ENABLED.store(true, Ordering::Release);
 }
 
-pub fn startup() {
+/// The entry points and build the reconciliation is allowed in. `STARTUP_ENABLED` stays set so
+/// the later live-status reconcile can reuse the same decision the startup one made.
+fn eligible() -> bool {
     use velopack::locator::{LocationContext, auto_locate_app_manifest};
-    if !STARTUP_ENABLED.swap(false, Ordering::AcqRel)
-        || !desktop_command(&std::env::args_os().skip(1).collect::<Vec<_>>())
-        || !auto_locate_app_manifest(LocationContext::FromCurrentExe)
+    STARTUP_ENABLED.load(Ordering::Acquire)
+        && desktop_command(&std::env::args_os().skip(1).collect::<Vec<_>>())
+        && auto_locate_app_manifest(LocationContext::FromCurrentExe)
             .is_ok_and(|app| !app.get_is_portable())
-    {
+}
+
+pub fn startup() {
+    if !eligible() || STARTUP_CLAIMED.swap(true, Ordering::AcqRel) {
         return;
     }
     let (Some(journal), Some(root)) = (hex_pin::root(), hex_install::install_root()) else {
@@ -208,18 +219,25 @@ pub fn startup() {
 
 /// Reconciles from a status sample that already proves Hex is answering, so a build whose
 /// version differs from the pin is accepted once Hex confirms the exact install on disk.
-pub fn running(status: EngineState) {
+/// Returns false when the journal was busy, so the caller can retry on a later sample.
+pub fn running(status: EngineState) -> bool {
+    if !eligible() {
+        return true;
+    }
     let (Some(journal), Some(root)) = (hex_pin::root(), hex_install::install_root()) else {
-        return;
+        return true;
     };
     let mut backend = Windows {
         root,
         registry: UserRegistry,
         observed: Some(status),
     };
-    if let Some(message) = reconcile_failure_message(reconcile_in(&journal, &mut backend)) {
+    let outcome = reconcile_in(&journal, &mut backend);
+    let busy = outcome == Err(Phase::Pending(Pending::Busy));
+    if let Some(message) = reconcile_failure_message(outcome) {
         crate::listener::log_process(&message);
     }
+    !busy
 }
 
 #[cfg(test)]

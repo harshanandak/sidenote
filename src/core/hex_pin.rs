@@ -77,6 +77,8 @@ pub(super) struct Journal {
     rejection_install: String,
     #[serde(default)]
     accepted: Option<String>,
+    #[serde(default)]
+    candidate: Option<String>,
 }
 
 impl Default for Journal {
@@ -92,6 +94,7 @@ impl Default for Journal {
             rejection_attempts: 0,
             rejection_install: String::new(),
             accepted: None,
+            candidate: None,
         }
     }
 }
@@ -277,6 +280,21 @@ impl Session {
     #[cfg(windows)]
     pub(crate) fn accepted(&self) -> Option<String> {
         self.journal.borrow().accepted.clone()
+    }
+
+    /// Records the install a reconcile inspected before waiting for Hex to answer. Detection
+    /// trusts the on-disk build only while it is still exactly this install.
+    #[cfg(windows)]
+    pub(crate) fn record_candidate(&self, install: Option<&str>) -> io::Result<()> {
+        if self.journal.borrow().candidate.as_deref() == install {
+            return Ok(());
+        }
+        self.save(|journal| journal.candidate = install.map(Into::into))
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn candidate(&self) -> Option<String> {
+        self.journal.borrow().candidate.clone()
     }
 
     /// Tests only: simulates a Sidenote update that ships a different pinned manifest.
