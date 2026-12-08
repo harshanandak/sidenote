@@ -110,6 +110,8 @@ const NO_FEED_AFTER: Duration = Duration::from_secs(45);
 /// misses. A transient miss must not override live evidence; only when neither status nor
 /// evidence has been seen within this bound does the page admit it does not know.
 pub(super) const LIVE_EVIDENCE_BOUND: Duration = Duration::from_secs(10);
+/// Seconds elapsed in the synthetic recording scenes.
+const SCENE_RECORDING_SECONDS: i64 = 754;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -355,6 +357,8 @@ pub struct Live {
     timer_armed: Arc<AtomicBool>,
     /// A render scene: nothing is read, and the bars hold still.
     scene: bool,
+    /// The fixed wall clock for a render scene.
+    scene_now: Option<DateTime<Local>>,
     pub close_failed: bool,
     pub(super) start_failed: bool,
     retirement_error: Option<i64>,
@@ -506,6 +510,7 @@ impl Live {
             saving: Saving::Quiet,
             timer_armed: Arc::new(AtomicBool::new(false)),
             scene: false,
+            scene_now: None,
             close_failed: false,
             start_failed: false,
             retirement_error: None,
@@ -523,10 +528,15 @@ impl Live {
             .with_ymd_and_hms(2026, 11, 8, 14, 30, 0)
             .single()
             .unwrap_or(live.wall_start);
+        live.scene_now = Some(live.wall_start + chrono::Duration::seconds(SCENE_RECORDING_SECONDS));
         live.exact = true;
         live.scene = true;
         *live.quick_title.lock().unwrap_or_else(|e| e.into_inner()) = title.map(str::to_string);
         live
+    }
+
+    fn wall_now(&self) -> DateTime<Local> {
+        self.scene_now.unwrap_or_else(Local::now)
     }
 
     fn meeting_id(&self) -> Option<String> {
