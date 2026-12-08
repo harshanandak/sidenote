@@ -519,8 +519,8 @@ mod tests {
                     assert_eq!(surface[0], header[0], "{context}");
                     assert!(surface[1] >= header[1] + header[3], "{context}");
                     assert!(rt.find("live-notes").is_none(), "{context}");
-                    let panel = transcript_element(&rt, "live-panel");
-                    assert!(!panel.path.contains("ask-overlay"), "{context}");
+                    let surface_el = transcript_element(&rt, "live-transcript-surface");
+                    assert!(!surface_el.path.contains("ask-overlay"), "{context}");
                     let ask = rect("ask-pill");
                     assert!(
                         (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
@@ -558,7 +558,7 @@ mod tests {
         rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
         rt.settle_all();
         rt.frame(0.0);
-        assert!(rt.find("live-panel-title").is_some());
+        assert!(rt.find("live-tx-empty").is_some());
         rt.update(|_, tx| tx.focus("ask-input", true));
         rt.frame(0.0);
         assert!(rt.state.question.focused);
@@ -566,7 +566,7 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         assert!(!rt.state.question.focused);
-        assert!(rt.find("live-panel-title").is_some());
+        assert!(rt.find("live-tx-empty").is_some());
 
         rt.update(|s, _| {
             s.saved.messages.push(core::Message {
@@ -578,8 +578,8 @@ mod tests {
         rt.settle_all();
         rt.frame(0.0);
         let elements = rt.elements();
-        let panel = transcript_element(&rt, "live-panel");
-        assert!(!panel.path.contains("ask-overlay"));
+        let surface = transcript_element(&rt, "live-transcript-surface");
+        assert!(!surface.path.contains("ask-overlay"));
         assert!(elements.iter().all(|e| {
             !matches!(
                 e.key.as_deref(),
@@ -611,7 +611,7 @@ mod tests {
         settle_transcript(&mut rt);
         let elements = rt.elements();
         for key in [
-            "live-panel-title",
+            "live-tx-empty",
             "live-panel-note",
             "ask-toggle",
             "ask-input",
@@ -649,7 +649,7 @@ mod tests {
             let elements = rt.elements();
             let panel = elements
                 .iter()
-                .find(|el| el.key.as_deref() == Some("live-panel"))
+                .find(|el| el.key.as_deref() == Some("live-transcript-surface"))
                 .unwrap();
             let in_panel = |key| {
                 elements
@@ -706,6 +706,66 @@ mod tests {
         assert!(rt.find("live-notes-input").is_none());
         assert!(rt.find("live-transcript-surface").is_some());
         assert!(rt.find("live-tx-rows").is_some());
+    }
+
+    #[test]
+    fn live_transcript_rows_are_flat_in_the_reading_column() {
+        let mut rt = tabbed_live(&[(64, true, "Short body.")]);
+        click(&mut rt, "live-view-transcript");
+        for (width, dark) in [(1320.0, false), (360.0, true)] {
+            rt.set_viewport((width, 900.0), 1.0);
+            rt.update(|s, _| {
+                s.theme_mode = if dark {
+                    sidenote::core::ThemeMode::Dark
+                } else {
+                    sidenote::core::ThemeMode::Light
+                };
+            });
+            settle_transcript(&mut rt);
+            let surface = transcript_element(&rt, "live-transcript-surface");
+            assert_eq!(surface.radius, 0.0);
+            assert_eq!(surface.fill, rune::Color::TRANSPARENT);
+            assert!(rt.find("live-panel").is_none());
+            assert!(rt.find("live-panel-title").is_none());
+            assert!(rt.find("transcript-ask-hint").is_some());
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|el| { el.text.as_deref() == Some("2 words · 1 speaker · 2 min") })
+            );
+            let time = transcript_element(&rt, "live-transcript-time");
+            let speaker = transcript_element(&rt, "live-transcript-speaker");
+            let body = transcript_element(&rt, "live-transcript-words");
+            assert_eq!(time.rect[0], surface.rect[0]);
+            assert_eq!((time.rect[2], speaker.rect[2]), (42.0, 78.0));
+            assert_eq!(speaker.rect[0], time.rect[0] + time.rect[2] + 14.0);
+            assert_eq!(body.rect[0], speaker.rect[0] + speaker.rect[2] + 14.0);
+            assert_eq!(
+                (time.rect[3], speaker.rect[3], body.rect[3]),
+                (21.0, 21.0, 21.0)
+            );
+            let page = transcript_element(&rt, "live-scroll").rect;
+            let scroll = transcript_element(&rt, TRANSCRIPT_SCROLL).rect;
+            assert!((scroll[1] + scroll[3] - page[1] - page[3] + 12.0).abs() <= 1.0);
+        }
+    }
+
+    #[test]
+    fn live_transcript_time_column_widens_past_one_hour() {
+        let mut rt = tabbed_live(&[(3725, true, "Past the hour.")]);
+        click(&mut rt, "live-view-transcript");
+        settle_transcript(&mut rt);
+        let time = transcript_element(&rt, "live-transcript-time");
+        assert_eq!(time.text.as_deref(), Some("+1:02:05"));
+        let style = roles::Role {
+            lh: 21.0,
+            ..roles::TIME
+        }
+        .style();
+        assert!(time.rect[2] >= rune::text::advance("+1:02:05", style).ceil());
+        assert!(time.rect[2] > 42.0);
+        let speaker = transcript_element(&rt, "live-transcript-speaker");
+        assert_eq!(speaker.rect[0], time.rect[0] + time.rect[2] + 14.0);
     }
 
     #[test]
@@ -837,7 +897,10 @@ mod tests {
             for height in [480.0, 900.0] {
                 rt.set_viewport((360.0, height), 1.0);
                 settle_transcript(&mut rt);
-                assert!(rt.find("live-panel").is_some(), "{phase:?} at 360x{height}");
+                assert!(
+                    rt.find("live-transcript-surface").is_some(),
+                    "{phase:?} at 360x{height}"
+                );
                 let context = format!("{phase:?} delayed={delayed} at 360x{height}");
                 assert_empty_transcript_copy(&mut rt, &copy, &context);
                 assert_eq!(
@@ -928,7 +991,7 @@ mod tests {
     }
 
     #[test]
-    fn live_transcript_error_scrolls_recovery_copy_beneath_the_title() {
+    fn live_transcript_error_scrolls_recovery_copy_in_the_region() {
         const SCROLL: &str = TRANSCRIPT_SCROLL;
 
         crate::test_paths::isolate();
@@ -1013,7 +1076,7 @@ mod tests {
         let after = recovery(&rt);
         assert!(after.rect[1] < before.rect[1]);
         assert!(after.visible[3] + 1.0 >= after.rect[3]);
-        let title = rt.presented("live-panel-title").unwrap().0;
+        let region = element(&rt, SCROLL).rect;
 
         rt.update(|_, tx| tx.scroll_to_instant(SCROLL, 0.0, 0.0));
         rt.frame(0.0);
@@ -1026,7 +1089,7 @@ mod tests {
         assert_eq!(rt.scroll_at_bottom(SCROLL), Some(true));
         let after = recovery(&rt);
         assert!(after.visible[3] + 1.0 >= after.rect[3]);
-        assert_eq!(rt.presented("live-panel-title").unwrap().0, title);
+        assert_eq!(element(&rt, SCROLL).rect, region);
         assert!(rt.find("live-panel-hide").is_none());
 
         // Back to the short error for the tall-viewport asserts below.
@@ -1042,7 +1105,9 @@ mod tests {
         rt.frame(0.0);
         let viewport = element(&rt, SCROLL);
         let alert = element(&rt, "live-panel-note");
-        assert!((viewport.rect[3] - alert.rect[3]).abs() <= 1.0);
+        assert!(viewport.rect[3] >= alert.rect[3]);
+        let page = element(&rt, "live-scroll").rect;
+        assert!((viewport.rect[1] + viewport.rect[3] - page[1] - page[3] + 12.0).abs() <= 1.0);
         let copy = recovery(&rt);
         assert!(copy.visible[3] + 1.0 >= copy.rect[3]);
 
@@ -1050,7 +1115,7 @@ mod tests {
             rt.set_viewport((360.0, height), 1.0);
             rt.settle_all();
             rt.frame(0.0);
-            for key in ["live-panel", "live-panel-title", "live-panel-note", SCROLL] {
+            for key in ["live-transcript-surface", "live-panel-note", SCROLL] {
                 assert!(
                     rt.find(key).is_some(),
                     "{key} missing in the page at {height}px"
