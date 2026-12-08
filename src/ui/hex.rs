@@ -2387,6 +2387,8 @@ pub fn recording_start(s: &State) -> Option<(chrono::DateTime<chrono::Local>, bo
 }
 
 const LINUX_OFF: &str = "Recording is not available on Linux yet.";
+/// Matches the live page's fact for a recording whose state is not known yet.
+const CHECKING_RECORDING: &str = "Checking the recording\u{2026}";
 pub(super) const CHECKING: &str = RecorderState::SettingUp.label();
 pub(super) const WAIT_FOR_STOP: &str = "Check that Hex has finished the previous recording.";
 
@@ -2446,6 +2448,8 @@ pub fn stop_blocked(s: &State) -> Option<&'static str> {
         let recorder = recorder_state(s);
         Some(if !h.connection.expired() && h.connection.slow(&h.status) {
             connection::SLOW
+        } else if h.status.is_none() {
+            CHECKING_RECORDING
         } else if recorder != RecorderState::Ready {
             recorder.guidance()
         } else {
@@ -3543,10 +3547,10 @@ pub(super) mod notes_stop_tests {
             (
                 "stop reason",
                 stop,
-                Some(if input == 0 {
-                    no_meeting
-                } else {
-                    state.guidance()
+                Some(match input {
+                    0 => no_meeting,
+                    2 => CHECKING_RECORDING,
+                    _ => state.guidance(),
                 }),
             ),
         ] {
