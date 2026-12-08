@@ -61,9 +61,9 @@ pub(crate) fn install_root() -> Option<PathBuf> {
 
 static DETECTOR: LazyLock<Mutex<Detector>> = LazyLock::new(Mutex::default);
 
-pub(crate) fn verify_for_reconcile(root: &Path, install: &Installation) -> bool {
+pub(crate) fn verify_for_reconcile(root: &Path, install: &Installation) -> InstallCheck {
     let Ok(mut detector) = DETECTOR.lock() else {
-        return false;
+        return InstallCheck::Rejected;
     };
     let pin = hex_dependency::select_asset(hex_dependency::PACKAGED, std::env::consts::ARCH);
     detector.verify_for_reconcile(install, pin.as_ref().ok(), || detect_raw(root))
@@ -85,18 +85,41 @@ struct Detector {
     rejected: bool,
 }
 
+/// How an installed Hex compares with the build this Sidenote pins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InstallCheck {
+    /// The installed files are the pinned build, byte for byte.
+    #[default]
+    Verified,
+    /// A different build is installed, so the pin cannot check its files at all.
+    Unpinned,
+    /// The pinned build is installed, but its files fail verification.
+    Rejected,
+}
+
 impl Detector {
     fn verify_for_reconcile(
         &mut self,
         install: &Installation,
         pin: Option<&HexDependency>,
         raw: impl FnOnce() -> Installation,
-    ) -> bool {
+    ) -> InstallCheck {
         self.verified = None;
-        self.rejected = !pin.is_some_and(|pin| {
-            verify_installed(install, pin, &mut self.verified, raw, || Ok(())).is_ok()
-        });
-        !self.rejected
+        let check = match install {
+            Installation::Installed { version, .. } => match pin {
+                Some(pin) if pin.version == *version => {
+                    if verify_installed(install, pin, &mut self.verified, raw, || Ok(())).is_ok() {
+                        InstallCheck::Verified
+                    } else {
+                        InstallCheck::Rejected
+                    }
+                }
+                _ => InstallCheck::Unpinned,
+            },
+            _ => InstallCheck::Rejected,
+        };
+        self.rejected = check == InstallCheck::Rejected;
+        check
     }
 
     fn detect_in(
@@ -125,6 +148,13 @@ impl Detector {
             })
             .is_ok()
         }) {
+            return installation;
+        }
+        if let Some(accepted) = journal.accepted()
+            && pin.is_none_or(|pin| !matches!(&installation, Installation::Installed { version, .. } if *version == pin.version))
+            && accepted == install_key(&installation)
+        {
+            self.verified = None;
             return installation;
         }
         self.verified = None;
@@ -157,6 +187,30 @@ fn file_stamp(file: &File) -> std::io::Result<FileStamp> {
         time(info.ftLastWriteTime),
         (u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow),
     ))
+}
+
+/// Identifies the exact files behind an install: the version plus the size and modification time
+/// of both binaries, so a same-version swap of either file is a different install.
+pub(crate) fn install_key(install: &Installation) -> String {
+    let Installation::Installed { version, exe } = install else {
+        return String::new();
+    };
+    let stamp = |path: &Path| match fs::metadata(path) {
+        Ok(meta) => format!(
+            "{}:{}",
+            meta.len(),
+            meta.modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |age| age.as_nanos())
+        ),
+        Err(_) => String::from("absent"),
+    };
+    format!(
+        "{version}:{}/{}",
+        stamp(exe),
+        stamp(&exe.with_file_name("hex.com"))
+    )
 }
 
 fn verify_installed(
@@ -546,6 +600,45 @@ mod tests {
         assert_eq!(
             detector.detect_in(&journal, Some(&pin), || raw.take().unwrap()),
             installed
+        );
+    }
+
+    #[test]
+    fn detection_accepts_only_the_build_a_reconcile_accepted() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("hex");
+        let journal = temp.path().join("journal");
+        let (mut pin, version) = verified_fixture(&root);
+        fs::rename(&version, root.join("versions/1.2.3")).unwrap();
+        fs::write(root.join("current-version"), "1.2.3").unwrap();
+        let raw = || detect_raw(&root);
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete
+        );
+        let accepted = |key: &str| {
+            let session = Session::open(&journal).unwrap();
+            session
+                .set_phase(Phase::Pending(hex_pin::Pending::AwaitExit))
+                .unwrap();
+            session.accept(Some(key)).unwrap();
+        };
+        accepted(&install_key(&raw()));
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            raw()
+        );
+        fs::write(root.join("versions/1.2.3/hex.exe"), b"defg").unwrap();
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete
+        );
+        accepted(&install_key(&raw()));
+        pin.version = "1.2.3".into();
+        assert_eq!(
+            Detector::default().detect_in(&journal, Some(&pin), raw),
+            Installation::Incomplete,
+            "a pinned version must pass SHA-256 whatever was accepted"
         );
     }
 
