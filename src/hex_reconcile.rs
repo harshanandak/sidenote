@@ -2,7 +2,7 @@
 use crate::{
     core::hex_pin::{self, Failed, Pending, Phase, Session},
     hex_engine::{EngineState, HexEngine, PROTOCOL},
-    hex_install::{self, Installation},
+    hex_install::{self, InstallCheck, Installation},
     hex_policy::{self, UserRegistry},
 };
 use std::{
@@ -14,7 +14,10 @@ use std::{
 trait Backend {
     fn registry(&mut self) -> &mut impl hex_policy::Backend;
     fn detect(&mut self) -> Installation;
-    fn verify(&mut self, install: &Installation) -> bool;
+    fn verify(&mut self, install: &Installation) -> InstallCheck;
+    fn install_key(&mut self, install: &Installation) -> String {
+        hex_install::install_key(install)
+    }
     fn status(&mut self) -> Option<EngineState>;
     fn running(&mut self) -> Option<bool>;
 }
@@ -27,26 +30,52 @@ type Result<T> = std::result::Result<T, Phase>;
 
 fn reconcile_in(root: &Path, backend: &mut impl Backend) -> Result<Phase> {
     let session = Session::open(root)?;
+    session.accept(None).map_err(|_| INVALID)?;
     if session.recover(backend.registry())? {
         return Ok(Phase::Unmanaged);
     }
+    let pin_changed = session.pin_changed();
     session.invalidate_ready().map_err(|_| INVALID)?;
-    let phase = qualify(&session, backend)?;
+    let phase = qualify(&session, backend, pin_changed)?;
     session.set_phase(phase).map_err(|_| INVALID)?;
     Ok(phase)
 }
 
-fn qualify(session: &Session, backend: &mut impl Backend) -> Result<Phase> {
+/// A rejected install is re-tested on startup, but a spent budget stops the retry rather than
+/// re-verifying the same files on every start. Another build cannot be hash-checked, so it counts
+/// as installed only while Hex answers with exactly the version and files recorded on disk.
+fn qualify(session: &Session, backend: &mut impl Backend, pin_changed: bool) -> Result<Phase> {
     let install = backend.detect();
-    let version = match &install {
+    let key = backend.install_key(&install);
+    if !session
+        .retry_rejection(&key, pin_changed)
+        .map_err(|_| INVALID)?
+    {
+        return Ok(REJECTED);
+    }
+    let (version, check) = match &install {
         Installation::Missing if session.phase() != REJECTED => {
             return Ok(Phase::Pending(Pending::Missing));
         }
-        Installation::Installed { version, .. } if backend.verify(&install) => version,
+        Installation::Installed { version, .. } => (version, backend.verify(&install)),
         _ => return Ok(REJECTED),
     };
     let status = backend.status();
     let running = backend.running();
+    if check == InstallCheck::Rejected {
+        return Ok(REJECTED);
+    }
+    let usable = check == InstallCheck::Verified
+        || (check == InstallCheck::Unpinned
+            && status.as_ref().is_some_and(|state| {
+                state.running && state.protocol == PROTOCOL && state.version == *version
+            }));
+    if !usable {
+        return Ok(AWAIT_EXIT);
+    }
+    if check == InstallCheck::Unpinned {
+        session.accept(Some(key.as_str())).map_err(|_| INVALID)?;
+    }
     match (backend.detect() == install, running, status) {
         (false, Some(true), _) => Ok(AWAIT_EXIT),
         (false, _, _) => Ok(REJECTED),
@@ -93,7 +122,7 @@ impl Backend for Windows {
     fn detect(&mut self) -> Installation {
         hex_install::detect_raw(&self.root)
     }
-    fn verify(&mut self, install: &Installation) -> bool {
+    fn verify(&mut self, install: &Installation) -> InstallCheck {
         hex_install::verify_for_reconcile(&self.root, install)
     }
     fn status(&mut self) -> Option<EngineState> {
