@@ -844,19 +844,24 @@ fn preview_rows(
         .filter(|meeting| meeting.started > Some(now))
         .map(|meeting| meeting.id.as_str())
         .collect();
-    for (kind, section) in [(TaskNeeds, needs), (TaskWaiting, waiting)] {
-        for row in section {
+    let caps = [core::home_rows::NEEDS_ROWS, core::home_rows::WAITING_ROWS];
+    for ((kind, section), cap) in [(TaskNeeds, needs), (TaskWaiting, waiting)]
+        .into_iter()
+        .zip(caps)
+    {
+        let shown = section.into_iter().filter(|row| {
+            kind != TaskNeeds || !future.contains(tasks[row.index].meeting_id.as_str())
+        });
+        for row in shown.take(cap) {
             let task = &tasks[row.index];
-            if kind == TaskNeeds && future.contains(task.meeting_id.as_str()) {
-                continue;
-            }
+            let meeting = task.meeting_id.clone();
             rows.push(preview_row(
                 kind,
                 row.id,
-                task.meeting_id.clone(),
+                meeting,
                 &task.title,
-                &task.meeting_title,
-                task.due.as_deref(),
+                "",
+                None,
                 row.overdue,
             ));
         }
@@ -920,29 +925,18 @@ fn publish_home_preview(
     };
     projection::publish_candidate(&core::state_dir(), &preview, before, after, revision)
 }
+/// Publishes only a clean read. A declined or failed publish is not retried: the preview is
+/// optional, the next refresh publishes again, and the loader accepts only an exact context.
 fn publish_accepted(
     data: &Data,
     incomplete: bool,
     before: (u64, u64),
     after: (u64, u64),
-    declined: &mut Retry,
     publish: impl FnOnce() -> std::io::Result<bool>,
 ) {
-    if incomplete
-        || !data.errors.is_empty()
-        || data.temporary
-        || !data.retained.is_empty()
-        || before != after
-    {
-        if (incomplete || data.temporary) && declined.attempts > 0 {
-            declined.failed();
-        }
-        return;
-    }
-    if matches!(publish(), Ok(true)) {
-        declined.clear();
-    } else {
-        declined.failed();
+    let clean = !incomplete && data.errors.is_empty() && !data.temporary;
+    if clean && data.retained.is_empty() && before == after {
+        let _ = publish();
     }
 }
 pub(super) fn start(waker: Waker, initial: Options) -> Handle {
@@ -967,7 +961,6 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
         let mut previous_meetings = None;
         let mut previous_background = None;
         let mut retry = Retry::default();
-        let mut declined = Retry::default();
         let mut next = Instant::now();
         let mut next_background = next;
         loop {
@@ -998,8 +991,7 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
                 previous_background = Some(background);
                 next_background = now + EVERY;
             }
-            let data = if refresh_needed(force, changed, &retry) || declined.ready() {
-                declined.due = None;
+            let data = if refresh_needed(force, changed, &retry) {
                 let before = revision();
                 let (mut data, panicked) = read_caught(options);
                 let after = revision();
@@ -1008,14 +1000,9 @@ fn start_when(waker: Waker, initial: Options, ready: impl Fn() -> bool + Send + 
                     let index = index_catalog(&data.meetings, generation, panicked)?;
                     SearchCandidate::admit(index, reclaim)
                 });
-                publish_accepted(
-                    &data,
-                    panicked || temporary,
-                    before,
-                    after,
-                    &mut declined,
-                    || publish_home_preview(&data, options, before, after),
-                );
+                publish_accepted(&data, panicked || temporary, before, after, || {
+                    publish_home_preview(&data, options, before, after)
+                });
                 Some(Box::new(data))
             } else {
                 None
@@ -1141,8 +1128,7 @@ mod startup_publish_tests {
     }
     fn blocked(data: &Data, panicked: bool, before: (u64, u64), after: (u64, u64)) {
         let called = std::cell::Cell::new(false);
-        let mut retry = Retry::default();
-        publish_accepted(data, panicked, before, after, &mut retry, || {
+        publish_accepted(data, panicked, before, after, || {
             called.set(true);
             Ok(true)
         });
@@ -1185,24 +1171,6 @@ mod startup_publish_tests {
         assert!(!publish_home_preview(&data, Options::default(), now, now).unwrap());
         assert!(!sidenote::desktop::startup::projection::path(&core::state_dir()).exists());
         isolated_process::acknowledge_pass();
-    }
-    #[test]
-    fn declined_publish_backs_off_across_clean_reads() {
-        let (mut declined, mut delays, data) = (Retry::default(), Vec::new(), Data::default());
-        let mut errored = Data::default();
-        errored.errors.push("synthetic".into());
-        let incomplete = [true, false, false, true, false, false, false];
-        let error = [false, false, false, false, true, false, false];
-        let ok = [false, false, false, true, true, false, true];
-        for ((incomplete, error), ok) in incomplete.into_iter().zip(error).zip(ok) {
-            declined.due = None;
-            let read = if error { &errored } else { &data };
-            publish_accepted(read, incomplete, (1, 1), (1, 1), &mut declined, || Ok(ok));
-            let due = declined.due.map(|due| due - Instant::now());
-            delays.push(due.map(|delay| delay.as_secs_f64().ceil() as u64));
-        }
-        let expected = [None, Some(10), Some(30), Some(60), None, Some(300), None];
-        assert_eq!(delays, expected);
     }
 }
 #[cfg(test)]

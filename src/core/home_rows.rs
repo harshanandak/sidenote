@@ -9,6 +9,9 @@ use chrono::{DateTime, Local, NaiveDate};
 use std::collections::HashMap;
 
 pub const BRIEF_ROWS: usize = 2;
+/// Home is an overview: the rest of each task list sits behind a row that opens Tasks.
+pub const NEEDS_ROWS: usize = 5;
+pub const WAITING_ROWS: usize = 3;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BriefItem {

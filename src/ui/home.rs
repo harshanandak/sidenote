@@ -219,9 +219,8 @@ const TASK_TITLE: roles::Role = roles::Role {
     ..roles::SMALL
 };
 const OVERVIEW_GAP: f32 = 16.0;
-// Home is an overview: the rest of each list sits behind a row that opens Tasks.
-const NEEDS_CAP: usize = 5;
-const WAITING_CAP: usize = 3;
+const NEEDS_CAP: usize = home_rows::NEEDS_ROWS;
+const WAITING_CAP: usize = home_rows::WAITING_ROWS;
 
 fn overview_card(key: &str, title: &str, action: Option<El>, p: Palette) -> El {
     cards::panel(p).key(key).px(16.0).py(14.0).gap(10.0).child(
