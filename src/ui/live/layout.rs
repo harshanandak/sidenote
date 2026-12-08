@@ -351,9 +351,16 @@ mod tests {
             assert_pill_has_no_status_words(&rt, "Checking the recording\u{2026}");
             assert_recorder_banner_gone(&rt);
 
-            rt.update(|s, _| s.parts_paused());
+            rt.update(|s, _| {
+                s.parts_paused();
+                let mut idle = hex_engine_recording();
+                idle.recording = None;
+                idle.meeting_state = "idle".into();
+                s.hex_apply(hex::Msg::ObservedStatus((Instant::now(), Ok(idle))));
+            });
             settle(&mut rt);
             assert_status_once_in_facts(&rt, "Paused");
+            assert!(!rt.state.hex_recording());
             assert!(
                 rt.find("recording-open").is_none(),
                 "a paused live page keeps no empty titlebar pill"
