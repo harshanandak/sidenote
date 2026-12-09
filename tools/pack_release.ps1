@@ -4,7 +4,8 @@ param(
     [string]$GnuBin = $env:RUST_GNU_BIN,
     [string]$ReleaseNotes = '',
     [ValidateSet('stable', 'dev', 'latest')] [string]$Channel,
-    [string]$CpuRuntimeArchiveDirectory
+    [string]$CpuRuntimeArchiveDirectory,
+    [string]$AsrExe = $env:SIDENOTE_ASR_EXE
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
@@ -101,6 +102,12 @@ try {
     New-Item -ItemType Directory -Force -Path $feedPath | Out-Null
     Copy-Item -LiteralPath "$($metadata.target_directory)/x86_64-pc-windows-gnu/release/sidenote.exe" -Destination "$stage/sidenote.exe" -Force
     Copy-Item -LiteralPath "$($metadata.target_directory)/x86_64-pc-windows-gnu/release/sidenote-sync-worker.exe" -Destination "$stage/sidenote-sync-worker.exe" -Force
+    # Optional: the release workflow builds sidenote-asr for MSVC and passes it
+    # via SIDENOTE_ASR_EXE; it sits beside sidenote.exe in the package.
+    if ($AsrExe) {
+        if (-not (Test-Path -LiteralPath $AsrExe -PathType Leaf)) { throw "Bundled sidenote-asr.exe was not found at $AsrExe." }
+        Copy-Item -LiteralPath $AsrExe -Destination "$stage/sidenote-asr.exe" -Force
+    }
     Copy-CpuRuntime $stage $metadata.target_directory $CpuRuntimeArchiveDirectory
     $notices = @('LICENSE', 'THIRD_PARTY.md', 'assets/fonts/Inter-LICENSE.txt',
         'assets/fonts/Fraunces-LICENSE.txt', 'assets/fonts/Figtree-LICENSE.txt',

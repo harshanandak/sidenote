@@ -21,6 +21,7 @@ on:
       - tools/install_release.ps1
       - tools/install_recovery_check.ps1
       - tools/pack_release.ps1
+      - crates/sidenote-asr/**
       - src/main.rs
       - src/install_hooks_tests.rs
       - src/updates.rs
@@ -286,6 +287,44 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Velopack CLI installation failed.' }
           @($toolPath, $gnuBin) | Add-Content -LiteralPath $env:GITHUB_PATH -Encoding utf8
           "RUST_GNU_BIN=$gnuBin" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+      # sidenote-asr is built for MSVC (static CRT, delay-loaded Vulkan loader);
+      # tools/pack_release.ps1 copies it beside sidenote.exe when SIDENOTE_ASR_EXE
+      # is set. Steps adapted from hex-upstream
+      # .github/workflows/build-desktop.yml (MIT). Releases stay parked: this
+      # only bundles the worker into packages the existing flow already builds.
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+      - name: Install the Vulkan SDK
+        uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
+        with:
+          version: 1.4.309.0
+          cache: true
+      - name: Install SPIRV-Headers for the Vulkan backend
+        shell: pwsh
+        run: |
+          vcpkg install spirv-headers:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install spirv-headers failed" }
+          $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
+          $combined = if ($env:CMAKE_PREFIX_PATH) { "$prefix;$env:CMAKE_PREFIX_PATH" } else { $prefix }
+          Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$combined"
+      - name: Build and bundle sidenote-asr.exe beside sidenote.exe
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
+        run: |
+          Push-Location crates/sidenote-asr
+          try {
+            & cargo build --release --locked --target x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'sidenote-asr MSVC build failed.' }
+          } finally { Pop-Location }
+          $exe = Join-Path $PWD 'crates/sidenote-asr/target/x86_64-pc-windows-msvc/release/sidenote-asr.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "Built sidenote-asr.exe was not found at $exe" }
+          $stage = Join-Path $env:RUNNER_TEMP 'sidenote-asr'
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item -LiteralPath $exe -Destination (Join-Path $stage 'sidenote-asr.exe') -Force
+          "SIDENOTE_ASR_EXE=$(Join-Path $stage 'sidenote-asr.exe')" | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
       - name: Build and validate Windows packages
         id: package
         shell: pwsh
