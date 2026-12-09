@@ -2697,11 +2697,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .fill(p.bg)
         .child(ask::page_scroll(s, page_shell(doc, None, p), "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
-    if !stopping
-        && (phase != Phase::Making
-            || s.question.focused
-            || s.live.as_ref().is_some_and(|l| l.session.is_some()))
-    {
+    if live_ask_bar_mounted(s) {
         pane = pane.child(ask_fade(p)).child(bar(s, k, p, layer));
         if let Some(pill) = generate_pill(s, p) {
             pane = pane.child(
@@ -3537,6 +3533,6 @@ pub(super) use parts_scene::scene_over as parts_scene_over;
 mod recording_control;
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) use recording_control::{
-    RecordingStatus, generate_pill, generate_pill_shown, parts_control, recording_elapsed_secs,
-    recording_note, recording_pill_shown, status as parts_status,
+    RecordingStatus, generate_pill, generate_pill_shown, live_ask_bar_mounted, parts_control,
+    recording_elapsed_secs, recording_note, recording_pill_shown, status as parts_status,
 };

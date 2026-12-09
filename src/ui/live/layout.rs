@@ -661,6 +661,32 @@ mod tests {
         );
     });
 
+    facts_fixture!(notice_sentence_stays_inside_the_facts_row_at_360, |rt| {
+        rt.set_viewport((360.0, 780.0), 1.0);
+        rt.update(|s, _| {
+            s.sidebar_open.set(false);
+            s.drawer_open.set(false);
+        });
+        settle(&mut rt);
+        stale_checking_status(&mut rt);
+        assert_fact(&rt, "Checking the recording\u{2026}");
+        let sentence = element(&rt, "live-recording-sentence");
+        assert_eq!(
+            sentence.text.as_deref(),
+            Some("Pause will check the recording before stopping it.")
+        );
+        let row = element(&rt, "live-facts-row").rect;
+        let rect = sentence.rect;
+        assert!(
+            rect[0] >= row[0] - 0.01 && rect[0] + rect[2] <= row[0] + row[2] + 1.0,
+            "sentence escapes the facts row horizontally: {rect:?} vs {row:?}"
+        );
+        assert!(
+            rect[1] >= row[1] - 0.01 && rect[1] + rect[3] <= row[1] + row[3] + 0.01,
+            "sentence escapes the facts row vertically: {rect:?} vs {row:?}"
+        );
+    });
+
     facts_fixture!(
         header_drops_clock_and_sentence_while_the_nub_shows_them,
         |rt| {
@@ -689,6 +715,7 @@ mod tests {
             settle(&mut rt);
             assert_eq!(element(&rt, "live-saved").text.as_deref(), Some("Saved"));
             let saved = element(&rt, "live-saved");
+            assert_eq!(saved.role, "status");
             let facts_row = format!("{}/", element(&rt, "live-facts-row").path);
             assert!(saved.path.starts_with(&facts_row));
             assert_eq!(
