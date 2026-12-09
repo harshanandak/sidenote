@@ -2053,9 +2053,8 @@ mod tests {
                     assert_eq!((rail[0] - x - w, rail[2]), (48.0, 304.0));
                     assert_eq!(y - pane[1], 0.0);
                     let back = element(&rt, "meeting-back");
-                    assert_eq!(back.rect, [x, y + 1.0, 30.0, 30.0]);
-                    assert!(back.rect[0] >= x - 0.01);
-                    assert!(element(&rt, "meeting-title").rect[0] > back.rect[0] + 30.0);
+                    assert_eq!(back.rect, [x - 38.0, y + 1.0, 30.0, 30.0]);
+                    assert_eq!(element(&rt, "meeting-title").rect[0], x);
                     assert_eq!(back.visible, back.rect);
                 }
                 press_visible(&mut rt, "meeting-back");
