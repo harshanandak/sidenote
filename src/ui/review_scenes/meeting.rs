@@ -185,4 +185,55 @@ mod tests {
         }
         isolated_process::acknowledge_pass();
     }
+
+    #[test]
+    fn saved_meeting_without_tasks_centres_the_reading_column() {
+        const TEST: &str = "ui::review_scenes::meeting::tests::saved_meeting_without_tasks_centres_the_reading_column";
+        if isolated_process::run("SIDENOTE_SAVED_MEETING_WITHOUT_TASKS_TEST", TEST, |_| {}) {
+            return;
+        }
+        let scene = spec()
+            .scenes
+            .iter()
+            .find(|(name, _)| *name == NO_TASKS_NAME)
+            .expect("saved-meeting-without-tasks is not registered")
+            .1;
+        let mut s = State::new();
+        scene(&mut s);
+        let mut rt = Runtime::with_text(
+            s,
+            view,
+            (1320.0, 820.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("meeting-tasks-column").is_none());
+        let rect = |key| {
+            rt.presented(key)
+                .unwrap_or_else(|| panic!("missing {key}"))
+                .0
+        };
+        let (pane, grid) = (rect("meeting-pane"), rect("meeting-grid"));
+        assert_eq!(grid[2], 640.0);
+        let (left, right) = (grid[0] - pane[0], pane[0] + pane[2] - grid[0] - grid[2]);
+        assert!(
+            (left - right).abs() <= 1.0,
+            "pane margins {left} and {right}"
+        );
+        rt.update(|s, _| {
+            s.meetings[0]
+                .summary
+                .to_settle
+                .push(sidenote::core::Unsettled {
+                    question: "Invented open question.".into(),
+                    waits_on: None,
+                });
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("meeting-tasks-column").is_some());
+        isolated_process::acknowledge_pass();
+    }
 }

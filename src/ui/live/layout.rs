@@ -214,7 +214,12 @@ mod tests {
             assert_eq!(title.text.as_deref(), Some("Meeting at 14:30"));
             assert_eq!(title.help, title.text);
             let [_, y, _, h] = element(&rt, "live-title-row").rect;
-            assert!((element(&rt, "live-facts-row").rect[1] - y - h - 4.0).abs() < 0.01);
+            let facts = element(&rt, "live-facts-row").rect;
+            assert!((facts[1] - y - h - 4.0).abs() < 0.01);
+            let controls = element(&rt, "live-controls").rect;
+            assert!((controls[1] - facts[1] - facts[3] - 8.0).abs() < 0.01);
+            let header = element(&rt, "live-header").rect;
+            assert!((header[1] + header[3] - controls[1] - controls[3] - 14.0).abs() < 0.01);
             let back = element(&rt, "live-back");
             assert_eq!(back.label.as_deref(), Some("Back to Notes"));
             assert_eq!(back.help, back.label);
@@ -385,7 +390,11 @@ mod tests {
         });
         settle(&mut rt);
         assert_fact(&rt, "Ended");
-        assert!(rt.find("meeting-ended-in-hex").is_some());
+        let notice = element(&rt, "meeting-ended-in-hex");
+        assert_eq!(
+            notice.text.as_deref(),
+            Some("Recording ended outside Sidenote.")
+        );
         assert!(rt.find("recording-open").is_none());
         assert!(rt.find("recording-pill-wave").is_none());
     });

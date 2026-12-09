@@ -1993,6 +1993,41 @@ mod tests {
     }
 
     #[test]
+    fn pending_notes_submission_hides_the_ready_fact() {
+        if reading_test_in_parent("pending_notes_submission_hides_the_ready_fact") {
+            return;
+        }
+        let id = header_fixture(105, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 1320.0, None);
+        rt.update(|s, _| {
+            s.pending_notes_submissions
+                .insert(id.clone(), (std::sync::Arc::new(()), 0));
+        });
+        rt.settle_all();
+        rt.frame(0.0);
+        section_absent(&rt, "meeting-notes-state-text");
+        let banner = text_under(&rt, "notes-state-banner");
+        assert!(banner.iter().any(|text| text == "Preparing notes…"));
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn gutter_back_overhang_stays_visible_at_704_wide() {
+        if reading_test_in_parent("gutter_back_overhang_stays_visible_at_704_wide") {
+            return;
+        }
+        let id = header_fixture(107, false, true, Some("routed"));
+        let mut rt = reading_page(&id, 704.0, None);
+        rt.update(|s, _| s.sidebar_open.set(false));
+        rt.settle_all();
+        rt.frame(0.0);
+        let back = element(&rt, "meeting-back");
+        assert_eq!(back.rect[0], element(&rt, "meeting-pane").rect[0]);
+        assert_eq!(back.visible, back.rect);
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
     fn phone_meeting_back_works_with_keyboard_and_mouse() {
         if reading_test_in_parent("phone_meeting_back_works_with_keyboard_and_mouse") {
             return;
