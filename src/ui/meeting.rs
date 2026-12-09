@@ -1366,7 +1366,11 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             .child(ask(layer, "transcript-scroll"));
     }
     let doc = page_shell(document(s, k, m, narrow, true, p, layer), None, p);
-    let rail_space = if wide(s) { RAIL_GAP + RAIL } else { 0.0 };
+    let rail_space = if reading::wide_rail_shown(s, m) {
+        RAIL_GAP + RAIL
+    } else {
+        0.0
+    };
     pane.child(
         row()
             .w_full()

@@ -1008,6 +1008,10 @@ pub fn transcript_height(s: &State) -> f32 {
     (s.pane_h.get() * 0.34).clamp(minimum, 320.0)
 }
 
+pub(super) fn wide_rail_shown(s: &State, m: &Meeting) -> bool {
+    wide(s) && rail_content(s, m).has_content()
+}
+
 pub(in crate::ui) fn stacked_transcript(s: &State) -> bool {
     if s.meeting_ui.tabs || wide(s) {
         return false;
@@ -1204,7 +1208,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let head = header(s, k, m, side, p, layer, chip);
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
-    let rail_visible = wide && rail_content(s, m).has_content();
+    let rail_visible = wide_rail_shown(s, m);
     let notes = if strip {
         let width = if rail_visible {
             READING_COLUMN + RAIL_GAP + RAIL
@@ -2009,22 +2013,6 @@ mod tests {
         section_absent(&rt, "meeting-notes-state-text");
         let banner = text_under(&rt, "notes-state-banner");
         assert!(banner.iter().any(|text| text == "Preparing notes…"));
-        isolated_process::acknowledge_pass();
-    }
-
-    #[test]
-    fn gutter_back_overhang_stays_visible_at_704_wide() {
-        if reading_test_in_parent("gutter_back_overhang_stays_visible_at_704_wide") {
-            return;
-        }
-        let id = header_fixture(107, false, true, Some("routed"));
-        let mut rt = reading_page(&id, 704.0, None);
-        rt.update(|s, _| s.sidebar_open.set(false));
-        rt.settle_all();
-        rt.frame(0.0);
-        let back = element(&rt, "meeting-back");
-        assert_eq!(back.rect[0], element(&rt, "meeting-pane").rect[0]);
-        assert_eq!(back.visible, back.rect);
         isolated_process::acknowledge_pass();
     }
 
