@@ -300,6 +300,7 @@ impl State {
             if active_id.is_none() {
                 let _ = m.pause(&root);
                 live.phase = Phase::Paused;
+                live.stopped = Some(Instant::now());
             }
         }
         let start = start.or_else(|| live.session.as_ref().and_then(|m| m.pending_start_ms));
@@ -344,6 +345,9 @@ impl State {
             live.phase = Phase::Recording;
         }
         live.parts_checked = Some(Instant::now());
+        let adopted_at = live.parts_checked;
+        let adopted_wall_ms = live.wall_now().timestamp_millis();
+        let mut adopted: Option<(String, u64)> = None;
         if let Some(m) = &mut live.session {
             if !m.parts.is_empty() {
                 live.start_failed = false;
@@ -368,6 +372,9 @@ impl State {
             } else {
                 None
             };
+            if let Some((id, _)) = duration {
+                adopted = Some((id.to_owned(), m.elapsed_ms()));
+            }
             if notes_ready || duration.is_some() {
                 let _ = m.save_progress(&root, notes_ready, duration);
             }
@@ -382,6 +389,9 @@ impl State {
             }
             feed.lines = lines;
             feed.version += 1;
+        }
+        if let (Some((part_id, total_ms)), Some(at)) = (adopted, adopted_at) {
+            live.adopt_duration(&part_id, total_ms, adopted_wall_ms, at);
         }
         if live.recovering_part
             && !live.recovery_in_flight
@@ -553,6 +563,7 @@ impl State {
         let paused = saved.is_ok();
         if let Some(live) = live {
             live.phase = Phase::Paused;
+            live.stopped = Some(Instant::now());
             if let Ok(Some(saved)) = saved {
                 live.session = Some(saved);
             } else if let Some(m) = &mut live.session {
@@ -618,6 +629,7 @@ impl State {
                         live.phase = Phase::Recording;
                     } else if stopped {
                         live.phase = Phase::Paused;
+                        live.stopped = Some(Instant::now());
                     }
                 }
                 live.session = Some(saved);
@@ -705,6 +717,7 @@ impl State {
             self.parts_drop_unstarted(false);
         } else {
             live.phase = Phase::Paused;
+            live.stopped = Some(Instant::now());
             self.parts_retire_start(None);
         }
     }
@@ -1044,6 +1057,7 @@ impl State {
             return;
         }
         live.began = Instant::now();
+        live.adopted_duration = None;
         if show_live {
             self.go_home();
             self.live_open = true;
@@ -1146,6 +1160,7 @@ impl State {
                 self.track_notes_request(&pending);
                 if let Some(live) = self.live.as_mut().filter(|_| owns_live) {
                     live.phase = Phase::Making;
+                    live.stopped = Some(Instant::now());
                     live.notes_request = pending;
                     live.generate_after_pause = false;
                     self.hex.error = None;
@@ -1195,4 +1210,48 @@ fn switching_meetings_keeps_the_pending_summary_install_blocker() {
     drop(submission);
     s.hex_installation_checked(sidenote::hex_install::Installation::Incomplete, None);
     assert_eq!(s.install_blocker(), None);
+}
+
+#[test]
+fn entering_making_restamps_stopped_so_the_summary_is_not_immediately_slow() {
+    crate::test_paths::isolate();
+    let root = core::state_dir();
+    let hex = core::meetings_dir();
+    for id in ["100-1", "101-1"] {
+        let part = hex.join(id);
+        std::fs::create_dir_all(&part).unwrap();
+        std::fs::write(
+            part.join("manifest.json"),
+            r#"{"status":"complete","duration_ms":1000}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            part.join("transcript.ndjson"),
+            r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic part","source":"microphone"}"#,
+        )
+        .unwrap();
+    }
+    let mut meeting = Meeting::begin(&root, "100-1", 100).unwrap();
+    meeting.resume(&root, "101-1", 101).unwrap();
+    meeting.pause(&root).unwrap();
+    let mut state = State::new();
+    state.selected = Some("100-1".into());
+    assert!(state.parts_select());
+    let work = state.capture_live_work();
+    state.live.as_mut().unwrap().stopped =
+        Some(Instant::now() - MAKING_SLOW - Duration::from_secs(60));
+    state.meeting_generate();
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(
+        live.phase,
+        Phase::Making,
+        "generate failed with {:?}",
+        state.hex.error
+    );
+    let slow = live.stopped.is_some_and(|t| t.elapsed() > MAKING_SLOW);
+    assert!(
+        !slow,
+        "entering Making restamps stopped, even after an old pause stamp"
+    );
+    let _submission = work.try_recv().expect("summary submission");
 }
