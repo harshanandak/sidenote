@@ -300,6 +300,7 @@ impl State {
             if active_id.is_none() {
                 let _ = m.pause(&root);
                 live.phase = Phase::Paused;
+                live.stopped = Some(Instant::now());
             }
         }
         let start = start.or_else(|| live.session.as_ref().and_then(|m| m.pending_start_ms));
@@ -344,6 +345,9 @@ impl State {
             live.phase = Phase::Recording;
         }
         live.parts_checked = Some(Instant::now());
+        let adopted_at = live.parts_checked;
+        let adopted_wall_ms = live.wall_now().timestamp_millis();
+        let mut adopted: Option<(String, u64)> = None;
         if let Some(m) = &mut live.session {
             if !m.parts.is_empty() {
                 live.start_failed = false;
@@ -368,6 +372,9 @@ impl State {
             } else {
                 None
             };
+            if let Some((id, _)) = duration {
+                adopted = Some((id.to_owned(), m.elapsed_ms()));
+            }
             if notes_ready || duration.is_some() {
                 let _ = m.save_progress(&root, notes_ready, duration);
             }
@@ -382,6 +389,9 @@ impl State {
             }
             feed.lines = lines;
             feed.version += 1;
+        }
+        if let (Some((part_id, total_ms)), Some(at)) = (adopted, adopted_at) {
+            live.adopt_duration(&part_id, total_ms, adopted_wall_ms, at);
         }
         if live.recovering_part
             && !live.recovery_in_flight
@@ -553,6 +563,7 @@ impl State {
         let paused = saved.is_ok();
         if let Some(live) = live {
             live.phase = Phase::Paused;
+            live.stopped = Some(Instant::now());
             if let Ok(Some(saved)) = saved {
                 live.session = Some(saved);
             } else if let Some(m) = &mut live.session {
@@ -618,6 +629,7 @@ impl State {
                         live.phase = Phase::Recording;
                     } else if stopped {
                         live.phase = Phase::Paused;
+                        live.stopped = Some(Instant::now());
                     }
                 }
                 live.session = Some(saved);
@@ -705,6 +717,7 @@ impl State {
             self.parts_drop_unstarted(false);
         } else {
             live.phase = Phase::Paused;
+            live.stopped = Some(Instant::now());
             self.parts_retire_start(None);
         }
     }

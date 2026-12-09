@@ -112,24 +112,27 @@ impl Live {
 /// Seconds on the clock while the meeting records. Persisted part durations only move
 /// when a fresh Hex observation adopts them, so a missed probe would freeze (or stick
 /// at 00:00 for a fresh part); the part's own start keeps the timer advancing instead.
+/// Once a duration is adopted for a part, the shown time extends from that adopted
+/// total by the wall time since the adoption, under the same evidence rule as a
+/// fresh part, so a missed probe does not freeze it either.
 pub(in crate::ui) fn recording_elapsed_secs(live: &Live, m: &meeting_parts::Meeting) -> u64 {
     let stored = m.elapsed_ms();
     if live.phase != Phase::Recording {
         return stored / 1000;
     }
     let now_ms = live.wall_now().timestamp_millis();
+    let evidenced = live.transcript_evidence_recent();
     match m.parts.last() {
         // Only a fresh part runs on the wall clock, and only while live words prove the
         // recording: a part with a saved duration may have been resumed under the same id,
         // and an idle poll or a recovered part keeps the stored clock until Hex reports.
-        Some(part)
-            if part.duration_ms == 0
-                && part.started_ms > 0
-                && live.transcript_evidence_recent() =>
-        {
+        Some(part) if part.duration_ms == 0 && part.started_ms > 0 && evidenced => {
             let running_ms = now_ms.saturating_sub(part.started_ms).max(0) as u64;
             stored.saturating_add(running_ms) / 1000
         }
+        Some(part) if evidenced => live
+            .adopted_elapsed_ms(&part.id, now_ms)
+            .map_or(stored / 1000, |adopted_ms| adopted_ms.max(stored) / 1000),
         Some(_) => stored / 1000,
         None => {
             let pending_ms = m.pending_start_ms.unwrap_or(now_ms);
@@ -1934,6 +1937,69 @@ mod tests {
         let live = state.live.as_ref().unwrap();
         let secs = recording_elapsed_secs(live, live.session.as_ref().unwrap());
         assert_eq!(secs, 42, "a resumed part never counts the paused gap");
+    }
+
+    #[test]
+    fn adopted_duration_keeps_advancing_after_a_probe_miss() {
+        let mut state = recording_live(600, 42_000);
+        mark_words_at(&mut state, Duration::from_secs(1));
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout));
+        let live = state.live.as_mut().unwrap();
+        live.adopt_duration(
+            "1800000000000-1",
+            42_000,
+            chrono::Local::now().timestamp_millis() - 30_000,
+            Instant::now() - Duration::from_secs(30),
+        );
+        let secs = recording_elapsed_secs(live, live.session.as_ref().unwrap());
+        assert!(
+            (71..=73).contains(&secs),
+            "the adopted duration plus wall time since adoption, got {secs}s"
+        );
+    }
+
+    #[test]
+    fn adopted_duration_does_not_count_the_paused_gap_on_resume() {
+        let mut state = recording_live(600, 42_000);
+        mark_words_at(&mut state, Duration::from_secs(1));
+        let live = state.live.as_mut().unwrap();
+        live.adopt_duration(
+            "1800000000000-1",
+            42_000,
+            chrono::Local::now().timestamp_millis() - 115_000,
+            Instant::now() - Duration::from_secs(115),
+        );
+        live.stopped = Some(Instant::now() - Duration::from_secs(105));
+        live.began = Instant::now() - Duration::from_secs(5);
+        let secs = recording_elapsed_secs(live, live.session.as_ref().unwrap());
+        assert!(
+            (56..=58).contains(&secs),
+            "115s since adoption minus the 100s pause over a 42s base, got {secs}s"
+        );
+    }
+
+    #[test]
+    fn adopted_duration_never_moves_backwards_on_a_smaller_observation() {
+        let mut state = recording_live(600, 95_000);
+        mark_words_at(&mut state, Duration::from_secs(1));
+        let live = state.live.as_mut().unwrap();
+        live.adopt_duration(
+            "1800000000000-1",
+            90_000,
+            chrono::Local::now().timestamp_millis() - 20_000,
+            Instant::now() - Duration::from_secs(20),
+        );
+        live.adopt_duration(
+            "1800000000000-1",
+            95_000,
+            chrono::Local::now().timestamp_millis(),
+            Instant::now(),
+        );
+        let secs = recording_elapsed_secs(live, live.session.as_ref().unwrap());
+        assert!(
+            (110..=112).contains(&secs),
+            "the shown 110s must not jump back to the observed 95s, got {secs}s"
+        );
     }
 
     #[test]
