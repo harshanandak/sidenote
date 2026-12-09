@@ -2066,7 +2066,7 @@ fn recording_clock_fallback(s: &State) -> Option<String> {
             .num_seconds()
             .max(0) as u64,
     };
-    Some(format!("{}:{:02}", secs / 60, secs % 60))
+    Some(stamp(secs))
 }
 
 fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {

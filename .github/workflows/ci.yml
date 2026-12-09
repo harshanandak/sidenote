@@ -822,14 +822,22 @@ jobs:
             Where-Object { $_.FullName -match $env:DUMPBIN_HOST } | Select-Object -First 1
           if (-not $dumpbin) { throw "dumpbin.exe was not found" }
           $exe = "$env:GITHUB_WORKSPACE/source/crates/sidenote-asr/target/x86_64-pc-windows-msvc/release/sidenote-asr.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "sidenote-asr.exe was not found at $exe" }
           $imports = & $dumpbin.FullName /dependents $exe
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents failed with exit code $LASTEXITCODE" }
           $imports
+          $text = $imports -join "`n"
+          if ([string]::IsNullOrWhiteSpace($text)) { throw "dumpbin produced no output for $exe" }
           $redist = $imports | Select-String -Pattern 'VCRUNTIME|MSVCP|vcomp'
           if ($redist) { throw "sidenote-asr.exe imports Visual C++ runtime DLLs: $redist" }
           # The Vulkan loader comes with the graphics driver: imported at load
           # time, a missing or Vulkan 1.0 one stops the worker before main.
-          $static = ($imports -join "`n") -split 'delay load dependencies' | Select-Object -First 1
+          $sections = $text -split 'delay load dependencies'
+          if ($sections.Count -lt 2) { throw "dumpbin output has no delay load dependencies section" }
+          $static = $sections[0]
+          $delay = ($sections | Select-Object -Skip 1) -join "`n"
           if ($static -match 'vulkan-1\.dll') { throw "sidenote-asr.exe imports vulkan-1.dll at load time instead of delay-loading it" }
+          if ($delay -notmatch 'vulkan-1\.dll') { throw "sidenote-asr.exe does not delay-load vulkan-1.dll" }
 
   docs:
     runs-on: ${{ (github.event.pull_request.head.repo.fork && 'ubuntu-24.04') || vars.LINUX_RUNNER || 'ubuntu-24.04' }}
