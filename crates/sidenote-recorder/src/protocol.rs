@@ -224,8 +224,10 @@ pub fn read_samples(mut input: impl Read, count: u32) -> io::Result<Vec<f32>> {
     let mut bytes = vec![0; count as usize * 4];
     input.read_exact(&mut bytes)?;
     Ok(bytes
-        .chunks_exact(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| f32::from_le_bytes(*b))
         .collect())
 }
 
