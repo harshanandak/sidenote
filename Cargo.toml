@@ -1,7 +1,8 @@
 [workspace]
-members = ["crates/meetings-domain", "crates/sidenote-sync"]
-exclude = ["crates/sidenote-sync/vendor/spake2"]
-default-members = [".", "crates/meetings-domain", "crates/sidenote-sync"]
+members = ["crates/meetings-domain", "crates/sidenote-recorder", "crates/sidenote-sync"]
+# sidenote-asr is its own workspace: it builds transcribe.cpp for MSVC (ADR 0011).
+exclude = ["crates/sidenote-asr", "crates/sidenote-sync/vendor/spake2"]
+default-members = [".", "crates/meetings-domain", "crates/sidenote-recorder", "crates/sidenote-sync"]
 resolver = "3"
 
 [package]
@@ -26,6 +27,7 @@ jsonschema = { version = "0.37", default-features = false }
 anyhow = "1"
 automerge = "=0.12.0"
 sidenote-sync = { path = "crates/sidenote-sync" }
+sidenote-recorder = { path = "crates/sidenote-recorder" }
 ureq = { version = "3.5", default-features = false, features = ["rustls"] }
 sha2 = "0.11"
 tempfile = "3"

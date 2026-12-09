@@ -1,0 +1,11 @@
+# The worker is its own workspace. On Windows it builds for MSVC, not the app's
+# windows-gnu target: transcribe.cpp's CMake build, the static CRT, and the delay-loaded
+# Vulkan loader follow Hex's shipped recipe. Elsewhere pass --target explicitly.
+[build]
+target = "x86_64-pc-windows-msvc"
+
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[env]
+CMAKE_ARGS = "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DGGML_VULKAN_SHADER_TYPES=f32,f16,q8_0,q5_0,q5_1 -DGGML_VULKAN_MUL_MAT_ID=OFF"

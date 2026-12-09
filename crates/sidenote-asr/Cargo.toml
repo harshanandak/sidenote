@@ -1,0 +1,26 @@
+[workspace]
+
+[package]
+name = "sidenote-asr"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later AND MIT"
+description = "Sidenote's out-of-process speech worker: transcribe.cpp behind the sidenote-recorder protocol"
+publish = false
+
+[dependencies]
+sidenote-recorder = { path = "../sidenote-recorder" }
+transcribe-cpp = "=0.4.1"
+
+[features]
+default = ["vulkan"]
+vulkan = ["transcribe-cpp/vulkan"]
+
+[profile.release]
+strip = true
+
+# transcribe.cpp 0.4.1 plus Hex's ggml patch that builds only the Vulkan shader types
+# the catalog uses (CMAKE_ARGS in .cargo/config.toml) and Parakeet vocabulary rescoring.
+[patch.crates-io]
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "2778ae4bf5ca5f394d129a39467f4ad9552dc34f" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "2778ae4bf5ca5f394d129a39467f4ad9552dc34f" }

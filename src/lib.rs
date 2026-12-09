@@ -21,6 +21,7 @@ pub mod meeting_icon;
 #[cfg(target_os = "linux")]
 pub mod operations;
 pub mod platform;
+pub mod recorder;
 pub mod response_time;
 #[cfg(target_os = "linux")]
 pub mod server_models;

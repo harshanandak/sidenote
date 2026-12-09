@@ -1,0 +1,32 @@
+[package]
+name = "sidenote-recorder"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later AND MIT"
+description = "Sidenote's native meeting recorder: capture, Hex-compatible meeting folders, and the recorder and transcriber seams"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hound = "3.5"
+thiserror = "2"
+rubato = "5.0.1"
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.18.2"
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Media_Audio",
+  "Win32_Media_KernelStreaming",
+  "Win32_Media_Multimedia",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+] }
+windows-core = "0.62.2"
+
+[dev-dependencies]
+tempfile = "3"
