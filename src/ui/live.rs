@@ -1645,8 +1645,10 @@ fn stamp(seconds: u64) -> String {
 
 /// Bottom padding of the live page: the 48 px Ask bar, its 20 px bottom inset and
 /// a 20 px margin, so the last line can scroll clear of the floating bar and fade.
-fn live_page_bottom(_s: &State) -> f32 {
-    88.0
+/// While the generate pill floats above the bar (78 to 110 px above the bottom),
+/// the padding grows to 130 px so the last row can scroll clear of the pill too.
+fn live_page_bottom(s: &State) -> f32 {
+    if generate_pill_shown(s) { 130.0 } else { 88.0 }
 }
 const TRANSCRIPT_MIN_HEIGHT: f32 = 2.0 * roles::COMPACT_READ.lh;
 
@@ -1922,6 +1924,10 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
 fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     ask::overlay_with(s, k, p, layer, parts_control(s, p), None).focus_return("live-title")
 }
+
+/// The generate pill's bottom offset: the bar's 20 px inset, its 48 px height,
+/// and a 10 px gap.
+const GENERATE_BOTTOM: f32 = 78.0;
 
 /// The 120 px fade under the floating Ask bar: transparent at the top, fully the
 /// page background by 78% of its height, so scrolling content dissolves into the page.
@@ -2680,6 +2686,16 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
             || s.live.as_ref().is_some_and(|l| l.session.is_some()))
     {
         pane = pane.child(ask_fade(p)).child(bar(s, k, p, layer));
+        if let Some(pill) = generate_pill(s, p) {
+            pane = pane.child(
+                col()
+                    .key("live-generate-pill")
+                    .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                    .items_center()
+                    .pb(GENERATE_BOTTOM)
+                    .child(pill),
+            );
+        }
     }
     pane
 }
@@ -3504,5 +3520,6 @@ pub(super) use parts_scene::scene_over as parts_scene_over;
 mod recording_control;
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) use recording_control::{
-    RecordingStatus, parts_control, recording_elapsed_secs, recording_note, status as parts_status,
+    RecordingStatus, generate_pill, generate_pill_shown, parts_control, recording_elapsed_secs,
+    recording_note, status as parts_status,
 };

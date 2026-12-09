@@ -242,7 +242,7 @@ pub(super) fn focus_open(s: &mut State, tx: &mut Tx) -> bool {
             matches!(
                 key,
                 "ask-endpoint-settings" | "ask-options" | "ask-send" | "ask-stop"
-            ) || matches!(key, "meeting-pause" | "meeting-resume" | "meeting-generate")
+            ) || matches!(key, "meeting-pause" | "meeting-resume")
                 || key.starts_with("ask-options-")
                 || key.starts_with("ask-quick-")
                 || matches!(key, "ask-more-prompts" | "ask-history")
@@ -1544,8 +1544,18 @@ fn scope_text(s: &State) -> &'static str {
     }
 }
 
-fn card_open(s: &State) -> bool {
+pub(super) fn card_open(s: &State) -> bool {
     s.ask_open || !s.question.text.trim().is_empty()
+}
+
+/// Whether `thread` would draw a panel above the dock: a saved message, a running
+/// answer, or a saved error for this scope, while Ask itself is not hidden.
+pub(super) fn thread_shown(s: &State) -> bool {
+    if s.ask_hidden {
+        return false;
+    }
+    let id = s.ask_key();
+    !s.saved.messages.is_empty() || s.asks.contains_key(&id) || s.ask_errors.contains_key(&id)
 }
 
 #[derive(Default)]

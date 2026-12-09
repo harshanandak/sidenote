@@ -3848,7 +3848,7 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
     for (mut rt, _) in ask_card_pages() {
         for (phase, keys) in [
             ("recording", &["meeting-pause"][..]),
-            ("paused", &["meeting-resume", "meeting-generate"][..]),
+            ("paused", &["meeting-generate", "meeting-resume"][..]),
         ] {
             rt.update(|s, _| {
                 s.go_home();
@@ -3857,17 +3857,33 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
             });
             settle_ask_bar(&mut rt);
             for &key in keys {
+                if key == "meeting-generate" {
+                    rt.update(|_, tx| tx.blur());
+                    poll_ask_bar(&mut rt);
+                }
                 rt.update(|_, tx| tx.focus(key, true));
                 rt.frame(0.0);
                 assert!(element(&rt, key).focused, "{phase}: {key}");
                 poll_ask_bar(&mut rt);
-                assert!(rt.state.ask_open);
-                let lead = rect_of(&rt, key);
                 let field = rect_of(&rt, "ask-field");
-                assert!(inside(lead, field));
+                if key == "meeting-generate" {
+                    assert!(!rt.state.ask_open, "{phase}: {key} opened the card");
+                    assert!(
+                        rt.find("meeting-generate").is_some(),
+                        "{phase}: {key} pill hidden while the card is closed"
+                    );
+                } else {
+                    assert!(rt.state.ask_open);
+                    assert!(
+                        rt.find("meeting-generate").is_none(),
+                        "{phase}: generate pill shown while the card is open"
+                    );
+                    let lead = rect_of(&rt, key);
+                    assert!(inside(lead, field));
+                    assert!(lead[0] + lead[2] <= rect_of(&rt, "ask-input")[0]);
+                }
                 assert!(inside(rect_of(&rt, "ask-send"), field));
                 let input = rect_of(&rt, "ask-input");
-                assert!(lead[0] + lead[2] <= input[0]);
                 assert!(input[2] >= 40.0);
                 if phase == "recording" {
                     assert!(input[2] >= 90.0);
@@ -7727,7 +7743,7 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                 } else {
                     ("meeting-pause", "Pause recording")
                 };
-                let keys = std::iter::once(action).chain(paused.then_some("meeting-generate"));
+                let keys = std::iter::once(action);
                 let controls = element(&rt, "meeting-recording-control").path;
                 let elements = rt.elements();
                 let buttons = elements
@@ -7746,6 +7762,25 @@ fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
                         assert!(inside([x, y, w, h], pill));
                         right = pill[0] + pill[2];
                     }
+                }
+                if paused {
+                    let generate = element(&rt, "meeting-generate");
+                    let [x, y, w, h] = generate.rect;
+                    let pane = rect_of(&rt, "live-pane");
+                    assert_eq!(generate.label.as_deref(), Some("Generate notes"));
+                    assert_eq!((h, generate.radius), (32.0, 16.0));
+                    assert!(
+                        (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
+                        "generate pill at {width}: {generate:?} pane {pane:?}"
+                    );
+                    assert!(
+                        (x + w / 2.0 - idle_pill[0] - idle_pill[2] / 2.0).abs() <= 1.0,
+                        "generate pill centre at {width}"
+                    );
+                    assert!(
+                        y + h <= idle_pill[1],
+                        "generate pill overlaps the bar at {width}"
+                    );
                 }
                 assert!(rect_of(&rt, "ask-input")[0] - right >= 8.0);
                 assert!(rt.find("dock-recording-dot").is_none());
