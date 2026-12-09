@@ -698,6 +698,92 @@ mod tests {
     });
 
     facts_fixture!(
+        stop_pending_unknown_keeps_the_header_clock_without_a_nub,
+        |rt| {
+            rt.update(|s, _| {
+                use sidenote::hex_engine::{Feature, Support};
+                s.hex_apply(hex::Msg::Caps(
+                    "test".into(),
+                    Ok([(Feature::RecordStop, Support::Supported)]
+                        .into_iter()
+                        .collect()),
+                ));
+                layout_status(s, Some(724));
+            });
+            settle(&mut rt);
+            assert_eq!(
+                element(&rt, "recording-pill-time").text.as_deref(),
+                Some("12:04")
+            );
+            rt.update(|s, _| {
+                let part = s.live.as_ref().unwrap().session.as_ref().unwrap().parts[0]
+                    .id
+                    .clone();
+                s.hex_record_stop(Some(part));
+            });
+            settle(&mut rt);
+            assert!(rt.state.hex_stop_pending());
+            assert_eq!(
+                element(&rt, "live-recording-clock").text.as_deref(),
+                Some("12:04")
+            );
+            assert!(rt.find("recording-pill-time").is_none());
+            assert!(rt.find("ask-pill").is_none());
+
+            stale_checking_status(&mut rt);
+            assert!(rt.state.hex_stop_pending());
+            assert_fact(&rt, "Checking the recording\u{2026}");
+            assert_eq!(
+                element(&rt, "live-recording-clock").text.as_deref(),
+                Some("12:04"),
+                "the header clock falls back when Hex is gone and no nub draws"
+            );
+            assert_eq!(
+                element(&rt, "live-recording-sentence").text.as_deref(),
+                Some("You can generate notes after pausing.")
+            );
+            assert!(rt.find("recording-pill-time").is_none());
+            assert!(rt.find("ask-pill").is_none());
+
+            rt.update(|s, _| s.live.as_mut().unwrap().close_failed = true);
+            settle(&mut rt);
+            assert!(rt.state.hex_stop_pending());
+            assert_eq!(
+                element(&rt, "live-recording-clock").text.as_deref(),
+                Some("12:04")
+            );
+        }
+    );
+
+    facts_fixture!(
+        saved_stays_inside_the_facts_row_at_360_in_the_unknown_notice_state,
+        |rt| {
+            rt.set_viewport((360.0, 780.0), 1.0);
+            rt.update(|s, _| {
+                s.sidebar_open.set(false);
+                s.drawer_open.set(false);
+            });
+            settle(&mut rt);
+            stale_checking_status(&mut rt);
+            assert_fact(&rt, "Checking the recording\u{2026}");
+            assert_eq!(
+                element(&rt, "live-recording-sentence").text.as_deref(),
+                Some("Pause will check the recording before stopping it.")
+            );
+            let row = element(&rt, "live-facts-row").rect;
+            let saved = element(&rt, "live-saved");
+            assert_eq!(saved.text.as_deref(), Some("Saved"));
+            assert!(
+                saved.rect[0] >= row[0] - 0.01
+                    && saved.rect[0] + saved.rect[2] <= row[0] + row[2] + 0.01
+                    && saved.rect[1] >= row[1] - 0.01
+                    && saved.rect[1] + saved.rect[3] <= row[1] + row[3] + 0.01,
+                "Saved escapes the facts row at 360px: {saved:?} vs row {row:?}"
+            );
+        }
+    );
+
+    facts_fixture!(
         header_drops_clock_and_sentence_while_the_nub_shows_them,
         |rt| {
             rt.update(|s, _| layout_status(s, Some(754)));
