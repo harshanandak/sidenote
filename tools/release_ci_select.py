@@ -11,7 +11,7 @@ import sys
 
 CI_PATH = ".github/workflows/ci.yml"
 # Main pushes force the Linux matrix, so the fixture job must pass with it.
-REQUIRED = {"changes", "docs", "public VAD wav fixture", "windows-checks", "windows-integration", "CI Gate"}
+REQUIRED = {"changes", "docs", "public VAD wav fixture", "windows-checks", "windows-integration", "windows-asr-msvc", "CI Gate"}
 CONDITIONAL = {"relay", "tools", "tools-windows"}
 PULL_REQUEST_ONLY = {"rust-comments"}
 WINDOWS_SHARDS = {

@@ -1784,7 +1784,8 @@ mod tests {
             rt.settle_all();
             rt.frame(0.0);
             assert!(rt.state.on_live(), "paused scene at {size:?} is not live");
-            let states: [(&str, fn(&mut State)); 3] = [
+            type ApplyState = fn(&mut State);
+            let states: [(&str, ApplyState); 3] = [
                 ("saved thread", |s| {
                     reset(s);
                     s.saved.messages.push(core::Message {

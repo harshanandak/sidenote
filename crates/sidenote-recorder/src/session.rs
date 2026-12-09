@@ -146,7 +146,6 @@ enum State {
     Starting {
         id: RecordingId,
         levels: Arc<LevelShared>,
-        last_finished: Option<(RecordingId, Option<u64>)>,
     },
     /// Capture and transcription threads are running.
     Recording { active: Box<Active> },
@@ -355,13 +354,13 @@ impl NativeRecorder {
                 }
             }
         }
-        if let Err(error) = transcribing_write {
-            if returned.is_none() {
-                let message = error.to_string();
-                manifest.status = MeetingStatus::Failed;
-                manifest.error = Some(format!("could not write manifest: {message}"));
-                returned = Some(error.into());
-            }
+        if let Err(error) = transcribing_write
+            && returned.is_none()
+        {
+            let message = error.to_string();
+            manifest.status = MeetingStatus::Failed;
+            manifest.error = Some(format!("could not write manifest: {message}"));
+            returned = Some(error.into());
         }
         if let Err(error) = folder.write_manifest(&manifest)
             && returned.is_none()
@@ -408,7 +407,6 @@ impl RecorderBackend for NativeRecorder {
                     *state = State::Starting {
                         id: id.clone(),
                         levels: Arc::clone(&levels),
-                        last_finished: previous.clone(),
                     };
                     previous
                 }
@@ -677,17 +675,17 @@ fn open_default_sources(
         } else {
             None
         };
-        return Ok(SourcePair {
+        Ok(SourcePair {
             microphone: Some(Box::new(microphone)),
             system,
-        });
+        })
     }
     #[cfg(not(windows))]
     {
         let _ = (request, clock);
-        return Err(RecorderError::Unavailable(
+        Err(RecorderError::Unavailable(
             "native audio capture is only available on Windows".to_owned(),
-        ));
+        ))
     }
 }
 

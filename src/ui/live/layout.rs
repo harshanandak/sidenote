@@ -630,7 +630,10 @@ mod tests {
     facts_fixture!(
         the_titlebar_pill_repeats_the_live_status_only_off_the_live_page,
         |rt| {
-            rt.update(|s, _| s.leave_live());
+            rt.update(|s, _| {
+                layout_status(s, Some(754));
+                s.leave_live();
+            });
             settle(&mut rt);
             assert!(!rt.state.on_live());
             let open = element(&rt, "recording-open");
@@ -708,12 +711,12 @@ mod tests {
                         .into_iter()
                         .collect()),
                 ));
-                layout_status(s, Some(724));
+                layout_status(s, Some(754));
             });
             settle(&mut rt);
             assert_eq!(
                 element(&rt, "recording-pill-time").text.as_deref(),
-                Some("12:04")
+                Some("12:34")
             );
             rt.update(|s, _| {
                 let part = s.live.as_ref().unwrap().session.as_ref().unwrap().parts[0]
@@ -725,7 +728,7 @@ mod tests {
             assert!(rt.state.hex_stop_pending());
             assert_eq!(
                 element(&rt, "live-recording-clock").text.as_deref(),
-                Some("12:04")
+                Some("12:34")
             );
             assert!(rt.find("recording-pill-time").is_none());
             assert!(rt.find("ask-pill").is_none());
@@ -735,7 +738,7 @@ mod tests {
             assert_fact(&rt, "Checking the recording\u{2026}");
             assert_eq!(
                 element(&rt, "live-recording-clock").text.as_deref(),
-                Some("12:04"),
+                Some("12:34"),
                 "the header clock falls back when Hex is gone and no nub draws"
             );
             assert_eq!(
@@ -750,7 +753,7 @@ mod tests {
             assert!(rt.state.hex_stop_pending());
             assert_eq!(
                 element(&rt, "live-recording-clock").text.as_deref(),
-                Some("12:04")
+                Some("12:34")
             );
         }
     );

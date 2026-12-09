@@ -20,7 +20,8 @@ SELECTED = "a" * 40
 MAIN = "b" * 40
 OLDER = "c" * 40
 NAMES = (
-    "changes", "docs", "windows-checks", "windows-integration", "CI Gate", "public VAD wav fixture",
+    "changes", "docs", "windows-checks", "windows-integration", "windows-asr-msvc", "CI Gate",
+    "public VAD wav fixture",
 )
 WINDOWS_SHARDS = (
     "windows (library-asr)", "windows (ui-asr)", "windows (admission-stress)",
@@ -144,6 +145,19 @@ class ReleaseCISelector(unittest.TestCase):
 
         for page in api.routes[JOBS, True]:
             page["jobs"] = [job for job in page["jobs"] if job != fixture]
+        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
+            api.select()
+
+    def test_main_push_requires_windows_asr_msvc(self):
+        self.assertEqual(API().select()["sha"], SELECTED)
+        api = API()
+        job = next(job for job in api.jobs() if job["name"] == "windows-asr-msvc")
+        job["conclusion"] = "skipped"
+        with self.assertRaisesRegex(ValueError, "windows-asr-msvc did not pass"):
+            api.select()
+        api = API()
+        for page in api.routes[JOBS, True]:
+            page["jobs"] = [existing for existing in page["jobs"] if existing["name"] != "windows-asr-msvc"]
         with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
             api.select()
 
