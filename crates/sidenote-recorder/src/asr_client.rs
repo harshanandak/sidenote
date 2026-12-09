@@ -2,3 +2,522 @@
 //! hidden, speaks [`crate::protocol`], restarts it after a crash.
 //!
 //! Wave 1 slice W7. New code; see ADR 0011.
+
+use crate::ASR_SAMPLE_RATE;
+use crate::protocol::{self, ErrorKind, ModelKind, Request, Response};
+use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber, Transcript, Word};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+/// A [`Transcriber`] over the `sidenote-asr` worker (transcribe.cpp, out of process).
+///
+/// One worker process is loaded with one model. If the worker exits (a crash, a driver
+/// fault, an out-of-memory abort), the next [`Transcriber::transcribe`] call restarts it
+/// and retries the chunk once; a second failure is reported to the caller.
+pub struct WorkerTranscriber {
+    exe: PathBuf,
+    model: PathBuf,
+    kind: ModelKind,
+    vocabulary: Vec<String>,
+    gpu: bool,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    stdout: Option<ChildStdout>,
+    next_id: u64,
+    engine_id: String,
+    backends: Vec<String>,
+}
+
+impl WorkerTranscriber {
+    /// Spawns the worker at `exe`, loads `model` (a GGUF file), and runs the
+    /// Hello and Load handshake.
+    pub fn spawn(
+        exe: &Path,
+        model: &Path,
+        kind: ModelKind,
+        vocabulary: Vec<String>,
+    ) -> Result<Self, TranscribeError> {
+        if !exe.is_file() {
+            return Err(TranscribeError::Engine(format!(
+                "ASR worker executable not found: {}",
+                exe.display()
+            )));
+        }
+        let model = std::fs::canonicalize(model).map_err(|error| {
+            TranscribeError::ModelUnavailable(format!("model {}: {error}", model.display()))
+        })?;
+        let mut worker = Self {
+            exe: exe.to_path_buf(),
+            model,
+            kind,
+            vocabulary,
+            gpu: true,
+            child: None,
+            stdin: None,
+            stdout: None,
+            next_id: 1,
+            engine_id: format!("sidenote-asr:{}", kind_name(kind)),
+            backends: Vec::new(),
+        };
+        worker.start_worker()?;
+        Ok(worker)
+    }
+
+    /// Compute backends the worker reported at handshake, such as `"vulkan"` and `"cpu"`.
+    pub fn backends(&self) -> &[String] {
+        &self.backends
+    }
+
+    /// Finds speech spans in `samples`, relative to the chunk start, in milliseconds.
+    ///
+    /// Needs a loaded Silero VAD model; spans come back sorted and non-overlapping.
+    pub fn detect(
+        &mut self,
+        samples: &[f32],
+        sample_rate: u32,
+    ) -> Result<Vec<(u64, u64)>, TranscribeError> {
+        match self.detect_once(samples, sample_rate) {
+            Err(TranscribeError::WorkerExited) => {
+                self.start_worker()?;
+                self.detect_once(samples, sample_rate)
+            }
+            result => result,
+        }
+    }
+
+    fn detect_once(
+        &mut self,
+        samples: &[f32],
+        sample_rate: u32,
+    ) -> Result<Vec<(u64, u64)>, TranscribeError> {
+        validate_audio(samples, sample_rate)?;
+        self.ensure_running()?;
+        let id = self.take_id();
+        let count = sample_count(samples.len())?;
+        self.write_audio(
+            &Request::Detect {
+                id,
+                sample_rate,
+                samples: count,
+            },
+            samples,
+        )?;
+        match self.read_response()? {
+            Response::Speech {
+                id: reply_id,
+                spans,
+            } if reply_id == id => Ok(spans),
+            Response::Error {
+                id: error_id,
+                kind,
+                message,
+            } => {
+                if error_id.is_some_and(|value| value != id) {
+                    self.kill();
+                    return Err(protocol_mismatch());
+                }
+                Err(map_worker_error(kind, message, None))
+            }
+            _ => {
+                self.kill();
+                Err(protocol_mismatch())
+            }
+        }
+    }
+
+    fn transcribe_once(
+        &mut self,
+        chunk: &Chunk<'_>,
+        hint: &LanguageHint,
+    ) -> Result<Transcript, TranscribeError> {
+        validate_audio(chunk.samples, chunk.sample_rate)?;
+        self.ensure_running()?;
+        let id = self.take_id();
+        let count = sample_count(chunk.samples.len())?;
+        self.write_audio(
+            &Request::Transcribe {
+                id,
+                sample_rate: chunk.sample_rate,
+                samples: count,
+                language: hint.forced.clone(),
+            },
+            chunk.samples,
+        )?;
+        match self.read_response()? {
+            Response::Transcript {
+                id: reply_id,
+                text,
+                words,
+                confidence,
+                language,
+            } if reply_id == id => Ok(Transcript {
+                text,
+                words: map_words(chunk.start_ms, &words),
+                confidence,
+                language,
+            }),
+            Response::Error {
+                id: error_id,
+                kind,
+                message,
+            } => {
+                if error_id.is_some_and(|value| value != id) {
+                    self.kill();
+                    return Err(protocol_mismatch());
+                }
+                Err(map_worker_error(kind, message, hint.forced.as_deref()))
+            }
+            _ => {
+                self.kill();
+                Err(protocol_mismatch())
+            }
+        }
+    }
+
+    fn take_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.wrapping_add(1);
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
+        id
+    }
+
+    fn ensure_running(&mut self) -> Result<(), TranscribeError> {
+        let exited = match self.child.as_mut() {
+            None => true,
+            Some(child) => child
+                .try_wait()
+                .map_err(|error| TranscribeError::Engine(format!("ASR worker status: {error}")))?
+                .is_some(),
+        };
+        if exited {
+            self.start_worker()?;
+        }
+        Ok(())
+    }
+
+    fn start_worker(&mut self) -> Result<(), TranscribeError> {
+        self.kill();
+        let mut command = Command::new(&self.exe);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000);
+        }
+        let mut child = command.spawn().map_err(|error| {
+            TranscribeError::Engine(format!(
+                "failed to start ASR worker {}: {error}",
+                self.exe.display()
+            ))
+        })?;
+        let stdin = child.stdin.take().ok_or_else(|| {
+            let _ = child.kill();
+            let _ = child.wait();
+            TranscribeError::Engine("ASR worker stdin unavailable".to_owned())
+        })?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            let _ = child.kill();
+            let _ = child.wait();
+            TranscribeError::Engine("ASR worker stdout unavailable".to_owned())
+        })?;
+        self.child = Some(child);
+        self.stdin = Some(stdin);
+        self.stdout = Some(stdout);
+        self.write_request(&Request::Hello {
+            version: protocol::PROTOCOL_VERSION,
+        })?;
+        match self.read_response()? {
+            Response::Ready { version, backends } => {
+                if version != protocol::PROTOCOL_VERSION {
+                    self.kill();
+                    return Err(TranscribeError::Engine(format!(
+                        "ASR worker protocol version {version}, expected {}",
+                        protocol::PROTOCOL_VERSION
+                    )));
+                }
+                self.backends = backends;
+            }
+            Response::Error { kind, message, .. } => {
+                let error = map_worker_error(kind, message, None);
+                self.kill();
+                return Err(error);
+            }
+            _ => {
+                self.kill();
+                return Err(protocol_mismatch());
+            }
+        }
+        self.write_request(&Request::Load {
+            model_path: self.model.to_string_lossy().into_owned(),
+            kind: self.kind,
+            vocabulary: self.vocabulary.clone(),
+            gpu: self.gpu,
+        })?;
+        match self.read_response()? {
+            Response::Loaded { backend, .. } => {
+                self.engine_id = format!("sidenote-asr:{}:{backend}", kind_name(self.kind));
+                Ok(())
+            }
+            Response::Error { kind, message, .. } => {
+                let error = map_worker_error(kind, message, None);
+                self.kill();
+                Err(error)
+            }
+            _ => {
+                self.kill();
+                Err(protocol_mismatch())
+            }
+        }
+    }
+
+    fn write_request(&mut self, request: &Request) -> Result<(), TranscribeError> {
+        self.write_frame(request, &[])
+    }
+
+    fn write_audio(&mut self, request: &Request, samples: &[f32]) -> Result<(), TranscribeError> {
+        self.write_frame(request, samples)
+    }
+
+    fn write_frame(&mut self, request: &Request, samples: &[f32]) -> Result<(), TranscribeError> {
+        let result = {
+            let stdin = self.stdin.as_mut().ok_or(TranscribeError::WorkerExited)?;
+            protocol::write_frame(&mut *stdin, request, samples)
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(_) => {
+                self.kill();
+                Err(TranscribeError::WorkerExited)
+            }
+        }
+    }
+
+    fn read_response(&mut self) -> Result<Response, TranscribeError> {
+        let result = {
+            let stdout = self.stdout.as_mut().ok_or(TranscribeError::WorkerExited)?;
+            protocol::read_header(&mut *stdout)
+        };
+        match result {
+            Ok(Some(response)) => Ok(response),
+            Ok(None) => Err(TranscribeError::WorkerExited),
+            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                Err(TranscribeError::WorkerExited)
+            }
+            Err(error) => {
+                self.kill();
+                Err(TranscribeError::Engine(format!(
+                    "ASR worker frame: {error}"
+                )))
+            }
+        }
+    }
+
+    fn kill(&mut self) {
+        self.stdin.take();
+        self.stdout.take();
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for WorkerTranscriber {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+impl Transcriber for WorkerTranscriber {
+    fn id(&self) -> &str {
+        &self.engine_id
+    }
+
+    fn supports(&self, language: &str) -> bool {
+        match self.kind {
+            ModelKind::SileroVad => false,
+            ModelKind::Parakeet | ModelKind::Whisper | ModelKind::Other => {
+                !language.trim().is_empty()
+            }
+        }
+    }
+
+    fn transcribe(
+        &mut self,
+        chunk: &Chunk<'_>,
+        hint: &LanguageHint,
+    ) -> Result<Transcript, TranscribeError> {
+        match self.transcribe_once(chunk, hint) {
+            Err(TranscribeError::WorkerExited) => {
+                self.start_worker()?;
+                self.transcribe_once(chunk, hint)
+            }
+            result => result,
+        }
+    }
+}
+
+/// The worker model kind as a short lowercase label for engine identity strings.
+fn kind_name(kind: ModelKind) -> &'static str {
+    match kind {
+        ModelKind::Parakeet => "parakeet",
+        ModelKind::Whisper => "whisper",
+        ModelKind::SileroVad => "silero-vad",
+        ModelKind::Other => "other",
+    }
+}
+
+fn protocol_mismatch() -> TranscribeError {
+    TranscribeError::Engine("ASR worker sent an unexpected response".to_owned())
+}
+
+/// Rejects audio the worker cannot accept, before any bytes reach its stdin.
+fn validate_audio(samples: &[f32], sample_rate: u32) -> Result<(), TranscribeError> {
+    if sample_rate != ASR_SAMPLE_RATE {
+        return Err(TranscribeError::InvalidAudio(format!(
+            "expected {ASR_SAMPLE_RATE} Hz audio, got {sample_rate} Hz"
+        )));
+    }
+    if samples.len() as u64 > u64::from(protocol::MAX_SAMPLES) {
+        return Err(TranscribeError::InvalidAudio(
+            "audio chunk exceeds the worker limit".to_owned(),
+        ));
+    }
+    if samples.iter().any(|sample| !sample.is_finite()) {
+        return Err(TranscribeError::InvalidAudio(
+            "audio contains a non-finite sample".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn sample_count(len: usize) -> Result<u32, TranscribeError> {
+    u32::try_from(len)
+        .map_err(|_| TranscribeError::InvalidAudio("audio chunk is too large".to_owned()))
+}
+
+/// Maps worker-relative word offsets onto the meeting timeline.
+fn map_words(start_ms: u64, words: &[protocol::WireWord]) -> Vec<Word> {
+    words
+        .iter()
+        .map(|word| {
+            let start = start_ms.saturating_add(word.start_ms);
+            let end = start_ms.saturating_add(word.end_ms).max(start);
+            Word {
+                text: word.text.clone(),
+                start_ms: start,
+                end_ms: end,
+            }
+        })
+        .collect()
+}
+
+fn map_worker_error(kind: ErrorKind, message: String, language: Option<&str>) -> TranscribeError {
+    match kind {
+        ErrorKind::Version | ErrorKind::Protocol => {
+            TranscribeError::Engine(format!("ASR worker protocol: {message}"))
+        }
+        ErrorKind::Model => TranscribeError::ModelUnavailable(message),
+        ErrorKind::NotLoaded => {
+            TranscribeError::Engine(format!("ASR worker model not loaded: {message}"))
+        }
+        ErrorKind::Language => TranscribeError::UnsupportedLanguage(
+            language.map_or(message.clone(), |tag| format!("{tag}: {message}")),
+        ),
+        ErrorKind::Engine => TranscribeError::Engine(message),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Source;
+
+    fn test_worker(kind: ModelKind) -> WorkerTranscriber {
+        WorkerTranscriber {
+            exe: PathBuf::from("sidenote-asr"),
+            model: PathBuf::from("model.gguf"),
+            kind,
+            vocabulary: Vec::new(),
+            gpu: true,
+            child: None,
+            stdin: None,
+            stdout: None,
+            next_id: 1,
+            engine_id: format!("sidenote-asr:{}", kind_name(kind)),
+            backends: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn support_follows_model_kind() {
+        assert!(test_worker(ModelKind::Parakeet).supports("en"));
+        assert!(test_worker(ModelKind::Whisper).supports("hi"));
+        assert!(!test_worker(ModelKind::SileroVad).supports("en"));
+        assert!(!test_worker(ModelKind::Parakeet).supports(""));
+    }
+
+    #[test]
+    fn words_land_on_chunk_timeline() {
+        let wire = vec![
+            protocol::WireWord {
+                text: "hello".to_owned(),
+                start_ms: 120,
+                end_ms: 480,
+            },
+            protocol::WireWord {
+                text: "world".to_owned(),
+                start_ms: 500,
+                end_ms: 900,
+            },
+        ];
+        let words = map_words(60_000, &wire);
+        assert_eq!(words.len(), 2);
+        assert_eq!(words[0].start_ms, 60_120);
+        assert_eq!(words[0].end_ms, 60_480);
+        assert_eq!(words[1].text, "world");
+        assert_eq!(words[1].start_ms, 60_500);
+    }
+
+    #[test]
+    fn invalid_audio_is_refused_before_spawn() {
+        let mut worker = test_worker(ModelKind::Parakeet);
+        let chunk = Chunk {
+            samples: &[0.0, 0.5],
+            sample_rate: 44_100,
+            start_ms: 0,
+            source: Source::Microphone,
+        };
+        let result = worker.transcribe(&chunk, &LanguageHint::default());
+        assert!(matches!(result, Err(TranscribeError::InvalidAudio(_))));
+    }
+
+    #[test]
+    fn worker_errors_map_to_transcribe_errors() {
+        assert!(matches!(
+            map_worker_error(ErrorKind::Model, "missing".to_owned(), None),
+            TranscribeError::ModelUnavailable(_)
+        ));
+        assert!(matches!(
+            map_worker_error(ErrorKind::Language, "nope".to_owned(), Some("hi")),
+            TranscribeError::UnsupportedLanguage(_)
+        ));
+        assert!(matches!(
+            map_worker_error(ErrorKind::Engine, "boom".to_owned(), None),
+            TranscribeError::Engine(_)
+        ));
+    }
+
+    #[test]
+    fn request_ids_never_wrap_to_zero() {
+        let mut worker = test_worker(ModelKind::Other);
+        worker.next_id = u64::MAX;
+        assert_eq!(worker.take_id(), u64::MAX);
+        assert_eq!(worker.take_id(), 1);
+    }
+}
