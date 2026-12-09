@@ -23,7 +23,7 @@ static LINE: Icon = Icon {
     name: "recording-pill-line",
     view: 15.0,
     body: r#"<path transform="translate(-0.796 -2.5)"
-        d="M2.438 10.883 C2.749 10.883 3 10.632 3 10.321 L3 10 L12.153 10"
+        d="M3 10 L12.153 10"
         fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 static TIP: Icon = Icon {
@@ -111,4 +111,15 @@ pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: E
                 .on_press(|_: &mut State| {})
                 .preserve_focus_on_press(true),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LINE;
+
+    #[test]
+    fn paused_line_is_straight_from_x3_to_the_tip() {
+        assert!(LINE.body.contains(r#"d="M3 10 L12.153 10""#));
+        assert_eq!(LINE.body.matches(" d=\"").count(), 1);
+    }
 }

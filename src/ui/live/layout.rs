@@ -387,6 +387,7 @@ mod tests {
         assert_fact(&rt, "Ended");
         assert!(rt.find("meeting-ended-in-hex").is_some());
         assert!(rt.find("recording-open").is_none());
+        assert!(rt.find("recording-pill-wave").is_none());
     });
 
     facts_fixture!(timeout_keeps_a_waveform_on_the_pause_action, |rt| {
