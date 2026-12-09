@@ -1589,6 +1589,35 @@ impl State {
         }
         expired | self.hex.connection.tick(tx, now) | self.hex_stop_tick(now, tx)
     }
+
+    /// Hex reported not running, or its last good answer expired, and no recording is
+    /// remembered: the state a user trigger may re-probe. Connected and recording
+    /// states never qualify.
+    fn hex_unreachable_for_probe(&self) -> bool {
+        (self.hex.stopped() || self.hex.connection.stopped() || self.hex.connection.expired())
+            && !self.hex_recording()
+            && !self.hex_stop_pending()
+            && !self.hex.record_busy
+    }
+
+    /// Requests an immediate status sample through the existing watcher sample path,
+    /// debounced to one per second while Hex is unreachable.
+    pub(super) fn hex_trigger_probe_at(&mut self, now: Instant) -> bool {
+        let unreachable = self.hex_unreachable_for_probe();
+        if !self.hex.connection.request_trigger_probe(now, unreachable) {
+            return false;
+        }
+        if super::isolated() {
+            return true;
+        }
+        self.hex_spawn(|engine| Msg::ObservedStatus(sample_status(|| engine.status())))
+    }
+
+    /// The focus and hover trigger used by the window and the New meeting button.
+    pub(super) fn hex_trigger_probe(&mut self) -> bool {
+        self.hex_trigger_probe_at(Instant::now())
+    }
+
     fn hex_live_meeting_id(&self) -> Option<&str> {
         Some(self.live.as_ref()?.session.as_ref()?.id.as_str())
     }
