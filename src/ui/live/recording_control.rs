@@ -264,7 +264,7 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         .key("meeting-recording-control")
         .items_center()
         .gap(if icons_only { 8.0 } else { 2.0 })
-        .mr(if icons_only { 8.0 } else { 0.0 });
+        .mr(if icons_only && compact { 8.0 } else { 0.0 });
     let button = |name, key, glyph| {
         if icons_only || compact {
             icon_button(glyph, name, key, ButtonRole::Ghost, p)
@@ -632,10 +632,13 @@ mod tests {
                     assert_eq!(header[0] - frame[0], 16.0, "{context}");
                     assert_eq!(header[2], (pane[2] - 32.0).min(640.0), "{context}");
                     assert_eq!(notes[0], header[0], "{context}");
-                    assert_eq!(ask[2], (pane[2] - 32.0).min(640.0), "{context}");
+                    assert!(ask[2] <= (pane[2] - 32.0).min(640.0), "{context}");
                     assert!(rt.find("live-transcript-surface").is_none(), "{context}");
                     assert!(
-                        (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
+                        (ask[0] + ask[2]
+                            - (pane[0] + pane[2] / 2.0 + (pane[2] - 32.0).min(640.0) / 2.0))
+                            .abs()
+                            <= 1.0,
                         "{context}"
                     );
                     assert!(
@@ -663,7 +666,10 @@ mod tests {
                     assert!(!surface_el.path.contains("ask-overlay"), "{context}");
                     let ask = rect("ask-pill");
                     assert!(
-                        (ask[0] + ask[2] / 2.0 - pane[0] - pane[2] / 2.0).abs() <= 1.0,
+                        (ask[0] + ask[2]
+                            - (pane[0] + pane[2] / 2.0 + (pane[2] - 32.0).min(640.0) / 2.0))
+                            .abs()
+                            <= 1.0,
                         "{context}"
                     );
                     assert!(

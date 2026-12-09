@@ -1532,6 +1532,8 @@ fn picker_back_row(label: &str, p: Palette) -> El {
 }
 
 pub(super) const DOCK_BUTTON: f32 = 32.0;
+/// Gap between the floating recording capsule and the Ask bar beside it.
+const CAPSULE_GAP: f32 = 12.0;
 pub(super) const FADE_CLEAR: f32 = 190.0;
 
 fn scope_text(s: &State) -> &'static str {
@@ -1833,12 +1835,17 @@ fn hidden_bar(s: &State, p: Palette, lead: Option<El>, gutter: f32, bottom_inset
         .help_above()
         .preserve_focus_on_press(true)
         .on_press_tx(|s: &mut State, tx| s.toggle_ask_hidden(tx));
+    let capsule_gap = if lead.is_some() && s.app_w.get() - super::nav::width(s) >= 600.0 {
+        CAPSULE_GAP
+    } else {
+        8.0
+    };
     let bar = row()
         .key("ask-hidden-bar")
         .w_full()
         .items_center()
         .justify_end()
-        .gap(8.0)
+        .gap(capsule_gap)
         .children(lead)
         .child(show);
     let stack = col()
@@ -1893,6 +1900,24 @@ pub(super) fn reading_overlay(
 ) -> El {
     let scroll = placement.scroll;
     overlay_at(s, k, p, layer, lead, None, (Some(placement), Some(scroll)))
+}
+
+/// Places `lead` in its own capsule beside `bar` at wider widths, bottoms
+/// aligned, or returns `bar` alone when `lead` rides inside the bar.
+fn with_capsule(lead: Option<El>, bar: El, outside: bool, width: f32, bottom_pad: f32) -> El {
+    if outside {
+        row()
+            .key("ask-bar-row")
+            .w_full()
+            .max_w(width)
+            .self_center()
+            .gap(CAPSULE_GAP)
+            .items_end()
+            .children(lead.map(|lead| lead.pb(bottom_pad)))
+            .child(bar.grow(1.0).min_w(0.0))
+    } else {
+        bar
+    }
 }
 
 fn overlay_at(
@@ -2044,6 +2069,7 @@ fn overlay_at(
         80.0
     };
     let compact_lead = open && compact && lead.is_some();
+    let capsule_outside = lead.is_some() && !compact;
     let (left, right, gap) = if compact_lead {
         (3.0, 3.0, 1.0)
     } else if compact && !open {
@@ -2083,16 +2109,26 @@ fn overlay_at(
         .w_full()
         .motion(motion.card)
         .child(chips);
-    let wrap = col()
-        .key("ask-wrap")
-        .w_full()
-        .max_w(ask_width + 2.0 * layer_pad)
-        .self_center()
-        .px(layer_pad)
-        .pb(layer_bottom_pad)
-        .radius(wrap_radius)
-        .motion(motion.card)
-        .child(top_slot);
+    let wrap = if capsule_outside {
+        col()
+            .key("ask-wrap")
+            .px(layer_pad)
+            .pb(layer_bottom_pad)
+            .radius(wrap_radius)
+            .motion(motion.card)
+            .child(top_slot)
+    } else {
+        col()
+            .key("ask-wrap")
+            .w_full()
+            .max_w(ask_width + 2.0 * layer_pad)
+            .self_center()
+            .px(layer_pad)
+            .pb(layer_bottom_pad)
+            .radius(wrap_radius)
+            .motion(motion.card)
+            .child(top_slot)
+    };
     let pill = col().key("ask-pill").w_full().radius(ASK_HEIGHT / 2.0);
     // The focus surface extends below the field without moving the field.
     let dock = col()
@@ -2111,7 +2147,11 @@ fn overlay_at(
     };
     mount_ask_menus(s, k, p, layer, shown_quick_chips(s, pending, reading_dock));
     if no_agent {
-        let field = field.children(lead);
+        let (field, capsule_lead) = if capsule_outside {
+            (field, lead)
+        } else {
+            (field.children(lead), None)
+        };
         let field = if super::ai_notes::setup_visible(s) && !s.ai_notes.ask_setup_open {
             field.child(
                 super::widgets::action("Ask anything", p)
@@ -2136,7 +2176,14 @@ fn overlay_at(
                 )
         };
         let pill = raised(pill.child(field), p);
-        let dock = dock.child(wrap.child(pill));
+        let bar = with_capsule(
+            capsule_lead,
+            wrap.child(pill),
+            capsule_outside,
+            ask_width + 2.0 * layer_pad,
+            layer_bottom_pad,
+        );
+        let dock = dock.child(bar);
         return place(s, stack.child(dock), bottom_inset);
     }
     let input = TextInput::new(&s.question)
@@ -2210,8 +2257,12 @@ fn overlay_at(
     } else {
         pill.focus_within_ring(1.5, -1.5, p.accent)
     };
+    let (field, capsule_lead) = if capsule_outside {
+        (field, lead)
+    } else {
+        (field.children(lead), None)
+    };
     let field = field
-        .children(lead)
         .child(input)
         .children(show_mic.then(|| microphone(p)))
         .children(show_options.then(|| options_button(s, k, p, options_icon_only, layer)))
@@ -2226,7 +2277,14 @@ fn overlay_at(
         .shadow(y, blur, p.shadow)
         .on_press_tx(|_: &mut State, tx| tx.focus("ask-input", false))
         .child(pill);
-    place(s, stack.child(dock.child(wrap)), bottom_inset)
+    let bar = with_capsule(
+        capsule_lead,
+        wrap,
+        capsule_outside,
+        ask_width + 2.0 * layer_pad,
+        layer_bottom_pad,
+    );
+    place(s, stack.child(dock.child(bar)), bottom_inset)
 }
 
 fn place(s: &State, stack: El, bottom_inset: f32) -> El {
