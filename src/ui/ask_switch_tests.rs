@@ -8039,7 +8039,7 @@ fn meeting_header_matches_design_spacing() {
     assert_eq!(people[0] - (duration[0] + duration[2]), 14.0);
     let view = element(&rt, "meeting-view");
     let facts = rect("meeting-facts-row");
-    assert_eq!(view.rect[1] - (facts[1] + facts[3]), 8.0);
+    assert_eq!(view.rect[1] - (facts[1] + facts[3]), 14.0);
     assert_eq!((view.rect[3], view.radius), (28.0, 9.0));
     for (i, key) in ["segment0", "segment1", "meeting-transcript"]
         .into_iter()
@@ -8052,7 +8052,7 @@ fn meeting_header_matches_design_spacing() {
     assert_eq!(rect(&more)[1] - rect("meeting-title")[1], 2.0);
     let controls = rect("meeting-controls");
     let header = rect("meeting-header");
-    assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 14.0);
+    assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 16.0);
     assert_eq!(rect("meeting-actions")[1] - header[1], 6.0);
 }
 

@@ -1645,7 +1645,7 @@ mod tests {
                         assert_eq!((bar[1], bar[3]), (0.0, 48.0));
                         assert_eq!(title[1], 48.0);
                         assert_eq!(facts[1], title[1] + title[3] + 4.0);
-                        assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 8.0, 28.0));
+                        assert_eq!((views[1], views[3]), (facts[1] + facts[3] + 14.0, 28.0));
                         assert!(title[0] + title[2] <= menu[0]);
                         let toggle = if wide && open {
                             "nav-collapse"
