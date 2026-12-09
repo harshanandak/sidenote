@@ -51,7 +51,7 @@ impl HexBackend {
             .map_err(|error| RecorderError::Unavailable(hex_message(&error)))
     }
 
-    fn confirmed_id_after_start(&self) -> Result<RecordingId, RecorderError> {
+    fn confirmed_id_after_start(&self, caps: &Capabilities) -> Result<RecordingId, RecorderError> {
         for _ in 0..START_ID_ATTEMPTS {
             if let Ok(state) = self.0.status()
                 && let Some(id) = active_id(&state)
@@ -60,9 +60,28 @@ impl HexBackend {
             }
             std::thread::sleep(START_ID_DELAY);
         }
-        Err(RecorderError::Other(
-            "Hex accepted the recording but reported no recording id".to_owned(),
-        ))
+        self.recover_id_or_stop_active(caps, None)
+    }
+
+    fn recover_id_or_stop_active(
+        &self,
+        caps: &Capabilities,
+        fallback_raw: Option<&str>,
+    ) -> Result<RecordingId, RecorderError> {
+        let status_raw = self
+            .0
+            .status()
+            .ok()
+            .and_then(|state| state.recording)
+            .and_then(|recording| recording.id);
+        match recovery_action(status_raw.as_deref(), fallback_raw) {
+            StartRecovery::Confirmed(id) => Ok(id),
+            StartRecovery::Stop(raw) => {
+                let _ = self.0.record_stop(&raw, caps);
+                Err(unconfirmed_start_error())
+            }
+            StartRecovery::Nothing => Err(unconfirmed_start_error()),
+        }
     }
 }
 
@@ -98,8 +117,13 @@ impl RecorderBackend for HexBackend {
     fn start(&self, request: &StartRequest) -> Result<RecordingId, RecorderError> {
         let caps = self.capabilities()?;
         match self.0.record_start(request.title.as_deref(), &caps) {
-            StartOutcome::AcceptedConfirmed(raw) => recording_id(&raw),
-            StartOutcome::Accepted | StartOutcome::Unchanged => self.confirmed_id_after_start(),
+            StartOutcome::AcceptedConfirmed(raw) => match recording_id(&raw) {
+                Ok(id) => Ok(id),
+                Err(_) => self.recover_id_or_stop_active(&caps, Some(&raw)),
+            },
+            StartOutcome::Accepted | StartOutcome::Unchanged => {
+                self.confirmed_id_after_start(&caps)
+            }
             StartOutcome::Failed { kind, error } => Err(map_start_failure(kind, &error)),
         }
     }
@@ -146,6 +170,37 @@ impl RecorderBackend for HexBackend {
             Ok(LevelsRead::Idle | LevelsRead::Unavailable) | Err(_) => Ok(None),
         }
     }
+}
+
+/// What a final status re-query after an accepted start should do next.
+enum StartRecovery {
+    /// The re-query named a valid active recording.
+    Confirmed(RecordingId),
+    /// The re-query (or the start reply) named a recording to stop, raw.
+    Stop(String),
+    /// No active recording was named anywhere.
+    Nothing,
+}
+
+/// Decides the recovery from the final status's raw recording id, falling
+/// back to the raw id an accepted start returned: a valid status id wins,
+/// an invalid status id is still stopped by that raw value, and with no
+/// status id the start reply's raw value is the stop target.
+fn recovery_action(status_raw: Option<&str>, fallback_raw: Option<&str>) -> StartRecovery {
+    if let Some(raw) = status_raw {
+        return match RecordingId::new(raw.to_owned()) {
+            Some(id) => StartRecovery::Confirmed(id),
+            None => StartRecovery::Stop(raw.to_owned()),
+        };
+    }
+    match fallback_raw {
+        Some(raw) => StartRecovery::Stop(raw.to_owned()),
+        None => StartRecovery::Nothing,
+    }
+}
+
+fn unconfirmed_start_error() -> RecorderError {
+    RecorderError::Other("Hex accepted the recording but reported no recording id".to_owned())
 }
 
 fn recording_id(raw: &str) -> Result<RecordingId, RecorderError> {
@@ -247,6 +302,26 @@ mod tests {
         assert!(matches!(
             map_start_failure(StartFailure::Busy, &HexError::HexNotRunning),
             RecorderError::Busy
+        ));
+    }
+
+    #[test]
+    fn final_status_recovers_a_valid_id_or_names_what_to_stop() {
+        assert!(matches!(
+            recovery_action(Some("1765262400000-1"), Some("bad")),
+            StartRecovery::Confirmed(id) if id.as_str() == "1765262400000-1"
+        ));
+        assert!(matches!(
+            recovery_action(Some("not-an-id"), Some("1765262400000-1")),
+            StartRecovery::Stop(raw) if raw == "not-an-id"
+        ));
+        assert!(matches!(
+            recovery_action(None, Some("1765262400000-1")),
+            StartRecovery::Stop(raw) if raw == "1765262400000-1"
+        ));
+        assert!(matches!(
+            recovery_action(None, None),
+            StartRecovery::Nothing
         ));
     }
 

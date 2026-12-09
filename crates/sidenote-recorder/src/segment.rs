@@ -77,6 +77,9 @@ impl SpeechFrames {
     /// it pins every frame to the floor and the whole dictation reads as a
     /// pause. The dictation silence gate removes DC the same way.
     fn measure(&mut self, frame: &[f32]) -> (f32, f32) {
+        if frame.is_empty() {
+            return (f32::NEG_INFINITY, self.floor_db.unwrap_or(LOWEST_FLOOR_DB));
+        }
         let count = frame.len() as f32;
         let mean = frame.iter().sum::<f32>() / count;
         let energy = frame
@@ -293,6 +296,30 @@ pub(crate) mod tests {
         let mut audio = vec![0.0; SAMPLE_RATE * 5];
         audio.extend(utterance(&[(2_000, 0)], -70.0));
         assert!(cuts(&audio, 320).is_empty());
+    }
+
+    #[test]
+    fn an_empty_frame_is_not_speech_and_does_not_set_the_floor() {
+        let mut frames = SpeechFrames::default();
+        assert!(!frames.is_speech(&[]));
+        assert!(frames.classify(&[]).quiet);
+        let mut seed = 1;
+        let room = noise(20, -70.0, &mut seed);
+        assert!(!frames.is_speech(&room));
+        let speech = noise(200, -20.0, &mut seed);
+        let frame = &speech[..FRAME_SAMPLES];
+        assert!(frames.is_speech(frame));
+    }
+
+    #[test]
+    fn a_dc_offset_does_not_hide_speech_or_pauses() {
+        let mut audio = utterance(&[(4_000, 1_000), (2_000, 0)], -70.0);
+        for sample in &mut audio {
+            *sample += 0.5;
+        }
+        let found = cuts(&audio, 320);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(ms(found[0]), 4_300);
     }
 
     #[test]

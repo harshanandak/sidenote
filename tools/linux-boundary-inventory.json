@@ -1,11 +1,11 @@
 {
   "crates/meetings-domain/tests/knowledge_chat_fixtures.rs": "a34a43c36df7c918d580b121efbcbab9c579356844d0e7b91532851ab31a7e66",
 
-  "crates/sidenote-recorder/src/asr_client.rs": "a64d80b26e18c58e7550e13abb977d57ec01f12a7b32dbf7d647f1588ac0e928",
+  "crates/sidenote-recorder/src/asr_client.rs": "c45a53e9d9aa32aadb441a5089679751c7e2b8b8e39ae34954b1e5124573d800",
 
   "crates/sidenote-recorder/src/capture/wasapi.rs": "042d7dc17e74c81f2cc8d338f87a3362b9df36f9e8be3686da873fedbc974579",
 
-  "crates/sidenote-recorder/src/folder.rs": "c0798dc5cdc5bd8a1d02f0e72fbf946e88582b51c790e19c04c7cf31a75472e0",
+  "crates/sidenote-recorder/src/folder.rs": "4d82503225036007f4a041addee6d5486826db20eb88797dc90eb2c17ecbd7ea",
 
   "crates/sidenote-sync/examples/linux_notes_root.rs": "f50e25e4160f6a61f728d69313148dc66d55d4a9339e9b3fb4979e5e28a08e89",
 
@@ -435,7 +435,7 @@
 
   "src/platform/windows/update_processes.rs": "1d0788b311d32fc0a43e58fa0a38f1ce4220686777e0e4be419a82163c16abde",
 
-  "src/recorder/hex_backend.rs": "3ec30a11494e98b4b8c28cbb7dda0edbc1b6adeb9b364485867fd2442047f115",
+  "src/recorder/hex_backend.rs": "239893ac0c1dd0e00325ea605ee219be0ca8cdfc5ec97b526fe4d922116a4804",
 
   "src/response_time.rs": "ffc77eeb615ada46bf5d738cbce5ff86e6cfdeb46b48b31f033fcd1f11a2b311",
 

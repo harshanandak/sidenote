@@ -6,8 +6,55 @@
 use crate::ASR_SAMPLE_RATE;
 use crate::protocol::{self, ErrorKind, ModelKind, Request, Response};
 use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber, Transcript, Word};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+/// How long the worker may take to answer the Hello handshake.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the worker may take to load a model after Load.
+const LOAD_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Floor under every transcribe deadline, however short the chunk.
+const TRANSCRIBE_FLOOR_SECS: u64 = 60;
+
+/// Seconds of transcribe deadline granted per second of chunk audio.
+const TRANSCRIBE_SECS_PER_AUDIO_SECS: u64 = 6;
+
+/// Floor under every speech-detect deadline, however short the chunk.
+const DETECT_FLOOR_SECS: u64 = 30;
+
+/// Seconds of detect deadline granted per second of chunk audio.
+const DETECT_SECS_PER_AUDIO_SECS: u64 = 2;
+
+/// One encoded frame for the writer thread, answered on its ack channel.
+struct WriterJob {
+    frame: Vec<u8>,
+    ack: Sender<io::Result<()>>,
+}
+
+/// A deadline generous for the chunk: a floor plus a multiple of its length.
+fn proportional_timeout(samples_len: usize, floor_secs: u64, secs_per_audio_secs: u64) -> Duration {
+    let audio_secs = (samples_len as u64).div_ceil(u64::from(ASR_SAMPLE_RATE));
+    Duration::from_secs(floor_secs.saturating_add(audio_secs.saturating_mul(secs_per_audio_secs)))
+}
+
+/// How long a transcribe of `samples_len` samples may take, writes included.
+fn transcribe_timeout(samples_len: usize) -> Duration {
+    proportional_timeout(
+        samples_len,
+        TRANSCRIBE_FLOOR_SECS,
+        TRANSCRIBE_SECS_PER_AUDIO_SECS,
+    )
+}
+
+/// How long a speech detect of `samples_len` samples may take.
+fn detect_timeout(samples_len: usize) -> Duration {
+    proportional_timeout(samples_len, DETECT_FLOOR_SECS, DETECT_SECS_PER_AUDIO_SECS)
+}
 
 /// A [`Transcriber`] over the `sidenote-asr` worker (transcribe.cpp, out of process).
 ///
@@ -21,8 +68,8 @@ pub struct WorkerTranscriber {
     vocabulary: Vec<String>,
     gpu: bool,
     child: Option<Child>,
-    stdin: Option<ChildStdin>,
-    stdout: Option<ChildStdout>,
+    writer: Option<Sender<WriterJob>>,
+    reader: Option<Receiver<io::Result<Option<Response>>>>,
     next_id: u64,
     engine_id: String,
     backends: Vec<String>,
@@ -53,8 +100,8 @@ impl WorkerTranscriber {
             vocabulary,
             gpu: true,
             child: None,
-            stdin: None,
-            stdout: None,
+            writer: None,
+            reader: None,
             next_id: 1,
             engine_id: format!("sidenote-asr:{}", kind_name(kind)),
             backends: Vec::new(),
@@ -94,6 +141,7 @@ impl WorkerTranscriber {
         self.ensure_running()?;
         let id = self.take_id();
         let count = sample_count(samples.len())?;
+        let timeout = detect_timeout(samples.len());
         self.write_audio(
             &Request::Detect {
                 id,
@@ -101,8 +149,9 @@ impl WorkerTranscriber {
                 samples: count,
             },
             samples,
+            timeout,
         )?;
-        match self.read_response()? {
+        match self.read_response(timeout)? {
             Response::Speech {
                 id: reply_id,
                 spans,
@@ -134,6 +183,7 @@ impl WorkerTranscriber {
         self.ensure_running()?;
         let id = self.take_id();
         let count = sample_count(chunk.samples.len())?;
+        let timeout = transcribe_timeout(chunk.samples.len());
         self.write_audio(
             &Request::Transcribe {
                 id,
@@ -142,8 +192,9 @@ impl WorkerTranscriber {
                 language: hint.forced.clone(),
             },
             chunk.samples,
+            timeout,
         )?;
-        match self.read_response()? {
+        match self.read_response(timeout)? {
             Response::Transcript {
                 id: reply_id,
                 text,
@@ -225,13 +276,50 @@ impl WorkerTranscriber {
             let _ = child.wait();
             TranscribeError::Engine("ASR worker stdout unavailable".to_owned())
         })?;
+        let (writer_tx, writer_rx) = mpsc::channel::<WriterJob>();
+        let _ = std::thread::Builder::new()
+            .name("sidenote-asr-writer".into())
+            .spawn(move || {
+                use std::io::Write;
+                let mut stdin = stdin;
+                while let Ok(job) = writer_rx.recv() {
+                    let result = stdin.write_all(&job.frame).and_then(|()| stdin.flush());
+                    let _ = job.ack.send(result);
+                }
+            });
+        let (reader_tx, reader_rx) = mpsc::channel::<io::Result<Option<Response>>>();
+        let _ = std::thread::Builder::new()
+            .name("sidenote-asr-reader".into())
+            .spawn(move || {
+                let mut stdout = stdout;
+                loop {
+                    match protocol::read_header::<Response>(&mut stdout) {
+                        Ok(Some(response)) => {
+                            if reader_tx.send(Ok(Some(response))).is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => {
+                            let _ = reader_tx.send(Ok(None));
+                            break;
+                        }
+                        Err(error) => {
+                            let _ = reader_tx.send(Err(error));
+                            break;
+                        }
+                    }
+                }
+            });
         self.child = Some(child);
-        self.stdin = Some(stdin);
-        self.stdout = Some(stdout);
-        self.write_request(&Request::Hello {
-            version: protocol::PROTOCOL_VERSION,
-        })?;
-        match self.read_response()? {
+        self.writer = Some(writer_tx);
+        self.reader = Some(reader_rx);
+        self.write_request(
+            &Request::Hello {
+                version: protocol::PROTOCOL_VERSION,
+            },
+            HANDSHAKE_TIMEOUT,
+        )?;
+        let ready_backends = match self.read_response(HANDSHAKE_TIMEOUT)? {
             Response::Ready { version, backends } => {
                 if version != protocol::PROTOCOL_VERSION {
                     self.kill();
@@ -240,7 +328,7 @@ impl WorkerTranscriber {
                         protocol::PROTOCOL_VERSION
                     )));
                 }
-                self.backends = backends;
+                backends
             }
             Response::Error { kind, message, .. } => {
                 let error = map_worker_error(kind, message, None);
@@ -251,15 +339,19 @@ impl WorkerTranscriber {
                 self.kill();
                 return Err(protocol_mismatch());
             }
-        }
-        self.write_request(&Request::Load {
-            model_path: self.model.to_string_lossy().into_owned(),
-            kind: self.kind,
-            vocabulary: self.vocabulary.clone(),
-            gpu: self.gpu,
-        })?;
-        match self.read_response()? {
+        };
+        self.write_request(
+            &Request::Load {
+                model_path: self.model.to_string_lossy().into_owned(),
+                kind: self.kind,
+                vocabulary: self.vocabulary.clone(),
+                gpu: self.gpu,
+            },
+            LOAD_TIMEOUT,
+        )?;
+        match self.read_response(LOAD_TIMEOUT)? {
             Response::Loaded { backend, .. } => {
+                self.backends = ready_backends;
                 self.engine_id = format!("sidenote-asr:{}:{backend}", kind_name(self.kind));
                 Ok(())
             }
@@ -275,21 +367,46 @@ impl WorkerTranscriber {
         }
     }
 
-    fn write_request(&mut self, request: &Request) -> Result<(), TranscribeError> {
-        self.write_frame(request, &[])
+    fn write_request(
+        &mut self,
+        request: &Request,
+        timeout: Duration,
+    ) -> Result<(), TranscribeError> {
+        self.write_frame(request, &[], timeout)
     }
 
-    fn write_audio(&mut self, request: &Request, samples: &[f32]) -> Result<(), TranscribeError> {
-        self.write_frame(request, samples)
+    fn write_audio(
+        &mut self,
+        request: &Request,
+        samples: &[f32],
+        timeout: Duration,
+    ) -> Result<(), TranscribeError> {
+        self.write_frame(request, samples, timeout)
     }
 
-    fn write_frame(&mut self, request: &Request, samples: &[f32]) -> Result<(), TranscribeError> {
-        let result = {
-            let stdin = self.stdin.as_mut().ok_or(TranscribeError::WorkerExited)?;
-            protocol::write_frame(&mut *stdin, request, samples)
+    fn write_frame(
+        &mut self,
+        request: &Request,
+        samples: &[f32],
+        timeout: Duration,
+    ) -> Result<(), TranscribeError> {
+        let mut frame = Vec::new();
+        protocol::write_frame(&mut frame, request, samples)
+            .map_err(|error| TranscribeError::Engine(format!("ASR worker frame: {error}")))?;
+        let Some(writer) = self.writer.clone() else {
+            return Err(TranscribeError::WorkerExited);
         };
-        match result {
-            Ok(()) => Ok(()),
+        let (ack_tx, ack_rx) = mpsc::channel();
+        if writer.send(WriterJob { frame, ack: ack_tx }).is_err() {
+            self.kill();
+            return Err(TranscribeError::WorkerExited);
+        }
+        match ack_rx.recv_timeout(timeout) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => {
+                self.kill();
+                Err(TranscribeError::WorkerExited)
+            }
             Err(_) => {
                 self.kill();
                 Err(TranscribeError::WorkerExited)
@@ -297,33 +414,41 @@ impl WorkerTranscriber {
         }
     }
 
-    fn read_response(&mut self) -> Result<Response, TranscribeError> {
-        let result = {
-            let stdout = self.stdout.as_mut().ok_or(TranscribeError::WorkerExited)?;
-            protocol::read_header(&mut *stdout)
+    fn read_response(&mut self, timeout: Duration) -> Result<Response, TranscribeError> {
+        let Some(reader) = self.reader.as_ref() else {
+            return Err(TranscribeError::WorkerExited);
         };
-        match result {
-            Ok(Some(response)) => Ok(response),
-            Ok(None) => Err(TranscribeError::WorkerExited),
-            Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+        let received = reader.recv_timeout(timeout);
+        match received {
+            Ok(Ok(Some(response))) => Ok(response),
+            Ok(Ok(None)) => {
+                self.kill();
                 Err(TranscribeError::WorkerExited)
             }
-            Err(error) => {
+            Ok(Err(error)) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                self.kill();
+                Err(TranscribeError::WorkerExited)
+            }
+            Ok(Err(error)) => {
                 self.kill();
                 Err(TranscribeError::Engine(format!(
                     "ASR worker frame: {error}"
                 )))
             }
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => {
+                self.kill();
+                Err(TranscribeError::WorkerExited)
+            }
         }
     }
 
     fn kill(&mut self) {
-        self.stdin.take();
-        self.stdout.take();
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
+        self.writer.take();
+        self.reader.take();
     }
 }
 
@@ -446,8 +571,8 @@ mod tests {
             vocabulary: Vec::new(),
             gpu: true,
             child: None,
-            stdin: None,
-            stdout: None,
+            writer: None,
+            reader: None,
             next_id: 1,
             engine_id: format!("sidenote-asr:{}", kind_name(kind)),
             backends: Vec::new(),
@@ -511,6 +636,21 @@ mod tests {
             map_worker_error(ErrorKind::Engine, "boom".to_owned(), None),
             TranscribeError::Engine(_)
         ));
+    }
+
+    #[test]
+    fn deadlines_have_a_floor_and_grow_with_the_chunk() {
+        assert_eq!(HANDSHAKE_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(LOAD_TIMEOUT, Duration::from_secs(120));
+        assert_eq!(transcribe_timeout(0), Duration::from_secs(60));
+        assert_eq!(transcribe_timeout(16_000), Duration::from_secs(66));
+        assert_eq!(
+            transcribe_timeout(16_000 * 30),
+            Duration::from_secs(60 + 180)
+        );
+        assert!(transcribe_timeout(16_000 * 120) > transcribe_timeout(16_000 * 30));
+        assert_eq!(detect_timeout(0), Duration::from_secs(30));
+        assert_eq!(detect_timeout(16_000 * 30), Duration::from_secs(30 + 60));
     }
 
     #[test]

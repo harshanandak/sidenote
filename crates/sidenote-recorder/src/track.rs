@@ -103,33 +103,33 @@ impl TrackWriter {
                 "track writer is already finished",
             ));
         };
-        if let Some(pts_us) = packet.pts_us {
-            if self.manifest.first_pts_us.is_none() {
-                self.manifest.first_pts_us = Some(pts_us);
-            }
-            self.manifest.last_pts_us = Some(pts_us);
-        }
         let missing = missing_samples(&self.manifest, packet);
-        if missing > 0 {
+        let gap = (missing > 0).then(|| {
             let rate = u64::from(packet.sample_rate);
-            self.manifest.gaps.push(TrackGap {
+            TrackGap {
                 start_ms: self.manifest.samples * 1_000 / rate,
                 duration_ms: missing * 1_000 / rate,
-            });
-            for _ in 0..missing {
-                writer.write_sample(0_i16).map_err(wav_io_error)?;
             }
-            self.manifest.samples += missing;
+        });
+        let first_pts_us = self.manifest.first_pts_us.or(packet.pts_us);
+        let first_arrival_us = self.manifest.first_arrival_us.or(Some(packet.arrival_us));
+        for _ in 0..missing {
+            writer.write_sample(0_i16).map_err(wav_io_error)?;
         }
-        if self.manifest.first_arrival_us.is_none() {
-            self.manifest.first_arrival_us = Some(packet.arrival_us);
-        }
-        self.manifest.samples += packet.samples.len() as u64;
         for &sample in &packet.samples {
             writer
                 .write_sample(mono_i16(sample))
                 .map_err(wav_io_error)?;
         }
+        if let Some(gap) = gap {
+            self.manifest.gaps.push(gap);
+        }
+        self.manifest.samples += missing + packet.samples.len() as u64;
+        self.manifest.first_pts_us = first_pts_us;
+        if packet.pts_us.is_some() {
+            self.manifest.last_pts_us = packet.pts_us;
+        }
+        self.manifest.first_arrival_us = first_arrival_us;
         Ok(())
     }
 

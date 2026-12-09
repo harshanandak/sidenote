@@ -6,8 +6,8 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{self, BufWriter, Write},
-    path::{Path, PathBuf},
+    io::{self, BufWriter, Read, Seek, SeekFrom, Write},
+    path::{Component, Path, PathBuf},
 };
 
 /// Manifest schema version written by this crate; Hex writes `1`.
@@ -188,6 +188,29 @@ fn invalid_data(error: serde_json::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
+/// Rejects an id that is not exactly one normal path component, so a
+/// manifest id can never escape the meetings root when joined onto it.
+fn validate_meeting_id(id: &str) -> io::Result<()> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid meeting id: {id:?}"),
+        )
+    };
+    if id.is_empty() || id.contains('/') || id.contains('\\') {
+        return Err(invalid());
+    }
+    let path = Path::new(id);
+    if path.is_absolute() {
+        return Err(invalid());
+    }
+    let mut components = path.components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(name)), None) if name == id => Ok(()),
+        _ => Err(invalid()),
+    }
+}
+
 /// A meeting folder on disk: `<root>/<id>/` holding the manifest, the live
 /// transcript, the final transcript, and the track WAVs.
 pub struct MeetingFolder {
@@ -197,6 +220,7 @@ pub struct MeetingFolder {
 impl MeetingFolder {
     /// Creates `<root>/<manifest.id>` if needed and writes the initial manifest.
     pub fn create(root: &Path, manifest: &MeetingManifest) -> io::Result<Self> {
+        validate_meeting_id(&manifest.id)?;
         let dir = root.join(&manifest.id);
         fs::create_dir_all(&dir)?;
         let folder = Self { dir };
@@ -230,8 +254,19 @@ impl MeetingFolder {
     pub fn append_live(&self, entry: &TranscriptEntry) -> io::Result<()> {
         let mut file = OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(self.dir.join(LIVE_FILE))?;
+        let len = file.metadata()?.len();
+        if len > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            let mut last = [0_u8; 1];
+            file.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                file.write_all(b"\n")?;
+            }
+            file.seek(SeekFrom::End(0))?;
+        }
         serde_json::to_writer(&mut file, entry).map_err(invalid_data)?;
         file.write_all(b"\n")?;
         file.flush()
@@ -360,6 +395,41 @@ mod tests {
         assert_eq!(turns[0].text, "First. Second.");
         assert_eq!(turns[1].text, "Reply.");
         assert_eq!(turns[2].text, "Later.");
+    }
+
+    #[test]
+    fn create_rejects_ids_that_escape_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let absolute = root.path().join("outside").to_string_lossy().into_owned();
+        for id in ["../outside", &absolute, "", "..", ".", "a/b", "a\\b"] {
+            let rejected = manifest(id.to_owned(), MeetingStatus::Recording);
+            let error = MeetingFolder::create(root.path(), &rejected)
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{id:?}");
+        }
+        assert!(!root.path().join("outside").exists());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn append_live_recovers_from_a_torn_final_line() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = MeetingFolder::create(
+            root.path(),
+            &manifest("1700000000000-7".into(), MeetingStatus::Recording),
+        )
+        .unwrap();
+        fs::write(folder.path().join(LIVE_FILE), b"{\"text\":\"torn\"").unwrap();
+        folder
+            .append_live(&entry(Source::System, 0, 1_000, "Hello."))
+            .unwrap();
+        let text = fs::read_to_string(folder.path().join(LIVE_FILE)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], "{\"text\":\"torn\"");
+        let value: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(value["text"], "Hello.");
     }
 
     #[test]

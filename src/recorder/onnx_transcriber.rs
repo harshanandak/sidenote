@@ -72,7 +72,11 @@ impl Transcriber for IndicTranscriber {
 
 /// The primary language subtag of a BCP 47 tag (`"hi-IN"` becomes `"hi"`).
 fn base_language(tag: &str) -> &str {
-    tag.trim().split('-').next().unwrap_or(tag)
+    tag.trim()
+        .split(['-', '_'])
+        .next()
+        .unwrap_or_default()
+        .trim()
 }
 
 /// Maps an IndicConformer reading onto the meeting timeline. Token `seconds` are
@@ -101,7 +105,7 @@ fn map_reading(chunk: &Chunk<'_>, reading: Reading, language: String) -> Transcr
             };
             let end = chunk.start_ms.saturating_add(end_offset).max(start);
             Word {
-                text: token.text,
+                text: token.text.trim().to_owned(),
                 start_ms: start,
                 end_ms: end,
             }
@@ -182,11 +186,14 @@ mod tests {
         assert_eq!(transcript.words[0].end_ms, 5_800);
         assert_eq!(transcript.words[1].start_ms, 5_800);
         assert_eq!(transcript.words[1].end_ms, 6_000);
+        assert_eq!(transcript.words[1].text, "world");
     }
 
     #[test]
     fn base_languages_match_regional_tags() {
         assert_eq!(base_language("hi-IN"), "hi");
+        assert_eq!(base_language("hi_IN"), "hi");
+        assert_eq!(base_language(" hi_IN "), "hi");
         assert_eq!(base_language("te"), "te");
         assert_eq!(base_language(""), "");
         assert_eq!(token_offset_ms(0.1234, 10_000), 123);

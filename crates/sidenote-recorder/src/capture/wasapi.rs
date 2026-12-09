@@ -598,6 +598,7 @@ fn start_wasapi(
         }
         Err(_) => {
             stop.store(true, Ordering::Release);
+            let _ = worker.join();
             return Err("the microphone did not open through WASAPI in time".to_owned());
         }
     };

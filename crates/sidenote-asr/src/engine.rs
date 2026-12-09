@@ -335,27 +335,16 @@ impl OfflineGgufSession {
             session.set_cancel_token(&cancel);
         }
         let options = self.with_vocabulary(options);
-        let result =
-            keep_repetition_partial(session.run(samples, &options)).map(|mut transcript| {
-                if let Some(prompt) = &options.prompt {
-                    drop_prompt_echo(&mut transcript, prompt);
-                }
-                transcript
-            });
+        let result = apply_prompt_echo(
+            keep_repetition_partial(session.run(samples, &options)),
+            options.prompt.as_deref(),
+        );
         drop(session);
         if result.is_ok() {
             self.last_run = Some(Instant::now());
         }
-        match self.model.session_with(&self.options) {
-            Ok(session) => {
-                self.session = Some(session);
-                result
-            }
-            Err(recovery_error) => match result {
-                Ok(_) => Err(recovery_error),
-                Err(run_error) => Err(run_error),
-            },
-        }
+        let recreated = self.model.session_with(&self.options);
+        keep_result_after_session_recovery(result, recreated, &mut self.session)
     }
 
     /// Transcribes `samples` in runs the model takes whole, offsetting word
@@ -414,7 +403,7 @@ impl OfflineGgufSession {
             if !text.is_empty() {
                 texts.push(text.to_owned());
             }
-            let offset_ms = (index as u64).saturating_mul(chunk as u64) / 16;
+            let offset_ms = chunk_offset_ms(index, chunk);
             let spans: Vec<(i64, i64, &str)> = if transcript.words.is_empty() {
                 transcript
                     .segments
@@ -455,6 +444,60 @@ fn chunk_may_hold_speech(samples: &[f32], vad: Option<&mut SpeechDetector>) -> b
         Some(detector) => detector.contains_speech(samples) != Some(false),
         None => true,
     }
+}
+
+/// Keeps the run's own result whatever recreating the next session did: a
+/// failed recreation leaves the slot empty for the lazy recreation at the
+/// next run, and never discards a transcript that already succeeded.
+fn keep_result_after_session_recovery<R, S>(
+    result: Result<R, Error>,
+    recreated: Result<S, Error>,
+    slot: &mut Option<S>,
+) -> Result<R, Error> {
+    match recreated {
+        Ok(session) => {
+            *slot = Some(session);
+            result
+        }
+        Err(_) => {
+            *slot = None;
+            result
+        }
+    }
+}
+
+/// Drops prompt echo from a successful transcript and from the partial a
+/// truncated, aborted, or repeating run carries, so a caller salvaging the
+/// partial never sees the vocabulary prompt read back verbatim.
+fn apply_prompt_echo(
+    mut result: Result<transcribe_cpp::Transcript, Error>,
+    prompt: Option<&str>,
+) -> Result<transcribe_cpp::Transcript, Error> {
+    if let Some(prompt) = prompt {
+        match &mut result {
+            Ok(transcript) => drop_prompt_echo(transcript, prompt),
+            Err(Error::OutputTruncated {
+                partial: Some(partial),
+                ..
+            })
+            | Err(Error::OutputRepetition {
+                partial: Some(partial),
+                ..
+            })
+            | Err(Error::Aborted {
+                partial: Some(partial),
+                ..
+            }) => drop_prompt_echo(partial, prompt),
+            Err(_) => {}
+        }
+    }
+    result
+}
+
+/// The start of chunk `index` of `chunk_samples` samples, in milliseconds
+/// from the start of the requested clip.
+fn chunk_offset_ms(index: usize, chunk_samples: usize) -> u64 {
+    (index as u64).saturating_mul(chunk_samples as u64) / u64::from(ASR_SAMPLE_RATE / 1_000)
 }
 
 /// transcribe-cpp stops a decoder that starts looping and reports the text
@@ -878,6 +921,65 @@ mod tests {
         assert_eq!(prompt_for(&terms, 4), None);
         assert_eq!(max_audio_chunk_samples("whisper", 0), None);
         assert_eq!(max_audio_chunk_samples("parakeet", 60_000), Some(960_000));
+    }
+
+    #[test]
+    fn prompt_echo_is_dropped_from_a_truncated_partial() {
+        let echo = transcript(&["T3 Code, Ottobit."]);
+        let result = apply_prompt_echo(
+            Err(Error::OutputTruncated {
+                message: "budget".into(),
+                partial: Some(Box::new(echo)),
+            }),
+            Some("t3 code, ottobit"),
+        );
+        let error = result.unwrap_err();
+        assert!(matches!(error, Error::OutputTruncated { .. }));
+        assert_eq!(error.partial().unwrap().text, "");
+        assert!(error.partial().unwrap().segments.is_empty());
+
+        let mixed = transcript(&["Let's ship it.", "T3 Code, Ottobit."]);
+        let result = apply_prompt_echo(
+            Err(Error::OutputTruncated {
+                message: "budget".into(),
+                partial: Some(Box::new(mixed)),
+            }),
+            Some("T3 Code, Ottobit"),
+        );
+        assert_eq!(
+            result.unwrap_err().partial().unwrap().text,
+            "Let's ship it."
+        );
+    }
+
+    #[test]
+    fn failed_session_recreation_never_discards_a_result() {
+        let mut slot = Some("stale".to_string());
+        let kept = keep_result_after_session_recovery(
+            Ok("send it".to_string()),
+            Err::<String, Error>(Error::Other("no session".into())),
+            &mut slot,
+        );
+        assert_eq!(kept.unwrap(), "send it");
+        assert!(slot.is_none());
+
+        let mut slot = Some("stale".to_string());
+        let kept = keep_result_after_session_recovery(
+            Err::<String, Error>(Error::Other("run failed".into())),
+            Ok("fresh".to_string()),
+            &mut slot,
+        );
+        assert!(matches!(kept, Err(Error::Other(_))));
+        assert_eq!(slot.as_deref(), Some("fresh"));
+    }
+
+    #[test]
+    fn chunk_offsets_land_on_the_request_timeline() {
+        assert_eq!(chunk_offset_ms(0, 480_000), 0);
+        assert_eq!(chunk_offset_ms(1, 480_000), 30_000);
+        assert_eq!(chunk_offset_ms(2, 480_000), 60_000);
+        assert_eq!(chunk_offset_ms(3, 16_000), 3_000);
+        assert_eq!(chunk_offset_ms(1, 0), 0);
     }
 
     #[test]
