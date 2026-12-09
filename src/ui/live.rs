@@ -275,6 +275,9 @@ enum FolderSource {
     Explicit,
 }
 
+/// Word, speaker and minute counts for the transcript intro line.
+type TranscriptStats = (usize, usize, Option<u64>);
+
 /// What the reader thread knows about the live transcript. The page reads it; only the thread
 /// (and the page's recording hints) writes it.
 #[derive(Default)]
@@ -298,6 +301,10 @@ pub struct Feed {
     stamp: Option<feed_io::Stamp>,
     /// Counts every change, so the page knows to draw again.
     version: u64,
+    /// Memoised transcript stats keyed by `(recording id, feed version)`.
+    stats_key: Option<(u64, u64)>,
+    /// The memoised stats for `stats_key`.
+    stats_value: Option<TranscriptStats>,
     summary_skip: Option<sidenote::core::notes::SummarySkip>,
     notes_problem: Option<&'static str>,
     transcript: Option<Transcript>,
@@ -1706,7 +1713,8 @@ fn stamp(seconds: u64) -> String {
 fn live_page_bottom(s: &State) -> f32 {
     if generate_pill_shown(s) { 130.0 } else { 88.0 }
 }
-const TRANSCRIPT_MIN_HEIGHT: f32 = 2.0 * roles::COMPACT_READ.lh;
+/// Minimum transcript region height: five 35 px rows (a 21 px line plus 7 px padding above and below).
+const TRANSCRIPT_MIN_HEIGHT: f32 = 5.0 * 35.0;
 
 const TRANSCRIPT_SCROLL: &str = "live-tx-scroll";
 
@@ -1718,20 +1726,20 @@ enum TranscriptBody {
 }
 
 fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
-    let colors = (p.ink, p.soft, p.faint, p.body);
+    let colors = (p.ink, p.link, p.faint, p.body);
     memo(
         "live-tx-rows",
         (live.recording_id, feed.version, colors),
         || {
             let time_role = roles::Role {
                 lh: 21.0,
-                ..roles::TIME
+                ..roles::TIME.medium()
             };
             let time_width = transcript_time_width(feed, time_role);
             let row_context = (live.recording_id, colors, time_width as u32);
             let speaker_role = roles::Role {
                 lh: 21.0,
-                ..roles::NAME
+                ..roles::NAME.bold()
             };
             let mut occurrences = HashMap::<_, usize>::new();
             col()
@@ -1768,13 +1776,13 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
                             .py(7.0)
                             .child(
                                 time_role
-                                    .line(elapsed, p.soft)
+                                    .line(elapsed, p.link.unwrap_or(p.ink))
                                     .w(time_width)
                                     .key("live-transcript-time"),
                             )
                             .child(
                                 speaker_role
-                                    .line(speaker, if line.you { p.ink } else { p.soft })
+                                    .line(speaker, p.ink)
                                     .help_when_truncated(speaker)
                                     .w(78.0)
                                     .key("live-transcript-speaker"),
@@ -1795,7 +1803,7 @@ fn transcript_rows(live: &Live, feed: &Feed, p: Palette) -> El {
 
 fn elapsed_stamp(seconds: u64) -> String {
     let time = stamp(seconds);
-    format!("+{}", time.strip_prefix('0').unwrap_or(&time))
+    time.strip_prefix('0').unwrap_or(&time).to_string()
 }
 
 /// Tabular digits let the longest stamp size the column; 42 px is the floor, so a
@@ -1827,7 +1835,13 @@ fn transcript_height(s: &State) -> f32 {
     }
 }
 
-fn transcript_stats(feed: &Feed) -> (usize, usize, Option<u64>) {
+fn transcript_stats(feed: &mut Feed, recording_id: u64) -> TranscriptStats {
+    let key = (recording_id, feed.version);
+    if feed.stats_key == Some(key)
+        && let Some(value) = feed.stats_value
+    {
+        return value;
+    }
     let mut words = 0;
     let mut speakers = HashSet::new();
     let mut last_seconds = None;
@@ -1845,7 +1859,10 @@ fn transcript_stats(feed: &Feed) -> (usize, usize, Option<u64>) {
         last_seconds = Some(last_seconds.unwrap_or(0).max(line.seconds));
     }
     let minutes = last_seconds.map(|seconds| seconds.saturating_add(1).div_ceil(60));
-    (words, speakers.len(), minutes)
+    let value = (words, speakers.len(), minutes);
+    feed.stats_key = Some(key);
+    feed.stats_value = Some(value);
+    value
 }
 
 fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
@@ -1856,7 +1873,7 @@ fn live_transcript(s: &State, live: &Live, p: Palette) -> El {
 }
 
 fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
-    let feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
+    let mut feed = live.feed.lock().unwrap_or_else(|e| e.into_inner());
     let (kind, region_label, content) = if let Some(error) = &live.transcript_error {
         (
             TranscriptBody::Error,
@@ -1945,11 +1962,17 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
             }
         })
     };
-    let body = col()
+    let region_height = transcript_height(s);
+    let sized_body = col()
         .key(TRANSCRIPT_SCROLL)
         .w_full()
-        .h(transcript_height(s))
-        .scroll(ScrollSpec { stick_bottom })
+        .scroll(ScrollSpec { stick_bottom });
+    let body = if kind == TranscriptBody::Rows {
+        sized_body.h(region_height)
+    } else {
+        sized_body.max_h(region_height)
+    };
+    let body = body
         .role("region")
         .label(region_label)
         .focusable(true)
@@ -1968,7 +1991,7 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
         .w_full()
         .transition(transition);
     if kind == TranscriptBody::Rows {
-        let (words, speakers, minutes) = transcript_stats(&feed);
+        let (words, speakers, minutes) = transcript_stats(&mut feed, live.recording_id);
         surface
             .child(meeting::transcript_intro(
                 (words, speakers, minutes),

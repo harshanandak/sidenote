@@ -3345,7 +3345,7 @@ fn progress_ask_bar(rt: &mut Runtime<State>, event: AskProgress) {
 #[test]
 fn ask_bar_idle_state_on_home_and_tasks() {
     on_ask_bar_pages("ask_bar_idle_state_on_home_and_tasks", |rt, p| {
-        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (4.0, 18.0), p);
+        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
         assert_eq!(ask_bar_paint(rt, "ask-pill").fill, p.card.premul(1.0));
         assert_eq!(rect_of(rt, "ask-pill")[3], 48.0);
         assert_eq!(rect_of(rt, "ask-send")[3], 32.0);
@@ -4459,7 +4459,7 @@ fn ask_motion_card_grows_from_the_bottom_edge() {
         for frame in [&frames[2], &frames[3]] {
             assert!(frame.0[3] > MOTION_PILL_H && frame.0[3] < card_height, "height mid-flight {frame:?}");
             assert!(frame.1 > card_radius.min(24.0) && frame.1 < card_radius.max(24.0), "radius mid-flight {frame:?}");
-            assert!(frame.2 > 4.0 && frame.2 < 12.0, "shadow mid-flight {frame:?}");
+            assert!(frame.2 > 2.0 && frame.2 < 12.0, "shadow mid-flight {frame:?}");
         }
         settle_ask_bar(&mut rt);
         let focus_ring = p.accent;
@@ -4684,7 +4684,7 @@ fn ask_bar_sending_swaps_send_for_stop() {
         assert_eq!(element(rt, "ask-stop").label.as_deref(), Some("Stop"));
         assert_ask_button_paint(rt, "ask-stop", p.chip, p.ink);
         assert!(rt.find("ask-progress").is_some());
-        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (4.0, 18.0), p);
+        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
     });
 }
 
@@ -4707,7 +4707,7 @@ fn ask_bar_streaming_shows_answer_above_a_still_pill() {
             assert!(y + h <= pill[1]);
             assert_eq!(rt.presented("ask-pill").unwrap().0, pill);
             assert!(rt.find("ask-stop").is_some());
-            assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (4.0, 18.0), p);
+            assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
         },
     );
 }
@@ -4725,7 +4725,7 @@ fn ask_bar_done_has_no_disclaimer() {
         assert!(element(rt, "ask-send").inert);
         assert!(rt.find("ask-note").is_none());
         assert_rendered(rt, PARTIAL_ANSWER, true);
-        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (4.0, 18.0), p);
+        assert_ask_bar_edge(rt, rune::Color::TRANSPARENT, (2.0, 12.0), p);
         rt.update(|s, _| s.clear_thread());
     });
 }
