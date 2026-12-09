@@ -3,6 +3,8 @@ use crate::ui::widgets::{ButtonRole, button};
 use rune::{Icon, el, icon, row, text};
 
 const HEIGHT: f32 = 32.0;
+/// Height of the recording capsule that floats beside the Ask bar.
+pub(super) const CAPSULE_HEIGHT: f32 = HEIGHT;
 const MARK_SIZE: f32 = 22.0;
 const LEADING: f32 = 8.0;
 const TRAILING: f32 = 10.0;
@@ -92,9 +94,9 @@ pub(super) fn view(p: Palette, status: RecordingStatus, elapsed: String, logo: E
     };
     row()
         .key("recording-logo-pill")
-        .h(HEIGHT)
+        .h(CAPSULE_HEIGHT)
         .w(width)
-        .radius(HEIGHT / 2.0)
+        .radius(CAPSULE_HEIGHT / 2.0)
         .fill(p.chip)
         .items_center()
         .gap(TIMER_START - HEIGHT)
