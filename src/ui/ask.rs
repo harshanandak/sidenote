@@ -2203,7 +2203,7 @@ fn overlay_at(
     let (fill, y, blur) = if open {
         (p.raised, 12.0, 32.0)
     } else {
-        (p.card, 4.0, 18.0)
+        (p.card, 2.0, 12.0)
     };
     let pill = if error {
         pill.border(1.0, p.warn)

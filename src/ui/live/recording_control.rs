@@ -821,7 +821,7 @@ mod tests {
 
     #[test]
     fn live_transcript_rows_are_flat_in_the_reading_column() {
-        let mut rt = tabbed_live(&[(64, true, "Short body.")]);
+        let mut rt = tabbed_live(&[(64, false, "Short body.")]);
         click(&mut rt, "live-view-transcript");
         for (width, dark) in [(1320.0, false), (360.0, true)] {
             rt.set_viewport((width, 900.0), 1.0);
@@ -847,6 +847,11 @@ mod tests {
             let time = transcript_element(&rt, "live-transcript-time");
             let speaker = transcript_element(&rt, "live-transcript-speaker");
             let body = transcript_element(&rt, "live-transcript-words");
+            let p = theme::palette(dark);
+            assert_eq!(time.text.as_deref(), Some("1:04"));
+            assert_eq!(time.text_color, Some(p.link.unwrap_or(p.ink)));
+            assert_eq!(speaker.text.as_deref(), Some("Others"));
+            assert_eq!(speaker.text_color, Some(p.ink));
             assert_eq!(time.rect[0], surface.rect[0]);
             assert_eq!((time.rect[2], speaker.rect[2]), (42.0, 78.0));
             assert_eq!(speaker.rect[0], time.rect[0] + time.rect[2] + 14.0);
@@ -867,16 +872,98 @@ mod tests {
         click(&mut rt, "live-view-transcript");
         settle_transcript(&mut rt);
         let time = transcript_element(&rt, "live-transcript-time");
-        assert_eq!(time.text.as_deref(), Some("+1:02:05"));
+        assert_eq!(time.text.as_deref(), Some("1:02:05"));
+        let p = theme::palette(rt.state.theme_mode.is_dark(rt.env.system_dark));
+        assert_eq!(time.text_color, Some(p.link.unwrap_or(p.ink)));
         let style = roles::Role {
             lh: 21.0,
-            ..roles::TIME
+            ..roles::TIME.medium()
         }
         .style();
-        assert!(time.rect[2] >= rune::text::advance("+1:02:05", style).ceil());
+        assert_eq!(style.weight, 500.0);
+        assert_eq!(roles::NAME.bold().style().weight, 600.0);
+        assert!(time.rect[2] >= rune::text::advance("1:02:05", style).ceil());
         assert!(time.rect[2] > 42.0);
         let speaker = transcript_element(&rt, "live-transcript-speaker");
         assert_eq!(speaker.rect[0], time.rect[0] + time.rect[2] + 14.0);
+    }
+
+    #[test]
+    fn live_transcript_elapsed_stamp_has_no_plus_prefix() {
+        assert_eq!(elapsed_stamp(4), "0:04");
+        assert_eq!(elapsed_stamp(64), "1:04");
+        assert_eq!(elapsed_stamp(3725), "1:02:05");
+    }
+
+    #[test]
+    fn transcript_stats_are_memoised_on_recording_and_version() {
+        let mut feed = Feed {
+            lines: vec![LiveLine {
+                seconds: 4,
+                you: true,
+                speaker: None,
+                text: "one two".into(),
+            }],
+            ..Default::default()
+        };
+        assert_eq!(transcript_stats(&mut feed, 7), (2, 1, Some(1)));
+        feed.lines[0].text = "one two three four".into();
+        assert_eq!(transcript_stats(&mut feed, 7), (2, 1, Some(1)));
+        assert_eq!(transcript_stats(&mut feed, 8), (4, 1, Some(1)));
+        feed.lines[0].text = "one".into();
+        assert_eq!(transcript_stats(&mut feed, 8), (4, 1, Some(1)));
+        feed.version += 1;
+        assert_eq!(transcript_stats(&mut feed, 8), (1, 1, Some(1)));
+    }
+
+    #[test]
+    fn live_transcript_min_height_at_small_window_and_empty_hugs_content() {
+        assert_eq!(TRANSCRIPT_MIN_HEIGHT, 175.0);
+        let mut rt = tabbed_live(&[(4, false, "Morning everyone, thanks for joining.")]);
+        click(&mut rt, "live-view-transcript");
+        rt.set_viewport((360.0, 480.0), 1.0);
+        settle_transcript(&mut rt);
+        let region = transcript_element(&rt, TRANSCRIPT_SCROLL);
+        assert!(
+            region.rect[3] >= TRANSCRIPT_MIN_HEIGHT,
+            "rows region at 360x480 was {}",
+            region.rect[3]
+        );
+        let mut rt = tabbed_live(&[]);
+        click(&mut rt, "live-view-transcript");
+        settle_transcript(&mut rt);
+        let region = transcript_element(&rt, TRANSCRIPT_SCROLL);
+        let note = transcript_element(&rt, "live-panel-note");
+        assert!(region.rect[3] >= note.rect[3]);
+        assert!(
+            region.rect[3] < TRANSCRIPT_MIN_HEIGHT,
+            "empty region was {}",
+            region.rect[3]
+        );
+    }
+
+    #[test]
+    fn live_transcript_follows_bottom_after_window_resize() {
+        let lines: Vec<(u64, bool, &str)> = (0..40)
+            .map(|i| (i, i % 2 == 0, "An invented transcript line"))
+            .collect();
+        let mut rt = tabbed_live(&lines);
+        click(&mut rt, "live-view-transcript");
+        settle_transcript(&mut rt);
+        rt.update(|_, tx| tx.scroll_to_bottom_instant(TRANSCRIPT_SCROLL));
+        settle_transcript(&mut rt);
+        assert_eq!(rt.scroll_at_bottom(TRANSCRIPT_SCROLL), Some(true));
+        for height in [600.0, 480.0, 900.0] {
+            rt.set_viewport((900.0, height), 1.0);
+            settle_transcript(&mut rt);
+            assert_eq!(
+                rt.scroll_at_bottom(TRANSCRIPT_SCROLL),
+                Some(true),
+                "height {height}"
+            );
+            let rows = transcript_element(&rt, "live-tx-rows");
+            assert!(rows.scrolled[1] > 0.0, "height {height}");
+        }
     }
 
     #[test]
@@ -1218,7 +1305,12 @@ mod tests {
         let alert = element(&rt, "live-panel-note");
         assert!(viewport.rect[3] >= alert.rect[3]);
         let page = element(&rt, "live-scroll").rect;
-        assert!((viewport.rect[1] + viewport.rect[3] - page[1] - page[3] + 88.0).abs() <= 1.0);
+        assert!(
+            viewport.rect[3] < page[3] / 2.0,
+            "short error region should hug its content, was {} of {}",
+            viewport.rect[3],
+            page[3]
+        );
         let copy = recovery(&rt);
         assert!(copy.visible[3] + 1.0 >= copy.rect[3]);
 
