@@ -81,7 +81,7 @@
 
   "src/core/config.rs": "76d07ac7bcc9def4bd026d9e63318e2c226a3c6ece30f2c9cd16b2e587db8402",
 
-  "src/core/daily_check.rs": "e830634ca87819e57167cbf8bc37c72ca7389f4c0f8ca0e1d3a2c9ceb49a6b87",
+  "src/core/daily_check.rs": "13e5189caef1b9b9a0f3e9f3e52219baacf9a3317026dbfedd2048ff3813a42f",
 
   "src/core/device.rs": "129c8765c8d24fcf742d7632dcfa7b712a40940859d705d2135d4bbb9cf4523a",
 
@@ -281,7 +281,7 @@
 
   "src/core/notes/transcript.rs": "161481bc897e4f1f7a41e9f038b1dcd0904ddbcba94f882bfed655e8731cc7a3",
 
-  "src/core/people.rs": "812fb39111ed23031b8d6e573a46b7e1c8a63e061d2d616184d6ef40ac27730e",
+  "src/core/people.rs": "5f35876fadb6dd80ef4f8b51a6d94942332a73ab25dc84c4fe32d0b40258479d",
 
   "src/core/project_merge.rs": "878c64dac8b8bd30e9a1a03a5d6f7ad732e83619eb1d604969d33d000dd64e0b",
 
