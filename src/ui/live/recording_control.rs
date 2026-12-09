@@ -298,7 +298,8 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
 
 /// The meeting whose next step the pill offers, when the pill should be drawn:
 /// never while Saving notes, while the Ask card or its answer thread covers the
-/// space above the bar, or while a start is still awaiting its owner in Hex.
+/// space above the bar (an Ask models alert counts; a hidden Ask does not), or
+/// while a start is still awaiting its owner in Hex.
 fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
     if !s.on_live() {
         return None;
@@ -309,7 +310,8 @@ fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
     {
         return None;
     }
-    if crate::ui::ask::card_open(s) || crate::ui::ask::thread_shown(s) {
+    let above_dock = !s.ask_hidden && (crate::ui::ask::card_open(s) || s.runner_error.is_some());
+    if above_dock || crate::ui::ask::thread_shown(s) {
         return None;
     }
     let m = session(s)?;
@@ -1485,6 +1487,45 @@ mod tests {
                 "titlebar pill off the live page while recording at {size:?}"
             );
         }
+    }
+
+    #[test]
+    fn generate_pill_follows_what_ask_draws_above_the_dock() {
+        let mut state = isolated_state();
+        super::super::parts_scene(&mut state, "paused");
+        let mut rt = Runtime::with_text(
+            state,
+            view,
+            (1320.0, 900.0),
+            Env::default(),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+        assert!(rt.find("meeting-generate").is_some(), "paused without Ask");
+        rt.update(|s, _| {
+            s.question = TextEdit::new("draft");
+            s.ask_hidden = true;
+        });
+        settle_transcript(&mut rt);
+        assert!(
+            rt.find("meeting-generate").is_some(),
+            "a hidden Ask with a kept draft hides Generate"
+        );
+        rt.update(|s, _| {
+            s.question = TextEdit::default();
+            s.ask_hidden = false;
+            s.ask_open = false;
+            s.runner_error = Some("offline".into());
+        });
+        settle_transcript(&mut rt);
+        assert!(
+            rt.find("meeting-generate").is_none(),
+            "Generate covers the Ask models alert"
+        );
+        rt.update(|s, _| s.runner_error = None);
+        settle_transcript(&mut rt);
+        assert!(rt.find("meeting-generate").is_some(), "alert cleared");
     }
 
     #[test]
