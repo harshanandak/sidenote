@@ -1,4 +1,244 @@
 //! Streaming 16-bit WAV track writer (`system.wav`, `microphone.wav`) with gap
 //! padding on the shared capture clock, plus the manifest track summary.
 //!
-//! Wave 1 slice W1. Adapted from Hex `src/meeting.rs` (MIT); see ADR 0011.
+//! Adapted from Hex `src/meeting.rs` (MIT); see ADR 0011.
+
+use crate::capture::Packet;
+use crate::folder::{TrackGap, TrackManifest};
+use hound::{SampleFormat, WavSpec, WavWriter};
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, BufWriter},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+/// A source that resumes after at least this much silence is padded back
+/// onto the timeline. Ordinary callback jitter and clock drift stay below it.
+const GAP_PAD_THRESHOLD_MS: u64 = 1_000;
+
+/// Samples missing before `packet`, judged from its arrival on the shared
+/// capture clock against the samples this track already holds. Packets are
+/// stamped as they finish, so the packet's own length is subtracted; the
+/// estimate errs toward padding slightly too little rather than too much.
+fn missing_samples(track: &TrackManifest, packet: &Packet) -> u64 {
+    let Some(first_arrival_us) = track.first_arrival_us else {
+        return 0;
+    };
+    let elapsed_us = packet.arrival_us.saturating_sub(first_arrival_us);
+    let expected_start = (u128::from(elapsed_us) * u128::from(packet.sample_rate) / 1_000_000)
+        .saturating_sub(packet.samples.len() as u128) as u64;
+    let missing = expected_start.saturating_sub(track.samples);
+    if missing * 1_000 >= GAP_PAD_THRESHOLD_MS * u64::from(packet.sample_rate) {
+        missing
+    } else {
+        0
+    }
+}
+
+fn mono_i16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16
+}
+
+fn sync_file(path: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
+/// Writes one track as 16-bit PCM mono WAV, padding capture gaps of at
+/// least one second with silence and recording each pad in the manifest.
+pub struct TrackWriter {
+    path: PathBuf,
+    sample_rate: u32,
+    writer: Option<WavWriter<BufWriter<File>>>,
+    manifest: TrackManifest,
+}
+
+impl TrackWriter {
+    /// Creates the track file; its parent directory must already exist.
+    pub fn create(path: &Path, sample_rate: u32) -> io::Result<Self> {
+        let writer = WavWriter::create(
+            path,
+            WavSpec {
+                channels: 1,
+                sample_rate,
+                bits_per_sample: 16,
+                sample_format: SampleFormat::Int,
+            },
+        )?;
+        let file = match path.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => path.to_string_lossy().into_owned(),
+        };
+        Ok(Self {
+            path: path.to_path_buf(),
+            sample_rate,
+            writer: Some(writer),
+            manifest: TrackManifest {
+                file,
+                sample_rate: Some(sample_rate),
+                ..TrackManifest::default()
+            },
+        })
+    }
+
+    /// Writes `packet`, first padding any gap of at least one second since
+    /// the previous packet on the shared capture clock.
+    pub fn push(&mut self, packet: &Packet) -> io::Result<()> {
+        if packet.sample_rate != self.sample_rate {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "{} sample rate changed from {} to {}",
+                    self.manifest.file, self.sample_rate, packet.sample_rate
+                ),
+            ));
+        }
+        let Some(writer) = self.writer.as_mut() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "track writer is already finished",
+            ));
+        };
+        if let Some(pts_us) = packet.pts_us {
+            if self.manifest.first_pts_us.is_none() {
+                self.manifest.first_pts_us = Some(pts_us);
+            }
+            self.manifest.last_pts_us = Some(pts_us);
+        }
+        let missing = missing_samples(&self.manifest, packet);
+        if missing > 0 {
+            let rate = u64::from(packet.sample_rate);
+            self.manifest.gaps.push(TrackGap {
+                start_ms: self.manifest.samples * 1_000 / rate,
+                duration_ms: missing * 1_000 / rate,
+            });
+            for _ in 0..missing {
+                writer.write_sample(0_i16)?;
+            }
+            self.manifest.samples += missing;
+        }
+        if self.manifest.first_arrival_us.is_none() {
+            self.manifest.first_arrival_us = Some(packet.arrival_us);
+        }
+        self.manifest.samples += packet.samples.len() as u64;
+        for &sample in &packet.samples {
+            writer.write_sample(mono_i16(sample))?;
+        }
+        Ok(())
+    }
+
+    /// The track summary so far.
+    pub fn manifest(&self) -> &TrackManifest {
+        &self.manifest
+    }
+
+    /// Finalizes the WAV header, syncs the file, and returns the summary.
+    pub fn finish(mut self) -> io::Result<TrackManifest> {
+        if let Some(writer) = self.writer.take() {
+            writer.finalize()?;
+        }
+        sync_file(&self.path)?;
+        Ok(self.manifest)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Source;
+    use crate::capture::{AudioSource, FixtureSource, SourceEvent};
+
+    fn packet(source: Source, sample_rate: u32, arrival_us: u64, samples: &[f32]) -> Packet {
+        Packet {
+            source,
+            samples: samples.to_vec(),
+            sample_rate,
+            pts_us: None,
+            arrival_us,
+        }
+    }
+
+    #[test]
+    fn writer_fills_a_capture_gap_with_silence_and_records_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut writer = TrackWriter::create(&directory.path().join("system.wav"), 16_000).unwrap();
+        let mut fixture = FixtureSource::new(Source::System, 16_000, &[0.25_f32; 4_800], 1_600);
+        let arrivals_ms = [100_u64, 200, 5_300];
+        for arrival_ms in arrivals_ms {
+            let SourceEvent::Packet(mut packet) = fixture.recv(Duration::ZERO) else {
+                panic!("expected a fixture packet");
+            };
+            packet.arrival_us = arrival_ms * 1_000;
+            writer.push(&packet).unwrap();
+        }
+        assert_eq!(fixture.recv(Duration::ZERO), SourceEvent::Ended);
+        assert_eq!(writer.manifest().samples, 83_200);
+        assert_eq!(writer.manifest().gaps.len(), 1);
+        assert_eq!(writer.manifest().gaps[0].start_ms, 200);
+        assert_eq!(writer.manifest().gaps[0].duration_ms, 4_900);
+
+        let manifest = writer.finish().unwrap();
+        assert_eq!(manifest.samples, 83_200);
+        let wav = hound::WavReader::open(directory.path().join("system.wav")).unwrap();
+        assert_eq!(wav.spec().sample_rate, 16_000);
+        assert_eq!(wav.spec().channels, 1);
+        assert_eq!(wav.spec().bits_per_sample, 16);
+        assert_eq!(u64::from(wav.len()), 83_200);
+    }
+
+    #[test]
+    fn contiguous_audio_with_jitter_is_not_padded() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut writer =
+            TrackWriter::create(&directory.path().join("microphone.wav"), 16_000).unwrap();
+        writer
+            .push(&packet(
+                Source::Microphone,
+                16_000,
+                100_000,
+                &[0.5_f32; 16_000],
+            ))
+            .unwrap();
+        writer
+            .push(&packet(
+                Source::Microphone,
+                16_000,
+                1_500_000,
+                &[0.5_f32; 1_600],
+            ))
+            .unwrap();
+        assert!(writer.manifest().gaps.is_empty());
+        assert_eq!(writer.manifest().samples, 17_600);
+        assert_eq!(writer.manifest().first_arrival_us, Some(100_000));
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn packets_at_another_sample_rate_are_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut writer = TrackWriter::create(&directory.path().join("system.wav"), 16_000).unwrap();
+        let rejected = packet(Source::System, 8_000, 0, &[0.0_f32; 160]);
+        assert_eq!(
+            writer.push(&rejected).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(writer.manifest().samples, 0);
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn first_and_last_pts_are_recorded() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut writer =
+            TrackWriter::create(&directory.path().join("microphone.wav"), 16_000).unwrap();
+        let mut first = packet(Source::Microphone, 16_000, 10_000, &[0.0_f32; 160]);
+        first.pts_us = Some(123);
+        let mut second = packet(Source::Microphone, 16_000, 20_000, &[0.0_f32; 160]);
+        second.pts_us = Some(456);
+        writer.push(&first).unwrap();
+        writer.push(&second).unwrap();
+        assert_eq!(writer.manifest().first_pts_us, Some(123));
+        assert_eq!(writer.manifest().last_pts_us, Some(456));
+        writer.finish().unwrap();
+    }
+}
