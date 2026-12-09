@@ -122,6 +122,18 @@ pub enum Phase {
     Making,
 }
 
+/// The total shown when a Hex duration was adopted for a part, and when.
+/// `wall_ms` comes from `wall_now`, so render scenes keep their fixed clock,
+/// while `at` is the `parts_checked` instant of the adopting sync, which lets
+/// a later pause be compared against the adoption.
+#[derive(Clone)]
+pub(super) struct AdoptedDuration {
+    part_id: String,
+    wall_ms: i64,
+    at: Instant,
+    base_ms: u64,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Transcript {
     Finishing,
@@ -313,6 +325,7 @@ pub struct Live {
     recovery_in_flight: bool,
     audio_recovered_part: Option<String>,
     parts_checked: Option<Instant>,
+    adopted_duration: Option<AdoptedDuration>,
     // Session-local recording identity; never included in timing records.
     pub(super) recording_id: u64,
     pub(super) notes_response_time: u64,
@@ -410,6 +423,48 @@ impl Live {
         }
     }
 
+    /// Shown total for `part_id` at `now_wall_ms` from its adopted duration, if any.
+    /// The interval after adoption is excluded when a pause began after the
+    /// adoption: `stopped` marks the pause and `began` its resume, which
+    /// `meeting_resume` resets, so a resumed part never counts the gap.
+    pub(super) fn adopted_elapsed_ms(&self, part_id: &str, now_wall_ms: i64) -> Option<u64> {
+        let adopted = self
+            .adopted_duration
+            .as_ref()
+            .filter(|adopted| adopted.part_id == part_id)?;
+        let mut running_ms = now_wall_ms.saturating_sub(adopted.wall_ms).max(0) as u64;
+        if let Some(stopped) = self.stopped
+            && stopped >= adopted.at
+            && self.began > stopped
+        {
+            let gap_ms = u64::try_from(self.began.saturating_duration_since(stopped).as_millis())
+                .unwrap_or(u64::MAX);
+            running_ms = running_ms.saturating_sub(gap_ms);
+        }
+        Some(adopted.base_ms.saturating_add(running_ms))
+    }
+
+    /// Anchors the part's shown total at an adopted Hex duration. For the same
+    /// part the base never drops below what was already shown, so a later
+    /// smaller observation cannot move the clock backwards.
+    pub(super) fn adopt_duration(
+        &mut self,
+        part_id: &str,
+        total_ms: u64,
+        wall_ms: i64,
+        at: Instant,
+    ) {
+        let base_ms = self
+            .adopted_elapsed_ms(part_id, wall_ms)
+            .map_or(total_ms, |shown| shown.max(total_ms));
+        self.adopted_duration = Some(AdoptedDuration {
+            part_id: part_id.to_owned(),
+            wall_ms,
+            at,
+            base_ms,
+        });
+    }
+
     #[cfg(all(test, windows))]
     pub(super) fn age_past_start_timeout(&mut self) {
         self.began = Instant::now() - START_WAIT - Duration::from_secs(1);
@@ -487,6 +542,7 @@ impl Live {
             recovery_in_flight: false,
             audio_recovered_part: None,
             parts_checked: None,
+            adopted_duration: None,
             stopped: (phase == Phase::Making).then(Instant::now),
             wall_start: Local::now(),
             exact: false,
