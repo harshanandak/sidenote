@@ -2025,6 +2025,42 @@ fn ask_fade(p: Palette) -> El {
         )
 }
 
+/// The header clock when neither the session clock nor Hex can tell the time: while a
+/// Hex stop is pending the feed is paused, so after LIVE_EVIDENCE_BOUND the status is
+/// Unknown and the nav clock gives up with the gone recorder. The stored or adopted
+/// duration still knows the total, a fresh part runs from its own start, and a
+/// session-less live page runs from its wall start, so the clock keeps moving instead
+/// of vanishing beside the checking label.
+fn recording_clock_fallback(s: &State) -> Option<String> {
+    let live = s.live.as_ref()?;
+    if live.phase != Phase::Recording {
+        return None;
+    }
+    let secs = match live.session.as_ref() {
+        Some(m) => {
+            let mut elapsed_ms = recording_elapsed_secs(live, m).saturating_mul(1000);
+            if let Some(part) = m.parts.last() {
+                let now_ms = live.wall_now().timestamp_millis();
+                if part.duration_ms == 0 && part.started_ms > 0 {
+                    let prior_ms = m.elapsed_ms().saturating_sub(part.duration_ms);
+                    let run_ms = now_ms.saturating_sub(part.started_ms).max(0) as u64;
+                    elapsed_ms = elapsed_ms.max(prior_ms.saturating_add(run_ms));
+                }
+                if let Some(adopted) = live.adopted_elapsed_ms(&part.id, now_ms) {
+                    elapsed_ms = elapsed_ms.max(adopted);
+                }
+            }
+            elapsed_ms / 1000
+        }
+        None => live
+            .wall_now()
+            .signed_duration_since(live.wall_start)
+            .num_seconds()
+            .max(0) as u64,
+    };
+    Some(format!("{}:{:02}", secs / 60, secs % 60))
+}
+
 fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {
     let live = s.live.as_ref();
     let status = RecordingStatus::for_live(s, live);
@@ -2037,9 +2073,12 @@ fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {
         RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped
     );
     let nub_shown = recording_pill_shown(s);
-    let clock = (!nub_shown && status == RecordingStatus::Recording)
-        .then(|| super::nav::recording_clock(s))
-        .flatten();
+    let clock = (!nub_shown
+        && (status == RecordingStatus::Recording
+            || (status == RecordingStatus::Unknown
+                && live.is_some_and(|live| live.phase == Phase::Recording))))
+    .then(|| super::nav::recording_clock(s).or_else(|| recording_clock_fallback(s)))
+    .flatten();
     let notice = if !s.hex_stop_pending()
         && live.is_some_and(|live| live.phase == Phase::Recording)
         && !s.hex_running()
