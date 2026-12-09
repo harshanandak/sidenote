@@ -1,42 +1,384 @@
 //! `sidenote-asr`: reads `sidenote_recorder::protocol` frames on stdin and answers on
 //! stdout. One process serves one app; it exits at end of input or on `Shutdown`.
 //!
-//! Wave 1 slice W6 replaces the placeholder handling below with transcribe.cpp
-//! (`engine.rs`) and Silero VAD (`vad.rs`); see ADR 0011.
+//! The model engine (`engine.rs`) is adapted from Hex
+//! `src/transcription/gguf_session.rs` and `local_transcriber.rs`, and the
+//! speech detector (`vad.rs`) from Hex `src/transcription/speech_detector.rs`
+//! (MIT); see ADR 0011. A model loads once per role per process: a repeated
+//! `Load` naming the loaded model is answered from the cache, and a `Load`
+//! naming another replaces it only after the new model loads successfully.
 
+mod engine;
+mod vad;
+
+use sidenote_recorder::ASR_SAMPLE_RATE;
 use sidenote_recorder::protocol::{
-    ErrorKind, PROTOCOL_VERSION, Request, Response, read_header, read_samples, write_frame,
+    ErrorKind, ModelKind, PROTOCOL_VERSION, Request, Response, WireWord, read_header, read_samples,
+    write_frame,
 };
 use std::io::{self, BufReader, BufWriter};
+
+use engine::{AsrEngine, TranscribeFailure};
+use vad::SpeechDetector;
+
+/// The models loaded in this process: at most one ASR model and the detector.
+#[derive(Default)]
+struct Worker {
+    asr: Option<AsrEngine>,
+    vad: Option<SpeechDetector>,
+}
+
+/// Replaces non-finite samples with silence and clamps the rest to the range
+/// the engine accepts, so bad audio can never panic or poison a run.
+fn sanitize(samples: &mut [f32]) {
+    for sample in samples.iter_mut() {
+        *sample = if sample.is_finite() {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+}
+
+fn error(id: Option<u64>, kind: ErrorKind, message: String) -> Response {
+    Response::Error { id, kind, message }
+}
+
+/// Maps a transcribe.cpp run failure to its protocol error kind.
+fn engine_error_kind(kind: transcribe_cpp::ErrorKind) -> ErrorKind {
+    match kind {
+        transcribe_cpp::ErrorKind::Unsupported => ErrorKind::Language,
+        transcribe_cpp::ErrorKind::InvalidArgument => ErrorKind::Protocol,
+        _ => ErrorKind::Engine,
+    }
+}
+
+impl Worker {
+    fn handle_load(
+        &mut self,
+        model_path: String,
+        kind: ModelKind,
+        vocabulary: Vec<String>,
+        gpu: bool,
+    ) -> Response {
+        if model_path.trim().is_empty() {
+            return error(None, ErrorKind::Model, "model path is empty".to_string());
+        }
+        if kind == ModelKind::SileroVad {
+            if self
+                .vad
+                .as_ref()
+                .is_some_and(|vad| vad.matches_path(&model_path))
+            {
+                return Response::Loaded {
+                    kind,
+                    backend: "cpu".to_string(),
+                };
+            }
+            return match SpeechDetector::load(&model_path) {
+                Ok(detector) => {
+                    self.vad = Some(detector);
+                    Response::Loaded {
+                        kind,
+                        backend: "cpu".to_string(),
+                    }
+                }
+                Err(load_error) => error(None, ErrorKind::Model, load_error.to_string()),
+            };
+        }
+        if let Some(asr) = self.asr.as_ref()
+            && asr.matches(kind, &model_path, &vocabulary, gpu)
+        {
+            let backend = asr.backend_label().to_string();
+            return Response::Loaded { kind, backend };
+        }
+        match AsrEngine::load(kind, &model_path, vocabulary, gpu) {
+            Ok(loaded) => {
+                let backend = loaded.backend_label().to_string();
+                self.asr = Some(loaded);
+                Response::Loaded { kind, backend }
+            }
+            Err(load_error) => error(None, ErrorKind::Model, load_error.to_string()),
+        }
+    }
+
+    fn handle_transcribe(
+        &mut self,
+        id: u64,
+        sample_rate: u32,
+        samples: &[f32],
+        language: Option<String>,
+    ) -> Response {
+        if sample_rate != ASR_SAMPLE_RATE {
+            return error(
+                Some(id),
+                ErrorKind::Protocol,
+                format!("expected {ASR_SAMPLE_RATE} Hz audio, got {sample_rate} Hz"),
+            );
+        }
+        if self.asr.is_none() {
+            return error(Some(id), ErrorKind::NotLoaded, "no model loaded".into());
+        }
+        if samples.is_empty() {
+            return Response::Transcript {
+                id,
+                text: String::new(),
+                words: Vec::new(),
+                confidence: None,
+                language,
+            };
+        }
+        let vad = self.vad.as_mut();
+        let result = match self.asr.as_mut() {
+            Some(asr) => asr.transcribe(samples, language.as_deref(), vad),
+            None => {
+                return error(Some(id), ErrorKind::NotLoaded, "no model loaded".into());
+            }
+        };
+        match result {
+            Ok(transcript) => Response::Transcript {
+                id,
+                text: transcript.text,
+                words: transcript
+                    .words
+                    .into_iter()
+                    .map(|word| WireWord {
+                        text: word.text,
+                        start_ms: word.start_ms,
+                        end_ms: word.end_ms,
+                    })
+                    .collect(),
+                confidence: transcript.confidence,
+                language: transcript.language.or(language),
+            },
+            Err(TranscribeFailure::Language(message)) => {
+                error(Some(id), ErrorKind::Language, message)
+            }
+            Err(TranscribeFailure::Engine(engine_error)) => {
+                let kind = engine_error_kind(engine_error.kind());
+                error(Some(id), kind, engine_error.to_string())
+            }
+        }
+    }
+
+    fn handle_detect(&mut self, id: u64, sample_rate: u32, samples: &[f32]) -> Response {
+        if sample_rate != ASR_SAMPLE_RATE {
+            return error(
+                Some(id),
+                ErrorKind::Protocol,
+                format!("expected {ASR_SAMPLE_RATE} Hz audio, got {sample_rate} Hz"),
+            );
+        }
+        match self.vad.as_mut() {
+            Some(detector) => match detector.detect(samples) {
+                Ok(spans) => Response::Speech { id, spans },
+                Err(detect_error) => {
+                    let kind = engine_error_kind(detect_error.kind());
+                    error(Some(id), kind, detect_error.to_string())
+                }
+            },
+            None => error(
+                Some(id),
+                ErrorKind::NotLoaded,
+                "no speech detector loaded".into(),
+            ),
+        }
+    }
+
+    /// Answers one request; `None` means `Shutdown`, ending the process.
+    fn handle(&mut self, request: Request, mut audio: Vec<f32>) -> Option<Response> {
+        sanitize(&mut audio);
+        let response = match request {
+            Request::Hello { version } if version == PROTOCOL_VERSION => Response::Ready {
+                version: PROTOCOL_VERSION,
+                backends: engine::available_backends(),
+            },
+            Request::Hello { version } => error(
+                None,
+                ErrorKind::Version,
+                format!("worker speaks {PROTOCOL_VERSION}, app sent {version}"),
+            ),
+            Request::Shutdown => return None,
+            Request::Load {
+                model_path,
+                kind,
+                vocabulary,
+                gpu,
+            } => self.handle_load(model_path, kind, vocabulary, gpu),
+            Request::Transcribe {
+                id,
+                sample_rate,
+                language,
+                ..
+            } => self.handle_transcribe(id, sample_rate, &audio, language),
+            Request::Detect {
+                id, sample_rate, ..
+            } => self.handle_detect(id, sample_rate, &audio),
+        };
+        Some(response)
+    }
+}
 
 fn main() -> io::Result<()> {
     let mut input = BufReader::new(io::stdin().lock());
     let mut output = BufWriter::new(io::stdout().lock());
+    let mut worker = Worker::default();
     while let Some(request) = read_header::<Request>(&mut input)? {
-        let _audio = read_samples(&mut input, request.payload_samples())?;
-        let response = match request {
-            Request::Hello { version } if version == PROTOCOL_VERSION => Response::Ready {
-                version: PROTOCOL_VERSION,
-                backends: vec!["cpu".into()],
-            },
-            Request::Hello { version } => Response::Error {
-                id: None,
-                kind: ErrorKind::Version,
-                message: format!("worker speaks {PROTOCOL_VERSION}, app sent {version}"),
-            },
-            Request::Shutdown => break,
-            Request::Load { .. } => Response::Error {
-                id: None,
-                kind: ErrorKind::Model,
-                message: "model loading is not implemented yet".into(),
-            },
-            Request::Transcribe { id, .. } | Request::Detect { id, .. } => Response::Error {
-                id: Some(id),
-                kind: ErrorKind::NotLoaded,
-                message: "no model loaded".into(),
-            },
+        let audio = read_samples(&mut input, request.payload_samples())?;
+        let Some(response) = worker.handle(request, audio) else {
+            break;
         };
         write_frame(&mut output, &response, &[])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_replaces_non_finite_and_clamps() {
+        let mut samples = vec![f32::NAN, f32::INFINITY, 2.0, -2.0, 0.25];
+        sanitize(&mut samples);
+        assert_eq!(samples, [0.0, 0.0, 1.0, -1.0, 0.25]);
+    }
+
+    #[test]
+    fn hello_answers_ready_and_a_wrong_version_is_an_error() {
+        let mut worker = Worker::default();
+        let ready = worker
+            .handle(
+                Request::Hello {
+                    version: PROTOCOL_VERSION,
+                },
+                Vec::new(),
+            )
+            .unwrap();
+        match ready {
+            Response::Ready { version, backends } => {
+                assert_eq!(version, PROTOCOL_VERSION);
+                assert!(backends.iter().any(|backend| backend == "cpu"));
+                assert!(
+                    backends
+                        .iter()
+                        .all(|backend| backend == "cpu" || backend == "vulkan"),
+                    "unexpected backend reported: {backends:?}"
+                );
+            }
+            other => panic!("expected Ready, got {other:?}"),
+        }
+        let refused = worker.handle(Request::Hello { version: 999 }, Vec::new());
+        assert!(matches!(
+            refused,
+            Some(Response::Error {
+                kind: ErrorKind::Version,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn transcribe_and_detect_without_a_model_are_not_loaded() {
+        let mut worker = Worker::default();
+        let audio = vec![0.0; 1_600];
+        let transcribed = worker.handle(
+            Request::Transcribe {
+                id: 3,
+                sample_rate: ASR_SAMPLE_RATE,
+                samples: audio.len() as u32,
+                language: None,
+            },
+            audio.clone(),
+        );
+        assert!(matches!(
+            transcribed,
+            Some(Response::Error {
+                id: Some(3),
+                kind: ErrorKind::NotLoaded,
+                ..
+            })
+        ));
+        let detected = worker.handle(
+            Request::Detect {
+                id: 4,
+                sample_rate: ASR_SAMPLE_RATE,
+                samples: audio.len() as u32,
+            },
+            audio,
+        );
+        assert!(matches!(
+            detected,
+            Some(Response::Error {
+                id: Some(4),
+                kind: ErrorKind::NotLoaded,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn a_wrong_sample_rate_is_a_protocol_error_and_an_empty_load_is_a_model_error() {
+        let mut worker = Worker::default();
+        let transcribed = worker.handle(
+            Request::Transcribe {
+                id: 5,
+                sample_rate: 48_000,
+                samples: 3,
+                language: None,
+            },
+            vec![0.0; 3],
+        );
+        assert!(matches!(
+            transcribed,
+            Some(Response::Error {
+                id: Some(5),
+                kind: ErrorKind::Protocol,
+                ..
+            })
+        ));
+        let loaded = worker.handle(
+            Request::Load {
+                model_path: String::new(),
+                kind: ModelKind::Parakeet,
+                vocabulary: Vec::new(),
+                gpu: false,
+            },
+            Vec::new(),
+        );
+        assert!(matches!(
+            loaded,
+            Some(Response::Error {
+                kind: ErrorKind::Model,
+                ..
+            })
+        ));
+        assert!(worker.handle(Request::Shutdown, Vec::new()).is_none());
+    }
+
+    #[test]
+    fn requests_round_trip_through_the_wire_helpers() {
+        let request = Request::Transcribe {
+            id: 7,
+            sample_rate: ASR_SAMPLE_RATE,
+            samples: 3,
+            language: Some("hi".into()),
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &request, &[0.5, -0.25, 0.0]).unwrap();
+        let mut input = wire.as_slice();
+        let header: Request = read_header(&mut input).unwrap().unwrap();
+        assert_eq!(header, request);
+        let samples = read_samples(&mut input, header.payload_samples()).unwrap();
+        let mut worker = Worker::default();
+        let response = worker.handle(header, samples).unwrap();
+        assert!(matches!(
+            response,
+            Response::Error {
+                id: Some(7),
+                kind: ErrorKind::NotLoaded,
+                ..
+            }
+        ));
+    }
 }
