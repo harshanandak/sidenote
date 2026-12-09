@@ -607,6 +607,48 @@ mod tests {
     }
 
     #[test]
+    fn load_reads_a_markdown_roster_from_the_configured_remote_revision() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new(if cfg!(windows) { "git.exe" } else { "git" })
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Synthetic"]);
+        git(&["config", "user.email", "fixture@example.invalid"]);
+        std::fs::write(
+            repo.join("people.md"),
+            "# Team\n\n| Person | Role | Aliases |\n|---|---|---|\n| Avery Reed | Engineer | Avery R |\n| Blake Bell | Designer | |\n",
+        )
+        .unwrap();
+        git(&["add", "people.md"]);
+        git(&["commit", "-qm", "roster"]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        let mut config = Config::default();
+        config.features.memory = true;
+        config.knowledge_base.repo_path = repo.to_str().unwrap().into();
+        config.knowledge_base.revision = "origin/main".into();
+        config.knowledge_base.people_roster_source = "people.md".into();
+        let value = Affiliations::load(&config);
+        assert!(value.notice.is_none());
+        assert_eq!(value.members.len(), 2);
+        assert!(value.members[0].names.contains(&key("Avery Reed")));
+        assert!(value.members[0].names.contains(&key("Avery R")));
+        assert!(value.members[1].names.contains(&key("Blake Bell")));
+    }
+
+    #[test]
     fn malformed_roster_keeps_a_quiet_diagnostic_for_settings() {
         let mut config = Config::default();
         config.features.memory = true;
