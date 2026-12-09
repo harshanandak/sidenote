@@ -101,6 +101,7 @@ impl MicrophoneCapture {
     /// endpoint (`eCapture`/`eConsole`) when `None`. Packets are stamped
     /// with `arrival_us` counted from `clock`.
     pub fn open(endpoint_id: Option<&str>, clock: Instant) -> Result<Self, RecorderError> {
+        let open_deadline = Instant::now() + OPEN_TIMEOUT;
         let device = resolve_device(endpoint_id)?;
         let supported = device.default_input_config().map_err(|error| {
             RecorderError::Device(format!(
@@ -143,6 +144,9 @@ impl MicrophoneCapture {
                     }
                     let mut running = None;
                     for (candidate, buffer_size) in candidates {
+                        if deadline_passed(open_deadline) {
+                            break;
+                        }
                         if let Ok(opened_stream) =
                             start_cpal(&device, &candidate, buffer_size, clock, sender.clone())
                         {
@@ -244,6 +248,11 @@ impl AudioSource for MicrophoneCapture {
         self.stopped = true;
         self.shutdown_running();
     }
+}
+
+/// Whether the overall open deadline has passed.
+fn deadline_passed(deadline: Instant) -> bool {
+    Instant::now() >= deadline
 }
 
 /// Microseconds elapsed on `clock`, saturating at the largest `u64`.
@@ -620,7 +629,7 @@ fn run_wasapi(
     clock: Instant,
     sender: &Sender<Message>,
 ) {
-    let opened = match open_wasapi(id) {
+    let opened = match open_wasapi(id, stop) {
         Ok(opened) => opened,
         Err(error) => {
             let _ = ready.send(Err(error));
@@ -658,13 +667,16 @@ impl Drop for OwnedEvent {
 
 /// Tries each path on a fresh client until one starts. The error names the
 /// mix format and every path tried.
-fn open_wasapi(id: &str) -> Result<Opened, String> {
+fn open_wasapi(id: &str, stop: &AtomicBool) -> Result<Opened, String> {
     let device = endpoint(id)
         .map_err(|error| format!("could not find the microphone: {}", hresult(&error)))?;
     let is_default = default_capture_id().is_some_and(|default| default == id);
     let mut failures = Vec::new();
     let mut format_text = None;
     for path in PATHS {
+        if stop.load(Ordering::Acquire) {
+            return Err("opening the microphone through wasapi was stopped".to_owned());
+        }
         if path == Path::DefaultInterfaceActivation && !is_default {
             continue;
         }
@@ -1027,6 +1039,12 @@ fn float_format_bytes(channels: u16, sample_rate: u32, channel_mask: u32) -> Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_open_deadline_passes_once_reached() {
+        assert!(deadline_passed(Instant::now()));
+        assert!(!deadline_passed(Instant::now() + Duration::from_secs(30)));
+    }
 
     #[test]
     fn endpoint_interface_path_matches_media_device_ids() {

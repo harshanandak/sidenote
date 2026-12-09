@@ -43,6 +43,23 @@ fn wav_io_error(error: hound::Error) -> io::Error {
     io::Error::other(error)
 }
 
+/// The error for using a writer a failed write has poisoned.
+fn failed_error(file: &str) -> io::Error {
+    io::Error::other(format!(
+        "{file} track writer already failed; the track cannot be finished"
+    ))
+}
+
+/// Refuses further work once a write has failed, so no manifest is ever
+/// presented for a WAV whose bytes disagree with it.
+fn ensure_not_failed(failed: bool, file: &str) -> io::Result<()> {
+    if failed {
+        Err(failed_error(file))
+    } else {
+        Ok(())
+    }
+}
+
 fn sync_file(path: &Path) -> io::Result<()> {
     OpenOptions::new().write(true).open(path)?.sync_all()
 }
@@ -54,6 +71,7 @@ pub struct TrackWriter {
     sample_rate: u32,
     writer: Option<WavWriter<BufWriter<File>>>,
     manifest: TrackManifest,
+    failed: bool,
 }
 
 impl TrackWriter {
@@ -82,12 +100,14 @@ impl TrackWriter {
                 sample_rate: Some(sample_rate),
                 ..TrackManifest::default()
             },
+            failed: false,
         })
     }
 
     /// Writes `packet`, first padding any gap of at least one second since
     /// the previous packet on the shared capture clock.
     pub fn push(&mut self, packet: &Packet) -> io::Result<()> {
+        ensure_not_failed(self.failed, &self.manifest.file)?;
         if packet.sample_rate != self.sample_rate {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -113,13 +133,24 @@ impl TrackWriter {
         });
         let first_pts_us = self.manifest.first_pts_us.or(packet.pts_us);
         let first_arrival_us = self.manifest.first_arrival_us.or(Some(packet.arrival_us));
+        let mut write_result = Ok(());
         for _ in 0..missing {
-            writer.write_sample(0_i16).map_err(wav_io_error)?;
+            if let Err(error) = writer.write_sample(0_i16).map_err(wav_io_error) {
+                write_result = Err(error);
+                break;
+            }
         }
-        for &sample in &packet.samples {
-            writer
-                .write_sample(mono_i16(sample))
-                .map_err(wav_io_error)?;
+        if write_result.is_ok() {
+            for &sample in &packet.samples {
+                if let Err(error) = writer.write_sample(mono_i16(sample)).map_err(wav_io_error) {
+                    write_result = Err(error);
+                    break;
+                }
+            }
+        }
+        if let Err(error) = write_result {
+            self.failed = true;
+            return Err(error);
         }
         if let Some(gap) = gap {
             self.manifest.gaps.push(gap);
@@ -140,6 +171,7 @@ impl TrackWriter {
 
     /// Finalizes the WAV header, syncs the file, and returns the summary.
     pub fn finish(mut self) -> io::Result<TrackManifest> {
+        ensure_not_failed(self.failed, &self.manifest.file)?;
         if let Some(writer) = self.writer.take() {
             writer.finalize().map_err(wav_io_error)?;
         }
@@ -231,6 +263,28 @@ mod tests {
         );
         assert_eq!(writer.manifest().samples, 0);
         writer.finish().unwrap();
+    }
+
+    #[test]
+    fn a_failed_writer_refuses_later_work() {
+        assert!(ensure_not_failed(false, "system.wav").is_ok());
+        let error = ensure_not_failed(true, "system.wav").unwrap_err();
+        assert!(error.to_string().contains("system.wav"), "{error}");
+        assert!(error.to_string().contains("already failed"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_error_poisons_the_writer() {
+        let mut writer = TrackWriter::create(Path::new("/dev/full"), 16_000).unwrap();
+        let big = packet(Source::System, 16_000, 0, &[0.5_f32; 16_000]);
+        assert!(writer.push(&big).is_err());
+        let later = packet(Source::System, 16_000, 1_000_000, &[0.5_f32; 16]);
+        let error = writer.push(&later).unwrap_err();
+        assert!(error.to_string().contains("already failed"), "{error}");
+        assert_eq!(writer.manifest().samples, 0);
+        let error = writer.finish().unwrap_err();
+        assert!(error.to_string().contains("already failed"), "{error}");
     }
 
     #[test]

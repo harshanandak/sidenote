@@ -8,6 +8,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
+    sync::{Mutex, MutexGuard},
 };
 
 /// Manifest schema version written by this crate; Hex writes `1`.
@@ -215,6 +216,7 @@ fn validate_meeting_id(id: &str) -> io::Result<()> {
 /// transcript, the final transcript, and the track WAVs.
 pub struct MeetingFolder {
     dir: PathBuf,
+    write_lock: Mutex<()>,
 }
 
 impl MeetingFolder {
@@ -223,9 +225,22 @@ impl MeetingFolder {
         validate_meeting_id(&manifest.id)?;
         let dir = root.join(&manifest.id);
         fs::create_dir_all(&dir)?;
-        let folder = Self { dir };
+        let folder = Self {
+            dir,
+            write_lock: Mutex::new(()),
+        };
         folder.write_manifest(manifest)?;
         Ok(folder)
+    }
+
+    /// Serializes manifest and transcript writes, which share fixed temp
+    /// names and a read-then-append shape; a poisoned lock is recovered
+    /// because the guard carries no data whose invariant a panic could break.
+    fn lock_writes(&self) -> MutexGuard<'_, ()> {
+        match self.write_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
     }
 
     /// The meeting folder directory.
@@ -235,6 +250,7 @@ impl MeetingFolder {
 
     /// Rewrites `manifest.json` atomically: temp file, sync, rename.
     pub fn write_manifest(&self, manifest: &MeetingManifest) -> io::Result<()> {
+        let _guard = self.lock_writes();
         let temporary = self.dir.join("manifest.json.tmp");
         let final_path = self.dir.join("manifest.json");
         let mut file = BufWriter::new(File::create(&temporary)?);
@@ -252,6 +268,7 @@ impl MeetingFolder {
     /// The file is `transcript.rolling.ndjson`, the name Sidenote's live
     /// transcript reader already reads while a meeting records.
     pub fn append_live(&self, entry: &TranscriptEntry) -> io::Result<()> {
+        let _guard = self.lock_writes();
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
@@ -275,6 +292,7 @@ impl MeetingFolder {
     /// Writes the final transcript atomically: temp file, sync, rename to
     /// `transcript.ndjson`.
     pub fn finalize_transcript(&self, entries: &[TranscriptEntry]) -> io::Result<()> {
+        let _guard = self.lock_writes();
         let temporary = self.dir.join("transcript.ndjson.tmp");
         let final_path = self.dir.join("transcript.ndjson");
         let mut file = BufWriter::new(File::create(&temporary)?);
@@ -403,9 +421,7 @@ mod tests {
         let absolute = root.path().join("outside").to_string_lossy().into_owned();
         for id in ["../outside", &absolute, "", "..", ".", "a/b", "a\\b"] {
             let rejected = manifest(id.to_owned(), MeetingStatus::Recording);
-            let error = MeetingFolder::create(root.path(), &rejected)
-                .err()
-                .unwrap();
+            let error = MeetingFolder::create(root.path(), &rejected).err().unwrap();
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{id:?}");
         }
         assert!(!root.path().join("outside").exists());
@@ -430,6 +446,55 @@ mod tests {
         assert_eq!(lines[0], "{\"text\":\"torn\"");
         let value: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(value["text"], "Hello.");
+    }
+
+    #[test]
+    fn concurrent_manifest_and_live_writes_stay_whole() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = MeetingFolder::create(
+            root.path(),
+            &manifest("1700000000000-7".into(), MeetingStatus::Recording),
+        )
+        .unwrap();
+        let rounds = 25_usize;
+        std::thread::scope(|scope| {
+            for worker in 0..2_usize {
+                let folder = &folder;
+                scope.spawn(move || {
+                    for round in 0..rounds {
+                        let mut current =
+                            manifest("1700000000000-7".into(), MeetingStatus::Recording);
+                        current.title = format!("Worker {worker} round {round}");
+                        folder.write_manifest(&current).unwrap();
+                        folder
+                            .append_live(&entry(
+                                Source::System,
+                                (round * 10) as u64,
+                                (round * 10 + 5) as u64,
+                                &format!("worker{worker}-{round}"),
+                            ))
+                            .unwrap();
+                    }
+                });
+            }
+        });
+        let decoded: MeetingManifest =
+            serde_json::from_str(&fs::read_to_string(folder.path().join("manifest.json")).unwrap())
+                .unwrap();
+        assert_eq!(decoded.id, "1700000000000-7");
+        assert_eq!(decoded.status, MeetingStatus::Recording);
+        let live = fs::read_to_string(folder.path().join(LIVE_FILE)).unwrap();
+        let lines: Vec<&str> = live.lines().collect();
+        assert_eq!(lines.len(), rounds * 2);
+        let mut seen = std::collections::BTreeSet::new();
+        for line in lines {
+            let value: TranscriptEntry = serde_json::from_str(line).unwrap();
+            assert!(
+                seen.insert(value.text.clone()),
+                "duplicate or torn line: {line}"
+            );
+        }
+        assert_eq!(seen.len(), rounds * 2);
     }
 
     #[test]

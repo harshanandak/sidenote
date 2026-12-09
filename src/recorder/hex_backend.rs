@@ -77,8 +77,8 @@ impl HexBackend {
         match recovery_action(status_raw.as_deref(), fallback_raw) {
             StartRecovery::Confirmed(id) => Ok(id),
             StartRecovery::Stop(raw) => {
-                let _ = self.0.record_stop(&raw, caps);
-                Err(unconfirmed_start_error())
+                let (_, stop_result) = self.0.record_stop(&raw, caps);
+                Err(rollback_error(stop_result))
             }
             StartRecovery::Nothing => Err(unconfirmed_start_error()),
         }
@@ -199,8 +199,24 @@ fn recovery_action(status_raw: Option<&str>, fallback_raw: Option<&str>) -> Star
     }
 }
 
+/// The message for a start Hex accepted without ever naming a recording.
+const UNCONFIRMED_START_MESSAGE: &str = "Hex accepted the recording but reported no recording id";
+
 fn unconfirmed_start_error() -> RecorderError {
-    RecorderError::Other("Hex accepted the recording but reported no recording id".to_owned())
+    RecorderError::Other(UNCONFIRMED_START_MESSAGE.to_owned())
+}
+
+/// The error after a rollback stop for an unconfirmed start: a successful
+/// stop leaves only the unconfirmed start to report, while a failed stop
+/// names both failures so the caller knows a recording may still be running.
+fn rollback_error(stop_result: Result<(), HexError>) -> RecorderError {
+    match stop_result {
+        Ok(()) => unconfirmed_start_error(),
+        Err(error) => RecorderError::Other(format!(
+            "{UNCONFIRMED_START_MESSAGE}; stopping it also failed ({}) and a Hex recording may still be running",
+            hex_message(&error)
+        )),
+    }
 }
 
 fn recording_id(raw: &str) -> Result<RecordingId, RecorderError> {
@@ -323,6 +339,17 @@ mod tests {
             recovery_action(None, None),
             StartRecovery::Nothing
         ));
+    }
+
+    #[test]
+    fn a_failed_rollback_stop_reports_both_failures() {
+        let stopped = rollback_error(Ok(()));
+        assert_eq!(stopped.to_string(), UNCONFIRMED_START_MESSAGE);
+        let failed = rollback_error(Err(HexError::Timeout));
+        let message = failed.to_string();
+        assert!(message.contains(UNCONFIRMED_START_MESSAGE), "{message}");
+        assert!(message.contains("Hex did not answer in time"), "{message}");
+        assert!(message.contains("may still be running"), "{message}");
     }
 
     #[test]

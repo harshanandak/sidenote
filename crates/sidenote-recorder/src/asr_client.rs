@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the worker may take to answer the Hello handshake.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -49,6 +49,16 @@ fn transcribe_timeout(samples_len: usize) -> Duration {
         TRANSCRIBE_FLOOR_SECS,
         TRANSCRIBE_SECS_PER_AUDIO_SECS,
     )
+}
+
+/// The single deadline spanning a request's write ack and its response.
+fn deadline_after(timeout: Duration) -> Instant {
+    Instant::now() + timeout
+}
+
+/// Time left until `deadline`, or zero once it has passed.
+fn remaining_until(deadline: Instant) -> Duration {
+    deadline.saturating_duration_since(Instant::now())
 }
 
 /// How long a speech detect of `samples_len` samples may take.
@@ -141,7 +151,7 @@ impl WorkerTranscriber {
         self.ensure_running()?;
         let id = self.take_id();
         let count = sample_count(samples.len())?;
-        let timeout = detect_timeout(samples.len());
+        let deadline = deadline_after(detect_timeout(samples.len()));
         self.write_audio(
             &Request::Detect {
                 id,
@@ -149,9 +159,9 @@ impl WorkerTranscriber {
                 samples: count,
             },
             samples,
-            timeout,
+            deadline,
         )?;
-        match self.read_response(timeout)? {
+        match self.read_response(deadline)? {
             Response::Speech {
                 id: reply_id,
                 spans,
@@ -183,7 +193,7 @@ impl WorkerTranscriber {
         self.ensure_running()?;
         let id = self.take_id();
         let count = sample_count(chunk.samples.len())?;
-        let timeout = transcribe_timeout(chunk.samples.len());
+        let deadline = deadline_after(transcribe_timeout(chunk.samples.len()));
         self.write_audio(
             &Request::Transcribe {
                 id,
@@ -192,9 +202,9 @@ impl WorkerTranscriber {
                 language: hint.forced.clone(),
             },
             chunk.samples,
-            timeout,
+            deadline,
         )?;
-        match self.read_response(timeout)? {
+        match self.read_response(deadline)? {
             Response::Transcript {
                 id: reply_id,
                 text,
@@ -313,13 +323,14 @@ impl WorkerTranscriber {
         self.child = Some(child);
         self.writer = Some(writer_tx);
         self.reader = Some(reader_rx);
+        let handshake_deadline = deadline_after(HANDSHAKE_TIMEOUT);
         self.write_request(
             &Request::Hello {
                 version: protocol::PROTOCOL_VERSION,
             },
-            HANDSHAKE_TIMEOUT,
+            handshake_deadline,
         )?;
-        let ready_backends = match self.read_response(HANDSHAKE_TIMEOUT)? {
+        let ready_backends = match self.read_response(handshake_deadline)? {
             Response::Ready { version, backends } => {
                 if version != protocol::PROTOCOL_VERSION {
                     self.kill();
@@ -340,6 +351,7 @@ impl WorkerTranscriber {
                 return Err(protocol_mismatch());
             }
         };
+        let load_deadline = deadline_after(LOAD_TIMEOUT);
         self.write_request(
             &Request::Load {
                 model_path: self.model.to_string_lossy().into_owned(),
@@ -347,9 +359,9 @@ impl WorkerTranscriber {
                 vocabulary: self.vocabulary.clone(),
                 gpu: self.gpu,
             },
-            LOAD_TIMEOUT,
+            load_deadline,
         )?;
-        match self.read_response(LOAD_TIMEOUT)? {
+        match self.read_response(load_deadline)? {
             Response::Loaded { backend, .. } => {
                 self.backends = ready_backends;
                 self.engine_id = format!("sidenote-asr:{}:{backend}", kind_name(self.kind));
@@ -370,25 +382,25 @@ impl WorkerTranscriber {
     fn write_request(
         &mut self,
         request: &Request,
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<(), TranscribeError> {
-        self.write_frame(request, &[], timeout)
+        self.write_frame(request, &[], deadline)
     }
 
     fn write_audio(
         &mut self,
         request: &Request,
         samples: &[f32],
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<(), TranscribeError> {
-        self.write_frame(request, samples, timeout)
+        self.write_frame(request, samples, deadline)
     }
 
     fn write_frame(
         &mut self,
         request: &Request,
         samples: &[f32],
-        timeout: Duration,
+        deadline: Instant,
     ) -> Result<(), TranscribeError> {
         let mut frame = Vec::new();
         protocol::write_frame(&mut frame, request, samples)
@@ -401,7 +413,7 @@ impl WorkerTranscriber {
             self.kill();
             return Err(TranscribeError::WorkerExited);
         }
-        match ack_rx.recv_timeout(timeout) {
+        match ack_rx.recv_timeout(remaining_until(deadline)) {
             Ok(Ok(())) => Ok(()),
             Ok(Err(_)) => {
                 self.kill();
@@ -414,11 +426,11 @@ impl WorkerTranscriber {
         }
     }
 
-    fn read_response(&mut self, timeout: Duration) -> Result<Response, TranscribeError> {
+    fn read_response(&mut self, deadline: Instant) -> Result<Response, TranscribeError> {
         let Some(reader) = self.reader.as_ref() else {
             return Err(TranscribeError::WorkerExited);
         };
-        let received = reader.recv_timeout(timeout);
+        let received = reader.recv_timeout(remaining_until(deadline));
         match received {
             Ok(Ok(Some(response))) => Ok(response),
             Ok(Ok(None)) => {
@@ -651,6 +663,18 @@ mod tests {
         assert!(transcribe_timeout(16_000 * 120) > transcribe_timeout(16_000 * 30));
         assert_eq!(detect_timeout(0), Duration::from_secs(30));
         assert_eq!(detect_timeout(16_000 * 30), Duration::from_secs(30 + 60));
+    }
+
+    #[test]
+    fn a_shared_deadline_leaves_only_the_remaining_time() {
+        assert_eq!(remaining_until(Instant::now()), Duration::ZERO);
+        let deadline = deadline_after(Duration::from_secs(30));
+        let remaining = remaining_until(deadline);
+        assert!(remaining > Duration::ZERO && remaining <= Duration::from_secs(30));
+        assert_eq!(
+            remaining_until(deadline_after(Duration::ZERO)),
+            Duration::ZERO
+        );
     }
 
     #[test]
