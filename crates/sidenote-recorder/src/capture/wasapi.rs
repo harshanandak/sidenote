@@ -41,6 +41,7 @@ use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::core::{HRESULT, HSTRING, IUnknown, Interface, PCWSTR, Ref, implement};
 
 use crate::capture::{AudioSource, Packet, SourceEvent};
+use crate::dsp::MixFormat;
 use crate::{RecorderError, Source};
 
 /// How long opening, across every path, may take before giving up.
@@ -484,7 +485,9 @@ fn build_stream<T: SizedSample>(
                 }
                 let samples = data
                     .chunks(channels)
-                    .map(|frame| frame.iter().map(&convert).sum::<f32>() / channels as f32)
+                    .map(|frame| {
+                        frame.iter().map(|sample| convert(*sample)).sum::<f32>() / channels as f32
+                    })
                     .collect::<Vec<f32>>();
                 if samples.is_empty() {
                     return;
@@ -992,11 +995,9 @@ fn hresult(error: &windows::core::Error) -> String {
     format!("{} ({:#010x})", error.message(), error.code().0 as u32)
 }
 
-/// The shared-mode mix format a WASAPI endpoint reports, read from its raw
-/// `WAVEFORMATEX` bytes, and decoding of its frames to mono `f32`. This is
-/// a private copy of Hex's mix-format decoder for the direct WASAPI paths;
-/// slice W2 owns the shared one in `crate::dsp`.
-const WAVE_FORMAT_PCM: u16 = 0x0001;
+/// Format tags and the subtype tail used to build the extensible float
+/// format handed to and read back from a WASAPI endpoint; decoding its
+/// frames uses the shared [`crate::dsp::MixFormat`].
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 0x0003;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 /// The bytes after `Data1` shared by the KSDATAFORMAT_SUBTYPE GUIDs.
@@ -1020,132 +1021,6 @@ fn float_format_bytes(channels: u16, sample_rate: u32, channel_mask: u32) -> Vec
     bytes.extend(u32::from(WAVE_FORMAT_IEEE_FLOAT).to_le_bytes());
     bytes.extend(SUBTYPE_TAIL);
     bytes
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sample {
-    Float,
-    Int,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct MixFormat {
-    tag: u16,
-    channels: u16,
-    sample_rate: u32,
-    block_align: u16,
-    bits_per_sample: u16,
-    valid_bits: u16,
-    channel_mask: u32,
-    /// `None` when the format tag or subformat is not PCM or IEEE float.
-    sample: Option<Sample>,
-}
-
-impl MixFormat {
-    /// Reads a `WAVEFORMATEX`, and its `WAVEFORMATEXTENSIBLE` tail when the
-    /// tag says so, from `bytes` (little-endian, `18 + cbSize` long).
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        let u16_at = |at: usize| Some(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
-        let u32_at = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
-        let tag = u16_at(0)?;
-        let bits_per_sample = u16_at(14)?;
-        let mut format = Self {
-            tag,
-            channels: u16_at(2)?,
-            sample_rate: u32_at(4)?,
-            block_align: u16_at(12)?,
-            bits_per_sample,
-            valid_bits: bits_per_sample,
-            channel_mask: 0,
-            sample: match tag {
-                WAVE_FORMAT_PCM => Some(Sample::Int),
-                WAVE_FORMAT_IEEE_FLOAT => Some(Sample::Float),
-                _ => None,
-            },
-        };
-        if tag == WAVE_FORMAT_EXTENSIBLE && u16_at(16)? >= 22 {
-            format.valid_bits = u16_at(18)?;
-            format.channel_mask = u32_at(20)?;
-            let subformat = bytes.get(24..40)?;
-            format.sample = if subformat[4..] != SUBTYPE_TAIL {
-                None
-            } else {
-                match u32_at(24)? {
-                    1 => Some(Sample::Int),
-                    3 => Some(Sample::Float),
-                    _ => None,
-                }
-            };
-        }
-        Some(format)
-    }
-
-    /// Bytes per sample, when this format can be decoded.
-    fn sample_bytes(&self) -> Option<usize> {
-        let bytes = usize::from(self.bits_per_sample / 8);
-        let decodable = match self.sample? {
-            Sample::Float => matches!(bytes, 4 | 8),
-            Sample::Int => matches!(bytes, 2..=4),
-        };
-        (decodable
-            && self.channels > 0
-            && usize::from(self.block_align) == bytes * usize::from(self.channels))
-        .then_some(bytes)
-    }
-
-    fn is_decodable(&self) -> bool {
-        self.sample_bytes().is_some()
-    }
-
-    /// Averages each whole frame in `bytes` to one mono sample.
-    fn decode_mono(&self, bytes: &[u8]) -> Vec<f32> {
-        let Some(width) = self.sample_bytes() else {
-            return Vec::new();
-        };
-        let channels = usize::from(self.channels);
-        let decode = |sample: &[u8]| -> f32 {
-            match (self.sample, width) {
-                (Some(Sample::Float), 4) => f32::from_le_bytes(sample.try_into().unwrap_or([0; 4])),
-                (Some(Sample::Float), _) => {
-                    f64::from_le_bytes(sample.try_into().unwrap_or([0; 8])) as f32
-                }
-                (_, 2) => f32::from(i16::from_le_bytes([sample[0], sample[1]])) / 32_768.0,
-                (_, 3) => {
-                    i32::from_le_bytes([0, sample[0], sample[1], sample[2]]) as f32
-                        / 2_147_483_648.0
-                }
-                _ => {
-                    i32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]) as f32
-                        / 2_147_483_648.0
-                }
-            }
-        };
-        bytes
-            .chunks_exact(width * channels)
-            .map(|frame| frame.chunks_exact(width).map(decode).sum::<f32>() / channels as f32)
-            .collect()
-    }
-}
-
-impl std::fmt::Display for MixFormat {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let sample = match self.sample {
-            Some(Sample::Float) => "float",
-            Some(Sample::Int) => "int",
-            None => "unknown",
-        };
-        write!(
-            f,
-            "{} channels, {} Hz, {}-bit {sample} (tag {:#06x}, valid {} bits, block {}, mask {:#x})",
-            self.channels,
-            self.sample_rate,
-            self.bits_per_sample,
-            self.tag,
-            self.valid_bits,
-            self.block_align,
-            self.channel_mask,
-        )
-    }
 }
 
 #[cfg(test)]
@@ -1218,7 +1093,7 @@ mod tests {
                 bits_per_sample: 32,
                 valid_bits: 32,
                 channel_mask: 3,
-                sample: Some(Sample::Float),
+                sample: Some(crate::dsp::Sample::Float),
             }
         );
         assert!(format.is_decodable());

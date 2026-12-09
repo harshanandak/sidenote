@@ -376,7 +376,7 @@ mod tests {
 
         for file in ["system.wav", "microphone.wav"] {
             let track_manifest =
-                crate::track::TrackWriter::create(folder.path().join(file), 16_000)
+                crate::track::TrackWriter::create(&folder.path().join(file), 16_000)
                     .unwrap()
                     .finish()
                     .unwrap();

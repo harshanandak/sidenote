@@ -10,7 +10,6 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, BufWriter},
     path::{Path, PathBuf},
-    time::Duration,
 };
 
 /// A source that resumes after at least this much silence is padded back
@@ -40,6 +39,10 @@ fn mono_i16(sample: f32) -> i16 {
     (sample.clamp(-1.0, 1.0) * 32_767.0).round() as i16
 }
 
+fn wav_io_error(error: hound::Error) -> io::Error {
+    io::Error::other(error)
+}
+
 fn sync_file(path: &Path) -> io::Result<()> {
     OpenOptions::new().write(true).open(path)?.sync_all()
 }
@@ -64,7 +67,8 @@ impl TrackWriter {
                 bits_per_sample: 16,
                 sample_format: SampleFormat::Int,
             },
-        )?;
+        )
+        .map_err(wav_io_error)?;
         let file = match path.file_name() {
             Some(name) => name.to_string_lossy().into_owned(),
             None => path.to_string_lossy().into_owned(),
@@ -113,7 +117,7 @@ impl TrackWriter {
                 duration_ms: missing * 1_000 / rate,
             });
             for _ in 0..missing {
-                writer.write_sample(0_i16)?;
+                writer.write_sample(0_i16).map_err(wav_io_error)?;
             }
             self.manifest.samples += missing;
         }
@@ -122,7 +126,9 @@ impl TrackWriter {
         }
         self.manifest.samples += packet.samples.len() as u64;
         for &sample in &packet.samples {
-            writer.write_sample(mono_i16(sample))?;
+            writer
+                .write_sample(mono_i16(sample))
+                .map_err(wav_io_error)?;
         }
         Ok(())
     }
@@ -135,7 +141,7 @@ impl TrackWriter {
     /// Finalizes the WAV header, syncs the file, and returns the summary.
     pub fn finish(mut self) -> io::Result<TrackManifest> {
         if let Some(writer) = self.writer.take() {
-            writer.finalize()?;
+            writer.finalize().map_err(wav_io_error)?;
         }
         sync_file(&self.path)?;
         Ok(self.manifest)
@@ -147,6 +153,7 @@ mod tests {
     use super::*;
     use crate::Source;
     use crate::capture::{AudioSource, FixtureSource, SourceEvent};
+    use std::time::Duration;
 
     fn packet(source: Source, sample_rate: u32, arrival_us: u64, samples: &[f32]) -> Packet {
         Packet {

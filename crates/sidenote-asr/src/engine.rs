@@ -148,7 +148,7 @@ fn prompt_for(terms: &[String], max_chars: usize) -> Option<String> {
 /// Longest audio, in samples, one run of this model takes whole.
 fn max_audio_chunk_samples(_arch: &str, max_audio_ms: i64) -> Option<usize> {
     let maximum_ms = usize::try_from(max_audio_ms).ok().filter(|ms| *ms > 0)?;
-    maximum_ms.checked_mul(usize::from(ASR_SAMPLE_RATE) / 1_000)
+    maximum_ms.checked_mul(usize::try_from(ASR_SAMPLE_RATE / 1_000).ok()?)
 }
 
 /// Whether `languages` (empty meaning language-agnostic) covers `primary`.
@@ -874,7 +874,7 @@ mod tests {
     fn prompt_budget_keeps_the_first_terms_that_fit() {
         let terms = vec!["alpha".to_string(), "beta".to_string(), "gamma".to_string()];
         assert_eq!(prompt_for(&terms, 500).unwrap(), "alpha, beta, gamma");
-        assert_eq!(prompt_for(&terms, 10).unwrap(), "alpha, beta");
+        assert_eq!(prompt_for(&terms, 11).unwrap(), "alpha, beta");
         assert_eq!(prompt_for(&terms, 4), None);
         assert_eq!(max_audio_chunk_samples("whisper", 0), None);
         assert_eq!(max_audio_chunk_samples("parakeet", 60_000), Some(960_000));

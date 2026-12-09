@@ -198,15 +198,6 @@ fn open_output(
     Ok((stream, config.sample_rate))
 }
 
-/// Averages each frame's channels into one mono sample, dropping any
-/// trailing partial frame. This is a private stand-in for
-/// `crate::dsp::downmix` until slice W2 lands.
-fn downmix<T: Copy>(data: &[T], channels: usize, convert: &impl Fn(T) -> f32) -> Vec<f32> {
-    data.chunks_exact(channels)
-        .map(|frame| frame.iter().map(|&s| convert(s)).sum::<f32>() / channels as f32)
-        .collect()
-}
-
 /// Opens `device` in loopback mode, sending downmixed mono audio.
 ///
 /// A buffer discontinuity (WASAPI's data-discontinuity flag) is reported as
@@ -221,12 +212,13 @@ fn loopback<T: SizedSample + Send + 'static>(
     errors: SyncSender<String>,
     convert: impl Fn(T) -> f32 + Send + 'static,
 ) -> Result<cpal::Stream, RecorderError> {
-    let channels = usize::from(config.channels).max(1);
+    let channels = config.channels.max(1);
     device
         .build_input_stream(
             *config,
             move |data: &[T], _| {
-                let mono = downmix(data, channels, &convert);
+                let converted: Vec<f32> = data.iter().map(|&sample| convert(sample)).collect();
+                let mono = crate::dsp::downmix(&converted, channels);
                 let _ = sender.try_send(mono);
             },
             move |error: cpal::Error| {
@@ -246,8 +238,9 @@ fn loopback<T: SizedSample + Send + 'static>(
 }
 
 /// Converts a device rate to [`crate::ASR_SAMPLE_RATE`] by linear
-/// interpolation. A private interim helper; slice W2's rubato resampler in
-/// `crate::dsp` replaces it once that slice lands.
+/// interpolation, emitting output on every pushed buffer. Loopback packets
+/// are stamped on arrival, so the rubato [`crate::dsp::Resampler`], which
+/// buffers a whole chunk and delays its output, is not used here.
 struct To16k {
     /// Input samples per output sample.
     step: f32,
@@ -298,15 +291,8 @@ impl To16k {
 
 #[cfg(test)]
 mod tests {
-    use super::{To16k, downmix};
+    use super::To16k;
     use crate::ASR_SAMPLE_RATE;
-
-    #[test]
-    fn downmix_averages_channels_and_drops_a_partial_frame() {
-        let stereo = [1.0f32, -1.0, 0.5, 0.5, 9.0];
-        assert_eq!(downmix(&stereo, 2, &|s: f32| s), vec![0.0, 0.5]);
-        assert_eq!(downmix(&stereo[..2], 2, &|s: f32| s * 2.0), vec![0.0]);
-    }
 
     #[test]
     fn to16k_passes_16khz_audio_through_unchanged() {

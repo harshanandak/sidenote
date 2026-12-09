@@ -1595,10 +1595,17 @@ mod tests {
                 (pane[1] + pane[3] - y - h - 78.0).abs() <= 1.0,
                 "generate pill bottom at {size:?}: {pill:?} pane {pane:?}"
             );
-            assert!(
-                (x + w / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
-                "generate pill centre at {size:?}: {pill:?} ask {ask:?}"
-            );
+            if let Some((row, _)) = rt.presented("ask-bar-row") {
+                assert!(
+                    (x + w / 2.0 - row[0] - row[2] / 2.0).abs() <= 1.0,
+                    "generate pill centre at {size:?}: {pill:?} row {row:?} ask {ask:?}"
+                );
+            } else {
+                assert!(
+                    (x + w / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
+                    "generate pill centre at {size:?}: {pill:?} ask {ask:?}"
+                );
+            }
             assert!(
                 y + h <= ask[1],
                 "generate pill inside the bar at {size:?}: {pill:?} ask {ask:?}"
