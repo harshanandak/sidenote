@@ -1914,7 +1914,11 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
     if kind == TranscriptBody::Rows {
         let (words, speakers, minutes) = transcript_stats(&feed);
         surface
-            .child(meeting::transcript_intro((words, speakers, minutes), p))
+            .child(meeting::transcript_intro(
+                (words, speakers, minutes),
+                s.ask_current_live() || s.ask_meeting_id().is_some(),
+                p,
+            ))
             .child(body)
     } else {
         surface.child(body)
