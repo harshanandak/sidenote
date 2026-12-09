@@ -310,7 +310,7 @@ mod tests {
     facts_fixture!(
         live_status_stays_in_one_facts_row_without_banner_or_pill_words,
         |rt| {
-            rt.update(|s, _| layout_status(s, Some(724)));
+            rt.update(|s, _| layout_status(s, Some(754)));
             settle(&mut rt);
             assert_status_once_in_facts(&rt, "Recording");
             assert!(
@@ -323,7 +323,7 @@ mod tests {
             );
             assert_eq!(
                 element(&rt, "recording-pill-time").text.as_deref(),
-                Some("12:04")
+                Some("12:34")
             );
             assert_pill_absent(&rt);
             assert_recorder_banner_gone(&rt);
@@ -453,7 +453,7 @@ mod tests {
             observe_start(&mut rt, Phase::Paused, Some("1800001000000-2"));
             assert_eq!(
                 element(&rt, "meeting-recorded-time").text.as_deref(),
-                Some("Recording · 12:04 recorded")
+                Some("Recording · 12:34 recorded")
             );
             assert_pill_absent(&rt);
             assert!(
@@ -636,7 +636,7 @@ mod tests {
             let open = element(&rt, "recording-open");
             let label = open.label.unwrap();
             assert!(
-                label.contains("12:04"),
+                label.contains("12:34"),
                 "the off-page pill keeps its clock: {label}"
             );
             assert!(rt.find("recording-live-dot").is_some());
@@ -700,7 +700,7 @@ mod tests {
     facts_fixture!(
         header_drops_clock_and_sentence_while_the_nub_shows_them,
         |rt| {
-            rt.update(|s, _| layout_status(s, Some(724)));
+            rt.update(|s, _| layout_status(s, Some(754)));
             settle(&mut rt);
             assert!(rt.find("recording-pill-time").is_some());
             assert!(rt.find("live-recording-clock").is_none());

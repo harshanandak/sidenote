@@ -3359,7 +3359,7 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
         assert_eq!(keyed("live-recording-fact").text.as_deref(), Some("Paused"));
         assert_eq!(
             keyed("live-recorded-duration").text.as_deref(),
-            Some("12:04 recorded")
+            Some("12:34 recorded")
         );
         assert_eq!(
             keyed("transcript-ask-hint").text.as_deref(),
