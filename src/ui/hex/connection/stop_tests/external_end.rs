@@ -320,8 +320,8 @@ fn assert_reopens(api: &Fixture, id: &str, notes: &str) {
     rt.frame(0.0);
     let elements = rt.elements();
     let shows = |text| elements.iter().any(|el| el.text.as_deref() == Some(text));
-    assert!(shows("Ended"));
-    assert!(shows("Recording ended outside Sidenote."));
+    assert!(!shows("Ended"));
+    assert!(!shows("Recording ended outside Sidenote."));
     assert!(!shows("Writing notes"));
     assert!(rt.find("dock-recording-dot").is_none());
     assert!(rt.find("recording-live-dot").is_none());

@@ -3,6 +3,7 @@ use crate::ui::{ALL_AGENTS, State, hex, meeting, scene_agents, sync_scene};
 use sidenote::core::{Meeting, Summary};
 
 const NAME: &str = "saved-meeting-baseline";
+const NO_TASKS_NAME: &str = "saved-meeting-without-tasks";
 const ID: &str = "1793955600000-666";
 const SUMMARY: &str = r#"{
     "schema": 2,
@@ -13,14 +14,30 @@ const SUMMARY: &str = r#"{
     "todo": [{"id": "map-copy", "task": "Share the revised map", "owner": "Mira Sen"}]
 }"#;
 
-pub(in crate::ui) const SCENES: &[Scene] = &[(NAME, baseline)];
+const NO_TASKS_SUMMARY: &str = r#"{
+    "schema": 2,
+    "title": "Planning the bibliothèque open house: volunteer shifts, route maps and the welcome desk for our neighborhood partners",
+    "people": ["Noé Vale", "Mira Sen"],
+    "context": ["Review the route maps and the café welcome desk before the open house. स्वागत!"],
+    "topics": [{"title": "Route maps", "points": [{"text": "Print the revised map for both entrances."}]}]
+}"#;
+
+pub(in crate::ui) const SCENES: &[Scene] = &[(NAME, baseline), (NO_TASKS_NAME, without_tasks)];
 
 fn baseline(s: &mut State) {
+    saved_meeting(s, SUMMARY);
+}
+
+fn without_tasks(s: &mut State) {
+    saved_meeting(s, NO_TASKS_SUMMARY);
+}
+
+fn saved_meeting(s: &mut State, raw: &'static str) {
     assert!(
         crate::ui::isolated(),
         "the Saved Meeting scene requires isolated state"
     );
-    let summary: Summary = serde_json::from_str(SUMMARY).unwrap();
+    let summary: Summary = serde_json::from_str(raw).unwrap();
     s.meetings.push(Meeting {
         folder: s.store.root.join("review-saved-meeting").join(ID),
         device: None,
@@ -28,7 +45,7 @@ fn baseline(s: &mut State) {
         title: summary.title.clone(),
         diary_title: summary.title.clone(),
         summary,
-        summary_raw: SUMMARY.into(),
+        summary_raw: raw.into(),
         draft_raw: String::new(),
         transcript_raw: String::new(),
         routed: None,

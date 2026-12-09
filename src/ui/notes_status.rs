@@ -620,16 +620,20 @@ const TASKS_RETRY: &str = "Not added to projects yet.";
 const TASKS_RETRY_SUBJECT: &str = "Tasks not added to projects yet.";
 const TRANSCRIPT_SAVED: &str = "Your transcript is saved.";
 
+pub(in crate::ui) fn tasks_notice_shown(s: &State, m: &Meeting) -> bool {
+    job(s, m).is_some_and(|job| {
+        matches!(
+            job.state,
+            JobState::Done {
+                tasks_failed: true,
+                ..
+            }
+        )
+    })
+}
+
 pub fn tasks_notice(s: &State, m: &Meeting, p: Palette) -> Option<El> {
-    let j = job(s, m)?;
-    matches!(
-        j.state,
-        JobState::Done {
-            tasks_failed: true,
-            ..
-        }
-    )
-    .then(|| tasks_retry_notice(s, &m.id, TASKS_RETRY, p))
+    tasks_notice_shown(s, m).then(|| tasks_retry_notice(s, &m.id, TASKS_RETRY, p))
 }
 
 fn tasks_retry_notice(s: &State, id: &str, message: &str, p: Palette) -> El {

@@ -70,6 +70,12 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
         None
     };
     let job = s.ai_notes.jobs.get(&m.id).filter(|_| m.device.is_none());
+    if m.device.is_none()
+        && (job.is_some_and(|job| matches!(job.state, JobState::Queued | JobState::Running))
+            || s.pending_notes_submissions.contains_key(&m.id))
+    {
+        return None;
+    }
     let short = || {
         let receipt = |id: &str| core::recording_guard::receipt(&s.store.root, id);
         match receipt(&m.id) {
@@ -83,12 +89,6 @@ fn notes_fact(s: &State, m: &Meeting, p: Palette) -> Option<El> {
     let (label, dot, ink) = match (session.as_ref().map(|session| session.phase), job) {
         (Some(Phase::Recording), _) => return None,
         (Some(Phase::Paused), _) => ("Paused", p.warn, p.ink),
-        (_, Some(job)) if matches!(job.state, JobState::Queued | JobState::Running) => {
-            (notes_status::list_label(job)?, p.soft, p.ink)
-        }
-        _ if m.device.is_none() && s.pending_notes_submissions.contains_key(&m.id) => {
-            ("Preparing notes…", p.soft, p.ink)
-        }
         (_, Some(job)) if notes_status::is_failure(&job.state) => {
             let label = if matches!(job.request, Some(Request::SortAgain | Request::RedoTasks)) {
                 notes_status::label(&job.state)
@@ -370,6 +370,14 @@ fn header(
         back,
         title_action: menu,
         align_action_to_top: super::phone(s),
+        back_overhang: (!super::phone(s) && (super::strip(s) || side >= 30.0)).then_some(
+            if super::strip(s) {
+                38.0
+            } else {
+                side.min(38.0)
+            },
+        ),
+        reading_rhythm: true,
         gutter: side,
         facts: facts_items,
         tabs: view_switch(s, k, m, p),
@@ -768,8 +776,25 @@ fn rail_list(s: &State, list: El, tasks: &[&TaskItem], width: f32, p: Palette) -
         .children(tasks.iter().map(|task| rail_task(s, task, width, p)))
 }
 
-pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
-    let width = s.app_w.get();
+struct RailContent<'a> {
+    folded: Vec<&'a TaskItem>,
+    items: Vec<&'a TaskItem>,
+    task_notice: bool,
+    questions: bool,
+    memory: usize,
+}
+
+impl RailContent<'_> {
+    fn has_content(&self) -> bool {
+        !self.items.is_empty()
+            || !self.folded.is_empty()
+            || self.task_notice
+            || self.questions
+            || self.memory > 0
+    }
+}
+
+fn rail_content<'a>(s: &'a State, m: &'a Meeting) -> RailContent<'a> {
     let visit = &s.meeting_ui.rail;
     let (folded, items): (Vec<_>, Vec<_>) = s
         .tasks
@@ -777,9 +802,32 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
         .iter()
         .filter(|t| t.meeting_id == m.id && !t.manual)
         .partition(|t| t.done && !visit.kept.contains(&t.index));
+    RailContent {
+        folded,
+        items,
+        task_notice: notes_status::tasks_notice_shown(s, m),
+        questions: !m.summary.to_settle.is_empty(),
+        memory: crate::ui::memory::settled::meeting_count(s, m),
+    }
+}
+
+pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
+    let width = s.app_w.get();
+    let visit = &s.meeting_ui.rail;
+    let RailContent {
+        folded,
+        items,
+        task_notice: notice,
+        questions,
+        memory,
+    } = rail_content(s, m);
     let mut tasks_section = rail_section(4.0).key("meeting-tasks-card");
     let mut task_body = col().w_full().gap(8.0);
-    let task_notice = notes_status::tasks_notice(s, m, p);
+    let task_notice = if notice {
+        notes_status::tasks_notice(s, m, p)
+    } else {
+        None
+    };
     let groups: Vec<_> = [(false, "Ours"), (true, "They will")]
         .into_iter()
         .map(|(external, name)| {
@@ -856,7 +904,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
             task_body = task_body.child(rail_list(s, list, &folded, width, p));
         }
     }
-    let questions_card = (!m.summary.to_settle.is_empty()).then(|| {
+    let questions_card = questions.then(|| {
         let count = m.summary.to_settle.len();
         let label = rail_label("Open questions", Some(count), None, p);
         let list = col().w_full().gap(5.0).key("meeting-questions").children(
@@ -890,8 +938,6 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
             .child(label.key("meeting-questions-heading"))
             .child(list)
     });
-    use crate::ui::memory::settled;
-    let memory = settled::meeting_count(s, m);
     let memory_card = (memory > 0).then(|| {
         let label = rail_label("Memory", Some(memory), Some(visit.memory_open), p);
         rail_section(4.0)
@@ -905,7 +951,7 @@ pub(super) fn rail(s: &State, m: &Meeting, p: Palette) -> El {
             .children(
                 visit
                     .memory_open
-                    .then(|| settled::meeting_link(m, memory, p)),
+                    .then(|| crate::ui::memory::settled::meeting_link(m, memory, p)),
             )
     });
     let rail = col()
@@ -969,24 +1015,7 @@ pub(in crate::ui) fn stacked_transcript(s: &State) -> bool {
     let Some(m) = s.current() else {
         return false;
     };
-    let tasks = s
-        .tasks
-        .all
-        .iter()
-        .any(|t| t.meeting_id == m.id && !t.manual);
-    let task_notice = notes_status::job(s, m).is_some_and(|job| {
-        matches!(
-            job.state,
-            core::notes::JobState::Done {
-                tasks_failed: true,
-                ..
-            }
-        )
-    });
-    tasks
-        || task_notice
-        || !m.summary.to_settle.is_empty()
-        || crate::ui::memory::settled::meeting_count(s, m) > 0
+    rail_content(s, m).has_content()
 }
 
 pub(in crate::ui) fn transcript_line_scroll(s: &State) -> &'static str {
@@ -1175,8 +1204,9 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let head = header(s, k, m, side, p, layer, chip);
     let notes = col().min_w(0.0).min_h(0.0).child(head).child(main);
     let mut body = row().key("meeting-grid").w_full().min_w(0.0);
+    let rail_visible = wide && rail_content(s, m).has_content();
     let notes = if strip {
-        let width = if wide {
+        let width = if rail_visible {
             READING_COLUMN + RAIL_GAP + RAIL
         } else {
             READING_COLUMN
@@ -1191,7 +1221,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     };
     // Keep the notes subtree in place when the rail stacks.
     body = body.child(notes);
-    if wide {
+    if rail_visible {
         let tasks = scroll(
             col().pb(24.0).child(
                 col()
@@ -1630,7 +1660,7 @@ mod tests {
                             assert_eq!(rail[2], 304.0);
                             assert_eq!(rail[1], 54.0);
                             if id == &short {
-                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 154.0));
+                                assert_eq!((title[3], facts[3], scroll[1]), (32.0, 20.0, 162.0));
                             }
                         } else {
                             section_absent(&rt, "meeting-rail-scroll");
@@ -1838,25 +1868,34 @@ mod tests {
                 }));
             });
         };
-        for (record, expected) in [
-            (r#"{"state":"queued"}"#, "Summary queued"),
+        for (record, expected, facts_chip) in [
+            (r#"{"state":"queued"}"#, "Summary queued", false),
             (
                 r#"{"state":"queued","message":"waiting for transcript revision"}"#,
                 "Waiting for the transcript",
+                false,
             ),
-            (r#"{"state":"running"}"#, "Writing notes"),
+            (r#"{"state":"running"}"#, "Writing notes", false),
             (
                 r#"{"state":"backend_error","request":"redo_tasks"}"#,
                 "Summary failed",
+                true,
             ),
             (
                 r#"{"state":"done","fallback":false,"tasks_failed":false}"#,
                 "Notes are ready",
+                true,
             ),
         ] {
             std::fs::write(jobs.join(format!("{id}.json")), record).unwrap();
             refresh(&mut rt);
-            shown(&rt, "meeting-notes-state-text", expected);
+            if facts_chip {
+                shown(&rt, "meeting-notes-state-text", expected);
+            } else {
+                section_absent(&rt, "meeting-notes-state-text");
+                let banner = text_under(&rt, "notes-state-banner");
+                assert!(banner.iter().any(|text| text == expected));
+            }
             if expected == "Summary failed" {
                 let banner = text_under(&rt, "notes-state-banner");
                 assert!(banner.iter().any(|text| text == expected));
@@ -1913,8 +1952,12 @@ mod tests {
                     assert_eq!(title.help.as_deref(), Some(name));
                     assert_eq!(title.rect[3], height, "{width}: {name}");
                     let back = element(&rt, "meeting-back");
-                    let back_x = row_x;
-                    let title_x = row_x + 38.0;
+                    let in_gutter = width == 1320.0 || (width == 820.0 && !sidebar_open);
+                    let (back_x, title_x) = if in_gutter {
+                        (row_x - 38.0, row_x)
+                    } else {
+                        (row_x, row_x + 38.0)
+                    };
                     assert_eq!(back.rect, [back_x, row_y + 1.0, 30.0, 30.0]);
                     assert_eq!(back.visible, back.rect);
                     assert_eq!(back.label.as_deref(), Some("Back to Notes"));
@@ -1927,8 +1970,8 @@ mod tests {
                     let facts = rect("meeting-facts-row");
                     let views = rect("meeting-view-row");
                     assert_eq!(facts[1] - (row_y + row_h), 4.0);
-                    assert_eq!(views[1] - (facts[1] + facts[3]), 8.0);
-                    assert_eq!(rect("sec-context")[1] - (views[1] + views[3]), 14.0);
+                    assert_eq!(views[1] - (facts[1] + facts[3]), 14.0);
+                    assert_eq!(rect("sec-context")[1] - (views[1] + views[3]), 16.0);
 
                     let rail = rect("meeting-actions");
                     assert_eq!(rect("meeting-questions-card")[1], rail[1]);
