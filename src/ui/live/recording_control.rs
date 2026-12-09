@@ -2003,6 +2003,48 @@ mod tests {
     }
 
     #[test]
+    fn parts_sync_adopts_a_hex_duration_that_the_timer_keeps_advancing() {
+        let mut state = recording_live(600, 0);
+        let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
+        let recording = status.recording.as_mut().unwrap();
+        recording.id = Some("1800000000000-1".into());
+        recording.elapsed_seconds = Some(42);
+        state.hex.status = Some(Ok(status));
+        state.parts_sync();
+        let live = state.live.as_ref().unwrap();
+        let adopted = live
+            .adopted_duration
+            .as_ref()
+            .expect("parts_sync adopts the observed Hex duration");
+        assert_eq!(adopted.part_id, "1800000000000-1");
+        assert_eq!(adopted.base_ms, 42_000);
+        state.hex.status = Some(Err(sidenote::hex_engine::HexError::Timeout));
+        {
+            let live = state.live.as_mut().unwrap();
+            live.feed
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .lines
+                .push(LiveLine {
+                    seconds: 1,
+                    you: false,
+                    speaker: None,
+                    text: "An invented transcript line".into(),
+                });
+            let adopted = live.adopted_duration.as_mut().unwrap();
+            adopted.wall_ms -= 30_000;
+            adopted.at -= Duration::from_secs(30);
+        }
+        mark_words_at(&mut state, Duration::from_secs(1));
+        let live = state.live.as_ref().unwrap();
+        let secs = recording_elapsed_secs(live, live.session.as_ref().unwrap());
+        assert!(
+            secs > 42,
+            "the timer keeps advancing from the adopted 42s after a probe miss, got {secs}s"
+        );
+    }
+
+    #[test]
     fn mismatched_observation_keeps_recording_while_lines_arrive() {
         let mut state = recording_live(95, 0);
         mark_words_at(&mut state, Duration::from_secs(1));

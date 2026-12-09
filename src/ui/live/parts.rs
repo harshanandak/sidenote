@@ -1057,6 +1057,7 @@ impl State {
             return;
         }
         live.began = Instant::now();
+        live.adopted_duration = None;
         if show_live {
             self.go_home();
             self.live_open = true;
@@ -1159,6 +1160,7 @@ impl State {
                 self.track_notes_request(&pending);
                 if let Some(live) = self.live.as_mut().filter(|_| owns_live) {
                     live.phase = Phase::Making;
+                    live.stopped = Some(Instant::now());
                     live.notes_request = pending;
                     live.generate_after_pause = false;
                     self.hex.error = None;
@@ -1208,4 +1210,48 @@ fn switching_meetings_keeps_the_pending_summary_install_blocker() {
     drop(submission);
     s.hex_installation_checked(sidenote::hex_install::Installation::Incomplete, None);
     assert_eq!(s.install_blocker(), None);
+}
+
+#[test]
+fn entering_making_restamps_stopped_so_the_summary_is_not_immediately_slow() {
+    crate::test_paths::isolate();
+    let root = core::state_dir();
+    let hex = core::meetings_dir();
+    for id in ["100-1", "101-1"] {
+        let part = hex.join(id);
+        std::fs::create_dir_all(&part).unwrap();
+        std::fs::write(
+            part.join("manifest.json"),
+            r#"{"status":"complete","duration_ms":1000}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            part.join("transcript.ndjson"),
+            r#"{"start_ms":0,"end_ms":1000,"text":"Synthetic part","source":"microphone"}"#,
+        )
+        .unwrap();
+    }
+    let mut meeting = Meeting::begin(&root, "100-1", 100).unwrap();
+    meeting.resume(&root, "101-1", 101).unwrap();
+    meeting.pause(&root).unwrap();
+    let mut state = State::new();
+    state.selected = Some("100-1".into());
+    assert!(state.parts_select());
+    let work = state.capture_live_work();
+    state.live.as_mut().unwrap().stopped =
+        Some(Instant::now() - MAKING_SLOW - Duration::from_secs(60));
+    state.meeting_generate();
+    let live = state.live.as_ref().unwrap();
+    assert_eq!(
+        live.phase,
+        Phase::Making,
+        "generate failed with {:?}",
+        state.hex.error
+    );
+    let slow = live.stopped.is_some_and(|t| t.elapsed() > MAKING_SLOW);
+    assert!(
+        !slow,
+        "entering Making restamps stopped, even after an old pause stamp"
+    );
+    let _submission = work.try_recv().expect("summary submission");
 }
