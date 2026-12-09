@@ -7746,7 +7746,9 @@ fn transcript_ask_hint_follows_the_ask_scope_on_saved_and_live_pages() {
         Some("To search this transcript, set Ask to This meeting."),
         "saved meeting, All notes"
     );
+    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
     let mut rt = page_at(DEFAULT_SIZE);
+    hex::SKIP_INSTALL_DETECT.set(detect);
     rt.update(|s, _| {
         s.selected = None;
         super::live::parts_scene(s, "transcript");
@@ -7767,6 +7769,27 @@ fn transcript_ask_hint_follows_the_ask_scope_on_saved_and_live_pages() {
         element(&rt, "transcript-ask-hint").text.as_deref(),
         Some("To search this transcript, set Ask to This meeting."),
         "live meeting, All notes"
+    );
+    rt.update(|s, _| {
+        s.set_ask_scope(false);
+        s.hex.status = Some(Ok(hex_engine_recording()));
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.hex_recording() && !rt.state.ask_settings.live_all);
+    assert_eq!(
+        element(&rt, "transcript-ask-hint").text.as_deref(),
+        Some("To search this transcript, ask below."),
+        "live recording, This meeting"
+    );
+    rt.update(|s, _| s.set_ask_scope(true));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.ask_settings.live_all);
+    assert_eq!(
+        element(&rt, "transcript-ask-hint").text.as_deref(),
+        Some("To search this transcript, set Ask to This meeting."),
+        "live recording, All notes"
     );
 }
 
