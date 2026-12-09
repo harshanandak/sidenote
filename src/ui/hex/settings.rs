@@ -2,7 +2,8 @@
 use super::*;
 use crate::ui::{ai_notes, cards, icons, nav, tasks, widgets::ButtonDisabled};
 use sidenote::core::{
-    CHANNEL, Channel, Feature as AppFeature, TaskGrouping, TasksLayout, UiPrefs, Who,
+    CHANNEL, Channel, Feature as AppFeature, RecorderChoice, TaskGrouping, TasksLayout, UiPrefs,
+    Who,
 };
 use std::collections::BTreeMap;
 
@@ -55,6 +56,8 @@ pub struct Settings {
     kb_base: Option<sidenote::core::Config>,
     kb_error: Option<String>,
     kb_open: bool,
+    pub recorder_microphones: Vec<(String, String)>,
+    pub recorder_microphones_loaded: bool,
     engine: engine::Engine,
     #[cfg(windows)]
     speech_host: host::Form,
@@ -349,6 +352,10 @@ pub fn tick(s: &mut State, _tx: &mut Tx) -> bool {
     }
     if s.on_hex() && s.hex.section == Section::Features && s.hex.shell.kb_base.is_none() {
         load_kb(s);
+        changed = true;
+    }
+    if s.on_hex() && active(s) == (Page::Meetings, 0) && !s.hex.shell.recorder_microphones_loaded {
+        refresh_recorder_microphones(s);
         changed = true;
     }
     if rune::tooling::headless_run().is_none()
@@ -1801,6 +1808,206 @@ fn feature(s: &State, k: &Kit, feature: AppFeature, name: &str, help: &str, p: P
         p,
     )
 }
+fn recorder_saved(s: &mut State) {
+    s.feature_error = None;
+    s.hex.shell.saved = Some(Instant::now() + Duration::from_secs(2));
+}
+
+fn recorder_save_failed(s: &mut State) {
+    s.feature_error = Some("Could not save recorder settings. Try again.".into());
+}
+
+fn set_recorder_choice(s: &mut State, choice: RecorderChoice) {
+    match UiPrefs::save_recorder_choice(&s.store.root, choice) {
+        Ok(()) => {
+            s.hex.recorder_choice = choice;
+            s.hex.shell.recorder_microphones_loaded = false;
+            recorder_saved(s);
+        }
+        Err(_) => recorder_save_failed(s),
+    }
+}
+
+fn set_recorder_microphone(s: &mut State, microphone: Option<String>) {
+    match UiPrefs::save_recorder_microphone(&s.store.root, microphone.clone()) {
+        Ok(()) => {
+            s.hex.recorder_microphone = microphone;
+            recorder_saved(s);
+        }
+        Err(_) => recorder_save_failed(s),
+    }
+}
+
+fn set_recorder_system_audio(s: &mut State, system_audio: bool) {
+    match UiPrefs::save_recorder_system_audio(&s.store.root, system_audio) {
+        Ok(()) => {
+            s.hex.recorder_system_audio = system_audio;
+            recorder_saved(s);
+        }
+        Err(_) => recorder_save_failed(s),
+    }
+}
+
+/// Lists microphones once, when the Recording tab is shown; never on every frame.
+pub(super) fn refresh_recorder_microphones(s: &mut State) {
+    s.hex.shell.recorder_microphones = sidenote::recorder::microphone_devices();
+    s.hex.shell.recorder_microphones_loaded = true;
+}
+
+fn recorder_picker(s: &State, p: Palette) -> El {
+    let options = [
+        (RecorderChoice::Hex, "recorder-hex", "Hex"),
+        (RecorderChoice::Native, "recorder-native", "Built-in"),
+    ];
+    let count = options.len();
+    row()
+        .key("recorder-options")
+        .role("radiogroup")
+        .label("Recorder")
+        .focus_group()
+        .w_full()
+        .gap(12.0)
+        .px(4.0)
+        .py(14.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], p.line)
+        .children(
+            options
+                .into_iter()
+                .enumerate()
+                .map(|(index, (choice, key, label))| {
+                    let selected = s.hex.recorder_choice == choice;
+                    col()
+                        .key(key)
+                        .role("radio")
+                        .label(label)
+                        .position_in_set(index + 1, count)
+                        .focusable(true)
+                        .focus_selected(selected)
+                        .focus_ring(2.0, 1.0, p.accent)
+                        .cursor(rune::Cursor::Pointer)
+                        .items_center()
+                        .px(14.0)
+                        .py(8.0)
+                        .radius(999.0)
+                        .fill(if selected { p.chip } else { Color::TRANSPARENT })
+                        .border(1.0, if selected { p.accent } else { p.line })
+                        .child(roles::CONTROL.line(label, p.ink).key("label").a11y_hidden())
+                        .on_press(move |s: &mut State| set_recorder_choice(s, choice))
+                        .on_key(move |s, event, tx| {
+                            if event.key != Key::Enter || event.mods != Mods::default() {
+                                return false;
+                            }
+                            if !tx.key_repeat() {
+                                set_recorder_choice(s, choice);
+                            }
+                            true
+                        })
+                }),
+        )
+}
+
+fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
+    let devices = &s.hex.shell.recorder_microphones;
+    let microphone_help = if devices.is_empty() {
+        "No microphone list is available here. The built-in recorder uses the system default."
+    } else {
+        "Used by the built-in recorder. Hex chooses its own microphone."
+    };
+    let microphone = if devices.is_empty() {
+        roles::CONTROL.line("System default", p.soft)
+    } else {
+        let mut options = vec!["System default".to_owned()];
+        options.extend(devices.iter().map(|(_, name)| name.clone()));
+        let current = s
+            .hex
+            .recorder_microphone
+            .as_ref()
+            .and_then(|id| devices.iter().find(|(device, _)| device == id))
+            .map(|(_, name)| name.as_str())
+            .unwrap_or("System default");
+        Select::new("recorder-microphone-select", &options)
+            .label("Microphone")
+            .current(Some(current))
+            .appearance(SelectAppearance::Field)
+            .width(short_select_width(s, 180.0))
+            .open(s.hex.select_open.as_deref() == Some("recorder-microphone-select"))
+            .on_toggle(|s: &mut State| {
+                s.hex.select_open = if s.hex.select_open.is_some() {
+                    None
+                } else {
+                    Some("recorder-microphone-select".into())
+                };
+            })
+            .on_close(|s: &mut State| s.hex.select_open = None)
+            .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
+                let microphone = if value == "System default" {
+                    None
+                } else {
+                    s.hex
+                        .shell
+                        .recorder_microphones
+                        .iter()
+                        .find(|(_, name)| name == value)
+                        .map(|(id, _)| id.clone())
+                };
+                set_recorder_microphone(s, microphone);
+                s.hex.select_open = None;
+            })
+            .build(&row_field_kit(k, p), layer)
+    };
+    let system_audio = s.hex.recorder_system_audio;
+    let mut out = col()
+        .w_full()
+        .child(setting_row(
+            s,
+            "recorder-choice-row",
+            "Recorder",
+            "Hex records through the Hex app. Built-in records on this PC without Hex.",
+            recorder_picker(s, p),
+            true,
+            p,
+        ))
+        .child(setting_row(
+            s,
+            "recorder-microphone-row",
+            "Microphone",
+            microphone_help,
+            microphone,
+            false,
+            p,
+        ))
+        .child(setting_row(
+            s,
+            "recorder-system-audio-row",
+            "Record system audio",
+            "Also capture the other side of the call from the system output. Used by the built-in recorder.",
+            Switch::new(system_audio)
+                .label("Record system audio")
+                .hide_label()
+                .on_toggle(move |s: &mut State| {
+                    set_recorder_system_audio(s, !system_audio)
+                })
+                .build(k)
+                .key("recorder-system-audio-toggle"),
+            true,
+            p,
+        ));
+    if s.hex.recorder_choice == RecorderChoice::Native {
+        let note = match sidenote::recorder::native_availability() {
+            sidenote_recorder::Availability::Ready => "Built-in recorder is ready.".to_owned(),
+            sidenote_recorder::Availability::Unavailable(message)
+            | sidenote_recorder::Availability::NeedsSetup(message) => message,
+        };
+        out = out.child(
+            roles::SMALL
+                .wrap(note, p.soft)
+                .padding(14.0)
+                .key("recorder-native-note"),
+        );
+    }
+    out
+}
+
 fn save_labs(s: &mut State, edit: impl FnOnce(&mut sidenote::core::meeting_watch::Labs)) {
     let result = sidenote::core::Config::load_in(&s.store.root).and_then(|mut config| {
         edit(&mut config.labs);
@@ -2805,6 +3012,14 @@ fn body(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>, page: Page, tab: us
             )),
         (Page::Meetings, 0) => col()
             .w_full()
+            .child(hex_group(
+                5,
+                settings_card(
+                    "Recording & Audio",
+                    recording_audio(s, k, p, layer),
+                    p,
+                ),
+            ))
             .child(hex_group(
                 0,
                 settings_card(
@@ -5428,5 +5643,37 @@ pub(super) mod tests {
             assert!(entries.iter().all(|entry| entry.key != key), "{key}");
         }
         assert!(entries.iter().any(|entry| entry.key == "engine-model-en"));
+    }
+
+    #[test]
+    fn recording_and_audio_rows_choose_and_persist_the_recorder() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.store.root = root.path().to_path_buf();
+        state.open_hex();
+        navigate(&mut state, Page::Meetings, 0);
+        assert_eq!(state.hex.recorder_choice, RecorderChoice::Hex);
+        assert!(state.hex.recorder_system_audio);
+        let mut rt = settings_runtime(state, (1334.0, 900.0));
+        assert!(rt.find("recorder-hex").is_some());
+        assert!(rt.find("recorder-native").is_some());
+        assert!(rt.find("recorder-system-audio-toggle").is_some());
+        tap_key(&mut rt, "recorder-native");
+        assert_eq!(rt.state.hex.recorder_choice, RecorderChoice::Native);
+        assert_eq!(
+            UiPrefs::load(root.path()).recorder_choice,
+            RecorderChoice::Native
+        );
+        tap_key(&mut rt, "recorder-system-audio-toggle");
+        assert!(!rt.state.hex.recorder_system_audio);
+        assert!(!UiPrefs::load(root.path()).recorder_system_audio);
+        tap_key(&mut rt, "recorder-hex");
+        assert_eq!(rt.state.hex.recorder_choice, RecorderChoice::Hex);
+        assert_eq!(
+            UiPrefs::load(root.path()).recorder_choice,
+            RecorderChoice::Hex
+        );
+        assert_eq!(rt.state.feature_error, None);
     }
 }
