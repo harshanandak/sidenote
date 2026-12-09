@@ -176,6 +176,42 @@ pub(in crate::ui) fn recording_note(s: &State, p: Palette) -> Option<El> {
             .child(roles::SMALL.wrap(words, p.faint))
     })
 }
+/// Whether `pane` mounts the live page's Ask bar, which carries the
+/// recording nub: never while a Hex stop is pending, and while Making only
+/// for a focused question or a session already on disk.
+pub(in crate::ui) fn live_ask_bar_mounted(s: &State) -> bool {
+    !s.hex_stop_pending()
+        && (s.live.as_ref().map_or(Phase::Recording, |live| live.phase) != Phase::Making
+            || s.question.focused
+            || s.live.as_ref().is_some_and(|live| live.session.is_some()))
+}
+/// Whether the Ask bar carries the recording nub with its clock: the same
+/// recording and paused branches `parts_control` draws the pill in, and only
+/// where `pane` mounts that bar, so the header clock takes over while a stop
+/// is pending and no nub is drawn.
+pub(in crate::ui) fn recording_pill_shown(s: &State) -> bool {
+    if s.on_live() && !live_ask_bar_mounted(s) {
+        return false;
+    }
+    if s.on_live()
+        && s.live
+            .as_ref()
+            .is_some_and(|live| live.phase == super::Phase::Making)
+    {
+        return false;
+    }
+    let m = session(s);
+    let pending_start = m.as_ref().is_some_and(|m| m.pending_start_ms.is_some());
+    if is_recording(s, &m) && !pending_start {
+        return true;
+    }
+    let show_actions = !pending_start
+        || m.as_ref()
+            .is_some_and(|m| m.phase == SavedPhase::Paused && !m.parts.is_empty());
+    show_actions
+        && m.as_ref()
+            .is_some_and(|m| m.phase != SavedPhase::Ended || !m.parts.is_empty())
+}
 pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     use crate::ui::{
         icons,
@@ -519,21 +555,21 @@ mod tests {
             (
                 Some("12:04".into()),
                 None,
-                Some("12:04".into()),
+                None,
                 Some("12:34".into()),
                 "Recording 12:34".into(),
             ),
             (
                 Some("12:34".into()),
                 None,
-                Some("12:34".into()),
+                None,
                 Some("12:34".into()),
                 "Recording 12:34".into(),
             ),
             (
                 Some("12:34".into()),
                 None,
-                Some("12:34".into()),
+                None,
                 Some("12:34".into()),
                 "Recording 12:34".into(),
             ),
@@ -998,6 +1034,36 @@ mod tests {
         assert!(rt.find("live-notes-input").is_some());
         assert!(rt.find("live-view").is_none());
         assert!(rt.find("live-transcript-surface").is_none());
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn stop_wait_keeps_the_header_clock_without_a_nub() {
+        if run_isolated("stop_wait_keeps_the_header_clock_without_a_nub") {
+            return;
+        }
+        let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
+        let _work = rt.state.capture_live_work();
+        rt.update(|_, tx| tx.focus("hex-stop", true));
+        settle_transcript(&mut rt);
+        rt.key(rune::Key::Text(" ".into()).into());
+        settle_transcript(&mut rt);
+        assert!(rt.state.hex_stop_pending());
+        assert_eq!(rt.state.live.as_ref().unwrap().phase, Phase::Recording);
+        let assert_clock_without_nub = |rt: &Runtime<State>| {
+            let clock = transcript_element(rt, "live-recording-clock");
+            assert_eq!(clock.text.as_deref(), Some("12:04"));
+            assert!(
+                rt.find("recording-pill-time").is_none(),
+                "no nub while a stop is pending"
+            );
+            assert!(rt.find("ask-pill").is_none(), "no Ask bar while stopping");
+        };
+        assert_clock_without_nub(&rt);
+        rt.update(|s, _| s.live.as_mut().unwrap().close_failed = true);
+        settle_transcript(&mut rt);
+        assert!(rt.state.hex_stop_pending());
+        assert_clock_without_nub(&rt);
         isolated_process::acknowledge_pass();
     }
 
@@ -1873,7 +1939,7 @@ mod tests {
     }
 
     #[test]
-    fn live_recording_shows_elapsed_time_in_the_header_and_in_the_dock() {
+    fn live_recording_shows_elapsed_time_in_the_dock_not_the_header() {
         crate::test_paths::isolate();
         for (width, height) in [
             (1334.0, 900.0),
@@ -1938,7 +2004,11 @@ mod tests {
                 "the live page already shows the clock at {width} px"
             );
             assert!(rt.find("recording-live-dot").is_none());
-            assert_eq!(keyed("live-recording-clock").text.as_deref(), Some(clock));
+            assert!(
+                rt.find("live-recording-clock").is_none(),
+                "the header repeats the nub clock at {width} px"
+            );
+            assert!(rt.find("live-recording-sentence").is_none());
             assert!(
                 keyed("ask-input").rect[2] >= 90.0,
                 "Ask is squeezed at {width} px with the recording rail"
@@ -1947,7 +2017,7 @@ mod tests {
             let mark = keyed("recording-pill-mark");
             assert!(mark.path.starts_with(&pause.path));
             assert_eq!((mark.rect[2], mark.rect[3]), (22.0, 22.0));
-            assert_eq!(keyed("recording-pill-time").text.as_deref(), Some("12:34"));
+            assert_eq!(keyed("recording-pill-time").text.as_deref(), Some(clock));
             assert!(rt.find("dock-recording-dot").is_none());
         }
     }

@@ -2025,7 +2025,7 @@ fn ask_fade(p: Palette) -> El {
         )
 }
 
-fn recording_facts(s: &State, p: Palette) -> Vec<El> {
+fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {
     let live = s.live.as_ref();
     let status = RecordingStatus::for_live(s, live);
     let attention = matches!(
@@ -2036,7 +2036,8 @@ fn recording_facts(s: &State, p: Palette) -> Vec<El> {
         status,
         RecordingStatus::Starting | RecordingStatus::Paused | RecordingStatus::Stopped
     );
-    let clock = (status == RecordingStatus::Recording)
+    let nub_shown = recording_pill_shown(s);
+    let clock = (!nub_shown && status == RecordingStatus::Recording)
         .then(|| super::nav::recording_clock(s))
         .flatten();
     let notice = if !s.hex_stop_pending()
@@ -2052,10 +2053,11 @@ fn recording_facts(s: &State, p: Palette) -> Vec<El> {
         None
     };
     let sentence = notice.or_else(|| {
-        matches!(
-            status,
-            RecordingStatus::Recording | RecordingStatus::Unknown
-        )
+        (!nub_shown
+            && matches!(
+                status,
+                RecordingStatus::Recording | RecordingStatus::Unknown
+            ))
         .then_some("You can generate notes after pausing.")
     });
     let status_ink = if attention { p.warn } else { p.ink };
@@ -2084,9 +2086,13 @@ fn recording_facts(s: &State, p: Palette) -> Vec<El> {
         .children(sentence.map(|sentence| {
             roles::META
                 .wrap(sentence, p.soft)
+                .shrink()
                 .key("live-recording-sentence")
         }));
     let mut facts = vec![fact];
+    if let Some(saved) = saved {
+        facts.push(saved);
+    }
     if show_duration && let Some(session) = live.and_then(|live| live.session.as_ref()) {
         facts.push(
             roles::META
@@ -2230,7 +2236,7 @@ fn notes_view(
             .key("live-saved")
             .role("status")
     });
-    let head = live_header(s, &heading(s), more, status, p);
+    let head = live_header(s, &heading(s), more, None, status, p);
     let hint = if matches!(
         recording,
         RecordingStatus::StartFailed | RecordingStatus::Unidentified
@@ -2255,7 +2261,7 @@ fn notes_view(
         .key("live-notes-input")
         .w_full()
         .min_h(notes_h)
-        .color(p.ink)
+        .color(p.body)
         .placeholder("\u{2009}Write notes\u{2026}", p.faint)
         .caret(p.ink, k.selection())
         .label("Your notes");
@@ -2272,7 +2278,7 @@ fn notes_view(
         .focus_return("live-title")
         .w_full()
         .items_start()
-        .gap(if narrow { 10.0 } else { 12.0 })
+        .gap(8.0)
         .child(head);
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
         if recording == RecordingStatus::Ended {
@@ -2360,7 +2366,7 @@ fn notes_view(
         c = c.child(roles::META.wrap(hint, p.faint));
     }
     let tabs = tabbed(s);
-    let top = if narrow { 4.0 } else { 10.0 };
+    let top = if narrow { 4.0 } else { 8.0 };
     if tabs {
         c = c.child(live_tab_row(s, k, p).mt(top));
     }
@@ -2383,7 +2389,7 @@ fn notes_view(
         );
     }
     if transcript_open {
-        c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(16.0));
+        c = c.child(live_transcript(s, s.live.as_ref().unwrap(), p).mt(8.0));
     }
     c
 }
@@ -2411,7 +2417,14 @@ fn heading(s: &State) -> String {
         .map_or_else(|| "Meeting".into(), Live::heading)
 }
 
-fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: Palette) -> El {
+fn live_header(
+    s: &State,
+    title: &str,
+    more: Option<El>,
+    status: Option<El>,
+    saved: Option<El>,
+    p: Palette,
+) -> El {
     NoteFrame {
         key_prefix: "live",
         title,
@@ -2428,7 +2441,7 @@ fn live_header(s: &State, title: &str, more: Option<El>, status: Option<El>, p: 
         title_action: more.unwrap_or_else(el),
         align_action_to_top: meeting::phone(s),
         gutter: 0.0,
-        facts: recording_facts(s, p),
+        facts: recording_facts(s, p, saved),
         tabs: el(),
         sections: None,
         status,
@@ -2445,7 +2458,7 @@ fn focusable_heading(title: impl Into<String>) -> El {
 }
 
 fn making_view(s: &State, p: Palette, narrow: bool) -> El {
-    let header = || live_header(s, &heading(s), None, None, p);
+    let header = || live_header(s, &heading(s), None, None, None, p);
     if let Some(session) = s.live.as_ref().and_then(|live| live.session.as_ref()) {
         return col()
             .w_full()
@@ -2613,6 +2626,7 @@ fn making_view(s: &State, p: Palette, narrow: bool) -> El {
             quick.as_deref().unwrap_or(&heading(s)),
             None,
             naming,
+            None,
             p,
         ))
         .child(
@@ -2702,7 +2716,7 @@ fn stopping_view(s: &State, p: Palette, timed_out: bool) -> El {
         .focus_return("live-title")
         .w_full()
         .gap(16.0)
-        .child(live_header(s, &heading(s), None, None, p))
+        .child(live_header(s, &heading(s), None, None, None, p))
         .child(roles::SECTION.wrap(status, p.ink).role("status"))
         .child(roles::SMALL.wrap("You can leave this page", p.soft))
         .children(abandon.then(|| {
@@ -2763,11 +2777,7 @@ pub fn pane(s: &State, k: &Kit, p: Palette, narrow: bool, layer: &mut Vec<El>) -
         .fill(p.bg)
         .child(ask::page_scroll(s, page_shell(doc, None, p), "live-scroll"));
     // An external stop can arrive while the user is typing in Ask.
-    if !stopping
-        && (phase != Phase::Making
-            || s.question.focused
-            || s.live.as_ref().is_some_and(|l| l.session.is_some()))
-    {
+    if live_ask_bar_mounted(s) {
         pane = pane.child(ask_fade(p)).child(bar(s, k, p, layer));
         if let Some(pill) = generate_pill(s, p) {
             pane = pane.child(
@@ -3603,6 +3613,6 @@ pub(super) use parts_scene::scene_over as parts_scene_over;
 mod recording_control;
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) use recording_control::{
-    RecordingStatus, generate_pill, generate_pill_shown, parts_control, recording_elapsed_secs,
-    recording_note, status as parts_status,
+    RecordingStatus, generate_pill, generate_pill_shown, live_ask_bar_mounted, parts_control,
+    recording_elapsed_secs, recording_note, recording_pill_shown, status as parts_status,
 };

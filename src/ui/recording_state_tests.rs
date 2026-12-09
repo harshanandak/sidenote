@@ -253,8 +253,13 @@ fn saved_caption_and_live_facts_show_recording_and_pause_in_their_own_headers() 
         element(&rt, "live-recording-fact").text.as_deref(),
         Some("Recording")
     );
+    assert!(
+        rt.find("live-recording-clock").is_none(),
+        "the header repeats the nub clock"
+    );
+    assert!(rt.find("live-recording-sentence").is_none());
     assert_eq!(
-        element(&rt, "live-recording-clock").text.as_deref(),
+        element(&rt, "recording-pill-time").text.as_deref(),
         Some("12:04")
     );
     rt.update(|s, _| s.parts_paused());

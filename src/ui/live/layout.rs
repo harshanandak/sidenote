@@ -1,7 +1,7 @@
 mod tests {
     use super::super::{LiveTab, Phase, Saving, TextEdit, parts_scene, parts_scene::layout_status};
     use crate::ui::{
-        State, ask_switch_tests::hex_engine_recording, hex, isolated_process, nav, view,
+        State, ask_switch_tests::hex_engine_recording, hex, isolated_process, nav, theme, view,
     };
     use rune::{ElementInfo, Env, Runtime};
     use sidenote::core::{
@@ -308,13 +308,17 @@ mod tests {
             rt.update(|s, _| layout_status(s, Some(724)));
             settle(&mut rt);
             assert_status_once_in_facts(&rt, "Recording");
-            assert_eq!(
-                element(&rt, "live-recording-clock").text.as_deref(),
-                Some("12:04")
+            assert!(
+                rt.find("live-recording-clock").is_none(),
+                "the header repeats the nub clock"
+            );
+            assert!(
+                rt.find("live-recording-sentence").is_none(),
+                "the header repeats the nub state"
             );
             assert_eq!(
-                element(&rt, "live-recording-sentence").text.as_deref(),
-                Some("You can generate notes after pausing.")
+                element(&rt, "recording-pill-time").text.as_deref(),
+                Some("12:04")
             );
             assert_pill_absent(&rt);
             assert_recorder_banner_gone(&rt);
@@ -454,6 +458,10 @@ mod tests {
         |rt| {
             observe_start(&mut rt, Phase::Starting, None);
             assert_fact(&rt, "Recording");
+            assert!(
+                rt.find("recording-pill-time").is_none(),
+                "no nub is shown while the start is unadopted"
+            );
             assert_eq!(
                 element(&rt, "live-recording-clock").text.as_deref(),
                 Some("0:01")
@@ -498,7 +506,11 @@ mod tests {
         rt.update(|s, _| layout_status(s, Some(760)));
         settle(&mut rt);
         assert_eq!(words(&rt, "live-recording-fact"), "Recording");
-        assert_eq!(words(&rt, "live-recording-clock"), "12:40");
+        assert!(
+            rt.find("live-recording-clock").is_none(),
+            "the header repeats the nub clock"
+        );
+        assert_eq!(words(&rt, "recording-pill-time"), "12:40");
         rt.update(|s, _| layout_status(s, None));
         settle(&mut rt);
         let unknown = words(&rt, "live-recording-fact");
@@ -624,28 +636,96 @@ mod tests {
         }
     );
 
-    facts_fixture!(live_facts_sentence_stays_inside_the_row_at_360, |rt| {
+    facts_fixture!(live_facts_row_stays_inside_its_row_at_360, |rt| {
         rt.set_viewport((360.0, 780.0), 1.0);
         rt.update(|s, _| {
             s.sidebar_open.set(false);
             s.drawer_open.set(false);
         });
         settle(&mut rt);
+        assert!(rt.find("live-recording-sentence").is_none());
+        assert!(rt.find("live-recording-clock").is_none());
         let row = element(&rt, "live-facts-row").rect;
-        let sentence = element(&rt, "live-recording-sentence").rect;
+        let fact = element(&rt, "live-recording-fact").rect;
         assert!(
-            sentence[0] >= row[0] - 0.01,
-            "sentence starts outside the row: {sentence:?} vs {row:?}"
+            fact[0] >= row[0] - 0.01,
+            "fact starts outside the row: {fact:?} vs {row:?}"
         );
         assert!(
-            sentence[0] + sentence[2] <= row[0] + row[2] + 0.01,
-            "sentence ends outside the row: {sentence:?} vs {row:?}"
+            fact[0] + fact[2] <= row[0] + row[2] + 0.01,
+            "fact ends outside the row: {fact:?} vs {row:?}"
         );
         assert!(
-            sentence[1] >= row[1] - 0.01 && sentence[1] + sentence[3] <= row[1] + row[3] + 0.01,
-            "sentence overflows the row vertically: {sentence:?} vs {row:?}"
+            fact[1] >= row[1] - 0.01 && fact[1] + fact[3] <= row[1] + row[3] + 0.01,
+            "fact overflows the row vertically: {fact:?} vs {row:?}"
         );
     });
+
+    facts_fixture!(notice_sentence_stays_inside_the_facts_row_at_360, |rt| {
+        rt.set_viewport((360.0, 780.0), 1.0);
+        rt.update(|s, _| {
+            s.sidebar_open.set(false);
+            s.drawer_open.set(false);
+        });
+        settle(&mut rt);
+        stale_checking_status(&mut rt);
+        assert_fact(&rt, "Checking the recording\u{2026}");
+        let sentence = element(&rt, "live-recording-sentence");
+        assert_eq!(
+            sentence.text.as_deref(),
+            Some("Pause will check the recording before stopping it.")
+        );
+        let row = element(&rt, "live-facts-row").rect;
+        let rect = sentence.rect;
+        assert!(
+            rect[0] >= row[0] - 0.01 && rect[0] + rect[2] <= row[0] + row[2] + 0.01,
+            "sentence escapes the facts row horizontally: {rect:?} vs {row:?}"
+        );
+        assert!(
+            rect[1] >= row[1] - 0.01 && rect[1] + rect[3] <= row[1] + row[3] + 0.01,
+            "sentence escapes the facts row vertically: {rect:?} vs {row:?}"
+        );
+    });
+
+    facts_fixture!(
+        header_drops_clock_and_sentence_while_the_nub_shows_them,
+        |rt| {
+            rt.update(|s, _| layout_status(s, Some(724)));
+            settle(&mut rt);
+            assert!(rt.find("recording-pill-time").is_some());
+            assert!(rt.find("live-recording-clock").is_none());
+            assert!(rt.find("live-recording-sentence").is_none());
+            assert_fact(&rt, "Recording");
+        }
+    );
+
+    facts_fixture!(
+        saved_in_the_facts_row_never_shifts_the_notes_body_and_editor_uses_body_colour,
+        |rt| {
+            rt.update(|s, _| s.live.as_mut().unwrap().saving = Saving::Quiet);
+            settle(&mut rt);
+            assert!(rt.find("live-saved").is_none());
+            let before = element(&rt, "live-notes").rect;
+            let editor = element(&rt, "live-notes-input");
+            assert_eq!(editor.text.as_deref(), Some(DRAFT));
+            let palette = theme::palette(rt.state.theme_mode.is_dark(true));
+            assert_eq!(editor.text_color, Some(palette.body));
+            assert_ne!(editor.text_color, Some(palette.ink));
+            rt.update(|s, _| s.live.as_mut().unwrap().saving = Saving::Saved);
+            settle(&mut rt);
+            assert_eq!(element(&rt, "live-saved").text.as_deref(), Some("Saved"));
+            let saved = element(&rt, "live-saved");
+            assert_eq!(saved.role, "status");
+            let facts_row = format!("{}/", element(&rt, "live-facts-row").path);
+            assert!(saved.path.starts_with(&facts_row));
+            assert_eq!(
+                element(&rt, "live-notes").rect[1],
+                before[1],
+                "Saved appearing must not move the notes body: {before:?}"
+            );
+            assert_eq!(element(&rt, "live-notes").rect, before);
+        }
+    );
 
     facts_fixture!(
         an_ended_live_page_keeps_the_dot_while_hex_records_another_meeting,
