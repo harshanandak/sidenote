@@ -22,6 +22,7 @@ use serde_json::Value;
 pub use settings::{
     nav_docked, nav_open, sidebar as settings_sidebar, tick as settings_tick, toggle_nav,
 };
+use sidenote::core::RecorderChoice;
 use sidenote::core::meeting_parts::{Meeting, PendingStartRecovery};
 use sidenote::hex_engine::{
     AudioRetention, Capabilities, EngineState, Feature, HexEngine, HexError, ModelInfo, ModelState,
@@ -32,7 +33,10 @@ use sidenote::hex_install::{Installation, State as InstallState};
 use std::{
     collections::{HashMap, HashSet},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::mpsc::{self, RecvTimeoutError, Sender, TryRecvError},
+    sync::{
+        Arc,
+        mpsc::{self, RecvTimeoutError, Sender, TryRecvError},
+    },
     thread,
     time::{Duration, Instant, SystemTime},
 };
@@ -322,8 +326,60 @@ fn plain(e: &HexError) -> &'static str {
                 "Could not confirm this recording. Stop was not confirmed. Stop it from Hex."
             }
             Some("not-recording") => "Hex says no meeting is recording.",
+            Some("native-unavailable") => {
+                "Built-in recorder is unavailable. The sidenote-asr worker or a GGUF model may be missing: see Settings, Meetings, Recording and Audio."
+            }
+            Some("native-not-recording") => "No built-in recording is active.",
             _ => "Hex could not do that.",
         },
+    }
+}
+
+/// Maps a built-in recorder start onto the outcome the live flow already handles.
+/// The precise missing-piece detail stays on the `RecorderError` and in Settings;
+/// the live flow's error words are static, so they name the likely cause.
+fn map_native_start(
+    result: Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError>,
+) -> StartOutcome {
+    match result {
+        Ok(id) => StartOutcome::AcceptedConfirmed(id.as_str().to_owned()),
+        Err(sidenote_recorder::RecorderError::Busy) => StartOutcome::Failed {
+            kind: StartFailure::Busy,
+            error: HexError::Failed {
+                code: Some("busy".into()),
+                stderr_summary: "Built-in recorder is busy.",
+            },
+        },
+        Err(_) => StartOutcome::Failed {
+            kind: StartFailure::Unavailable,
+            error: HexError::Failed {
+                code: Some("native-unavailable".into()),
+                stderr_summary: "Built-in recorder is unavailable.",
+            },
+        },
+    }
+}
+
+/// Maps a built-in recorder stop onto the stop result the live flow already handles.
+fn map_native_stop(
+    result: Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError>,
+) -> RecordStopResult {
+    match result {
+        Ok(_) => (None, Ok(())),
+        Err(sidenote_recorder::RecorderError::NotRecording) => (
+            None,
+            Err(HexError::Failed {
+                code: Some("native-not-recording".into()),
+                stderr_summary: "No built-in recording is active.",
+            }),
+        ),
+        Err(_) => (
+            None,
+            Err(HexError::Failed {
+                code: Some("native-unavailable".into()),
+                stderr_summary: "Built-in recorder could not stop.",
+            }),
+        ),
     }
 }
 
@@ -344,6 +400,14 @@ pub struct HexState {
     pub(super) setup_on_missing: bool,
     install: InstallState,
     engine: HexEngine,
+    /// Which backend records, mirrored from persisted `UiPrefs` at startup.
+    pub(super) recorder_choice: RecorderChoice,
+    /// Microphone endpoint for the built-in recorder; `None` is the system default.
+    pub(super) recorder_microphone: Option<String>,
+    /// Whether the built-in recorder also captures system audio.
+    pub(super) recorder_system_audio: bool,
+    /// The live built-in recorder, kept while its recording runs.
+    pub(super) native_recorder: Option<Arc<dyn sidenote::recorder::RecorderBackend>>,
     /// Tells the forwarder thread when the window is shown or hidden.
     visibility: Option<Sender<bool>>,
     visible: bool,
@@ -431,6 +495,10 @@ impl Default for HexState {
             setup_on_missing: true,
             install: InstallState::default(),
             engine: HexEngine::new(),
+            recorder_choice: RecorderChoice::Hex,
+            recorder_microphone: None,
+            recorder_system_audio: true,
+            native_recorder: None,
             visibility: None,
             visible: false,
             status: None,
@@ -1043,6 +1111,7 @@ impl State {
                             | StartFailure::OtherRefusal,
                         error,
                     } => {
+                        self.hex.native_recorder = None;
                         self.hex_retire_start(plain(&error));
                         return;
                     }
@@ -1949,21 +2018,44 @@ impl State {
         }
     }
 
+    /// The backend the persisted choice selects, for live start/stop/status/levels.
+    /// The native backend is the retained live recorder when one is recording.
+    pub(super) fn recorder_backend(&self) -> Arc<dyn sidenote::recorder::RecorderBackend> {
+        match self.hex.recorder_choice {
+            RecorderChoice::Hex => Arc::new(sidenote::recorder::hex_backend::HexBackend::new(
+                self.hex.engine.clone(),
+            )),
+            RecorderChoice::Native => self
+                .hex
+                .native_recorder
+                .clone()
+                .unwrap_or_else(sidenote::recorder::native_backend),
+        }
+    }
+
+    pub(super) fn recorder_status(
+        &self,
+    ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError> {
+        self.recorder_backend().status()
+    }
+
     pub fn hex_record_start(&mut self) {
         if self.hex.start_command.is_some() || self.hex_start_needs_recheck() {
             self.hex.connection.finish_action();
             return;
         }
+        let native = self.hex.recorder_choice == RecorderChoice::Native;
         if !super::updates::listener_ready(self)
-            || self.hex.installation_blocker().is_some()
             || self.hex_record_busy()
-            || self.hex.connection.slow(&self.hex.status)
-            || !self.hex.can(Feature::RecordStart)
-            || self.hex.recording().is_some()
-            || self
-                .hex
-                .state()
-                .is_some_and(|state| state.labs.state("meetings") == Some(false))
+            || (!native
+                && (self.hex.installation_blocker().is_some()
+                    || self.hex.connection.slow(&self.hex.status)
+                    || !self.hex.can(Feature::RecordStart)
+                    || self.hex.recording().is_some()
+                    || self
+                        .hex
+                        .state()
+                        .is_some_and(|state| state.labs.state("meetings") == Some(false))))
         {
             self.hex_retire_start(START_CONFIRMATION_MISSING);
             self.hex.connection.finish_action();
@@ -1988,6 +2080,19 @@ impl State {
             meeting: self.hex_live_meeting_id().map(str::to_owned),
             retired: false,
         });
+        if native {
+            let backend = sidenote::recorder::native_backend();
+            self.hex.native_recorder = Some(Arc::clone(&backend));
+            let request = sidenote_recorder::StartRequest {
+                title: None,
+                microphone: self.hex.recorder_microphone.clone(),
+                system_audio: self.hex.recorder_system_audio,
+            };
+            self.hex_spawn_record_command(RecordCommand::Start(sequence), move |_engine| {
+                Msg::StartDone(sequence, map_native_start(backend.start(&request)))
+            });
+            return;
+        }
         self.hex_spawn_record_command(RecordCommand::Start(sequence), move |engine| {
             Msg::StartDone(sequence, engine.record_start(None, &cached))
         });
@@ -2053,6 +2158,10 @@ impl State {
         generate_notes: bool,
         stop: impl FnOnce(&HexEngine, &str, &Capabilities) -> RecordStopResult + Send + 'static,
     ) {
+        if self.hex.recorder_choice == RecorderChoice::Native {
+            self.hex_submit_stop_native(displayed_id, generate_notes);
+            return;
+        }
         if self.hex_stop_pending() {
             return;
         }
@@ -2112,6 +2221,67 @@ impl State {
             guard.finish(completion);
         }) {
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
+        }
+    }
+
+    /// Built-in stop: the same live tail as Hex stop, over the chosen backend.
+    /// Scoped per-part and observed stops have no native equivalent yet, so a
+    /// native pause is a plain stop of the active recording.
+    fn hex_submit_stop_native(&mut self, displayed_id: Option<String>, generate_notes: bool) {
+        if self.hex_stop_pending() {
+            return;
+        }
+        let backend = self.recorder_backend();
+        let expected_id = match self.recorder_status() {
+            Ok(sidenote_recorder::RecorderStatus::Recording { id, .. })
+            | Ok(sidenote_recorder::RecorderStatus::Starting(id))
+            | Ok(sidenote_recorder::RecorderStatus::Finishing(id)) => id.as_str().to_owned(),
+            _ => {
+                self.hex.error = Some("No built-in recording is active.");
+                return;
+            }
+        };
+        if displayed_id
+            .as_deref()
+            .is_some_and(|displayed| displayed != expected_id)
+        {
+            self.hex.error =
+                Some("The recording changed before Stop was pressed. Stop was not sent.");
+            return;
+        }
+        let Some(native_id) = sidenote_recorder::RecordingId::new(expected_id.clone()) else {
+            self.hex.error = Some("No built-in recording is active.");
+            return;
+        };
+        let pressed = Instant::now();
+        let pressed_at = chrono::Utc::now().timestamp_millis();
+        self.live_flush();
+        self.hex.record_busy = true;
+        self.hex.error = None;
+        let recording = self.live.as_mut().map_or(0, |live| {
+            if live.session.is_none() {
+                live.notes_response_time =
+                    super::Operation::at(super::TimedAction::Notes, pressed).defer();
+            }
+            live.recording_id
+        });
+        self.hex_begin_stop(recording, pressed, true);
+        self.hex_bind_stop_input(&expected_id, pressed_at, generate_notes);
+        let command = RecordCommand::Stop(recording);
+        let failure = Msg::RecordDispatchFailed(command);
+        let mut guard = super::edit_worker::CompletionGuard::new(self, Event::Hex, failure);
+        if self.live_work(move || {
+            let completion = command.run(|| {
+                let (status, result) = map_native_stop(backend.stop(&native_id));
+                Msg::Done(
+                    Action::Stop(recording, StopReply::boxed(pressed, status)),
+                    result,
+                )
+            });
+            guard.finish(completion);
+        }) {
+            self.hex.notes_stop_recording = generate_notes.then_some(recording);
+            self.hex.native_recorder = None;
         }
     }
 
@@ -4402,5 +4572,49 @@ pub(super) mod notes_stop_tests {
         assert!(matches!(work.try_recv(), Err(TryRecvError::Empty)));
         assert_eq!(notes::status(PART), Some(notes::JobState::Queued));
         assert_eq!(notes::status("200-2"), None);
+    }
+
+    #[test]
+    fn native_start_and_stop_map_onto_the_live_outcomes() {
+        let id = sidenote_recorder::RecordingId::new("1765262400000-1").unwrap();
+        assert!(matches!(
+            map_native_start(Ok(id.clone())),
+            StartOutcome::AcceptedConfirmed(raw) if raw == "1765262400000-1"
+        ));
+        assert!(matches!(
+            map_native_start(Err(sidenote_recorder::RecorderError::Busy)),
+            StartOutcome::Failed {
+                kind: StartFailure::Busy,
+                ..
+            }
+        ));
+        assert!(matches!(
+            map_native_start(Err(sidenote_recorder::RecorderError::Unavailable(
+                "missing".into()
+            ))),
+            StartOutcome::Failed {
+                kind: StartFailure::Unavailable,
+                error: HexError::Failed {
+                    code: Some(code),
+                    ..
+                },
+            } if code.as_deref() == Some("native-unavailable")
+        ));
+        let report = sidenote_recorder::StopReport {
+            id,
+            duration_ms: Some(1000),
+        };
+        let (sample, result) = map_native_stop(Ok(report));
+        assert!(sample.is_none());
+        assert_eq!(result, Ok(()));
+        let (sample, result) = map_native_stop(Err(sidenote_recorder::RecorderError::NotRecording));
+        assert!(sample.is_none());
+        assert!(matches!(
+            result,
+            Err(HexError::Failed {
+                code: Some(ref code),
+                ..
+            }) if code == "native-not-recording"
+        ));
     }
 }

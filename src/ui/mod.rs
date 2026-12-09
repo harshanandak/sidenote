@@ -700,6 +700,9 @@ impl State {
                 .unwrap_or_default()
         };
         s.hex.shell.device_name = TextEdit::new(&device_name);
+        s.hex.recorder_choice = prefs.recorder_choice;
+        s.hex.recorder_microphone = prefs.recorder_microphone.clone();
+        s.hex.recorder_system_audio = prefs.recorder_system_audio;
         match core::relay_preview::Settings::load(&s.store.root) {
             Ok(settings) => {
                 s.hex.shell.relay_address = TextEdit::new(&settings.address);
