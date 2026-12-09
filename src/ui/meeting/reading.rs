@@ -1479,6 +1479,15 @@ mod tests {
             .unwrap_or_else(|| panic!("missing {key}"))
     }
 
+    fn text_under(rt: &Runtime<State>, key: &str) -> Vec<String> {
+        let path = element(rt, key).path + "/";
+        rt.elements()
+            .into_iter()
+            .filter(|item| item.path.starts_with(&path))
+            .filter_map(|item| item.text)
+            .collect()
+    }
+
     fn reading_page(id: &str, width: f32, session: Option<live::Live>) -> Runtime<State> {
         reading_page_at(Some(id), (width, 600.0), session)
     }
@@ -1787,14 +1796,6 @@ mod tests {
             assert_eq!(element(&rt, &key).selected.as_deref(), Some(question));
         }
         assert!(element(&rt, "sec-next-steps").rect[1] > y);
-        let text_under = |rt: &Runtime<State>, key: &str| {
-            let path = element(rt, key).path + "/";
-            rt.elements()
-                .into_iter()
-                .filter(|item| item.path.starts_with(&path))
-                .filter_map(|item| item.text)
-                .collect::<Vec<_>>()
-        };
         let task_copy = |rt: &Runtime<State>, i: usize, owner: &str, title: &str| {
             let steps = text_under(rt, &format!("meeting-next-step-{i}"));
             let rail = text_under(rt, &format!("meeting-task-{i}"));
