@@ -640,7 +640,16 @@ fn clock(seconds: u64) -> String {
     }
 }
 
-fn elapsed(r: &Recording) -> Option<u64> {
+/// Seconds into the recording: from `since` against the scene clock in a render
+/// scene, so a scene never reads the wall clock, and from the wall clock otherwise.
+fn elapsed(s: &State, r: &Recording) -> Option<u64> {
+    if let Some(now) = s.live.as_ref().and_then(|live| live.scene_system_now()) {
+        return r
+            .since
+            .and_then(|t| now.duration_since(t).ok())
+            .map(|d| d.as_secs())
+            .or(r.elapsed_seconds);
+    }
     r.since
         .and_then(|t| SystemTime::now().duration_since(t).ok())
         .map(|d| d.as_secs())
@@ -1580,6 +1589,35 @@ impl State {
         }
         expired | self.hex.connection.tick(tx, now) | self.hex_stop_tick(now, tx)
     }
+
+    /// Hex reported not running, or its last good answer expired, and no recording is
+    /// remembered: the state a user trigger may re-probe. Connected and recording
+    /// states never qualify.
+    fn hex_unreachable_for_probe(&self) -> bool {
+        (self.hex.stopped() || self.hex.connection.stopped() || self.hex.connection.expired())
+            && !self.hex_recording()
+            && !self.hex_stop_pending()
+            && !self.hex.record_busy
+    }
+
+    /// Requests an immediate status sample through the existing watcher sample path,
+    /// debounced to one per second while Hex is unreachable.
+    pub(super) fn hex_trigger_probe_at(&mut self, now: Instant) -> bool {
+        let unreachable = self.hex_unreachable_for_probe();
+        if !self.hex.connection.request_trigger_probe(now, unreachable) {
+            return false;
+        }
+        if super::isolated() {
+            return true;
+        }
+        self.hex_spawn(|engine| Msg::ObservedStatus(sample_status(|| engine.status())))
+    }
+
+    /// The focus and hover trigger used by the window and the New meeting button.
+    pub(super) fn hex_trigger_probe(&mut self) -> bool {
+        self.hex_trigger_probe_at(Instant::now())
+    }
+
     fn hex_live_meeting_id(&self) -> Option<&str> {
         Some(self.live.as_ref()?.session.as_ref()?.id.as_str())
     }
@@ -2352,7 +2390,7 @@ fn indicator(s: &State, p: Palette) -> (Color, String) {
         return match (&st.recording, st.dictating) {
             (Some(r), _) => (
                 p.warn,
-                match elapsed(r) {
+                match elapsed(s, r) {
                     Some(sec) => format!("Recording {}", clock(sec)),
                     None => "Recording".into(),
                 },
@@ -2395,7 +2433,7 @@ pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {
 
 /// The elapsed time of the running recording, as `12:34`.
 pub fn recording_clock(s: &State) -> Option<String> {
-    s.hex.recording().and_then(elapsed).map(clock)
+    s.hex.recording().and_then(|r| elapsed(s, r)).map(clock)
 }
 
 /// When the running recording began, by the wall clock. The flag is true when Hex gave the start

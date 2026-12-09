@@ -561,6 +561,67 @@ fn unknown_status_does_not_offer_to_open_an_installed_hex() {
 }
 
 #[test]
+fn focus_trigger_requests_an_immediate_probe_while_not_running() {
+    crate::test_paths::isolate();
+    let (mut state, mut client) = setup([Err(HexError::HexNotRunning)], false);
+    client.poll(&mut state);
+    client.poll(&mut state);
+    assert!(state.hex.stopped(), "fixture is in the not-running state");
+    let now = Instant::now();
+    assert!(
+        state.hex_trigger_probe_at(now),
+        "a focus trigger requests a probe at once, without waiting out the retry interval"
+    );
+    assert_eq!(state.hex.connection.trigger_probe_at(), Some(now));
+}
+
+#[test]
+fn a_second_trigger_within_one_second_requests_no_further_probe() {
+    crate::test_paths::isolate();
+    let (mut state, mut client) = setup([Err(HexError::HexNotRunning)], false);
+    client.poll(&mut state);
+    client.poll(&mut state);
+    let now = Instant::now();
+    assert!(state.hex_trigger_probe_at(now));
+    assert!(
+        !state.hex_trigger_probe_at(now + Duration::from_millis(500)),
+        "a second trigger inside the debounce window requests no probe"
+    );
+    assert_eq!(
+        state.hex.connection.trigger_probe_at(),
+        Some(now),
+        "the debounced trigger leaves the first probe time untouched"
+    );
+    assert!(
+        state.hex_trigger_probe_at(now + TRIGGER_PROBE_DEBOUNCE),
+        "a trigger once the debounce window passes requests a probe again"
+    );
+}
+
+#[test]
+fn no_trigger_requests_a_probe_while_connected_or_recording() {
+    crate::test_paths::isolate();
+    let now = Instant::now();
+    let (mut idle, mut idle_client) = setup([], false);
+    idle_client.poll(&mut idle);
+    assert!(idle.hex_running() && !idle.hex_recording());
+    assert!(
+        !idle.hex_trigger_probe_at(now),
+        "a connected state requests no probe"
+    );
+    assert_eq!(idle.hex.connection.trigger_probe_at(), None);
+
+    let (mut recording, mut recording_client) = setup([], true);
+    recording_client.poll(&mut recording);
+    assert!(recording.hex_recording());
+    assert!(
+        !recording.hex_trigger_probe_at(now),
+        "a recording state requests no probe"
+    );
+    assert_eq!(recording.hex.connection.trigger_probe_at(), None);
+}
+
+#[test]
 fn recorder_ready_duplicate_entry_keeps_the_pending_action_sequence() {
     crate::test_paths::isolate();
     let mut connection = Connection::default();
