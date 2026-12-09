@@ -1890,11 +1890,11 @@ fn recorder_picker(s: &State, p: Palette) -> El {
                         .py(8.0)
                         .radius(999.0)
                         .fill(if selected { p.chip } else { Color::TRANSPARENT })
-                        .border(1.0, if selected { p.accent } else { p.line })
+                        .border(1.0, if selected { p.ink } else { p.line })
                         .child(roles::CONTROL.line(label, p.ink).key("label").a11y_hidden())
                         .on_press(move |s: &mut State| set_recorder_choice(s, choice))
                         .on_key(move |s, event, tx| {
-                            if event.key != Key::Enter || event.mods != Mods::default() {
+                            if event.key != Key::Enter || event.mods != rune::Mods::default() {
                                 return false;
                             }
                             if !tx.key_repeat() {

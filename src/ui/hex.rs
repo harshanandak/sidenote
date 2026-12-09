@@ -4598,7 +4598,7 @@ pub(super) mod notes_stop_tests {
                     code: Some(code),
                     ..
                 },
-            } if code.as_deref() == Some("native-unavailable")
+            } if code == "native-unavailable"
         ));
         let report = sidenote_recorder::StopReport {
             id,

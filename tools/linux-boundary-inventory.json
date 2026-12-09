@@ -369,7 +369,7 @@
 
   "src/core/tasks_v2.rs": "9face6906b8a469b159003a7e1e8056207de83433c9e6312fc7a95ee95268b35",
 
-  "src/core/ui_prefs.rs": "fcda1269ee853abcf2bfb175828ed4d3d04dd61e08f4c0af5701ace3082c5795",
+  "src/core/ui_prefs.rs": "335848d3385c2d396c7c7b5e2c7c22fe2963c1506cd2feb905e2b68da6f8ecd6",
 
   "src/desktop/startup.rs": "78c96cf9dd9d501ec7fdc81ef7b91f79bd9e1cbc700418717ee696f4d4bf2830",
 
@@ -437,6 +437,8 @@
 
   "src/platform/windows/update_processes.rs": "1d0788b311d32fc0a43e58fa0a38f1ce4220686777e0e4be419a82163c16abde",
 
+  "src/recorder.rs": "38b33a3a47101fd3c4da2044c25e0ed3ec559c07f8a25dfede517c37163c8f4d",
+
   "src/recorder/hex_backend.rs": "239893ac0c1dd0e00325ea605ee219be0ca8cdfc5ec97b526fe4d922116a4804",
 
   "src/response_time.rs": "ffc77eeb615ada46bf5d738cbce5ff86e6cfdeb46b48b31f033fcd1f11a2b311",
@@ -495,7 +497,7 @@
 
   "src/ui/final_refresh_proofs.rs": "eb798e7068ea13c8c508caed91421c542d36fafcefb54731651cc9c0a98684d5",
 
-  "src/ui/hex.rs": "691146a6edec295adc325e025fdfb18c93fc2729fa1df3538dfd331c6c6b0577",
+  "src/ui/hex.rs": "54cf9fad03ec0f035a73f50994c485cd08d0e6e2defcfe45290e007b3866fedc",
 
   "src/ui/hex/connection/stop.rs": "a7722b5cd7a0781e5df92f3c96b9c2e6347d826dcbe3ee99e214e0ff379f54a3",
 
