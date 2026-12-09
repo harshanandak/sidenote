@@ -2005,7 +2005,15 @@ fn transcript_section(s: &State, live: &Live, p: Palette) -> El {
 }
 
 fn bar(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
-    ask::overlay_with(s, k, p, layer, parts_control(s, p), None).focus_return("live-title")
+    ask::overlay_with(
+        s,
+        k,
+        p,
+        layer,
+        parts_control(s, p),
+        generate_pill_in_stack(s, p),
+    )
+    .focus_return("live-title")
 }
 
 /// The generate pill's bottom offset: the bar's 20 px inset, its 48 px height,
@@ -3615,6 +3623,7 @@ pub(super) use parts_scene::scene_over as parts_scene_over;
 mod recording_control;
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) use recording_control::{
-    RecordingStatus, generate_pill, generate_pill_shown, live_ask_bar_mounted, parts_control,
-    recording_elapsed_secs, recording_note, recording_pill_shown, status as parts_status,
+    RecordingStatus, generate_pill, generate_pill_in_stack, generate_pill_shown,
+    live_ask_bar_mounted, parts_control, recording_elapsed_secs, recording_note,
+    recording_pill_shown, status as parts_status,
 };

@@ -3892,8 +3892,14 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
                 } else {
                     assert!(rt.state.ask_open);
                     assert!(
-                        rt.find("meeting-generate").is_none(),
-                        "{phase}: generate pill shown while the card is open"
+                        rt.find("meeting-generate").is_some(),
+                        "{phase}: generate pill hidden while the card is open"
+                    );
+                    let pill = rect_of(&rt, "meeting-generate");
+                    let card = rect_of(&rt, "ask-pill");
+                    assert!(
+                        pill[1] + pill[3] <= card[1] + 0.5,
+                        "{phase}: generate pill covers the open card: {pill:?} vs {card:?}"
                     );
                     let lead = rect_of(&rt, key);
                     if rt.find("ask-bar-row").is_some() {
