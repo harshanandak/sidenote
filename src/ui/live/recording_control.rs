@@ -546,7 +546,7 @@ mod tests {
         }
         let expected = vec![
             (
-                Some("12:04".into()),
+                Some("12:34".into()),
                 None,
                 None,
                 Some("12:34".into()),

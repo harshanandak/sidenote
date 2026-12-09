@@ -253,7 +253,7 @@ fn olive(dark: bool) -> MeaningTokens {
             secondary: pick("#4f5143", "#b3b8a2"),
             tertiary: pick("#5f6152", "#a7a890"),
         },
-        quiet_fill: pick("#ece4d3", "#232a1d"),
+        quiet_fill: pick("#ece4d3", "#353930"),
         selected_fill: pick("#e9e1cf", "#3a3d32"),
         border_subtle: pick("#e2d9c6", OLIVE_CHARCOAL_LINE),
         focus_ring: accent,
@@ -696,12 +696,13 @@ mod tests {
                 page.bg,
                 page.card,
                 page.raised,
+                page.chip,
                 sidebar.side,
                 page.line,
                 page.accent
             ],
             [
-                "#1b1d17", "#2b2e25", "#32352c", "#252820", "#3f4337", "#b7ce64"
+                "#1b1d17", "#2b2e25", "#32352c", "#353930", "#252820", "#3f4337", "#b7ce64"
             ]
             .map(hex)
         );
