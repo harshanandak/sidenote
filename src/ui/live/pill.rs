@@ -119,7 +119,8 @@ mod tests {
 
     #[test]
     fn paused_line_is_straight_from_x3_to_the_tip() {
-        assert!(LINE.body.contains("M3 10 L12.153 10"));
-        assert!(!LINE.body.contains("C2.749"));
+        // The whole path attribute is pinned: any curl or extra segment changes it.
+        assert!(LINE.body.contains(r#"d="M3 10 L12.153 10""#));
+        assert_eq!(LINE.body.matches(" d=\"").count(), 1);
     }
 }
