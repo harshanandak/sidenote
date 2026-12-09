@@ -426,6 +426,7 @@ fn tab_row(s: &State, k: &Kit, m: &Meeting, p: Palette, layer: &mut Vec<El>) -> 
 
 pub(in crate::ui) fn transcript_intro(
     (words, speakers, minutes): (usize, usize, Option<u64>),
+    meeting_scoped: bool,
     p: Palette,
 ) -> El {
     let mut counts = vec![format!("{words} words")];
@@ -438,14 +439,15 @@ pub(in crate::ui) fn transcript_intro(
     if let Some(minutes) = minutes {
         counts.push(format!("{minutes} min"));
     }
+    let hint = if meeting_scoped {
+        "To search this transcript, ask below."
+    } else {
+        "To search this transcript, set Ask to This meeting."
+    };
     col()
         .key("transcript-intro")
         .gap(4.0)
-        .child(
-            roles::SMALL
-                .wrap("To search this transcript, ask below.", p.soft)
-                .key("transcript-ask-hint"),
-        )
+        .child(roles::SMALL.wrap(hint, p.soft).key("transcript-ask-hint"))
         .child(roles::meta(counts.join(" \u{b7} "), p))
 }
 
@@ -1057,8 +1059,14 @@ fn transcript_panel(
             );
         }
         if total != 0 {
-            frame = frame
-                .child(transcript_intro((window.words, window.speakers, m.minutes), p).px(14.0));
+            frame = frame.child(
+                transcript_intro(
+                    (window.words, window.speakers, m.minutes),
+                    s.ask_meeting_id().is_some(),
+                    p,
+                )
+                .px(14.0),
+            );
         }
     } else if overlay {
         frame = frame.child(el().h(8.0));

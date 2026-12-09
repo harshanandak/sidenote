@@ -7716,6 +7716,84 @@ fn live_resting_ask_bar_orders_controls_and_sizes_the_options_chip() {
 }
 
 #[test]
+fn transcript_ask_hint_follows_the_ask_scope_on_saved_and_live_pages() {
+    if in_parent("transcript_ask_hint_follows_the_ask_scope_on_saved_and_live_pages") {
+        return;
+    }
+    let mut rt = page_with(DEFAULT_SIZE, || {
+        std::fs::write(
+            core::meetings_dir()
+                .join(MEETING)
+                .join("english-transcript.md"),
+            "[00:00:06.000] Maya (English): Bring the maps.\n".repeat(3),
+        )
+        .unwrap();
+    });
+    rt.update(|s, _| s.meeting_tab = meeting::Tab::Transcript);
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        element(&rt, "transcript-ask-hint").text.as_deref(),
+        Some("To search this transcript, ask below."),
+        "saved meeting, This meeting"
+    );
+    rt.update(|s, _| s.set_ask_scope(true));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.ask_settings.saved_all);
+    assert_eq!(
+        element(&rt, "transcript-ask-hint").text.as_deref(),
+        Some("To search this transcript, set Ask to This meeting."),
+        "saved meeting, All notes"
+    );
+    let detect = hex::SKIP_INSTALL_DETECT.replace(true);
+    let mut rt = page_at(DEFAULT_SIZE);
+    hex::SKIP_INSTALL_DETECT.set(detect);
+    rt.update(|s, _| {
+        s.selected = None;
+        super::live::parts_scene(s, "transcript");
+        s.live.as_mut().unwrap().tab = super::live::LiveTab::Transcript;
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert_eq!(
+        element(&rt, "transcript-ask-hint").text.as_deref(),
+        Some("To search this transcript, ask below."),
+        "live meeting, This meeting"
+    );
+    rt.update(|s, _| s.set_ask_scope(true));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.ask_settings.live_all);
+    assert_eq!(
+        element(&rt, "transcript-ask-hint").text.as_deref(),
+        Some("To search this transcript, set Ask to This meeting."),
+        "live meeting, All notes"
+    );
+    rt.update(|s, _| {
+        s.set_ask_scope(false);
+        s.hex.status = Some(Ok(hex_engine_recording()));
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.hex_recording() && !rt.state.ask_settings.live_all);
+    assert_eq!(
+        element(&rt, "transcript-ask-hint").text.as_deref(),
+        Some("To search this transcript, ask below."),
+        "live recording, This meeting"
+    );
+    rt.update(|s, _| s.set_ask_scope(true));
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(rt.state.ask_settings.live_all);
+    assert_eq!(
+        element(&rt, "transcript-ask-hint").text.as_deref(),
+        Some("To search this transcript, set Ask to This meeting."),
+        "live recording, All notes"
+    );
+}
+
+#[test]
 fn live_transcript_tab_surface_sits_below_header_at_short_heights() {
     if in_parent("live_transcript_tab_surface_sits_below_header_at_short_heights") {
         return;
