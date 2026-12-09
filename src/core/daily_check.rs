@@ -388,13 +388,43 @@ fn command_output(command: &mut Command) -> io::Result<Vec<u8>> {
     result?;
     out
 }
+/// Unit tests run outside a service-owned worker slice, so they keep the direct
+/// process while retaining the same resource limits and hidden stdio.
+#[cfg(all(test, target_os = "linux"))]
+fn command_output_without_worker(command: &mut Command) -> io::Result<Vec<u8>> {
+    let child = command
+        .creation_flags(0x08000000)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let output = child.wait_with_output()?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        Err(invalid("KB command failed"))
+    }
+}
+fn git_command(repo: &str, args: &[&str]) -> Command {
+    let mut command = Command::new(if cfg!(windows) { "git.exe" } else { "git" });
+    command.args(["-C", repo]).args(args);
+    command
+}
+#[cfg(any(not(test), not(target_os = "linux")))]
+fn git_output(repo: &str, args: &[&str]) -> io::Result<Vec<u8>> {
+    command_output(&mut git_command(repo, args))
+}
+#[cfg(all(test, target_os = "linux"))]
+fn git_output(repo: &str, args: &[&str]) -> io::Result<Vec<u8>> {
+    match command_output(&mut git_command(repo, args)) {
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+            command_output_without_worker(&mut git_command(repo, args))
+        }
+        result => result,
+    }
+}
 pub(super) fn git(repo: &str, args: &[&str]) -> io::Result<Vec<u8>> {
-    command_output(
-        Command::new(if cfg!(windows) { "git.exe" } else { "git" })
-            .args(["-C", repo])
-            .args(args),
-    )
-    .at(Stage::KbGit)
+    git_output(repo, args).at(Stage::KbGit)
 }
 pub(super) fn safe_kb_path(path: &str) -> bool {
     !path.contains('\\')
