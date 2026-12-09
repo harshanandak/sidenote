@@ -134,7 +134,7 @@ Spec: `forge-next issue show sidenote-214`, slice B2: nub in its own floating ca
 
 Merge slice branches onto `dev` first (files are disjoint, so no conflicts). Then, in one worktree:
 ```bash
-export PATH=$HOME/.cargo/bin:$PATH RUSTUP_TOOLCHAIN=stable CARGO_INCREMENTAL=0
+export PATH=/home/boxes/bin:$HOME/.cargo/bin:$PATH RUSTUP_TOOLCHAIN=stable CARGO_INCREMENTAL=0  # /home/boxes/bin has windres for the app's build.rs
 L=x86_64-unknown-linux-gnu; W=x86_64-pc-windows-gnu
 flock /home/boxes/box-check.lock bash -c "
   cargo test   -j2 --locked --target $L -p sidenote-recorder &&
