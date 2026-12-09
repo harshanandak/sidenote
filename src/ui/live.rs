@@ -1634,8 +1634,10 @@ fn stamp(seconds: u64) -> String {
 
 /// Bottom padding of the live page: the 48 px Ask bar, its 20 px bottom inset and
 /// a 20 px margin, so the last line can scroll clear of the floating bar and fade.
-fn live_page_bottom(_s: &State) -> f32 {
-    88.0
+/// While the generate pill floats above the bar (78 to 110 px above the bottom),
+/// the padding grows to 130 px so the last row can scroll clear of the pill too.
+fn live_page_bottom(s: &State) -> f32 {
+    if generate_pill_shown(s) { 130.0 } else { 88.0 }
 }
 const TRANSCRIPT_MIN_HEIGHT: f32 = 2.0 * roles::COMPACT_READ.lh;
 
@@ -3507,6 +3509,6 @@ pub(super) use parts_scene::scene_over as parts_scene_over;
 mod recording_control;
 pub(super) use parts_scene::scene as parts_scene;
 pub(super) use recording_control::{
-    RecordingStatus, generate_pill, parts_control, recording_elapsed_secs, recording_note,
-    status as parts_status,
+    RecordingStatus, generate_pill, generate_pill_shown, parts_control, recording_elapsed_secs,
+    recording_note, status as parts_status,
 };

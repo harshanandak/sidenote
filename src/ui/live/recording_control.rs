@@ -296,9 +296,10 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     Some(control)
 }
 
-/// The next-step pill floating above the Ask bar on the live page.
-pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
-    use crate::ui::{icons, widgets::pressable};
+/// The meeting whose next step the pill offers, when the pill should be drawn:
+/// never while Saving notes, while the Ask card or its answer thread covers the
+/// space above the bar, or while a start is still awaiting its owner in Hex.
+fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
     if !s.on_live() {
         return None;
     }
@@ -308,6 +309,9 @@ pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
     {
         return None;
     }
+    if crate::ui::ask::card_open(s) || crate::ui::ask::thread_shown(s) {
+        return None;
+    }
     let m = session(s)?;
     let pending_start = m.pending_start_ms.is_some();
     let recording = is_recording(s, &Some(m.clone())) && !pending_start;
@@ -315,10 +319,22 @@ pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
     if m.phase == SavedPhase::Ended || m.parts.is_empty() || recording || !show_actions {
         return None;
     }
-    let awaiting_owner = pending_start && s.hex_recording();
-    if awaiting_owner {
-        return Some(el().size(DOCK_BUTTON, DOCK_BUTTON));
+    if pending_start && s.hex_recording() {
+        return None;
     }
+    Some(m)
+}
+
+/// Whether the next-step pill floats above the Ask bar on the live page.
+pub(in crate::ui) fn generate_pill_shown(s: &State) -> bool {
+    generate_meeting(s).is_some()
+}
+
+/// The next-step pill floating above the Ask bar on the live page.
+pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
+    use crate::ui::{icons, widgets::pressable};
+    let m = generate_meeting(s)?;
+    let pending_start = m.pending_start_ms.is_some();
     let busy = s.hex_record_busy() || pending_start;
     let label = if m.stale() {
         "Update notes"
@@ -842,7 +858,7 @@ mod tests {
         }
         let mut rt = navigate_to_live(Live::new(Phase::Recording, Default::default()));
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("meeting-pause", true));
+        rt.update(|_, tx| tx.focus("hex-stop", true));
         settle_transcript(&mut rt);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
@@ -1387,9 +1403,21 @@ mod tests {
                 y + h <= ask[1],
                 "generate pill inside the bar at {size:?}: {pill:?} ask {ask:?}"
             );
+            let notes = rt.presented("live-notes").unwrap().0;
+            assert!(
+                notes[1] + notes[3] <= y,
+                "last row behind the generate pill at {size:?}: notes {notes:?} pill top {y}"
+            );
             rt.update(|s, _| {
                 super::super::parts_scene(s, "recording");
-                s.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+                let mut status = crate::ui::ask_switch_tests::hex_engine_recording();
+                status.recording.as_mut().unwrap().id = s
+                    .live
+                    .as_ref()
+                    .and_then(|live| live.session.as_ref())
+                    .and_then(|m| m.parts.last())
+                    .map(|part| part.id.clone());
+                s.hex.status = Some(Ok(status));
             });
             settle_transcript(&mut rt);
             assert!(
@@ -1552,9 +1580,9 @@ mod tests {
         assert!(transcript_element(&rt, TRANSCRIPT_SCROLL).focused);
 
         let _work = rt.state.capture_live_work();
-        rt.update(|_, tx| tx.focus("meeting-pause", true));
+        rt.update(|_, tx| tx.focus("hex-stop", true));
         settle_transcript(&mut rt);
-        assert!(transcript_element(&rt, "meeting-pause").focused);
+        assert!(transcript_element(&rt, "hex-stop").focused);
         rt.key(rune::Key::Text(" ".into()).into());
         settle_transcript(&mut rt);
         assert!(rt.state.hex_stop_pending());

@@ -3848,7 +3848,7 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
     for (mut rt, _) in ask_card_pages() {
         for (phase, keys) in [
             ("recording", &["meeting-pause"][..]),
-            ("paused", &["meeting-resume", "meeting-generate"][..]),
+            ("paused", &["meeting-generate", "meeting-resume"][..]),
         ] {
             rt.update(|s, _| {
                 s.go_home();
@@ -3857,33 +3857,28 @@ fn ask_card_keeps_recording_controls_and_the_live_transcript_rule() {
             });
             settle_ask_bar(&mut rt);
             for &key in keys {
+                if key == "meeting-generate" {
+                    rt.update(|_, tx| tx.blur());
+                    poll_ask_bar(&mut rt);
+                }
                 rt.update(|_, tx| tx.focus(key, true));
                 rt.frame(0.0);
                 assert!(element(&rt, key).focused, "{phase}: {key}");
                 poll_ask_bar(&mut rt);
-                assert!(rt.state.ask_open);
-                let lead = rect_of(&rt, key);
                 let field = rect_of(&rt, "ask-field");
                 if key == "meeting-generate" {
-                    let pane = rect_of(&rt, "live-pane");
-                    let ask = rect_of(&rt, "ask-pill");
+                    assert!(!rt.state.ask_open, "{phase}: {key} opened the card");
                     assert!(
-                        (pane[1] + pane[3] - lead[1] - lead[3] - 78.0).abs() <= 1.0,
-                        "{phase}: {key} bottom {lead:?} pane {pane:?}"
-                    );
-                    assert!(
-                        (lead[0] + lead[2] / 2.0 - ask[0] - ask[2] / 2.0).abs() <= 1.0,
-                        "{phase}: {key} centre {lead:?} ask {ask:?}"
-                    );
-                    assert!(
-                        !inside(lead, field),
-                        "{phase}: {key} inside the bar {lead:?}"
-                    );
-                    assert!(
-                        lead[1] + lead[3] <= ask[1],
-                        "{phase}: {key} overlaps the bar"
+                        rt.find("meeting-generate").is_some(),
+                        "{phase}: {key} pill hidden while the card is closed"
                     );
                 } else {
+                    assert!(rt.state.ask_open);
+                    assert!(
+                        rt.find("meeting-generate").is_none(),
+                        "{phase}: generate pill shown while the card is open"
+                    );
+                    let lead = rect_of(&rt, key);
                     assert!(inside(lead, field));
                     assert!(lead[0] + lead[2] <= rect_of(&rt, "ask-input")[0]);
                 }

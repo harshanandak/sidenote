@@ -690,6 +690,20 @@ pub(super) fn recording_status(s: &State) -> super::live::RecordingStatus {
     }
 }
 
+/// Whether the live page's own bar already shows Pause for a Hex recording that
+/// is this page's owned session, so the titlebar needs no second Stop for it.
+fn live_bar_owns_recording(s: &State) -> bool {
+    shown_live(s).is_some_and(|live| {
+        let Some(session) = live.session.as_ref() else {
+            return false;
+        };
+        session.phase == core::meeting_parts::Phase::Recording
+            && session.pending_start_ms.is_none()
+            && session.parts.last().is_some()
+            && live.owns_observation(s)
+    })
+}
+
 pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Option<El>) {
     if s.annotations.open {
         return (
@@ -699,7 +713,7 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
                 .then(|| super::annotations::new_button(s, p, narrow)),
         );
     }
-    if s.on_live() {
+    if s.on_live() && (!s.hex_recording() || live_bar_owns_recording(s)) {
         return (None, None);
     }
     if recording_status(s) == super::live::RecordingStatus::Paused {
@@ -707,7 +721,7 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
     }
     let recording = s.hex_recording();
     let pending = s.pending_recording_start();
-    let pill = ((recording || pending) && !meeting_shows_pause(s))
+    let pill = ((recording || pending) && (s.on_live() || !meeting_shows_pause(s)))
         .then(|| recording_pill(s, p, narrow))
         .flatten();
     (pill, None)
@@ -894,7 +908,9 @@ fn owns_live_recording(s: &State, id: &str) -> bool {
 
 /// The pill never draws an empty open button: on the live page a state with no dot and no
 /// clock keeps only its Pause or Stop, and with neither the pill is not drawn. A page whose
-/// status line already shows the same recording state gets no repeated dot or clock.
+/// status line already shows the same recording state gets no repeated dot or clock. On the
+/// live page the titlebar pill is drawn only while its bar cannot stop the recording itself
+/// (awaiting the owner, or another meeting recording); `actions` suppresses it otherwise.
 fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
     let words = recording_words(s, narrow);
     use super::live::RecordingStatus;
