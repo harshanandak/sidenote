@@ -838,7 +838,12 @@ fn start_meeting_control<'a>(
                 0.5
             })
             .disabled(true)
-            .focusable(true),
+            .focusable(true)
+            .on_hover_change(|s: &mut State, inside, _| {
+                if inside {
+                    s.hex_trigger_probe();
+                }
+            }),
     };
     (control, blocked.map(|reason| (reason, false)))
 }
@@ -1208,7 +1213,9 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
             let summary_issue = helper_issue && idle_status;
             let name = match recorder {
                 hex::RecorderState::NeedsAttention(
-                    hex::RecorderAction::TurnOn | hex::RecorderAction::Restart,
+                    hex::RecorderAction::TurnOn
+                    | hex::RecorderAction::Restart
+                    | hex::RecorderAction::Unavailable,
                 ) => status.clone(),
                 _ => sentence_then(&status, recorder.action_label().unwrap_or("Fix")),
             };
@@ -1346,10 +1353,22 @@ mod tests {
             );
         }
         let palette = super::super::theme::palette(false);
-        assert_eq!(
-            hex::short_status(&rt.state, palette),
-            (palette.faint, hex::RecorderState::SettingUp.label().into())
-        );
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                hex::short_status(&rt.state, palette),
+                (
+                    palette.warn,
+                    hex::RecorderState::NeedsAttention(hex::RecorderAction::Unavailable)
+                        .label()
+                        .into()
+                )
+            );
+        } else {
+            assert_eq!(
+                hex::short_status(&rt.state, palette),
+                (palette.faint, hex::RecorderState::SettingUp.label().into())
+            );
+        }
 
         tap(&mut rt, TITLEBAR_NEW_MEETING);
         let reason = if cfg!(windows) {
@@ -1457,6 +1476,66 @@ mod tests {
                 assert!(full.height() <= detail.visible[3] + 0.5);
             }
         }
+    }
+
+    fn not_running_meeting_runtime() -> rune::Runtime<State> {
+        use sidenote::hex_engine::{HexError, sample_status};
+        let mut rt = new_meeting_runtime(1334.0, false);
+        rt.update(|s, _| {
+            s.hex_apply(hex::Msg::ObservedStatus(sample_status(|| {
+                Err(HexError::HexNotRunning)
+            })));
+        });
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.hex.connection.trigger_probe_at(),
+            None,
+            "no trigger has requested a probe yet"
+        );
+        rt
+    }
+
+    #[test]
+    fn hovering_disabled_new_meeting_while_not_running_requests_a_probe() {
+        let mut rt = not_running_meeting_runtime();
+        let (x, y) = rt
+            .find(TITLEBAR_NEW_MEETING)
+            .unwrap_or_else(|| panic!("missing {TITLEBAR_NEW_MEETING}"));
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        assert!(
+            rt.state.hex.connection.trigger_probe_at().is_some(),
+            "hovering the disabled New meeting button requests a probe"
+        );
+    }
+
+    #[test]
+    fn pressing_disabled_new_meeting_while_not_running_requests_a_probe_via_hover() {
+        let mut rt = not_running_meeting_runtime();
+        tap(&mut rt, TITLEBAR_NEW_MEETING);
+        assert!(
+            rt.state.hex.connection.trigger_probe_at().is_some(),
+            "pressing the disabled New meeting button (hover enter) requests a probe"
+        );
+    }
+
+    #[test]
+    fn gaining_window_focus_while_not_running_requests_a_probe() {
+        let mut rt = not_running_meeting_runtime();
+        rt.window_focus(false);
+        rt.frame(0.0);
+        settle(&mut rt);
+        assert_eq!(
+            rt.state.hex.connection.trigger_probe_at(),
+            None,
+            "losing focus requests no probe"
+        );
+        rt.window_focus(true);
+        rt.frame(0.0);
+        assert!(
+            rt.state.hex.connection.trigger_probe_at().is_some(),
+            "gaining window focus requests a probe"
+        );
     }
 
     #[cfg(windows)]

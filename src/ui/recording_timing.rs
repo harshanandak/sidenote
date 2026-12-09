@@ -102,15 +102,17 @@ impl Last {
     }
 }
 
+/// Logs UI changes for the timing trace. An unknown Hex status colours `shown`
+/// only once recording-related UI is up (a shown live meeting, a pending start
+/// or a Hex recording), through `recording_status`; on its own, an idle
+/// connection expiring and recovering must not toggle `shown` between Unknown
+/// and none every stale window.
 pub(super) fn observe_ui(s: &mut State) {
     let live = s.live.as_ref();
     let session = live.and_then(|live| live.session.as_ref()).map(|m| m.phase);
     let live = live.map(|live| live.phase);
-    let shown = (nav::shown_live(s).is_some()
-        || s.pending_recording_start()
-        || s.hex_recording()
-        || s.hex_status_unknown())
-    .then(|| nav::recording_status(s));
+    let shown = (nav::shown_live(s).is_some() || s.pending_recording_start() || s.hex_recording())
+        .then(|| nav::recording_status(s));
     let visible = hex::window_shown();
     let ui = Ui {
         shown,
@@ -145,4 +147,81 @@ fn timing_bracket_survives_wall_clock_rollback() {
     assert!(first.contains("at_ms=1000 mono_ms=20 sent_ms=0 "));
     assert!(line.contains("at_ms=900 mono_ms=120 sent_ms=100 "));
     assert!(line.ends_with("prev_sent_ms=0 prev_state=recording"));
+}
+
+/// Builds a state whose timing lines are captured instead of written to the log.
+#[cfg(test)]
+fn timing_state(status: EngineState) -> State {
+    let mut state = State::new();
+    state.apply_event(super::Event::Hex(super::hex::Msg::Caps(
+        status.version.clone(),
+        Ok(std::collections::BTreeMap::new()),
+    )));
+    state.hex.status = Some(Ok(status));
+    state.recording_timing.deferred = Some(Vec::new());
+    state
+}
+
+/// The captured `timing ui` lines, in emission order.
+#[cfg(test)]
+fn ui_lines(state: &State) -> Vec<String> {
+    state
+        .recording_timing
+        .deferred
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|line| line.starts_with("timing ui "))
+        .cloned()
+        .collect()
+}
+
+/// Applies a fresh Hex answer, as a finished recovery probe would.
+#[cfg(test)]
+fn apply_fresh(state: &mut State, status: EngineState) {
+    state.apply_event(super::Event::Hex(super::hex::Msg::ObservedStatus((
+        Instant::now(),
+        Ok(status),
+    ))));
+}
+
+/// What Hex reports while it is up and not recording.
+#[cfg(test)]
+fn idle_status() -> EngineState {
+    let mut status = super::ask_switch_tests::hex_engine_recording();
+    status.recording = None;
+    status.meeting_state = "idle".into();
+    status
+}
+
+#[test]
+fn idle_expiry_and_recovery_do_not_flap_shown() {
+    let mut state = timing_state(idle_status());
+    observe_ui(&mut state);
+    for _ in 0..3 {
+        state.hex.connection.expire_for_tests();
+        assert!(state.hex_status_unknown());
+        observe_ui(&mut state);
+        apply_fresh(&mut state, idle_status());
+        assert!(!state.hex_status_unknown());
+        observe_ui(&mut state);
+    }
+    let lines = ui_lines(&state);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("shown=none "), "{}", lines[0]);
+    assert!(!lines.iter().any(|line| line.contains("shown=Unknown")));
+}
+
+#[test]
+fn recording_expiry_still_shows_unknown() {
+    let mut state = timing_state(super::ask_switch_tests::hex_engine_recording());
+    observe_ui(&mut state);
+    state.hex.connection.expire_for_tests();
+    assert!(state.hex_recording());
+    assert!(state.hex_status_unknown());
+    observe_ui(&mut state);
+    let lines = ui_lines(&state);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].contains("shown=Recording "), "{}", lines[0]);
+    assert!(lines[1].contains("shown=Unknown "), "{}", lines[1]);
 }

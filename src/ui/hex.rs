@@ -640,7 +640,16 @@ fn clock(seconds: u64) -> String {
     }
 }
 
-fn elapsed(r: &Recording) -> Option<u64> {
+/// Seconds into the recording: from `since` against the scene clock in a render
+/// scene, so a scene never reads the wall clock, and from the wall clock otherwise.
+fn elapsed(s: &State, r: &Recording) -> Option<u64> {
+    if let Some(now) = s.live.as_ref().and_then(|live| live.scene_system_now()) {
+        return r
+            .since
+            .and_then(|t| now.duration_since(t).ok())
+            .map(|d| d.as_secs())
+            .or(r.elapsed_seconds);
+    }
     r.since
         .and_then(|t| SystemTime::now().duration_since(t).ok())
         .map(|d| d.as_secs())
@@ -1580,6 +1589,35 @@ impl State {
         }
         expired | self.hex.connection.tick(tx, now) | self.hex_stop_tick(now, tx)
     }
+
+    /// Hex reported not running, or its last good answer expired, and no recording is
+    /// remembered: the state a user trigger may re-probe. Connected and recording
+    /// states never qualify.
+    fn hex_unreachable_for_probe(&self) -> bool {
+        (self.hex.stopped() || self.hex.connection.stopped() || self.hex.connection.expired())
+            && !self.hex_recording()
+            && !self.hex_stop_pending()
+            && !self.hex.record_busy
+    }
+
+    /// Requests an immediate status sample through the existing watcher sample path,
+    /// debounced to one per second while Hex is unreachable.
+    pub(super) fn hex_trigger_probe_at(&mut self, now: Instant) -> bool {
+        let unreachable = self.hex_unreachable_for_probe();
+        if !self.hex.connection.request_trigger_probe(now, unreachable) {
+            return false;
+        }
+        if super::isolated() {
+            return true;
+        }
+        self.hex_spawn(|engine| Msg::ObservedStatus(sample_status(|| engine.status())))
+    }
+
+    /// The focus and hover trigger used by the window and the New meeting button.
+    pub(super) fn hex_trigger_probe(&mut self) -> bool {
+        self.hex_trigger_probe_at(Instant::now())
+    }
+
     fn hex_live_meeting_id(&self) -> Option<&str> {
         Some(self.live.as_ref()?.session.as_ref()?.id.as_str())
     }
@@ -2216,6 +2254,7 @@ pub(in crate::ui) enum RecorderAction {
     TurnOn,
     Repair,
     Restart,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2233,6 +2272,7 @@ impl RecorderState {
             Self::NeedsAttention(RecorderAction::Fix) => "Recording needs attention",
             Self::NeedsAttention(RecorderAction::TurnOn) => "Turn on meeting recording",
             Self::NeedsAttention(RecorderAction::Repair) => "Recording support needs repair",
+            Self::NeedsAttention(RecorderAction::Unavailable) => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) => "Recording is unavailable",
         }
     }
@@ -2248,7 +2288,7 @@ impl RecorderState {
                 "Turn on meeting recording in settings."
             }
             Self::NeedsAttention(RecorderAction::Repair) => "Repair recording support in settings.",
-            Self::NeedsAttention(RecorderAction::Restart) if cfg!(target_os = "linux") => LINUX_OFF,
+            Self::NeedsAttention(RecorderAction::Unavailable) => LINUX_OFF,
             Self::NeedsAttention(RecorderAction::Restart) => "Restart Sidenote to retry.",
         }
     }
@@ -2258,7 +2298,9 @@ impl RecorderState {
             Self::NeedsAttention(RecorderAction::Fix) => Some("Fix"),
             Self::NeedsAttention(RecorderAction::TurnOn) => Some("Turn on"),
             Self::NeedsAttention(RecorderAction::Repair) => Some("Repair"),
-            Self::Ready | Self::SettingUp | Self::NeedsAttention(RecorderAction::Restart) => None,
+            Self::Ready
+            | Self::SettingUp
+            | Self::NeedsAttention(RecorderAction::Restart | RecorderAction::Unavailable) => None,
         }
     }
 }
@@ -2266,6 +2308,9 @@ impl RecorderState {
 fn recorder_state_with_listener(s: &State, listener: Option<&str>) -> RecorderState {
     let h = &s.hex;
     match listener {
+        Some(_) if cfg!(target_os = "linux") => {
+            return RecorderState::NeedsAttention(RecorderAction::Unavailable);
+        }
         Some(super::updates::LISTENER_DOWN) => {
             return RecorderState::NeedsAttention(RecorderAction::Restart);
         }
@@ -2324,6 +2369,9 @@ fn page_note(s: &State) -> Option<String> {
     if !s.hex.connection.expired() && s.hex.connection.slow(&s.hex.status) {
         return Some(s.hex.connection.message());
     }
+    if recorder == RecorderState::SettingUp && s.hex.recording().is_some() {
+        return None;
+    }
     Some(recorder.guidance().into())
 }
 
@@ -2342,7 +2390,7 @@ fn indicator(s: &State, p: Palette) -> (Color, String) {
         return match (&st.recording, st.dictating) {
             (Some(r), _) => (
                 p.warn,
-                match elapsed(r) {
+                match elapsed(s, r) {
                     Some(sec) => format!("Recording {}", clock(sec)),
                     None => "Recording".into(),
                 },
@@ -2385,7 +2433,7 @@ pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {
 
 /// The elapsed time of the running recording, as `12:34`.
 pub fn recording_clock(s: &State) -> Option<String> {
-    s.hex.recording().and_then(elapsed).map(clock)
+    s.hex.recording().and_then(|r| elapsed(s, r)).map(clock)
 }
 
 /// When the running recording began, by the wall clock. The flag is true when Hex gave the start
@@ -3493,11 +3541,11 @@ pub(super) mod notes_stop_tests {
             "stale status, recovery exhausted",
             "listener not ready, heal exhausted",
         ];
-        let wants = [
+        let mut wants = [
             Ready, SettingUp, SettingUp, SettingUp, SettingUp, repair, repair, turn, SettingUp,
             fix, restart,
         ];
-        let labels = [
+        let mut labels = [
             "Ready to record",
             "Recording needs attention",
             "Setting up recording\u{2026}",
@@ -3505,6 +3553,11 @@ pub(super) mod notes_stop_tests {
             "Turn on meeting recording",
             "Recording is unavailable",
         ];
+        if cfg!(target_os = "linux") {
+            wants[1] = NeedsAttention(Unavailable);
+            wants[10] = NeedsAttention(Unavailable);
+            labels[5] = LINUX_OFF;
+        }
         let order = [0, 2, 2, 2, 2, 3, 3, 4, 2, 1, 5];
         for input in 0..inputs.len() {
             let mut s = recorder_fixture();
@@ -3518,7 +3571,12 @@ pub(super) mod notes_stop_tests {
             }
             let state = recorder_state(&s);
             assert_eq!(state, wants[input], "{}", inputs[input]);
-            assert_eq!(wants[input].label(), labels[order[input]]);
+            let want_label = if cfg!(target_os = "linux") && input == 1 {
+                LINUX_OFF
+            } else {
+                labels[order[input]]
+            };
+            assert_eq!(wants[input].label(), want_label);
             surfaces_agree(&s, state, input, inputs[input]);
         }
     }
@@ -3538,28 +3596,137 @@ pub(super) mod notes_stop_tests {
     #[test]
     fn listener_down_follows_the_self_heal_budget() {
         use crate::ui::updates::{LISTENER_DOWN, LISTENER_HEAL_STARTING, listener_start_blocked};
-        let restart = RecorderState::NeedsAttention(RecorderAction::Restart);
+        let restart = if cfg!(target_os = "linux") {
+            RecorderState::NeedsAttention(RecorderAction::Unavailable)
+        } else {
+            RecorderState::NeedsAttention(RecorderAction::Restart)
+        };
+        let healing = if cfg!(target_os = "linux") {
+            RecorderState::NeedsAttention(RecorderAction::Unavailable)
+        } else {
+            RecorderState::SettingUp
+        };
         let mut s = recorder_fixture();
         set_listener_ready(&mut s, false);
         assert_eq!(recorder_state(&s), restart, "the heal never started");
         assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
         s.updates.arm_listener_heal_for_tests();
-        assert_eq!(
-            recorder_state(&s),
-            RecorderState::SettingUp,
-            "the heal is armed"
-        );
+        assert_eq!(recorder_state(&s), healing, "the heal is armed");
         assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
         s.updates.spend_listener_heal_for_tests(true);
         assert_eq!(
             recorder_state(&s),
-            RecorderState::SettingUp,
+            healing,
             "the final automatic retry is still in flight"
         );
         assert_eq!(listener_start_blocked(&s), Some(LISTENER_HEAL_STARTING));
         s.updates.spend_listener_heal_for_tests(false);
         assert_eq!(recorder_state(&s), restart, "the budget is spent");
         assert_eq!(listener_start_blocked(&s), Some(LISTENER_DOWN));
+    }
+
+    #[test]
+    fn listener_preparing_and_update_applying_are_setting_up_on_every_surface() {
+        let p = crate::ui::theme::palette(false);
+        for name in ["listener preparing", "update applying"] {
+            let mut s = recorder_fixture();
+            set_listener_ready(&mut s, true);
+            if name == "listener preparing" {
+                s.listener_probed(
+                    Some(sidenote::updates::ListenerStatus {
+                        ready: false,
+                        preparing: true,
+                        error: None,
+                    }),
+                    None,
+                );
+            } else {
+                s.updates.applying = true;
+                s.updates.status.phase = sidenote::updates::Phase::Preparing;
+            }
+            let want = if cfg!(target_os = "linux") {
+                RecorderState::NeedsAttention(RecorderAction::Unavailable)
+            } else {
+                RecorderState::SettingUp
+            };
+            assert_eq!(recorder_state(&s), want, "{name} state");
+            assert_eq!(
+                indicator(&s, p),
+                (recorder_color(want, p), want.label().into()),
+                "{name} indicator"
+            );
+            assert_eq!(
+                page_note(&s).as_deref(),
+                Some(want.guidance()),
+                "{name} page note"
+            );
+            let profile_status = short_status(&s, p);
+            assert_eq!(
+                profile_status,
+                (recorder_color(want, p), want.label().into()),
+                "{name} profile"
+            );
+            assert!(
+                profile_status.1 == RecorderState::Ready.label()
+                    || profile_status.1 == want.label(),
+                "{name} profile idle"
+            );
+        }
+    }
+
+    #[test]
+    fn page_note_does_not_claim_recording_is_getting_ready_during_recording() {
+        let mut s = recording_command_state(true);
+        s.hex.installation = Installation::Installed {
+            version: "test".into(),
+            exe: "fixture/hex.exe".into(),
+        };
+        set_listener_ready(&mut s, true);
+        s.updates.applying = true;
+        s.updates.status.phase = sidenote::updates::Phase::Preparing;
+        if cfg!(target_os = "linux") {
+            assert_eq!(
+                recorder_state(&s),
+                RecorderState::NeedsAttention(RecorderAction::Unavailable)
+            );
+            assert_eq!(page_note(&s).as_deref(), Some(LINUX_OFF));
+        } else {
+            assert_eq!(recorder_state(&s), RecorderState::SettingUp);
+            assert_eq!(page_note(&s), None);
+        }
+    }
+
+    #[test]
+    fn page_note_still_guides_fix_during_recording_when_recovery_exhausted() {
+        let mut s = recording_command_state(true);
+        s.hex.connection.expire_for_tests();
+        s.hex.connection.exhaust_recovery_for_tests();
+        set_listener_ready(&mut s, true);
+        assert_eq!(
+            recorder_state(&s),
+            RecorderState::NeedsAttention(RecorderAction::Fix)
+        );
+        assert_eq!(
+            page_note(&s).as_deref(),
+            Some("Use recording settings to fix the problem.")
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_listener_down_is_unavailable_without_a_restart_action() {
+        let p = crate::ui::theme::palette(false);
+        let mut s = recorder_fixture();
+        set_listener_ready(&mut s, false);
+        let state = RecorderState::NeedsAttention(RecorderAction::Unavailable);
+        assert_eq!(recorder_state(&s), state);
+        assert_eq!(state.label(), LINUX_OFF);
+        assert_eq!(state.guidance(), LINUX_OFF);
+        assert_eq!(state.action_label(), None);
+        assert_eq!(indicator(&s, p), (p.warn, LINUX_OFF.into()));
+        assert_eq!(page_note(&s).as_deref(), Some(LINUX_OFF));
+        assert_eq!(start_block_reason(&s), Some(LINUX_OFF));
+        assert_eq!(stop_blocked(&s), Some(LINUX_OFF));
     }
 
     fn expect_copy(surface: &str, name: &str, copy: Option<&str>, want: Option<&str>) {
@@ -3571,6 +3738,7 @@ pub(super) mod notes_stop_tests {
         );
     }
 
+    /// The status-timeout input expects `p.warn` for the dot colour because the slow overlay paints warn while the underlying `SettingUp` state is faint.
     fn surfaces_agree(s: &State, state: RecorderState, input: usize, name: &str) {
         let p = crate::ui::theme::palette(false);
         if matches!(input, 1 | 10) {
@@ -3589,7 +3757,11 @@ pub(super) mod notes_stop_tests {
             assert_eq!(start_block_reason(s), Some(want));
         }
         let (color, indicator) = indicator(s, p);
-        assert!(input == 3 || color == recorder_color(state, p), "{name}");
+        if input == 3 {
+            assert_eq!(color, p.warn, "{name}");
+        } else {
+            assert_eq!(color, recorder_color(state, p), "{name}");
+        }
         let note = page_note(s);
         let start = recorder_start_block_reason(s);
         let stop = stop_blocked(s);
@@ -3703,6 +3875,7 @@ pub(super) mod notes_stop_tests {
             NeedsAttention(TurnOn),
             NeedsAttention(Repair),
             NeedsAttention(Restart),
+            NeedsAttention(Unavailable),
         ] {
             let copy = format!("{} {}", state.label(), state.guidance());
             let copy = format!("{copy} {}", state.action_label().unwrap_or(""));
