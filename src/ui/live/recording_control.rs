@@ -335,11 +335,10 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
     Some(control)
 }
 
-/// The meeting whose next step the pill offers, when the pill should be drawn:
-/// never while Saving notes, while the Ask card or its answer thread covers the
-/// space above the bar (an Ask models alert counts; a hidden Ask does not), or
+/// The meeting whose next step the pill offers, ignoring where Ask leaves room
+/// for it: never off the live page, while Saving notes, while recording, or
 /// while a start is still awaiting its owner in Hex.
-fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
+fn generate_meeting_eligible(s: &State) -> Option<meeting_parts::Meeting> {
     if !s.on_live() {
         return None;
     }
@@ -347,10 +346,6 @@ fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
         .as_ref()
         .is_some_and(|live| live.phase == super::Phase::Making)
     {
-        return None;
-    }
-    let above_dock = !s.ask_hidden && (crate::ui::ask::card_open(s) || s.runner_error.is_some());
-    if above_dock || crate::ui::ask::thread_shown(s) {
         return None;
     }
     let m = session(s)?;
@@ -366,6 +361,20 @@ fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
     Some(m)
 }
 
+/// The meeting whose next step the floating pill offers, when that pill should
+/// float: never while the Ask card, its answer thread, an Ask models alert or
+/// the fallback notice covers the space above the bar (a hidden Ask does not).
+fn generate_meeting(s: &State) -> Option<meeting_parts::Meeting> {
+    let above_dock = !s.ask_hidden
+        && (crate::ui::ask::card_open(s)
+            || s.runner_error.is_some()
+            || s.ask_settings.fallback_notice.is_some());
+    if above_dock || crate::ui::ask::thread_shown(s) {
+        return None;
+    }
+    generate_meeting_eligible(s)
+}
+
 /// Whether the next-step pill floats above the Ask bar on the live page.
 pub(in crate::ui) fn generate_pill_shown(s: &State) -> bool {
     generate_meeting(s).is_some()
@@ -373,8 +382,24 @@ pub(in crate::ui) fn generate_pill_shown(s: &State) -> bool {
 
 /// The next-step pill floating above the Ask bar on the live page.
 pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
-    use crate::ui::{icons, widgets::pressable};
     let m = generate_meeting(s)?;
+    Some(generate_button(s, p, &m))
+}
+
+/// The next-step pill drawn inside the Ask stack, above the thread and every
+/// other panel the dock draws, when the floating pill is suppressed: Generate
+/// stays reachable in every Ask state without covering any of them. A hidden
+/// Ask mounts no stack, and the floating pill already covers that case.
+pub(in crate::ui) fn generate_pill_in_stack(s: &State, p: Palette) -> Option<El> {
+    if s.ask_hidden || generate_meeting(s).is_some() {
+        return None;
+    }
+    let m = generate_meeting_eligible(s)?;
+    Some(generate_button(s, p, &m))
+}
+
+fn generate_button(s: &State, p: Palette, m: &meeting_parts::Meeting) -> El {
+    use crate::ui::{icons, widgets::pressable};
     let pending_start = m.pending_start_ms.is_some();
     let busy = s.hex_record_busy() || pending_start;
     let label = if m.stale() {
@@ -383,33 +408,31 @@ pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
         "Generate notes"
     };
     let ink = p.soft;
-    Some(
-        pressable(
-            row()
-                .h(32.0)
-                .px(14.0)
-                .gap(6.0)
-                .center()
-                .radius(16.0)
-                .fill(p.card)
-                .border(1.0, p.line)
-                .shadow(4.0, 18.0, p.shadow)
-                .child(
-                    icons::draw(&icons::SUMMARY, icons::INLINE, ink)
-                        .key("meeting-generate-icon")
-                        .a11y_hidden(),
-                )
-                .child(icons::styled(label, roles::CONTROL.bold().style(), ink).max_lines(1)),
-        )
-        .key("meeting-generate")
-        .label(label)
-        .help(label)
-        .hover(p.button_hover)
-        .press(p.button_pressed)
-        .focus_ring(2.0, 2.0, p.accent)
-        .button_disabled(busy)
-        .on_press(|s: &mut State| s.meeting_generate()),
+    pressable(
+        row()
+            .h(32.0)
+            .px(14.0)
+            .gap(6.0)
+            .center()
+            .radius(16.0)
+            .fill(p.card)
+            .border(1.0, p.line)
+            .shadow(4.0, 18.0, p.shadow)
+            .child(
+                icons::draw(&icons::SUMMARY, icons::INLINE, ink)
+                    .key("meeting-generate-icon")
+                    .a11y_hidden(),
+            )
+            .child(icons::styled(label, roles::CONTROL.bold().style(), ink).max_lines(1)),
     )
+    .key("meeting-generate")
+    .label(label)
+    .help(label)
+    .hover(p.button_hover)
+    .press(p.button_pressed)
+    .focus_ring(2.0, 2.0, p.accent)
+    .button_disabled(busy)
+    .on_press(|s: &mut State| s.meeting_generate())
 }
 
 pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
@@ -1677,8 +1700,14 @@ mod tests {
         settle_transcript(&mut rt);
         assert!(
             rt.find("meeting-generate").is_some(),
-            "a hidden Ask with a kept draft hides Generate"
+            "a hidden Ask with a kept draft keeps Generate"
         );
+        let generate_count = |rt: &Runtime<State>| {
+            rt.elements()
+                .iter()
+                .filter(|el| !el.exiting && el.key.as_deref() == Some("meeting-generate"))
+                .count()
+        };
         rt.update(|s, _| {
             s.question = TextEdit::default();
             s.ask_hidden = false;
@@ -1686,13 +1715,155 @@ mod tests {
             s.runner_error = Some("offline".into());
         });
         settle_transcript(&mut rt);
+        assert_eq!(
+            generate_count(&rt),
+            1,
+            "Generate is not reachable above the Ask models alert"
+        );
+        let pill = transcript_element(&rt, "meeting-generate");
+        let alert = rt
+            .elements()
+            .into_iter()
+            .find(|el| {
+                el.text
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Could not load Ask models."))
+            })
+            .unwrap_or_else(|| panic!("Ask models alert is not drawn"));
         assert!(
-            rt.find("meeting-generate").is_none(),
-            "Generate covers the Ask models alert"
+            pill.rect[1] + pill.rect[3] <= alert.rect[1] + 0.5,
+            "Generate covers the Ask models alert: pill {pill:?} alert {alert:?}"
         );
         rt.update(|s, _| s.runner_error = None);
         settle_transcript(&mut rt);
         assert!(rt.find("meeting-generate").is_some(), "alert cleared");
+        rt.update(|s, _| {
+            s.ask_settings.fallback_notice = Some("Codex isn't available, using OpenCode.".into());
+        });
+        settle_transcript(&mut rt);
+        assert_eq!(
+            generate_count(&rt),
+            1,
+            "Generate is not reachable above the fallback notice"
+        );
+        let pill = transcript_element(&rt, "meeting-generate");
+        let notice = transcript_element(&rt, "ask-fallback-notice");
+        assert!(
+            pill.rect[1] + pill.rect[3] <= notice.rect[1] + 0.5,
+            "Generate covers the fallback notice: pill {pill:?} notice {notice:?}"
+        );
+        rt.update(|s, _| s.ask_settings.fallback_notice = None);
+        settle_transcript(&mut rt);
+        assert_eq!(generate_count(&rt), 1, "notice cleared");
+        assert!(rt.find("meeting-generate").is_some(), "notice cleared");
+    }
+
+    #[test]
+    fn generate_stays_reachable_in_every_ask_thread_state() {
+        fn reset(s: &mut State) {
+            let id = s.ask_key();
+            s.saved.messages.clear();
+            s.asks.remove(&id);
+            s.ask_errors.remove(&id);
+            s.thread_hidden = false;
+            s.question = TextEdit::default();
+            s.ask_open = false;
+            s.runner_error = None;
+            s.ask_settings.fallback_notice = None;
+        }
+        for size in [(1320.0, 900.0), (360.0, 800.0)] {
+            let mut state = isolated_state();
+            super::super::parts_scene(&mut state, "paused");
+            let mut rt = Runtime::with_text(
+                state,
+                view,
+                size,
+                Env::default(),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(rt.state.on_live(), "paused scene at {size:?} is not live");
+            let states: [(&str, fn(&mut State)); 3] = [
+                ("saved thread", |s| {
+                    reset(s);
+                    s.saved.messages.push(core::Message {
+                        role: "assistant".into(),
+                        text: "An earlier answer.".into(),
+                        ..Default::default()
+                    });
+                }),
+                ("collapsed thread", |s| {
+                    reset(s);
+                    s.saved.messages.push(core::Message {
+                        role: "assistant".into(),
+                        text: "An earlier answer.".into(),
+                        ..Default::default()
+                    });
+                    s.thread_hidden = true;
+                }),
+                ("running thread", |s| {
+                    reset(s);
+                    let id = s.ask_key();
+                    s.asks
+                        .insert(id, crate::ui::AskRun::stand_in("Codex", &[], 0));
+                }),
+            ];
+            for (name, apply) in states {
+                rt.update(|s, _| apply(s));
+                settle_transcript(&mut rt);
+                let count = rt
+                    .elements()
+                    .iter()
+                    .filter(|el| !el.exiting && el.key.as_deref() == Some("meeting-generate"))
+                    .count();
+                assert_eq!(count, 1, "{name} at {size:?}: Generate count");
+                let pill = transcript_element(&rt, "meeting-generate");
+                assert_eq!(
+                    pill.label.as_deref(),
+                    Some("Generate notes"),
+                    "{name} at {size:?}"
+                );
+                let thread = transcript_element(&rt, "ask-thread");
+                assert!(
+                    pill.rect[1] + pill.rect[3] <= thread.rect[1] + 0.5,
+                    "{name} at {size:?}: Generate covers the thread: pill {pill:?} thread {thread:?}"
+                );
+                assert!(
+                    pill.rect[0] >= 0.0 && pill.rect[0] + pill.rect[2] <= size.0 + 0.5,
+                    "{name} at {size:?}: Generate off screen: {pill:?}"
+                );
+            }
+            rt.update(|s, _| {
+                reset(s);
+                let id = s.ask_key();
+                s.ask_errors.insert(id, "offline".into());
+            });
+            settle_transcript(&mut rt);
+            let pill = transcript_element(&rt, "meeting-generate");
+            let thread = transcript_element(&rt, "ask-thread");
+            assert!(
+                pill.rect[1] + pill.rect[3] <= thread.rect[1] + 0.5,
+                "error thread at {size:?}: Generate covers the thread: pill {pill:?} thread {thread:?}"
+            );
+            rt.update(|s, _| {
+                reset(s);
+                s.question = TextEdit::new("draft");
+            });
+            settle_transcript(&mut rt);
+            let pill = transcript_element(&rt, "meeting-generate");
+            let ask = transcript_element(&rt, "ask-pill");
+            assert!(
+                pill.rect[1] + pill.rect[3] <= ask.rect[1] + 0.5,
+                "open card at {size:?}: Generate covers the bar: pill {pill:?} ask {ask:?}"
+            );
+            rt.update(|s, _| reset(s));
+            settle_transcript(&mut rt);
+            assert!(
+                rt.find("meeting-generate").is_some(),
+                "clean paused page at {size:?}"
+            );
+        }
     }
 
     #[test]
