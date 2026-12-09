@@ -678,7 +678,7 @@ mod tests {
         let row = element(&rt, "live-facts-row").rect;
         let rect = sentence.rect;
         assert!(
-            rect[0] >= row[0] - 0.01 && rect[0] + rect[2] <= row[0] + row[2] + 1.0,
+            rect[0] >= row[0] - 0.01 && rect[0] + rect[2] <= row[0] + row[2] + 0.01,
             "sentence escapes the facts row horizontally: {rect:?} vs {row:?}"
         );
         assert!(

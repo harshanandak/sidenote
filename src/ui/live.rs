@@ -2063,6 +2063,7 @@ fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {
         .children(sentence.map(|sentence| {
             roles::META
                 .wrap(sentence, p.soft)
+                .shrink()
                 .key("live-recording-sentence")
         }));
     let mut facts = vec![fact];
