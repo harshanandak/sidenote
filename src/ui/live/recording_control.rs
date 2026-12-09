@@ -415,17 +415,10 @@ pub(in crate::ui) fn generate_pill(s: &State, p: Palette) -> Option<El> {
 pub(in crate::ui) fn status(s: &State, p: Palette) -> Option<El> {
     let m = session(s)?;
     if m.phase == SavedPhase::Ended {
-        return (m.terminal_reason == Some(TerminalReason::EndedInHex)).then(|| {
-            let reason = roles::SMALL.wrap("Recording ended outside Sidenote.", p.soft);
-            let reason = reason.key("meeting-ended-in-hex");
-            if s.on_live() {
-                return reason;
-            }
-            let label = roles::META.line("Ended", p.soft);
-            col()
-                .gap(8.0)
-                .child(label.key("meeting-recorded-time"))
-                .child(reason)
+        return (s.on_live() && m.terminal_reason == Some(TerminalReason::EndedInHex)).then(|| {
+            roles::SMALL
+                .wrap("Recording ended outside Sidenote.", p.soft)
+                .key("meeting-ended-in-hex")
         });
     }
     if m.phase == SavedPhase::Recording {

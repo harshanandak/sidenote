@@ -2,7 +2,7 @@
 use super::Palette;
 use crate::ui::{
     theme::{PAGE_TITLE, display},
-    widgets::screen_header,
+    widgets::{reading_screen_header, screen_header},
 };
 use rune::{El, col, row, text};
 
@@ -16,6 +16,8 @@ pub(in crate::ui) struct NoteFrame<'a> {
     pub back: El,
     pub title_action: El,
     pub align_action_to_top: bool,
+    pub back_overhang: Option<f32>,
+    pub reading_rhythm: bool,
     pub gutter: f32,
     pub facts: Vec<El>,
     pub tabs: El,
@@ -26,7 +28,11 @@ pub(in crate::ui) struct NoteFrame<'a> {
 impl NoteFrame<'_> {
     pub(in crate::ui) fn build(self, p: Palette) -> El {
         let key = |part| format!("{}-{part}", self.key_prefix);
-        let back = self.back.mt(1.0);
+        let back = if let Some(overhang) = self.back_overhang {
+            self.back.absolute(-overhang, 1.0)
+        } else {
+            self.back.mt(1.0)
+        };
         let action = if self.align_action_to_top {
             self.title_action
         } else {
@@ -76,11 +82,16 @@ impl NoteFrame<'_> {
             .w_full()
             .child(tabs)
             .child(col().key(key("status-slot")).w_full().children(self.status));
+        let header = if self.reading_rhythm {
+            reading_screen_header(title, facts, vec![controls], p)
+        } else {
+            screen_header(title, facts, vec![controls], p)
+        };
         col()
             .key(key("header"))
             .w_full()
             .px(self.gutter)
-            .child(screen_header(title, facts, vec![controls], p))
+            .child(header)
     }
 }
 
@@ -113,6 +124,8 @@ mod tests {
                     back: el().size(30.0, 30.0),
                     title_action: el(),
                     align_action_to_top: false,
+                    back_overhang: None,
+                    reading_rhythm: false,
                     gutter: 16.0,
                     facts: Vec::new(),
                     tabs: el(),
@@ -215,14 +228,15 @@ mod tests {
                 let rect = |key: &str| element(key).rect;
                 let pane = rect("meeting-pane");
                 let (left, content_width, title_y, back_x, title_x) = if desktop {
-                    let left = pane[0] + 61.5;
-                    (left, 640.0, 48.0, left, left + 38.0)
+                    let content_width = 640.0;
+                    let left = pane[0] + (pane[2] - content_width) / 2.0;
+                    (left, content_width, 48.0, left - 38.0, left)
                 } else {
                     let left = pane[0] + 16.0;
                     (left, pane[2] - 32.0, 48.0, left, left + 38.0)
                 };
                 let more_x = left + content_width - 28.0;
-                let view_y = title_y + 32.0 + 4.0 + 20.0 + 8.0;
+                let view_y = title_y + 32.0 + 4.0 + 20.0 + 14.0;
                 let status_y = view_y + 28.0;
                 let status = [left, status_y, content_width, status_height];
                 let (header_x, header_width) = if desktop {
@@ -238,7 +252,7 @@ mod tests {
                             header_x,
                             48.0,
                             header_width,
-                            status_y + status_height + 14.0 - 48.0,
+                            status_y + status_height + 16.0 - 48.0,
                         ],
                     ),
                     ("meeting-title-row", [left, title_y, content_width, 32.0]),

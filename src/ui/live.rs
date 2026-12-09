@@ -2440,6 +2440,8 @@ fn live_header(
         .on_press(State::leave_live),
         title_action: more.unwrap_or_else(el),
         align_action_to_top: meeting::phone(s),
+        back_overhang: None,
+        reading_rhythm: false,
         gutter: 0.0,
         facts: recording_facts(s, p, saved),
         tabs: el(),

@@ -2986,17 +2986,17 @@ fn the_bar_is_centered(name: &str, size: (f32, f32)) {
         rect("meeting-bottom-bar"),
         rect("ask-pill"),
     );
-    let (left, right, width) = if size == DEFAULT_SIZE {
-        (32.0, 358.0, 640.0)
-    } else {
-        (16.0, 16.0, 358.0)
-    };
+    let width = if size == DEFAULT_SIZE { 640.0 } else { 358.0 };
     assert_eq!(pill[2], width);
     let notes = rect("sec-context");
     assert_eq!((pill[0], pill[2]), (notes[0], notes[2]));
     assert_eq!(pane[1] + pane[3] - pill[1] - pill[3], 20.0);
-    assert!(pill[0] >= pane[0] + left);
-    assert!(pill[0] + pill[2] <= pane[0] + pane[2] - right);
+    let left = pill[0] - pane[0];
+    let right = pane[0] + pane[2] - (pill[0] + pill[2]);
+    assert!(
+        (left - right).abs() <= 1.0,
+        "pane margins {left} and {right}"
+    );
     assert!(pill[2] <= dock[2]);
     assert_eq!(pill[3], 48.0);
     assert_eq!(rect("ask-send")[3], 32.0);
@@ -3047,8 +3047,8 @@ fn saved_meeting_ask_bounds_match_the_frame_in_reading_and_tabbed_modes() {
             (1320.0, 820.0),
             true,
             [204.0, 48.0, 1116.0, 772.0],
-            [266.0, 752.0, 640.0, 48.0],
-            [262.0, 714.0, 648.0, 90.0],
+            [442.0, 752.0, 640.0, 48.0],
+            [438.0, 714.0, 648.0, 90.0],
         ),
         (
             (390.0, 780.0),
@@ -6284,7 +6284,7 @@ fn page_with_meta(
             ),
             (
                 folder.join("english-summary.json"),
-                serde_json::json!({"title":"Beta launch plan","context":[CONTEXT],"people":people,"made_by":{"language_passes":"english_only"}}),
+                serde_json::json!({"title":"Beta launch plan","context":[CONTEXT],"people":people,"made_by":{"language_passes":"english_only"},"to_settle":[{"question":"Who owns the beta checklist?"}]}),
             ),
             (
                 folder.join("tasks.json"),
@@ -6413,7 +6413,7 @@ fn a_phone_page_has_a_32_line_title_then_facts_then_the_view_switch() {
     );
     assert_eq!(
         (view[0], view[1]),
-        (left, facts_row[1] + facts_row[3] + 8.0)
+        (left, facts_row[1] + facts_row[3] + 14.0)
     );
     // The facts wrap in reading order; the visible status text stays below the view switch.
     let (people, chip, status) = (r("meeting-people"), r(&project), r("meeting-status"));
@@ -8039,7 +8039,7 @@ fn meeting_header_matches_design_spacing() {
     assert_eq!(people[0] - (duration[0] + duration[2]), 14.0);
     let view = element(&rt, "meeting-view");
     let facts = rect("meeting-facts-row");
-    assert_eq!(view.rect[1] - (facts[1] + facts[3]), 8.0);
+    assert_eq!(view.rect[1] - (facts[1] + facts[3]), 14.0);
     assert_eq!((view.rect[3], view.radius), (28.0, 9.0));
     for (i, key) in ["segment0", "segment1", "meeting-transcript"]
         .into_iter()
@@ -8052,7 +8052,7 @@ fn meeting_header_matches_design_spacing() {
     assert_eq!(rect(&more)[1] - rect("meeting-title")[1], 2.0);
     let controls = rect("meeting-controls");
     let header = rect("meeting-header");
-    assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 14.0);
+    assert_eq!(header[1] + header[3] - (controls[1] + controls[3]), 16.0);
     assert_eq!(rect("meeting-actions")[1] - header[1], 6.0);
 }
 
@@ -8062,7 +8062,13 @@ fn meeting_summary_keeps_scroll_across_the_rail_breakpoint() {
         return;
     }
     let mut rt = page_at((1285.0, 500.0));
-    rt.update(|s, _| s.meetings[0].summary.verify = vec![POINT.into(); 40]);
+    rt.update(|s, _| {
+        s.meetings[0].summary.verify = vec![POINT.into(); 40];
+        s.meetings[0].summary.to_settle = vec![core::Unsettled {
+            question: "Invented open question for the rail breakpoint.".into(),
+            waits_on: None,
+        }];
+    });
     rt.settle_all();
     rt.frame(0.0);
     assert!(rt.find("meeting-tasks-column").is_some());

@@ -70,11 +70,20 @@ pub(in crate::ui) fn screen_header(
     actions: Vec<El>,
     p: Palette,
 ) -> El {
-    header(title, meta, actions, 4.0, 14.0, p)
+    header(title, meta, actions, 4.0, 8.0, 14.0, p)
+}
+
+pub(in crate::ui) fn reading_screen_header(
+    title: El,
+    meta: Option<El>,
+    actions: Vec<El>,
+    p: Palette,
+) -> El {
+    header(title, meta, actions, 4.0, 14.0, 16.0, p)
 }
 
 pub(in crate::ui) fn home_screen_header(title: El, meta: El, p: Palette) -> El {
-    header(title, Some(meta), Vec::new(), 2.0, 16.0, p)
+    header(title, Some(meta), Vec::new(), 2.0, 8.0, 16.0, p)
 }
 
 fn header(
@@ -82,6 +91,7 @@ fn header(
     meta: Option<El>,
     actions: Vec<El>,
     meta_gap: f32,
+    action_gap: f32,
     body_gap: f32,
     p: Palette,
 ) -> El {
@@ -94,7 +104,7 @@ fn header(
         .children(meta.map(|meta| meta.mt(meta_gap)))
         .children((!actions.is_empty()).then(|| {
             row()
-                .mt(8.0)
+                .mt(action_gap)
                 .items_center()
                 .flex_wrap()
                 .gap(8.0)
