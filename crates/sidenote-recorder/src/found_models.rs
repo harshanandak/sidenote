@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
-use crate::gguf_header::GgufHeader;
+use crate::gguf_header::{GgufHeader, TensorTypes};
 use crate::models::{MODELS, ModelRuntime, TranscriptionModelId};
 
 /// The model families Hex's runtime handles, with the names people know.
@@ -43,10 +43,36 @@ pub struct Profile {
     pub repository: Option<String>,
 }
 
-/// Checks a header against what Hex can run, with the reason when it cannot.
+/// What else makes a refused K-quant import run: on Linux and Windows, the
+/// speech engine on the CPU (Smaller model files, hex 61e701856). Nothing
+/// when the refusal isn't about K quants or they already run here.
+fn k_quant_hint(not_k_quants: bool, macos: bool, needs_cpu: bool) -> &'static str {
+    if not_k_quants {
+        ""
+    } else if macos {
+        ", or turn on Labs › Smaller model files"
+    } else if needs_cpu {
+        ", or set the speech engine to CPU"
+    } else {
+        ", or turn on Labs › Smaller model files and set the speech engine to CPU"
+    }
+}
+
+/// Checks a header against what Hex can run, with the reason when it cannot:
+/// the standard tensor types only.
 pub fn profile_of(
     header: &GgufHeader,
     file_name: &str,
+) -> Result<Profile, Box<dyn std::error::Error + Send + Sync>> {
+    profile_of_with(header, file_name, TensorTypes::STANDARD)
+}
+
+/// [`profile_of`] against `types`: Smaller model files pass K-quant weights
+/// when `types` includes them (the CPU speech engine on Linux and Windows).
+pub fn profile_of_with(
+    header: &GgufHeader,
+    file_name: &str,
+    types: TensorTypes,
 ) -> Result<Profile, Box<dyn std::error::Error + Send + Sync>> {
     let bail = |message: String| -> Box<dyn std::error::Error + Send + Sync> { message.into() };
     let Some(architecture) = header.string("general.architecture") else {
@@ -68,11 +94,18 @@ pub fn profile_of(
     if header.tensor_types.is_empty() {
         return Err(bail("it has no tensors".into()));
     }
-    let unsupported = header.unsupported_tensor_types();
+    let unsupported = header.unsupported_tensor_types_with(types);
     if !unsupported.is_empty() {
+        let k_quant_lab = k_quant_hint(
+            types.k_quants || !header.uses_k_quants(),
+            cfg!(target_os = "macos"),
+            !types.k_quants && !cfg!(target_os = "macos"),
+        );
         return Err(bail(format!(
-            "it has {} tensors; Hex runs only F32, F16, and Q8_0 weights on Metal and Vulkan. Quantize it to Q8_0 with transcribe-quantize",
-            unsupported.join(", ")
+            "it has {} tensors; Hex runs only {} weights {}. Quantize it to Q8_0 with transcribe-quantize{k_quant_lab}",
+            unsupported.join(", "),
+            types.names(),
+            types.platform()
         )));
     }
     let mut languages: Vec<String> = Vec::new();
@@ -137,7 +170,7 @@ pub struct Found {
     pub architecture: String,
     pub variant: String,
     pub languages: Vec<String>,
-    /// The quantization most of its weights use: Q8_0, F16, or F32.
+    /// The quantization most of its weights use: Q8_0, a K quant, F16, or F32.
     pub compression: &'static str,
     /// The tensor data it loads, which estimates the memory it needs.
     pub tensor_bytes: u64,
@@ -396,7 +429,13 @@ fn catalog_match(
 
 fn compression(header: &crate::gguf_header::GgufHeader) -> &'static str {
     let count = |kind| header.tensor_types.get(&kind).copied().unwrap_or(0);
-    if count(8) > 0 {
+    if count(14) > 0 {
+        "Q6_K"
+    } else if count(13) > 0 {
+        "Q5_K"
+    } else if count(12) > 0 {
+        "Q4_K"
+    } else if count(8) > 0 {
         "Q8_0"
     } else if count(1) > 0 {
         "F16"
@@ -542,6 +581,52 @@ mod tests {
         assert_eq!(profile.architecture, "cohere_v2");
         assert_eq!(family(&profile.architecture), "Cohere Transcribe 2");
         assert!(profile.detects_language);
+    }
+
+    /// Smaller model files (hex 61e701856, #3592): a K-quant file profiles
+    /// on the CPU engine's types and is refused, naming the CPU engine, on
+    /// the standard types.
+    #[test]
+    fn a_k_quant_file_profiles_only_with_k_quant_types() {
+        let bytes = gguf(
+            &[
+                ("general.architecture", "whisper"),
+                ("general.name", "Whisper Small Q4_K"),
+                ("stt.variant", "whisper-small"),
+            ],
+            &[("general.languages", &["en"])],
+            &[],
+            &[("encoder.weight", 12, 256), ("norm", 8, 64)],
+        );
+        let header = crate::gguf_header::tests::read_header(bytes);
+        assert_eq!(compression(&header), "Q4_K");
+        let profile = profile_of_with(
+            &header,
+            "WhisperSmall-Q4_K.gguf",
+            TensorTypes::WITH_K_QUANTS,
+        )
+        .unwrap();
+        assert_eq!(profile.architecture, "whisper");
+        let refused = profile_of(&header, "WhisperSmall-Q4_K.gguf").unwrap_err();
+        let refused = refused.to_string();
+        assert!(refused.contains("Q4_K (1) tensors"), "{refused}");
+        if !cfg!(target_os = "macos") {
+            assert!(
+                refused.contains("set the speech engine to CPU"),
+                "{refused}"
+            );
+            assert!(refused.contains("on this computer"), "{refused}");
+        }
+        // The hint names only what is missing (upstream's cases).
+        assert_eq!(k_quant_hint(true, false, true), "");
+        assert_eq!(
+            k_quant_hint(false, true, false),
+            ", or turn on Labs › Smaller model files"
+        );
+        assert_eq!(
+            k_quant_hint(false, false, true),
+            ", or set the speech engine to CPU"
+        );
     }
 
     #[test]

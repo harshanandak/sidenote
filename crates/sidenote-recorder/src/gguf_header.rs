@@ -38,6 +38,73 @@ const DEFAULT_ALIGNMENT: u64 = 32;
 /// Linux and Windows builds embed Vulkan shaders for these alone).
 pub const SUPPORTED_TENSOR_TYPES: [(u32, &str); 3] = [(0, "F32"), (1, "F16"), (8, "Q8_0")];
 
+/// The ggml K-quant types, which Metal's kernels and the CPU run and the
+/// Vulkan builds have no shaders for (Smaller model files: macOS, or Linux
+/// and Windows on the CPU). Their IDs are `GGML_TYPE_Q4_K`, `GGML_TYPE_Q5_K`,
+/// and `GGML_TYPE_Q6_K`. Adapted from Hex `gguf_header.rs` (MIT, hex 61e701856).
+pub const K_QUANT_TENSOR_TYPES: [(u32, &str); 3] = [(12, "Q4_K"), (13, "Q5_K"), (14, "Q6_K")];
+
+/// Whether K-quant weights run with the speech engine on the CPU: Metal has
+/// their kernels on macOS, while the Linux and Windows Vulkan builds embed
+/// shaders only for the catalog's types, so there only the CPU runs them
+/// (Hex #3590, adapted: Sidenote's recorder has no Labs toggle, so the CPU
+/// engine choice is the whole gate).
+pub fn k_quants_run_on_cpu_engine(cpu_engine: bool) -> bool {
+    cfg!(target_os = "macos") || cpu_engine
+}
+
+/// The tensor types an import may use: the standard set, plus the K quants
+/// while they run here. Adapted from Hex's `TensorTypes`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TensorTypes {
+    pub k_quants: bool,
+}
+
+impl TensorTypes {
+    /// F32, F16, and Q8_0 only: what every backend runs.
+    pub const STANDARD: Self = Self { k_quants: false };
+    /// The standard types plus the K quants (Smaller model files).
+    pub const WITH_K_QUANTS: Self = Self { k_quants: true };
+
+    /// The types for a speech engine on the CPU (`cpu_engine`), or on the
+    /// GPU: K quants only where they run.
+    pub fn for_cpu_engine(cpu_engine: bool) -> Self {
+        if k_quants_run_on_cpu_engine(cpu_engine) {
+            Self::WITH_K_QUANTS
+        } else {
+            Self::STANDARD
+        }
+    }
+
+    /// Every type name these types allow, joined for a refusal message.
+    pub fn names(self) -> String {
+        let mut names: Vec<&str> = SUPPORTED_TENSOR_TYPES
+            .iter()
+            .map(|(_, name)| *name)
+            .collect();
+        if self.k_quants {
+            names.extend(K_QUANT_TENSOR_TYPES.iter().map(|(_, name)| *name));
+        }
+        names.join(", ")
+    }
+
+    /// Where those types run, as an import's refusal reads it. The K quants
+    /// run on Metal, or on the CPU on Linux and Windows, so that refusal
+    /// speaks about this computer rather than backends the person may not
+    /// be using.
+    pub const fn platform(self) -> &'static str {
+        if !self.k_quants && cfg!(target_os = "macos") {
+            "on Metal and Vulkan"
+        } else if !self.k_quants {
+            "on this computer"
+        } else if cfg!(target_os = "macos") {
+            "on this Mac"
+        } else {
+            "on the CPU"
+        }
+    }
+}
+
 /// What an import needs from the header.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GgufHeader {
@@ -65,13 +132,29 @@ impl GgufHeader {
         self.bools.get(key).copied().unwrap_or(false)
     }
 
-    /// Tensor types outside [`SUPPORTED_TENSOR_TYPES`], by name, with counts.
-    pub fn unsupported_tensor_types(&self) -> Vec<String> {
+    /// Whether any tensor uses a K-quant type (`Q4_K`, `Q5_K`, or `Q6_K`).
+    pub fn uses_k_quants(&self) -> bool {
+        K_QUANT_TENSOR_TYPES
+            .iter()
+            .any(|(id, _)| self.tensor_types.contains_key(id))
+    }
+
+    /// Tensor types outside `types`, by name, with counts.
+    pub fn unsupported_tensor_types_with(&self, types: TensorTypes) -> Vec<String> {
+        let supported = |kind: &u32| {
+            SUPPORTED_TENSOR_TYPES.iter().any(|(id, _)| id == kind)
+                || (types.k_quants && K_QUANT_TENSOR_TYPES.iter().any(|(id, _)| id == kind))
+        };
         self.tensor_types
             .iter()
-            .filter(|(kind, _)| !SUPPORTED_TENSOR_TYPES.iter().any(|(id, _)| id == *kind))
+            .filter(|(kind, _)| !supported(kind))
             .map(|(kind, count)| format!("{} ({count})", type_name(*kind)))
             .collect()
+    }
+
+    /// Tensor types outside [`SUPPORTED_TENSOR_TYPES`], by name, with counts.
+    pub fn unsupported_tensor_types(&self) -> Vec<String> {
+        self.unsupported_tensor_types_with(TensorTypes::STANDARD)
     }
 }
 
@@ -426,6 +509,47 @@ pub mod tests {
     fn other_tensor_types_are_named() {
         let header = read_bytes(gguf(&[], &[], &[], &[("a", 12, 256), ("b", 12, 256)])).unwrap();
         assert_eq!(header.unsupported_tensor_types(), ["Q4_K (2)"]);
+    }
+
+    /// Smaller model files (hex 61e701856, #3592): K quants are refused on
+    /// the standard types and allowed on the CPU engine's types.
+    #[test]
+    fn k_quants_run_only_on_the_cpu_engine_types() {
+        let header = read_bytes(gguf(
+            &[],
+            &[],
+            &[],
+            &[("a", 12, 256), ("b", 8, 64), ("c", 14, 256)],
+        ))
+        .unwrap();
+        assert!(header.uses_k_quants());
+        assert_eq!(
+            header.unsupported_tensor_types_with(TensorTypes::STANDARD),
+            ["Q4_K (1)", "Q6_K (1)"]
+        );
+        assert!(
+            header
+                .unsupported_tensor_types_with(TensorTypes::WITH_K_QUANTS)
+                .is_empty()
+        );
+        // The gate itself: on this (non-macOS) build only the CPU engine runs them.
+        if cfg!(target_os = "macos") {
+            assert!(k_quants_run_on_cpu_engine(false));
+        } else {
+            assert!(!k_quants_run_on_cpu_engine(false));
+            assert!(k_quants_run_on_cpu_engine(true));
+            assert_eq!(TensorTypes::for_cpu_engine(false), TensorTypes::STANDARD);
+            assert_eq!(
+                TensorTypes::for_cpu_engine(true),
+                TensorTypes::WITH_K_QUANTS
+            );
+            assert_eq!(TensorTypes::STANDARD.platform(), "on this computer");
+            assert_eq!(TensorTypes::WITH_K_QUANTS.platform(), "on the CPU");
+        }
+        assert!(TensorTypes::WITH_K_QUANTS.names().contains("Q4_K"));
+        assert!(!TensorTypes::STANDARD.names().contains("Q4_K"));
+        let plain = read_bytes(gguf(&[], &[], &[], &[("a", 8, 64)])).unwrap();
+        assert!(!plain.uses_k_quants());
     }
 
     #[test]
