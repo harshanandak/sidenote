@@ -247,7 +247,10 @@ impl State {
                 Err(_) => {
                     self.hex.parts_restore_checked = false;
                     self.hex.error =
-                        Some(if self.live.is_some() && self.hex_confirmed_recording() {
+                        Some(if self.live.is_some()
+                            && (self.hex_confirmed_recording()
+                                || self.native_confirmed_recording())
+                        {
                             "Could not save meeting parts. Pause is unavailable."
                         } else {
                             "Could not read meeting parts."
@@ -258,7 +261,7 @@ impl State {
         }
         let elapsed = hex::part_elapsed_ms(self);
         let active_id = hint.clone();
-        let confirmed = self.hex_confirmed_recording();
+        let confirmed = self.hex_confirmed_recording() || self.native_confirmed_recording();
         let attach_pending = self.hex_can_attach_pending();
         let start = hex::recording_start(self).map(|(at, _)| at.timestamp_millis());
         let adopting = confirmed
@@ -918,6 +921,55 @@ impl State {
         self.request_refresh();
         true
     }
+
+    /// The recording id a meeting session owns: its last part, or the part a
+    /// confirmed pending Start named.
+    fn session_recording_id(meeting: &Meeting) -> Option<String> {
+        meeting
+            .parts
+            .last()
+            .map(|part| part.id.clone())
+            .or_else(|| meeting.pending_start_id.clone())
+    }
+
+    /// Whether the active built-in recording is the live session's recording.
+    /// A live page with no session yet owns the active recording, as it did
+    /// before sessions were scoped.
+    fn native_matches_live_session(&self) -> bool {
+        let Some(session) = self.live.as_ref().and_then(|live| live.session.as_ref()) else {
+            return true;
+        };
+        let Some(session_id) = Self::session_recording_id(session) else {
+            return false;
+        };
+        self.native_active_recording_id().as_deref() == Some(session_id.as_str())
+    }
+
+    /// Whether the active built-in recording is the recording Resume would
+    /// target: the selected meeting when it differs from the live session,
+    /// else the live session, else the live page that owns the recording.
+    fn native_matches_resume_target(&self) -> bool {
+        let live_session = self.live.as_ref().and_then(|live| live.session.as_ref());
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|selected| live_session.is_none_or(|m| &m.id != selected))
+        {
+            let saved = self
+                .selected
+                .as_ref()
+                .and_then(|selected| meeting_parts::read(&core::state_dir(), selected).ok())
+                .flatten()
+                .and_then(|m| Self::session_recording_id(&m));
+            return saved.is_some() && self.native_active_recording_id() == saved;
+        }
+        if let Some(m) = live_session {
+            return Self::session_recording_id(m).is_some()
+                && self.native_active_recording_id() == Self::session_recording_id(m);
+        }
+        true
+    }
+
     pub(in crate::ui) fn meeting_pause(&mut self) {
         self.pause_meeting(false, |s| s.hex_submit_stop(hex::recording_id(s), false));
     }
@@ -951,7 +1003,11 @@ impl State {
         if self.hex_stop_pending() {
             return;
         }
-        if !generate_notes && self.native_backend_owns() && self.native_recording_active() {
+        if !generate_notes
+            && self.native_backend_owns()
+            && self.native_recording_active()
+            && self.native_matches_live_session()
+        {
             self.native_pause_recording();
             return;
         }
@@ -1032,7 +1088,10 @@ impl State {
         if self.updates.applying || self.hex_stop_pending() {
             return;
         }
-        if self.native_backend_owns() && self.native_paused() {
+        if self.native_backend_owns()
+            && self.native_paused()
+            && self.native_matches_resume_target()
+        {
             self.native_resume_recording();
             return;
         }
@@ -1080,7 +1139,9 @@ impl State {
         if !self.parts_select() {
             return;
         }
-        if self.hex_recording() || self.native_recording_active() {
+        if self.hex_recording()
+            || (self.native_recording_active() && self.native_matches_live_session())
+        {
             self.pause_meeting(true, |s| s.hex_submit_stop(hex::recording_id(s), true));
             return;
         }

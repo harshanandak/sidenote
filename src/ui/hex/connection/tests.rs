@@ -863,6 +863,7 @@ struct NativeControlStub {
     status: std::sync::Mutex<sidenote_recorder::RecorderStatus>,
     paused: std::sync::Mutex<bool>,
     calls: std::sync::Mutex<Vec<(bool, String)>>,
+    stop_calls: std::sync::Mutex<Vec<String>>,
 }
 
 impl NativeControlStub {
@@ -892,6 +893,13 @@ impl NativeControlStub {
             .unwrap_or_else(|error| error.into_inner())
             .clone()
     }
+
+    fn stop_calls(&self) -> Vec<String> {
+        self.stop_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
 }
 
 impl sidenote_recorder::RecorderBackend for NativeControlStub {
@@ -912,8 +920,12 @@ impl sidenote_recorder::RecorderBackend for NativeControlStub {
 
     fn stop(
         &self,
-        _id: &sidenote_recorder::RecordingId,
+        id: &sidenote_recorder::RecordingId,
     ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError> {
+        self.stop_calls
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(id.as_str().to_owned());
         Err(sidenote_recorder::RecorderError::NotRecording)
     }
 
@@ -988,6 +1000,7 @@ fn native_control_stub(
         status: std::sync::Mutex::new(status),
         paused: std::sync::Mutex::new(false),
         calls: std::sync::Mutex::new(Vec::new()),
+        stop_calls: std::sync::Mutex::new(Vec::new()),
     })
 }
 
@@ -1162,6 +1175,158 @@ fn native_pause_and_resume_are_scoped_to_the_recording_id() {
         !state.native_recording_active() && !state.native_confirmed_recording(),
         "a stale snapshot after release does not count as an active recording"
     );
+}
+
+#[test]
+fn native_parts_sync_retries_adoption_once_the_manifest_lands() {
+    crate::test_paths::isolate();
+    let (mut state, _client) = setup([], false);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.native_recorder = Some(native_control_stub(
+        sidenote_recorder::RecorderStatus::Recording {
+            id: native_id(),
+            started_at_ms: 1_765_262_400_000,
+        },
+    ));
+    let root = sidenote::core::state_dir();
+    let hex_dir = sidenote::core::meetings_dir();
+    let meeting = sidenote::core::meeting_parts::Meeting::pending(&root, 1_765_262_400_000)
+        .unwrap();
+    let meeting_id = meeting.id.clone();
+    state.selected = Some(meeting_id.clone());
+    assert!(state.parts_select());
+    state.parts_confirm_start("1765262400000-7");
+    let session = state.live.as_ref().unwrap().session.as_ref().unwrap();
+    assert!(
+        session.pending_start_ms.is_some(),
+        "the immediate adoption misses before the manifest lands"
+    );
+    assert_eq!(session.pending_start_id.as_deref(), Some("1765262400000-7"));
+
+    let part_dir = hex_dir.join("1765262400000-7");
+    std::fs::create_dir_all(&part_dir).unwrap();
+    std::fs::write(
+        part_dir.join("manifest.json"),
+        r#"{"id":"1765262400000-7","created_at_ms":1765262400000,"status":"recording","duration_ms":0}"#,
+    )
+    .unwrap();
+    state.parts_sync();
+
+    let live = state.live.as_ref().unwrap();
+    let session = live.session.as_ref().unwrap();
+    let adopted = (
+        session.pending_start_ms,
+        session.parts.last().map(|part| part.id.clone()),
+        live.phase,
+    );
+    let record_dir = root.join("local/meeting-parts");
+    let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.json")));
+    let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.lock")));
+    let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&meeting_id));
+    let _ = std::fs::remove_dir_all(&part_dir);
+    assert_eq!(adopted.0, None);
+    assert_eq!(adopted.1.as_deref(), Some("1765262400000-7"));
+    assert_eq!(adopted.2, crate::ui::live::Phase::Recording);
+}
+
+#[test]
+fn native_resume_for_another_meeting_does_not_resume_the_active_recording() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    *stub.paused.lock().unwrap_or_else(|error| error.into_inner()) = true;
+    let (mut state, _client) = setup([], false);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.native_recorder = Some(stub.clone());
+    let root = sidenote::core::state_dir();
+    let other = sidenote::core::meeting_parts::Meeting {
+        id: "1765262402000-8".to_owned(),
+        phase: sidenote::core::meeting_parts::Phase::Paused,
+        parts: vec![sidenote::core::meeting_parts::Part {
+            id: "1765262401000-8".to_owned(),
+            started_ms: 1_765_262_401_000,
+            duration_ms: 1_000,
+        }],
+        ..Default::default()
+    };
+    other.save(&root).unwrap();
+    let active = sidenote::core::meeting_parts::Meeting {
+        id: "1765262400000-10".to_owned(),
+        phase: sidenote::core::meeting_parts::Phase::Recording,
+        parts: vec![sidenote::core::meeting_parts::Part {
+            id: "1765262400000-7".to_owned(),
+            started_ms: 1_765_262_400_000,
+            duration_ms: 1_000,
+        }],
+        ..Default::default()
+    };
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Paused, None);
+    live.session = Some(active);
+    state.live = Some(live);
+    state.selected = Some(other.id.clone());
+
+    state.meeting_resume();
+
+    assert!(
+        stub.calls().is_empty(),
+        "resuming the saved meeting must not resume the active recording"
+    );
+    assert_eq!(state.hex.error, Some("Already recording"));
+    assert!(*stub
+        .paused
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()));
+
+    let record_dir = root.join("local/meeting-parts");
+    let _ = std::fs::remove_file(record_dir.join(format!("{}.json", other.id)));
+    let _ = std::fs::remove_file(record_dir.join(format!("{}.lock", other.id)));
+    let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&other.id));
+}
+
+#[test]
+fn native_generate_for_another_meeting_does_not_stop_the_active_recording() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    let (mut state, _client) = setup([], false);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.native_recorder = Some(stub.clone());
+    let other = sidenote::core::meeting_parts::Meeting {
+        id: "1765262403000-9".to_owned(),
+        phase: sidenote::core::meeting_parts::Phase::Paused,
+        parts: vec![sidenote::core::meeting_parts::Part {
+            id: "1765262401000-8".to_owned(),
+            started_ms: 1_765_262_401_000,
+            duration_ms: 1_000,
+        }],
+        ..Default::default()
+    };
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Paused, None);
+    live.session = Some(other.clone());
+    state.live = Some(live);
+    state.selected = Some(other.id.clone());
+
+    state.meeting_generate();
+
+    assert!(
+        stub.stop_calls().is_empty(),
+        "generating notes for the saved meeting must not stop the active recording"
+    );
+    assert!(!state.hex_record_busy());
+    assert_eq!(
+        state.hex.error,
+        Some("Wait for Hex to finish all parts, then Generate notes again.")
+    );
+
+    let root = sidenote::core::state_dir();
+    let record_dir = root.join("local/meeting-parts");
+    let _ = std::fs::remove_file(record_dir.join(format!("{}.json", other.id)));
+    let _ = std::fs::remove_file(record_dir.join(format!("{}.lock", other.id)));
+    let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&other.id));
 }
 
 #[test]

@@ -2115,6 +2115,17 @@ impl State {
     }
 
     pub(super) fn hex_can_attach_pending(&self) -> bool {
+        if self.native_confirmed_recording() {
+            return match self
+                .live
+                .as_ref()
+                .and_then(|live| live.session.as_ref())
+                .and_then(|m| m.pending_start_id.as_deref())
+            {
+                Some(pending) => recording_id(self).as_deref() == Some(pending),
+                None => true,
+            };
+        }
         // New pins bind the Start reply id to the requesting attempt, so a
         // status poll must not correlate an accepted Start to another recording.
         // It may still adopt the remembered confirmed id once its manifest lands.
@@ -2189,6 +2200,8 @@ impl State {
     }
 
     fn hex_record_dispatch_failed(&mut self, command: RecordCommand) {
+        let native_confirmed = self.native_confirmed_recording();
+        self.release_native_recorder();
         if let RecordCommand::Start(sequence) = command {
             let Some(command) = self.hex_take_start_command(sequence) else {
                 return;
@@ -2198,7 +2211,7 @@ impl State {
             }
             if !command.retired && command.recording == self.live.as_ref().map(|l| l.recording_id) {
                 let message = "Could not start the Hex recording command.";
-                if self.hex_confirmed_recording() {
+                if self.hex_confirmed_recording() || native_confirmed {
                     self.hex.error = Some(message);
                 } else {
                     self.hex_retire_start(message);
@@ -2362,14 +2375,17 @@ impl State {
     }
 
     /// Releases the retained recorder after one last fold, stopping its
-    /// watcher first so no thread outlives the backend it polled.
+    /// watcher first so no thread outlives the backend it polled and no
+    /// queued forwarder event can overwrite the cleared snapshot.
     pub(super) fn release_native_recorder(&mut self) {
+        self.stop_native_watcher();
+        self.hex.native_live = None;
         if let Some(backend) = &self.hex.native_recorder
-            && let Some(live) = fold_native_live(backend, self.hex.native_live.as_ref(), None)
+            && let Some(live) = fold_native_live(backend, None, None)
         {
             self.hex.native_live = Some(live);
         }
-        self.stop_native_watcher();
+        self.hex.native_live = None;
         self.hex.native_recorder = None;
     }
 
@@ -2453,6 +2469,21 @@ impl State {
                     sidenote_recorder::watcher::LiveStatus::Recording { .. }
                 )
             })
+    }
+
+    /// The active built-in recording's id, from a fresh fold.
+    pub(super) fn native_active_recording_id(&self) -> Option<String> {
+        self.native_poll()
+            .and_then(|live| live.recording_id)
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Whether a fresh native fold positively reports the backend idle: a
+    /// status error folds to `None` and never counts as stopped.
+    pub(super) fn native_positive_idle(&self) -> bool {
+        self.native_poll().is_some_and(|live| {
+            matches!(live.live, sidenote_recorder::watcher::LiveStatus::Idle)
+        })
     }
 
     /// Whether the built-in backend, rather than Hex, owns stop and status:
@@ -2623,6 +2654,14 @@ impl State {
         stop: impl FnOnce(&HexEngine, &str, &Capabilities) -> RecordStopResult + Send + 'static,
     ) {
         if self.native_backend_owns() {
+            if target_part
+                .as_deref()
+                .is_some_and(|part| self.native_active_recording_id().as_deref() != Some(part))
+            {
+                self.hex.error =
+                    Some("The recording changed before Stop was pressed. Stop was not sent.");
+                return;
+            }
             self.hex_submit_stop_native(displayed_id, generate_notes);
             return;
         }

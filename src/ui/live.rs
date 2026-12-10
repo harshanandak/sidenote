@@ -1140,6 +1140,7 @@ impl State {
                 && self.hex_starts_next_live(live.session.as_ref())
         });
         let native_owns = self.native_backend_owns();
+        let native_positive_idle = self.native_positive_idle();
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -1149,7 +1150,7 @@ impl State {
         match live.phase {
             Phase::Starting if confirmed && !live.start_failed => live.phase = Phase::Recording,
             Phase::Recording
-                if (running || native_owns)
+                if (running && !native_owns || native_positive_idle)
                     && !recording
                     && !busy
                     && !live.pause_save_pending

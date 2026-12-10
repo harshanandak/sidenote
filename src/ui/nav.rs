@@ -215,7 +215,11 @@ impl State {
 /// The sidebar's width including its divider, for pages that size themselves from the window.
 pub fn width(s: &State) -> f32 {
     if s.narrow.get() || !s.sidebar_open.get() {
-        if s.hex_recording() { RAIL + 1.0 } else { 0.0 }
+        if s.hex_recording() || s.native_recording_active() {
+            RAIL + 1.0
+        } else {
+            0.0
+        }
     } else {
         WIDE + 1.0
     }
@@ -525,7 +529,7 @@ fn search_field(p: Palette) -> El {
 
 /// The sidebar. `wide` is the open sidebar; otherwise the rail of icons.
 pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>) -> El {
-    if !wide && !s.hex_recording() {
+    if !wide && !s.hex_recording() && !s.native_recording_active() {
         return el().w(0.0).h_full();
     }
     let (places, peers) = places(s, p);
@@ -555,7 +559,7 @@ pub fn sidebar(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec
         .w_full()
         .pb(if wide { PROFILE_BOTTOM } else { PAD })
         .child(profile(s, p, page, wide, layer));
-    if !wide && s.hex_recording() {
+    if !wide && (s.hex_recording() || s.native_recording_active()) {
         footer = footer.items_center().child(
             pressable(col().size(RAIL_ITEM_W, MAIN_H).center().child(icons::draw(
                 &icons::MIC,
@@ -1126,7 +1130,8 @@ fn profile(s: &State, p: Palette, page: Palette, wide: bool, layer: &mut Vec<El>
     let attention = update_ready
         || (helper_issue && idle_status)
         || !(idle_status || matches!(status.as_str(), "Recording" | "Dictating"))
-            && !s.hex_recording();
+            && !s.hex_recording()
+            && !s.native_recording_active();
     let avatar = |p: Palette, size, dot_size| {
         let mut avatar = profile_avatar(name, p, size);
         if attention {

@@ -185,6 +185,10 @@ impl Models {
                 } else {
                     self.partial.remove(id);
                 }
+                self.hex_gguf = sidenote::recorder::hex_gguf_models()
+                    .into_iter()
+                    .map(|(hex_id, _)| hex_id)
+                    .collect();
                 match result {
                     Ok(()) => {
                         self.errors.remove(id);

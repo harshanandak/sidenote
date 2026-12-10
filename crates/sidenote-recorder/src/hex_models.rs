@@ -54,10 +54,12 @@ impl HexEnv {
     /// Reads the current process environment.
     pub fn from_env() -> Self {
         Self {
-            override_dir: std::env::var_os("HEX_APPLICATION_SUPPORT_DIR"),
+            override_dir: std::env::var_os("HEX_APPLICATION_SUPPORT_DIR")
+                .filter(|value| !value.is_empty()),
             local_appdata: std::env::var_os("LOCALAPPDATA"),
             appdata: std::env::var_os("APPDATA"),
             home: std::env::var_os("HOME")
+                .filter(|value| !value.is_empty())
                 .or_else(|| std::env::var_os("USERPROFILE"))
                 .filter(|value| !value.is_empty()),
             xdg_data_home: std::env::var_os("XDG_DATA_HOME"),
@@ -84,8 +86,8 @@ fn non_empty(value: &Option<OsString>) -> Option<PathBuf> {
 /// older Roaming copy once; that move is deliberately not ported, because
 /// this reuse is read-only, so both Windows folders are merely candidates.
 pub fn hex_models_dirs_for(platform: HexPlatform, env: &HexEnv) -> Vec<PathBuf> {
-    if let Some(override_dir) = &env.override_dir {
-        return vec![PathBuf::from(override_dir).join("models")];
+    if let Some(override_dir) = non_empty(&env.override_dir) {
+        return vec![override_dir.join("models")];
     }
     match platform {
         HexPlatform::Windows => {
