@@ -10,11 +10,12 @@ use crate::gguf_header::GgufHeader;
 use crate::models::{MODELS, ModelRuntime, TranscriptionModelId};
 
 /// The model families Hex's runtime handles, with the names people know.
-const ARCHITECTURES: [(&str, &str); 7] = [
+const ARCHITECTURES: [(&str, &str); 8] = [
     ("parakeet", "Parakeet"),
     ("whisper", "Whisper"),
     ("qwen3_asr", "Qwen3-ASR"),
     ("cohere_asr", "Cohere Transcribe"),
+    ("cohere_v2", "Cohere Transcribe 2"),
     ("sensevoice", "SenseVoice"),
     ("gigaam", "GigaAM"),
     ("granite_speech5_ctc", "Granite Speech 5"),
@@ -55,7 +56,7 @@ pub fn profile_of(
     };
     if !ARCHITECTURES.iter().any(|(name, _)| *name == architecture) {
         return Err(bail(format!(
-            "its architecture is {architecture}, so it was made for another program. Hex runs only GGUF files converted with transcribe.cpp (Parakeet, Whisper, Qwen3-ASR, Cohere Transcribe, SenseVoice, GigaAM, or Granite Speech 5); for a model in Hex's list, download it from the list instead"
+            "its architecture is {architecture}, so it was made for another program. Hex runs only GGUF files converted with transcribe.cpp (Parakeet, Whisper, Qwen3-ASR, Cohere Transcribe, Cohere Transcribe 2, SenseVoice, GigaAM, or Granite Speech 5); for a model in Hex's list, download it from the list instead"
         )));
     }
     let Some(variant) = header.string("stt.variant") else {
@@ -522,6 +523,25 @@ mod tests {
         assert_eq!(user_home(None, None, None, None), None);
         assert_eq!(short_revision_str("éééééééé"), "ééééééé");
         assert_eq!(short_revision_str("abc"), "abc");
+    }
+
+    #[test]
+    fn cohere_v2_is_a_known_architecture_that_detects_language() {
+        let bytes = gguf(
+            &[
+                ("general.architecture", "cohere_v2"),
+                ("general.name", "Cohere Transcribe 2.0"),
+                ("stt.variant", "cohere-transcribe-2.0"),
+            ],
+            &[("general.languages", &["en", "fr"])],
+            &[("stt.capability.lang_detect", true)],
+            &[("a", 0, 8), ("b", 8, 64)],
+        );
+        let header = crate::gguf_header::tests::read_header(bytes);
+        let profile = profile_of(&header, "cohere-v2.gguf").unwrap();
+        assert_eq!(profile.architecture, "cohere_v2");
+        assert_eq!(family(&profile.architecture), "Cohere Transcribe 2");
+        assert!(profile.detects_language);
     }
 
     #[test]

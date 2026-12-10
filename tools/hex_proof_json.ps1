@@ -69,7 +69,7 @@ function Test-HexProofModelId([string]$Id) {
     $catalog = @(
         'parakeet_unified_en', 'parakeet_v2', 'parakeet_v3', 'orukeet', 'fluid_speech_pro',
         'whisper_large_v3_turbo', 'qwen3_asr06_b', 'qwencleo_asr_1_7b', 'ivrit_whisper_large_v3_turbo',
-        'sense_voice_small', 'cohere_transcribe', 'underdog_bark_3_pro', 'underdog_bark_3_clean',
+        'sense_voice_small', 'cohere_transcribe', 'cohere_transcribe_2', 'cohere_transcribe_2_nano', 'underdog_bark_3_pro', 'underdog_bark_3_clean',
         'parakeet_ultra', 'nemotron_3_5_asr', 'gigaam_v3', 'nb_whisper_medium', 'kb_whisper_medium',
         'granite_speech_5', 'apple_speech'
     )
