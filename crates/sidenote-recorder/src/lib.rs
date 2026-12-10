@@ -22,6 +22,7 @@ pub mod echo;
 pub mod folder;
 pub mod found_models;
 pub mod gguf_header;
+pub mod idle_sleep;
 pub mod languages;
 pub mod model_details;
 pub mod models;
