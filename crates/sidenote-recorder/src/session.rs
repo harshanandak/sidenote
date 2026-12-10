@@ -34,7 +34,7 @@ use crate::folder::{
     MeetingFolder, MeetingManifest, MeetingStatus, SCHEMA_VERSION, TrackManifest, TranscriptEntry,
     coalesce_transcript, new_recording_id,
 };
-use crate::segment::{FRAME_SAMPLES, PauseSegmenter};
+use crate::segment::{FRAME_SAMPLES, PauseSegmenter, SpeechFrames};
 use crate::track::TrackWriter;
 use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber};
 
@@ -1852,16 +1852,22 @@ fn run_transcription(
             Ok(Ok(transcript)) => {
                 runs[index].consecutive_failures = 0;
                 let text = transcript.text.trim().to_owned();
-                if transcript.salvaged && !text.is_empty() {
+                // A quiet piece (no frame at speech level) whose whole
+                // decode is a stock phrase is the recognizer inventing
+                // speech for silence (Hex #3575); drop it. The ASR worker
+                // applies the same drop against its loaded detector.
+                let unheard = !speech_level(&job.samples);
+                let text = crate::silence_phrase::drop_silence_phrase(unheard, text);
+                if text.is_empty() {
+                    continue;
+                }
+                if transcript.salvaged {
                     warnings.push(format!(
                         "salvaged a truncated {} chunk at {} ms during transcription; \
                          its text may be incomplete",
                         source_label(job.source),
                         job.start_ms
                     ));
-                }
-                if text.is_empty() {
-                    continue;
                 }
                 decoded_speech += 1;
                 let entry = TranscriptEntry {
@@ -1935,6 +1941,18 @@ fn note_chunk_failure(
     if runs[index].consecutive_failures >= MAX_CONSECUTIVE_CHUNK_FAILURES {
         runs[index].stopped = true;
     }
+}
+
+/// Whether any frame of `samples` rises to speech over its own noise
+/// floor (the recorder's [`SpeechFrames`] classifier; Hex `speech_level`,
+/// MIT, #3502/#3575).
+fn speech_level(samples: &[f32]) -> bool {
+    let mut frames = SpeechFrames::default();
+    samples
+        .as_chunks::<FRAME_SAMPLES>()
+        .0
+        .iter()
+        .any(|frame| frames.classify(frame).speech)
 }
 
 /// Which rolling slot a source uses.
@@ -2383,6 +2401,37 @@ mod tests {
             }
             self.calls.fetch_add(1, Ordering::SeqCst);
             Err(TranscribeError::ModelUnavailable("no model".to_owned()))
+        }
+    }
+
+    /// Invents "Thank you." for a digital-silence chunk, like Whisper on
+    /// trailing silence; answers real chunks normally.
+    struct QuietPhraseTranscriber;
+
+    impl Transcriber for QuietPhraseTranscriber {
+        fn id(&self) -> &str {
+            "quiet-phrase-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript {
+                    text: "Thank you.".to_owned(),
+                    ..Transcript::default()
+                });
+            }
+            Ok(Transcript {
+                text: "real speech".to_owned(),
+                ..Transcript::default()
+            })
         }
     }
 
@@ -3041,6 +3090,45 @@ mod tests {
             calls.load(Ordering::SeqCst),
             1,
             "a fatal failure decodes no further chunks"
+        );
+    }
+
+    #[test]
+    fn invented_phrase_from_a_quiet_tail_piece_is_dropped() {
+        let root = tempfile::tempdir().unwrap();
+        let mut audio =
+            crate::segment::tests::utterance(&[(4_000, 1_000), (2_000, 0)], -70.0);
+        audio.resize(audio.len() + 6 * ASR_SAMPLE_RATE as usize, 0.0);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(FixtureSource::new(
+                Source::Microphone,
+                ASR_SAMPLE_RATE,
+                &audio,
+                1_600,
+            ))),
+            None,
+            Box::new(|| Ok(Box::new(QuietPhraseTranscriber) as Box<dyn Transcriber>)),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Quiet tail".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(transcript.contains("real speech"), "{transcript}");
+        assert!(
+            !transcript.contains("Thank you"),
+            "a stock phrase from a quiet piece must be dropped: {transcript}"
         );
     }
 

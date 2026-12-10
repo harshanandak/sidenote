@@ -360,9 +360,9 @@ impl OfflineGgufSession {
     }
 
     /// Transcribes `samples` in runs the model takes whole, offsetting word
-    /// times to the start of `samples`. When the clip is genuinely chunked,
-    /// chunks the loaded detector hears no speech in are skipped, as Hex
-    /// skips them in a long clip.
+    /// times to the start of `samples`. A part the loaded detector heard
+    /// nothing in is decoded only when a frame rises to speech level, and
+    /// a stock phrase from such a part is dropped (Hex #3502/#3575).
     fn transcribe_chunked(
         &mut self,
         samples: &[f32],
@@ -373,7 +373,6 @@ impl OfflineGgufSession {
         let chunk = max_audio_samples
             .map_or(RUN_CHUNK_SAMPLES, |max| max.min(RUN_CHUNK_SAMPLES))
             .max(1);
-        let chunking = samples.len() > chunk;
         let mut timed = ChunkedTranscript::default();
         let mut texts = Vec::new();
         let mut confidence_sum = 0.0_f32;
@@ -385,11 +384,9 @@ impl OfflineGgufSession {
                     partial: None,
                 });
             }
-            if chunking {
-                let unheard = detector_heard_nothing(part, vad.as_deref_mut());
-                if !worth_decoding(unheard, part) {
-                    continue;
-                }
+            let unheard = detector_heard_nothing(part, vad.as_deref_mut());
+            if !worth_decoding(unheard, part) {
+                continue;
             }
             let padded: Cow<[f32]> = if self.parakeet && part.len() < PREWARM_SAMPLES {
                 let mut owned = part.to_vec();
@@ -410,6 +407,12 @@ impl OfflineGgufSession {
                 },
             };
             timed.salvaged |= part_salvaged;
+            // A stock phrase ("Thank you.", "Okay.") decoded from a piece
+            // the detector heard nothing in is invented speech for
+            // silence (Hex #3575); drop the whole part.
+            if unheard && sidenote_recorder::silence_phrase::is_silence_phrase(&transcript.text) {
+                continue;
+            }
             if timed.language.is_none() {
                 timed.language = transcript.language.clone();
             }
