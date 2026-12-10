@@ -922,9 +922,15 @@ impl State {
         true
     }
 
-    /// The recording id a meeting session owns: its last part, or the part a
-    /// confirmed pending Start named.
+    /// The recording id a meeting session owns: while a Start is pending, the
+    /// part its confirmed id named (a resumed meeting still lists its earlier
+    /// part last), else its last part or the pending id.
     fn session_recording_id(meeting: &Meeting) -> Option<String> {
+        if meeting.pending_start_ms.is_some()
+            && let Some(id) = &meeting.pending_start_id
+        {
+            return Some(id.clone());
+        }
         meeting
             .parts
             .last()

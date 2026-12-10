@@ -399,6 +399,8 @@ pub(crate) struct NativeLive {
     pub(super) saw_active: bool,
     pub(super) paused_total: Duration,
     pub(super) paused_since: Option<Instant>,
+    /// Watcher generation that published this snapshot; `0` until a watcher tags it.
+    pub(super) generation: u64,
 }
 
 impl NativeLive {
@@ -509,6 +511,7 @@ fn fold_native_live(
         saw_active,
         paused_total,
         paused_since,
+        generation: previous.map_or(0, |previous| previous.generation),
     })
 }
 
@@ -585,6 +588,8 @@ pub struct HexState {
     pub(super) native_live: Option<NativeLive>,
     /// The native watcher threads, live only while a native recording runs.
     pub(super) native_watcher: Option<NativeWatcher>,
+    /// Bumped on each `start_native_watcher`, tagging that watcher's snapshots.
+    pub(super) native_watcher_generation: u64,
     /// Tells the forwarder thread when the window is shown or hidden.
     visibility: Option<Sender<bool>>,
     visible: bool,
@@ -678,6 +683,7 @@ impl Default for HexState {
             native_recorder: None,
             native_live: None,
             native_watcher: None,
+            native_watcher_generation: 0,
             visibility: None,
             visible: false,
             status: None,
@@ -2201,7 +2207,12 @@ impl State {
 
     fn hex_record_dispatch_failed(&mut self, command: RecordCommand) {
         let native_confirmed = self.native_confirmed_recording();
-        self.release_native_recorder();
+        // Mirror `hex_done`: release the retained recorder only when no native
+        // recording is active, so a failed Stop (or a Start that may have
+        // landed) keeps the backend a retry must reach instead of orphaning it.
+        if !self.native_recording_active() {
+            self.release_native_recorder();
+        }
         if let RecordCommand::Start(sequence) = command {
             let Some(command) = self.hex_take_start_command(sequence) else {
                 return;
@@ -2263,6 +2274,13 @@ impl State {
     /// Hex status sample does. An idle snapshot after an active one ends the
     /// watcher with the recording that fed it.
     pub(super) fn apply_native_live(&mut self, mut live: NativeLive) {
+        // A snapshot queued before its recorder was released (or superseded by
+        // a newer watcher) must not resurrect cleared native state.
+        if self.hex.native_recorder.is_none()
+            || live.generation != self.hex.native_watcher_generation
+        {
+            return;
+        }
         let mut previous_active = false;
         if let Some(previous) = &self.hex.native_live {
             previous_active =
@@ -2294,6 +2312,9 @@ impl State {
         let Some(backend) = self.hex.native_recorder.clone() else {
             return;
         };
+        self.hex.native_watcher_generation =
+            self.hex.native_watcher_generation.wrapping_add(1);
+        let generation = self.hex.native_watcher_generation;
         self.hex.native_live = None;
         let (statuses, statuses_rx) = mpsc::sync_channel(8);
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -2315,9 +2336,16 @@ impl State {
                     match statuses_rx.recv_timeout(Duration::from_millis(250)) {
                         Ok(status) => {
                             last_status = status;
-                            if let Some(live) =
+                            if forwarder_shutdown.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if let Some(mut live) =
                                 fold_native_live(&backend, last.as_ref(), Some(last_status.clone()))
                             {
+                                live.generation = generation;
+                                if forwarder_shutdown.load(Ordering::Relaxed) {
+                                    break;
+                                }
                                 let _ = events.send(Event::Hex(Msg::NativeLive(live.clone())));
                                 if let Some(wake) = &waker {
                                     wake();
@@ -2334,13 +2362,17 @@ impl State {
                                     previous.live,
                                     sidenote_recorder::watcher::LiveStatus::Idle
                                 )
-                                && let Some(live) = fold_native_live(
+                                && let Some(mut live) = fold_native_live(
                                     &backend,
                                     Some(previous),
                                     Some(last_status.clone()),
                                 )
                                 && native_levels_changed(previous, &live)
                             {
+                                live.generation = generation;
+                                if forwarder_shutdown.load(Ordering::Relaxed) {
+                                    break;
+                                }
                                 let _ = events.send(Event::Hex(Msg::NativeLive(live.clone())));
                                 if let Some(wake) = &waker {
                                     wake();

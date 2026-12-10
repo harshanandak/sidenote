@@ -1330,6 +1330,117 @@ fn native_generate_for_another_meeting_does_not_stop_the_active_recording() {
 }
 
 #[test]
+fn failed_stop_dispatch_keeps_recorder_for_retry() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    let (mut state, _client) = setup([], false);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.native_recorder = Some(stub.clone());
+
+    state.apply_event(crate::ui::Event::Hex(Msg::RecordDispatchFailed(
+        hex::RecordCommand::Stop(7),
+    )));
+
+    assert!(
+        state.hex.native_recorder.is_some() && state.native_recording_active(),
+        "a failed Stop dispatch must not release a running native recorder"
+    );
+    let _ = state.recorder_backend().stop(&native_id());
+    assert_eq!(
+        stub.stop_calls(),
+        vec!["1765262400000-7".to_owned()],
+        "the retry reaches the same retained backend"
+    );
+}
+
+#[test]
+fn stale_native_generation_after_release_is_ignored() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    let (mut state, _client) = setup([], false);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.native_recorder = Some(stub.clone());
+    state.live = Some(crate::ui::live::Live::scene(
+        crate::ui::live::Phase::Starting,
+        None,
+    ));
+    state.start_native_watcher();
+    let generation = state.hex.native_watcher_generation;
+    assert_ne!(generation, 0, "starting a watcher bumps its generation");
+    let mut stale = state.native_live_snapshot().expect("native snapshot");
+    stale.generation = generation;
+
+    state.release_native_recorder();
+    assert!(state.hex.native_recorder.is_none());
+    state.apply_native_live(stale.clone());
+    assert!(
+        state.hex.native_live.is_none(),
+        "a snapshot from before release is ignored"
+    );
+
+    state.hex.native_recorder = Some(stub.clone());
+    state.start_native_watcher();
+    assert_ne!(state.hex.native_watcher_generation, generation);
+    state.apply_native_live(stale);
+    assert!(
+        state.hex.native_live.is_none(),
+        "a snapshot from an old generation is ignored under a new watcher"
+    );
+    state.release_native_recorder();
+}
+
+#[test]
+fn resumed_pending_start_routes_pause_and_resume_to_native_backend() {
+    crate::test_paths::isolate();
+    let stub = native_control_stub(sidenote_recorder::RecorderStatus::Recording {
+        id: native_id(),
+        started_at_ms: 1_765_262_400_000,
+    });
+    *stub.paused.lock().unwrap_or_else(|error| error.into_inner()) = true;
+    let (mut state, _client) = setup([], false);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.native_recorder = Some(stub.clone());
+    let meeting = sidenote::core::meeting_parts::Meeting {
+        id: "1765262400000-10".to_owned(),
+        phase: sidenote::core::meeting_parts::Phase::Paused,
+        parts: vec![sidenote::core::meeting_parts::Part {
+            id: "1765262399000-1".to_owned(),
+            started_ms: 1_765_262_399_000,
+            duration_ms: 1_000,
+        }],
+        pending_start_ms: Some(1_765_262_401_000),
+        pending_start_id: Some("1765262400000-7".to_owned()),
+        ..Default::default()
+    };
+    let meeting_id = meeting.id.clone();
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Paused, None);
+    live.session = Some(meeting);
+    state.live = Some(live);
+    state.selected = Some(meeting_id);
+
+    state.meeting_resume();
+    assert_eq!(
+        stub.calls(),
+        vec![(false, "1765262400000-7".to_owned())],
+        "resume targets the confirmed pending part, not the last saved part"
+    );
+
+    state.meeting_pause();
+    assert_eq!(
+        stub.calls().last(),
+        Some(&(true, "1765262400000-7".to_owned())),
+        "pause targets the confirmed pending part, not the last saved part"
+    );
+    state.release_native_recorder();
+}
+
+#[test]
 fn hex_path_output_is_unchanged_when_the_choice_is_hex() {
     let (mut state, mut client) = setup([], true);
     client.poll(&mut state);
