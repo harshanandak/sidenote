@@ -54,6 +54,56 @@ fn home_ask(size: (f32, f32), dark: bool) -> Runtime<State> {
 }
 
 #[test]
+fn a_finished_message_rebuilds_when_its_text_is_edited() {
+    if in_parent("a_finished_message_rebuilds_when_its_text_is_edited") {
+        return;
+    }
+    crate::test_paths::isolate();
+    let mut rt = home_ask(DEFAULT_SIZE, false);
+    let shown = |rt: &Runtime<State>, text: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| e.text.as_deref() == Some(text))
+    };
+    rt.update(|s, _| {
+        s.saved.messages = vec![
+            Message {
+                role: "user".into(),
+                text: "What did we decide?".into(),
+                ..Default::default()
+            },
+            Message {
+                role: "assistant".into(),
+                text: "Ship the beta on Friday.".into(),
+                runner: Some("Codex".into()),
+                model: Some("gpt-test-1".into()),
+                ..Default::default()
+            },
+        ];
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        shown(&rt, "Ship the beta on Friday."),
+        "finished answer shown"
+    );
+    // Same length, different words: a length-keyed memo would go stale here.
+    rt.update(|s, _| {
+        s.saved.messages[1].text = "Ship the beta on Monday!".into();
+    });
+    rt.settle_all();
+    rt.frame(0.0);
+    assert!(
+        shown(&rt, "Ship the beta on Monday!"),
+        "edited answer replaces the memoized one"
+    );
+    assert!(
+        !shown(&rt, "Ship the beta on Friday."),
+        "the stale memoized answer is gone"
+    );
+}
+
+#[test]
 fn ask_option_menu_opens_with_enter_from_the_trigger() {
     let mut rt = home_ask(DEFAULT_SIZE, false);
     focus_ask_card(&mut rt);

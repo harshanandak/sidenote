@@ -154,7 +154,7 @@ pub(super) fn retry_failed_start(s: &mut State) {
 #[cfg(windows)]
 static WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 thread_local! {
     /// What the tests answer for `window_shown`, so none needs a real native window.
     pub(in crate::ui) static TEST_WINDOW_SHOWN: std::cell::Cell<Option<bool>> =
@@ -188,6 +188,10 @@ pub fn window_shown() -> bool {
 
 #[cfg(not(windows))]
 pub fn window_shown() -> bool {
+    #[cfg(test)]
+    if let Some(shown) = TEST_WINDOW_SHOWN.get() {
+        return shown;
+    }
     super::window::shown()
 }
 
@@ -2312,8 +2316,7 @@ impl State {
         let Some(backend) = self.hex.native_recorder.clone() else {
             return;
         };
-        self.hex.native_watcher_generation =
-            self.hex.native_watcher_generation.wrapping_add(1);
+        self.hex.native_watcher_generation = self.hex.native_watcher_generation.wrapping_add(1);
         let generation = self.hex.native_watcher_generation;
         self.hex.native_live = None;
         let (statuses, statuses_rx) = mpsc::sync_channel(8);
@@ -2513,9 +2516,8 @@ impl State {
     /// Whether a fresh native fold positively reports the backend idle: a
     /// status error folds to `None` and never counts as stopped.
     pub(super) fn native_positive_idle(&self) -> bool {
-        self.native_poll().is_some_and(|live| {
-            matches!(live.live, sidenote_recorder::watcher::LiveStatus::Idle)
-        })
+        self.native_poll()
+            .is_some_and(|live| matches!(live.live, sidenote_recorder::watcher::LiveStatus::Idle))
     }
 
     /// Whether the built-in backend, rather than Hex, owns stop and status:

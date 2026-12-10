@@ -66,6 +66,91 @@ fn hex(value: &str) -> Color {
     rune::color::hex(value).expect("valid theme colour")
 }
 
+/// A tiny deterministic FNV-1a hasher for memo fingerprints. `DefaultHasher`
+/// is SipHash with per-thread keys, so its output is not stable enough to key
+/// a memo across frames on different threads; this one is.
+#[derive(Clone, Copy)]
+pub(super) struct Fnv(u64);
+
+impl Fnv {
+    pub(super) fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    pub(super) fn bytes(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.0 ^= u64::from(byte);
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    pub(super) fn text(&mut self, text: &str) {
+        self.value(text.len() as u64);
+        self.bytes(text.as_bytes());
+    }
+
+    pub(super) fn value(&mut self, value: u64) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    pub(super) fn finish(self) -> u64 {
+        self.0
+    }
+}
+
+/// Every colour in the palette folded into one epoch: a theme or dark-mode
+/// change rebuilds memoized subtrees, an unchanged palette does not.
+pub(super) fn palette_epoch(p: &Palette) -> u64 {
+    let mut hash = Fnv::new();
+    for color in [
+        p.bg,
+        p.card,
+        p.raised,
+        p.side,
+        p.ink,
+        p.body,
+        p.soft,
+        p.faint,
+        p.line,
+        p.mark,
+        p.accent,
+        p.logo_accent,
+        p.ok,
+        p.okbg,
+        p.task_status,
+        p.warn,
+        p.warnbg,
+        p.open,
+        p.chip,
+        p.sel,
+        p.hit,
+        p.shadow,
+        p.scrim,
+        p.button_fill,
+        p.button_ink,
+        p.switch_on,
+        p.switch_knob,
+        p.button_border,
+        p.danger,
+        p.danger_border,
+        p.button_hover,
+        p.button_pressed,
+        p.button_primary_hover,
+        p.button_primary_pressed,
+    ] {
+        for part in [color.r, color.g, color.b, color.a] {
+            hash.value(u64::from(part.to_bits()));
+        }
+    }
+    hash.value(u64::from(p.link.is_some()));
+    if let Some(link) = p.link {
+        for part in [link.r, link.g, link.b, link.a] {
+            hash.value(u64::from(part.to_bits()));
+        }
+    }
+    hash.finish()
+}
+
 #[derive(Clone, Copy)]
 struct TextTokens {
     primary: Color,

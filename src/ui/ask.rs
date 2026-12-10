@@ -158,6 +158,38 @@ fn message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette) -> El {
         }))
 }
 
+/// A finished saved message, reused across rebuilds until anything `message`
+/// reads changes: its whole text (so a same-length edit still rebuilds), role,
+/// stopped marker, the answer label (runner, model and fallback as resolved
+/// against the current runners), the back-highlight target, its element key,
+/// the citation modes plus a fingerprint of the meetings citations resolve
+/// against, the palette and the font epoch. The streaming reply in `thread`
+/// stays unmemoized so it keeps updating live.
+fn saved_message(s: &State, k: &Kit, i: usize, m: &Message, p: Palette, citations: u64) -> El {
+    let label = (m.role != "user").then(|| answer_label(s, m)).flatten();
+    // The memo id is the message's own element key: a memo replaces its
+    // built root's key with the memo id, and the thread's scroll and back
+    // navigation look messages up by `msg_key`.
+    let key = s.msg_key(i);
+    rune::memo::memo(
+        key.clone(),
+        (
+            key,
+            m.role.as_str(),
+            m.text.as_str(),
+            m.stopped,
+            label.as_deref(),
+            s.back.as_deref(),
+            s.ask_meeting_id().is_some(),
+            s.ask_current_live(),
+            citations,
+            super::theme::palette_epoch(&p),
+            rune::text::font_epoch(),
+        ),
+        || message(s, k, i, m, p),
+    )
+}
+
 /// Show the provider and the reported model when available. Older messages can lack both.
 pub(super) fn answer_label(s: &State, m: &Message) -> Option<String> {
     let name = m.runner.as_deref()?;
@@ -443,11 +475,21 @@ fn thread(s: &State, k: &Kit, id: &str, p: Palette) -> Option<El> {
         .px(10.0)
         .py(2.0)
         .growth(rune::GrowthSpec::default());
+    // What the home-scope citations in finished answers resolve against. One
+    // fingerprint for the whole thread, keyed into every saved message.
+    let citations = {
+        let mut hash = super::theme::Fnv::new();
+        for meeting in &s.meetings {
+            hash.text(&meeting.id);
+            hash.text(&meeting.title);
+        }
+        hash.finish()
+    };
     for (i, m) in s.saved.messages.iter().enumerate() {
         if i > 0 && m.role == "user" {
             messages = messages.child(hairline(p));
         }
-        messages = messages.child(message(s, k, i, m, p));
+        messages = messages.child(saved_message(s, k, i, m, p, citations));
     }
     if let Some(run) = run {
         if run.text.is_empty() {

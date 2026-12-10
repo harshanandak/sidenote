@@ -2306,8 +2306,17 @@ fn poll(s: &mut State, clock: f64, tx: &mut Tx) -> bool {
             changed = true;
         }
     }
-    // The elapsed seconds of a running Ask redraw once a second, woken by its ticker.
-    if !headless && s.asks.values().any(|r| r.live) {
+    // The elapsed seconds of a running Ask redraw once a second, woken by its
+    // ticker -- but only while that Ask's thread is on screen. A hidden or
+    // minimized window, a folded-away Ask bar, or a live run belonging to
+    // another scope must not repaint a thread nobody can see; showing the
+    // window or the thread attributes the elapsed time on that frame, as the
+    // Hex pause does (`hex::window_shown` is false while iconic).
+    if !headless
+        && hex::window_shown()
+        && !s.ask_hidden
+        && s.asks.get(&s.ask_key()).is_some_and(|run| run.live)
+    {
         changed = true;
     }
     changed |= s.reconcile_failed_notes(Instant::now(), tx);
@@ -3322,6 +3331,214 @@ fn scene_screens_home(s: &mut State) {
     scene_agents(s, ALL_AGENTS);
 }
 
+/// One synthetic meeting for the perf scenes below.
+fn perf_meeting(
+    id: String,
+    title: String,
+    started: chrono::DateTime<chrono::Local>,
+    summary: core::Summary,
+) -> Meeting {
+    Meeting {
+        folder: std::path::PathBuf::from(format!("synthetic/{id}")),
+        device: None,
+        title: title.clone(),
+        diary_title: String::new(),
+        summary,
+        summary_raw: "{}".into(),
+        draft_raw: String::new(),
+        transcript_raw: String::new(),
+        routed: None,
+        routed_revision: String::new(),
+        summary_language: None,
+        notes_freshness: Default::default(),
+        notes: String::new(),
+        lines: Default::default(),
+        started: Some(started),
+        minutes: Some(45),
+        export_path: None,
+        search: title.to_lowercase(),
+        id,
+    }
+}
+
+/// Tooling-only perf fixtures (see `tools/perf`): hot state synthesized in
+/// memory so frame-profile runs measure the real views -- Home with many
+/// recent meetings and tasks, an Ask thread with many finished messages, and
+/// a saved meeting with a large summary -- without a prepared data folder.
+/// These run only as headless `--scene`s, never on a release path.
+fn perf_home_meetings() -> Vec<Meeting> {
+    let now = chrono::Local::now();
+    (0..60)
+        .map(|i| {
+            let title = format!("Perf planning meeting {i}");
+            perf_meeting(
+                format!("1794000000000-{}", i + 1),
+                title.clone(),
+                now - chrono::Duration::minutes(i * 20),
+                core::Summary {
+                    title,
+                    topics: vec![core::Topic {
+                        title: "Plan".into(),
+                        points: (0..5)
+                            .map(|pi| core::Point {
+                                kind: if pi % 2 == 0 { "decided" } else { "open" }.into(),
+                                text: format!(
+                                    "Meeting {i} point {pi}: we agreed to confirm the \
+                                     supplier booking and the launch checklist before Friday."
+                                ),
+                                who: (pi % 2 == 0).then(|| "Casey".into()),
+                                at: vec!["12:34".into()],
+                            })
+                            .collect(),
+                    }],
+                    todo: (0..4)
+                        .map(|j| core::Todo {
+                            task: format!(
+                                "Confirm the venue booking for session {i}-{j} with the supplier"
+                            ),
+                            owner: Some("Casey".into()),
+                            ..Default::default()
+                        })
+                        .collect(),
+                    to_settle: vec![core::Unsettled {
+                        question: format!("Meeting {i}: who signs off the final budget?"),
+                        waits_on: Some("Alex".into()),
+                    }],
+                    ..Default::default()
+                },
+            )
+        })
+        .collect()
+}
+
+fn scene_perf_home(s: &mut State) {
+    scene_screens_home(s);
+    s.go_home();
+    s.config.features.tasks = true;
+    s.config.features.projects = false;
+    s.ai_notes.settings = Some(core::notes::NotesSettings {
+        your_name: "Casey".into(),
+        ..Default::default()
+    });
+    s.meetings = perf_home_meetings();
+    s.tasks.all = core::build_tasks(
+        &s.meetings,
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+        &Default::default(),
+    );
+    let today = chrono::Local::now().date_naive();
+    for (n, task) in s.tasks.all.iter_mut().enumerate() {
+        if n % 2 == 0 {
+            task.mine = Some(true);
+        }
+        if task.owner.is_none() {
+            task.owner = Some("Casey".into());
+        }
+        if n % 3 == 0 {
+            task.due_date = Some(today - chrono::Duration::days(2));
+        }
+    }
+    s.tasks.items = s.tasks.all.clone();
+    s.tasks.items_changed();
+}
+
+fn scene_perf_ask(s: &mut State) {
+    scene_perf_home(s);
+    for i in 0..15 {
+        s.saved.messages.push(Message {
+            role: "user".into(),
+            text: format!(
+                "Question {i}: what did we decide about the [[1794000000000-1]] launch \
+                 plan, and what was said at [12:34]?"
+            ),
+            ..Default::default()
+        });
+        s.saved.messages.push(Message {
+            role: "assistant".into(),
+            text: format!(
+                "## Answer {i}\n\nWe decided to **ship the beta** after the supplier \
+                 confirms the venue. The checklist is in [[1794000000000-2]].\n\n\
+                 - First follow-up for customer {i}: book the demo room before Friday.\n\
+                 - Second follow-up: send the pricing page copy on Thursday.\n\n\
+                 The timestamp [12:34] covers the budget discussion in detail."
+            ),
+            runner: Some("Codex".into()),
+            model: Some("gpt-perf-1".into()),
+            ..Default::default()
+        });
+    }
+}
+
+fn scene_perf_meeting(s: &mut State) {
+    hex::scene(s, false);
+    scene_agents(s, ALL_AGENTS);
+    let summary = core::Summary {
+        title: "Perf large summary meeting".into(),
+        context: vec![
+            "The team reviewed the launch plan, the supplier booking and the \
+             customer follow-ups in one long session."
+                .into(),
+            "Budget, staffing and the Friday deadline were the open constraints \
+             throughout the discussion."
+                .into(),
+        ],
+        topics: (0..10)
+            .map(|ti| core::Topic {
+                title: format!("Discussion topic {ti}"),
+                points: (0..12)
+                    .map(|pi| core::Point {
+                        kind: if pi % 3 == 0 {
+                            "decided"
+                        } else if pi % 3 == 1 {
+                            "open"
+                        } else {
+                            "fact"
+                        }
+                        .into(),
+                        text: format!(
+                            "Topic {ti} point {pi}: the group confirmed the supplier \
+                             delivery window and agreed the checklist owner would \
+                             report back before the next session."
+                        ),
+                        who: (pi % 2 == 0).then(|| format!("Speaker {}", pi % 4)),
+                        at: vec!["12:34".into()],
+                    })
+                    .collect(),
+            })
+            .collect(),
+        todo: (0..60)
+            .map(|ti| core::Todo {
+                task: format!("Follow up on setup item {ti} with the supplier"),
+                owner: Some("Casey".into()),
+                ..Default::default()
+            })
+            .collect(),
+        to_settle: (0..40)
+            .map(|qi| core::Unsettled {
+                question: format!("Open question {qi}: who owns the final sign-off?"),
+                waits_on: Some("Alex".into()),
+            })
+            .collect(),
+        verify: (0..30)
+            .map(|vi| format!("Check before acting on item {vi} against the contract."))
+            .collect(),
+        ..Default::default()
+    };
+    let meeting = perf_meeting(
+        "1794000000009-1".into(),
+        "Perf large summary meeting".into(),
+        chrono::Local::now(),
+        summary,
+    );
+    s.meetings = vec![meeting];
+    s.selected = Some("1794000000009-1".into());
+    s.meeting_ui.tabs = true;
+    s.meeting_tab = meeting::Tab::Summary;
+    s.load_saved();
+}
+
 pub fn spec() -> AppSpec<State> {
     let mut spec = core_spec();
     spec.scenes = review_scenes::all(spec.scenes);
@@ -3874,6 +4091,10 @@ fn core_spec() -> AppSpec<State> {
             // The meeting page with each tab, the transcript panel with a search hit, and the
             // "..." menu. All read the invented meetings in tools/ui-fixtures/screens.
             ("screens-summary", scene_screens),
+            // Tooling-only hot-view fixtures for frame-profile measurement (tools/perf).
+            ("perf-home", scene_perf_home),
+            ("perf-ask", scene_perf_ask),
+            ("perf-meeting", scene_perf_meeting),
             // The same meeting while it records, and after a pause.
             ("screens-recording", |s| live::parts_scene_over(s, true)),
             ("screens-paused", |s| live::parts_scene_over(s, false)),

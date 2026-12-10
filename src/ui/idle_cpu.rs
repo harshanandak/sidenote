@@ -423,3 +423,228 @@ fn idle_cpu_hex_state_changes_reach_the_view() {
     let _ = TcpStream::connect(address);
     worker.join().unwrap();
 }
+
+#[cfg_attr(test, test)]
+fn idle_cpu_hidden_window_live_ask_does_not_repaint() {
+    #[cfg(test)]
+    if isolated_test() {
+        return;
+    }
+    let mut rt = runtime();
+    rt.settle_all();
+    rt.frame(0.0);
+    // A live Ask on the current scope, as its ticker thread leaves it.
+    let key = rt.state.ask_key();
+    let mut run = AskRun::stand_in("Codex", &["Reading the meeting..."], 3);
+    run.live = true;
+    rt.state.asks.insert(key, run);
+    // Shown window: the elapsed line repaints on the next frame.
+    hex::TEST_WINDOW_SHOWN.set(None);
+    let before = rt.stats.commits;
+    rt.frame(1.0);
+    assert!(
+        rt.stats.commits > before,
+        "a visible live Ask did not repaint"
+    );
+    // Hidden window: the same live Ask requests no frames and rebuilds nothing.
+    hex::TEST_WINDOW_SHOWN.set(Some(false));
+    for _ in 0..10 {
+        let settled = rt.stats.commits;
+        rt.frame(1.0);
+        if rt.stats.commits == settled {
+            break;
+        }
+    }
+    let before = rt.stats.commits;
+    let mut repaint_requests = 0;
+    for _ in 0..5 {
+        repaint_requests += usize::from(rt.frame(1.0));
+    }
+    hex::TEST_WINDOW_SHOWN.set(None);
+    assert_eq!(
+        repaint_requests, 0,
+        "a hidden window kept requesting frames for a live Ask"
+    );
+    assert_eq!(
+        rt.stats.commits, before,
+        "a hidden window kept rebuilding for a live Ask"
+    );
+}
+
+/// A runtime on one of the tooling perf scenes (`tools/perf`), for the
+/// motion gate cells below.
+#[cfg(test)]
+fn motion_runtime(setup: fn(&mut State)) -> Runtime<State> {
+    crate::test_paths::isolate();
+    let mut state = State::new();
+    setup(&mut state);
+    let mut rt = Runtime::with_text(
+        state,
+        view,
+        DEFAULT_SIZE,
+        Env::default(),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+    );
+    rt.poll = Some(poll);
+    rt
+}
+
+#[cfg(test)]
+fn motion_home_expand() -> rune::motion_gate::Recording {
+    use rune::motion_gate::Run;
+    let mut run = Run::new(motion_runtime(scene_perf_home), 60.0);
+    run.idle(0.5);
+    run.step();
+    run.act("expand the brief", |rt| Run::tap(rt, "home-brief-more"));
+    run.play(2.0);
+    run.rec
+}
+
+#[cfg(test)]
+fn motion_ask_type() -> rune::motion_gate::Recording {
+    use rune::motion_gate::Run;
+    let mut run = Run::new(motion_runtime(scene_perf_ask), 60.0);
+    run.idle(0.5);
+    run.step();
+    run.act("focus the Ask input", |rt| Run::tap(rt, "ask-input"));
+    run.act("type a character", |rt| {
+        rt.key(rune::Key::Text("x".into()).into())
+    });
+    run.play(1.0);
+    run.rec
+}
+
+#[cfg(test)]
+fn motion_meeting_scroll() -> rune::motion_gate::Recording {
+    use rune::motion_gate::Run;
+    let mut run = Run::new(motion_runtime(scene_perf_meeting), 60.0);
+    run.idle(0.5);
+    run.step();
+    run.act("scroll to the tasks", |rt| {
+        rt.update(|_, tx| tx.scroll_key_to("sec-todo", 12.0));
+    });
+    run.play(1.5);
+    run.rec
+}
+
+/// Rune's motion gate over the main scenes this lane touches: expanding the
+/// Home brief, typing in Ask over a long thread, and scrolling a large
+/// meeting summary. Findings that are the interaction itself (an input
+/// landing outside an `act`) fail the gate; anything allowed here names why.
+#[cfg_attr(test, test)]
+fn idle_cpu_motion_gate_main_scenes() {
+    #[cfg(test)]
+    if isolated_test() {
+        return;
+    }
+    use rune::motion_gate::{AllowRow, Job};
+    rune::motion_gate::gate_rows(
+        vec![
+            (
+                "home-brief-expand".into(),
+                Box::new(motion_home_expand) as Job,
+            ),
+            ("ask-type".into(), Box::new(motion_ask_type) as Job),
+            (
+                "meeting-scroll".into(),
+                Box::new(motion_meeting_scroll) as Job,
+            ),
+        ],
+        &[
+            // Expanding the brief mounts its rows in one frame, by design:
+            // the cards below step down once, with no height animation.
+            AllowRow::new(
+                "jerk",
+                "home-cards",
+                "home-brief-expand",
+                "the brief expands instantly by design",
+            )
+            .max(1),
+            // Focusing Ask springs the card's fill in (the SNAP open spring),
+            // which the flash rule reads as a drift-and-snap.
+            AllowRow::new(
+                "flash",
+                "ask-wrap",
+                "ask-type",
+                "the Ask card springs its fill in on focus, by design",
+            )
+            .max(1),
+            // Typing fades the prompt chips out and the chip row slides;
+            // the more-prompts chip's step changes once mid-fade.
+            AllowRow::new(
+                "jerk",
+                "ask-more-prompts",
+                "ask-type",
+                "the prompt chip row slides as typing begins, by design",
+            )
+            .max(1),
+        ],
+    );
+}
+
+#[cfg_attr(test, test)]
+fn idle_cpu_hidden_window_pauses_listener_ticks() {
+    #[cfg(test)]
+    if isolated_test() {
+        return;
+    }
+    let mut rt = runtime();
+    rt.settle_all();
+    rt.frame(0.0);
+    use rune::Tx;
+    let wakes = |state: &mut State| {
+        let mut tx = Tx::default();
+        state.listener_tick(&mut tx);
+        format!("{tx:?}")
+    };
+    let after = |wait: Option<Duration>| {
+        let mut tx = Tx::default();
+        if let Some(wait) = wait {
+            tx.wake_after(wait);
+        }
+        format!("{tx:?}")
+    };
+    // An installed build whose window is hidden.
+    updates::LISTENER_INSTALLED_FOR_TESTS.set(Some(true));
+    hex::TEST_WINDOW_SHOWN.set(Some(false));
+    assert_eq!(
+        wakes(&mut rt.state),
+        after(Some(Duration::from_secs(1))),
+        "a fresh hidden pause schedules only the 1s window recheck, no 5s cadence"
+    );
+    assert!(
+        !rt.state.updates.listener_probe_busy_for_tests(),
+        "a hidden window launched a listener probe"
+    );
+    assert!(
+        rt.state.updates.listener_paused_for_tests(),
+        "the hidden pause was not recorded"
+    );
+    rt.state
+        .updates
+        .pause_listener_for_tests(Duration::from_secs(31));
+    assert_eq!(
+        wakes(&mut rt.state),
+        after(None),
+        "a window hidden past the recheck window takes no listener wakes"
+    );
+    assert!(
+        !rt.state.updates.listener_probe_busy_for_tests(),
+        "a long-hidden window launched a listener probe"
+    );
+    // Shown again: the pause clears and the 5 s cadence resumes (a busy
+    // listener keeps this tick from spawning a real probe).
+    hex::TEST_WINDOW_SHOWN.set(Some(true));
+    rt.state.updates.spend_listener_heal_for_tests(true);
+    assert_eq!(
+        wakes(&mut rt.state),
+        after(Some(Duration::from_secs(5))),
+        "showing the window resumes the 5 s listener cadence"
+    );
+    assert!(
+        !rt.state.updates.listener_paused_for_tests(),
+        "showing the window did not clear the pause"
+    );
+    updates::LISTENER_INSTALLED_FOR_TESTS.set(None);
+    hex::TEST_WINDOW_SHOWN.set(None);
+}

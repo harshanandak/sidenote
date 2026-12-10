@@ -4,7 +4,7 @@ use super::{
     theme::Palette,
     widgets::{home_page_shell, home_screen_header, link, notice_bar, state::empty_state},
 };
-use chrono::{DateTime, Local, NaiveDate, Timelike};
+use chrono::{DateTime, Datelike, Local, NaiveDate, Timelike};
 use rune::{Color, El, col, el, row, text};
 use rune_kit::Kit;
 #[cfg(test)]
@@ -424,6 +424,126 @@ fn overview(brief: El, needs: Option<El>, wide: bool) -> El {
     cards.key(KEY).w_full().gap(OVERVIEW_GAP)
 }
 
+/// Fingerprints of everything the home cards derive from. There is no
+/// meetings revision counter -- meetings are replaced and mutated in place on
+/// many paths (refresh, scenes, in-place edits) -- so the inputs are hashed
+/// directly instead: meeting ids, titles, starts and the points and questions
+/// the brief renders; every rendered task field; team name resolution and the
+/// project names tasks resolve against; and the nav meeting-to-project map
+/// (order-free, as a hash map). Hashing these strings is far cheaper than the
+/// collects and row builds the memo skips, and any edit, insertion or removal
+/// changes a fingerprint however it reached the state.
+fn home_fingerprints(s: &State) -> (u64, u64, u64, u64) {
+    use super::theme::Fnv;
+    let mut meetings = Fnv::new();
+    for meeting in &s.meetings {
+        meetings.text(&meeting.id);
+        meetings.text(&meeting.title);
+        match meeting.started {
+            Some(started) => {
+                meetings.value(1);
+                meetings.value(started.timestamp() as u64);
+                meetings.value(u64::from(started.timestamp_subsec_nanos()));
+            }
+            None => meetings.value(0),
+        }
+        for point in meeting.points() {
+            meetings.text(&point.kind);
+            meetings.text(&point.text);
+            meetings.text(point.who.as_deref().unwrap_or_default());
+            for at in &point.at {
+                meetings.text(at);
+            }
+        }
+        for settle in &meeting.summary.to_settle {
+            meetings.text(&settle.question);
+            meetings.text(settle.waits_on.as_deref().unwrap_or_default());
+        }
+    }
+    let mut tasks = Fnv::new();
+    for task in &s.tasks.all {
+        tasks.text(&task.meeting_id);
+        tasks.text(&task.meeting_title);
+        match task.meeting_date {
+            Some(date) => {
+                tasks.value(1);
+                tasks.value(date.num_days_from_ce() as u64);
+            }
+            None => tasks.value(0),
+        }
+        tasks.value(task.meeting_rank as u64);
+        tasks.value(task.index as u64);
+        tasks.text(&task.task);
+        tasks.text(&task.stable_id);
+        tasks.text(&task.title);
+        tasks.text(&task.description);
+        tasks.value(match task.status {
+            TaskStatus::Todo => 0,
+            TaskStatus::Waiting => 1,
+            TaskStatus::Review => 2,
+        });
+        match &task.waiting_on {
+            Some(waiting) => {
+                tasks.value(1);
+                tasks.text(waiting.task_id.as_deref().unwrap_or_default());
+                tasks.text(waiting.text.as_deref().unwrap_or_default());
+            }
+            None => tasks.value(0),
+        }
+        tasks.text(task.waiting_label.as_deref().unwrap_or_default());
+        for subtask in &task.subtasks {
+            tasks.text(&subtask.id);
+            tasks.text(&subtask.title);
+            tasks.value(u64::from(subtask.done));
+        }
+        tasks.text(&task.team);
+        tasks.text(task.owner.as_deref().unwrap_or_default());
+        tasks.text(task.due.as_deref().unwrap_or_default());
+        match task.due_date {
+            Some(date) => {
+                tasks.value(1);
+                tasks.value(date.num_days_from_ce() as u64);
+            }
+            None => tasks.value(0),
+        }
+        tasks.value(u64::from(task.due_default));
+        tasks.text(task.stamp.as_deref().unwrap_or_default());
+        tasks.text(&task.project);
+        tasks.text(task.area_id.as_deref().unwrap_or_default());
+        tasks.value(match task.mine {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        });
+        tasks.value(u64::from(task.done));
+        tasks.value(u64::from(task.edited));
+        tasks.value(u64::from(task.manual));
+    }
+    let mut teams = Fnv::new();
+    for team in &s.tasks.teams.teams {
+        teams.text(&team.id);
+        teams.text(&team.name);
+        for member in &team.members {
+            teams.text(member);
+        }
+        for (alias, name) in &team.aliases {
+            teams.text(alias);
+            teams.text(name);
+        }
+    }
+    for name in &s.tasks.names {
+        teams.text(name);
+    }
+    let mut nav = 0u64;
+    for (id, name) in &s.nav.meeting_project {
+        let mut entry = Fnv::new();
+        entry.text(id);
+        entry.text(name);
+        nav ^= entry.finish().wrapping_add(0x9e37_79b9_7f4a_7c15);
+    }
+    (meetings.finish(), tasks.finish(), teams.finish(), nav)
+}
+
 fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
     let today = now.date_naive();
     let owner = your_name(s);
@@ -450,84 +570,135 @@ fn content(s: &State, p: Palette, wide: bool, now: DateTime<Local>) -> El {
             p,
         )
     } else {
-        let recent: Vec<&Meeting> = home_rows::recent_meetings(&s.meetings, now).collect();
-        let can_read_check =
-            s.config.features.daily_check && s.config.features.memory && !s.check.dates.is_empty();
-        let decided = home_rows::collect_brief_items(&recent, "decided", false);
-        let open = home_rows::collect_brief_items(&recent, "open", true);
-        let (brief, decisions, questions) = daily_brief(
-            &decided,
-            &open,
-            recent.len(),
-            summary.map(String::as_str),
-            can_read_check,
-            s.brief_expanded,
-            p,
-        );
-        let (needs_rows, waiting_rows) =
-            home_rows::task_sections(&t.all, owner, &t.teams, t.cutoff, today);
-        let mut needs: Vec<&TaskItem> = needs_rows.iter().map(|row| &t.all[row.index]).collect();
-        let waiting: Vec<&TaskItem> = waiting_rows.iter().map(|row| &t.all[row.index]).collect();
-        let future = s.meetings.iter().filter(|m| m.started > Some(now));
-        let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
-        needs.retain(|task| !future.contains(task.meeting_id.as_str()));
-        let tasks = on.then(|| {
-            let (late, subline) = late_tasks(&needs, today);
-            tile(
-                "home-tasks-tile",
-                needs.len(),
-                ["task needs you", "tasks need you"],
-                subline,
-                if late == 0 { p.faint } else { p.warn },
-                p,
-            )
-        });
-        let ds = if decisions == 1 { "" } else { "s" };
-        let qs = if questions == 1 { "" } else { "s" };
-        let projects = s.config.features.projects.then(|| {
-            let key = "home-projects-tile";
-            if !s.areas.has_projects_snapshot() {
-                return cards::panel(p)
-                    .key(key)
-                    .px(16.0)
-                    .py(12.0)
-                    .child(roles::SMALL.wrap("Loading project counts...", p.faint));
-            }
-            let mut seen = HashSet::new();
-            let names: Vec<_> = recent
-                .iter()
-                .filter_map(|meeting| s.nav.meeting_project.get(&meeting.id))
-                .filter_map(|name| s.cached_project(name))
-                .filter(|name| seen.insert(name.clone()))
-                .collect();
-            tile(
-                key,
-                names.len(),
-                ["project moved", "projects moved"],
-                names.join(", "),
-                p.faint,
-                p,
-            )
-        });
-        let meetings = tile(
-            "home-meetings-tile",
-            recent.len(),
-            MEETING_LABELS,
-            format!("{decisions} decision{ds} · {questions} open question{qs}"),
-            p.faint,
-            p,
-        );
-        let tiles = if wide {
-            col().equal_columns(1 + usize::from(tasks.is_some()) + usize::from(projects.is_some()))
-        } else {
-            col()
-        };
-        let tiles = tiles.children(tasks).children(projects).child(meetings);
-        col().gap(16.0).child(tiles.gap(16.0)).child(overview(
-            brief,
-            on.then(|| tasks_card(s, &needs, &waiting, today, p)),
-            wide,
-        ))
+        // The derived cards (brief items, task sections, tiles) rebuild only
+        // when an input they read changes: the wide layout, expansion, day,
+        // owner (and its team resolution), feature switches, the day summary,
+        // how many meetings are recent, the tasks revisions, every fingerprint
+        // above, the areas snapshot state the projects tile reads, whether a
+        // daily check can be opened, the palette and the font epoch. The
+        // recent count covers a meeting crossing into the window as `now`
+        // passes its start, so the key needs no clock finer than the day.
+        let (meetings_fp, tasks_fp, teams_fp, nav_fp) = home_fingerprints(s);
+        rune::memo::memo(
+            "home-cards",
+            // Nested tuples: `Hash` stops at arity 12.
+            (
+                (
+                    wide,
+                    s.brief_expanded,
+                    today,
+                    owner,
+                    s.tasks.teams.owner_name(owner),
+                    (
+                        s.config.features.tasks,
+                        s.config.features.projects,
+                        s.config.features.daily_check,
+                        s.config.features.memory,
+                    ),
+                    summary,
+                    home_rows::recent_meetings(&s.meetings, now).count(),
+                    s.tasks.items_rev,
+                    s.tasks.pending_rev,
+                    t.cutoff,
+                ),
+                (
+                    meetings_fp,
+                    tasks_fp,
+                    teams_fp,
+                    nav_fp,
+                    s.areas.has_projects_snapshot(),
+                    s.areas.catalog_revision.as_str(),
+                    !s.check.dates.is_empty(),
+                    super::theme::palette_epoch(&p),
+                    rune::text::font_epoch(),
+                ),
+            ),
+            || {
+                let recent: Vec<&Meeting> = home_rows::recent_meetings(&s.meetings, now).collect();
+                let can_read_check = s.config.features.daily_check
+                    && s.config.features.memory
+                    && !s.check.dates.is_empty();
+                let decided = home_rows::collect_brief_items(&recent, "decided", false);
+                let open = home_rows::collect_brief_items(&recent, "open", true);
+                let (brief, decisions, questions) = daily_brief(
+                    &decided,
+                    &open,
+                    recent.len(),
+                    summary.map(String::as_str),
+                    can_read_check,
+                    s.brief_expanded,
+                    p,
+                );
+                let (needs_rows, waiting_rows) =
+                    home_rows::task_sections(&t.all, owner, &t.teams, t.cutoff, today);
+                let mut needs: Vec<&TaskItem> =
+                    needs_rows.iter().map(|row| &t.all[row.index]).collect();
+                let waiting: Vec<&TaskItem> =
+                    waiting_rows.iter().map(|row| &t.all[row.index]).collect();
+                let future = s.meetings.iter().filter(|m| m.started > Some(now));
+                let future: HashSet<_> = future.map(|m| m.id.as_str()).collect();
+                needs.retain(|task| !future.contains(task.meeting_id.as_str()));
+                let tasks = on.then(|| {
+                    let (late, subline) = late_tasks(&needs, today);
+                    tile(
+                        "home-tasks-tile",
+                        needs.len(),
+                        ["task needs you", "tasks need you"],
+                        subline,
+                        if late == 0 { p.faint } else { p.warn },
+                        p,
+                    )
+                });
+                let ds = if decisions == 1 { "" } else { "s" };
+                let qs = if questions == 1 { "" } else { "s" };
+                let projects = s.config.features.projects.then(|| {
+                    let key = "home-projects-tile";
+                    if !s.areas.has_projects_snapshot() {
+                        return cards::panel(p)
+                            .key(key)
+                            .px(16.0)
+                            .py(12.0)
+                            .child(roles::SMALL.wrap("Loading project counts...", p.faint));
+                    }
+                    let mut seen = HashSet::new();
+                    let names: Vec<_> = recent
+                        .iter()
+                        .filter_map(|meeting| s.nav.meeting_project.get(&meeting.id))
+                        .filter_map(|name| s.cached_project(name))
+                        .filter(|name| seen.insert(name.clone()))
+                        .collect();
+                    tile(
+                        key,
+                        names.len(),
+                        ["project moved", "projects moved"],
+                        names.join(", "),
+                        p.faint,
+                        p,
+                    )
+                });
+                let meetings = tile(
+                    "home-meetings-tile",
+                    recent.len(),
+                    MEETING_LABELS,
+                    format!("{decisions} decision{ds} · {questions} open question{qs}"),
+                    p.faint,
+                    p,
+                );
+                let tiles = if wide {
+                    col().equal_columns(
+                        1 + usize::from(tasks.is_some()) + usize::from(projects.is_some()),
+                    )
+                } else {
+                    col()
+                };
+                let tiles = tiles.children(tasks).children(projects).child(meetings);
+                col().gap(16.0).child(tiles.gap(16.0)).child(overview(
+                    brief,
+                    on.then(|| tasks_card(s, &needs, &waiting, today, p)),
+                    wide,
+                ))
+            },
+        )
     };
     col()
         .pt(24.0)
@@ -629,6 +800,71 @@ mod tests {
         ] {
             assert!(rt.find(key).is_none(), "{key} shown on first run");
         }
+        isolated_process::acknowledge_pass();
+    }
+
+    #[test]
+    fn home_cards_update_when_a_meeting_or_task_changes() {
+        if in_parent("home_cards_update_when_a_meeting_or_task_changes") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new();
+        state.go_home();
+        state.config.features.tasks = true;
+        state.config.features.projects = false;
+        state.ai_notes.settings = Some(profile("Casey"));
+        state.meetings = vec![meeting(
+            root.path(),
+            TODAY,
+            r#"{"title":"Workshop","topics":[{"title":"Plan","points":[{"type":"decided","text":"Alpha decision one"}]}],"todo":[{"task":"Confirm the venue","owner":"Casey"}]}"#,
+        )];
+        state.tasks.all = build_tasks(
+            &state.meetings,
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+            &Default::default(),
+        );
+        assert!(!state.tasks.all.is_empty(), "fixture task built");
+        for task in &mut state.tasks.all {
+            task.mine = Some(true);
+        }
+        state.tasks.all[0].title = "confirm-venue-token-one".into();
+        let mut rt = rune::Runtime::with_text(
+            state,
+            super::super::view,
+            (1300.0, 900.0),
+            rune::Env::default(),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
+        );
+        settle(&mut rt);
+        let shown = |rt: &rune::Runtime<State>, text: &str| {
+            rt.elements()
+                .iter()
+                .any(|e| e.text.as_deref() == Some(text))
+        };
+        assert!(shown(&rt, "Alpha decision one"), "brief point shown");
+        assert!(shown(&rt, "confirm-venue-token-one"), "task title shown");
+        // Same-length edits on both inputs: the memoized cards must rebuild.
+        rt.update(|s, _| {
+            s.meetings[0].summary.topics[0].points[0].text = "Alpha decision two".into();
+            s.tasks.all[0].title = "confirm-venue-token-two".into();
+        });
+        settle(&mut rt);
+        assert!(shown(&rt, "Alpha decision two"), "edited brief point shown");
+        assert!(
+            shown(&rt, "confirm-venue-token-two"),
+            "edited task title shown"
+        );
+        assert!(
+            !shown(&rt, "Alpha decision one"),
+            "stale brief point is gone"
+        );
+        assert!(
+            !shown(&rt, "confirm-venue-token-one"),
+            "stale task title is gone"
+        );
         isolated_process::acknowledge_pass();
     }
 
