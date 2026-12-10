@@ -6,13 +6,14 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::artifacts::{
-    COHERE_ARTIFACT, COHERE_LANGUAGES, GIGAAM_V3_E2E_RNNT_ARTIFACT, GRANITE_SPEECH_5_ARTIFACT,
-    GRANITE_SPEECH_5_LANGUAGES, HINGLISH_SWIFT_ARTIFACT, IVRIT_WHISPER_ARTIFACT,
-    NB_WHISPER_MEDIUM_ARTIFACT, NEMOTRON_3_5_ASR_ARTIFACT, NEMOTRON_3_5_LANGUAGES,
-    NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
-    PARAKEET_UNIFIED_ENGLISH_ARTIFACT, PARAKEET_V2_ARTIFACT, PARAKEET_V3_ARTIFACT,
-    PARAKEET_V3_LANGUAGES, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT, SENSEVOICE_ARTIFACT,
-    UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT, WHISPER_ARTIFACT,
+    COHERE_2_ARTIFACT, COHERE_2_NANO_ARTIFACT, COHERE_ARTIFACT, COHERE_LANGUAGES,
+    GIGAAM_V3_E2E_RNNT_ARTIFACT, GRANITE_SPEECH_5_ARTIFACT, GRANITE_SPEECH_5_LANGUAGES,
+    HINGLISH_SWIFT_ARTIFACT, IVRIT_WHISPER_ARTIFACT, NB_WHISPER_MEDIUM_ARTIFACT,
+    NEMOTRON_3_5_ASR_ARTIFACT, NEMOTRON_3_5_LANGUAGES, NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT,
+    PARAKEET_ULTRA_ARTIFACT, PARAKEET_UNIFIED_ENGLISH_ARTIFACT, PARAKEET_V2_ARTIFACT,
+    PARAKEET_V3_ARTIFACT, PARAKEET_V3_LANGUAGES, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT,
+    SENSEVOICE_ARTIFACT, UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT,
+    WHISPER_ARTIFACT,
 };
 use crate::languages::{LANGUAGES, is_listed};
 
@@ -31,6 +32,8 @@ pub enum TranscriptionModelId {
     IvritWhisperLargeV3Turbo,
     SenseVoiceSmall,
     CohereTranscribe,
+    CohereTranscribe2,
+    CohereTranscribe2Nano,
     UnderdogBark3Pro,
     UnderdogBark3Clean,
     ParakeetUltra,
@@ -69,6 +72,8 @@ impl TranscriptionModelId {
             Self::IvritWhisperLargeV3Turbo => "ivrit_whisper_large_v3_turbo",
             Self::SenseVoiceSmall => "sense_voice_small",
             Self::CohereTranscribe => "cohere_transcribe",
+            Self::CohereTranscribe2 => "cohere_transcribe_2",
+            Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
             Self::UnderdogBark3Pro => "underdog_bark_3_pro",
             Self::UnderdogBark3Clean => "underdog_bark_3_clean",
             Self::ParakeetUltra => "parakeet_ultra",
@@ -97,6 +102,8 @@ impl FromStr for TranscriptionModelId {
             "ivrit_whisper_large_v3_turbo" => Ok(Self::IvritWhisperLargeV3Turbo),
             "sense_voice_small" => Ok(Self::SenseVoiceSmall),
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
+            "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
+            "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
             "underdog_bark_3_pro" => Ok(Self::UnderdogBark3Pro),
             "underdog_bark_3_clean" => Ok(Self::UnderdogBark3Clean),
             "parakeet_ultra" => Ok(Self::ParakeetUltra),
@@ -426,6 +433,38 @@ pub const MODELS: &[ModelDefinition] = &[
         supports_language_detection: false,
     },
     ModelDefinition {
+        id: TranscriptionModelId::CohereTranscribe2,
+        name: "Cohere Transcribe 2",
+        // Measured at 93x on Apple M5 Ultra Metal (Q8_0, word timestamps, 8.6 s
+        // English clip). Upstream reports 9.41x on Ryzen 7 PRO 4750U Vulkan
+        // (~1.17x Cohere v1's 7.58-8.46x on the same rig).
+        realtime: "~93x",
+        // LibriSpeech test-clean Q8_0, transcribe.cpp's published conversion
+        // benchmark (FLEURS 14-language mean 4.31%, en 3.27%).
+        word_error_rate: Some(1.37),
+        streams: false,
+        runtime: ModelRuntime::Gguf(&COHERE_2_ARTIFACT),
+        languages: COHERE_LANGUAGES,
+        accepts_language_hint: true,
+        supports_language_detection: true,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::CohereTranscribe2Nano,
+        name: "Cohere Transcribe 2 Nano",
+        // Measured at 110x on Apple M5 Ultra Metal (Q8_0, word timestamps, 8.6 s
+        // English clip). Upstream reports 31.34x on Ryzen 7 PRO 4750U Vulkan
+        // (~3.3x Cohere 2.0's 9.41x on the same rig).
+        realtime: "~110x",
+        // LibriSpeech test-clean Q8_0, transcribe.cpp's published conversion
+        // benchmark (FLEURS 14-language mean 5.67%, en 4.05%).
+        word_error_rate: Some(1.59),
+        streams: false,
+        runtime: ModelRuntime::Gguf(&COHERE_2_NANO_ARTIFACT),
+        languages: COHERE_LANGUAGES,
+        accepts_language_hint: true,
+        supports_language_detection: true,
+    },
+    ModelDefinition {
         id: TranscriptionModelId::UnderdogBark3Pro,
         name: "Underdog Bark 3.0 Pro",
         realtime: "~33x",
@@ -662,6 +701,28 @@ mod tests {
             "nope".parse::<TranscriptionModelId>(),
             Err("unknown transcription model: nope".to_owned())
         );
+    }
+
+    #[test]
+    fn cohere_transcribe_2_detects_language_and_takes_a_hint() {
+        for id in [
+            TranscriptionModelId::CohereTranscribe2,
+            TranscriptionModelId::CohereTranscribe2Nano,
+        ] {
+            let model = definition(id);
+            assert_eq!(model.language_for("auto"), "auto");
+            assert_eq!(model.runtime_language_hint("auto"), None);
+            assert_eq!(model.runtime_language_hint("en"), Some("en"));
+            assert!(model.supports_language_detection);
+            let ModelRuntime::Gguf(artifact) = model.runtime else {
+                panic!("Cohere Transcribe 2 is a GGUF model");
+            };
+            assert_eq!(artifact.architecture, "cohere_v2");
+        }
+        // Cohere v1 keeps its earlier behaviour: no detection, English for auto.
+        let v1 = definition(TranscriptionModelId::CohereTranscribe);
+        assert!(!v1.supports_language_detection);
+        assert_eq!(v1.language_for("auto"), "en");
     }
 
     #[test]

@@ -145,9 +145,14 @@ fn prompt_for(terms: &[String], max_chars: usize) -> Option<String> {
     (!terms.is_empty()).then(|| terms.join(", "))
 }
 
-/// Longest audio, in samples, one run of this model takes whole.
-fn max_audio_chunk_samples(_arch: &str, max_audio_ms: i64) -> Option<usize> {
+/// Longest audio, in samples, one run of this model takes whole. Cohere
+/// Transcribe (v1 and v2) chunks cap at 35 s, as Hex caps them.
+fn max_audio_chunk_samples(arch: &str, max_audio_ms: i64) -> Option<usize> {
     let maximum_ms = usize::try_from(max_audio_ms).ok().filter(|ms| *ms > 0)?;
+    let maximum_ms = match arch {
+        "cohere_asr" | "cohere_v2" => maximum_ms.min(35_000),
+        _ => maximum_ms,
+    };
     maximum_ms.checked_mul(usize::try_from(ASR_SAMPLE_RATE / 1_000).ok()?)
 }
 
@@ -925,6 +930,12 @@ mod tests {
         assert_eq!(prompt_for(&terms, 4), None);
         assert_eq!(max_audio_chunk_samples("whisper", 0), None);
         assert_eq!(max_audio_chunk_samples("parakeet", 60_000), Some(960_000));
+        assert_eq!(max_audio_chunk_samples("cohere_v2", 400_000), Some(560_000));
+        assert_eq!(max_audio_chunk_samples("cohere_v2", 10_000), Some(160_000));
+        assert_eq!(
+            max_audio_chunk_samples("cohere_asr", 400_000),
+            Some(560_000)
+        );
     }
 
     #[test]
