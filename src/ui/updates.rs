@@ -23,9 +23,6 @@ pub struct Updates {
     pub(super) listener_open: Cell<Option<&'static str>>,
     listener_probe_busy: bool,
     listener_probed: Option<std::time::Instant>,
-    /// When the window last hid, while the listener probe is paused. Cleared
-    /// by the first tick that finds the window shown again.
-    listener_paused_at: Option<std::time::Instant>,
     listener_heal_attempts: u8,
     listener_heal_due: Option<std::time::Instant>,
     recorder_gap: Option<heartbeat::Gap>,
@@ -55,7 +52,6 @@ impl Default for Updates {
             listener_open: Cell::new(None),
             listener_probe_busy: false,
             listener_probed: None,
-            listener_paused_at: None,
             listener_heal_attempts: 0,
             listener_heal_due: None,
             recorder_gap: None,
@@ -71,25 +67,6 @@ impl Default for Updates {
         }
     }
 }
-/// How often a hidden window's listener tick re-reads `window_shown`. The
-/// tick that schedules this wake makes no probe while the window stays hidden.
-const LISTENER_PAUSED_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
-/// How long after a pause begins the recheck keeps running. A first launch can
-/// show the window with no focus and no later frame; after this a hidden
-/// window takes no listener wakes and resumes on focus or a frame, as the Hex
-/// connection pause does (`hex::connection`).
-const LISTENER_PAUSED_RECHECK_FOR: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// The next recheck wait for a pause that has lasted `paused_for`, on the
-/// same 1 s grid the Hex connection pause uses, or `None` once the pause has
-/// lasted `LISTENER_PAUSED_RECHECK_FOR`.
-fn listener_recheck_wait(paused_for: std::time::Duration) -> Option<std::time::Duration> {
-    let step = LISTENER_PAUSED_RECHECK.as_millis();
-    let next = (paused_for.as_millis() / step + 1) * step;
-    (next <= LISTENER_PAUSED_RECHECK_FOR.as_millis())
-        .then(|| std::time::Duration::from_millis((next - paused_for.as_millis()) as u64))
-}
-
 pub(super) const LISTENER_HEAL_BACKOFFS_SECS: [u64; 4] = [10, 30, 60, 120];
 pub(super) const LISTENER_HEAL_MAX_ATTEMPTS: u8 = 4;
 pub(in crate::ui) const LISTENER_HEAL_STARTING: &str = "Starting the meeting listener…";
@@ -149,19 +126,6 @@ impl Updates {
         self.listener_heal_attempts = LISTENER_HEAL_MAX_ATTEMPTS;
         self.listener_heal_due = None;
         self.listener_busy = in_flight;
-    }
-    #[cfg(test)]
-    pub(super) fn listener_probe_busy_for_tests(&self) -> bool {
-        self.listener_probe_busy
-    }
-    #[cfg(test)]
-    pub(super) fn listener_paused_for_tests(&self) -> bool {
-        self.listener_paused_at.is_some()
-    }
-    #[cfg(test)]
-    pub(super) fn pause_listener_for_tests(&mut self, for_duration: std::time::Duration) {
-        let now = std::time::Instant::now();
-        self.listener_paused_at = Some(now.checked_sub(for_duration).unwrap_or(now));
     }
     fn heal_arm(&mut self, now: std::time::Instant) {
         if self.heal_exhausted() || self.listener_heal_due.is_some() {
@@ -227,7 +191,7 @@ impl Drop for FinishUpdate {
 #[cfg(test)]
 thread_local! {
     /// What tests answer for `updates::installed` in `listener_tick`, so the
-    /// hidden-window pause can be driven on a build that is not installed.
+    /// tick can be driven on a build that is not installed.
     pub(in crate::ui) static LISTENER_INSTALLED_FOR_TESTS: std::cell::Cell<Option<bool>> =
         const { std::cell::Cell::new(None) };
 }
@@ -242,44 +206,14 @@ fn listener_installed() -> bool {
 
 impl State {
     pub fn listener_tick(&mut self, tx: &mut rune::Tx) {
-        self.listener_tick_with(
-            tx,
-            listener_installed(),
-            hex::window_shown(),
-            std::time::Instant::now(),
-        );
-    }
-
-    /// One listener probe tick. While the window is hidden it schedules no
-    /// probe and no 5 s wake cadence: for the first
-    /// `LISTENER_PAUSED_RECHECK_FOR` of the pause it wakes every
-    /// `LISTENER_PAUSED_RECHECK` to re-read `window_shown` (making no probe
-    /// while hidden), after which it schedules nothing. The next tick that
-    /// finds the window shown -- a focus event or the frame that showing
-    /// draws -- clears the pause and resumes the probe semantics below.
-    fn listener_tick_with(
-        &mut self,
-        tx: &mut rune::Tx,
-        installed: bool,
-        shown: bool,
-        now: std::time::Instant,
-    ) {
-        if !installed || self.updates.scene || rune::tooling::headless_run().is_some() {
+        if !listener_installed() || self.updates.scene || rune::tooling::headless_run().is_some() {
             return;
         }
-        if !shown {
-            let paused_at = *self.updates.listener_paused_at.get_or_insert(now);
-            if let Some(wait) = listener_recheck_wait(now.saturating_duration_since(paused_at)) {
-                tx.wake_after(wait);
-            }
-            return;
-        }
-        self.updates.listener_paused_at = None;
         let interval = std::time::Duration::from_secs(5);
         let elapsed = self
             .updates
             .listener_probed
-            .map(|at| now.saturating_duration_since(at))
+            .map(|at| at.elapsed())
             .unwrap_or(interval);
         tx.wake_after(if elapsed < interval {
             interval - elapsed
@@ -297,9 +231,10 @@ impl State {
         {
             return;
         }
-        let _ = self.heal_fire_if_due(now);
+        let heal_now = std::time::Instant::now();
+        let _ = self.heal_fire_if_due(heal_now);
         self.updates.listener_probe_busy = true;
-        self.updates.listener_probed = Some(now);
+        self.updates.listener_probed = Some(std::time::Instant::now());
         let events = self.events_tx.clone();
         let wake = self.waker.clone();
         let root = self.store.root.clone();
@@ -1913,6 +1848,56 @@ mod listener_tests {
         assert!(state.updates.heal_armed());
         assert_eq!(state.updates.listener_heal_attempts, 0);
         assert!(state.updates.listener_heal_due.is_some());
+        while state.events_rx.try_recv().is_ok() {}
+    }
+
+    #[test]
+    fn hidden_window_listener_tick_still_schedules_wake_and_arms_heal() {
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.updates.scene = false;
+        state.updates.status.phase = Phase::Idle;
+        let down = || updates::ListenerStatus {
+            ready: false,
+            preparing: false,
+            error: Some("Synthetic listener down".into()),
+        };
+        state.listener_probed(Some(down()), None);
+        assert!(state.updates.heal_armed(), "a down probe arms the heal");
+        // Make the armed heal due, so the tick below fires it.
+        state.updates.listener_heal_due = Some(
+            std::time::Instant::now()
+                .checked_sub(std::time::Duration::from_secs(1))
+                .expect("one second ago"),
+        );
+        // An installed build whose window is hidden: Sidenote normally runs
+        // hidden in the tray, so the probe and its heal must keep running.
+        LISTENER_INSTALLED_FOR_TESTS.set(Some(true));
+        hex::TEST_WINDOW_SHOWN.set(Some(false));
+        let mut tx = rune::Tx::default();
+        state.listener_tick(&mut tx);
+        LISTENER_INSTALLED_FOR_TESTS.set(None);
+        hex::TEST_WINDOW_SHOWN.set(None);
+
+        let mut expected = rune::Tx::default();
+        expected.wake_after(std::time::Duration::from_secs(5));
+        assert_eq!(
+            format!("{tx:?}"),
+            format!("{expected:?}"),
+            "a hidden window keeps the 5 s listener cadence"
+        );
+        assert!(
+            state.updates.listener_probe_busy,
+            "a hidden window launches a listener probe"
+        );
+        assert_eq!(
+            state.updates.listener_heal_attempts, 1,
+            "a hidden window fires the due heal when the listener is down"
+        );
+        assert!(
+            state.updates.heal_armed() && state.updates.listener_heal_due.is_some(),
+            "the heal re-arms its next backoff"
+        );
         while state.events_rx.try_recv().is_ok() {}
     }
 
