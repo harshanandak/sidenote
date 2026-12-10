@@ -719,7 +719,7 @@ pub(super) fn actions(s: &State, p: Palette, narrow: bool) -> (Option<El>, Optio
     if recording_status(s) == super::live::RecordingStatus::Paused {
         return (recording_pill(s, p, narrow), None);
     }
-    let recording = s.hex_recording();
+    let recording = s.hex_recording() || s.native_recording_active();
     let pending = s.pending_recording_start();
     let pill = ((recording || pending) && (s.on_live() || !meeting_shows_pause(s)))
         .then(|| recording_pill(s, p, narrow))
@@ -1003,7 +1003,7 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
         .and_then(|l| l.session.as_ref())
         .is_some_and(|m| s.selected.as_ref() == Some(&m.id));
     if s.hex_has_starting_target()
-        || !s.hex_recording()
+        || (!s.hex_recording() && !s.native_recording_active())
         || ((s.on_live() || current_session) && pause)
     {
         return open.map(|open| open.fill(p.card).radius(13.0));
@@ -1034,7 +1034,11 @@ fn recording_pill(s: &State, p: Palette, narrow: bool) -> Option<El> {
                 .is_some_and(|id| owns_live_recording(s, id))
                 && hex::recording_id(s) == expected_id
             {
-                s.meeting_pause();
+                if s.native_backend_owns() && s.native_paused() {
+                    s.meeting_resume();
+                } else {
+                    s.meeting_pause();
+                }
             }
         }),
         None => action.on_press_tx(move |s: &mut State, tx| {
