@@ -158,6 +158,7 @@ mod tests {
             },
             error: None,
             app: None,
+            tags: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }

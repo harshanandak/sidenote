@@ -132,6 +132,7 @@ impl State {
                     lines: Default::default(),
                     minutes: m.minutes,
                     export_path: None,
+                    tags: m.tags.clone(),
                     search: String::new(),
                 })
                 .collect::<Vec<_>>(),

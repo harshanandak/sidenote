@@ -3231,6 +3231,7 @@ mod refresh_tests {
                 started: None,
                 minutes: None,
                 export_path: None,
+                tags: Vec::new(),
                 search: String::new(),
             }];
             let rt = render_memory_page(state, width);

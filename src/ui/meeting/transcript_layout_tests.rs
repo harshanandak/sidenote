@@ -54,6 +54,7 @@ fn page(lines: Vec<core::Line>, size: (f32, f32), dark: bool) -> Runtime<State> 
         started: None,
         minutes: None,
         export_path: None,
+        tags: Vec::new(),
         search: String::new(),
     }];
     state.selected = Some(ID.into());

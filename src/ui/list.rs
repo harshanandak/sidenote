@@ -952,6 +952,7 @@ mod tests {
             started: None,
             minutes: None,
             export_path: None,
+            tags: Vec::new(),
             search: title.to_lowercase(),
         }
     }

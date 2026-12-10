@@ -121,6 +121,11 @@ pub struct MeetingManifest {
     /// The detected call application, such as `Zoom`.
     #[serde(default)]
     pub app: Option<String>,
+    /// The user's own labels, normalized by [`crate::tags::normalize`]
+    /// (Hex Labs Meeting tags, hex 09cec5f51). Older recordings without
+    /// the field parse with no tags.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Fields this crate does not model, kept verbatim at the top level.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -333,6 +338,7 @@ mod tests {
             microphone: track("microphone.wav"),
             error: None,
             app: None,
+            tags: Vec::new(),
             extra: serde_json::Map::new(),
         }
     }
@@ -392,6 +398,25 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&rewritten).unwrap();
         assert_eq!(value["echo_suppressed_utterances"], 3);
         assert_eq!(value["app"], "Zoom");
+    }
+
+    /// Meeting tags (hex 09cec5f51): a recording written before tags
+    /// existed still parses (serde default), and a tagged one keeps them.
+    #[test]
+    fn an_old_recording_without_tags_still_parses() {
+        let old = r#"{"schema_version":1,"id":"1700000000000-7","title":"Old meeting","status":"complete","created_at_ms":1700000000000,"system":{"file":"system.wav","sample_rate":16000,"samples":960000,"dropped_packets":0},"microphone":{"file":"microphone.wav","sample_rate":16000,"samples":960000,"dropped_packets":0}}"#;
+        let decoded: MeetingManifest = serde_json::from_str(old).unwrap();
+        assert!(decoded.tags.is_empty());
+        assert!(!decoded.extra.contains_key("tags"));
+        // Untanged manifests serialize without the field, as before.
+        let rewritten = serde_json::to_string(&decoded).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&rewritten).unwrap();
+        assert!(value.get("tags").is_none());
+
+        let tagged = r#"{"schema_version":1,"id":"1700000000000-7","title":"Old meeting","status":"complete","created_at_ms":1700000000000,"tags":["Acme","Kickoff"],"system":{"file":"system.wav","sample_rate":16000,"samples":960000,"dropped_packets":0},"microphone":{"file":"microphone.wav","sample_rate":16000,"samples":960000,"dropped_packets":0}}"#;
+        let decoded: MeetingManifest = serde_json::from_str(tagged).unwrap();
+        assert_eq!(decoded.tags, ["Acme", "Kickoff"]);
+        assert!(!decoded.extra.contains_key("tags"));
     }
 
     #[test]

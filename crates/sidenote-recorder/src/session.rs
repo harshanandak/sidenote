@@ -882,6 +882,7 @@ impl RecorderBackend for NativeRecorder {
             },
             error: None,
             app: None,
+            tags: Vec::new(),
             extra: serde_json::Map::new(),
         };
         // Build the transcriber before creating the folder or opening any
@@ -3601,6 +3602,7 @@ mod tests {
             microphone: TrackManifest::default(),
             error: None,
             app: None,
+            tags: Vec::new(),
             extra: serde_json::Map::new(),
         };
         base.system.file = "system.wav".to_owned();

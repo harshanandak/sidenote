@@ -194,6 +194,9 @@ pub struct Manifest {
     pub created_at_ms: Option<i64>,
     pub duration_ms: Option<f64>,
     pub export_path: Option<String>,
+    /// The user's tags on the recording (Hex meeting tags); absent on
+    /// recordings written before tags existed.
+    pub tags: Vec<String>,
     speakers: serde_json::Value,
 }
 /// quick-title.json, written seconds after Stop by hex-meeting-quick-title.ps1 while the notes are
@@ -293,6 +296,9 @@ pub struct Meeting {
     pub started: Option<DateTime<Local>>,
     pub minutes: Option<u64>,
     pub export_path: Option<String>,
+    /// The user's tags on this recording, from its manifest, normalized.
+    /// Empty for recordings written before tags existed.
+    pub tags: Vec<String>,
     pub search: String,
 }
 fn diary_title(manifest: Option<&str>, source: Option<&str>, summary: &str) -> String {
@@ -646,6 +652,7 @@ impl Meeting {
             started,
             minutes,
             export_path: manifest.export_path,
+            tags: sidenote_recorder::tags::normalize(manifest.tags),
             search,
         })
     }

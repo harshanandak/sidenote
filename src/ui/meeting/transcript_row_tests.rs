@@ -115,6 +115,7 @@ fn transcript_row_trees_preserve_source_order_and_metadata() {
         started: None,
         minutes: None,
         export_path: None,
+        tags: Vec::new(),
         search: String::new(),
     }];
     state.meeting_ui.tabs = true;

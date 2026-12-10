@@ -31,6 +31,7 @@ fn meeting(id: &str, title: &str, summary: &str, notes: &str, raw: &str, line: &
         started: None,
         minutes: None,
         export_path: None,
+        tags: Vec::new(),
         search,
     }
 }

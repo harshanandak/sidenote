@@ -701,6 +701,7 @@ mod tests {
             started: None,
             minutes: None,
             export_path: None,
+            tags: Vec::new(),
             search: "launch\ntyped-only caf\u{e9} notes".into(),
         };
         let mut overrides = Overrides::default();

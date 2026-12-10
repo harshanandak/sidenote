@@ -58,6 +58,7 @@ fn saved_meeting(s: &mut State, raw: &'static str) {
             .map(|date| date.with_timezone(&chrono::Local)),
         minutes: Some(22),
         export_path: None,
+        tags: Vec::new(),
         search: String::new(),
     });
     hex::scene(s, false);

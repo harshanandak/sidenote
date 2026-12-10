@@ -3356,6 +3356,7 @@ fn perf_meeting(
         started: Some(started),
         minutes: Some(45),
         export_path: None,
+        tags: Vec::new(),
         search: title.to_lowercase(),
         id,
     }

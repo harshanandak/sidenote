@@ -35,6 +35,7 @@ pub mod retention;
 pub mod segment;
 pub mod session;
 pub mod silence_phrase;
+pub mod tags;
 pub mod track;
 pub mod transcriber;
 pub mod warning;

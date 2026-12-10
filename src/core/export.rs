@@ -111,12 +111,14 @@ pub fn notes_markdown(m: &Meeting) -> String {
 }
 
 /// The notes plus the user's own notes, for the Export button. No transcript.
+/// The meeting's tags ride along in YAML frontmatter (`tags:`), as Hex's
+/// meeting export keeps them (hex 09cec5f51).
 pub fn export_markdown(m: &Meeting) -> String {
     let mut out = notes_markdown(m);
     if !m.notes.trim().is_empty() {
         section(&mut out, "Your notes", &format!("{}\n", m.notes.trim_end()));
     }
-    out
+    sidenote_recorder::tags::with_frontmatter(out, &m.tags)
 }
 
 /// The transcript as plain lines: `[14:22] Maya: text`, with the parts a line lacks left out.
@@ -233,6 +235,7 @@ mod tests {
             started: None,
             minutes: Some(42),
             export_path: None,
+            tags: Vec::new(),
             search: String::new(),
         }
     }
@@ -272,6 +275,21 @@ mod tests {
     fn export_adds_the_users_own_notes() {
         let text = export_markdown(&meeting());
         assert!(text.ends_with("## Your notes\n\nAsk about the survey\n"));
+    }
+
+    /// Meeting tags (hex 09cec5f51): the Markdown export keeps the
+    /// meeting's tags in YAML frontmatter; an untagged meeting exports
+    /// exactly as before.
+    #[test]
+    fn export_keeps_tags_in_frontmatter() {
+        let mut m = meeting();
+        assert!(!export_markdown(&m).starts_with("---\n"));
+        m.tags = vec!["Acme".into(), "Kickoff".into()];
+        let text = export_markdown(&m);
+        assert!(
+            text.starts_with("---\ntags:\n  - \"Acme\"\n  - \"Kickoff\"\n---\n\n# Northwind"),
+            "{text}"
+        );
     }
 
     #[test]

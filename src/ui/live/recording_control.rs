@@ -1950,6 +1950,7 @@ mod tests {
             started: None,
             minutes: None,
             export_path: None,
+            tags: Vec::new(),
             search: String::new(),
         });
         // Selecting B leaves the live page but keeps A's Making session: the
