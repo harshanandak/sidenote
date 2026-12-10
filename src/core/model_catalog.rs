@@ -246,14 +246,27 @@ impl ModelStore {
         Ok(bytes)
     }
     /// Removes only this catalogue id, serialized against installs in every app process.
+    /// Downloaded Sidenote-owned catalog models are deleted; Hex-managed
+    /// models are refused, and a store rooted (by mistake or config) inside
+    /// Hex's shared models folder is refused too, so a remove can never
+    /// delete files from the shared Hex GGUF dir (hex 6f7f9f7e2, adapted).
     pub fn remove(&self, id: &str) -> io::Result<()> {
+        self.remove_with_hex_dirs(id, &sidenote_recorder::hex_models::hex_models_dirs())
+    }
+
+    fn remove_with_hex_dirs(&self, id: &str, hex_dirs: &[PathBuf]) -> io::Result<()> {
         let m = model(id)?;
         if m.runtime == Runtime::Hex {
             return Err(store_io::invalid("Hex manages this model"));
         }
         reject_link(&self.root)?;
-        let _lock = self.lock(m)?;
         let dir = self.dir(m);
+        if path_is_in_hex_models(&dir, hex_dirs) {
+            return Err(store_io::invalid(
+                "Refusing to remove a model inside Hex's shared models folder",
+            ));
+        }
+        let _lock = self.lock(m)?;
         reject_link(&dir)?;
         match fs::remove_dir_all(dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -521,6 +534,17 @@ fn download_agent(config: ureq::config::Config) -> ureq::Agent {
         config.new_agent()
     }
 }
+/// Whether `path` is inside one of Hex's shared models folders, comparing
+/// canonicalized paths where they exist (so a symlinked spelling of the
+/// shared dir still matches) and lexical ones otherwise.
+fn path_is_in_hex_models(path: &Path, hex_dirs: &[PathBuf]) -> bool {
+    fn normalized(path: &Path) -> PathBuf {
+        fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    }
+    let path = normalized(path);
+    hex_dirs.iter().any(|dir| path.starts_with(normalized(dir)))
+}
+
 fn reject_link(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path).is_ok_and(|m| crate::platform::linked(&m)) {
         return Err(store_io::invalid(
@@ -718,6 +742,54 @@ mod integrity_tests {
         assert_eq!(piece_end_inclusive(0, FIRST_PIECE, 100), 99);
         assert_eq!(piece_end_inclusive(90, FIRST_PIECE, 100), 99);
         assert_eq!(piece_end_inclusive(10, 5, 100), 14);
+    }
+
+    /// Model remove (hex 6f7f9f7e2): a downloaded Sidenote-owned catalog
+    /// model deletes, but a store rooted inside the shared Hex models dir
+    /// is refused and the shared file stays byte-identical.
+    #[test]
+    fn remove_refuses_the_shared_hex_models_dir_and_leaves_it_untouched() {
+        let id = catalog()
+            .iter()
+            .find(|m| m.runtime == Runtime::TranscribeCpp)
+            .expect("a transcribe-cpp catalog model")
+            .id;
+        let base = tempfile::tempdir().unwrap();
+        // ModelStore::new(state) roots at <state>/models; pretend that root
+        // is Hex's shared models folder.
+        let hex_models = base.path().join("models");
+        let dir = hex_models.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let shared = dir.join("model.gguf");
+        let bytes = b"SHARED HEX WEIGHTS DO NOT DELETE";
+        fs::write(&shared, bytes).unwrap();
+        let store = ModelStore::new(base.path().to_path_buf());
+        let refused = store.remove_with_hex_dirs(id, std::slice::from_ref(&hex_models));
+        assert!(
+            refused.is_err(),
+            "removing inside Hex's dir must be refused"
+        );
+        assert_eq!(fs::read(&shared).unwrap(), bytes, "shared file changed");
+        // No lock file or other trace was created in the shared dir either.
+        assert_eq!(
+            fs::read_dir(&hex_models)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect::<Vec<_>>(),
+            vec![std::ffi::OsString::from(id)]
+        );
+
+        // The same remove against Sidenote-owned paths (no Hex dirs) works.
+        store.remove_with_hex_dirs(id, &[]).unwrap();
+        assert!(!dir.exists());
+        // And a Hex-managed catalog model is refused outright.
+        let hex_id = catalog()
+            .iter()
+            .find(|m| m.runtime == Runtime::Hex)
+            .expect("a hex catalog model")
+            .id;
+        assert!(store.remove_with_hex_dirs(hex_id, &[]).is_err());
     }
 
     #[test]
