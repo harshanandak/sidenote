@@ -31,6 +31,7 @@ const MAX_TENSORS: u64 = 1 << 20;
 const MAX_STRING: u64 = 1 << 24;
 const MAX_ARRAY: u64 = 1 << 26;
 const MAX_DIMS: u32 = 8;
+const MAX_NESTING: u32 = 32;
 const DEFAULT_ALIGNMENT: u64 = 32;
 
 /// The ggml tensor types every Hex build runs on Metal and on Vulkan (the
@@ -147,11 +148,11 @@ impl<R: Read + Seek> Reader<R> {
                         header.string_arrays.insert(key, values);
                     } else {
                         for _ in 0..count {
-                            self.skip_value(item)?;
+                            self.skip_value(item, 0)?;
                         }
                     }
                 }
-                kind => self.skip_value(kind)?,
+                kind => self.skip_value(kind, 0)?,
             }
         }
         if alignment == 0 || !alignment.is_power_of_two() {
@@ -182,13 +183,21 @@ impl<R: Read + Seek> Reader<R> {
             }
         }
         let position = self.inner.stream_position()?;
-        let data_start = position.div_ceil(alignment) * alignment;
-        header.data_end = data_start + extent;
+        let data_start = position
+            .div_ceil(alignment)
+            .checked_mul(alignment)
+            .ok_or_else(|| eyre!("its header is out of range"))?;
+        header.data_end = data_start
+            .checked_add(extent)
+            .ok_or_else(|| eyre!("its header is out of range"))?;
         header.tensor_bytes = extent;
         Ok(header)
     }
 
-    fn skip_value(&mut self, kind: u32) -> Result<()> {
+    fn skip_value(&mut self, kind: u32, depth: u32) -> Result<()> {
+        if depth > MAX_NESTING {
+            bail!("its metadata is nested too deeply to read");
+        }
         let width = match kind {
             0 | 1 | 7 => 1,
             2 | 3 => 2,
@@ -208,7 +217,7 @@ impl<R: Read + Seek> Reader<R> {
                     bail!("its metadata holds an array too long to read");
                 }
                 for _ in 0..count {
-                    self.skip_value(item)?;
+                    self.skip_value(item, depth + 1)?;
                 }
                 return Ok(());
             }
@@ -373,6 +382,30 @@ pub mod tests {
     fn other_tensor_types_are_named() {
         let header = read_bytes(gguf(&[], &[], &[], &[("a", 12, 256), ("b", 12, 256)])).unwrap();
         assert_eq!(header.unsupported_tensor_types(), ["Q4_K (2)"]);
+    }
+
+    #[test]
+    fn deeply_nested_arrays_are_refused_instead_of_overflowing_the_stack() {
+        fn string(out: &mut Vec<u8>, text: &str) {
+            out.extend((text.len() as u64).to_le_bytes());
+            out.extend(text.as_bytes());
+        }
+        let mut out = Vec::new();
+        out.extend(MAGIC);
+        out.extend(3_u32.to_le_bytes());
+        out.extend(0_u64.to_le_bytes());
+        out.extend(1_u64.to_le_bytes());
+        string(&mut out, "nested");
+        out.extend(9_u32.to_le_bytes());
+        for _ in 0..40 {
+            out.extend(9_u32.to_le_bytes());
+            out.extend(1_u64.to_le_bytes());
+        }
+        out.extend(7_u32.to_le_bytes());
+        out.extend(1_u64.to_le_bytes());
+        out.push(1);
+        let error = read_bytes(out).unwrap_err();
+        assert!(error.to_string().contains("nested too deeply"), "{error}");
     }
 
     #[test]

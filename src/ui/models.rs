@@ -81,6 +81,21 @@ impl Models {
     pub fn has_local_files(&self, id: &str) -> bool {
         self.installed.contains(id) || self.partial.contains(id)
     }
+    /// Whether `id` is actually installed (complete, receipt-backed), not merely partial.
+    pub fn is_installed(&self, id: &str) -> bool {
+        self.installed.contains(id)
+    }
+    /// Whether only a partial (`.part`) download is present for `id`.
+    pub fn has_partial(&self, id: &str) -> bool {
+        !self.is_installed(id) && self.partial.contains(id)
+    }
+    /// Whether any GGUF (TranscribeCpp) speech model is installed.
+    pub fn any_gguf_installed(&self) -> bool {
+        model_catalog::catalog()
+            .iter()
+            .filter(|m| m.runtime == Runtime::TranscribeCpp)
+            .any(|m| self.installed.contains(m.id))
+    }
     pub fn load(root: &Path, config: &sidenote::core::Config) -> Self {
         let (languages, preference_error) = match model_catalog::load_meeting_languages(root) {
             Ok(languages) => (languages, None),
@@ -189,11 +204,18 @@ impl Models {
         );
         let worker = thread::spawn(move || {
             let progress = |p| notify(Msg::Progress(id, p));
+            let transcribe_cpp =
+                model_catalog::model(id).is_ok_and(|model| model.runtime == Runtime::TranscribeCpp);
+            if transcribe_cpp && sidenote_recorder::idle_sleep::held() {
+                notify(Msg::Finished(
+                    id,
+                    Err(std::io::Error::other(RECORDING_LINE)),
+                ));
+                return;
+            }
             let result = match action {
                 Action::Remove => store.remove(id),
                 Action::Install => {
-                    let transcribe_cpp = model_catalog::model(id)
-                        .is_ok_and(|model| model.runtime == Runtime::TranscribeCpp);
                     if !transcribe_cpp {
                         #[cfg(test)]
                         let status =
@@ -311,8 +333,7 @@ impl State {
         if cpu_language_pack(id) && !self.config.features.indic_engine {
             return;
         }
-        if !remove
-            && model_catalog::model(id).is_ok_and(|model| model.runtime == Runtime::TranscribeCpp)
+        if model_catalog::model(id).is_ok_and(|model| model.runtime == Runtime::TranscribeCpp)
             && self.native_recording_active()
         {
             self.models.errors.insert(id, RECORDING_LINE.to_owned());

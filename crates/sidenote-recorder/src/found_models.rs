@@ -10,13 +10,14 @@ use crate::gguf_header::GgufHeader;
 use crate::models::{MODELS, ModelRuntime, TranscriptionModelId};
 
 /// The model families Hex's runtime handles, with the names people know.
-const ARCHITECTURES: [(&str, &str); 6] = [
+const ARCHITECTURES: [(&str, &str); 7] = [
     ("parakeet", "Parakeet"),
     ("whisper", "Whisper"),
     ("qwen3_asr", "Qwen3-ASR"),
     ("cohere_asr", "Cohere Transcribe"),
     ("sensevoice", "SenseVoice"),
     ("gigaam", "GigaAM"),
+    ("granite_speech5_ctc", "Granite Speech 5"),
 ];
 
 const MAX_NAME_CHARS: usize = 64;
@@ -54,7 +55,7 @@ pub fn profile_of(
     };
     if !ARCHITECTURES.iter().any(|(name, _)| *name == architecture) {
         return Err(bail(format!(
-            "its architecture is {architecture}, so it was made for another program. Hex runs only GGUF files converted with transcribe.cpp (Parakeet, Whisper, Qwen3-ASR, Cohere Transcribe, SenseVoice, or GigaAM); for a model in Hex's list, download it from the list instead"
+            "its architecture is {architecture}, so it was made for another program. Hex runs only GGUF files converted with transcribe.cpp (Parakeet, Whisper, Qwen3-ASR, Cohere Transcribe, SenseVoice, GigaAM, or Granite Speech 5); for a model in Hex's list, download it from the list instead"
         )));
     }
     let Some(variant) = header.string("stt.variant") else {
@@ -143,16 +144,39 @@ pub struct Found {
     pub too_big: bool,
 }
 
+/// The first seven characters of `revision`, never splitting a character.
+fn short_revision_str(revision: &str) -> &str {
+    match revision.char_indices().nth(7) {
+        Some((index, _)) => &revision[..index],
+        None => revision,
+    }
+}
+
 impl Found {
     /// The commit, shortened as the hub shows it.
     pub fn short_revision(&self) -> &str {
-        &self.revision[..self.revision.len().min(7)]
+        short_revision_str(&self.revision)
     }
 
     /// `owner/name@abcdef1`.
     pub fn source(&self) -> String {
         format!("{}@{}", self.repository, self.short_revision())
     }
+}
+
+/// The home folder from the platform variables: `HOME`, else Windows'
+/// `USERPROFILE`, else `HOMEDRIVE` joined with `HOMEPATH`.
+fn user_home(
+    home: Option<PathBuf>,
+    userprofile: Option<PathBuf>,
+    homedrive: Option<PathBuf>,
+    homepath: Option<PathBuf>,
+) -> Option<PathBuf> {
+    home.or(userprofile).or_else(|| {
+        homedrive
+            .zip(homepath)
+            .map(|(drive, path)| drive.join(path))
+    })
 }
 
 /// The hub cache folder this computer uses, when it exists.
@@ -165,14 +189,13 @@ pub fn hub_dir() -> Option<PathBuf> {
     let directory = from_env("HF_HUB_CACHE")
         .or_else(|| from_env("HF_HOME").map(|home| home.join("hub")))
         .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|value| !value.is_empty())
-                .map(|home| {
-                    PathBuf::from(home)
-                        .join(".cache")
-                        .join("huggingface")
-                        .join("hub")
-                })
+            user_home(
+                from_env("HOME"),
+                from_env("USERPROFILE"),
+                from_env("HOMEDRIVE"),
+                from_env("HOMEPATH"),
+            )
+            .map(|home| home.join(".cache").join("huggingface").join("hub"))
         })?;
     directory.is_dir().then_some(directory)
 }
@@ -427,10 +450,7 @@ pub fn describe(path: &Path) -> Option<String> {
     }
     let repository = parts.next()?.to_string_lossy();
     let repository = repository.strip_prefix("models--")?.replacen("--", "/", 1);
-    Some(format!(
-        "{repository}@{}",
-        &revision[..revision.len().min(7)]
-    ))
+    Some(format!("{repository}@{}", short_revision_str(&revision)))
 }
 
 #[cfg(all(test, unix))]
@@ -482,6 +502,43 @@ mod tests {
         let link = snapshot.join(file);
         std::os::unix::fs::symlink(format!("../../blobs/{sha256}"), &link).unwrap();
         link
+    }
+
+    #[test]
+    fn windows_home_fallbacks_and_utf8_short_revision_hold() {
+        assert_eq!(
+            user_home(None, Some(PathBuf::from(r"C:\Users\person")), None, None),
+            Some(PathBuf::from(r"C:\Users\person"))
+        );
+        assert_eq!(
+            user_home(
+                None,
+                None,
+                Some(PathBuf::from("C:")),
+                Some(PathBuf::from("Users/person"))
+            ),
+            Some(PathBuf::from("C:").join("Users/person"))
+        );
+        assert_eq!(user_home(None, None, None, None), None);
+        assert_eq!(short_revision_str("éééééééé"), "ééééééé");
+        assert_eq!(short_revision_str("abc"), "abc");
+    }
+
+    #[test]
+    fn granite_speech5_ctc_is_a_known_architecture() {
+        let bytes = gguf(
+            &[
+                ("general.architecture", "granite_speech5_ctc"),
+                ("general.name", "Granite Speech 5"),
+                ("stt.variant", "granite-speech-5.0-470m-turboctc"),
+            ],
+            &[("general.languages", &["en", "fr"])],
+            &[],
+            &[("encoder.weight", 8, 64)],
+        );
+        let header = crate::gguf_header::tests::read_header(bytes);
+        let profile = profile_of(&header, "granite.gguf").unwrap();
+        assert_eq!(profile.architecture, "granite_speech5_ctc");
     }
 
     #[test]

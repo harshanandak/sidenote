@@ -612,6 +612,7 @@ impl NativeRecorder {
             shared_entries,
             capture,
             transcribe,
+            _sleep_guard,
             ..
         } = *active;
         stop.store(true, Ordering::Release);
@@ -925,6 +926,7 @@ impl RecorderBackend for NativeRecorder {
             restore_idle(last_finished, &returned);
             return Err(returned);
         }
+        let sleep_guard = crate::idle_sleep::prevent_sleep();
         *lock(&self.state) = State::Recording {
             active: Box::new(Active {
                 id: id.clone(),
@@ -933,7 +935,7 @@ impl RecorderBackend for NativeRecorder {
                 clock,
                 stop,
                 paused,
-                _sleep_guard: crate::idle_sleep::prevent_sleep(),
+                _sleep_guard: sleep_guard,
                 levels,
                 shared_entries,
                 capture: Some(capture),

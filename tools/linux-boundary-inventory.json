@@ -11,7 +11,7 @@
 
   "crates/sidenote-recorder/src/session.rs": "6ef43fe37f8274d8b1171de66bfd304cd2e5aedadb9e146ad4386dfd81d9ef42",
 
-  "crates/sidenote-recorder/src/watcher.rs": "7ebe3e5b0bf6606592e67dd3e0a517bde787e03f03edc6b1d960df9ec7a51056",
+  "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
 
   "crates/sidenote-sync/examples/linux_notes_root.rs": "f50e25e4160f6a61f728d69313148dc66d55d4a9339e9b3fb4979e5e28a08e89",
 

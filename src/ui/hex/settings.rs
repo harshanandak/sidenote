@@ -2054,33 +2054,38 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     out
 }
 
-/// The built-in recorder's speech-model download: the pinned Parakeet GGUF (Hex's catalog pin, ported in `sidenote-recorder`), installed through the same verified store as the meeting models. Hidden once any GGUF speech model is installed.
+/// The built-in recorder's speech-model download: the pinned Parakeet GGUF (Hex's catalog pin, ported in `sidenote-recorder`), installed through the same verified store as the meeting models. Hidden once any GGUF speech model is installed; a lone `.part` file still offers Resume.
 fn recorder_gguf_download(s: &State, p: Palette) -> El {
     let id = sidenote::recorder::NATIVE_GGUF_MODEL_ID;
-    if s.models.has_local_files(id) {
-        return setting_row(
-            s,
-            "recorder-gguf-row",
-            "Speech model",
-            "A GGUF speech model for the built-in recorder is downloaded on this PC.",
-            roles::CONTROL.line("Downloaded", p.soft),
-            true,
-            p,
-        );
+    if s.models.any_gguf_installed() {
+        return rune::el();
     }
     let bytes = sidenote::core::model_catalog::model(id).map_or(0, |model| model.bytes());
+    let partial = s.models.has_partial(id);
     setting_row(
         s,
         "recorder-gguf-row",
         "Speech model",
         &format!(
-            "Parakeet v2 GGUF ({:.0} MB) for the built-in recorder. Downloads once, checksum-verified; no Hex needed.",
-            bytes as f64 / 1_000_000.0
+            "Parakeet v2 GGUF ({:.0} MB) for the built-in recorder. Downloads once, checksum-verified; no Hex needed.{}",
+            bytes as f64 / 1_000_000.0,
+            if partial {
+                " A partial download is saved on this PC and will resume."
+            } else {
+                ""
+            }
         ),
-        crate::ui::widgets::action("Download speech model", p)
-            .key("recorder-gguf-download")
-            .label("Download speech model for the built-in recorder")
-            .on_press(move |s: &mut State| s.model_download(id, false)),
+        crate::ui::widgets::action(
+            if partial {
+                "Resume speech model download"
+            } else {
+                "Download speech model"
+            },
+            p,
+        )
+        .key("recorder-gguf-download")
+        .label("Download speech model for the built-in recorder")
+        .on_press(move |s: &mut State| s.model_download(id, false)),
         true,
         p,
     )

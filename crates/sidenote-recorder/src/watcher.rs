@@ -42,9 +42,8 @@ impl LiveStatus {
                 let same =
                     matches!(self, Self::Recording { id: shown, .. } if shown == id.as_str());
                 if !same {
-                    let _ = started_at_ms;
                     *self = Self::Recording {
-                        started: Instant::now(),
+                        started: instant_from_started_at_ms(*started_at_ms),
                         id: id.as_str().to_owned(),
                         title: String::new(),
                         warning: None,
@@ -63,6 +62,44 @@ impl LiveStatus {
     }
 }
 
+/// The instant `started_at_ms` (epoch milliseconds) happened, derived from
+/// the clock now so a recording first seen mid-flight shows its real age.
+/// A timestamp in the future or unrepresentably far back falls back to now.
+fn instant_from_started_at_ms(started_at_ms: u64) -> Instant {
+    let now = Instant::now();
+    let epoch_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(u64::MAX, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        });
+    now.checked_sub(Duration::from_millis(
+        epoch_ms.saturating_sub(started_at_ms),
+    ))
+    .unwrap_or(now)
+}
+
+/// Sends `status` without ever blocking past `shutdown`: a full channel is
+/// retried briefly, and setting `shutdown` (or dropping the receiver) ends
+/// the send. Returns whether the status was delivered.
+fn send_status(
+    events: &SyncSender<LiveStatus>,
+    status: &LiveStatus,
+    shutdown: &AtomicBool,
+) -> bool {
+    loop {
+        match events.try_send(status.clone()) {
+            Ok(()) => return true,
+            Err(std::sync::mpsc::TrySendError::Disconnected(_)) => return false,
+            Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                if shutdown.load(Ordering::Relaxed) {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
 /// Polls `backend` until `shutdown` is set, sending each changed [`LiveStatus`] on `events`. A status error folds to Idle, so a dead backend never leaves a stale Recording showing.
 pub fn spawn_watcher(
     backend: Arc<dyn RecorderBackend>,
@@ -70,7 +107,19 @@ pub fn spawn_watcher(
     shutdown: Arc<AtomicBool>,
     events: SyncSender<LiveStatus>,
 ) -> JoinHandle<()> {
-    thread::Builder::new()
+    let spare_release = Arc::new(AtomicBool::new(false));
+    let spare = thread::Builder::new()
+        .name("sidenote-recorder-watcher-spare".to_owned())
+        .spawn({
+            let shutdown = Arc::clone(&shutdown);
+            let release = Arc::clone(&spare_release);
+            move || {
+                while !shutdown.load(Ordering::Relaxed) && !release.load(Ordering::Relaxed) {
+                    thread::park_timeout(Duration::from_millis(1));
+                }
+            }
+        });
+    let watcher = thread::Builder::new()
         .name("sidenote-recorder-watcher".to_owned())
         .spawn(move || {
             let mut shown = LiveStatus::Idle;
@@ -81,20 +130,32 @@ pub fn spawn_watcher(
                 next.apply(&status);
                 if next != shown {
                     shown = next;
-                    sent_idle = false;
-                    if events.send(shown.clone()).is_err() {
+                    if !send_status(&events, &shown, &shutdown) {
                         return;
                     }
-                } else if !sent_idle {
                     sent_idle = true;
-                    if events.send(shown.clone()).is_err() {
+                } else if !sent_idle {
+                    if !send_status(&events, &shown, &shutdown) {
                         return;
                     }
+                    sent_idle = true;
                 }
                 thread::sleep(poll);
             }
-        })
-        .unwrap_or_else(|_| thread::spawn(move || {}))
+        });
+    match watcher {
+        Ok(handle) => {
+            spare_release.store(true, Ordering::Relaxed);
+            if let Ok(spare) = spare {
+                std::mem::forget(spare);
+            }
+            handle
+        }
+        Err(error) => match spare {
+            Ok(handle) => handle,
+            Err(_) => panic!("could not start the watcher thread: {error}"),
+        },
+    }
 }
 
 #[cfg(test)]
