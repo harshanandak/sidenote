@@ -2,7 +2,8 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, dev]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -367,6 +368,7 @@ jobs:
           "$RUNNER_TEMP/ci-cache-contract/bin/python" -I tools/ci_cache_contract.py --self-test
       - run: python3 -I tools/test_ci_test_inventory.py
       - run: python3 -I tools/test_frame_contracts.py
+      - run: python3 -I tools/test_pack_release_asr.py
 
   tools-windows:
     needs: changes
@@ -879,7 +881,7 @@ jobs:
           [[ "$CHANGES" == success ]] || { echo "changes: expected success, got $CHANGES"; exit 1; }
           failed=0
           case "$RUST_COMMENTS" in
-            success/pull_request|skipped/push) ;;
+            success/pull_request|skipped/push|skipped/workflow_dispatch) ;;
             *) echo "rust-comments: unexpected result/event $RUST_COMMENTS"; failed=1 ;;
           esac
           for job in VAD_WAV LINUX LINUX_COVERAGE WINDOWS WINDOWS_COVERAGE WINDOWS_CHECKS WINDOWS_INTEGRATION WINDOWS_ASR_MSVC RELAY TOOLS TOOLS_WINDOWS; do

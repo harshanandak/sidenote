@@ -148,18 +148,44 @@ class ReleaseCISelector(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
             api.select()
 
-    def test_main_push_requires_windows_asr_msvc(self):
+    def test_windows_asr_msvc_required_when_present_but_may_precede_it(self):
+        # Bootstrap: main runs predating the job's introduction have no such
+        # job and must remain selectable on the introducing PR/commit.
         self.assertEqual(API().select()["sha"], SELECTED)
-        api = API()
-        job = next(job for job in api.jobs() if job["name"] == "windows-asr-msvc")
-        job["conclusion"] = "skipped"
-        with self.assertRaisesRegex(ValueError, "windows-asr-msvc did not pass"):
-            api.select()
         api = API()
         for page in api.routes[JOBS, True]:
             page["jobs"] = [existing for existing in page["jobs"] if existing["name"] != "windows-asr-msvc"]
-        with self.assertRaisesRegex(ValueError, "missing, duplicate or unexpected job"):
-            api.select()
+        self.assertEqual(api.select()["sha"], SELECTED)
+        # Once the job runs it is fail-closed: skipped, failed or duplicated
+        # new jobs are never treated as optional.
+        for problem in ("skipped", "failure", "duplicate"):
+            with self.subTest(problem=problem):
+                api = API()
+                job = next(job for job in api.jobs() if job["name"] == "windows-asr-msvc")
+                if problem == "duplicate":
+                    api.routes[JOBS, True][1]["jobs"].append(dict(job))
+                else:
+                    job["conclusion"] = problem
+                with self.assertRaisesRegex(ValueError, "windows-asr-msvc did not pass|missing, duplicate or unexpected job"):
+                    api.select()
+
+    def test_unknown_new_job_required_when_present(self):
+        new_job = dict(name="brand-new-check", run_id=22, run_attempt=1, head_sha=SELECTED,
+                       status="completed", conclusion="success")
+        api = API()
+        api.routes[JOBS, True][1]["jobs"].append(dict(new_job))
+        self.assertEqual(api.select()["sha"], SELECTED)
+        for problem in ("skipped", "failure", "duplicate"):
+            with self.subTest(problem=problem):
+                api = API()
+                job = dict(new_job)
+                if problem == "duplicate":
+                    api.routes[JOBS, True][1]["jobs"].extend([job, dict(job)])
+                else:
+                    job["conclusion"] = problem
+                    api.routes[JOBS, True][1]["jobs"].append(job)
+                with self.assertRaisesRegex(ValueError, "brand-new-check did not pass|missing, duplicate or unexpected job"):
+                    api.select()
 
     def test_sharded_linux_jobs_are_all_required(self):
         self.assert_shard_jobs_required(LINUX_SHARDS, lambda jobs: API(linux_jobs=jobs, windows_jobs=WINDOWS_SHARDS))
