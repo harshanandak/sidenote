@@ -510,7 +510,10 @@ mod tests {
         let (_root, dir, path) = hex_dir(&contents);
         let expected = expected_for("parakeet-tdt-0.6b-v2-Q8_0.gguf", &contents);
         let before = snapshot(&dir);
-        assert_eq!(find_in_hex_dirs(&[dir.clone()], &expected), Some(path));
+        assert_eq!(
+            find_in_hex_dirs(std::slice::from_ref(&dir), &expected),
+            Some(path)
+        );
         assert_eq!(snapshot(&dir), before);
     }
 
@@ -519,7 +522,10 @@ mod tests {
         let contents = parakeet_v2_gguf();
         let expected = expected_for("parakeet-tdt-0.6b-v2-Q8_0.gguf", &contents);
         let missing = PathBuf::from("no-such-hex-models-folder");
-        assert_eq!(find_in_hex_dirs(&[missing.clone()], &expected), None);
+        assert_eq!(
+            find_in_hex_dirs(std::slice::from_ref(&missing), &expected),
+            None
+        );
         let (_root, dir, path) = hex_dir(&contents);
         assert_eq!(find_in_hex_dirs(&[missing, dir], &expected), Some(path));
     }
