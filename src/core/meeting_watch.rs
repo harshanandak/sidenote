@@ -632,6 +632,7 @@ mod tests {
                 title: None,
                 since: None,
                 elapsed_seconds: Some(1),
+                started_at_ms: None,
             }),
             meeting_state: meeting.into(),
             dictating,

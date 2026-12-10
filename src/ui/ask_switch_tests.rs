@@ -6609,6 +6609,7 @@ pub(super) fn hex_engine_recording() -> sidenote::hex_engine::EngineState {
             title: None,
             since: None,
             elapsed_seconds: Some(724),
+            started_at_ms: None,
         }),
         meeting_state: "recording".into(),
         dictating: Some(false),

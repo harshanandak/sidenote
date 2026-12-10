@@ -638,12 +638,17 @@ pub struct ModelState {
     pub preparing: Option<String>,
     pub downloaded_bytes: Option<u64>,
 }
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Deserialize, PartialEq)]
 pub struct Recording {
     pub id: Option<String>,
     pub title: Option<String>,
     pub since: Option<SystemTime>,
     pub elapsed_seconds: Option<u64>,
+    /// When the recording started, in Unix epoch milliseconds, as a
+    /// reporting Hex names it on every status poll (hex b78afe524, narrow
+    /// port). Absent on older Hex status replies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
 }
 impl Recording {
     pub fn start_ms(&self) -> Option<i64> {
@@ -850,6 +855,7 @@ impl HexEngine {
                 title: meeting["title"].as_str().map(str::to_owned),
                 since: elapsed.and_then(|s| SystemTime::now().checked_sub(Duration::from_secs(s))),
                 elapsed_seconds: elapsed,
+                started_at_ms: meeting["started_at_ms"].as_u64(),
             }),
             _ => None,
         };

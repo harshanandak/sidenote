@@ -87,6 +87,43 @@ fn endpoint_replacement() {
     }
 }
 
+/// Narrow port of hex b78afe524 (#3480): a recording status carries
+/// started_at_ms when Hex reports it, and older replies without the field
+/// still parse with None (serde default on Recording).
+#[test]
+fn a_recording_status_carries_started_at_ms_when_reported() {
+    let engine = HexEngine::new();
+    let status = |meeting: Value| {
+        json!({"version": 6, "status": "status", "app_version": "fixture",
+               "meeting": meeting, "capture": {"state": "idle"}, "model": {}})
+    };
+    let with_start = status(json!({"state": "recording", "id": "1700000000000",
+        "title": "Sync", "elapsed_seconds": 42, "started_at_ms": 1_700_000_000_000_u64}));
+    let state = engine.parse_status(with_start, None).unwrap();
+    let recording = state.recording.expect("recording meeting");
+    assert_eq!(recording.started_at_ms, Some(1_700_000_000_000));
+    assert_eq!(recording.elapsed_seconds, Some(42));
+
+    let without_start = status(json!({"state": "recording", "id": "1700000000000",
+        "title": "Sync", "elapsed_seconds": 42}));
+    let state = engine.parse_status(without_start, None).unwrap();
+    assert_eq!(
+        state.recording.expect("recording meeting").started_at_ms,
+        None
+    );
+
+    // The serde default itself: an old-shaped Recording JSON parses.
+    let old: Recording =
+        serde_json::from_str(r#"{"id":"1","title":null,"since":null,"elapsed_seconds":3}"#)
+            .unwrap();
+    assert_eq!(old.started_at_ms, None);
+    let new: Recording = serde_json::from_str(
+        r#"{"id":"1","title":null,"since":null,"elapsed_seconds":3,"started_at_ms":1700000000000}"#,
+    )
+    .unwrap();
+    assert_eq!(new.started_at_ms, Some(1_700_000_000_000));
+}
+
 #[test]
 fn labs_off() {
     let labs = Snapshot::list(

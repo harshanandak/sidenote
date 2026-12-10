@@ -39,6 +39,7 @@ fn setup(
             title: None,
             since: None,
             elapsed_seconds: Some(1),
+            started_at_ms: None,
         }),
         meeting_state: "recording".into(),
         dictating: Some(false),
