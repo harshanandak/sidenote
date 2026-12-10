@@ -1190,8 +1190,8 @@ fn native_parts_sync_retries_adoption_once_the_manifest_lands() {
     ));
     let root = sidenote::core::state_dir();
     let hex_dir = sidenote::core::meetings_dir();
-    let meeting = sidenote::core::meeting_parts::Meeting::pending(&root, 1_765_262_400_000)
-        .unwrap();
+    let meeting =
+        sidenote::core::meeting_parts::Meeting::pending(&root, 1_765_262_400_000).unwrap();
     let meeting_id = meeting.id.clone();
     state.selected = Some(meeting_id.clone());
     assert!(state.parts_select());
@@ -1236,7 +1236,10 @@ fn native_resume_for_another_meeting_does_not_resume_the_active_recording() {
         id: native_id(),
         started_at_ms: 1_765_262_400_000,
     });
-    *stub.paused.lock().unwrap_or_else(|error| error.into_inner()) = true;
+    *stub
+        .paused
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = true;
     let (mut state, _client) = setup([], false);
     state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(stub.clone());
@@ -1274,10 +1277,12 @@ fn native_resume_for_another_meeting_does_not_resume_the_active_recording() {
         "resuming the saved meeting must not resume the active recording"
     );
     assert_eq!(state.hex.error, Some("Already recording"));
-    assert!(*stub
-        .paused
-        .lock()
-        .unwrap_or_else(|error| error.into_inner()));
+    assert!(
+        *stub
+            .paused
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    );
 
     let record_dir = root.join("local/meeting-parts");
     let _ = std::fs::remove_file(record_dir.join(format!("{}.json", other.id)));
@@ -1402,7 +1407,10 @@ fn resumed_pending_start_routes_pause_and_resume_to_native_backend() {
         id: native_id(),
         started_at_ms: 1_765_262_400_000,
     });
-    *stub.paused.lock().unwrap_or_else(|error| error.into_inner()) = true;
+    *stub
+        .paused
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = true;
     let (mut state, _client) = setup([], false);
     state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
     state.hex.native_recorder = Some(stub.clone());

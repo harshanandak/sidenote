@@ -246,15 +246,15 @@ impl State {
                 }
                 Err(_) => {
                     self.hex.parts_restore_checked = false;
-                    self.hex.error =
-                        Some(if self.live.is_some()
-                            && (self.hex_confirmed_recording()
-                                || self.native_confirmed_recording())
+                    self.hex.error = Some(
+                        if self.live.is_some()
+                            && (self.hex_confirmed_recording() || self.native_confirmed_recording())
                         {
                             "Could not save meeting parts. Pause is unavailable."
                         } else {
                             "Could not read meeting parts."
-                        });
+                        },
+                    );
                     return;
                 }
             }
@@ -1094,9 +1094,7 @@ impl State {
         if self.updates.applying || self.hex_stop_pending() {
             return;
         }
-        if self.native_backend_owns()
-            && self.native_paused()
-            && self.native_matches_resume_target()
+        if self.native_backend_owns() && self.native_paused() && self.native_matches_resume_target()
         {
             self.native_resume_recording();
             return;

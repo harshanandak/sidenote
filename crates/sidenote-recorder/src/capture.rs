@@ -111,7 +111,10 @@ mod tests {
         let SourceEvent::Packet(second) = source.recv(Duration::ZERO) else {
             panic!("expected a packet");
         };
-        assert_eq!((second.samples.len(), second.arrival_us), (8_000, 1_500_000));
+        assert_eq!(
+            (second.samples.len(), second.arrival_us),
+            (8_000, 1_500_000)
+        );
         assert_eq!(source.recv(Duration::ZERO), SourceEvent::Ended);
     }
 }

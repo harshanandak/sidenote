@@ -37,8 +37,8 @@ pub mod warning;
 pub mod watcher;
 
 pub use backend::{
-    Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus,
-    RecordingId, StartRequest, StopReport,
+    Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus, RecordingId,
+    StartRequest, StopReport,
 };
 pub use transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber, Transcript, Word};
 
