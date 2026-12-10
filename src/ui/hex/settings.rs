@@ -3940,7 +3940,7 @@ pub(super) mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(
                 crate::ui::theme::fonts(),
-                (crate::ui::theme::SANS, "Inter"),
+                (crate::ui::theme::SANS, "Inter Variable"),
             ),
         );
         rt.settle_all();
@@ -3977,7 +3977,7 @@ pub(super) mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(
                 crate::ui::theme::fonts(),
-                (crate::ui::theme::SANS, "Inter"),
+                (crate::ui::theme::SANS, "Inter Variable"),
             ),
         );
         rt.settle_all();
@@ -4462,7 +4462,7 @@ pub(super) mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(
                 crate::ui::theme::fonts(),
-                (crate::ui::theme::SANS, "Inter"),
+                (crate::ui::theme::SANS, "Inter Variable"),
             ),
         );
         rt.settle_all();
@@ -4561,7 +4561,7 @@ pub(super) mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(
                 crate::ui::theme::fonts(),
-                (crate::ui::theme::SANS, "Inter"),
+                (crate::ui::theme::SANS, "Inter Variable"),
             ),
         );
         rt.settle_all();
@@ -4638,7 +4638,7 @@ pub(super) mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(
                 crate::ui::theme::fonts(),
-                (crate::ui::theme::SANS, "Inter"),
+                (crate::ui::theme::SANS, "Inter Variable"),
             ),
         );
         rt.settle_all();
@@ -4682,7 +4682,7 @@ pub(super) mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(
                 crate::ui::theme::fonts(),
-                (crate::ui::theme::SANS, "Inter"),
+                (crate::ui::theme::SANS, "Inter Variable"),
             ),
         );
         rt.settle_all();
@@ -4713,7 +4713,7 @@ pub(super) mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(
                 crate::ui::theme::fonts(),
-                (crate::ui::theme::SANS, "Inter"),
+                (crate::ui::theme::SANS, "Inter Variable"),
             ),
         );
         rt.settle_all();
@@ -4978,7 +4978,7 @@ pub(super) mod tests {
         let root = tempfile::tempdir().unwrap();
         let mut text = rune::text::TextSystem::new(
             crate::ui::theme::fonts(),
-            (crate::ui::theme::SANS, "Inter"),
+            (crate::ui::theme::SANS, "Inter Variable"),
         );
         for size in [(1280.0, 800.0), (360.0, 480.0)] {
             let mut rt = appearance_runtime(root.path(), size);
@@ -5600,7 +5600,7 @@ pub(super) mod tests {
             rune::Env::default(),
             rune::text::TextSystem::new(
                 crate::ui::theme::fonts(),
-                (crate::ui::theme::SANS, "Inter"),
+                (crate::ui::theme::SANS, "Inter Variable"),
             ),
         );
         rt.settle_all();

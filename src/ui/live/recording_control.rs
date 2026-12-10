@@ -574,7 +574,7 @@ mod tests {
                 view,
                 (1320.0, 900.0),
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             let clock = crate::ui::hex::recording_clock(&rt.state);
@@ -649,7 +649,7 @@ mod tests {
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.frame(0.0);
         for phase in [Phase::Recording, Phase::Paused] {
@@ -757,7 +757,7 @@ mod tests {
             view,
             (360.0, 480.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -845,7 +845,7 @@ mod tests {
             view,
             (360.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         for reduced in [false, true] {
             rt.update(|s, _| s.live.as_mut().unwrap().tab = LiveTab::Transcript);
@@ -887,7 +887,7 @@ mod tests {
             view,
             (900.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -1181,7 +1181,7 @@ mod tests {
             view,
             (360.0, 480.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         )
     }
 
@@ -1342,7 +1342,7 @@ mod tests {
             view,
             (360.0, 835.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -1601,7 +1601,7 @@ mod tests {
                 view,
                 (1320.0, 900.0),
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             rt.frame(0.0);
@@ -1633,7 +1633,7 @@ mod tests {
                 view,
                 size,
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             rt.frame(0.0);
@@ -1725,7 +1725,7 @@ mod tests {
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -1816,7 +1816,7 @@ mod tests {
                 view,
                 size,
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             rt.frame(0.0);
@@ -1962,7 +1962,7 @@ mod tests {
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -2188,7 +2188,7 @@ mod tests {
                 view,
                 (width, height),
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             rt.frame(0.0);
@@ -2482,7 +2482,7 @@ mod tests {
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -2570,7 +2570,7 @@ mod tests {
             view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);

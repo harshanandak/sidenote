@@ -94,7 +94,7 @@ fn runtime() -> Runtime<State> {
         view,
         DEFAULT_SIZE,
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.poll = Some(poll);
     rt

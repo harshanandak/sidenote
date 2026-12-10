@@ -321,7 +321,7 @@ mod tests {
             ui::view,
             (1320.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.on_key = Some(ui::on_key);
         rt.poll = Some(ui::poll);

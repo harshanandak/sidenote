@@ -604,7 +604,7 @@ mod tests {
             super::super::view,
             (1320.0, 900.0),
             rune::Env::default(),
-            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -653,7 +653,7 @@ mod tests {
                 super::super::view,
                 (width, 900.0),
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             rt.frame(0.0);
@@ -715,7 +715,7 @@ mod tests {
             super::super::view,
             (1300.0, 900.0),
             rune::Env::default(),
-            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         settle(&mut rt);
         rt.on_key = Some(crate::ui::on_key);
@@ -1083,7 +1083,7 @@ mod tests {
             super::super::view,
             (1500.0, 900.0),
             rune::Env::default(),
-            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         settle(&mut rt);
         rt.update(|s, _| s.go_home());
@@ -1696,7 +1696,7 @@ mod tests {
             super::super::view,
             (1200.0, 1200.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         settle(&mut rt);
         let elements = rt.elements();
@@ -1823,7 +1823,7 @@ mod tests {
             view,
             (1200.0, 900.0),
             Env::new(false, 1.0),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.update(|s, _| s.notice = Some("Recover synthetic settled changes".into()));
         rt.settle_all();
@@ -1921,7 +1921,7 @@ mod tests {
             super::super::view,
             (1300.0, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         settle(&mut rt);
 

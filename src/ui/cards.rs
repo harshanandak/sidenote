@@ -111,7 +111,7 @@ mod soft_card_tests {
     fn text_system() -> TextSystem {
         TextSystem::new(
             super::super::theme::fonts(),
-            (super::super::theme::SANS, "Inter"),
+            (super::super::theme::SANS, "Inter Variable"),
         )
     }
 

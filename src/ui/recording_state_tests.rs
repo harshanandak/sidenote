@@ -73,7 +73,7 @@ fn page(phase: SavedPhase, size: (f32, f32)) -> Runtime<State> {
         view,
         size,
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.state.selected = Some(MEETING.into());
     rt.state.load_saved();

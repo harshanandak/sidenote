@@ -1338,7 +1338,7 @@ mod tests {
             crate::ui::view,
             (width, 900.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
@@ -1471,7 +1471,7 @@ mod tests {
                 settle(&mut rt);
                 let unavailable = "Recording is unavailable. Restart Sidenote to retry.";
                 let detail = start_notice(&rt, unavailable);
-                let mut ts = TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
+                let mut ts = TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"));
                 let full = ts.layout_rich(
                     unavailable,
                     &[],
@@ -2008,7 +2008,10 @@ mod tests {
 
     #[test]
     fn titlebar_new_meeting_is_reachable_with_sidebar_open_and_closed() {
-        let mut ts = TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter"));
+        let mut ts = TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        );
         let want = ts
             .measure("New meeting", roles::CONTROL.bold().style(), 1.0)
             .0;
@@ -2381,7 +2384,10 @@ mod tests {
             crate::ui::view,
             (width, height),
             Env::default(),
-            TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter")),
+            TextSystem::new(
+                crate::ui::theme::fonts(),
+                (crate::ui::theme::SANS, "Inter Variable"),
+            ),
         );
         rt.on_key = Some(crate::ui::on_key);
         rt.set_system_dark(dark);
@@ -2399,7 +2405,10 @@ mod tests {
         settle(rt);
     }
     fn assert_full_identity(rt: &rune::Runtime<State>, width: f32) {
-        let mut ts = TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter"));
+        let mut ts = TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        );
         let want = ts.measure("Sidenote", roles::WORDMARK.style(), 1.0).0;
         assert_eq!(count(rt, "nav-workspace"), 1);
         let workspace = el(rt, "nav-workspace");

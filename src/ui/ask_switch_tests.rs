@@ -725,7 +725,7 @@ fn page_with_env(size: (f32, f32), env: Env, stored: impl FnOnce()) -> Runtime<S
         view,
         size,
         env,
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.state.selected = Some(MEETING.into());
     rt.state.load_saved();
@@ -796,7 +796,7 @@ fn kb_copy_rows_keep_mono_for_paths_and_commands() {
         fixture,
         (640.0, 240.0),
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.frame(0.0);
     let elements = rt.elements();
@@ -853,7 +853,7 @@ fn point_timestamp_uses_its_own_figures_and_stays_clickable() {
         fixture,
         (480.0, 240.0),
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.frame(0.0);
     let elements = rt.elements();
@@ -2587,7 +2587,7 @@ fn reduced_motion_opens_the_ask_panel_without_moving_the_bottom_edge() {
         },
         DEFAULT_SIZE,
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.frame(0.0);
     rt.settle_all();

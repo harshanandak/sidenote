@@ -739,19 +739,19 @@ mod tests {
 /// translation prompt, shows letters and not empty boxes. Linux bundles Noto Sans Devanagari
 /// and Noto Sans Telugu for the same job. Rune has no Telugu fallback of its own.
 #[cfg(windows)]
-pub const SANS: &str = "Figtree, Inter, Nirmala UI";
+pub const SANS: &str = "Figtree, Inter Variable, Nirmala UI";
 #[cfg(not(windows))]
-pub const SANS: &str = "Figtree, Inter, Noto Sans Devanagari, Noto Sans Telugu";
+pub const SANS: &str = "Figtree, Inter Variable, Noto Sans Devanagari, Noto Sans Telugu";
 
 /// The bundled faces every platform loads: Figtree for text, Fraunces for titles and Inter
-/// as the mono slot's name and a Latin fallback.
+/// as the mono slot's name and a Latin fallback. The one variable Inter file registers
+/// under its official family name, "Inter Variable": it carries no typographic family
+/// name, so "Inter" alone would miss it and fall through to Figtree.
 fn bundled() -> Vec<&'static [u8]> {
     vec![
         include_bytes!("../../assets/fonts/Figtree-Variable.ttf"),
         include_bytes!("../../assets/fonts/Fraunces-Variable.ttf"),
-        include_bytes!("../../assets/fonts/Inter-Regular.ttf"),
-        include_bytes!("../../assets/fonts/Inter-Medium.ttf"),
-        include_bytes!("../../assets/fonts/Inter-SemiBold.ttf"),
+        include_bytes!("../../assets/fonts/Inter-Variable.ttf"),
     ]
 }
 
@@ -1180,7 +1180,7 @@ mod type_and_contrast_tests {
     }
 
     fn system() -> TextSystem {
-        TextSystem::new(fonts(), (SANS, "Inter"))
+        TextSystem::new(fonts(), (SANS, "Inter Variable"))
     }
 
     #[test]
@@ -1217,7 +1217,7 @@ mod type_and_contrast_tests {
         let inter = glyph_ids(
             &mut ts,
             word,
-            TextStyle::new(14.0, 400.0).family(Family::Named("Inter")),
+            TextStyle::new(14.0, 400.0).family(Family::Named("Inter Variable")),
         );
         let title = glyph_ids(&mut ts, word, display(26.0));
         assert_ne!(text, inter, "text still falls through to Inter");
@@ -1240,6 +1240,79 @@ mod type_and_contrast_tests {
             bold > regular,
             "600 measured {bold}, 400 measured {regular}"
         );
+    }
+
+    /// Inter is one variable face now, so the text system must resolve it at every weight
+    /// the UI requests, with the same glyphs at a wider advance as the weight climbs. A
+    /// face that only carried one static weight would measure all three the same.
+    #[test]
+    fn variable_inter_resolves_at_each_requested_weight() {
+        let mut ts = system();
+        let sample = "Hamburgefonstiv 1234";
+        let mut previous = 0.0;
+        let mut first_ids = Vec::new();
+        for weight in [400.0, 500.0, 600.0] {
+            let style = TextStyle::new(14.0, weight).family(Family::Named("Inter Variable"));
+            let (width, _) = ts.measure(sample, style, 1.0);
+            assert!(
+                width > previous,
+                "weight {weight} measured {width}, not past {previous}"
+            );
+            previous = width;
+            let ids = glyph_ids(&mut ts, sample, style);
+            assert!(!ids.is_empty() && ids.iter().all(|id| *id != 0), "{ids:?}");
+            if first_ids.is_empty() {
+                first_ids = ids;
+            } else {
+                assert_eq!(ids, first_ids, "weight {weight} drew different glyphs");
+            }
+        }
+    }
+
+    /// The variable Inter face must carry every character the UI sets in it: Latin
+    /// letters, digits, punctuation and the € ₹ – — “ ” the notes actually contain,
+    /// at each of the three weights, with no .notdef box (id 0).
+    #[test]
+    fn variable_inter_covers_latin_digits_punctuation_and_currency() {
+        let mut ts = system();
+        let sample = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789\
+             .,;:!?@#%&*()[]{}<>+-/=\
+             \u{20ac}\u{20b9}\u{2013}\u{2014}\u{201c}\u{201d}\u{2018}\u{2019}";
+        for weight in [400.0, 500.0, 600.0] {
+            let style = TextStyle::new(14.0, weight).family(Family::Named("Inter Variable"));
+            let ids = glyph_ids(&mut ts, sample, style);
+            assert!(!ids.is_empty(), "weight {weight} drew nothing");
+            assert!(
+                ids.iter().all(|id| *id != 0),
+                "weight {weight} has a missing glyph: {ids:?}"
+            );
+        }
+    }
+
+    /// Swapping the three static Inter faces for the one variable face must not reflow
+    /// the UI: at 14 px each weight keeps the old face's advance width within 1%. The
+    /// expected widths are `TextSystem::measure` of these samples in Inter Regular,
+    /// Medium and SemiBold at base commit 7b593aa9, recorded before the swap.
+    #[test]
+    fn variable_inter_keeps_the_static_faces_advance_widths() {
+        let mut ts = system();
+        for (sample, expected) in [
+            ("Hamburgefonstiv 1234", [149.703, 151.766, 153.797]),
+            ("Meeting notes", [94.406, 95.625, 96.797]),
+            (
+                "The quick brown fox 0123456789 \u{20ac}\u{20b9}\u{2014}\u{2013}\u{201c}\u{201d}",
+                [276.125, 279.391, 282.656],
+            ),
+        ] {
+            for (weight, want) in [400.0, 500.0, 600.0].into_iter().zip(expected) {
+                let style = TextStyle::new(14.0, weight).family(Family::Named("Inter Variable"));
+                let (width, _) = ts.measure(sample, style, 1.0);
+                assert!(
+                    (width - want).abs() <= want * 0.01,
+                    "{sample:?} at weight {weight}: measured {width}, static face was {want}"
+                );
+            }
+        }
     }
 
     /// Hindi and Telugu transcript lines must draw letters. Linux has no system fallback

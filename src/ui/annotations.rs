@@ -1248,7 +1248,7 @@ mod tests {
                 super::super::view,
                 (width, 900.0),
                 Env::default(),
-                TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+                TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
             );
             rt.settle_all();
             rt.frame(0.0);
@@ -1306,7 +1306,7 @@ mod tests {
             },
             (pane_width, 600.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         for reduced_motion in [false, true] {
             rt.set_system_reduced_motion(reduced_motion);
@@ -1349,7 +1349,7 @@ mod tests {
             },
             (pane_width, 900.0),
             rune::Env::default(),
-            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.frame(0.0);
         rt

@@ -58,7 +58,10 @@ pub(super) fn fixture(width: f32, height: f32) -> rune::Runtime<State> {
         crate::ui::view,
         (width, height),
         rune::Env::default(),
-        rune::text::TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter")),
+        rune::text::TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        ),
     );
     rt.settle_all();
     rt.frame(0.0);

@@ -1052,7 +1052,10 @@ fn dock_pause_stops_hex_when_meeting_parts_cannot_be_saved() {
         crate::ui::view,
         (1100.0, 800.0),
         rune::Env::default(),
-        rune::text::TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter")),
+        rune::text::TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        ),
     );
     ui.frame(0.0);
     let (x, y) = ui.find("meeting-pause").expect("dock Pause");
@@ -3162,7 +3165,7 @@ fn titlebar_new_meeting_preserves_listener_recovery_and_start_guards() {
         view,
         (390.0, 540.0),
         rune::Env::default(),
-        rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     let control = |rt: &rune::Runtime<State>| {
         rt.elements()
@@ -3326,7 +3329,10 @@ fn paused_meeting_keeps_its_status_when_hex_expires() {
         crate::ui::view,
         (390.0, 900.0),
         rune::Env::default(),
-        rune::text::TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter")),
+        rune::text::TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        ),
     );
     for expired in [false, true] {
         if expired {
@@ -3441,7 +3447,10 @@ fn generate_after_stop_keeps_recording_meeting(beta_ended: bool) {
         crate::ui::view,
         (1334.0, 900.0),
         rune::Env::default(),
-        rune::text::TextSystem::new(crate::ui::theme::fonts(), (crate::ui::theme::SANS, "Inter")),
+        rune::text::TextSystem::new(
+            crate::ui::theme::fonts(),
+            (crate::ui::theme::SANS, "Inter Variable"),
+        ),
     );
     ui.settle_all();
     ui.frame(0.0);

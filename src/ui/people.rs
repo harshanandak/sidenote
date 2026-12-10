@@ -962,7 +962,7 @@ mod tests {
             s.people.search = TextEdit::new("Jamie");
             s.open_people_tab(1);
         });
-        let mut text = rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter"));
+        let mut text = rune::text::TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable"));
         let (full_width, line) = text.measure("Suggested: Our team", roles::META.style(), 1.0);
         for window in [1320.0, COLUMN + 2.0 * SIDE_GUTTER] {
             rt.set_viewport((window, 900.0), 1.0);

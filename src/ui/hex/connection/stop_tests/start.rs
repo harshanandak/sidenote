@@ -15,7 +15,7 @@ fn runtime(state: State, size: (f32, f32), dark: bool) -> Runtime<State> {
         view,
         size,
         Env::default(),
-        TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+        TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
     );
     rt.set_system_dark(dark);
     rt.settle_all();

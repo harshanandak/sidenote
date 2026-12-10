@@ -136,7 +136,7 @@ mod tests {
             },
             (240.0, 330.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.frame(0.0);
         rt.frame(0.0);
@@ -182,7 +182,7 @@ mod tests {
             view,
             (width, 600.0),
             Env::default(),
-            TextSystem::new(theme::fonts(), (theme::SANS, "Inter")),
+            TextSystem::new(theme::fonts(), (theme::SANS, "Inter Variable")),
         );
         rt.settle_all();
         rt.frame(0.0);
