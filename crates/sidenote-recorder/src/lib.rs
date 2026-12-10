@@ -12,12 +12,18 @@
 //! Parts of this crate are adapted from Hex (<https://github.com/anomalyco/hex>, MIT);
 //! see `THIRD_PARTY_NOTICES.md` at the repository root.
 
+pub mod artifacts;
 pub mod asr_client;
 pub mod backend;
 pub mod capture;
 pub mod dsp;
 pub mod echo;
 pub mod folder;
+pub mod found_models;
+pub mod gguf_header;
+pub mod languages;
+pub mod model_details;
+pub mod models;
 pub mod protocol;
 pub mod segment;
 pub mod session;

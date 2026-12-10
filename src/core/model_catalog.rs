@@ -22,12 +22,15 @@ pub const CPU_LANGUAGE_PACKS: [&str; 4] = [
 pub enum Runtime {
     Hex,
     SherpaOnnx,
+    /// GGUF models run by the built-in recorder's `sidenote-asr` worker (transcribe.cpp, ADR 0011 D3).
+    TranscribeCpp,
 }
 impl Runtime {
     pub fn name(self) -> &'static str {
         match self {
             Self::Hex => "hex",
             Self::SherpaOnnx => "sherpa-onnx",
+            Self::TranscribeCpp => "transcribe-cpp",
         }
     }
 }

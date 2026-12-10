@@ -112,7 +112,7 @@ fn missing_pieces(worker: Option<&PathBuf>, model: Option<&PathBuf>, windows: bo
     }
     if model.is_none() {
         missing.push(
-            "a GGUF speech model (Parakeet or Whisper) installed for the worker; the app's model catalogue has no GGUF pack to resolve yet"
+            "a downloaded GGUF speech model (Parakeet or Whisper) for the worker; download one under Recording & Audio settings"
                 .to_owned(),
         );
     }
@@ -130,11 +130,13 @@ fn worker_exe() -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
+/// The catalog id of the GGUF model the Recording & Audio settings download offers first.
+pub const NATIVE_GGUF_MODEL_ID: &str = "parakeet_v2";
+
 /// An installed GGUF model from the app's model catalogue, with its kind.
-/// The catalogue currently resolves ONNX packs and Hex-runtime packs only, so
-/// this returns `None` until a GGUF pack is added to it.
 /// The first usable GGUF entry, skipping entries that are not installed or
-/// carry no GGUF file instead of giving up on the whole catalogue.
+/// carry no GGUF file instead of giving up on the whole catalogue. A legacy
+/// whisper.cpp `.bin` GGUF (Hindi2Hinglish) counts too.
 fn select_gguf_model(
     entries: impl IntoIterator<Item = (String, bool, Option<Vec<PathBuf>>)>,
 ) -> Option<(PathBuf, ModelKind)> {
@@ -145,10 +147,10 @@ fn select_gguf_model(
         let Some(paths) = paths else {
             continue;
         };
-        let Some(path) = paths
-            .into_iter()
-            .find(|path| path.extension().is_some_and(|ext| ext == "gguf"))
-        else {
+        let Some(path) = paths.into_iter().find(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == "gguf" || ext == "bin")
+        }) else {
             continue;
         };
         let kind = if id.contains("parakeet") {
@@ -168,7 +170,8 @@ fn gguf_model() -> Option<(PathBuf, ModelKind)> {
         crate::core::model_catalog::catalog()
             .iter()
             .map(|model| {
-                let has_gguf = model.files.iter().any(|file| file.name.ends_with(".gguf"));
+                let has_gguf = model.runtime == crate::core::model_catalog::Runtime::TranscribeCpp
+                    || model.files.iter().any(|file| file.name.ends_with(".gguf"));
                 let paths = crate::core::model_catalog::installed_model_paths(model.id)
                     .ok()
                     .flatten();
@@ -306,6 +309,49 @@ mod tests {
         let (path, kind) = select_gguf_model(entries).unwrap();
         assert_eq!(path, PathBuf::from("b.gguf"));
         assert_eq!(kind, ModelKind::Parakeet);
+    }
+
+    #[test]
+    fn catalog_gguf_entries_match_the_ported_hex_artifacts() {
+        use sidenote_recorder::models::{ModelRuntime, TranscriptionModelId};
+        let pinned = [
+            ("parakeet_v2", TranscriptionModelId::ParakeetV2),
+            ("parakeet_v3", TranscriptionModelId::ParakeetV3),
+            (
+                "whisper_large_v3_turbo",
+                TranscriptionModelId::WhisperLargeV3Turbo,
+            ),
+            (
+                "whisper_hindi2hinglish_swift",
+                TranscriptionModelId::WhisperHindi2HinglishSwift,
+            ),
+        ];
+        for (id, model_id) in pinned {
+            let model = crate::core::model_catalog::model(id).unwrap();
+            assert_eq!(
+                model.runtime,
+                crate::core::model_catalog::Runtime::TranscribeCpp,
+                "{id}"
+            );
+            let definition = sidenote_recorder::models::definition(model_id);
+            let ModelRuntime::Gguf(artifact) = definition.runtime else {
+                panic!("{id} is not a GGUF catalog model in Hex's list");
+            };
+            assert_eq!(model.files.len(), 1, "{id}");
+            let file = &model.files[0];
+            assert_eq!(file.name, artifact.filename, "{id}");
+            assert_eq!(file.sha256, artifact.sha256, "{id}");
+            assert_eq!(file.bytes, artifact.bytes, "{id}");
+            assert_eq!(file.url, artifact.download_url(), "{id}");
+        }
+        let (path, kind) = select_gguf_model(vec![(
+            "whisper_hindi2hinglish_swift".to_owned(),
+            true,
+            Some(vec![PathBuf::from("ggml-hinglish-swift-q5_1.bin")]),
+        )])
+        .unwrap();
+        assert!(path.ends_with("ggml-hinglish-swift-q5_1.bin"));
+        assert_eq!(kind, ModelKind::Whisper);
     }
 
     #[test]

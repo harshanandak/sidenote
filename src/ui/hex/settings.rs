@@ -2049,8 +2049,41 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
                 .padding(14.0)
                 .key("recorder-native-note"),
         );
+        out = out.child(recorder_gguf_download(s, p));
     }
     out
+}
+
+/// The built-in recorder's speech-model download: the pinned Parakeet GGUF (Hex's catalog pin, ported in `sidenote-recorder`), installed through the same verified store as the meeting models. Hidden once any GGUF speech model is installed.
+fn recorder_gguf_download(s: &State, p: Palette) -> El {
+    let id = sidenote::recorder::NATIVE_GGUF_MODEL_ID;
+    if s.models.has_local_files(id) {
+        return setting_row(
+            s,
+            "recorder-gguf-row",
+            "Speech model",
+            "A GGUF speech model for the built-in recorder is downloaded on this PC.",
+            roles::CONTROL.line("Downloaded", p.soft),
+            true,
+            p,
+        );
+    }
+    let bytes = sidenote::core::model_catalog::model(id).map_or(0, |model| model.bytes());
+    setting_row(
+        s,
+        "recorder-gguf-row",
+        "Speech model",
+        &format!(
+            "Parakeet v2 GGUF ({:.0} MB) for the built-in recorder. Downloads once, checksum-verified; no Hex needed.",
+            bytes as f64 / 1_000_000.0
+        ),
+        crate::ui::widgets::action("Download speech model", p)
+            .key("recorder-gguf-download")
+            .label("Download speech model for the built-in recorder")
+            .on_press(move |s: &mut State| s.model_download(id, false)),
+        true,
+        p,
+    )
 }
 
 fn save_labs(s: &mut State, edit: impl FnOnce(&mut sidenote::core::meeting_watch::Labs)) {

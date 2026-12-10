@@ -192,13 +192,18 @@ impl Models {
             let result = match action {
                 Action::Remove => store.remove(id),
                 Action::Install => {
-                    #[cfg(test)]
-                    let status = status_fixture.map_or(Err(HexError::HexNotRunning), |read| read());
-                    #[cfg(not(test))]
-                    let status = HexEngine::new().status_for_command();
-                    if let Err(error) = recording_check(status) {
-                        notify(Msg::Finished(id, Err(error)));
-                        return;
+                    let transcribe_cpp = model_catalog::model(id)
+                        .is_ok_and(|model| model.runtime == Runtime::TranscribeCpp);
+                    if !transcribe_cpp {
+                        #[cfg(test)]
+                        let status =
+                            status_fixture.map_or(Err(HexError::HexNotRunning), |read| read());
+                        #[cfg(not(test))]
+                        let status = HexEngine::new().status_for_command();
+                        if let Err(error) = recording_check(status) {
+                            notify(Msg::Finished(id, Err(error)));
+                            return;
+                        }
                     }
                     #[cfg(test)]
                     if let Some(fixture) = install_fixture {
@@ -302,8 +307,15 @@ impl State {
         self.models.preference_error = None;
         self.hex.shell.saved = Some(std::time::Instant::now() + std::time::Duration::from_secs(2));
     }
-    fn model_download(&mut self, id: &'static str, remove: bool) {
+    pub(super) fn model_download(&mut self, id: &'static str, remove: bool) {
         if cpu_language_pack(id) && !self.config.features.indic_engine {
+            return;
+        }
+        if !remove
+            && model_catalog::model(id).is_ok_and(|model| model.runtime == Runtime::TranscribeCpp)
+            && self.native_recording_active()
+        {
+            self.models.errors.insert(id, RECORDING_LINE.to_owned());
             return;
         }
         if self.models.pack_queue.is_empty() || !cpu_language_pack(id) {
@@ -769,8 +781,10 @@ fn catalog_view(s: &State, p: Palette, routing: El, advanced: bool) -> El {
             if m.runtime == Runtime::Hex {
                 return false;
             }
-            // Downloaded models stay listed so they can be removed after a language is dropped.
-            if cpu_language || models.installed.contains(m.id) || models.progress.contains_key(m.id)
+            if cpu_language
+                || m.runtime == Runtime::TranscribeCpp
+                || models.installed.contains(m.id)
+                || models.progress.contains_key(m.id)
             {
                 return true;
             }
