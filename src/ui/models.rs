@@ -56,6 +56,8 @@ pub struct Models {
     store: ModelStore,
     languages: Vec<String>,
     installed: HashSet<&'static str>,
+    /// Catalog GGUF ids available read-only in Hex's models folder; removing one never touches Hex's folder.
+    hex_gguf: HashSet<&'static str>,
     partial: HashSet<&'static str>,
     progress: HashMap<&'static str, Progress>,
     errors: HashMap<&'static str, String>,
@@ -89,12 +91,20 @@ impl Models {
     pub fn has_partial(&self, id: &str) -> bool {
         !self.is_installed(id) && self.partial.contains(id)
     }
-    /// Whether any GGUF (TranscribeCpp) speech model is installed.
-    pub fn any_gguf_installed(&self) -> bool {
+    /// Whether any GGUF (TranscribeCpp) speech model is installed in Sidenote's own store.
+    pub fn any_gguf_installed_own(&self) -> bool {
         model_catalog::catalog()
             .iter()
             .filter(|m| m.runtime == Runtime::TranscribeCpp)
             .any(|m| self.installed.contains(m.id))
+    }
+    /// Whether any catalog GGUF speech model can be resolved: Sidenote's own store first, then Hex's models folder read-only.
+    pub fn any_gguf_installed(&self) -> bool {
+        self.any_gguf_installed_own() || !self.hex_gguf.is_empty()
+    }
+    /// Whether a GGUF speech model is available only through Hex's models folder, read-only in place.
+    pub fn gguf_shared_from_hex(&self) -> bool {
+        self.any_gguf_installed() && !self.any_gguf_installed_own()
     }
     pub fn load(root: &Path, config: &sidenote::core::Config) -> Self {
         let (languages, preference_error) = match model_catalog::load_meeting_languages(root) {
@@ -122,10 +132,15 @@ impl Models {
             .filter(|m| !installed.contains(m.id) && store.stored_bytes(m.id).unwrap_or(0) > 0)
             .map(|m| m.id)
             .collect();
+        let hex_gguf: HashSet<&'static str> = sidenote::recorder::hex_gguf_models()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
         Self {
             store,
             languages,
             installed,
+            hex_gguf,
             partial,
             preference_error,
             progress: HashMap::new(),
@@ -1032,6 +1047,7 @@ pub fn scene(s: &mut State, name: &str) {
         languages: vec!["en".into(), "hi".into()],
         scene: true,
         installed: HashSet::new(),
+        hex_gguf: HashSet::new(),
         partial: HashSet::new(),
         progress: HashMap::new(),
         errors: HashMap::new(),

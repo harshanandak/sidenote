@@ -133,6 +133,17 @@ fn worker_exe() -> Option<PathBuf> {
 /// The catalog id of the GGUF model the Recording & Audio settings download offers first.
 pub const NATIVE_GGUF_MODEL_ID: &str = "parakeet_v2";
 
+/// The worker kind for catalog `id`, by the family its name carries.
+fn model_kind(id: &str) -> ModelKind {
+    if id.contains("parakeet") {
+        ModelKind::Parakeet
+    } else if id.contains("whisper") {
+        ModelKind::Whisper
+    } else {
+        ModelKind::Other
+    }
+}
+
 /// An installed GGUF model from the app's model catalogue, with its kind.
 /// The first usable GGUF entry, skipping entries that are not installed or
 /// carry no GGUF file instead of giving up on the whole catalogue. A legacy
@@ -153,20 +164,84 @@ fn select_gguf_model(
         }) else {
             continue;
         };
-        let kind = if id.contains("parakeet") {
-            ModelKind::Parakeet
-        } else if id.contains("whisper") {
-            ModelKind::Whisper
-        } else {
-            ModelKind::Other
-        };
-        return Some((path, kind));
+        return Some((path, model_kind(&id)));
     }
     None
 }
 
+/// The GGUF artifacts Sidenote may reuse from Hex's models folder, in catalog order, with the architecture and variant Hex's pins name when the recorder catalog pins the same file.
+fn expected_hex_ggufs() -> Vec<(&'static str, sidenote_recorder::hex_models::ExpectedGguf)> {
+    crate::core::model_catalog::catalog()
+        .iter()
+        .filter(|model| model.runtime == crate::core::model_catalog::Runtime::TranscribeCpp)
+        .flat_map(|model| {
+            model.files.iter().filter_map(move |file| {
+                if !file.name.ends_with(".gguf") && !file.name.ends_with(".bin") {
+                    return None;
+                }
+                let profile = sidenote_recorder::models::MODELS
+                    .iter()
+                    .find_map(|definition| {
+                        let sidenote_recorder::models::ModelRuntime::Gguf(artifact) =
+                            definition.runtime
+                        else {
+                            return None;
+                        };
+                        (artifact.filename == file.name && artifact.sha256 == file.sha256)
+                            .then_some((artifact.architecture, artifact.variant))
+                    });
+                let expected = match profile {
+                    Some((architecture, variant)) => {
+                        sidenote_recorder::hex_models::ExpectedGguf::with_profile(
+                            file.name,
+                            file.bytes,
+                            file.sha256,
+                            architecture,
+                            variant,
+                        )
+                    }
+                    None => sidenote_recorder::hex_models::ExpectedGguf::new(
+                        file.name,
+                        file.bytes,
+                        file.sha256,
+                    ),
+                };
+                Some((model.id, expected))
+            })
+        })
+        .collect()
+}
+
+/// Every catalog GGUF model available read-only in Hex's models folder, as `(catalog id, path)`.
+/// Hex's folder is only read: nothing is copied, linked, written, or deleted there.
+pub fn hex_gguf_models() -> Vec<(&'static str, PathBuf)> {
+    let dirs = sidenote_recorder::hex_models::hex_models_dirs();
+    expected_hex_ggufs()
+        .into_iter()
+        .filter_map(|(id, expected)| {
+            sidenote_recorder::hex_models::find_in_hex_dirs(&dirs, &expected).map(|path| (id, path))
+        })
+        .collect()
+}
+
+/// The first catalog GGUF model available only through Hex's models folder, with its kind.
+pub fn hex_gguf_model() -> Option<(PathBuf, ModelKind)> {
+    hex_gguf_models()
+        .into_iter()
+        .next()
+        .map(|(id, path)| (path, model_kind(id)))
+}
+
+/// Sidenote's own installed model when present, otherwise the Hex-shared one.
+fn resolve_gguf_model(
+    own: Option<(PathBuf, ModelKind)>,
+    hex: Option<(PathBuf, ModelKind)>,
+) -> Option<(PathBuf, ModelKind)> {
+    sidenote_recorder::hex_models::prefer_own(own, hex)
+}
+
 fn gguf_model() -> Option<(PathBuf, ModelKind)> {
-    select_gguf_model(
+    let own = select_gguf_model(
         crate::core::model_catalog::catalog()
             .iter()
             .map(|model| {
@@ -178,7 +253,8 @@ fn gguf_model() -> Option<(PathBuf, ModelKind)> {
                 (model.id.to_owned(), has_gguf, paths)
             })
             .collect::<Vec<_>>(),
-    )
+    );
+    resolve_gguf_model(own, hex_gguf_model())
 }
 
 /// Whether the built-in recorder can start now, and what is missing if not.
@@ -352,6 +428,15 @@ mod tests {
         .unwrap();
         assert!(path.ends_with("ggml-hinglish-swift-q5_1.bin"));
         assert_eq!(kind, ModelKind::Whisper);
+    }
+
+    #[test]
+    fn own_store_model_wins_over_a_hex_shared_model() {
+        let own = Some((PathBuf::from("own/model.gguf"), ModelKind::Parakeet));
+        let hex = Some((PathBuf::from("hex/model.gguf"), ModelKind::Whisper));
+        assert_eq!(resolve_gguf_model(own.clone(), hex.clone()), own);
+        assert_eq!(resolve_gguf_model(None, hex.clone()), hex);
+        assert_eq!(resolve_gguf_model(None, None), None);
     }
 
     #[test]
