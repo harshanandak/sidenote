@@ -951,6 +951,10 @@ impl State {
         if self.hex_stop_pending() {
             return;
         }
+        if !generate_notes && self.native_backend_owns() && self.native_recording_active() {
+            self.native_pause_recording();
+            return;
+        }
         // Try to persist ownership before Stop can produce a completion event.
         self.parts_sync();
         if let Some(part) = self
@@ -1028,6 +1032,10 @@ impl State {
         if self.updates.applying || self.hex_stop_pending() {
             return;
         }
+        if self.native_backend_owns() && self.native_paused() {
+            self.native_resume_recording();
+            return;
+        }
         if self.hex_status_unknown() || self.hex_start_needs_recheck() {
             self.hex_recheck_resume();
             return;
@@ -1072,7 +1080,7 @@ impl State {
         if !self.parts_select() {
             return;
         }
-        if self.hex_recording() {
+        if self.hex_recording() || self.native_recording_active() {
             self.pause_meeting(true, |s| s.hex_submit_stop(hex::recording_id(s), true));
             return;
         }

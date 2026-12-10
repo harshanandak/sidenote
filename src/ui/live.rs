@@ -1139,6 +1139,7 @@ impl State {
                 && !live.scene
                 && self.hex_starts_next_live(live.session.as_ref())
         });
+        let native_owns = self.native_backend_owns();
         let Some(live) = self.live.as_mut() else {
             return;
         };
@@ -1148,7 +1149,7 @@ impl State {
         match live.phase {
             Phase::Starting if confirmed && !live.start_failed => live.phase = Phase::Recording,
             Phase::Recording
-                if running
+                if (running || native_owns)
                     && !recording
                     && !busy
                     && !live.pause_save_pending
@@ -2106,6 +2107,7 @@ fn recording_facts(s: &State, p: Palette, saved: Option<El>) -> Vec<El> {
     let notice = if !s.hex_stop_pending()
         && live.is_some_and(|live| live.phase == Phase::Recording)
         && !s.hex_running()
+        && !s.native_recording_active()
     {
         Some(if s.hex_status_unknown() {
             "Pause will check the recording before stopping it."

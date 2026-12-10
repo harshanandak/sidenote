@@ -35,6 +35,7 @@ use std::{
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError, Sender, TryRecvError},
     },
     thread,
@@ -284,6 +285,7 @@ pub enum Msg {
         shown: Option<(i64, Meeting, PendingStartRecovery)>,
     },
     WatcherStopped,
+    NativeLive(NativeLive),
     StopStatus(Instant, StatusSample),
     RecheckStart(StatusSample),
     RecheckResume(Option<String>, String, StatusSample),
@@ -385,6 +387,175 @@ fn map_native_stop(
     }
 }
 
+/// One published native-recorder snapshot: the watcher fold plus the raw id,
+/// wall start, pause flag and levels, which `LiveStatus` alone does not carry.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct NativeLive {
+    pub(super) live: sidenote_recorder::watcher::LiveStatus,
+    pub(super) recording_id: Option<String>,
+    pub(super) started_at_ms: Option<u64>,
+    pub(super) paused: bool,
+    pub(super) levels: Option<sidenote_recorder::Levels>,
+    pub(super) saw_active: bool,
+    pub(super) paused_total: Duration,
+    pub(super) paused_since: Option<Instant>,
+}
+
+impl NativeLive {
+    /// Wall-clock start in epoch milliseconds, from the backend stamp or the fold's instant.
+    fn started_ms(&self) -> Option<i64> {
+        if let Some(started) = self.started_at_ms {
+            return i64::try_from(started).ok();
+        }
+        let sidenote_recorder::watcher::LiveStatus::Recording { started, .. } = self.live else {
+            return None;
+        };
+        let now_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_millis()),
+        )
+        .unwrap_or(i64::MAX);
+        let ago = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Some(now_ms.saturating_sub(i64::try_from(ago).unwrap_or(i64::MAX)))
+    }
+
+    /// Captured milliseconds, excluding backend-paused stretches.
+    fn elapsed_ms(&self) -> Option<u64> {
+        let started_ms = self.started_ms()?;
+        let now_ms = i64::try_from(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_millis()),
+        )
+        .unwrap_or(i64::MAX);
+        let paused_ms = self.paused_total.as_millis()
+            + self
+                .paused_since
+                .map_or(0, |since| since.elapsed().as_millis());
+        let paused_ms = u64::try_from(paused_ms).unwrap_or(u64::MAX);
+        Some(
+            u64::try_from(now_ms.saturating_sub(started_ms).max(0))
+                .unwrap_or(0)
+                .saturating_sub(paused_ms),
+        )
+    }
+}
+
+/// Pause accounting for one fold: a new recording starts at zero, a continuing
+/// pause keeps its start, and ending a pause folds the stretch into the total.
+fn native_pause_accounting(
+    previous: Option<&NativeLive>,
+    recording_id: &Option<String>,
+    paused: bool,
+    now: Instant,
+) -> (Duration, Option<Instant>) {
+    let same = previous.is_some_and(|previous| {
+        previous.recording_id.is_some() && previous.recording_id == *recording_id
+    });
+    let Some(previous) = previous.filter(|_| same) else {
+        return (Duration::ZERO, paused.then_some(now));
+    };
+    match (previous.paused, paused) {
+        (true, true) => (previous.paused_total, previous.paused_since.or(Some(now))),
+        (true, false) => (
+            previous.paused_total
+                + previous
+                    .paused_since
+                    .map_or(Duration::ZERO, |since| now.saturating_duration_since(since)),
+            None,
+        ),
+        (false, true) => (previous.paused_total, Some(now)),
+        (false, false) => (previous.paused_total, None),
+    }
+}
+
+/// Folds one backend poll into a snapshot, reusing the previous fold so a
+/// recording keeps its start instant and pause accounting across polls.
+fn fold_native_live(
+    backend: &Arc<dyn sidenote::recorder::RecorderBackend>,
+    previous: Option<&NativeLive>,
+    status_hint: Option<sidenote_recorder::watcher::LiveStatus>,
+) -> Option<NativeLive> {
+    let status = backend.status().ok()?;
+    let mut live = status_hint
+        .or_else(|| previous.map(|previous| previous.live.clone()))
+        .unwrap_or_default();
+    live.apply(&status);
+    let (recording_id, started_at_ms) = match &status {
+        sidenote_recorder::RecorderStatus::Starting(id) => (Some(id.as_str().to_owned()), None),
+        sidenote_recorder::RecorderStatus::Recording { id, started_at_ms } => {
+            (Some(id.as_str().to_owned()), Some(*started_at_ms))
+        }
+        sidenote_recorder::RecorderStatus::Finishing(id) => (Some(id.as_str().to_owned()), None),
+        sidenote_recorder::RecorderStatus::Idle => (None, None),
+    };
+    let paused = matches!(&status, sidenote_recorder::RecorderStatus::Recording { id, .. } if backend.is_paused(id));
+    let levels = backend.levels().ok().flatten();
+    let saw_active = match &status {
+        sidenote_recorder::RecorderStatus::Idle => {
+            previous.is_some_and(|previous| previous.saw_active && previous.live != live)
+        }
+        _ => true,
+    };
+    let (paused_total, paused_since) =
+        native_pause_accounting(previous, &recording_id, paused, Instant::now());
+    Some(NativeLive {
+        live,
+        recording_id,
+        started_at_ms,
+        paused,
+        levels,
+        saw_active,
+        paused_total,
+        paused_since,
+    })
+}
+
+/// Whether two snapshots differ in levels by at least one twentieth, so the
+/// forwarder publishes levels without waking the UI for inaudible jitter.
+fn native_levels_changed(a: &NativeLive, b: &NativeLive) -> bool {
+    let step = |levels: Option<sidenote_recorder::Levels>| {
+        levels.map(|levels| {
+            (
+                (levels.microphone * 20.0).round() as i64,
+                (levels.system * 20.0).round() as i64,
+            )
+        })
+    };
+    step(a.levels) != step(b.levels) || a.paused != b.paused || a.live != b.live
+}
+
+/// The two threads behind one native watcher: the recorder poller from
+/// `spawn_watcher` and the forwarder that hands its folds to the UI thread.
+/// Dropping or stopping it sets the shared flag and joins both, so no watcher
+/// thread outlives the recording that started it.
+pub(super) struct NativeWatcher {
+    shutdown: Arc<AtomicBool>,
+    watcher: Option<thread::JoinHandle<()>>,
+    forwarder: Option<thread::JoinHandle<()>>,
+}
+
+impl NativeWatcher {
+    fn stop(&mut self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        for handle in [self.watcher.take(), self.forwarder.take()]
+            .into_iter()
+            .flatten()
+        {
+            if handle.thread().id() != thread::current().id() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
+impl Drop for NativeWatcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 // ---- state ----------------------------------------------------------------------------------
 
 pub struct HexState {
@@ -410,6 +581,10 @@ pub struct HexState {
     pub(super) recorder_system_audio: bool,
     /// The live built-in recorder, kept while its recording runs.
     pub(super) native_recorder: Option<Arc<dyn sidenote::recorder::RecorderBackend>>,
+    /// The latest watcher-published native snapshot.
+    pub(super) native_live: Option<NativeLive>,
+    /// The native watcher threads, live only while a native recording runs.
+    pub(super) native_watcher: Option<NativeWatcher>,
     /// Tells the forwarder thread when the window is shown or hidden.
     visibility: Option<Sender<bool>>,
     visible: bool,
@@ -501,6 +676,8 @@ impl Default for HexState {
             recorder_microphone: None,
             recorder_system_audio: true,
             native_recorder: None,
+            native_live: None,
+            native_watcher: None,
             visibility: None,
             visible: false,
             status: None,
@@ -933,6 +1110,7 @@ impl State {
                 self.parts_pending_starts_recovered(session, &hidden, shown);
             }
             Msg::WatcherStopped => self.hex.visibility = None,
+            Msg::NativeLive(live) => self.apply_native_live(live),
             Msg::StopStatus(deadline, r) => self.hex_stop_status(deadline, r),
             Msg::SettingsStatus(result) => {
                 self.hex.settings_status_pending = false;
@@ -1094,6 +1272,9 @@ impl State {
                 }
                 if let StartOutcome::AcceptedConfirmed(id) = &outcome {
                     self.hex_bind_confirmed_start(&command, id);
+                    if self.native_backend_owns() && self.native_recording_active() {
+                        self.start_native_watcher();
+                    }
                 }
                 let result = match outcome {
                     StartOutcome::Accepted
@@ -1113,7 +1294,7 @@ impl State {
                             | StartFailure::OtherRefusal,
                         error,
                     } => {
-                        self.hex.native_recorder = None;
+                        self.release_native_recorder();
                         self.hex_retire_start(plain(&error));
                         return;
                     }
@@ -1484,7 +1665,7 @@ impl State {
                             self.hex_check_stop();
                             // The native stop completion is applied here, so
                             // only now may the retained recorder be released.
-                            self.hex.native_recorder = None;
+                            self.release_native_recorder();
                         } else {
                             self.hex_spawn(|e| Msg::ObservedStatus(sample_status(|| e.status())));
                         }
@@ -1499,7 +1680,7 @@ impl State {
                                 self.hex.start_failure = Some(plain(&e));
                             } else {
                                 if !self.native_recording_active() {
-                                    self.hex.native_recorder = None;
+                                    self.release_native_recorder();
                                 }
                                 self.hex_retire_start(plain(&e));
                                 return;
@@ -1528,7 +1709,7 @@ impl State {
                             // same backend; release it only on a terminal
                             // outcome with nothing left recording.
                             if !self.native_recording_active() {
-                                self.hex.native_recorder = None;
+                                self.release_native_recorder();
                             }
                         }
                     }
@@ -1628,7 +1809,12 @@ impl State {
                 && !self.hex_fresh_recording())
     }
 
+    /// A known native snapshot answers for the built-in backend: Hex being
+    /// down or expired says nothing about a native recording.
     pub fn hex_status_unknown(&self) -> bool {
+        if self.native_live_snapshot().is_some() {
+            return false;
+        }
         self.hex_connection_status_unknown()
             || (self.hex_recording() && !matches!(self.hex.status, Some(Ok(_))))
     }
@@ -2036,27 +2222,237 @@ impl State {
         }
     }
 
+    /// The current native snapshot: a fresh fold of the retained backend when
+    /// one is kept (so a status set without a watcher still reads), else the
+    /// last watcher-published snapshot for the chosen backend.
+    fn native_poll(&self) -> Option<NativeLive> {
+        match &self.hex.native_recorder {
+            Some(backend) => fold_native_live(backend, self.hex.native_live.as_ref(), None),
+            None if self.hex.recorder_choice == RecorderChoice::Native => {
+                self.hex.native_live.clone()
+            }
+            None => None,
+        }
+    }
+
+    /// The native live snapshot for the UI, or `None` on the Hex path: the
+    /// persisted choice or a retained recorder gates it, so a Hex recording
+    /// never reads native state.
+    pub(super) fn native_live_snapshot(&self) -> Option<NativeLive> {
+        if self.hex.recorder_choice != RecorderChoice::Native && self.hex.native_recorder.is_none()
+        {
+            return None;
+        }
+        self.native_poll()
+    }
+
+    /// Applies one watcher-published snapshot and re-syncs the live page, as a
+    /// Hex status sample does. An idle snapshot after an active one ends the
+    /// watcher with the recording that fed it.
+    pub(super) fn apply_native_live(&mut self, mut live: NativeLive) {
+        let mut previous_active = false;
+        if let Some(previous) = &self.hex.native_live {
+            previous_active =
+                !matches!(previous.live, sidenote_recorder::watcher::LiveStatus::Idle);
+            let (paused_total, paused_since) = native_pause_accounting(
+                Some(previous),
+                &live.recording_id.clone(),
+                live.paused,
+                Instant::now(),
+            );
+            live.paused_total = paused_total;
+            live.paused_since = paused_since;
+        }
+        let idle_after_active = matches!(live.live, sidenote_recorder::watcher::LiveStatus::Idle)
+            && (live.saw_active || previous_active);
+        self.hex.native_live = Some(live);
+        if idle_after_active {
+            self.stop_native_watcher();
+        }
+        self.live_sync();
+    }
+
+    /// Starts the native watcher for the retained recorder and its forwarder
+    /// to the UI event channel. A second start while one runs is a no-op.
+    pub(super) fn start_native_watcher(&mut self) {
+        if self.hex.native_watcher.is_some() {
+            return;
+        }
+        let Some(backend) = self.hex.native_recorder.clone() else {
+            return;
+        };
+        self.hex.native_live = None;
+        let (statuses, statuses_rx) = mpsc::sync_channel(8);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let watcher = sidenote_recorder::watcher::spawn_watcher(
+            Arc::clone(&backend),
+            Duration::from_millis(250),
+            Arc::clone(&shutdown),
+            statuses,
+        );
+        let events = self.events_tx.clone();
+        let waker = self.waker.clone();
+        let forwarder_shutdown = Arc::clone(&shutdown);
+        let forwarder = thread::Builder::new()
+            .name("native-ui-status".into())
+            .spawn(move || {
+                let mut last_status = sidenote_recorder::watcher::LiveStatus::Idle;
+                let mut last: Option<NativeLive> = None;
+                loop {
+                    match statuses_rx.recv_timeout(Duration::from_millis(250)) {
+                        Ok(status) => {
+                            last_status = status;
+                            if let Some(live) =
+                                fold_native_live(&backend, last.as_ref(), Some(last_status.clone()))
+                            {
+                                let _ = events.send(Event::Hex(Msg::NativeLive(live.clone())));
+                                if let Some(wake) = &waker {
+                                    wake();
+                                }
+                                last = Some(live);
+                            }
+                        }
+                        Err(RecvTimeoutError::Timeout) => {
+                            if forwarder_shutdown.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if let Some(previous) = &last
+                                && !matches!(
+                                    previous.live,
+                                    sidenote_recorder::watcher::LiveStatus::Idle
+                                )
+                                && let Some(live) = fold_native_live(
+                                    &backend,
+                                    Some(previous),
+                                    Some(last_status.clone()),
+                                )
+                                && native_levels_changed(previous, &live)
+                            {
+                                let _ = events.send(Event::Hex(Msg::NativeLive(live.clone())));
+                                if let Some(wake) = &waker {
+                                    wake();
+                                }
+                                last = Some(live);
+                            }
+                        }
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            });
+        match forwarder {
+            Ok(handle) => {
+                self.hex.native_watcher = Some(NativeWatcher {
+                    shutdown,
+                    watcher: Some(watcher),
+                    forwarder: Some(handle),
+                });
+            }
+            Err(_) => {
+                shutdown.store(true, Ordering::Relaxed);
+                let _ = watcher.join();
+            }
+        }
+    }
+
+    /// Stops the native watcher threads, joining both before returning.
+    pub(super) fn stop_native_watcher(&mut self) {
+        if let Some(mut watcher) = self.hex.native_watcher.take() {
+            watcher.stop();
+        }
+    }
+
+    /// Releases the retained recorder after one last fold, stopping its
+    /// watcher first so no thread outlives the backend it polled.
+    pub(super) fn release_native_recorder(&mut self) {
+        if let Some(backend) = &self.hex.native_recorder
+            && let Some(live) = fold_native_live(backend, self.hex.native_live.as_ref(), None)
+        {
+            self.hex.native_live = Some(live);
+        }
+        self.stop_native_watcher();
+        self.hex.native_recorder = None;
+    }
+
+    /// Whether the built-in recorder is paused right now.
+    pub(super) fn native_paused(&self) -> bool {
+        self.native_live_snapshot().is_some_and(|live| live.paused)
+    }
+
+    /// Pauses capture of the active built-in recording, scoped to its id.
+    pub(super) fn native_pause_recording(&mut self) {
+        self.native_set_paused(true);
+    }
+
+    /// Resumes capture of the paused built-in recording, scoped to its id.
+    pub(super) fn native_resume_recording(&mut self) {
+        self.native_set_paused(false);
+    }
+
+    fn native_set_paused(&mut self, paused: bool) {
+        let Some(snapshot) = self.native_live_snapshot() else {
+            self.hex.error = Some("No built-in recording is active.");
+            return;
+        };
+        let Some(id) = snapshot
+            .recording_id
+            .as_deref()
+            .and_then(sidenote_recorder::RecordingId::new)
+        else {
+            self.hex.error = Some("No built-in recording is active.");
+            return;
+        };
+        let backend = self.recorder_backend();
+        let result = if paused {
+            backend.pause(&id)
+        } else {
+            backend.resume(&id)
+        };
+        match result {
+            Ok(()) => {
+                if let Some(live) = fold_native_live(&backend, self.hex.native_live.as_ref(), None)
+                {
+                    self.hex.native_live = Some(live);
+                }
+                self.hex.error = None;
+            }
+            Err(sidenote_recorder::RecorderError::Unsupported) => {
+                self.hex.error = Some(if paused {
+                    "This recorder cannot pause."
+                } else {
+                    "This recorder cannot resume."
+                });
+            }
+            Err(sidenote_recorder::RecorderError::NotRecording) => {
+                self.hex.error = Some("No built-in recording is active.");
+            }
+            Err(_) => {
+                self.hex.error = Some(if paused {
+                    "Could not pause the built-in recording."
+                } else {
+                    "Could not resume the built-in recording."
+                });
+            }
+        }
+    }
+
     /// Whether the retained built-in recorder owns a starting, recording or
     /// finishing recording right now.
     pub(super) fn native_recording_active(&self) -> bool {
-        self.hex.native_recorder.as_ref().is_some_and(|backend| {
-            matches!(
-                backend.status(),
-                Ok(sidenote_recorder::RecorderStatus::Starting(_)
-                    | sidenote_recorder::RecorderStatus::Recording { .. }
-                    | sidenote_recorder::RecorderStatus::Finishing(_))
-            )
-        })
+        self.hex.native_recorder.is_some()
+            && self.native_poll().is_some_and(|live| {
+                !matches!(live.live, sidenote_recorder::watcher::LiveStatus::Idle)
+            })
     }
 
     /// Whether the retained built-in recorder confirms a recording is capturing.
     pub(super) fn native_confirmed_recording(&self) -> bool {
-        self.hex.native_recorder.as_ref().is_some_and(|backend| {
-            matches!(
-                backend.status(),
-                Ok(sidenote_recorder::RecorderStatus::Recording { .. })
-            )
-        })
+        self.hex.native_recorder.is_some()
+            && self.native_poll().is_some_and(|live| {
+                matches!(
+                    live.live,
+                    sidenote_recorder::watcher::LiveStatus::Recording { .. }
+                )
+            })
     }
 
     /// Whether the built-in backend, rather than Hex, owns stop and status:
@@ -2150,6 +2546,7 @@ impl State {
         if native {
             let backend = sidenote::recorder::native_backend();
             self.hex.native_recorder = Some(Arc::clone(&backend));
+            self.start_native_watcher();
             let request = sidenote_recorder::StartRequest {
                 title: None,
                 microphone: self.hex.recorder_microphone.clone(),
@@ -2616,6 +3013,32 @@ fn page_note(s: &State) -> Option<String> {
 
 /// The dot and words for the indicator, from the latest sample.
 fn indicator(s: &State, p: Palette) -> (Color, String) {
+    if let Some(live) = s.native_live_snapshot() {
+        use sidenote_recorder::watcher::LiveStatus;
+        match &live.live {
+            LiveStatus::Recording { .. } if live.paused => {
+                return (
+                    p.warn,
+                    match live.elapsed_ms() {
+                        Some(ms) => format!("Paused {}", clock(ms / 1000)),
+                        None => "Paused".into(),
+                    },
+                );
+            }
+            LiveStatus::Recording { .. } => {
+                return (
+                    p.warn,
+                    match live.elapsed_ms() {
+                        Some(ms) => format!("Recording {}", clock(ms / 1000)),
+                        None => "Recording".into(),
+                    },
+                );
+            }
+            LiveStatus::Starting => return (p.warn, "Starting".into()),
+            LiveStatus::Transcribing => return (p.warn, "Transcribing".into()),
+            LiveStatus::Idle => {}
+        }
+    }
     let recorder = recorder_state(s);
     let expired = s.hex.connection.expired();
     if !expired && s.hex.connection.slow(&s.hex.status) {
@@ -2655,15 +3078,29 @@ pub fn short_status(s: &State, p: Palette) -> (Color, String) {
 }
 
 /// The id Hex gives the running recording, which is the name of its meeting folder.
+/// The built-in backend gives the same id for its recording when it owns the
+/// recording; the Hex path is unchanged otherwise.
 pub fn recording_id(s: &State) -> Option<String> {
+    if let Some(id) = s
+        .native_live_snapshot()
+        .and_then(|live| live.recording_id.clone())
+    {
+        return Some(id);
+    }
     s.hex.recording().and_then(|r| r.id.clone())
 }
 
 pub(super) fn recording_start_ms(s: &State) -> Option<i64> {
+    if let Some(started) = s.native_live_snapshot().and_then(|live| live.started_ms()) {
+        return Some(started);
+    }
     s.hex.recording()?.start_ms()
 }
 
 pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {
+    if let Some(elapsed) = s.native_live_snapshot().and_then(|live| live.elapsed_ms()) {
+        return Some(elapsed);
+    }
     s.hex
         .recording()?
         .elapsed_seconds
@@ -2672,12 +3109,22 @@ pub(super) fn part_elapsed_ms(s: &State) -> Option<u64> {
 
 /// The elapsed time of the running recording, as `12:34`.
 pub fn recording_clock(s: &State) -> Option<String> {
+    if let Some(elapsed) = s.native_live_snapshot().and_then(|live| live.elapsed_ms()) {
+        return Some(clock(elapsed / 1000));
+    }
     s.hex.recording().and_then(|r| elapsed(s, r)).map(clock)
 }
 
 /// When the running recording began, by the wall clock. The flag is true when Hex gave the start
 /// itself, and false when it is worked back from the elapsed seconds (which can drift a little).
 pub fn recording_start(s: &State) -> Option<(chrono::DateTime<chrono::Local>, bool)> {
+    if let Some(started) = s
+        .native_live_snapshot()
+        .and_then(|live| live.started_ms())
+        .and_then(chrono::DateTime::from_timestamp_millis)
+    {
+        return Some((started.with_timezone(&chrono::Local), true));
+    }
     let r = s.hex.recording()?;
     if let Some(t) = r.since {
         return Some((t.into(), true));

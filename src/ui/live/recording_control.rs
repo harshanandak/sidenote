@@ -61,6 +61,27 @@ impl RecordingStatus {
             }
             Some(live) if live.phase == Phase::Paused => Self::Paused,
             Some(live) if live.phase == Phase::Making => Self::Stopped,
+            Some(_) if s.native_paused() => Self::Paused,
+            Some(_)
+                if s.native_live_snapshot().is_some_and(|live| {
+                    matches!(
+                        live.live,
+                        sidenote_recorder::watcher::LiveStatus::Recording { .. }
+                    )
+                }) =>
+            {
+                Self::Recording
+            }
+            Some(_)
+                if s.native_live_snapshot().is_some_and(|live| {
+                    matches!(
+                        live.live,
+                        sidenote_recorder::watcher::LiveStatus::Transcribing
+                    )
+                }) =>
+            {
+                Self::Stopped
+            }
             Some(live)
                 if live.phase == Phase::Recording
                     && (!s.hex_running() || !live.owns_observation(s))
@@ -71,6 +92,12 @@ impl RecordingStatus {
             _ if s.hex_status_unknown() && !evidenced => Self::Unknown,
             Some(live) if live.phase == Phase::Starting => Self::Starting,
             _ if (starting && !observed) || s.hex_has_starting_target() => Self::Starting,
+            _ if s.native_live_snapshot().is_some_and(|live| {
+                matches!(live.live, sidenote_recorder::watcher::LiveStatus::Starting)
+            }) =>
+            {
+                Self::Starting
+            }
             _ => Self::Recording,
         }
     }
@@ -294,7 +321,11 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         } else {
             super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
         };
-        let pause = if let Some(reason) = unavailable {
+        let pause = if s.native_paused() {
+            pill::logo(p, true, RecordingStatus::Paused)
+                .button_disabled(busy)
+                .on_press(|s: &mut State| s.meeting_resume())
+        } else if let Some(reason) = unavailable {
             pause.help_row(reason).disabled(true).dim(0.5)
         } else {
             pause.button_disabled(busy).on_press(move |s: &mut State| {
