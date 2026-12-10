@@ -1774,6 +1774,30 @@ struct TrackRun {
     stopped: bool,
 }
 
+/// A decoded chunk withheld from the transcript because it ends in a
+/// question mark: the next same-source chunk may prove the mark invented,
+/// so the seam is decoded again as one clip first (Hex #3724).
+struct HeldChunk {
+    source: Source,
+    start_ms: u64,
+    end_ms: u64,
+    samples: Vec<f32>,
+    text: String,
+}
+
+/// Publishes one entry to the shared live transcript and the rolling file.
+fn publish_entry(
+    folder: &MeetingFolder,
+    shared_entries: &Mutex<Vec<TranscriptEntry>>,
+    entry: TranscriptEntry,
+    first_error: &mut Option<String>,
+) {
+    lock(shared_entries).push(entry.clone());
+    if let Err(error) = folder.append_live(&entry) {
+        note_error(first_error, format!("live transcript: {error}"));
+    }
+}
+
 /// Transcribes queued chunks until the capture thread drops the queue sender,
 /// appending each non-empty reading to the live transcript. Entries are
 /// shared as they accumulate and each call is caught, so a panicking or
@@ -1799,10 +1823,86 @@ fn run_transcription(
     let mut first_failure: [Option<String>; 2] = [None, None];
     let mut attempted = 0_usize;
     let mut decoded_speech = 0_usize;
+    let mut held: Option<HeldChunk> = None;
     while let Ok(job) = jobs.recv() {
         let index = track_index(job.source);
         if fatal_error.is_some() || runs[index].stopped {
             continue;
+        }
+        // A held chunk ending in "?" is re-decoded together with this
+        // chunk when it is the next piece of the same track (Hex #3724:
+        // only the seam, never the whole recording again). If the seam
+        // decode fails, the held entry is published as first read and
+        // this chunk is decoded on its own below.
+        if let Some(held_chunk) = held.take() {
+            let mut seam_consumed = false;
+            if held_chunk.source == job.source
+                && crate::pause_seams::asks_at_seam(&held_chunk.text)
+            {
+                let mut combined = held_chunk.samples.clone();
+                combined.extend(job.samples.iter().copied());
+                let seam_chunk = Chunk {
+                    samples: &combined,
+                    sample_rate: ASR_SAMPLE_RATE,
+                    start_ms: held_chunk.start_ms,
+                    source: held_chunk.source,
+                };
+                let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    transcriber.transcribe(&seam_chunk, &hint)
+                }));
+                if let Ok(Ok(transcript)) = caught {
+                    runs[index].consecutive_failures = 0;
+                    let text = transcript.text.trim().to_owned();
+                    let unheard = !speech_level(&combined);
+                    let text = crate::silence_phrase::drop_silence_phrase(unheard, text);
+                    if !text.is_empty() {
+                        if transcript.salvaged {
+                            warnings.push(format!(
+                                "salvaged a truncated {} chunk at {} ms during \
+                                 transcription; its text may be incomplete",
+                                source_label(held_chunk.source),
+                                held_chunk.start_ms
+                            ));
+                        }
+                        if crate::pause_seams::asks_at_seam(&text) {
+                            held = Some(HeldChunk {
+                                source: held_chunk.source,
+                                start_ms: held_chunk.start_ms,
+                                end_ms: job.end_ms.max(held_chunk.start_ms),
+                                samples: combined,
+                                text,
+                            });
+                        } else {
+                            publish_entry(
+                                &folder,
+                                &shared_entries,
+                                TranscriptEntry {
+                                    source: held_chunk.source,
+                                    start_ms: held_chunk.start_ms,
+                                    end_ms: job.end_ms.max(held_chunk.start_ms),
+                                    text,
+                                },
+                                &mut first_error,
+                            );
+                        }
+                    }
+                    seam_consumed = true;
+                }
+            }
+            if seam_consumed {
+                continue;
+            }
+            publish_entry(
+                &folder,
+                &shared_entries,
+                TranscriptEntry {
+                    source: held_chunk.source,
+                    start_ms: held_chunk.start_ms,
+                    end_ms: held_chunk.end_ms,
+                    text: held_chunk.text,
+                },
+                &mut first_error,
+            );
         }
         attempted += 1;
         let chunk = Chunk {
@@ -1870,18 +1970,44 @@ fn run_transcription(
                     ));
                 }
                 decoded_speech += 1;
-                let entry = TranscriptEntry {
-                    source: job.source,
-                    start_ms: job.start_ms,
-                    end_ms: job.end_ms.max(job.start_ms),
-                    text,
-                };
-                lock(&shared_entries).push(entry.clone());
-                if let Err(error) = folder.append_live(&entry) {
-                    note_error(&mut first_error, format!("live transcript: {error}"));
+                if crate::pause_seams::asks_at_seam(&text) {
+                    // Withhold until the next chunk shows whether the
+                    // question mark is real (Hex #3724 seam re-decode).
+                    held = Some(HeldChunk {
+                        source: job.source,
+                        start_ms: job.start_ms,
+                        end_ms: job.end_ms.max(job.start_ms),
+                        samples: job.samples.clone(),
+                        text,
+                    });
+                    continue;
                 }
+                publish_entry(
+                    &folder,
+                    &shared_entries,
+                    TranscriptEntry {
+                        source: job.source,
+                        start_ms: job.start_ms,
+                        end_ms: job.end_ms.max(job.start_ms),
+                        text,
+                    },
+                    &mut first_error,
+                );
             }
         }
+    }
+    if let Some(held_chunk) = held {
+        publish_entry(
+            &folder,
+            &shared_entries,
+            TranscriptEntry {
+                source: held_chunk.source,
+                start_ms: held_chunk.start_ms,
+                end_ms: held_chunk.end_ms,
+                text: held_chunk.text,
+            },
+            &mut first_error,
+        );
     }
     let total_failed: usize = failed_chunks.iter().sum();
     for (index, source) in [Source::System, Source::Microphone].into_iter().enumerate() {
@@ -2430,6 +2556,46 @@ mod tests {
             }
             Ok(Transcript {
                 text: "real speech".to_owned(),
+                ..Transcript::default()
+            })
+        }
+    }
+
+    /// Scripted seam transcriber: the first speech chunk gains an
+    /// invented question mark, the seam re-decode (the combined clip,
+    /// longer than any single piece) answers as one sentence, and later
+    /// chunks answer `later <n>`.
+    struct SeamTranscriber {
+        calls: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl Transcriber for SeamTranscriber {
+        fn id(&self) -> &str {
+            "seam-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript::default());
+            }
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let text = match call {
+                1 => "Can you check whether the backup finished?".to_owned(),
+                2 => "Can you check whether the backup finished and then \
+                      send me the log."
+                    .to_owned(),
+                _ => format!("later {call}"),
+            };
+            Ok(Transcript {
+                text,
                 ..Transcript::default()
             })
         }
@@ -3129,6 +3295,55 @@ mod tests {
         assert!(
             !transcript.contains("Thank you"),
             "a stock phrase from a quiet piece must be dropped: {transcript}"
+        );
+    }
+
+    #[test]
+    fn a_question_mark_seam_is_redecoded_as_one_clip() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let factory_calls = Arc::clone(&calls);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(FixtureSource::new(
+                Source::Microphone,
+                ASR_SAMPLE_RATE,
+                &speech_audio(),
+                1_600,
+            ))),
+            None,
+            Box::new(move || {
+                Ok(Box::new(SeamTranscriber {
+                    calls: Arc::clone(&factory_calls),
+                }) as Box<dyn Transcriber>)
+            }),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Seam".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(
+            transcript.contains("finished and then send me the log."),
+            "the seam must be re-decoded as one clip: {transcript}"
+        );
+        assert!(
+            !transcript.contains("backup finished?"),
+            "the invented question mark must not survive the seam: {transcript}"
+        );
+        assert!(
+            calls.load(Ordering::SeqCst) >= 3,
+            "first chunk, seam re-decode, then later chunks"
         );
     }
 

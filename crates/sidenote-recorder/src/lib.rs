@@ -27,6 +27,7 @@ pub mod idle_sleep;
 pub mod languages;
 pub mod model_details;
 pub mod models;
+pub mod pause_seams;
 pub mod protocol;
 pub mod retention;
 pub mod segment;
