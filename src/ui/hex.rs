@@ -305,6 +305,10 @@ pub enum Msg {
     IndicatorChecked(bool),
 }
 
+/// Why a built-in start cannot run, without naming a missing piece: the
+/// precise detail stays in Settings, Recording and Audio.
+pub(super) const NATIVE_UNAVAILABLE: &str = "Built-in recorder is unavailable. The sidenote-asr worker or a GGUF model may be missing: see Settings, Meetings, Recording and Audio.";
+
 fn plain(e: &HexError) -> &'static str {
     match e {
         HexError::HexNotRunning => "Hex is not running.",
@@ -326,9 +330,7 @@ fn plain(e: &HexError) -> &'static str {
                 "Could not confirm this recording. Stop was not confirmed. Stop it from Hex."
             }
             Some("not-recording") => "Hex says no meeting is recording.",
-            Some("native-unavailable") => {
-                "Built-in recorder is unavailable. The sidenote-asr worker or a GGUF model may be missing: see Settings, Meetings, Recording and Audio."
-            }
+            Some("native-unavailable") => NATIVE_UNAVAILABLE,
             Some("native-not-recording") => "No built-in recording is active.",
             _ => "Hex could not do that.",
         },
@@ -1480,6 +1482,9 @@ impl State {
                                 live.generate_after_pause = true;
                             }
                             self.hex_check_stop();
+                            // The native stop completion is applied here, so
+                            // only now may the retained recorder be released.
+                            self.hex.native_recorder = None;
                         } else {
                             self.hex_spawn(|e| Msg::ObservedStatus(sample_status(|| e.status())));
                         }
@@ -1493,6 +1498,9 @@ impl State {
                                 start.resolved = Some((Instant::now(), false));
                                 self.hex.start_failure = Some(plain(&e));
                             } else {
+                                if !self.native_recording_active() {
+                                    self.hex.native_recorder = None;
+                                }
                                 self.hex_retire_start(plain(&e));
                                 return;
                             }
@@ -1515,6 +1523,13 @@ impl State {
                         });
                         if let Action::Stop(recording, _) = action {
                             self.hex_stop_failed(recording, &e, checked, applied);
+                            // Retain the native recorder while its recording
+                            // is still active so a repeated Stop reaches the
+                            // same backend; release it only on a terminal
+                            // outcome with nothing left recording.
+                            if !self.native_recording_active() {
+                                self.hex.native_recorder = None;
+                            }
                         }
                     }
                 }
@@ -1774,10 +1789,13 @@ impl State {
     /// matching active or persisted pending Start may claim the physical part;
     /// a retired or superseded completion never reaches here.
     fn hex_bind_confirmed_start(&mut self, command: &StartCommand, id: &str) {
+        // A native AcceptedConfirmed id is confirmed by the built-in backend
+        // itself, so the Hex ConfirmedStartId cap must not gate it.
+        let native_confirmed = self.native_backend_owns();
         if command.retired
             || command.recording != self.live.as_ref().map(|live| live.recording_id)
             || !sidenote::hex_engine::HexEngine::valid_recording_id(id)
-            || !self.hex.can(Feature::ConfirmedStartId)
+            || (!native_confirmed && !self.hex.can(Feature::ConfirmedStartId))
         {
             return;
         }
@@ -2018,9 +2036,58 @@ impl State {
         }
     }
 
-    /// The backend the persisted choice selects, for live start/stop/status/levels.
-    /// The native backend is the retained live recorder when one is recording.
+    /// Whether the retained built-in recorder owns a starting, recording or
+    /// finishing recording right now.
+    pub(super) fn native_recording_active(&self) -> bool {
+        self.hex.native_recorder.as_ref().is_some_and(|backend| {
+            matches!(
+                backend.status(),
+                Ok(sidenote_recorder::RecorderStatus::Starting(_)
+                    | sidenote_recorder::RecorderStatus::Recording { .. }
+                    | sidenote_recorder::RecorderStatus::Finishing(_))
+            )
+        })
+    }
+
+    /// Whether the retained built-in recorder confirms a recording is capturing.
+    pub(super) fn native_confirmed_recording(&self) -> bool {
+        self.hex.native_recorder.as_ref().is_some_and(|backend| {
+            matches!(
+                backend.status(),
+                Ok(sidenote_recorder::RecorderStatus::Recording { .. })
+            )
+        })
+    }
+
+    /// Whether the built-in backend, rather than Hex, owns stop and status:
+    /// the persisted choice selects it, or a retained recorder is active.
+    pub(super) fn native_backend_owns(&self) -> bool {
+        self.hex.recorder_choice == RecorderChoice::Native || self.native_recording_active()
+    }
+
+    /// Whether switching recorder choice must wait: some backend is starting,
+    /// recording or finishing, or a stop is still pending.
+    pub(super) fn recorder_choice_change_blocked(&self) -> bool {
+        self.hex_stop_pending()
+            || self.hex.start_command.is_some()
+            || self.hex_recording()
+            || self.hex_has_starting_target()
+            || self.native_recording_active()
+            || self
+                .hex
+                .state()
+                .is_some_and(|state| !stop::terminal(state) && state.recording.is_some())
+    }
+
+    /// The backend that owns live start/stop/status/levels: a retained native
+    /// recorder with an active recording wins over the persisted choice, so
+    /// stop and status always reach the backend holding the active id.
     pub(super) fn recorder_backend(&self) -> Arc<dyn sidenote::recorder::RecorderBackend> {
+        if self.native_recording_active()
+            && let Some(native) = &self.hex.native_recorder
+        {
+            return Arc::clone(native);
+        }
         match self.hex.recorder_choice {
             RecorderChoice::Hex => Arc::new(sidenote::recorder::hex_backend::HexBackend::new(
                 self.hex.engine.clone(),
@@ -2158,7 +2225,7 @@ impl State {
         generate_notes: bool,
         stop: impl FnOnce(&HexEngine, &str, &Capabilities) -> RecordStopResult + Send + 'static,
     ) {
-        if self.hex.recorder_choice == RecorderChoice::Native {
+        if self.native_backend_owns() {
             self.hex_submit_stop_native(displayed_id, generate_notes);
             return;
         }
@@ -2280,8 +2347,10 @@ impl State {
             });
             guard.finish(completion);
         }) {
+            // Keep the retained native recorder until the stop completion is
+            // applied in `hex_done`, so a failed stop can be retried against
+            // the same backend instance.
             self.hex.notes_stop_recording = generate_notes.then_some(recording);
-            self.hex.native_recorder = None;
         }
     }
 
@@ -2634,14 +2703,40 @@ pub fn start_blocked(s: &State) -> Option<&'static str> {
 }
 
 fn start_block_reason(s: &State) -> Option<&'static str> {
-    if cfg!(target_os = "linux") {
+    if s.hex.recorder_choice == RecorderChoice::Native {
+        // The built-in recorder works without Hex: only the update listener
+        // and the native backend's own readiness gate a start.
+        super::updates::listener_start_blocked(s).or_else(|| recorder_start_block_reason(s))
+    } else if cfg!(target_os = "linux") {
         Some(LINUX_OFF)
     } else {
         super::updates::listener_start_blocked(s).or_else(|| recorder_start_block_reason(s))
     }
 }
 
+/// Why a built-in start cannot run for the given backend readiness, ignoring
+/// every Hex install, capability and status gate.
+fn native_start_block_reason(
+    s: &State,
+    availability: sidenote_recorder::Availability,
+) -> Option<&'static str> {
+    if s.hex_stop_pending() {
+        Some(WAIT_FOR_STOP)
+    } else if s.native_recording_active() {
+        Some("Already recording")
+    } else if s.hex.record_busy {
+        Some("Working")
+    } else if availability != sidenote_recorder::Availability::Ready {
+        Some(NATIVE_UNAVAILABLE)
+    } else {
+        None
+    }
+}
+
 pub(in crate::ui) fn recorder_start_block_reason(s: &State) -> Option<&'static str> {
+    if s.native_backend_owns() {
+        return native_start_block_reason(s, sidenote::recorder::native_availability());
+    }
     let h = &s.hex;
     if s.hex_stop_pending() {
         Some(WAIT_FOR_STOP)
@@ -2675,6 +2770,22 @@ pub(in crate::ui) fn recorder_start_block_reason(s: &State) -> Option<&'static s
 
 /// Why the recording cannot be stopped right now.
 pub fn stop_blocked(s: &State) -> Option<&'static str> {
+    if s.native_backend_owns() {
+        // Exempt the built-in backend from every Hex-derived filter: stop
+        // availability keys off the active backend's own status.
+        if s.hex_stop_pending() {
+            return Some("Stop is already in progress. Check the meeting page.");
+        }
+        return match s.recorder_status() {
+            Ok(
+                sidenote_recorder::RecorderStatus::Starting(_)
+                | sidenote_recorder::RecorderStatus::Recording { .. }
+                | sidenote_recorder::RecorderStatus::Finishing(_),
+            ) => None,
+            Ok(sidenote_recorder::RecorderStatus::Idle) => Some("No built-in recording is active."),
+            Err(_) => Some(CHECKING_RECORDING),
+        };
+    }
     let h = &s.hex;
     if s.hex_stop_pending() {
         Some("Stop is already in progress. Check the meeting page.")

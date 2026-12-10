@@ -7,7 +7,7 @@
 
   "crates/sidenote-recorder/src/folder.rs": "d67a1cbaae942c4266ad089d44c29288810d11354f71de728bfe63cc660c0e92",
 
-  "crates/sidenote-recorder/src/session.rs": "0de6644708fda27ecf22443a8e8107c7a6ef4817adf7d448b1c50c32fedc5d49",
+  "crates/sidenote-recorder/src/session.rs": "f2d1de3f07ce872a8bb8416b9e3c5da6c542d584a6e620d1ea243aed4139b0ab",
 
   "crates/sidenote-sync/examples/linux_notes_root.rs": "f50e25e4160f6a61f728d69313148dc66d55d4a9339e9b3fb4979e5e28a08e89",
 
@@ -497,7 +497,7 @@
 
   "src/ui/final_refresh_proofs.rs": "eb798e7068ea13c8c508caed91421c542d36fafcefb54731651cc9c0a98684d5",
 
-  "src/ui/hex.rs": "54cf9fad03ec0f035a73f50994c485cd08d0e6e2defcfe45290e007b3866fedc",
+  "src/ui/hex.rs": "a28093225542149b11cc4590025bf14620018bab164a348e74d8332c67d6d74e",
 
   "src/ui/hex/connection/stop.rs": "a7722b5cd7a0781e5df92f3c96b9c2e6347d826dcbe3ee99e214e0ff379f54a3",
 

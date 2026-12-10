@@ -634,3 +634,225 @@ fn recorder_ready_duplicate_entry_keeps_the_pending_action_sequence() {
     assert_ne!(connection.action, pending);
     connection.finish_action();
 }
+
+/// A backend stub reporting one fixed status, for native routing tests.
+struct StubBackend {
+    status: sidenote_recorder::RecorderStatus,
+}
+
+impl sidenote_recorder::RecorderBackend for StubBackend {
+    fn kind(&self) -> sidenote_recorder::BackendKind {
+        sidenote_recorder::BackendKind::Native
+    }
+
+    fn availability(&self) -> sidenote_recorder::Availability {
+        sidenote_recorder::Availability::Ready
+    }
+
+    fn start(
+        &self,
+        _request: &sidenote_recorder::StartRequest,
+    ) -> Result<sidenote_recorder::RecordingId, sidenote_recorder::RecorderError> {
+        Err(sidenote_recorder::RecorderError::Busy)
+    }
+
+    fn stop(
+        &self,
+        _id: &sidenote_recorder::RecordingId,
+    ) -> Result<sidenote_recorder::StopReport, sidenote_recorder::RecorderError> {
+        Err(sidenote_recorder::RecorderError::NotRecording)
+    }
+
+    fn status(
+        &self,
+    ) -> Result<sidenote_recorder::RecorderStatus, sidenote_recorder::RecorderError> {
+        Ok(self.status.clone())
+    }
+
+    fn levels(
+        &self,
+    ) -> Result<Option<sidenote_recorder::Levels>, sidenote_recorder::RecorderError> {
+        Ok(None)
+    }
+}
+
+fn native_id() -> sidenote_recorder::RecordingId {
+    sidenote_recorder::RecordingId::new("1765262400000-7").unwrap()
+}
+
+#[test]
+fn native_start_gate_ignores_hex_and_keys_off_availability() {
+    let (mut state, mut client) = setup([], false);
+    client.poll(&mut state);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.caps = Some(Capabilities::default());
+    state.hex.installation = Installation::Missing;
+    state.hex.status = Some(Err(HexError::HexNotRunning));
+    assert_eq!(
+        super::super::native_start_block_reason(&state, sidenote_recorder::Availability::Ready),
+        None,
+        "a ready native backend starts with Hex down and no capabilities"
+    );
+    assert_eq!(
+        super::super::native_start_block_reason(
+            &state,
+            sidenote_recorder::Availability::Unavailable("no worker".into())
+        ),
+        Some(super::super::NATIVE_UNAVAILABLE)
+    );
+    assert_ne!(
+        super::super::recorder_start_block_reason(&state),
+        Some(super::super::CHECKING),
+        "Hex status gates must not leak into the native reason"
+    );
+}
+
+#[test]
+fn native_stop_and_status_route_to_the_backend_owning_the_recording() {
+    let (mut state, mut client) = setup([], false);
+    client.poll(&mut state);
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Recording {
+            id: native_id(),
+            started_at_ms: 1_765_262_400_000,
+        },
+    }));
+    assert_eq!(
+        state.hex.recorder_choice,
+        sidenote::core::RecorderChoice::Hex
+    );
+    assert_eq!(hex::stop_blocked(&state), None);
+    assert!(matches!(
+        state.recorder_status(),
+        Ok(sidenote_recorder::RecorderStatus::Recording { .. })
+    ));
+    assert!(state.native_confirmed_recording());
+    assert_eq!(
+        super::super::native_start_block_reason(&state, sidenote_recorder::Availability::Ready),
+        Some("Already recording")
+    );
+    assert!(state.recorder_choice_change_blocked());
+
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Idle,
+    }));
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    assert_eq!(
+        hex::stop_blocked(&state),
+        Some("No built-in recording is active.")
+    );
+    assert!(!state.recorder_choice_change_blocked());
+}
+
+#[test]
+fn native_confirmed_start_binds_without_the_hex_cap() {
+    crate::test_paths::isolate();
+    let (mut state, mut client) = setup([], false);
+    client.poll(&mut state);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.caps = Some(Capabilities::default());
+    assert!(!state.hex.can(Feature::ConfirmedStartId));
+    let root = sidenote::core::state_dir();
+    let meeting = sidenote::core::meeting_parts::Meeting::pending(
+        &root,
+        chrono::Utc::now().timestamp_millis(),
+    )
+    .unwrap();
+    let meeting_id = meeting.id.clone();
+    let mut live = crate::ui::live::Live::scene(crate::ui::live::Phase::Starting, None);
+    live.session = Some(meeting);
+    let recording = live.recording_id;
+    state.live = Some(live);
+    let command = super::super::StartCommand {
+        sequence: 1,
+        action: None,
+        recording: Some(recording),
+        meeting: Some(meeting_id.clone()),
+        retired: false,
+    };
+    state.hex_bind_confirmed_start(&command, "1765262400000-7");
+    let session = state.live.as_ref().unwrap().session.as_ref().unwrap();
+    assert_eq!(
+        session.pending_start_id.as_deref(),
+        Some("1765262400000-7"),
+        "a native AcceptedConfirmed id binds without the Hex cap"
+    );
+    // The shared test storage must not keep this pending record: a later
+    // test's sync scan would restore it as a live start.
+    let record_dir = root.join("local/meeting-parts");
+    let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.json")));
+    let _ = std::fs::remove_file(record_dir.join(format!("{meeting_id}.lock")));
+    let _ = std::fs::remove_dir_all(root.join("local/meeting-inputs").join(&meeting_id));
+}
+
+#[test]
+fn native_stop_completion_releases_the_recorder_only_when_applied() {
+    let (mut state, _client) = setup([], false);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Recording {
+            id: native_id(),
+            started_at_ms: 1_765_262_400_000,
+        },
+    }));
+    let started = Instant::now();
+    state.hex_begin_stop(0, started, true);
+    assert!(
+        state.hex.native_recorder.is_some(),
+        "queueing a stop must not release the retained recorder"
+    );
+    state.hex_done(
+        super::super::Action::Stop(0, super::super::StopReply::boxed(started, None)),
+        Ok(()),
+    );
+    assert!(
+        state.hex.native_recorder.is_none(),
+        "an applied successful stop releases the retained recorder"
+    );
+}
+
+#[test]
+fn native_failed_stop_retains_the_recorder_for_a_retry() {
+    crate::test_paths::isolate();
+    let (mut state, _client) = setup([], false);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Finishing(native_id()),
+    }));
+    let started = Instant::now();
+    state.hex_begin_stop(0, started, true);
+    state.hex_done(
+        super::super::Action::Stop(0, super::super::StopReply::boxed(started, None)),
+        Err(HexError::Failed {
+            code: Some("native-unavailable".into()),
+            stderr_summary: "Built-in recorder could not stop.",
+        }),
+    );
+    assert!(
+        state.hex.native_recorder.is_some(),
+        "a failed stop against a still-finishing backend keeps the same recorder for retry"
+    );
+}
+
+#[test]
+fn native_recording_confirms_the_live_start_without_hex_status() {
+    crate::test_paths::isolate();
+    let (mut state, _client) = setup([], false);
+    state.hex.recorder_choice = sidenote::core::RecorderChoice::Native;
+    state.hex.native_recorder = Some(std::sync::Arc::new(StubBackend {
+        status: sidenote_recorder::RecorderStatus::Recording {
+            id: native_id(),
+            started_at_ms: 1_765_262_400_000,
+        },
+    }));
+    state.live = Some(crate::ui::live::Live::scene(
+        crate::ui::live::Phase::Starting,
+        None,
+    ));
+    state.live_sync();
+    assert_eq!(
+        state.live.as_ref().unwrap().phase,
+        crate::ui::live::Phase::Recording,
+        "backend RecorderStatus::Recording counts as start confirmation"
+    );
+}

@@ -958,13 +958,26 @@ impl State {
             self.open_live();
             return;
         }
-        if hex::start_blocked(self).is_some() {
-            self.hex.connection.finish_action();
-            return;
-        }
-        if self.hex_status_unknown() || self.hex_start_needs_recheck() {
-            self.hex_recheck_start();
-            return;
+        if self.hex.recorder_choice == sidenote::core::RecorderChoice::Native
+            || self.native_backend_owns()
+        {
+            // The built-in recorder needs no Hex install, capabilities or
+            // status: `start_blocked` routes Native to
+            // `recorder_start_block_reason`, which gates it on the native
+            // backend's own availability instead.
+            if hex::start_blocked(self).is_some() {
+                self.hex.connection.finish_action();
+                return;
+            }
+        } else {
+            if hex::start_blocked(self).is_some() {
+                self.hex.connection.finish_action();
+                return;
+            }
+            if self.hex_status_unknown() || self.hex_start_needs_recheck() {
+                self.hex_recheck_start();
+                return;
+            }
         }
         if !self.live_begin(Phase::Starting, self.known_ids()) {
             self.hex.error = Some("Save these notes before starting another meeting.");
@@ -1060,6 +1073,7 @@ impl State {
             || live.source_lost
             || live.retirement_error.is_some()
             || self.hex_confirmed_recording()
+            || self.native_confirmed_recording()
         {
             return None;
         }
@@ -1093,9 +1107,11 @@ impl State {
         if self.live.is_none() && !self.hex.parts_restore_checked {
             return;
         }
-        let recording = self.hex_recording();
-        let confirmed = self.hex_confirmed_recording();
-        let running = self.hex_running();
+        let recording = self.hex_recording() || self.native_recording_active();
+        // A native `RecorderStatus::Recording` confirms the start just as a
+        // fresh Hex status does, without needing the Hex ConfirmedStartId cap.
+        let confirmed = self.hex_confirmed_recording() || self.native_confirmed_recording();
+        let running = self.hex_running() || self.native_recording_active();
         let busy = self.hex_record_busy();
         // A recording begun in Hex itself gets the same page and the same notes afterwards.
         if self.live.is_none() {

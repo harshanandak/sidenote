@@ -196,11 +196,51 @@ struct FinishFailure {
     retryable: bool,
 }
 
+/// The outcome of one in-flight start, shared with `stop` callers that
+/// arrive while the recorder is `Starting` so they wait for startup to
+/// resolve instead of reporting the recording missing.
+struct StartingShared {
+    outcome: Mutex<Option<Option<String>>>,
+    ready: Condvar,
+}
+
+impl StartingShared {
+    fn new() -> Self {
+        Self {
+            outcome: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn resolve(&self, failure: Option<String>) {
+        let mut guard = lock(&self.outcome);
+        if guard.is_none() {
+            *guard = Some(failure);
+        }
+        drop(guard);
+        self.ready.notify_all();
+    }
+
+    fn wait_outcome(&self) -> Option<String> {
+        let mut guard = lock(&self.outcome);
+        loop {
+            if let Some(outcome) = &*guard {
+                return outcome.clone();
+            }
+            guard = self
+                .ready
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+}
+
 /// Restores `Idle` when a start that entered `Starting` unwinds, such as a
 /// panicking factory, unless the start already moved on.
 struct StartingGuard<'a> {
     state: &'a Mutex<State>,
     id: RecordingId,
+    shared: Arc<StartingShared>,
     last_finished: Option<(RecordingId, Option<u64>)>,
     armed: bool,
 }
@@ -217,6 +257,9 @@ impl Drop for StartingGuard<'_> {
             *state = State::Idle {
                 last_finished: self.last_finished.take(),
             };
+            drop(state);
+            self.shared
+                .resolve(Some("recording failed to start".to_owned()));
         }
     }
 }
@@ -245,6 +288,7 @@ enum State {
     Starting {
         id: RecordingId,
         levels: Arc<LevelShared>,
+        shared: Arc<StartingShared>,
     },
     /// Capture and transcription threads are running.
     Recording { active: Box<Active> },
@@ -267,6 +311,7 @@ pub struct NativeRecorder {
     make_transcriber: Mutex<TranscriberFactory>,
     make_sources: Mutex<SourceFactory>,
     headless_sources: bool,
+    availability_probe: Option<Arc<dyn Fn() -> Availability + Send + Sync>>,
     hint: Mutex<LanguageHint>,
     state: Mutex<State>,
     join_timeout: Duration,
@@ -322,6 +367,22 @@ impl NativeRecorder {
         Self::construct(meetings_dir.into(), make_transcriber, make_sources, true)
     }
 
+    /// A recorder with caller-built transcribers and capture sources whose
+    /// [`RecorderBackend::availability`] is decided by `probe`, so callers
+    /// wrapping real factories can report worker/model/platform readiness
+    /// accurately instead of the headless default.
+    pub fn with_factories_and_availability_probe(
+        meetings_dir: impl Into<PathBuf>,
+        make_transcriber: TranscriberFactory,
+        make_sources: SourceFactory,
+        probe: impl Fn() -> Availability + Send + Sync + 'static,
+    ) -> Self {
+        let mut recorder =
+            Self::construct(meetings_dir.into(), make_transcriber, make_sources, true);
+        recorder.availability_probe = Some(Arc::new(probe));
+        recorder
+    }
+
     fn construct(
         meetings_dir: PathBuf,
         make_transcriber: TranscriberFactory,
@@ -333,6 +394,7 @@ impl NativeRecorder {
             make_transcriber: Mutex::new(make_transcriber),
             make_sources: Mutex::new(make_sources),
             headless_sources,
+            availability_probe: None,
             hint: Mutex::new(LanguageHint::default()),
             state: Mutex::new(State::Idle {
                 last_finished: None,
@@ -431,14 +493,17 @@ impl NativeRecorder {
                 retryable: true,
             });
         }
-        let mut terminal: Option<RecorderError> = None;
+        // A failed intermediate `transcribing` write is superseded by this
+        // final write: it must not force a `Failed` status or error result
+        // when the final manifest lands, so a settled stop reports the same
+        // success to its first and repeated callers.
         if let Some(message) = &transcribing_write_error {
-            manifest.status = MeetingStatus::Failed;
-            manifest.error = Some(format!("could not write manifest: {message}"));
-            terminal = Some(RecorderError::Other(format!(
-                "could not write manifest: {message}"
-            )));
-        } else if let Some(error) = &capture_error {
+            manifest.extra.insert(
+                "transcribing_manifest_error".to_owned(),
+                serde_json::Value::String(message.clone()),
+            );
+        }
+        if let Some(error) = &capture_error {
             manifest.status = if has_audio {
                 MeetingStatus::Interrupted
             } else {
@@ -475,20 +540,7 @@ impl NativeRecorder {
                 retryable: true,
             });
         }
-        match terminal {
-            Some(error) => Err(FinishFailure {
-                pending: rebuild(
-                    base,
-                    capture_error,
-                    transcription_error,
-                    coalesced,
-                    transcribing_write_error,
-                ),
-                error,
-                retryable: false,
-            }),
-            None => Ok(report),
-        }
+        Ok(report)
     }
 
     /// Applies a finishing attempt's outcome to the recorder state and any
@@ -670,6 +722,9 @@ impl RecorderBackend for NativeRecorder {
     }
 
     fn availability(&self) -> Availability {
+        if let Some(probe) = &self.availability_probe {
+            return probe();
+        }
         if self.headless_sources || cfg!(windows) {
             Availability::Ready
         } else {
@@ -683,6 +738,7 @@ impl RecorderBackend for NativeRecorder {
         let created_at_ms = now_ms();
         let id = new_recording_id(created_at_ms);
         let levels = Arc::new(LevelShared::default());
+        let starting_shared = Arc::new(StartingShared::new());
         let last_finished = {
             let mut state = lock(&self.state);
             match &*state {
@@ -691,18 +747,22 @@ impl RecorderBackend for NativeRecorder {
                     *state = State::Starting {
                         id: id.clone(),
                         levels: Arc::clone(&levels),
+                        shared: Arc::clone(&starting_shared),
                     };
                     previous
                 }
                 _ => return Err(RecorderError::Busy),
             }
         };
-        let restore_idle = |last_finished: Option<(RecordingId, Option<u64>)>| {
+        let restore_idle = |last_finished: Option<(RecordingId, Option<u64>)>,
+                            failure: &RecorderError| {
             *lock(&self.state) = State::Idle { last_finished };
+            starting_shared.resolve(Some(failure.to_string()));
         };
         let mut starting_guard = StartingGuard {
             state: &self.state,
             id: id.clone(),
+            shared: Arc::clone(&starting_shared),
             last_finished: last_finished.clone(),
             armed: true,
         };
@@ -734,11 +794,33 @@ impl RecorderBackend for NativeRecorder {
             app: None,
             extra: serde_json::Map::new(),
         };
+        // Build the transcriber before creating the folder or opening any
+        // capture source, so a missing worker/model fails without leaving a
+        // spurious failed folder or an opened device behind.
+        let transcriber = {
+            let mut make = lock(&self.make_transcriber);
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*make)()));
+            let result = match caught {
+                Ok(result) => result,
+                Err(payload) => Err(RecorderError::Other(format!(
+                    "transcriber factory panicked: {}",
+                    panic_message(&payload)
+                ))),
+            };
+            match result {
+                Ok(transcriber) => transcriber,
+                Err(error) => {
+                    restore_idle(last_finished, &error);
+                    return Err(error);
+                }
+            }
+        };
         let folder = match MeetingFolder::create(&self.meetings_dir, &manifest) {
             Ok(folder) => Arc::new(folder),
             Err(error) => {
-                restore_idle(last_finished);
-                return Err(error.into());
+                let recorder_error = RecorderError::from(error);
+                restore_idle(last_finished, &recorder_error);
+                return Err(recorder_error);
             }
         };
         let sources = {
@@ -756,27 +838,9 @@ impl RecorderBackend for NativeRecorder {
                 Ok(sources) => sources,
                 Err(error) => {
                     let surfaced = Self::fail_setup(&folder, &mut manifest, clock, &error);
-                    restore_idle(last_finished);
-                    return Err(surfaced.unwrap_or(error));
-                }
-            }
-        };
-        let transcriber = {
-            let mut make = lock(&self.make_transcriber);
-            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (*make)()));
-            let result = match caught {
-                Ok(result) => result,
-                Err(payload) => Err(RecorderError::Other(format!(
-                    "transcriber factory panicked: {}",
-                    panic_message(&payload)
-                ))),
-            };
-            match result {
-                Ok(transcriber) => transcriber,
-                Err(error) => {
-                    let surfaced = Self::fail_setup(&folder, &mut manifest, clock, &error);
-                    restore_idle(last_finished);
-                    return Err(surfaced.unwrap_or(error));
+                    let returned = surfaced.unwrap_or(error);
+                    restore_idle(last_finished, &returned);
+                    return Err(returned);
                 }
             }
         };
@@ -802,8 +866,9 @@ impl RecorderBackend for NativeRecorder {
                     "could not start the transcription thread: {error}"
                 ));
                 let surfaced = Self::fail_setup(&folder, &mut manifest, clock, &recorder_error);
-                restore_idle(last_finished);
-                return Err(surfaced.unwrap_or(recorder_error));
+                let returned = surfaced.unwrap_or(recorder_error);
+                restore_idle(last_finished, &returned);
+                return Err(returned);
             }
         };
         let stop = Arc::new(AtomicBool::new(false));
@@ -827,8 +892,9 @@ impl RecorderBackend for NativeRecorder {
                     RecorderError::Other(format!("could not start the capture thread: {error}"));
                 let _ = bounded_join(transcribe, self.join_timeout);
                 let surfaced = Self::fail_setup(&folder, &mut manifest, clock, &recorder_error);
-                restore_idle(last_finished);
-                return Err(surfaced.unwrap_or(recorder_error));
+                let returned = surfaced.unwrap_or(recorder_error);
+                restore_idle(last_finished, &returned);
+                return Err(returned);
             }
         };
         manifest.status = MeetingStatus::Recording;
@@ -838,8 +904,9 @@ impl RecorderBackend for NativeRecorder {
             let _ = bounded_join(transcribe, self.join_timeout);
             let recorder_error = RecorderError::from(error);
             let surfaced = Self::fail_setup(&folder, &mut manifest, clock, &recorder_error);
-            restore_idle(last_finished);
-            return Err(surfaced.unwrap_or(recorder_error));
+            let returned = surfaced.unwrap_or(recorder_error);
+            restore_idle(last_finished, &returned);
+            return Err(returned);
         }
         *lock(&self.state) = State::Recording {
             active: Box::new(Active {
@@ -855,6 +922,7 @@ impl RecorderBackend for NativeRecorder {
             }),
         };
         starting_guard.armed = false;
+        starting_shared.resolve(None);
         Ok(id)
     }
 
@@ -864,88 +932,111 @@ impl RecorderBackend for NativeRecorder {
             Retry(Box<PendingFinish>, Arc<FinishingShared>),
             AlreadyFinished(Option<u64>),
             Wait(Arc<FinishingShared>),
+            WaitStarting(Arc<StartingShared>),
             Missing,
         }
-        let mut state = lock(&self.state);
-        let action = match &*state {
-            State::Idle { last_finished } => match last_finished {
-                Some((last_id, duration)) if last_id == id => Action::AlreadyFinished(*duration),
-                _ => Action::Missing,
-            },
-            State::Starting { .. } => Action::Missing,
-            State::Finishing {
-                id: finishing_id,
-                shared,
-                ..
-            } => {
-                if finishing_id == id {
-                    Action::Wait(Arc::clone(shared))
-                } else {
-                    Action::Missing
+        loop {
+            let action = {
+                let mut state = lock(&self.state);
+                match &*state {
+                    State::Idle { last_finished } => match last_finished {
+                        Some((last_id, duration)) if last_id == id => {
+                            Action::AlreadyFinished(*duration)
+                        }
+                        _ => Action::Missing,
+                    },
+                    State::Starting {
+                        id: starting_id,
+                        shared,
+                        ..
+                    } => {
+                        if starting_id == id {
+                            Action::WaitStarting(Arc::clone(shared))
+                        } else {
+                            Action::Missing
+                        }
+                    }
+                    State::Finishing {
+                        id: finishing_id,
+                        shared,
+                        ..
+                    } => {
+                        if finishing_id == id {
+                            Action::Wait(Arc::clone(shared))
+                        } else {
+                            Action::Missing
+                        }
+                    }
+                    State::FinishFailed { pending } => {
+                        if pending.id == *id {
+                            let taken = std::mem::replace(
+                                &mut *state,
+                                State::Idle {
+                                    last_finished: None,
+                                },
+                            );
+                            let State::FinishFailed { pending } = taken else {
+                                return Err(RecorderError::Other(
+                                    "recorder state changed during stop".to_owned(),
+                                ));
+                            };
+                            let shared = Arc::new(FinishingShared::new());
+                            *state = State::Finishing {
+                                id: id.clone(),
+                                levels: Arc::clone(&pending.levels),
+                                shared: Arc::clone(&shared),
+                            };
+                            Action::Retry(pending, shared)
+                        } else {
+                            Action::Missing
+                        }
+                    }
+                    State::Recording { active } => {
+                        if active.id == *id {
+                            let taken = std::mem::replace(
+                                &mut *state,
+                                State::Idle {
+                                    last_finished: None,
+                                },
+                            );
+                            let State::Recording { active } = taken else {
+                                return Err(RecorderError::Other(
+                                    "recorder state changed during stop".to_owned(),
+                                ));
+                            };
+                            let shared = Arc::new(FinishingShared::new());
+                            *state = State::Finishing {
+                                id: id.clone(),
+                                levels: Arc::clone(&active.levels),
+                                shared: Arc::clone(&shared),
+                            };
+                            Action::Record(active, shared)
+                        } else {
+                            Action::Missing
+                        }
+                    }
                 }
-            }
-            State::FinishFailed { pending } => {
-                if pending.id == *id {
-                    let taken = std::mem::replace(
-                        &mut *state,
-                        State::Idle {
-                            last_finished: None,
-                        },
-                    );
-                    let State::FinishFailed { pending } = taken else {
-                        return Err(RecorderError::Other(
-                            "recorder state changed during stop".to_owned(),
-                        ));
-                    };
-                    let shared = Arc::new(FinishingShared::new());
-                    *state = State::Finishing {
+            };
+            match action {
+                Action::Record(active, shared) => return self.finish(active, shared, false),
+                Action::Retry(pending, shared) => return self.retry_finish(pending, shared),
+                Action::Wait(shared) => return shared.wait(),
+                Action::WaitStarting(shared) => {
+                    if let Some(failure) = shared.wait_outcome() {
+                        return Err(RecorderError::Other(failure));
+                    }
+                    continue;
+                }
+                Action::AlreadyFinished(duration_ms) => {
+                    return Ok(StopReport {
                         id: id.clone(),
-                        levels: Arc::clone(&pending.levels),
-                        shared: Arc::clone(&shared),
-                    };
-                    Action::Retry(pending, shared)
-                } else {
-                    Action::Missing
+                        duration_ms,
+                    });
                 }
+                Action::Missing => return Err(RecorderError::NotRecording),
             }
-            State::Recording { active } => {
-                if active.id == *id {
-                    let taken = std::mem::replace(
-                        &mut *state,
-                        State::Idle {
-                            last_finished: None,
-                        },
-                    );
-                    let State::Recording { active } = taken else {
-                        return Err(RecorderError::Other(
-                            "recorder state changed during stop".to_owned(),
-                        ));
-                    };
-                    let shared = Arc::new(FinishingShared::new());
-                    *state = State::Finishing {
-                        id: id.clone(),
-                        levels: Arc::clone(&active.levels),
-                        shared: Arc::clone(&shared),
-                    };
-                    Action::Record(active, shared)
-                } else {
-                    Action::Missing
-                }
-            }
-        };
-        drop(state);
-        match action {
-            Action::Record(active, shared) => self.finish(active, shared, false),
-            Action::Retry(pending, shared) => self.retry_finish(pending, shared),
-            Action::Wait(shared) => shared.wait(),
-            Action::AlreadyFinished(duration_ms) => Ok(StopReport {
-                id: id.clone(),
-                duration_ms,
-            }),
-            Action::Missing => Err(RecorderError::NotRecording),
         }
     }
-
     fn status(&self) -> Result<RecorderStatus, RecorderError> {
         Ok(match &*lock(&self.state) {
             State::Idle { .. } => RecorderStatus::Idle,
@@ -1204,7 +1295,11 @@ impl Pipeline {
         start_samples: usize,
         end_samples: usize,
     ) {
-        if !*open || samples.is_empty() {
+        if samples.is_empty() {
+            return;
+        }
+        if !*open {
+            self.dropped_chunks += 1;
             return;
         }
         let mut job = ChunkJob {
@@ -2327,5 +2422,182 @@ mod tests {
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&root.path().join(id.as_str()));
         assert!(manifest.microphone.samples > 0, "{manifest:?}");
+    }
+
+    #[test]
+    fn stop_during_starting_waits_for_startup_then_stops() {
+        let root = tempfile::tempdir().unwrap();
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let factory_release = Arc::clone(&release);
+        let recorder = Arc::new(NativeRecorder::with_factories(
+            root.path().to_path_buf(),
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+            Box::new(move |_request, _clock| {
+                let (lock, ready) = &*factory_release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = ready.wait(released).unwrap();
+                }
+                Ok(SourcePair {
+                    microphone: Some(Box::new(BlockingSource)),
+                    system: None,
+                })
+            }),
+        ));
+        let starter = Arc::clone(&recorder);
+        let start_handle = thread::spawn(move || {
+            starter.start(&StartRequest {
+                title: Some("Stop during start".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+        });
+        let mut starting_id = None;
+        wait_until("the recorder to be starting", || {
+            if let Ok(RecorderStatus::Starting(id)) = recorder.status() {
+                starting_id = Some(id);
+                true
+            } else {
+                false
+            }
+        });
+        let id = starting_id.unwrap();
+        let stopper = Arc::clone(&recorder);
+        let stop_id = id.clone();
+        let stop_handle = thread::spawn(move || stopper.stop(&stop_id));
+        thread::sleep(Duration::from_millis(150));
+        assert!(
+            !stop_handle.is_finished(),
+            "stop during Starting must wait for startup to resolve"
+        );
+        let (lock, ready) = &*release;
+        *lock.lock().unwrap() = true;
+        ready.notify_all();
+        let started = start_handle.join().unwrap().unwrap();
+        assert_eq!(started, id);
+        let report = stop_handle.join().unwrap().unwrap();
+        assert_eq!(report.id, id);
+        assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
+    }
+
+    #[test]
+    fn a_failed_transcribing_write_does_not_force_a_failed_finish() {
+        let root = tempfile::tempdir().unwrap();
+        let id = RecordingId::new("1765262400000-9").unwrap();
+        let mut base = MeetingManifest {
+            schema_version: SCHEMA_VERSION,
+            id: id.as_str().to_owned(),
+            title: "Transcribing write".to_owned(),
+            status: MeetingStatus::Transcribing,
+            created_at_ms: 1_765_262_400_000,
+            ended_at_ms: Some(1_765_262_401_000),
+            duration_ms: Some(1_000),
+            system: TrackManifest::default(),
+            microphone: TrackManifest::default(),
+            error: None,
+            app: None,
+            extra: serde_json::Map::new(),
+        };
+        base.system.file = "system.wav".to_owned();
+        base.microphone.file = "microphone.wav".to_owned();
+        let folder = Arc::new(MeetingFolder::create(root.path(), &base).unwrap());
+        let base_for_finish = base.clone();
+        let pending = Box::new(PendingFinish {
+            id: id.clone(),
+            folder: Arc::clone(&folder),
+            levels: Arc::new(LevelShared::default()),
+            base: base_for_finish,
+            coalesced: Vec::new(),
+            capture_error: None,
+            transcription_error: None,
+            has_audio: true,
+            interrupted_by_drop: false,
+            transcribing_write_error: Some("intermediate write failed".to_owned()),
+            duration_ms: 1_000,
+        });
+        let report = match NativeRecorder::attempt_finish(pending) {
+            Ok(report) => report,
+            Err(failure) => panic!("finish must succeed: {:?}", failure.error),
+        };
+        assert_eq!(report.id, id);
+        let manifest = read_manifest(folder.path());
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        assert_eq!(manifest.error, None);
+    }
+
+    #[test]
+    fn a_missing_transcriber_leaves_no_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let recorder = NativeRecorder::with_factories(
+            root.path().to_path_buf(),
+            Box::new(|| Err(RecorderError::Unavailable("no worker or model".to_owned()))),
+            Box::new(|_request, _clock| {
+                Ok(SourcePair {
+                    microphone: Some(Box::new(BlockingSource)),
+                    system: None,
+                })
+            }),
+        );
+        assert!(matches!(
+            recorder.start(&StartRequest::default()),
+            Err(RecorderError::Unavailable(_))
+        ));
+        assert_eq!(recorder.status().unwrap(), RecorderStatus::Idle);
+        assert_eq!(
+            fs::read_dir(root.path()).unwrap().count(),
+            0,
+            "no failed folder may be left when the transcriber is missing"
+        );
+    }
+
+    #[test]
+    fn availability_probe_overrides_the_headless_default() {
+        let root = tempfile::tempdir().unwrap();
+        let recorder = NativeRecorder::with_factories_and_availability_probe(
+            root.path().to_path_buf(),
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+            Box::new(|_request, _clock| {
+                Ok(SourcePair {
+                    microphone: None,
+                    system: None,
+                })
+            }),
+            || {
+                Availability::Unavailable(
+                    "native audio capture is only available on Windows".to_owned(),
+                )
+            },
+        );
+        assert!(matches!(
+            recorder.availability(),
+            Availability::Unavailable(_)
+        ));
+        let headless = fixture_recorder(root.path(), None, None);
+        assert_eq!(headless.availability(), Availability::Ready);
+    }
+
+    #[test]
+    fn send_job_counts_every_unsent_chunk_including_after_disconnect() {
+        let root = tempfile::tempdir().unwrap();
+        let mut pipeline = Pipeline::new(
+            Source::Microphone,
+            None,
+            root.path().join("microphone.wav"),
+            "microphone.wav",
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let mut open = true;
+        drop(receiver);
+        pipeline.send_job(&sender, &mut open, vec![0.1; 16], 0, 16);
+        assert_eq!(pipeline.dropped_chunks, 1);
+        assert!(!open);
+        pipeline.send_job(&sender, &mut open, vec![0.1; 16], 16, 32);
+        assert_eq!(
+            pipeline.dropped_chunks, 2,
+            "chunks after the disconnect must still be counted"
+        );
+        pipeline.send_job(&sender, &mut open, Vec::new(), 32, 32);
+        assert_eq!(pipeline.dropped_chunks, 2, "empty chunks are not drops");
     }
 }

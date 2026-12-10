@@ -286,8 +286,14 @@ pub(in crate::ui) fn parts_control(s: &State, p: Palette) -> Option<El> {
         let wire_id = crate::ui::hex::recording_id(s);
         let start_ms = crate::ui::hex::recording_start_ms(s);
         let pause = pill::logo(p, false, status);
-        let unavailable =
-            super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording());
+        // The built-in backend is exempt from the Hex-derived filter: its
+        // stop availability keys off its own recorder status, so an active
+        // native recording never disables Pause for a missing Hex.
+        let unavailable = if s.native_backend_owns() {
+            super::super::hex::stop_blocked(s)
+        } else {
+            super::super::hex::stop_blocked(s).filter(|_| !s.hex_running() && !s.hex_recording())
+        };
         let pause = if let Some(reason) = unavailable {
             pause.help_row(reason).disabled(true).dim(0.5)
         } else {

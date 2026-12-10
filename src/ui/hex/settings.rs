@@ -1818,6 +1818,10 @@ fn recorder_save_failed(s: &mut State) {
 }
 
 fn set_recorder_choice(s: &mut State, choice: RecorderChoice) {
+    if choice != s.hex.recorder_choice && s.recorder_choice_change_blocked() {
+        s.feature_error = Some("Stop the current recording before switching the recorder.".into());
+        return;
+    }
     match UiPrefs::save_recorder_choice(&s.store.root, choice) {
         Ok(()) => {
             s.hex.recorder_choice = choice;
@@ -1852,6 +1856,62 @@ fn set_recorder_system_audio(s: &mut State, system_audio: bool) {
 pub(super) fn refresh_recorder_microphones(s: &mut State) {
     s.hex.shell.recorder_microphones = sidenote::recorder::microphone_devices();
     s.hex.shell.recorder_microphones_loaded = true;
+    clear_saved_microphone_if_absent(s);
+}
+
+/// Clears the saved microphone when its endpoint id is absent from the
+/// loaded device list, so a stale id never silently selects nothing.
+fn clear_saved_microphone_if_absent(s: &mut State) {
+    let absent = s.hex.recorder_microphone.as_ref().is_some_and(|saved| {
+        !s.hex
+            .shell
+            .recorder_microphones
+            .iter()
+            .any(|(device, _)| device == saved)
+    });
+    if absent {
+        set_recorder_microphone(s, None);
+    }
+}
+
+/// Select labels for `devices`, keyed by endpoint id: duplicate names are
+/// disambiguated with their id so picking a label always picks one device.
+fn microphone_options(devices: &[(String, String)]) -> Vec<String> {
+    let mut options = vec!["System default".to_owned()];
+    for (id, name) in devices {
+        let duplicated = devices.iter().filter(|(_, other)| other == name).count() > 1;
+        options.push(if duplicated {
+            format!("{name} ({id})")
+        } else {
+            name.clone()
+        });
+    }
+    options
+}
+
+/// The endpoint id a chosen microphone label names, by exact label match
+/// against the id-keyed options rather than a first name match.
+fn microphone_id_for_label(devices: &[(String, String)], label: &str) -> Option<String> {
+    if label == "System default" {
+        return None;
+    }
+    let options = microphone_options(devices);
+    let index = options.iter().position(|option| option == label)?;
+    devices.get(index.checked_sub(1)?).map(|(id, _)| id.clone())
+}
+
+/// The microphone label for a saved endpoint id, or the system default.
+fn microphone_current_label<'a>(
+    devices: &'a [(String, String)],
+    saved: Option<&str>,
+    options: &'a [String],
+) -> &'a str {
+    let index = saved
+        .and_then(|id| devices.iter().position(|(device, _)| device == id))
+        .map(|position| position + 1);
+    index
+        .and_then(|index| options.get(index))
+        .map_or("System default", String::as_str)
 }
 
 fn recorder_picker(s: &State, p: Palette) -> El {
@@ -1916,15 +1976,9 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     let microphone = if devices.is_empty() {
         roles::CONTROL.line("System default", p.soft)
     } else {
-        let mut options = vec!["System default".to_owned()];
-        options.extend(devices.iter().map(|(_, name)| name.clone()));
-        let current = s
-            .hex
-            .recorder_microphone
-            .as_ref()
-            .and_then(|id| devices.iter().find(|(device, _)| device == id))
-            .map(|(_, name)| name.as_str())
-            .unwrap_or("System default");
+        let options = microphone_options(devices);
+        let current =
+            microphone_current_label(devices, s.hex.recorder_microphone.as_deref(), &options);
         Select::new("recorder-microphone-select", &options)
             .label("Microphone")
             .current(Some(current))
@@ -1940,16 +1994,7 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
             })
             .on_close(|s: &mut State| s.hex.select_open = None)
             .on_choose(|s: &mut State, value: &str, _: &mut Tx| {
-                let microphone = if value == "System default" {
-                    None
-                } else {
-                    s.hex
-                        .shell
-                        .recorder_microphones
-                        .iter()
-                        .find(|(_, name)| name == value)
-                        .map(|(id, _)| id.clone())
-                };
+                let microphone = microphone_id_for_label(&s.hex.shell.recorder_microphones, value);
                 set_recorder_microphone(s, microphone);
                 s.hex.select_open = None;
             })
@@ -5675,5 +5720,73 @@ pub(super) mod tests {
             RecorderChoice::Hex
         );
         assert_eq!(rt.state.feature_error, None);
+    }
+
+    #[test]
+    fn recorder_choice_change_is_blocked_while_hex_is_recording() {
+        let root = tempfile::tempdir().unwrap();
+        crate::test_paths::isolate();
+        let mut state = State::new();
+        state.store.root = root.path().to_path_buf();
+        state.hex.status = Some(Ok(crate::ui::ask_switch_tests::hex_engine_recording()));
+        assert!(state.recorder_choice_change_blocked());
+        set_recorder_choice(&mut state, RecorderChoice::Native);
+        assert_eq!(state.hex.recorder_choice, RecorderChoice::Hex);
+        assert_eq!(
+            state.feature_error.as_deref(),
+            Some("Stop the current recording before switching the recorder.")
+        );
+        assert_eq!(
+            UiPrefs::load(root.path()).recorder_choice,
+            RecorderChoice::Hex
+        );
+        // Re-selecting the current choice is not a change and stays allowed.
+        set_recorder_choice(&mut state, RecorderChoice::Hex);
+        assert_eq!(state.hex.recorder_choice, RecorderChoice::Hex);
+    }
+
+    #[test]
+    fn microphone_options_key_by_endpoint_id_and_clear_a_stale_saved_id() {
+        let devices = vec![
+            ("mic-1".to_owned(), "USB Mic".to_owned()),
+            ("mic-2".to_owned(), "USB Mic".to_owned()),
+            ("mic-3".to_owned(), "Headset".to_owned()),
+        ];
+        let options = microphone_options(&devices);
+        assert_eq!(
+            options,
+            vec![
+                "System default".to_owned(),
+                "USB Mic (mic-1)".to_owned(),
+                "USB Mic (mic-2)".to_owned(),
+                "Headset".to_owned(),
+            ]
+        );
+        assert_eq!(
+            microphone_id_for_label(&devices, "USB Mic (mic-2)"),
+            Some("mic-2".to_owned())
+        );
+        assert_eq!(
+            microphone_id_for_label(&devices, "Headset"),
+            Some("mic-3".to_owned())
+        );
+        assert_eq!(microphone_id_for_label(&devices, "System default"), None);
+        assert_eq!(
+            microphone_current_label(&devices, Some("mic-2"), &options),
+            "USB Mic (mic-2)"
+        );
+        assert_eq!(
+            microphone_current_label(&devices, Some("gone"), &options),
+            "System default"
+        );
+
+        let root = tempfile::tempdir().unwrap();
+        let mut state = State::new();
+        state.store.root = root.path().to_path_buf();
+        state.hex.recorder_microphone = Some("gone".to_owned());
+        state.hex.shell.recorder_microphones = devices;
+        clear_saved_microphone_if_absent(&mut state);
+        assert_eq!(state.hex.recorder_microphone, None);
+        assert_eq!(UiPrefs::load(root.path()).recorder_microphone, None);
     }
 }

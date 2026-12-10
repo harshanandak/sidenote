@@ -55,10 +55,11 @@ impl RecorderChoice {
 /// real capture sources. Construction never spawns the worker; that happens
 /// when a recording starts, through the transcriber factory.
 pub fn native_backend_with_dir(meetings_dir: PathBuf) -> Arc<dyn RecorderBackend> {
-    Arc::new(NativeRecorder::with_factories(
+    Arc::new(NativeRecorder::with_factories_and_availability_probe(
         meetings_dir,
         Box::new(worker_transcriber),
         Box::new(open_sources),
+        native_availability,
     ))
 }
 
@@ -132,19 +133,27 @@ fn worker_exe() -> Option<PathBuf> {
 /// An installed GGUF model from the app's model catalogue, with its kind.
 /// The catalogue currently resolves ONNX packs and Hex-runtime packs only, so
 /// this returns `None` until a GGUF pack is added to it.
-fn gguf_model() -> Option<(PathBuf, ModelKind)> {
-    for model in crate::core::model_catalog::catalog() {
-        let has_gguf = model.files.iter().any(|file| file.name.ends_with(".gguf"));
+/// The first usable GGUF entry, skipping entries that are not installed or
+/// carry no GGUF file instead of giving up on the whole catalogue.
+fn select_gguf_model(
+    entries: impl IntoIterator<Item = (String, bool, Option<Vec<PathBuf>>)>,
+) -> Option<(PathBuf, ModelKind)> {
+    for (id, has_gguf, paths) in entries {
         if !has_gguf {
             continue;
         }
-        let paths = crate::core::model_catalog::installed_model_paths(model.id).ok()??;
-        let path = paths
+        let Some(paths) = paths else {
+            continue;
+        };
+        let Some(path) = paths
             .into_iter()
-            .find(|path| path.extension().is_some_and(|ext| ext == "gguf"))?;
-        let kind = if model.id.contains("parakeet") {
+            .find(|path| path.extension().is_some_and(|ext| ext == "gguf"))
+        else {
+            continue;
+        };
+        let kind = if id.contains("parakeet") {
             ModelKind::Parakeet
-        } else if model.id.contains("whisper") {
+        } else if id.contains("whisper") {
             ModelKind::Whisper
         } else {
             ModelKind::Other
@@ -152,6 +161,21 @@ fn gguf_model() -> Option<(PathBuf, ModelKind)> {
         return Some((path, kind));
     }
     None
+}
+
+fn gguf_model() -> Option<(PathBuf, ModelKind)> {
+    select_gguf_model(
+        crate::core::model_catalog::catalog()
+            .iter()
+            .map(|model| {
+                let has_gguf = model.files.iter().any(|file| file.name.ends_with(".gguf"));
+                let paths = crate::core::model_catalog::installed_model_paths(model.id)
+                    .ok()
+                    .flatten();
+                (model.id.to_owned(), has_gguf, paths)
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// Whether the built-in recorder can start now, and what is missing if not.
@@ -248,6 +272,40 @@ mod tests {
             true,
         );
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn gguf_selection_skips_unusable_entries() {
+        let entries = vec![
+            ("onnx-only".to_owned(), false, None),
+            ("parakeet-missing".to_owned(), true, None),
+            (
+                "whisper-model".to_owned(),
+                true,
+                Some(vec![
+                    PathBuf::from("notes.txt"),
+                    PathBuf::from("model.gguf"),
+                ]),
+            ),
+        ];
+        let (path, kind) = select_gguf_model(entries).unwrap();
+        assert_eq!(path, PathBuf::from("model.gguf"));
+        assert_eq!(kind, ModelKind::Whisper);
+        let entries = vec![
+            (
+                "parakeet-model".to_owned(),
+                true,
+                Some(vec![PathBuf::from("a.onnx")]),
+            ),
+            (
+                "parakeet-model".to_owned(),
+                true,
+                Some(vec![PathBuf::from("b.gguf")]),
+            ),
+        ];
+        let (path, kind) = select_gguf_model(entries).unwrap();
+        assert_eq!(path, PathBuf::from("b.gguf"));
+        assert_eq!(kind, ModelKind::Parakeet);
     }
 
     #[test]
