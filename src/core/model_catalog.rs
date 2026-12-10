@@ -264,17 +264,19 @@ impl ModelStore {
         }
         // No proxy from the environment: an HTTPS_PROXY with a user and password would be sent
         // as Proxy-Authorization, possibly over plain HTTP. Nothing secret leaves this request.
-        let agent = ureq::Agent::config_builder()
-            .proxy(None)
-            .https_only(true)
-            .max_redirects(0)
-            .timeout_resolve(Some(Duration::from_secs(3)))
-            .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(15)))
-            .timeout_per_read(Some(Duration::from_secs(3)))
-            .timeout_recv_response(Some(Duration::from_secs(20)))
-            .build()
-            .new_agent();
+        // On Windows the agent caps HTTPS at TLS 1.2 (see `download_agent`).
+        let agent = download_agent(
+            ureq::Agent::config_builder()
+                .proxy(None)
+                .https_only(true)
+                .max_redirects(0)
+                .timeout_resolve(Some(Duration::from_secs(3)))
+                .http_status_as_error(false)
+                .timeout_connect(Some(Duration::from_secs(15)))
+                .timeout_per_read(Some(Duration::from_secs(3)))
+                .timeout_recv_response(Some(Duration::from_secs(20)))
+                .build(),
+        );
         let mut completed = 0;
         for f in m.files {
             check()?;
@@ -409,6 +411,20 @@ impl ModelStore {
 /// Integration seam for the pipeline lane, using the existing legacy-aware state_dir().
 pub fn installed_model_paths(id: &str) -> io::Result<Option<Vec<PathBuf>>> {
     ModelStore::default().installed_paths(id)
+}
+/// The agent model downloads use. On Windows its HTTPS stops at TLS 1.2:
+/// through some managed proxies, TLS 1.3 connections failed mid-download
+/// while TLS 1.2 succeeded (Hex #3593, ported in `core::tls12`). Elsewhere
+/// ureq's own connections and TLS are used unchanged.
+fn download_agent(config: ureq::config::Config) -> ureq::Agent {
+    #[cfg(windows)]
+    {
+        crate::core::tls12::agent(config)
+    }
+    #[cfg(not(windows))]
+    {
+        config.new_agent()
+    }
 }
 fn reject_link(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path).is_ok_and(|m| crate::platform::linked(&m)) {
