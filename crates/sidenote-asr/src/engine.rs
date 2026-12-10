@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use sidenote_recorder::ASR_SAMPLE_RATE;
+use sidenote_recorder::segment::{FRAME_SAMPLES, SpeechFrames};
 use transcribe_cpp::{
     Backend, Capabilities, DeviceType, Error, Feature, Model, ModelOptions,
     ParakeetVocabularyOptions, RunExtension, RunOptions, SessionOptions, TimestampKind,
@@ -384,8 +385,11 @@ impl OfflineGgufSession {
                     partial: None,
                 });
             }
-            if chunking && !chunk_may_hold_speech(part, vad.as_deref_mut()) {
-                continue;
+            if chunking {
+                let unheard = detector_heard_nothing(part, vad.as_deref_mut());
+                if !worth_decoding(unheard, part) {
+                    continue;
+                }
             }
             let padded: Cow<[f32]> = if self.parakeet && part.len() < PREWARM_SAMPLES {
                 let mut owned = part.to_vec();
@@ -460,6 +464,36 @@ fn chunk_may_hold_speech(samples: &[f32], vad: Option<&mut SpeechDetector>) -> b
         Some(detector) => detector.contains_speech(samples) != Some(false),
         None => true,
     }
+}
+
+/// Whether the speech detector ran and heard no speech in `samples`, so the
+/// piece reaches the decoder only by its level ([`worth_decoding`]).
+/// Adapted from Hex `detector_heard_nothing` (MIT, #3502).
+fn detector_heard_nothing(samples: &[f32], vad: Option<&mut SpeechDetector>) -> bool {
+    !chunk_may_hold_speech(samples, vad)
+}
+
+/// Whether a chunk or the tail after the last one goes to the decoder.
+/// The speech detector alone misses short, soft last words ("they can't
+/// be", "way too token heavy") on a few hundred milliseconds of audio, and a
+/// skipped tail drops them from the transcript. Audio with any frame at
+/// speech level is decoded; only a piece that is quiet by both measures is
+/// skipped. Adapted from Hex `worth_decoding` (MIT, #3502); `unheard` is
+/// [`detector_heard_nothing`] for the same samples.
+fn worth_decoding(unheard: bool, samples: &[f32]) -> bool {
+    !unheard || speech_level(samples)
+}
+
+/// Whether any frame rises to speech over the piece's own noise floor.
+/// Adapted from Hex `speech_level` (MIT, #3502), over the recorder's
+/// `SpeechFrames` classifier.
+fn speech_level(samples: &[f32]) -> bool {
+    let mut frames = SpeechFrames::default();
+    samples
+        .as_chunks::<FRAME_SAMPLES>()
+        .0
+        .iter()
+        .any(|frame| frames.classify(frame).speech)
 }
 
 /// Keeps the run's own result whatever recreating the next session did: a
@@ -1085,6 +1119,35 @@ mod tests {
         assert_eq!(chunk_offset_ms(2, 480_000), 60_000);
         assert_eq!(chunk_offset_ms(3, 16_000), 3_000);
         assert_eq!(chunk_offset_ms(1, 0), 0);
+    }
+
+    /// Deterministic noise at a target RMS level in dBFS (the recorder
+    /// segment tests' generator, duplicated for this crate).
+    fn noise(duration_ms: usize, level_db: f32, seed: &mut u32) -> Vec<f32> {
+        let amplitude = 10f32.powf(level_db / 20.0) * 3f32.sqrt();
+        (0..duration_ms * 16)
+            .map(|_| {
+                *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                amplitude * ((*seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_last_word_the_detector_misses_is_still_decoded() {
+        // The pause the cut sat in, then a short soft word, then the tail:
+        // the level hears it even though the detector did not.
+        let mut seed = 5;
+        let mut tail = noise(300, -60.0, &mut seed);
+        tail.extend(noise(250, -30.0, &mut seed));
+        tail.extend(noise(200, -60.0, &mut seed));
+        assert!(speech_level(&tail));
+        assert!(worth_decoding(true, &tail));
+        // Room noise alone the detector hears nothing in stays skipped.
+        assert!(!speech_level(&noise(800, -60.0, &mut seed)));
+        assert!(!worth_decoding(true, &noise(800, -60.0, &mut seed)));
+        // A piece the detector did hear always goes to the decoder.
+        assert!(worth_decoding(false, &noise(800, -60.0, &mut seed)));
     }
 
     #[test]
