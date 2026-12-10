@@ -78,6 +78,36 @@ fn instant_from_started_at_ms(started_at_ms: u64) -> Instant {
     .unwrap_or(now)
 }
 
+/// How long the watcher waits between polls: the caller's `poll` while a
+/// meeting is shown, backing off to at least [`IDLE_POLL`] while idle so an
+/// idle watcher does not wake the process several times a second
+/// (adapted from Hex's idle backoff, MIT, hex 12157b471).
+pub const IDLE_POLL: Duration = Duration::from_secs(2);
+
+/// Unchanged idle polls before the backoff above applies.
+pub const IDLE_BACKOFF_AFTER_POLLS: u32 = 4;
+
+/// The poll delay for one watcher iteration.
+pub fn poll_delay(poll: Duration, idle: bool) -> Duration {
+    if idle { poll.max(IDLE_POLL) } else { poll }
+}
+
+/// Sleeps in short slices so `shutdown` lands promptly even during the
+/// idle backoff.
+fn sleep_poll(delay: Duration, shutdown: &AtomicBool) {
+    let deadline = Instant::now() + delay;
+    loop {
+        if shutdown.load(Ordering::Relaxed) {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
 /// Sends `status` without ever blocking past `shutdown`: a full channel is
 /// retried briefly, and setting `shutdown` (or dropping the receiver) ends
 /// the send. Returns whether the status was delivered.
@@ -124,6 +154,7 @@ pub fn spawn_watcher(
         .spawn(move || {
             let mut shown = LiveStatus::Idle;
             let mut sent_idle = false;
+            let mut idle_polls = 0_u32;
             while !shutdown.load(Ordering::Relaxed) {
                 let status = backend.status().unwrap_or(RecorderStatus::Idle);
                 let mut next = shown.clone();
@@ -140,7 +171,18 @@ pub fn spawn_watcher(
                     }
                     sent_idle = true;
                 }
-                thread::sleep(poll);
+                // Back off only once idle has held for a few polls, so a
+                // recording that starts right after an idle spell is still
+                // picked up at the caller's poll rate first.
+                if matches!(shown, LiveStatus::Idle) {
+                    idle_polls = idle_polls.saturating_add(1);
+                } else {
+                    idle_polls = 0;
+                }
+                sleep_poll(
+                    poll_delay(poll, idle_polls >= IDLE_BACKOFF_AFTER_POLLS),
+                    &shutdown,
+                );
             }
         });
     match watcher {
@@ -193,6 +235,25 @@ mod tests {
         fn levels(&self) -> Result<Option<crate::backend::Levels>, RecorderError> {
             Ok(None)
         }
+    }
+
+    /// Idle wakeups (hex 12157b471): the watcher backs off to 2 s while
+    /// idle and polls at the caller's rate while a meeting is shown.
+    #[test]
+    fn idle_polls_back_off_and_active_polls_do_not() {
+        assert_eq!(
+            poll_delay(Duration::from_millis(250), true),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            poll_delay(Duration::from_millis(250), false),
+            Duration::from_millis(250)
+        );
+        // A slower caller poll is never shortened.
+        assert_eq!(
+            poll_delay(Duration::from_secs(5), true),
+            Duration::from_secs(5)
+        );
     }
 
     #[test]
