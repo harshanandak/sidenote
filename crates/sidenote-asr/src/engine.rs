@@ -24,6 +24,11 @@ use crate::vad::SpeechDetector;
 
 /// Samples in 1.5 s of silence: what loading runs to warm a model.
 const PREWARM_SAMPLES: usize = 24_000;
+/// 8 s of silence: what Auto times the GPU and the CPU on before it picks the
+/// CPU. On a 1.5 s run a GPU's fixed cost per run can outweigh the work, so a
+/// GPU that ran real transcription faster lost by 12 ms and was marked slow
+/// (Hex #3503, adapted from hex 45ae4612f).
+const COMPARE_SAMPLES: usize = 8 * 16_000;
 /// Longest clip one model run takes whole; longer audio is chunked here and
 /// the word times are offset back to the request's chunk start.
 const RUN_CHUNK_SAMPLES: usize = 30 * 16_000;
@@ -155,6 +160,17 @@ fn max_audio_chunk_samples(arch: &str, max_audio_ms: i64) -> Option<usize> {
         _ => maximum_ms,
     };
     maximum_ms.checked_mul(usize::try_from(ASR_SAMPLE_RATE / 1_000).ok()?)
+}
+
+/// The Auto comparison on an 8 s run: the CPU wins only when it was
+/// actually faster, so a tie keeps the GPU (Hex #3504).
+fn auto_choose_cpu(gpu_ms: u128, cpu_ms: u128) -> bool {
+    cpu_ms < gpu_ms
+}
+
+/// The comparison length capped at the longest clip one run takes whole.
+fn capped_compare_samples(max_audio_samples: Option<usize>, samples: usize) -> usize {
+    max_audio_samples.map_or(samples, |max| samples.min(max))
 }
 
 /// Whether `languages` (empty meaning language-agnostic) covers `primary`.
@@ -712,6 +728,9 @@ pub(crate) struct AsrEngine {
 impl AsrEngine {
     /// Loads `model_path` on the GPU when `gpu` asks for it, falling back to
     /// the CPU when the GPU load or its warm-up run fails, as Hex falls back.
+    /// A GPU load that lands on the GPU is then timed against the CPU on an
+    /// 8 s run ([`Self::or_faster_cpu`]); Sidenote keeps no GPU-health marker,
+    /// so the choice applies to this load only.
     pub(crate) fn load(
         kind: sidenote_recorder::protocol::ModelKind,
         model_path: &str,
@@ -721,12 +740,55 @@ impl AsrEngine {
         ensure_backends()?;
         if gpu {
             match Self::load_on(kind, model_path, &vocabulary, Backend::Auto, true) {
-                Ok(engine) => Ok(engine),
+                Ok(engine) => Ok(engine.or_faster_cpu(kind, model_path, &vocabulary)),
                 Err(_) => Self::load_on(kind, model_path, &vocabulary, Backend::Cpu, true),
             }
         } else {
             Self::load_on(kind, model_path, &vocabulary, Backend::Cpu, false)
         }
+    }
+
+    /// Times this GPU engine and a CPU copy of the same model on
+    /// [`COMPARE_SAMPLES`] of silence and keeps the faster one. Any failure
+    /// to time keeps the GPU engine, as Hex keeps it. An Auto load that
+    /// already landed on the CPU has nothing to compare.
+    fn or_faster_cpu(
+        self,
+        kind: sidenote_recorder::protocol::ModelKind,
+        model_path: &str,
+        vocabulary: &[String],
+    ) -> Self {
+        if self.backend_label == "cpu" {
+            return self;
+        }
+        let mut gpu = self;
+        let Ok(gpu_ms) = gpu.time_silence(COMPARE_SAMPLES) else {
+            return gpu;
+        };
+        let mut cpu = match Self::load_on(kind, model_path, vocabulary, Backend::Cpu, true) {
+            Ok(cpu) => cpu,
+            Err(_) => return gpu,
+        };
+        let Ok(cpu_ms) = cpu.time_silence(COMPARE_SAMPLES) else {
+            return gpu;
+        };
+        eprintln!(
+            "sidenote-asr: timed a warm 8 s run on the GPU ({gpu_ms} ms) and the CPU ({cpu_ms} ms)"
+        );
+        if auto_choose_cpu(gpu_ms, cpu_ms) {
+            cpu
+        } else {
+            gpu
+        }
+    }
+
+    /// Times `samples` of silence through the warm model, in milliseconds,
+    /// capped at the longest clip the model takes in one run.
+    fn time_silence(&mut self, samples: usize) -> Result<u128, Error> {
+        let samples = capped_compare_samples(self.max_audio_samples, samples);
+        let started = Instant::now();
+        self.warm_on_silence_for(samples)?;
+        Ok(started.elapsed().as_millis())
     }
 
     fn load_on(
@@ -819,10 +881,16 @@ impl AsrEngine {
     /// generation cap on silence still ran the whole graph, so that counts as
     /// a warm model, not a failed device.
     fn warm_on_silence(&mut self) -> Result<(), Error> {
+        self.warm_on_silence_for(PREWARM_SAMPLES)
+    }
+
+    /// [`Self::warm_on_silence`] with `samples` of silence, for the 8 s
+    /// Auto comparison run.
+    fn warm_on_silence_for(&mut self, samples: usize) -> Result<(), Error> {
         let options = self.base_options.clone();
         match self
             .session
-            .run(&vec![0.0; PREWARM_SAMPLES], &options, RunKind::Warmup)
+            .run(&vec![0.0; samples], &options, RunKind::Warmup)
             .0
         {
             Ok(_) => Ok(()),
@@ -1077,6 +1145,25 @@ mod tests {
         assert_eq!(
             max_audio_chunk_samples("cohere_asr", 400_000),
             Some(560_000)
+        );
+    }
+
+    /// Auto's GPU-or-CPU choice (hex 45ae4612f, #3504): timed on 8 s, the
+    /// CPU wins only when actually faster; a tie keeps the GPU.
+    #[test]
+    fn auto_comparison_times_eight_seconds_and_keeps_the_gpu_on_a_tie() {
+        assert_eq!(COMPARE_SAMPLES, 8 * 16_000);
+        assert!(auto_choose_cpu(300, 299));
+        assert!(!auto_choose_cpu(300, 300));
+        assert!(!auto_choose_cpu(300, 301));
+        assert_eq!(capped_compare_samples(None, COMPARE_SAMPLES), 128_000);
+        assert_eq!(
+            capped_compare_samples(Some(60_000), COMPARE_SAMPLES),
+            60_000
+        );
+        assert_eq!(
+            capped_compare_samples(Some(200_000), COMPARE_SAMPLES),
+            COMPARE_SAMPLES
         );
     }
 
