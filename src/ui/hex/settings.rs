@@ -2054,11 +2054,22 @@ fn recording_audio(s: &State, k: &Kit, p: Palette, layer: &mut Vec<El>) -> El {
     out
 }
 
-/// The built-in recorder's speech-model download: the pinned Parakeet GGUF (Hex's catalog pin, ported in `sidenote-recorder`), installed through the same verified store as the meeting models. Hidden once any GGUF speech model is installed; a lone `.part` file still offers Resume.
+/// The built-in recorder's speech-model download: the pinned Parakeet GGUF (Hex's catalog pin, ported in `sidenote-recorder`), installed through the same verified store as the meeting models. Hidden once Sidenote's own store holds any GGUF speech model; a model available only in Hex's folder is shown ready and shared read-only instead, and a lone `.part` file still offers Resume.
 fn recorder_gguf_download(s: &State, p: Palette) -> El {
     let id = sidenote::recorder::NATIVE_GGUF_MODEL_ID;
-    if s.models.any_gguf_installed() {
+    if s.models.any_gguf_installed_own() {
         return rune::el();
+    }
+    if s.models.gguf_shared_from_hex() {
+        return setting_row(
+            s,
+            "recorder-gguf-row",
+            "Speech model",
+            "Uses a verified GGUF speech model already on this PC in Hex's models folder. Nothing is copied or changed there; download Sidenote's own copy only if Hex is removed.",
+            roles::CONTROL.line("Ready (shared from Hex)", p.ok),
+            true,
+            p,
+        );
     }
     let bytes = sidenote::core::model_catalog::model(id).map_or(0, |model| model.bytes());
     let partial = s.models.has_partial(id);

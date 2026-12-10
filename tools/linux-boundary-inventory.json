@@ -9,6 +9,8 @@
 
   "crates/sidenote-recorder/src/gguf_header.rs": "e05a7996f0744396a5b98e98aef274ef9c5b2a61e27f3ca0cde453e1647d21df",
 
+  "crates/sidenote-recorder/src/hex_models.rs": "b904ffdb41078b0ff7c38389d8cbce8e0785e817d6bc54cf896e39c0ea23bb75",
+
   "crates/sidenote-recorder/src/session.rs": "6ef43fe37f8274d8b1171de66bfd304cd2e5aedadb9e146ad4386dfd81d9ef42",
 
   "crates/sidenote-recorder/src/watcher.rs": "cd6c0cf6883658b0c355600b5ba161faffa893a5acb8b7676287772ded2d51e7",
