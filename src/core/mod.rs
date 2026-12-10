@@ -60,6 +60,8 @@ pub mod settle;
 pub mod speech_jobs;
 #[cfg(target_os = "linux")]
 pub mod speech_sessions;
+#[cfg(windows)]
+pub(crate) mod tls12;
 pub use paths::{configure_paths, is_proof_path};
 pub mod agent_tools;
 mod device;
