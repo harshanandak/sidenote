@@ -81,6 +81,7 @@ pub fn read(path: &Path) -> Result<GgufHeader> {
     let length = file.metadata()?.len();
     let mut reader = Reader {
         inner: BufReader::new(file),
+        length,
     };
     let header = reader.header()?;
     if header.data_end > length {
@@ -94,6 +95,8 @@ pub fn read(path: &Path) -> Result<GgufHeader> {
 
 struct Reader<R> {
     inner: R,
+    /// The file's length; a skip past it means the header is cut short.
+    length: u64,
 }
 
 impl<R: Read + Seek> Reader<R> {
@@ -147,9 +150,7 @@ impl<R: Read + Seek> Reader<R> {
                         }
                         header.string_arrays.insert(key, values);
                     } else {
-                        for _ in 0..count {
-                            self.skip_value(item, 0)?;
-                        }
+                        self.skip_array(item, count, 0)?;
                     }
                 }
                 kind => self.skip_value(kind, 0)?,
@@ -198,17 +199,16 @@ impl<R: Read + Seek> Reader<R> {
         if depth > MAX_NESTING {
             bail!("its metadata is nested too deeply to read");
         }
-        let width = match kind {
-            0 | 1 | 7 => 1,
-            2 | 3 => 2,
-            4..=6 => 4,
-            10..=12 => 8,
+        if let Some(width) = fixed_width(kind) {
+            return self.skip(width);
+        }
+        match kind {
             8 => {
                 let length = self.u64()?;
                 if length > MAX_STRING {
                     bail!("its metadata holds a string too long to read");
                 }
-                return self.skip(length);
+                self.skip(length)
             }
             9 => {
                 let item = self.u32()?;
@@ -216,19 +216,35 @@ impl<R: Read + Seek> Reader<R> {
                 if count > MAX_ARRAY {
                     bail!("its metadata holds an array too long to read");
                 }
-                for _ in 0..count {
-                    self.skip_value(item, depth + 1)?;
-                }
-                return Ok(());
+                self.skip_array(item, count, depth + 1)
             }
             kind => bail!("its metadata has an unknown value type {kind}"),
-        };
-        self.skip(width)
+        }
     }
 
+    /// Skips `count` values of `item`; fixed-width items go in one seek, so a
+    /// tiny file claiming a huge array is refused at once instead of being
+    /// walked element by element.
+    fn skip_array(&mut self, item: u32, count: u64, depth: u32) -> Result<()> {
+        if let Some(width) = fixed_width(item) {
+            let bytes = width
+                .checked_mul(count)
+                .ok_or_else(|| eyre!("its header is corrupt"))?;
+            return self.skip(bytes);
+        }
+        for _ in 0..count {
+            self.skip_value(item, depth)?;
+        }
+        Ok(())
+    }
+
+    /// Seeks `bytes` ahead; seeking past the end succeeds, so the end is
+    /// checked against the file length.
     fn skip(&mut self, bytes: u64) -> Result<()> {
         let skip = i64::try_from(bytes).map_err(|_| eyre!("its header is corrupt"))?;
-        self.inner.seek(SeekFrom::Current(skip))?;
+        if self.inner.seek(SeekFrom::Current(skip))? > self.length {
+            bail!("its header is cut short");
+        }
         Ok(())
     }
 
@@ -262,6 +278,17 @@ impl<R: Read + Seek> Reader<R> {
             .read_exact(&mut bytes)
             .map_err(|_| eyre!("its header is cut short"))?;
         Ok(bytes)
+    }
+}
+
+/// Bytes one metadata value of `kind` takes, for the fixed-width kinds.
+fn fixed_width(kind: u32) -> Option<u64> {
+    match kind {
+        0 | 1 | 7 => Some(1),
+        2 | 3 => Some(2),
+        4..=6 => Some(4),
+        10..=12 => Some(8),
+        _ => None,
     }
 }
 
@@ -350,6 +377,7 @@ pub mod tests {
         let length = bytes.len() as u64;
         let header = Reader {
             inner: std::io::Cursor::new(bytes),
+            length,
         }
         .header()?;
         if header.data_end > length {
@@ -442,5 +470,25 @@ pub mod tests {
             read_bytes(header).unwrap_err().to_string(),
             "its header is cut short"
         );
+    }
+
+    #[test]
+    fn a_huge_array_in_a_tiny_file_is_refused_at_once() {
+        let mut bytes = b"GGUF".to_vec();
+        bytes.extend(3_u32.to_le_bytes());
+        bytes.extend(0_u64.to_le_bytes());
+        bytes.extend(1_u64.to_le_bytes());
+        let key = b"tokenizer.ggml.token_type";
+        bytes.extend((key.len() as u64).to_le_bytes());
+        bytes.extend(key);
+        bytes.extend(9_u32.to_le_bytes());
+        bytes.extend(0_u32.to_le_bytes());
+        bytes.extend((1_u64 << 26).to_le_bytes());
+        let started = std::time::Instant::now();
+        assert_eq!(
+            read_bytes(bytes).unwrap_err().to_string(),
+            "its header is cut short"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 }
