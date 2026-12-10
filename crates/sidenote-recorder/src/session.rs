@@ -14,7 +14,7 @@ use std::{
     path::PathBuf,
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -64,6 +64,20 @@ pub type TranscriberFactory =
 /// Opens the capture sources for one recording on the shared capture clock.
 pub type SourceFactory =
     Box<dyn FnMut(&StartRequest, Instant) -> Result<SourcePair, RecorderError> + Send>;
+
+/// Reads the shared capture clock in microseconds, the clock sources stamp
+/// [`Packet::arrival_us`](crate::capture::Packet) on.
+pub type CaptureClock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// Paused time on the capture clock, shared with the capture thread so the
+/// tracks leave paused spans out instead of padding them as device gaps.
+#[derive(Default)]
+struct PauseClock {
+    /// When the current pause began.
+    started_us: AtomicU64,
+    /// Paused time of every finished pause.
+    total_us: AtomicU64,
+}
 
 /// Live levels shared between the capture thread and [`RecorderBackend::levels`].
 #[derive(Default)]
@@ -272,6 +286,7 @@ struct Active {
     clock: Instant,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    pause_clock: Arc<PauseClock>,
     _sleep_guard: Option<crate::idle_sleep::PreventSleep>,
     levels: Arc<LevelShared>,
     shared_entries: Arc<Mutex<Vec<TranscriptEntry>>>,
@@ -317,6 +332,7 @@ pub struct NativeRecorder {
     hint: Mutex<LanguageHint>,
     state: Mutex<State>,
     join_timeout: Duration,
+    capture_clock: Option<CaptureClock>,
 }
 
 impl NativeRecorder {
@@ -402,7 +418,17 @@ impl NativeRecorder {
                 last_finished: None,
             }),
             join_timeout: DEFAULT_JOIN_TIMEOUT,
+            capture_clock: None,
         }
+    }
+
+    /// Reads pause and resume times from `now_us` instead of the recording's
+    /// own capture clock, for headless sources that stamp
+    /// [`Packet::arrival_us`](crate::capture::Packet) on a clock of their own.
+    #[must_use]
+    pub fn with_capture_clock(mut self, now_us: CaptureClock) -> Self {
+        self.capture_clock = Some(now_us);
+        self
     }
 
     /// Sets the language hint handed to every chunk of later recordings.
@@ -411,9 +437,27 @@ impl NativeRecorder {
     }
 
     /// Sets the paused flag for the active recording `id`; any other id or state is [`RecorderError::NotRecording`], so pause and resume stay scoped to the recording they name.
+    /// A resume adds the pause to the paused total before the flag clears, so
+    /// capture never sees a resumed recording without its pause.
     fn set_paused(&self, id: &RecordingId, paused: bool) -> Result<(), RecorderError> {
         match &*lock(&self.state) {
             State::Recording { active } if active.id == *id => {
+                if active.paused.load(Ordering::Acquire) == paused {
+                    return Ok(());
+                }
+                let now_us = match &self.capture_clock {
+                    Some(now_us) => now_us(),
+                    None => u64::try_from(active.clock.elapsed().as_micros()).unwrap_or(u64::MAX),
+                };
+                let pause = &active.pause_clock;
+                if paused {
+                    pause.started_us.store(now_us, Ordering::Release);
+                } else {
+                    let started = pause.started_us.load(Ordering::Acquire);
+                    pause
+                        .total_us
+                        .fetch_add(now_us.saturating_sub(started), Ordering::AcqRel);
+                }
                 active.paused.store(paused, Ordering::Release);
                 Ok(())
             }
@@ -888,6 +932,8 @@ impl RecorderBackend for NativeRecorder {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
+        let pause_clock = Arc::new(PauseClock::default());
+        let capture_pause_clock = Arc::clone(&pause_clock);
         let capture_folder = folder.path().to_path_buf();
         let capture_stop = Arc::clone(&stop);
         let capture_paused = Arc::clone(&paused);
@@ -901,6 +947,7 @@ impl RecorderBackend for NativeRecorder {
                     job_sender,
                     capture_stop,
                     capture_paused,
+                    capture_pause_clock,
                     capture_levels,
                 )
             }) {
@@ -935,6 +982,7 @@ impl RecorderBackend for NativeRecorder {
                 clock,
                 stop,
                 paused,
+                pause_clock,
                 _sleep_guard: sleep_guard,
                 levels,
                 shared_entries,
@@ -1272,6 +1320,9 @@ struct Pipeline {
     buffer: Vec<f32>,
     chunk_start: usize,
     fed: usize,
+    /// Silence the track writer padded in for device gaps, in ASR samples;
+    /// added to `fed` positions so transcript and echo times match the track.
+    padded: usize,
     last_arrival_us: u64,
     flushed: bool,
     ended: bool,
@@ -1301,6 +1352,7 @@ impl Pipeline {
             buffer: Vec::new(),
             chunk_start: 0,
             fed: 0,
+            padded: 0,
             last_arrival_us: 0,
             flushed: false,
             ended,
@@ -1320,7 +1372,7 @@ impl Pipeline {
                     let chunk: Vec<f32> = self.buffer.drain(..take).collect();
                     self.send_job(jobs, open, chunk, self.chunk_start, cut);
                 }
-                self.chunk_start = cut;
+                self.chunk_start = self.chunk_start.max(cut);
             }
         }
     }
@@ -1345,8 +1397,8 @@ impl Pipeline {
         }
         let mut job = ChunkJob {
             source: self.source,
-            start_ms: ms_of(start_samples),
-            end_ms: ms_of(end_samples),
+            start_ms: ms_of(start_samples + self.padded),
+            end_ms: ms_of(end_samples + self.padded),
             samples,
         };
         loop {
@@ -1367,6 +1419,36 @@ impl Pipeline {
                 }
             }
         }
+    }
+
+    /// Writes `packet` to the track and moves the ASR timeline past any gap
+    /// the writer padded, queueing the audio before the gap as its own chunk
+    /// so no chunk spans a gap; segmenter cuts before that point are ignored.
+    fn write_track(
+        &mut self,
+        packet: &Packet,
+        jobs: &SyncSender<ChunkJob>,
+        open: &mut bool,
+    ) -> std::io::Result<()> {
+        let Some(writer) = self.writer.as_mut() else {
+            return Ok(());
+        };
+        let before = writer.manifest().samples;
+        writer.push(packet)?;
+        let written = writer.manifest().samples.saturating_sub(before);
+        let gap = usize::try_from(written)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(packet.samples.len());
+        if gap > 0 {
+            if !self.buffer.is_empty() {
+                let samples = std::mem::take(&mut self.buffer);
+                let (start, end) = (self.chunk_start, self.fed);
+                self.send_job(jobs, open, samples, start, end);
+            }
+            self.chunk_start = self.fed;
+            self.padded += gap;
+        }
+        Ok(())
     }
 
     /// Flushes the resampler tail and queues the remaining audio once.
@@ -1395,19 +1477,22 @@ impl Pipeline {
                 {
                     note_error(capture_error, error.to_string());
                 }
-                if let Some(writer) = self.writer.as_mut() {
-                    let tail_packet = Packet {
-                        source: self.source,
-                        samples: tail.clone(),
-                        sample_rate: ASR_SAMPLE_RATE,
-                        pts_us: None,
-                        arrival_us: self.last_arrival_us,
-                    };
-                    if let Err(error) = writer.push(&tail_packet) {
-                        note_error(capture_error, error.to_string());
-                    }
+                let tail_packet = Packet {
+                    source: self.source,
+                    samples: tail.clone(),
+                    sample_rate: ASR_SAMPLE_RATE,
+                    pts_us: None,
+                    arrival_us: self.last_arrival_us,
+                };
+                if let Err(error) = self.write_track(&tail_packet, jobs, open) {
+                    note_error(capture_error, error.to_string());
                 }
-                envelope.push(self.source, ms_of(self.fed), &tail, ASR_SAMPLE_RATE);
+                envelope.push(
+                    self.source,
+                    ms_of(self.fed + self.padded),
+                    &tail,
+                    ASR_SAMPLE_RATE,
+                );
                 self.feed_asr(&tail, jobs, open);
             }
         }
@@ -1495,15 +1580,16 @@ impl Pipeline {
             pts_us: packet.pts_us,
             arrival_us: packet.arrival_us,
         };
-        let push_error = match self.writer.as_mut() {
-            Some(writer) => writer.push(&track_packet).err(),
-            None => None,
-        };
-        if let Some(error) = push_error {
+        if let Err(error) = self.write_track(&track_packet, jobs, open) {
             self.fail(error.to_string(), capture_error, jobs, open, envelope);
             return;
         }
-        envelope.push(self.source, ms_of(self.fed), &resampled, ASR_SAMPLE_RATE);
+        envelope.push(
+            self.source,
+            ms_of(self.fed + self.padded),
+            &resampled,
+            ASR_SAMPLE_RATE,
+        );
         self.feed_asr(&resampled, jobs, open);
     }
 
@@ -1545,6 +1631,7 @@ fn run_capture(
     jobs: SyncSender<ChunkJob>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    pause_clock: Arc<PauseClock>,
     levels: Arc<LevelShared>,
 ) -> CaptureOutcome {
     let SourcePair { microphone, system } = sources;
@@ -1583,11 +1670,14 @@ fn run_capture(
                 }
             };
             match event {
-                SourceEvent::Packet(packet) => {
+                SourceEvent::Packet(mut packet) => {
                     if paused.load(Ordering::Acquire) {
                         levels.store(pipeline.source, 0.0);
                         continue;
                     }
+                    packet.arrival_us = packet
+                        .arrival_us
+                        .saturating_sub(pause_clock.total_us.load(Ordering::Acquire));
                     pipeline.handle_packet(
                         packet,
                         &mut envelope,
@@ -1717,6 +1807,7 @@ mod tests {
     use super::*;
     use crate::capture::FixtureSource;
     use crate::transcriber::{TranscribeError, Transcript};
+    use std::collections::VecDeque;
     use std::fs;
     use std::path::Path;
 
@@ -2746,5 +2837,117 @@ mod tests {
         );
         pipeline.send_job(&sender, &mut open, Vec::new(), 32, 32);
         assert_eq!(pipeline.dropped_chunks, 2, "empty chunks are not drops");
+    }
+
+    /// Delivers the packets a test queues, with the arrival times it chose.
+    #[derive(Clone, Default)]
+    struct QueuedSource {
+        shared: Arc<Mutex<(VecDeque<Packet>, u32, bool)>>,
+    }
+
+    impl QueuedSource {
+        fn push(&self, arrival_us: u64, samples: usize) {
+            let mut shared = self.shared.lock().unwrap();
+            shared.0.push_back(Packet {
+                source: Source::Microphone,
+                samples: vec![0.2; samples],
+                sample_rate: ASR_SAMPLE_RATE,
+                pts_us: None,
+                arrival_us,
+            });
+            shared.1 = 0;
+        }
+
+        /// Waits until capture has polled again after taking every packet,
+        /// so each queued packet has been handled.
+        fn wait_handled(&self) {
+            wait_until("queued packets to be handled", || {
+                let shared = self.shared.lock().unwrap();
+                shared.0.is_empty() && shared.1 > 0
+            });
+        }
+    }
+
+    impl AudioSource for QueuedSource {
+        fn source(&self) -> Source {
+            Source::Microphone
+        }
+
+        fn recv(&mut self, timeout: Duration) -> SourceEvent {
+            let mut shared = self.shared.lock().unwrap();
+            if shared.2 {
+                return SourceEvent::Ended;
+            }
+            if let Some(packet) = shared.0.pop_front() {
+                return SourceEvent::Packet(packet);
+            }
+            shared.1 += 1;
+            drop(shared);
+            thread::sleep(timeout.min(Duration::from_millis(1)));
+            SourceEvent::Timeout
+        }
+
+        fn stop(&mut self) {
+            self.shared.lock().unwrap().2 = true;
+        }
+    }
+
+    #[test]
+    fn paused_time_is_left_out_of_the_track() {
+        let root = tempfile::tempdir().unwrap();
+        let source = QueuedSource::default();
+        let clock = Arc::new(AtomicU64::new(0));
+        let reader = Arc::clone(&clock);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(source.clone())),
+            None,
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+        )
+        .with_capture_clock(Arc::new(move || reader.load(Ordering::Acquire)));
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        source.push(1_000_000, 16_000);
+        source.wait_handled();
+        clock.store(1_000_000, Ordering::Release);
+        recorder.pause(&id).unwrap();
+        source.push(2_000_000, 16_000);
+        source.wait_handled();
+        clock.store(3_000_000, Ordering::Release);
+        recorder.resume(&id).unwrap();
+        source.push(4_000_000, 16_000);
+        source.wait_handled();
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&root.path().join(id.as_str()));
+        assert_eq!(manifest.microphone.samples, 32_000, "{manifest:?}");
+        assert!(manifest.microphone.gaps.is_empty(), "{manifest:?}");
+    }
+
+    #[test]
+    fn transcript_times_include_the_padded_gap() {
+        let root = tempfile::tempdir().unwrap();
+        let source = QueuedSource::default();
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(source.clone())),
+            None,
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+        );
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        source.push(1_000_000, 16_000);
+        source.push(4_000_000, 16_000);
+        source.wait_handled();
+        recorder.stop(&id).unwrap();
+        let folder = root.path().join(id.as_str());
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.microphone.samples, 48_000, "{manifest:?}");
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(
+            transcript.contains("speech microphone 0-1000"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("speech microphone 2000-3000"),
+            "{transcript}"
+        );
     }
 }
