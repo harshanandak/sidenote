@@ -64,6 +64,45 @@ fn sync_file(path: &Path) -> io::Result<()> {
     OpenOptions::new().write(true).open(path)?.sync_all()
 }
 
+/// A plain mono IEEE-float `fmt ` chunk. Never `WAVE_FORMAT_EXTENSIBLE`:
+/// its channel mask would pin the one channel to the front-left speaker,
+/// and players would route it to the left ear only. Adapted from Hex
+/// `src/meeting/audio_writer.rs` (MIT, #3622).
+fn empty_track_header(rate: u32, samples: u64) -> [u8; 44] {
+    let mut bytes = [0; 44];
+    bytes[..4].copy_from_slice(b"RIFF");
+    bytes[4..8].copy_from_slice(&(36 + samples as u32 * 4).to_le_bytes());
+    bytes[8..12].copy_from_slice(b"WAVE");
+    bytes[12..16].copy_from_slice(b"fmt ");
+    bytes[16..20].copy_from_slice(&16_u32.to_le_bytes());
+    bytes[20..22].copy_from_slice(&3_u16.to_le_bytes());
+    bytes[22..24].copy_from_slice(&1_u16.to_le_bytes());
+    bytes[24..28].copy_from_slice(&rate.to_le_bytes());
+    bytes[28..32].copy_from_slice(&(rate * 4).to_le_bytes());
+    bytes[32..34].copy_from_slice(&4_u16.to_le_bytes());
+    bytes[34..36].copy_from_slice(&32_u16.to_le_bytes());
+    bytes[36..40].copy_from_slice(b"data");
+    bytes[40..44].copy_from_slice(&(samples as u32 * 4).to_le_bytes());
+    bytes
+}
+
+/// Writes a track that never received audio: the plain mono float header
+/// above, with no samples. Adapted from Hex `create_empty_track` (MIT,
+/// #3622): an empty track must never carry a front-left channel mask.
+pub fn write_empty_track(path: &Path, sample_rate: u32) -> io::Result<TrackManifest> {
+    std::fs::write(path, empty_track_header(sample_rate, 0))?;
+    sync_file(path)?;
+    let file = match path.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => path.to_string_lossy().into_owned(),
+    };
+    Ok(TrackManifest {
+        file,
+        sample_rate: Some(sample_rate),
+        ..TrackManifest::default()
+    })
+}
+
 /// Writes one track as 16-bit PCM mono WAV, padding capture gaps of at
 /// least one second with silence and recording each pad in the manifest.
 pub struct TrackWriter {
@@ -285,6 +324,28 @@ mod tests {
         assert_eq!(writer.manifest().samples, 0);
         let error = writer.finish().unwrap_err();
         assert!(error.to_string().contains("already failed"), "{error}");
+    }
+
+    #[test]
+    fn empty_tracks_are_plain_mono_float_without_a_channel_mask() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in ["system.wav", "microphone.wav"] {
+            let path = directory.path().join(name);
+            let manifest = write_empty_track(&path, 16_000).unwrap();
+            assert_eq!(manifest.file, name);
+            assert_eq!(manifest.sample_rate, Some(16_000));
+            assert_eq!(manifest.samples, 0);
+            let bytes = std::fs::read(&path).unwrap();
+            // Format 3 (IEEE float), not 0xFFFE with a front-left mask.
+            assert_eq!(&bytes[12..20], b"fmt \x10\0\0\0", "{name}");
+            assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 3, "{name}");
+            assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 1, "{name}");
+            let reader = hound::WavReader::open(&path).unwrap();
+            assert_eq!(reader.spec().sample_format, SampleFormat::Float);
+            assert_eq!(reader.spec().bits_per_sample, 32);
+            assert_eq!(reader.spec().channels, 1);
+            assert_eq!(reader.len(), 0);
+        }
     }
 
     #[test]

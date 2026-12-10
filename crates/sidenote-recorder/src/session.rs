@@ -1635,9 +1635,7 @@ impl Pipeline {
                     }
                 }
             }
-            None => match TrackWriter::create(&self.path, ASR_SAMPLE_RATE)
-                .and_then(|writer| writer.finish())
-            {
+            None => match crate::track::write_empty_track(&self.path, ASR_SAMPLE_RATE) {
                 Ok(manifest) => manifest,
                 Err(error) => {
                     note_error(capture_error, error.to_string());
