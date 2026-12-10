@@ -557,14 +557,14 @@ pub fn all_models() -> Vec<&'static ModelDefinition> {
 pub fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
-        CohereTranscribe, GigaAmV3, IvritWhisperLargeV3Turbo, NbWhisperMedium,
+        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, NbWhisperMedium,
         ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
         "en" => &[
             (ParakeetUnifiedEnglish, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "zh" => &[
@@ -577,14 +577,14 @@ pub fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         ],
         "ja" => &[(WhisperLargeV3Turbo, Recommended)],
         "el" => &[
-            (CohereTranscribe, Recommended),
+            (CohereTranscribe2, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "fi" | "sv" | "da" => &[(WhisperLargeV3Turbo, Recommended), (ParakeetV3, Fastest)],
         "mt" => &[(ParakeetV3, Recommended)],
         "ar" => &[
             (WhisperLargeV3Turbo, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
         ],
         "tr" | "ms" | "fil" | "fa" | "mk" => &[(WhisperLargeV3Turbo, Recommended)],
         "he" => &[
@@ -598,7 +598,7 @@ pub fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         ],
         "vi" => &[
             (Qwen3Asr06B, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         language if PARAKEET_V3_LANGUAGES.contains(&language) => {
@@ -760,6 +760,62 @@ mod tests {
                 artifact.repository
             );
         }
+    }
+
+    #[test]
+    fn cohere_transcribe_2_holds_the_recommendation_badges() {
+        let badges = |language: &str| {
+            choices_for_runtime(language)
+                .iter()
+                .map(|choice| (choice.model.id, choice.recommendation))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            badges("en"),
+            [
+                (
+                    TranscriptionModelId::ParakeetUnifiedEnglish,
+                    Recommendation::Recommended
+                ),
+                (
+                    TranscriptionModelId::CohereTranscribe2,
+                    Recommendation::MostAccurate
+                ),
+                (
+                    TranscriptionModelId::WhisperLargeV3Turbo,
+                    Recommendation::Vocabulary
+                ),
+            ]
+        );
+        assert_eq!(
+            badges("el")[0],
+            (
+                TranscriptionModelId::CohereTranscribe2,
+                Recommendation::Recommended
+            )
+        );
+        for language in ["ar", "vi"] {
+            assert!(
+                badges(language).contains(&(
+                    TranscriptionModelId::CohereTranscribe2,
+                    Recommendation::MostAccurate
+                )),
+                "{language}"
+            );
+        }
+        // Japanese stays on Whisper, and Cohere v1 stays in the catalog with
+        // its wire name, so saved selections keep working.
+        assert_eq!(
+            badges("ja"),
+            [(
+                TranscriptionModelId::WhisperLargeV3Turbo,
+                Recommendation::Recommended
+            )]
+        );
+        assert_eq!(
+            "cohere_transcribe".parse::<TranscriptionModelId>(),
+            Ok(TranscriptionModelId::CohereTranscribe)
+        );
     }
 
     #[test]
