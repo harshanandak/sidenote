@@ -201,8 +201,9 @@ def check_linux_fixture(job):
 
 def check(workflow):
     triggers = workflow.get("on", {})
-    require(set(triggers) == {"push", "pull_request"} and triggers["push"].get("branches") == ["main"],
-            "CI triggers must remain pull requests and main pushes")
+    require(set(triggers) == {"push", "pull_request", "workflow_dispatch"}
+            and triggers["push"].get("branches") == ["main", "dev"],
+            "CI triggers must remain pull requests, main/dev pushes and manual dispatch")
     concurrency = workflow.get("concurrency", {})
     require(concurrency.get("group") == "ci-${{ github.ref }}", "CI must keep one concurrency group per ref")
     require(concurrency.get("cancel-in-progress") == PR_CANCEL, "only pull requests may cancel running CI")

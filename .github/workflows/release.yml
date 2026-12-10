@@ -21,6 +21,7 @@ on:
       - tools/install_release.ps1
       - tools/install_recovery_check.ps1
       - tools/pack_release.ps1
+      - tools/test_pack_release_asr.py
       - crates/sidenote-asr/**
       - src/main.rs
       - src/install_hooks_tests.rs
@@ -292,16 +293,19 @@ jobs:
       # is set. Steps adapted from hex-upstream
       # .github/workflows/build-desktop.yml (MIT). Releases stay parked: this
       # only bundles the worker into packages the existing flow already builds.
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+      - &asr-msvc-toolchain
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
-      - name: Install the Vulkan SDK
+      - &asr-vulkan-sdk
+        name: Install the Vulkan SDK
         uses: humbletim/install-vulkan-sdk@30ba978f977e81b72d091fc8888feb1fb26f9aff # v1.2
         with:
           version: 1.4.309.0
           cache: true
-      - name: Install SPIRV-Headers for the Vulkan backend
+      - &asr-spirv-headers
+        name: Install SPIRV-Headers for the Vulkan backend
         shell: pwsh
         run: |
           vcpkg install spirv-headers:x64-windows
@@ -309,7 +313,8 @@ jobs:
           $prefix = "$env:VCPKG_INSTALLATION_ROOT/installed/x64-windows" -replace '\\','/'
           $combined = if ($env:CMAKE_PREFIX_PATH) { "$prefix;$env:CMAKE_PREFIX_PATH" } else { $prefix }
           Add-Content $env:GITHUB_ENV "CMAKE_PREFIX_PATH=$combined"
-      - name: Build and bundle sidenote-asr.exe beside sidenote.exe
+      - &asr-msvc-build
+        name: Build and bundle sidenote-asr.exe beside sidenote.exe
         shell: pwsh
         env:
           RUSTUP_TOOLCHAIN: stable-x86_64-pc-windows-msvc
@@ -390,6 +395,10 @@ jobs:
       - *msys2
       - *dotnet
       - *velopack
+      - *asr-msvc-toolchain
+      - *asr-vulkan-sdk
+      - *asr-spirv-headers
+      - *asr-msvc-build
       - name: Prove installed updates against an isolated feed
         shell: pwsh
         env:
@@ -460,6 +469,10 @@ jobs:
       - *msys2
       - *dotnet
       - *velopack
+      - *asr-msvc-toolchain
+      - *asr-vulkan-sdk
+      - *asr-spirv-headers
+      - *asr-msvc-build
       - name: Prove install and update
         id: prove
         shell: pwsh

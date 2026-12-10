@@ -8,7 +8,8 @@ param(
     [Parameter(Mandatory = $true)] [string]$GnuBin,
     [Parameter(Mandatory = $true)] [string]$ReleaseNotes,
     [Parameter(Mandatory = $true)] [string]$Log,
-    [ValidateSet('stable', 'dev')] [string]$Channel
+    [ValidateSet('stable', 'dev')] [string]$Channel,
+    [string]$AsrExe = $env:SIDENOTE_ASR_EXE
 )
 $ErrorActionPreference = 'Stop'
 try {
@@ -46,6 +47,7 @@ try {
     $ErrorActionPreference = 'Continue'
     $packArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $PSScriptRoot 'pack_release.ps1'), '-Feed', $Feed, '-DotnetRoot', $DotnetRoot, '-GnuBin', $GnuBin, '-ReleaseNotes', $ReleaseNotes)
     if ($Channel) { $packArgs += @('-Channel', $Channel) }
+    if ($AsrExe) { $packArgs += @('-AsrExe', $AsrExe) }
     & powershell.exe @packArgs 2>&1 | Out-File -LiteralPath $Log -Encoding utf8
     $packExit = $LASTEXITCODE
     $ErrorActionPreference = 'Stop'

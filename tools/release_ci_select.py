@@ -11,7 +11,12 @@ import sys
 
 CI_PATH = ".github/workflows/ci.yml"
 # Main pushes force the Linux matrix, so the fixture job must pass with it.
-REQUIRED = {"changes", "docs", "public VAD wav fixture", "windows-checks", "windows-integration", "windows-asr-msvc", "CI Gate"}
+REQUIRED = {"changes", "docs", "public VAD wav fixture", "windows-checks", "windows-integration", "CI Gate"}
+# Jobs introduced after the runs this selector may pick: a run from before the
+# introducing commit cannot list them, so requiring their presence would make
+# the introducing PR/commit unselectable (no bootstrap). When such a job does
+# run it is still required to pass: unknown/new jobs are never skipped over.
+REQUIRED_IF_PRESENT = {"windows-asr-msvc"}
 CONDITIONAL = {"relay", "tools", "tools-windows"}
 PULL_REQUEST_ONLY = {"rust-comments"}
 WINDOWS_SHARDS = {
@@ -71,12 +76,22 @@ def green_run(run, workflow_id, repository, repo_id):
     )
 
 
+KNOWN_JOB_NAMES = REQUIRED | CONDITIONAL | PULL_REQUEST_ONLY | {"linux", "windows"} | WINDOWS_SHARDS | LINUX_SHARDS
+
+
 def verify_jobs(jobs, run_id, attempt, sha):
     names = Counter(job["name"] for job in jobs)
     # Pull-request-only jobs may be absent: main runs made before the job existed never list it.
     pr_only = Counter({name: count for name, count in names.items() if name in PULL_REQUEST_ONLY})
+    known = Counter({name: count for name, count in names.items() if name in KNOWN_JOB_NAMES})
+    # Unknown/new jobs (including REQUIRED_IF_PRESENT) may be absent on runs
+    # predating their introduction, but when present they run exactly once
+    # and must pass below: fail-closed, never skipped.
+    new_jobs = {name: count for name, count in names.items() if name not in KNOWN_JOB_NAMES}
     require(max(pr_only.values(), default=0) <= 1
-            and any(names - pr_only == Counter(REQUIRED | CONDITIONAL | platform) for platform in PLATFORM_TOPOLOGIES),
+            and all(new_jobs.get(name, 1) == 1 for name in REQUIRED_IF_PRESENT)
+            and all(count == 1 for count in new_jobs.values())
+            and any(known - pr_only == Counter(REQUIRED | CONDITIONAL | platform) for platform in PLATFORM_TOPOLOGIES),
             "CI run has a missing, duplicate or unexpected job")
     for job in jobs:
         name = job["name"]
