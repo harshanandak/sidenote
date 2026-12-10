@@ -545,6 +545,27 @@ mod tests {
     }
 
     #[test]
+    fn a_local_sensevoice_file_still_profiles_after_the_catalog_drop() {
+        // SenseVoice Small left the downloadable catalog for its upstream
+        // licence, but the sensevoice import architecture stays: an existing
+        // local GGUF still profiles as a found file, with no catalog match.
+        let bytes = gguf(
+            &[
+                ("general.architecture", "sensevoice"),
+                ("general.name", "SenseVoice Small"),
+                ("stt.variant", "sensevoice-small"),
+            ],
+            &[("general.languages", &["zh", "en"])],
+            &[],
+            &[("encoder.weight", 8, 64)],
+        );
+        let header = crate::gguf_header::tests::read_header(bytes);
+        let profile = profile_of(&header, "SenseVoiceSmall-Q8_0.gguf").unwrap();
+        assert_eq!(profile.architecture, "sensevoice");
+        assert_eq!(family(&profile.architecture), "SenseVoice");
+    }
+
+    #[test]
     fn granite_speech5_ctc_is_a_known_architecture() {
         let bytes = gguf(
             &[
