@@ -3,6 +3,15 @@
 Sidenote is licensed under AGPL-3.0-or-later. The components below are included under
 their own licenses, reproduced here as those licenses require.
 
+## transcribe.cpp
+
+`transcribe.cpp` 0.6.0 (MIT), pinned at
+https://github.com/anomalyco/transcribe.cpp/tree/48a100638f108a5c65ebce08658fb05a08cdf000:
+the speech engine behind every GGUF model, statically linked through the
+`transcribe-cpp` and `transcribe-cpp-sys` crates in `crates/sidenote-asr`. It
+vendors ggml (MIT), the Silero VAD runtime code (MIT), and miniz (MIT); its
+`THIRD-PARTY-LICENSES.md` is the authority for those terms.
+
 ## Hex
 
 Source: <https://github.com/anomalyco/hex> (commit `007218615`).

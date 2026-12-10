@@ -44,10 +44,10 @@ Each fact names how it was checked.
    the Vulkan SDK, and `/DELAYLOAD:vulkan-1.dll` + `delayimp`
    (`hex-upstream/.cargo/config.toml`, `build.rs:25-41`, `build-desktop.yml:183-245`).
    Read at those lines.
-5. **transcribe-cpp 0.4.1 at Hex's patched rev `2778ae4b` builds on Linux with Vulkan.**
+5. **transcribe-cpp 0.6.0 at Hex's patched rev `48a10063` builds on Linux with Vulkan.**
    On `boxes-hex` (Ubuntu 24.04, gcc 13.3) after installing `cmake ninja-build pkg-config
    libvulkan-dev glslc libasound2-dev spirv-headers`, a probe crate depending on
-   `transcribe-cpp = { "=0.4.1", features = ["vulkan"] }` finished `cargo build` in 2 min
+   `transcribe-cpp = { "=0.6.0", features = ["vulkan"] }` finished `cargo build` in 2 min
    11 s. Ran it. The MSVC Windows build is unverified here: the recipe is Hex's shipped
    one (fact 4), and the CI job that proves it is a Wave 1 slice.
 6. **Dependency versions** already in Sidenote's `Cargo.lock`: `windows 0.62.2`,

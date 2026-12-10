@@ -299,6 +299,10 @@ impl OfflineGgufSession {
                         ParakeetVocabularyOptions {
                             boost: Some(VOCABULARY_BOOST_NATS),
                             sounds_like: Vec::new(),
+                            // transcribe.cpp 0.6.0 adds contextual terms (indices
+                            // corroborated by foreground context); the protocol
+                            // carries plain terms, so none are corroborated.
+                            contextual_terms: Vec::new(),
                         },
                     )),
                     ..options.clone()
