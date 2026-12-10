@@ -106,8 +106,8 @@ impl<R: Read + Seek> Reader<R> {
             bail!("it is not a GGUF file");
         }
         let version = self.u32()?;
-        if !(2..=3).contains(&version) {
-            bail!("it is GGUF version {version}; Hex reads versions 2 and 3");
+        if version != 3 {
+            bail!("it is GGUF version {version}; Hex reads version 3 only");
         }
         let tensors = self.u64()?;
         let keys = self.u64()?;
@@ -376,6 +376,22 @@ pub mod tests {
         assert!(!header.bool("stt.capability.streaming"));
         assert_eq!(header.tensor_types, [(0, 1), (1, 1), (8, 1)].into());
         assert!(header.unsupported_tensor_types().is_empty());
+    }
+
+    #[test]
+    fn version_2_files_are_refused_because_they_use_u32_widths() {
+        let mut bytes = gguf(
+            &[("general.architecture", "whisper")],
+            &[],
+            &[],
+            &[("a", 0, 8)],
+        );
+        bytes[4..8].copy_from_slice(&2_u32.to_le_bytes());
+        let error = read_bytes(bytes).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "it is GGUF version 2; Hex reads version 3 only"
+        );
     }
 
     #[test]
