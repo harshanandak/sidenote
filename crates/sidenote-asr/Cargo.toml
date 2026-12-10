@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 sidenote-recorder = { path = "../sidenote-recorder" }
-transcribe-cpp = "=0.4.1"
+transcribe-cpp = "=0.6.0"
 
 [features]
 default = ["vulkan"]
@@ -19,8 +19,13 @@ vulkan = ["transcribe-cpp/vulkan"]
 [profile.release]
 strip = true
 
-# transcribe.cpp 0.4.1 plus Hex's ggml patch that builds only the Vulkan shader types
-# the catalog uses (CMAKE_ARGS in .cargo/config.toml) and Parakeet vocabulary rescoring.
+# transcribe.cpp 0.6.0 (branch hex/0.6.0-cohere-v2 @ 48a10063) plus the Hex
+# patches upstream carries: the ggml-vulkan optional shader subset Hex's
+# models use (GGML_VULKAN_SHADER_TYPES, GGML_VULKAN_MUL_MAT_ID; see
+# CMAKE_ARGS in .cargo/config.toml), Parakeet vocabulary rescoring, and the
+# Fluid Speech Pro pre-Conformer block.
+# (The NeMo padding-frame fix #252/#255 is included in upstream 0.4.2+.)
 [patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "2778ae4bf5ca5f394d129a39467f4ad9552dc34f" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "2778ae4bf5ca5f394d129a39467f4ad9552dc34f" }
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "48a100638f108a5c65ebce08658fb05a08cdf000" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "48a100638f108a5c65ebce08658fb05a08cdf000" }
+transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "48a100638f108a5c65ebce08658fb05a08cdf000" }
