@@ -271,6 +271,7 @@ struct Active {
     manifest: MeetingManifest,
     clock: Instant,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     levels: Arc<LevelShared>,
     shared_entries: Arc<Mutex<Vec<TranscriptEntry>>>,
     capture: Option<JoinHandle<CaptureOutcome>>,
@@ -406,6 +407,17 @@ impl NativeRecorder {
     /// Sets the language hint handed to every chunk of later recordings.
     pub fn set_language_hint(&self, hint: LanguageHint) {
         *lock(&self.hint) = hint;
+    }
+
+    /// Sets the paused flag for the active recording `id`; any other id or state is [`RecorderError::NotRecording`], so pause and resume stay scoped to the recording they name.
+    fn set_paused(&self, id: &RecordingId, paused: bool) -> Result<(), RecorderError> {
+        match &*lock(&self.state) {
+            State::Recording { active } if active.id == *id => {
+                active.paused.store(paused, Ordering::Release);
+                Ok(())
+            }
+            _ => Err(RecorderError::NotRecording),
+        }
     }
 
     /// Writes the `failed` manifest for a start or setup that did not record.
@@ -599,6 +611,7 @@ impl NativeRecorder {
             shared_entries,
             capture,
             transcribe,
+            ..
         } = *active;
         stop.store(true, Ordering::Release);
         let capture_outcome =
@@ -872,8 +885,10 @@ impl RecorderBackend for NativeRecorder {
             }
         };
         let stop = Arc::new(AtomicBool::new(false));
+        let paused = Arc::new(AtomicBool::new(false));
         let capture_folder = folder.path().to_path_buf();
         let capture_stop = Arc::clone(&stop);
+        let capture_paused = Arc::clone(&paused);
         let capture_levels = Arc::clone(&levels);
         let capture = match thread::Builder::new()
             .name("sidenote-recorder-capture".to_owned())
@@ -883,6 +898,7 @@ impl RecorderBackend for NativeRecorder {
                     capture_folder,
                     job_sender,
                     capture_stop,
+                    capture_paused,
                     capture_levels,
                 )
             }) {
@@ -915,6 +931,7 @@ impl RecorderBackend for NativeRecorder {
                 manifest,
                 clock,
                 stop,
+                paused,
                 levels,
                 shared_entries,
                 capture: Some(capture),
@@ -1037,6 +1054,23 @@ impl RecorderBackend for NativeRecorder {
             }
         }
     }
+    fn pause(&self, id: &RecordingId) -> Result<(), RecorderError> {
+        self.set_paused(id, true)
+    }
+
+    fn resume(&self, id: &RecordingId) -> Result<(), RecorderError> {
+        self.set_paused(id, false)
+    }
+
+    fn is_paused(&self, id: &RecordingId) -> bool {
+        match &*lock(&self.state) {
+            State::Recording { active } => {
+                active.id == *id && active.paused.load(Ordering::Acquire)
+            }
+            _ => false,
+        }
+    }
+
     fn status(&self) -> Result<RecorderStatus, RecorderError> {
         Ok(match &*lock(&self.state) {
             State::Idle { .. } => RecorderStatus::Idle,
@@ -1057,6 +1091,9 @@ impl RecorderBackend for NativeRecorder {
                 Some(levels.levels())
             }
             State::FinishFailed { pending } => Some(pending.levels.levels()),
+            State::Recording { active } if active.paused.load(Ordering::Acquire) => {
+                Some(Levels::default())
+            }
             State::Recording { active } => Some(active.levels.levels()),
         })
     }
@@ -1503,6 +1540,7 @@ fn run_capture(
     directory: PathBuf,
     jobs: SyncSender<ChunkJob>,
     stop: Arc<AtomicBool>,
+    paused: Arc<AtomicBool>,
     levels: Arc<LevelShared>,
 ) -> CaptureOutcome {
     let SourcePair { microphone, system } = sources;
@@ -1542,6 +1580,10 @@ fn run_capture(
             };
             match event {
                 SourceEvent::Packet(packet) => {
+                    if paused.load(Ordering::Acquire) {
+                        levels.store(pipeline.source, 0.0);
+                        continue;
+                    }
                     pipeline.handle_packet(
                         packet,
                         &mut envelope,
@@ -2574,6 +2616,107 @@ mod tests {
         ));
         let headless = fixture_recorder(root.path(), None, None);
         assert_eq!(headless.availability(), Availability::Ready);
+    }
+
+    /// Delivers exactly one packet per release, then ends.
+    struct GatedSource {
+        release: Arc<AtomicBool>,
+        delivered: Arc<std::sync::atomic::AtomicU32>,
+        sent: u32,
+    }
+
+    impl AudioSource for GatedSource {
+        fn source(&self) -> Source {
+            Source::Microphone
+        }
+
+        fn recv(&mut self, timeout: Duration) -> SourceEvent {
+            if self.sent == u32::MAX {
+                return SourceEvent::Ended;
+            }
+            if !self.release.swap(false, Ordering::AcqRel) {
+                thread::sleep(timeout);
+                return SourceEvent::Timeout;
+            }
+            self.sent += 1;
+            self.delivered
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            SourceEvent::Packet(Packet {
+                source: Source::Microphone,
+                samples: vec![0.2; 48_000],
+                sample_rate: ASR_SAMPLE_RATE,
+                pts_us: None,
+                arrival_us: 0,
+            })
+        }
+
+        fn stop(&mut self) {
+            self.sent = u32::MAX;
+        }
+    }
+
+    #[test]
+    fn pause_discards_audio_and_stop_is_scoped_to_the_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let delivered = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(GatedSource {
+                release: Arc::clone(&release),
+                delivered: Arc::clone(&delivered),
+                sent: 0,
+            })),
+            None,
+            Box::new(|| Ok(Box::new(FakeTranscriber) as Box<dyn Transcriber>)),
+        );
+        let id = recorder.start(&StartRequest::default()).unwrap();
+        let folder = root.path().join(id.as_str());
+
+        release.store(true, Ordering::Release);
+        wait_until("the first packet to reach the track", || {
+            recorder
+                .levels()
+                .ok()
+                .flatten()
+                .is_some_and(|levels| levels.microphone > 0.0)
+        });
+
+        let wrong = RecordingId::new("999-1").unwrap();
+        assert!(matches!(
+            recorder.pause(&wrong),
+            Err(RecorderError::NotRecording)
+        ));
+        assert!(matches!(
+            recorder.stop(&wrong),
+            Err(RecorderError::NotRecording)
+        ));
+        assert!(matches!(
+            recorder.status().unwrap(),
+            RecorderStatus::Recording { .. }
+        ));
+
+        recorder.pause(&id).unwrap();
+        assert!(recorder.is_paused(&id));
+        assert_eq!(recorder.levels().unwrap(), Some(Levels::default()));
+        release.store(true, Ordering::Release);
+        wait_until("the paused packet to be delivered", || {
+            delivered.load(std::sync::atomic::Ordering::Acquire) == 2
+        });
+        thread::sleep(Duration::from_millis(200));
+
+        recorder.resume(&id).unwrap();
+        assert!(!recorder.is_paused(&id));
+        release.store(true, Ordering::Release);
+        wait_until("the resumed packet to be delivered", || {
+            delivered.load(std::sync::atomic::Ordering::Acquire) == 3
+        });
+        thread::sleep(Duration::from_millis(200));
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.microphone.samples, 96_000);
+        assert!(manifest.microphone.gaps.is_empty());
+        assert_eq!(manifest.status, MeetingStatus::Complete);
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub mod artifacts;
 pub mod asr_client;
 pub mod backend;
 pub mod capture;
+pub mod delta;
 pub mod dsp;
 pub mod echo;
 pub mod folder;
@@ -25,10 +26,13 @@ pub mod languages;
 pub mod model_details;
 pub mod models;
 pub mod protocol;
+pub mod retention;
 pub mod segment;
 pub mod session;
 pub mod track;
 pub mod transcriber;
+pub mod warning;
+pub mod watcher;
 
 pub use backend::{
     Availability, BackendKind, Levels, RecorderBackend, RecorderError, RecorderStatus,

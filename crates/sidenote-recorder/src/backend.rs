@@ -138,8 +138,21 @@ pub trait RecorderBackend: Send + Sync {
     /// another recording is active.
     fn start(&self, request: &StartRequest) -> Result<RecordingId, RecorderError>;
     /// Stops `id`. The meeting folder reaches `status: "complete"` afterwards, possibly
-    /// after this call returns.
+    /// after this call returns. Scoped: stopping any other id fails with
+    /// [`RecorderError::NotRecording`] and leaves the active recording running.
     fn stop(&self, id: &RecordingId) -> Result<StopReport, RecorderError>;
+    /// Pauses capture for `id`: audio arriving while paused is discarded, not written or transcribed. The default is [`RecorderError::Unsupported`] for backends without pause.
+    fn pause(&self, _id: &RecordingId) -> Result<(), RecorderError> {
+        Err(RecorderError::Unsupported)
+    }
+    /// Resumes capture for `id` after [`RecorderBackend::pause`]. The default is [`RecorderError::Unsupported`] for backends without pause.
+    fn resume(&self, _id: &RecordingId) -> Result<(), RecorderError> {
+        Err(RecorderError::Unsupported)
+    }
+    /// Whether capture for `id` is paused. The default is `false`.
+    fn is_paused(&self, _id: &RecordingId) -> bool {
+        false
+    }
     /// The current state.
     fn status(&self) -> Result<RecorderStatus, RecorderError>;
     /// Live levels of the active recording; `None` while idle.
