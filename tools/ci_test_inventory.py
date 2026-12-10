@@ -57,7 +57,7 @@ LINUX_ARGUMENT_FINGERPRINTS = {
     "stable_ui": "939ddb811784c6178a5305961022a7e8be891a2811ba0bb3abf9ff20219ebe4c",
 }
 ARGUMENT_FINGERPRINTS = {"windows": WINDOWS_ARGUMENT_FINGERPRINTS, "linux": LINUX_ARGUMENT_FINGERPRINTS}
-DOCTESTS = {"stable": {"meetings_domain", "sidenote", "sidenote_sync"}, "dev": {"sidenote"}}
+DOCTESTS = {"stable": {"meetings_domain", "sidenote", "sidenote_recorder", "sidenote_sync"}, "dev": {"sidenote"}}
 SUMMARY = re.compile(r"^test result: (ok|FAILED)\. (\d+) passed; (\d+) failed; "
                      r"(\d+) ignored; (\d+) measured; (\d+) filtered out", re.M)
 
