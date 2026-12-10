@@ -12,8 +12,7 @@ use crate::artifacts::{
     NEMOTRON_3_5_ASR_ARTIFACT, NEMOTRON_3_5_LANGUAGES, NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT,
     PARAKEET_ULTRA_ARTIFACT, PARAKEET_UNIFIED_ENGLISH_ARTIFACT, PARAKEET_V2_ARTIFACT,
     PARAKEET_V3_ARTIFACT, PARAKEET_V3_LANGUAGES, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT,
-    SENSEVOICE_ARTIFACT, UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT,
-    WHISPER_ARTIFACT,
+    UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT, WHISPER_ARTIFACT,
 };
 use crate::languages::{LANGUAGES, is_listed};
 
@@ -30,7 +29,6 @@ pub enum TranscriptionModelId {
     Qwen3Asr06B,
     QwenCleoAsr17B,
     IvritWhisperLargeV3Turbo,
-    SenseVoiceSmall,
     CohereTranscribe,
     CohereTranscribe2,
     CohereTranscribe2Nano,
@@ -70,7 +68,6 @@ impl TranscriptionModelId {
             Self::Qwen3Asr06B => "qwen3_asr06_b",
             Self::QwenCleoAsr17B => "qwencleo_asr_1_7b",
             Self::IvritWhisperLargeV3Turbo => "ivrit_whisper_large_v3_turbo",
-            Self::SenseVoiceSmall => "sense_voice_small",
             Self::CohereTranscribe => "cohere_transcribe",
             Self::CohereTranscribe2 => "cohere_transcribe_2",
             Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
@@ -100,7 +97,6 @@ impl FromStr for TranscriptionModelId {
             "qwen3_asr06_b" => Ok(Self::Qwen3Asr06B),
             "qwencleo_asr_1_7b" => Ok(Self::QwenCleoAsr17B),
             "ivrit_whisper_large_v3_turbo" => Ok(Self::IvritWhisperLargeV3Turbo),
-            "sense_voice_small" => Ok(Self::SenseVoiceSmall),
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
             "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
             "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
@@ -411,17 +407,6 @@ pub const MODELS: &[ModelDefinition] = &[
         supports_language_detection: false,
     },
     ModelDefinition {
-        id: TranscriptionModelId::SenseVoiceSmall,
-        name: "SenseVoice Small",
-        realtime: "~72x",
-        word_error_rate: Some(10.11),
-        streams: false,
-        runtime: ModelRuntime::Gguf(&SENSEVOICE_ARTIFACT),
-        languages: &["zh", "yue", "en", "ja", "ko"],
-        accepts_language_hint: true,
-        supports_language_detection: true,
-    },
-    ModelDefinition {
         id: TranscriptionModelId::CohereTranscribe,
         name: "Cohere Transcribe",
         realtime: "73x",
@@ -573,7 +558,7 @@ pub fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
         CohereTranscribe, GigaAmV3, IvritWhisperLargeV3Turbo, NbWhisperMedium,
-        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, SenseVoiceSmall, WhisperLargeV3Turbo,
+        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
@@ -584,17 +569,13 @@ pub fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         ],
         "zh" => &[
             (Qwen3Asr06B, Recommended),
-            (SenseVoiceSmall, Fastest),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "yue" | "ko" => &[
             (Qwen3Asr06B, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
-        "ja" => &[
-            (WhisperLargeV3Turbo, Recommended),
-            (SenseVoiceSmall, Fastest),
-        ],
+        "ja" => &[(WhisperLargeV3Turbo, Recommended)],
         "el" => &[
             (CohereTranscribe, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
@@ -701,6 +682,84 @@ mod tests {
             "nope".parse::<TranscriptionModelId>(),
             Err("unknown transcription model: nope".to_owned())
         );
+    }
+
+    /// Catalog diff against the 9e7ae52e base: Cohere Transcribe 2 and 2 Nano
+    /// are added and SenseVoice Small is removed; every other entry is
+    /// unchanged, in the same order.
+    #[test]
+    fn catalog_diff_against_base_is_cohere_added_sensevoice_removed() {
+        let wire_names: Vec<&str> = MODELS.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(
+            wire_names,
+            [
+                "parakeet_unified_en",
+                "parakeet_v2",
+                "parakeet_v3",
+                "orukeet",
+                "whisper_hindi2hinglish_swift",
+                "whisper_large_v3_turbo",
+                "qwen3_asr06_b",
+                "qwencleo_asr_1_7b",
+                "ivrit_whisper_large_v3_turbo",
+                "cohere_transcribe",
+                "cohere_transcribe_2",
+                "cohere_transcribe_2_nano",
+                "underdog_bark_3_pro",
+                "underdog_bark_3_clean",
+                "parakeet_ultra",
+                "nemotron_3_5_asr",
+                "gigaam_v3",
+                "nb_whisper_medium",
+                "granite_speech_5",
+                "apple_speech",
+            ]
+        );
+        // Orphan tolerance: a saved sense_voice_small selection is unknown to
+        // this build, so a loader falls back to its default instead of
+        // failing; it must not parse back into a catalog model.
+        assert_eq!(
+            "sense_voice_small".parse::<TranscriptionModelId>(),
+            Err("unknown transcription model: sense_voice_small".to_owned())
+        );
+        // And neither zh nor ja routing recommends it any more.
+        for language in ["zh", "ja"] {
+            assert!(
+                choices_for_runtime(language)
+                    .iter()
+                    .all(|choice| choice.model.id.as_str() != "sense_voice_small"),
+                "{language}"
+            );
+        }
+    }
+
+    /// Every GGUF the catalog downloads must carry its notice with the exact
+    /// repository and pinned revision.
+    #[test]
+    fn third_party_notices_name_every_downloadable_artifact() {
+        let notices = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../THIRD_PARTY_NOTICES.md"),
+        )
+        .expect("THIRD_PARTY_NOTICES.md is in the repository root");
+        let artifacts = MODELS
+            .iter()
+            .filter_map(|model| match model.runtime {
+                ModelRuntime::Gguf(artifact) => Some(artifact),
+                ModelRuntime::AppleSpeech => None,
+            })
+            .chain(std::iter::once(&SPEECH_DETECTOR_ARTIFACT));
+        for artifact in artifacts {
+            let url = format!(
+                "https://huggingface.co/{}/tree/{}",
+                artifact.repository, artifact.revision
+            );
+            assert!(
+                notices.contains(&url),
+                "{} ({}) is missing from THIRD_PARTY_NOTICES.md",
+                artifact.filename,
+                artifact.repository
+            );
+        }
     }
 
     #[test]

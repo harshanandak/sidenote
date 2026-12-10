@@ -105,15 +105,6 @@ pub const IVRIT_WHISPER_ARTIFACT: GgufArtifact = GgufArtifact {
     architecture: "whisper",
     variant: "ivrit-whisper-large-v3-turbo",
 };
-pub const SENSEVOICE_ARTIFACT: GgufArtifact = GgufArtifact {
-    filename: "SenseVoiceSmall-Q8_0.gguf",
-    revision: "4a08b8e900b38a977e32eb08d5d0697d6e72ba04",
-    repository: "handy-computer/SenseVoiceSmall-gguf",
-    bytes: 252_684_608,
-    sha256: "6c759ee4c9748c9b3f7a5a60ca74f0f7e685fb9d45d1378fce7cfd62f59adf29",
-    architecture: "sensevoice",
-    variant: "sensevoice-small",
-};
 pub const COHERE_ARTIFACT: GgufArtifact = GgufArtifact {
     filename: "cohere-transcribe-03-2026-Q8_0.gguf",
     revision: "dfa4adebb64f3076b7b6b90b721275cc069cb421",
