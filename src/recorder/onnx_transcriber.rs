@@ -116,6 +116,7 @@ fn map_reading(chunk: &Chunk<'_>, reading: Reading, language: String) -> Transcr
         words,
         confidence: reading.confidence,
         language: Some(language),
+        salvaged: false,
     }
 }
 

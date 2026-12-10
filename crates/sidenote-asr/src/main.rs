@@ -136,6 +136,29 @@ impl Worker {
             }
         };
         match result {
+            Ok(transcript) if transcript.salvaged => {
+                // Protocol v1 cannot carry the mark; the worker log is where
+                // a salvaged (incomplete) decode is recorded as such.
+                eprintln!(
+                    "sidenote-asr: request {id} returned a salvaged partial transcript; \
+                     it is incomplete by contract"
+                );
+                Response::Transcript {
+                    id,
+                    text: transcript.text,
+                    words: transcript
+                        .words
+                        .into_iter()
+                        .map(|word| WireWord {
+                            text: word.text,
+                            start_ms: word.start_ms,
+                            end_ms: word.end_ms,
+                        })
+                        .collect(),
+                    confidence: transcript.confidence,
+                    language: transcript.language.or(language),
+                }
+            }
             Ok(transcript) => Response::Transcript {
                 id,
                 text: transcript.text,

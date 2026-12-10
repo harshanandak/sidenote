@@ -36,7 +36,7 @@ use crate::folder::{
 };
 use crate::segment::{FRAME_SAMPLES, PauseSegmenter};
 use crate::track::TrackWriter;
-use crate::transcriber::{Chunk, LanguageHint, Transcriber};
+use crate::transcriber::{Chunk, LanguageHint, TranscribeError, Transcriber};
 
 /// Chunks queued for the transcription worker before capture waits.
 const CHUNK_QUEUE_CAPACITY: usize = 32;
@@ -47,6 +47,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const SEND_POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// Default bound on joining the capture and transcription workers at stop.
 const DEFAULT_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// Consecutive chunk failures after which rolling transcription stops for
+/// that track only (Hex `MAX_CONSECUTIVE_CHUNK_FAILURES`, #3662). Isolated
+/// failures before the breaker trips are skipped with a warning.
+const MAX_CONSECUTIVE_CHUNK_FAILURES: usize = 5;
 
 /// The capture sources for one recording: the microphone track and, when
 /// system audio was requested and opened, the system track.
@@ -143,7 +147,14 @@ impl CaptureOutcome {
 struct TranscriptionOutcome {
     entries: Vec<TranscriptEntry>,
     first_error: Option<String>,
+    /// Set only when transcription as a whole failed: a fatal engine
+    /// failure, or every speech chunk failing. Isolated chunk failures
+    /// land in `warnings` instead and never fail the meeting.
     dropped_error: Option<String>,
+    /// Non-fatal per-track warnings (skipped or salvaged chunks), carried
+    /// into the manifest so a salvaged or partial transcript is never
+    /// presented as clean. Adapted from Hex's manifest `warnings` (#3662).
+    warnings: Vec<String>,
 }
 
 /// The outcome of one finishing attempt, shared with concurrent `stop`
@@ -683,15 +694,16 @@ impl NativeRecorder {
         manifest.status = MeetingStatus::Transcribing;
         manifest.error = None;
         let transcribing_write = folder.write_manifest(&manifest);
-        let (mut entries, first_error, mut transcription_error) =
+        let (mut entries, first_error, mut transcription_error, transcription_warnings) =
             match transcribe.and_then(|handle| bounded_join(handle, self.join_timeout)) {
                 Some(Ok(outcome)) => {
                     let TranscriptionOutcome {
                         entries,
                         first_error,
                         dropped_error,
+                        warnings,
                     } = outcome;
-                    (entries, first_error, dropped_error)
+                    (entries, first_error, dropped_error, warnings)
                 }
                 Some(Err(payload)) => (
                     lock(&shared_entries).clone(),
@@ -700,11 +712,13 @@ impl NativeRecorder {
                         "transcription thread panicked: {}",
                         panic_message(&payload)
                     )),
+                    Vec::new(),
                 ),
                 None => (
                     lock(&shared_entries).clone(),
                     Some("transcription worker timed out; chunks were dropped".to_owned()),
                     Some("transcription worker timed out; chunks were dropped".to_owned()),
+                    Vec::new(),
                 ),
             };
         if entries.is_empty() {
@@ -744,6 +758,20 @@ impl NativeRecorder {
             manifest.extra.insert(
                 "live_transcription_error".to_owned(),
                 serde_json::Value::String(error.clone()),
+            );
+        }
+        if !transcription_warnings.is_empty() {
+            // Hex's manifest `warnings`, carried in `extra` here: skipped or
+            // salvaged chunks are recorded, never presented as a clean
+            // complete transcript, and never fail the meeting on their own.
+            manifest.extra.insert(
+                "transcription_warnings".to_owned(),
+                serde_json::Value::Array(
+                    transcription_warnings
+                        .into_iter()
+                        .map(serde_json::Value::String)
+                        .collect(),
+                ),
             );
         }
         let has_audio = manifest.system.samples > 0 || manifest.microphone.samples > 0;
@@ -1740,10 +1768,24 @@ fn run_capture(
     }
 }
 
+/// Per-track rolling state: how many chunks in a row failed, and whether
+/// the circuit breaker has stopped this track (Hex #3662).
+#[derive(Default)]
+struct TrackRun {
+    consecutive_failures: usize,
+    stopped: bool,
+}
+
 /// Transcribes queued chunks until the capture thread drops the queue sender,
 /// appending each non-empty reading to the live transcript. Entries are
 /// shared as they accumulate and each call is caught, so a panicking or
-/// failing transcriber keeps earlier entries and records the dropped chunks.
+/// failing transcriber keeps earlier entries. An isolated failing chunk is
+/// skipped with a manifest warning instead of failing the meeting;
+/// transcription for one track stops only after
+/// [`MAX_CONSECUTIVE_CHUNK_FAILURES`] failures in a row, and a fatal engine
+/// failure (no model, dead worker) stops everything. The meeting fails
+/// transcription only when every speech chunk failed or the failure was
+/// fatal. Adapted from Hex's rolling resilience (MIT, #3662).
 fn run_transcription(
     mut transcriber: Box<dyn Transcriber>,
     jobs: Receiver<ChunkJob>,
@@ -1752,8 +1794,19 @@ fn run_transcription(
     shared_entries: Arc<Mutex<Vec<TranscriptEntry>>>,
 ) -> TranscriptionOutcome {
     let mut first_error: Option<String> = None;
-    let mut dropped_error: Option<String> = None;
+    let mut fatal_error: Option<String> = None;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut runs = [TrackRun::default(), TrackRun::default()];
+    let mut failed_chunks = [0_usize, 0_usize];
+    let mut first_failure: [Option<String>; 2] = [None, None];
+    let mut attempted = 0_usize;
+    let mut decoded_speech = 0_usize;
     while let Ok(job) = jobs.recv() {
+        let index = track_index(job.source);
+        if fatal_error.is_some() || runs[index].stopped {
+            continue;
+        }
+        attempted += 1;
         let chunk = Chunk {
             samples: &job.samples,
             sample_rate: ASR_SAMPLE_RATE,
@@ -1770,18 +1823,49 @@ fn run_transcription(
                     panic_message(&payload)
                 );
                 note_error(&mut first_error, message.clone());
-                note_error(&mut dropped_error, message);
+                note_chunk_failure(
+                    job.source,
+                    &message,
+                    &mut runs,
+                    &mut failed_chunks,
+                    &mut first_failure,
+                );
             }
             Ok(Err(error)) => {
                 let message = error.to_string();
                 note_error(&mut first_error, message.clone());
-                note_error(&mut dropped_error, message);
+                if matches!(
+                    error,
+                    TranscribeError::ModelUnavailable(_) | TranscribeError::WorkerExited
+                ) {
+                    // Fatal: Hex's Chunked::Unavailable. No later chunk can
+                    // succeed on a missing model or a dead worker.
+                    note_error(&mut fatal_error, message);
+                    continue;
+                }
+                note_chunk_failure(
+                    job.source,
+                    &message,
+                    &mut runs,
+                    &mut failed_chunks,
+                    &mut first_failure,
+                );
             }
             Ok(Ok(transcript)) => {
+                runs[index].consecutive_failures = 0;
                 let text = transcript.text.trim().to_owned();
+                if transcript.salvaged && !text.is_empty() {
+                    warnings.push(format!(
+                        "salvaged a truncated {} chunk at {} ms during transcription; \
+                         its text may be incomplete",
+                        source_label(job.source),
+                        job.start_ms
+                    ));
+                }
                 if text.is_empty() {
                     continue;
                 }
+                decoded_speech += 1;
                 let entry = TranscriptEntry {
                     source: job.source,
                     start_ms: job.start_ms,
@@ -1795,10 +1879,79 @@ fn run_transcription(
             }
         }
     }
+    let total_failed: usize = failed_chunks.iter().sum();
+    for (index, source) in [Source::System, Source::Microphone].into_iter().enumerate() {
+        if failed_chunks[index] > 0 {
+            let noun = if failed_chunks[index] == 1 {
+                "chunk"
+            } else {
+                "chunks"
+            };
+            let detail = first_failure[index]
+                .as_deref()
+                .unwrap_or("transcription failed");
+            warnings.push(format!(
+                "skipped {} {} audio {} during transcription: {}",
+                failed_chunks[index],
+                source_label(source),
+                noun,
+                detail
+            ));
+        }
+    }
+    // Fatal failures and all-speech-chunk failures fail the meeting's
+    // transcription; isolated skipped chunks only warn. A decode that
+    // returned empty text (silence) is not decoded speech, so a run whose
+    // every speech chunk failed still fails here.
+    let dropped_error = if let Some(fatal) = fatal_error {
+        Some(fatal)
+    } else if attempted > 0 && decoded_speech == 0 && total_failed > 0 {
+        first_error.clone()
+    } else {
+        None
+    };
     TranscriptionOutcome {
         entries: lock(&shared_entries).clone(),
         first_error,
         dropped_error,
+        warnings,
+    }
+}
+
+/// One failed chunk on `source`: counts it, remembers the first root cause
+/// for the warning, and trips the per-track circuit breaker after
+/// [`MAX_CONSECUTIVE_CHUNK_FAILURES`] in a row.
+fn note_chunk_failure(
+    source: Source,
+    message: &str,
+    runs: &mut [TrackRun; 2],
+    failed_chunks: &mut [usize; 2],
+    first_failure: &mut [Option<String>; 2],
+) {
+    let index = track_index(source);
+    failed_chunks[index] += 1;
+    if first_failure[index].is_none() {
+        first_failure[index] = Some(message.to_owned());
+    }
+    runs[index].consecutive_failures += 1;
+    if runs[index].consecutive_failures >= MAX_CONSECUTIVE_CHUNK_FAILURES {
+        runs[index].stopped = true;
+    }
+}
+
+/// Which rolling slot a source uses.
+fn track_index(source: Source) -> usize {
+    match source {
+        Source::System => 0,
+        Source::Microphone => 1,
+    }
+}
+
+/// The track label Hex's finalize warnings use (`system` / `microphone`).
+fn source_label(source: Source) -> &'static str {
+    match source {
+        Source::System => "system",
+        Source::Microphone => "microphone",
     }
 }
 
@@ -2108,6 +2261,133 @@ mod tests {
         }
     }
 
+    /// A transcriber scripted by speech-chunk call number: the calls in
+    /// `fail_calls` fail with `Engine("boom at the cap")`, every other
+    /// non-silent chunk answers `chunk <n>`.
+    struct FailCallsTranscriber {
+        calls: Arc<std::sync::atomic::AtomicU32>,
+        fail_calls: &'static [u32],
+    }
+
+    impl Transcriber for FailCallsTranscriber {
+        fn id(&self) -> &str {
+            "fail-calls-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript::default());
+            }
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if self.fail_calls.contains(&call) {
+                return Err(TranscribeError::Engine(
+                    "transcription failed: output truncated at the 512-token cap".to_owned(),
+                ));
+            }
+            Ok(Transcript {
+                text: format!("chunk {call}"),
+                ..Transcript::default()
+            })
+        }
+    }
+
+    /// Fails every microphone chunk, answers system chunks, and counts the
+    /// microphone calls so the circuit breaker can be observed.
+    struct FailMicrophoneTranscriber {
+        microphone_calls: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl Transcriber for FailMicrophoneTranscriber {
+        fn id(&self) -> &str {
+            "fail-microphone-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript::default());
+            }
+            if chunk.source == Source::Microphone {
+                self.microphone_calls.fetch_add(1, Ordering::SeqCst);
+                return Err(TranscribeError::Engine("boom".to_owned()));
+            }
+            Ok(Transcript {
+                text: "system speech".to_owned(),
+                ..Transcript::default()
+            })
+        }
+    }
+
+    /// Answers every non-silent chunk as a salvaged partial.
+    struct SalvagingTranscriber;
+
+    impl Transcriber for SalvagingTranscriber {
+        fn id(&self) -> &str {
+            "salvaging-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript::default());
+            }
+            Ok(Transcript {
+                text: "partial words".to_owned(),
+                salvaged: true,
+                ..Transcript::default()
+            })
+        }
+    }
+
+    /// Fails fatally (no model) on the first speech chunk, counting calls.
+    struct FatalTranscriber {
+        calls: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl Transcriber for FatalTranscriber {
+        fn id(&self) -> &str {
+            "fatal-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript::default());
+            }
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Err(TranscribeError::ModelUnavailable("no model".to_owned()))
+        }
+    }
+
     /// A transcriber that blocks until the test releases it.
     struct BlockingTranscriber {
         release: Arc<(Mutex<bool>, Condvar)>,
@@ -2267,7 +2547,7 @@ mod tests {
     }
 
     #[test]
-    fn panicking_transcriber_keeps_entries_and_interrupts() {
+    fn panicking_transcriber_skips_failed_chunks_and_completes_with_warnings() {
         let root = tempfile::tempdir().unwrap();
         let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let factory_calls = Arc::clone(&calls);
@@ -2299,9 +2579,24 @@ mod tests {
         });
         recorder.stop(&id).unwrap();
         let manifest = read_manifest(&folder);
-        assert_eq!(manifest.status, MeetingStatus::Interrupted);
-        let error = manifest.error.as_deref().unwrap();
-        assert!(error.contains("panicked"), "{error}");
+        // One chunk decoded before the panics: the bad chunks are skipped
+        // with a warning (Hex #3662), not a failed meeting.
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        assert!(manifest.error.is_none(), "{:?}", manifest.error);
+        let live = manifest.extra["live_transcription_error"].as_str().unwrap();
+        assert!(live.contains("panicked"), "{live}");
+        let warnings = manifest.extra["transcription_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|warning| warning.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.contains("skipped") && warning.contains("panicked")),
+            "{warnings:?}"
+        );
         assert!(calls.load(Ordering::SeqCst) > 1);
         let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
         assert!(
@@ -2534,6 +2829,221 @@ mod tests {
         assert!(live.contains("boom"), "{live}");
         let error = manifest.error.as_deref().unwrap();
         assert!(error.contains("boom"), "{error}");
+    }
+
+    /// Six utterance repeats: enough pause pieces that a circuit breaker
+    /// can trip and still leave chunks behind it.
+    fn long_speech_audio() -> Vec<f32> {
+        crate::segment::tests::utterance(
+            &[
+                (4_000, 1_000),
+                (2_000, 0),
+                (4_000, 1_000),
+                (2_000, 0),
+                (4_000, 1_000),
+                (2_000, 0),
+                (4_000, 1_000),
+                (2_000, 0),
+                (4_000, 1_000),
+                (2_000, 0),
+                (4_000, 1_000),
+                (2_000, 0),
+            ],
+            -70.0,
+        )
+    }
+
+    fn warnings_text(manifest: &MeetingManifest) -> String {
+        manifest.extra["transcription_warnings"]
+            .as_array()
+            .map(|warnings| {
+                warnings
+                    .iter()
+                    .filter_map(|warning| warning.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn one_failing_chunk_is_skipped_and_the_meeting_completes_with_a_warning() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let factory_calls = Arc::clone(&calls);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(FixtureSource::new(
+                Source::Microphone,
+                ASR_SAMPLE_RATE,
+                &speech_audio(),
+                1_600,
+            ))),
+            None,
+            Box::new(move || {
+                Ok(Box::new(FailCallsTranscriber {
+                    calls: Arc::clone(&factory_calls),
+                    fail_calls: &[2],
+                }) as Box<dyn Transcriber>)
+            }),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("One bad chunk".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        assert!(manifest.error.is_none(), "{:?}", manifest.error);
+        let warnings = warnings_text(&manifest);
+        assert!(
+            warnings.contains("skipped 1 microphone audio chunk")
+                && warnings.contains("512-token cap"),
+            "{warnings}"
+        );
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(transcript.contains("chunk 1"), "{transcript}");
+        assert!(!transcript.contains("chunk 2"), "{transcript}");
+        assert!(transcript.contains("chunk 3"), "{transcript}");
+        assert!(calls.load(Ordering::SeqCst) >= 3);
+    }
+
+    #[test]
+    fn five_consecutive_failures_stop_one_track_while_the_other_keeps_transcribing() {
+        let root = tempfile::tempdir().unwrap();
+        let microphone_calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let factory_calls = Arc::clone(&microphone_calls);
+        let audio = long_speech_audio();
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(FixtureSource::new(
+                Source::Microphone,
+                ASR_SAMPLE_RATE,
+                &audio,
+                1_600,
+            ))),
+            Some(Box::new(FixtureSource::new(
+                Source::System,
+                ASR_SAMPLE_RATE,
+                &audio,
+                1_600,
+            ))),
+            Box::new(move || {
+                Ok(Box::new(FailMicrophoneTranscriber {
+                    microphone_calls: Arc::clone(&factory_calls),
+                }) as Box<dyn Transcriber>)
+            }),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Circuit breaker".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the system track to be written", || {
+            wav_samples(&folder.join("system.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        assert_eq!(
+            microphone_calls.load(Ordering::SeqCst),
+            MAX_CONSECUTIVE_CHUNK_FAILURES as u32,
+            "the breaker stops decoding the microphone track after 5 in a row"
+        );
+        let warnings = warnings_text(&manifest);
+        assert!(warnings.contains("microphone"), "{warnings}");
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(
+            transcript.contains("system speech"),
+            "the system track keeps transcribing: {transcript}"
+        );
+    }
+
+    #[test]
+    fn a_salvaged_chunk_is_kept_and_marked_in_the_manifest_warnings() {
+        let root = tempfile::tempdir().unwrap();
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(FixtureSource::new(
+                Source::Microphone,
+                ASR_SAMPLE_RATE,
+                &speech_audio(),
+                1_600,
+            ))),
+            None,
+            Box::new(|| Ok(Box::new(SalvagingTranscriber) as Box<dyn Transcriber>)),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Salvaged chunk".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let warnings = warnings_text(&manifest);
+        assert!(warnings.contains("salvaged"), "{warnings}");
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(transcript.contains("partial words"), "{transcript}");
+    }
+
+    #[test]
+    fn a_fatal_model_failure_still_fails_transcription_and_decodes_no_more() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let factory_calls = Arc::clone(&calls);
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(FixtureSource::new(
+                Source::Microphone,
+                ASR_SAMPLE_RATE,
+                &speech_audio(),
+                1_600,
+            ))),
+            None,
+            Box::new(move || {
+                Ok(Box::new(FatalTranscriber {
+                    calls: Arc::clone(&factory_calls),
+                }) as Box<dyn Transcriber>)
+            }),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Fatal model".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the microphone track to be written", || {
+            wav_samples(&folder.join("microphone.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Interrupted);
+        let error = manifest.error.as_deref().unwrap();
+        assert!(error.contains("model unavailable"), "{error}");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "a fatal failure decodes no further chunks"
+        );
     }
 
     #[test]

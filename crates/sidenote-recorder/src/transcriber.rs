@@ -51,6 +51,12 @@ pub struct Transcript {
     pub confidence: Option<f32>,
     /// The language the engine transcribed in, as a BCP 47 tag.
     pub language: Option<String>,
+    /// Whether `text` was salvaged from a decode the engine stopped early
+    /// (repetition or the generation cap). Salvaged text is incomplete by
+    /// contract: callers keep it, but must mark it as salvaged (a warning),
+    /// never present it as a clean decode. Engines behind protocol v1
+    /// cannot report it and leave this `false`.
+    pub salvaged: bool,
 }
 
 /// Why a chunk was not transcribed.

@@ -216,6 +216,9 @@ impl WorkerTranscriber {
                 words: map_words(chunk.start_ms, &words),
                 confidence,
                 language,
+                // Protocol v1 has no salvaged mark; the worker logs salvaged
+                // partials itself (sidenote-asr main).
+                salvaged: false,
             }),
             Response::Error {
                 id: error_id,

@@ -224,6 +224,11 @@ pub(crate) struct ChunkedTranscript {
     pub confidence: Option<f32>,
     /// Language transcribed in, if the model detected one.
     pub language: Option<String>,
+    /// Whether any part of `text` was salvaged from a decode the model
+    /// stopped early (repetition or the generation cap) or from a partial
+    /// an error carried. Salvaged text is incomplete by contract and must
+    /// never be presented as a clean decode.
+    pub salvaged: bool,
 }
 
 /// Why a transcription failed, kept apart so the worker maps it to the right
@@ -326,25 +331,31 @@ impl OfflineGgufSession {
         &mut self,
         samples: &[f32],
         options: &RunOptions,
-    ) -> Result<transcribe_cpp::Transcript, Error> {
+        kind: RunKind,
+    ) -> (Result<transcribe_cpp::Transcript, Error>, bool) {
         let mut session = match self.session.take() {
             Some(session) => session,
-            None => self.model.session_with(&self.options)?,
+            None => match self.model.session_with(&self.options) {
+                Ok(session) => session,
+                Err(error) => return (Err(error), false),
+            },
         };
         if let Some(cancel) = job_cancel() {
             session.set_cancel_token(&cancel);
         }
         let options = self.with_vocabulary(options);
-        let result = apply_prompt_echo(
-            keep_repetition_partial(session.run(samples, &options)),
-            options.prompt.as_deref(),
-        );
+        let (salvaged_result, salvaged) =
+            salvage_recoverable_outcome(session.run(samples, &options), kind);
+        let result = apply_prompt_echo(salvaged_result, options.prompt.as_deref());
         drop(session);
         if result.is_ok() {
             self.last_run = Some(Instant::now());
         }
         let recreated = self.model.session_with(&self.options);
-        keep_result_after_session_recovery(result, recreated, &mut self.session)
+        (
+            keep_result_after_session_recovery(result, recreated, &mut self.session),
+            salvaged,
+        )
     }
 
     /// Transcribes `samples` in runs the model takes whole, offsetting word
@@ -383,13 +394,18 @@ impl OfflineGgufSession {
             } else {
                 Cow::Borrowed(part)
             };
-            let transcript = match self.run(&padded, options) {
+            let (run_result, part_salvaged) = self.run(&padded, options, RunKind::Transcript);
+            let transcript = match run_result {
                 Ok(transcript) => transcript,
                 Err(error) => match error.partial() {
-                    Some(partial) => partial.clone(),
+                    Some(partial) => {
+                        timed.salvaged = true;
+                        partial.clone()
+                    }
                     None => return Err(error),
                 },
             };
+            timed.salvaged |= part_salvaged;
             if timed.language.is_none() {
                 timed.language = transcript.language.clone();
             }
@@ -500,17 +516,53 @@ fn chunk_offset_ms(index: usize, chunk_samples: usize) -> u64 {
     (index as u64).saturating_mul(chunk_samples as u64) / u64::from(ASR_SAMPLE_RATE / 1_000)
 }
 
-/// transcribe-cpp stops a decoder that starts looping and reports the text
-/// before the loop as an error; keep returning that text, as Hex does.
-fn keep_repetition_partial(
+/// Why a run is happening, adapted from Hex's `RunKind` in
+/// `src/transcription/gguf_session.rs` (MIT): only real transcript runs
+/// salvage generation-cap partials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunKind {
+    /// A run whose text the caller keeps.
+    Transcript,
+    /// A silence warm-up: a truncated decode still counts as a warm model,
+    /// but its text is never kept as a transcript.
+    Warmup,
+}
+
+/// Salvages partial transcripts from decodes stopped for repeating
+/// (transcribe-cpp 0.4+) or hitting the generation cap on real transcripts
+/// (for example Cohere Transcribe 2 looping on trailing silence to its
+/// 512-token cap), and treats tiny chunks rejected as too short as empty
+/// transcripts instead of failing the run. Warm-up runs keep
+/// `OutputTruncated` so callers log their own silence warm-up note.
+/// Adapted from Hex `salvage_recoverable_outcome` (MIT); the second return
+/// marks a salvaged outcome so it is never presented as a clean decode.
+fn salvage_recoverable_outcome(
     result: Result<transcribe_cpp::Transcript, Error>,
-) -> Result<transcribe_cpp::Transcript, Error> {
+    kind: RunKind,
+) -> (Result<transcribe_cpp::Transcript, Error>, bool) {
     match result {
         Err(Error::OutputRepetition {
             partial: Some(partial),
             ..
-        }) => Ok(*partial),
-        result => result,
+        }) => (Ok(*partial), true),
+        Err(Error::OutputTruncated {
+            message,
+            partial: Some(partial),
+        }) if matches!(kind, RunKind::Transcript) => {
+            eprintln!(
+                "sidenote-asr: transcription output hit the generation cap ({message}); \
+                 salvaging partial transcript"
+            );
+            (Ok(*partial), true)
+        }
+        Err(Error::InputTooShort(message)) => {
+            eprintln!(
+                "sidenote-asr: audio chunk was too short for the model ({message}); \
+                 returning an empty transcript"
+            );
+            (Ok(transcribe_cpp::Transcript::default()), true)
+        }
+        result => (result, false),
     }
 }
 
@@ -722,7 +774,11 @@ impl AsrEngine {
     /// a warm model, not a failed device.
     fn warm_on_silence(&mut self) -> Result<(), Error> {
         let options = self.base_options.clone();
-        match self.session.run(&vec![0.0; PREWARM_SAMPLES], &options) {
+        match self
+            .session
+            .run(&vec![0.0; PREWARM_SAMPLES], &options, RunKind::Warmup)
+            .0
+        {
             Ok(_) => Ok(()),
             Err(Error::OutputTruncated { .. }) => Ok(()),
             Err(error) => Err(error),
@@ -802,23 +858,72 @@ mod tests {
     }
 
     #[test]
-    fn a_decode_stopped_for_repeating_keeps_its_text_and_truncation_still_fails() {
+    fn recoverable_decode_outcomes_salvage_partials_and_short_chunks() {
         let transcript = |text: &str| {
             Some(Box::new(transcribe_cpp::Transcript {
                 text: text.into(),
                 ..Default::default()
             }))
         };
-        let repeated = keep_repetition_partial(Err(Error::OutputRepetition {
-            message: "loop".into(),
-            partial: transcript("send it now"),
-        }));
+        let (repeated, salvaged) = salvage_recoverable_outcome(
+            Err(Error::OutputRepetition {
+                message: "loop".into(),
+                partial: transcript("send it now"),
+            }),
+            RunKind::Transcript,
+        );
         assert_eq!(repeated.unwrap().text, "send it now");
-        let truncated = keep_repetition_partial(Err(Error::OutputTruncated {
-            message: "budget".into(),
-            partial: transcript("send it"),
-        }));
-        assert!(matches!(truncated, Err(Error::OutputTruncated { .. })));
+        assert!(salvaged, "a salvaged partial must be marked as salvaged");
+
+        let (truncated, salvaged) = salvage_recoverable_outcome(
+            Err(Error::OutputTruncated {
+                message: "512-token cap".into(),
+                partial: transcript("send it"),
+            }),
+            RunKind::Transcript,
+        );
+        assert_eq!(truncated.unwrap().text, "send it");
+        assert!(salvaged);
+
+        let (truncated_without_partial, salvaged) = salvage_recoverable_outcome(
+            Err(Error::OutputTruncated {
+                message: "512-token cap".into(),
+                partial: None,
+            }),
+            RunKind::Transcript,
+        );
+        assert!(matches!(
+            truncated_without_partial,
+            Err(Error::OutputTruncated { .. })
+        ));
+        assert!(!salvaged);
+
+        let (warmup_truncated, salvaged) = salvage_recoverable_outcome(
+            Err(Error::OutputTruncated {
+                message: "budget".into(),
+                partial: transcript("echo"),
+            }),
+            RunKind::Warmup,
+        );
+        assert!(matches!(
+            warmup_truncated,
+            Err(Error::OutputTruncated { .. })
+        ));
+        assert!(!salvaged, "warm-up runs never salvage");
+
+        let (too_short, salvaged) = salvage_recoverable_outcome(
+            Err(Error::InputTooShort("12 ms".into())),
+            RunKind::Transcript,
+        );
+        assert!(too_short.unwrap().text.is_empty());
+        assert!(salvaged);
+
+        let (backend, salvaged) = salvage_recoverable_outcome(
+            Err(Error::Backend("device lost".into())),
+            RunKind::Transcript,
+        );
+        assert!(matches!(backend, Err(Error::Backend(_))));
+        assert!(!salvaged);
     }
 
     #[test]
