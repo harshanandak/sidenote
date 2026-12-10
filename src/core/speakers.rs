@@ -55,7 +55,8 @@ impl SpeakerNames {
         let speaker = speaker.trim();
         self.lookup(speaker).or_else(|| {
             // Before Hex's table, Sidenote also accepted literal names in this field.
-            (self.0.is_none() && !speaker.is_empty() && !hex_id(speaker)).then_some(speaker)
+            (self.0.is_none() && !speaker.is_empty() && !draws_nothing(speaker) && !hex_id(speaker))
+                .then_some(speaker)
         })
     }
 }
@@ -88,10 +89,36 @@ fn clean_name(raw: &str) -> Option<String> {
     let name: String = spaced.chars().take(64).collect();
     let name = name.trim_end();
     (!name.is_empty()
+        && !draws_nothing(name)
         && !["You", "Them", "Speaker", "Notes"]
             .iter()
             .any(|label| name.eq_ignore_ascii_case(label)))
     .then(|| name.to_owned())
+}
+
+/// Whether `text` draws nothing on the line: only spaces, control
+/// characters, invisible formatting characters, the joiners emoji sequences
+/// need, and variation selectors. A name like that is no name, and a
+/// heading showing it would render as bare `**` (Hex #3699).
+fn draws_nothing(text: &str) -> bool {
+    text.chars().all(|character| {
+        character.is_whitespace()
+            || character.is_control()
+            || matches!(
+                character,
+                '\u{061C}'
+                    | '\u{200B}'
+                    | '\u{200C}'
+                    | '\u{200D}'
+                    | '\u{200E}'
+                    | '\u{200F}'
+                    | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}'
+                    | '\u{FE00}'..='\u{FE0F}'
+                    | '\u{FEFF}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+    })
 }
 
 impl SpeakerNames {
@@ -155,6 +182,28 @@ mod tests {
         );
         assert_eq!(names.lookup("s1"), Some("Mira Fennick"));
         assert_eq!(names.lookup("s01"), None);
+    }
+
+    #[test]
+    fn a_speaker_name_that_draws_nothing_is_no_name() {
+        // A name of only invisible formatting, joiners or variation
+        // selectors never renders: the heading falls back to the track.
+        for shown in ["\u{200D}", "\u{200C}", "\u{FE0F}", "\u{200D}\u{FE0F}"] {
+            assert_eq!(clean_name(shown), None, "{shown:?}");
+            assert!(draws_nothing(shown), "{shown:?}");
+        }
+        let names = SpeakerNames::from_manifest(
+            &json!({"status":"complete","speakers":[
+                {"id":"s1","name":"\u{200D}\u{FE0F}","from":"call_app"}
+            ]}),
+            false,
+        );
+        assert_eq!(names.lookup("s1"), None);
+        assert_eq!(
+            names.render_saved("[00:49:00] s1: That's not a thing anymore.\n".into()),
+            "[00:49:00] Them: That's not a thing anymore.\n"
+        );
+        assert_eq!(clean_name("Mira"), Some("Mira".into()));
     }
 
     #[test]

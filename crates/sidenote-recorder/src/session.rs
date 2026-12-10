@@ -29,7 +29,7 @@ use crate::backend::{
 };
 use crate::capture::{AudioSource, Packet, SourceEvent};
 use crate::dsp::{LevelMeter, Resampler};
-use crate::echo::{EchoEnvelope, Signal};
+use crate::echo::EchoEnvelope;
 use crate::folder::{
     MeetingFolder, MeetingManifest, MeetingStatus, SCHEMA_VERSION, TrackManifest, TranscriptEntry,
     coalesce_transcript, new_recording_id,
@@ -736,18 +736,21 @@ impl NativeRecorder {
             }
         }
         entries.sort_by_key(|entry| (entry.start_ms, source_order(entry.source)));
-        let mut suppressed: u64 = 0;
-        let kept: Vec<TranscriptEntry> = entries
+        // Signal-level bleed plus word-level echo (Hex #3699): a
+        // microphone utterance repeating remote speech in order is echo
+        // even when the envelope hears local speech.
+        let (kept, suppressed) =
+            crate::echo_words::suppress_echo(entries, |start, end| envelope.assess(start, end));
+        let kept: Vec<TranscriptEntry> = kept
             .into_iter()
             .filter(|entry| {
-                if entry.source == Source::Microphone
-                    && envelope.assess(entry.start_ms, entry.end_ms) == Some(Signal::Bleed)
-                {
-                    suppressed += 1;
-                    false
-                } else {
-                    true
-                }
+                // A call app's spoken start announcement is nobody's
+                // speech (the live path drops it too).
+                !crate::announcements::is_call_announcement(
+                    entry.source,
+                    entry.start_ms,
+                    &entry.text,
+                )
             })
             .collect();
         manifest.extra.insert(
@@ -1836,8 +1839,7 @@ fn run_transcription(
         // this chunk is decoded on its own below.
         if let Some(held_chunk) = held.take() {
             let mut seam_consumed = false;
-            if held_chunk.source == job.source
-                && crate::pause_seams::asks_at_seam(&held_chunk.text)
+            if held_chunk.source == job.source && crate::pause_seams::asks_at_seam(&held_chunk.text)
             {
                 let mut combined = held_chunk.samples.clone();
                 combined.extend(job.samples.iter().copied());
@@ -1959,6 +1961,9 @@ fn run_transcription(
                 let unheard = !speech_level(&job.samples);
                 let text = crate::silence_phrase::drop_silence_phrase(unheard, text);
                 if text.is_empty() {
+                    continue;
+                }
+                if crate::announcements::is_call_announcement(job.source, job.start_ms, &text) {
                     continue;
                 }
                 if transcript.salvaged {
@@ -2596,6 +2601,70 @@ mod tests {
             };
             Ok(Transcript {
                 text,
+                ..Transcript::default()
+            })
+        }
+    }
+
+    /// Answers the first speech chunk with Slack's call-start
+    /// announcement, later chunks normally.
+    struct AnnouncementTranscriber {
+        calls: Arc<std::sync::atomic::AtomicU32>,
+    }
+
+    impl Transcriber for AnnouncementTranscriber {
+        fn id(&self) -> &str {
+            "announcement-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript::default());
+            }
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            let text = if call == 1 {
+                "AI notes and transcription on."
+            } else {
+                "real speech"
+            };
+            Ok(Transcript {
+                text: text.to_owned(),
+                ..Transcript::default()
+            })
+        }
+    }
+
+    /// Gives both tracks the same sentence, so the microphone turn is a
+    /// verbatim echo of the system turn.
+    struct EchoTranscriber;
+
+    impl Transcriber for EchoTranscriber {
+        fn id(&self) -> &str {
+            "echo-test"
+        }
+
+        fn supports(&self, _language: &str) -> bool {
+            true
+        }
+
+        fn transcribe(
+            &mut self,
+            chunk: &Chunk<'_>,
+            _hint: &LanguageHint,
+        ) -> Result<Transcript, TranscribeError> {
+            if chunk.samples.iter().all(|sample| sample.abs() < 0.01) {
+                return Ok(Transcript::default());
+            }
+            Ok(Transcript {
+                text: "Please send the revised release checklist tomorrow.".to_owned(),
                 ..Transcript::default()
             })
         }
@@ -3262,8 +3331,7 @@ mod tests {
     #[test]
     fn invented_phrase_from_a_quiet_tail_piece_is_dropped() {
         let root = tempfile::tempdir().unwrap();
-        let mut audio =
-            crate::segment::tests::utterance(&[(4_000, 1_000), (2_000, 0)], -70.0);
+        let mut audio = crate::segment::tests::utterance(&[(4_000, 1_000), (2_000, 0)], -70.0);
         audio.resize(audio.len() + 6 * ASR_SAMPLE_RATE as usize, 0.0);
         let recorder = custom_recorder(
             root.path(),
@@ -3345,6 +3413,95 @@ mod tests {
             calls.load(Ordering::SeqCst) >= 3,
             "first chunk, seam re-decode, then later chunks"
         );
+    }
+
+    #[test]
+    fn a_call_start_announcement_is_not_a_speaker_turn() {
+        let root = tempfile::tempdir().unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let factory_calls = Arc::clone(&calls);
+        let recorder = custom_recorder(
+            root.path(),
+            None,
+            Some(Box::new(FixtureSource::new(
+                Source::System,
+                ASR_SAMPLE_RATE,
+                &speech_audio(),
+                1_600,
+            ))),
+            Box::new(move || {
+                Ok(Box::new(AnnouncementTranscriber {
+                    calls: Arc::clone(&factory_calls),
+                }) as Box<dyn Transcriber>)
+            }),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Announcement".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the system track to be written", || {
+            wav_samples(&folder.join("system.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert!(transcript.contains("real speech"), "{transcript}");
+        assert!(
+            !transcript.contains("AI notes and transcription on"),
+            "the call app's announcement is nobody's speech: {transcript}"
+        );
+    }
+
+    #[test]
+    fn a_verbatim_microphone_echo_is_suppressed_at_finish() {
+        let root = tempfile::tempdir().unwrap();
+        let audio = speech_audio();
+        let recorder = custom_recorder(
+            root.path(),
+            Some(Box::new(FixtureSource::new(
+                Source::Microphone,
+                ASR_SAMPLE_RATE,
+                &audio,
+                1_600,
+            ))),
+            Some(Box::new(FixtureSource::new(
+                Source::System,
+                ASR_SAMPLE_RATE,
+                &audio,
+                1_600,
+            ))),
+            Box::new(|| Ok(Box::new(EchoTranscriber) as Box<dyn Transcriber>)),
+        );
+        let id = recorder
+            .start(&StartRequest {
+                title: Some("Echo".to_owned()),
+                microphone: None,
+                system_audio: false,
+            })
+            .unwrap();
+        let folder = root.path().join(id.as_str());
+        wait_until("the system track to be written", || {
+            wav_samples(&folder.join("system.wav")) > 0
+        });
+        recorder.stop(&id).unwrap();
+        let manifest = read_manifest(&folder);
+        assert_eq!(manifest.status, MeetingStatus::Complete);
+        let suppressed = manifest.extra["echo_suppressed_utterances"]
+            .as_u64()
+            .unwrap();
+        assert!(suppressed >= 1, "echo utterances suppressed: {suppressed}");
+        let transcript = fs::read_to_string(folder.join("transcript.ndjson")).unwrap();
+        assert_eq!(
+            transcript.lines().count(),
+            1,
+            "only the system turn survives: {transcript}"
+        );
+        assert!(transcript.contains("\"source\":\"system\""), "{transcript}");
     }
 
     #[test]

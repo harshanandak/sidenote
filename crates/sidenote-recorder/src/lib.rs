@@ -12,6 +12,7 @@
 //! Parts of this crate are adapted from Hex (<https://github.com/anomalyco/hex>, MIT);
 //! see `THIRD_PARTY_NOTICES.md` at the repository root.
 
+pub mod announcements;
 pub mod artifacts;
 pub mod asr_client;
 pub mod backend;
@@ -19,6 +20,7 @@ pub mod capture;
 pub mod delta;
 pub mod dsp;
 pub mod echo;
+pub(crate) mod echo_words;
 pub mod folder;
 pub mod found_models;
 pub mod gguf_header;
